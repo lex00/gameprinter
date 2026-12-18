@@ -1,6 +1,6 @@
 //! `gp theme sound`: the agent proposes a change to how the person's copy
-//! sounds, and the person accepts or rejects it on their page (issue #4),
-//! as `gp theme picture` does for a theme's pictures. The change is the
+//! sounds, and the person accepts or rejects it on their page (issue #4).
+//! The change is the
 //! one the MCP tool `sound_edit` makes (its ops, checked the same way),
 //! and `sound_edit` proposes through the same store by default
 //! (gp_mcp::sound_proposal, which lists the files). Nothing in the copy
@@ -13,8 +13,9 @@
 //! of the person's own copy of a large-art theme instead (issue #30): the
 //! role's file `sound/roles/<role>.wav`, or with `--take N` a further take
 //! `sound/takes/<role>.<N>.wav`, which the page plays in turn with the
-//! role's others. It is checked as `gp theme picture propose` checks a
-//! picture, and kept in the same store as a song's change.
+//! role's others. It is checked with `gp theme look check` on a copy of the
+//! theme with the sound in place, and kept in the same store as a song's
+//! change.
 
 use anyhow::{Context, Result, anyhow};
 use clap::Subcommand;
@@ -330,7 +331,7 @@ fn propose_role(
     let Ok(dir) = dir_arg.canonicalize() else {
         anyhow::bail!("{} isn't a folder", dir_arg.display());
     };
-    let own = crate::theme_picture::own_themes(home);
+    let own = own_themes(home);
     let own = own.canonicalize().unwrap_or(own);
     if !dir.starts_with(&own) || dir == own {
         return Ok(refused(format!(
@@ -339,7 +340,7 @@ fn propose_role(
             own.display()
         )));
     }
-    let (root, theme) = crate::theme_picture::theme_folders(&dir);
+    let (root, theme) = theme_folders(&dir);
     let look_text = fs::read_to_string(theme.join(LOOK_FILE)).map_err(|_| {
         anyhow!(
             "{} has no theme/look.txt: it isn't a large-art theme",
@@ -433,7 +434,7 @@ fn propose_role(
 
     // The theme check, before and with the sound in place.
     let before = crate::theme_look::check(&root, game, rom, paths)?;
-    let scratch_parent = crate::theme_picture::dir_for_checks(home)?;
+    let scratch_parent = dir_for_checks(home)?;
     let scratch = tempfile::Builder::new()
         .prefix("check-")
         .tempdir_in(&scratch_parent)
@@ -441,7 +442,7 @@ fn propose_role(
     let copy = scratch
         .path()
         .join(root.file_name().unwrap_or_else(|| "theme".as_ref()));
-    crate::theme_picture::copy_tree(&root, &copy).context("copying the theme to check it")?;
+    copy_tree(&root, &copy).context("copying the theme to check it")?;
     let copy_theme = copy.join(
         theme
             .strip_prefix(&root)
@@ -452,8 +453,8 @@ fn propose_role(
     fs::write(&at, &new).context("putting the sound in the copy")?;
     fs::write(copy_theme.join(LOOK_FILE), &new_look).context("putting look.txt in the copy")?;
     let after = crate::theme_look::check(&copy, game, rom, paths)?;
-    let had = crate::theme_picture::problems(&before);
-    let new_problems: Vec<(String, String, String)> = crate::theme_picture::problems(&after)
+    let had = problems(&before);
+    let new_problems: Vec<(String, String, String)> = problems(&after)
         .into_iter()
         .filter(|p| !had.contains(p))
         .collect();
@@ -519,7 +520,7 @@ fn propose_role(
             old_seconds,
             checked: serde_json::json!({
                 "problems_before": had.len(),
-                "problems_after": crate::theme_picture::problems(&after).len(),
+                "problems_after": problems(&after).len(),
                 "rom": rom_note,
             }),
         },
@@ -540,6 +541,70 @@ fn propose_role(
         out["next"].as_str().unwrap_or("")
     );
     Ok(Outcome::ok(out, text))
+}
+
+// ---------------------------------------------------------------------
+// The theme checks a proposal runs.
+
+/// Where the person's own theme copies live.
+fn own_themes(home: &std::path::Path) -> std::path::PathBuf {
+    home.join("work").join("themes")
+}
+
+/// The theme folder and its theme/ folder (where look.txt is).
+fn theme_folders(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    if dir.join(gp_present::looks::LOOK_FILE).is_file() && !dir.join("theme").is_dir() {
+        (
+            dir.parent()
+                .map_or_else(|| dir.to_owned(), std::path::Path::to_owned),
+            dir.to_owned(),
+        )
+    } else {
+        (dir.to_owned(), dir.join("theme"))
+    }
+}
+
+/// The problems `gp theme look check` reports, as (group, file, message).
+fn problems(o: &Outcome) -> Vec<(String, String, String)> {
+    o.json["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| f["level"] == serde_json::json!("problem"))
+        .map(|f| {
+            (
+                f["group"].as_str().unwrap_or("").to_owned(),
+                f["file"].as_str().unwrap_or("").to_owned(),
+                f["message"].as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// A copy of a folder, file by file (a clone where the disk can).
+pub(crate) fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let name = e.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let p = e.path();
+        if p.is_dir() {
+            copy_tree(&p, &to.join(&name))?;
+        } else {
+            std::fs::copy(&p, to.join(&name))?;
+        }
+    }
+    Ok(())
+}
+
+/// A scratch folder for the theme checks, under the sound proposals.
+fn dir_for_checks(home: &std::path::Path) -> Result<std::path::PathBuf> {
+    let d = store::dir(home).join(".checks");
+    std::fs::create_dir_all(&d).with_context(|| format!("making {}", d.display()))?;
+    Ok(d)
 }
 
 #[cfg(test)]
@@ -590,7 +655,7 @@ mod tests {
         };
         let game = d.path().join("mosshop");
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/mosshop");
-        crate::theme_picture::copy_tree(&repo, &game).unwrap();
+        copy_tree(&repo, &game).unwrap();
         let kit = game.join("themes/kit/kit.toml");
         let mut k = std::fs::read_to_string(&kit)
             .unwrap()

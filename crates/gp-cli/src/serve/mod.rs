@@ -55,7 +55,6 @@ mod next;
 mod overlap;
 mod pages;
 mod pair;
-mod pictures;
 mod play;
 mod point;
 pub(crate) mod pointing;
@@ -107,7 +106,6 @@ const MODULES: &[fn() -> Vec<Route>] = &[
     asks::routes,
     steps::routes,
     runner::routes,
-    pictures::routes,
     sounds::routes,
     sprites::routes,
     jobs::routes,

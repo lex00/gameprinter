@@ -569,7 +569,6 @@ mod tests {
             Some(Kind::Ledger)
         );
         assert_eq!(k("x-src/pose-run/poses/A01.refs.json"), None);
-        assert_eq!(k("x-src/pose-run/poses/characters/hero.toml"), None);
         assert_eq!(k("x-src/elements/proved/tap.jsonl"), None);
         assert_eq!(k("x/package.toml"), None);
         assert_eq!(k("x-src/verdicts.jsonl"), Some(Kind::Verdict));

@@ -1124,10 +1124,7 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
             s.rebuild.as_ref(),
             req.param("id"),
         ),
-        // A picture the agent proposes for the person's theme (issue #4).
-        ("GET" | "HEAD", "/picture-card.js") => {
-            page("picture-card.js", "text/javascript; charset=utf-8")
-        }
+        // The look the sound and sprite cards share.
         ("GET" | "HEAD", "/picture-card.css") => {
             page("picture-card.css", "text/css; charset=utf-8")
         }
@@ -2128,44 +2125,6 @@ fn poses_route(
             v["actors"] = pose_actors(&run, &mut v);
             Response::json(&v)
         }
-        // A character's shared words (character-description-in-every-pose):
-        // its template, its description, its look anchor and outline, kept
-        // once for all its poses.
-        ("GET" | "HEAD", ["characters"]) => {
-            Response::json(&json!({"characters": pose::characters(&run)}))
-        }
-        ("GET" | "HEAD", ["characters", name]) => match pose::read_character(&run, name) {
-            Some(c) => Response::json(&json!(c)),
-            None => Response::error(404, &format!("no character {name} is kept")),
-        },
-        ("POST", ["characters", name]) => {
-            let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-            let had = pose::read_character(&run, name).unwrap_or_default();
-            let text = |k: &str, was: &str| v[k].as_str().unwrap_or(was).to_owned();
-            let c = pose::Character {
-                name: (*name).to_owned(),
-                template: text("template", &had.template),
-                description: text("description", &had.description),
-                look_line: text("look_line", &had.look_line),
-                look: if v.get("look").is_some() {
-                    v["look"]
-                        .as_str()
-                        .filter(|l| !l.is_empty())
-                        .map(str::to_owned)
-                } else {
-                    had.look
-                },
-                outline: if v.get("outline").is_some() {
-                    v["outline"].as_bool()
-                } else {
-                    had.outline
-                },
-            };
-            match pose::write_character(&run, &c) {
-                Ok(()) => Response::json(&json!(c)),
-                Err(e) => Response::error(409, &e),
-            }
-        }
         // The theme's prompt layers (GitHub issue 95; gp_mcp::layers): the
         // PROMPTS list, a layer saved for every pose that uses it, a draft
         // kept or dropped, older words brought back. None of them makes a
@@ -2212,23 +2171,6 @@ fn poses_route(
             // own wording of that part, and the draft is dropped.
             let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
             match gp_mcp::layers::keep_draft_for(&run, cell, v["key"].as_str().unwrap_or("")) {
-                Ok(_) => Response::json(&show(cell)),
-                Err(e) => Response::error(409, &e),
-            }
-        }
-        ("POST", [cell, "line"]) => {
-            // The pose's own words, the one part of a character's pose
-            // edited per pose.
-            let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-            let had = pose::read(&run, cell)
-                .map(|r| r.character)
-                .unwrap_or_default();
-            match pose::set_pose_line(
-                &run,
-                cell,
-                v["character"].as_str().unwrap_or(&had),
-                v["pose_line"].as_str().unwrap_or(""),
-            ) {
                 Ok(_) => Response::json(&show(cell)),
                 Err(e) => Response::error(409, &e),
             }
@@ -2347,14 +2289,12 @@ fn poses_route(
                 .flatten()
                 .filter_map(|m| m.as_str().map(str::to_owned))
                 .collect();
-            // A character's pose sends its pose line alone; its prompt is
-            // made of its character's words and that line.
             // A pose composed from the theme's layers sends its own parts
             // (its pose sentence and additions), and `try` names a layer
             // whose draft this one call composes with.
             let layered = gp_mcp::layers::of(&run, cell).is_some();
-            let words = match v["pose_line"].as_str() {
-                _ if layered => Words::Own {
+            let words = if layered {
+                Words::Own {
                     pose: v["pose"].as_str().map(str::to_owned),
                     extra: v["extra"].as_str().map(str::to_owned),
                     prompt: v["prompt"].as_str().map(str::to_owned),
@@ -2362,19 +2302,9 @@ fn poses_route(
                         .as_str()
                         .filter(|k| !k.is_empty())
                         .map(str::to_owned),
-                },
-                Some(l) => Words::PoseLine(
-                    v["character"].as_str().map_or_else(
-                        || {
-                            pose::read(&run, cell)
-                                .map(|r| r.character)
-                                .unwrap_or_default()
-                        },
-                        str::to_owned,
-                    ),
-                    l.to_owned(),
-                ),
-                None => Words::Prompt(v["prompt"].as_str().unwrap_or("").to_owned()),
+                }
+            } else {
+                Words::Prompt(v["prompt"].as_str().unwrap_or("").to_owned())
             };
             // What made the call, for its candidate's line: gp theme pose
             // make says `make` (GitHub issue 177).
@@ -3768,13 +3698,8 @@ fn pose_settings(run: &Path, cell: &str) -> PoseRefs {
         }
     };
     // A look taken off this pose (`false`) stays off, its character's
-    // anchor or not: a look removed in the editor came back. A character's
-    // pose sends its character's look anchor and outline choice where it
-    // sets none of its own (character-description-in-every-pose).
+    // anchor or not: a look removed in the editor came back.
     out.look = gp_mcp::pose::look_of(run, cell);
-    if let Some(c) = gp_mcp::pose::character_of(run, cell) {
-        out.outline = out.outline.or(c.outline);
-    }
     out
 }
 
@@ -4308,7 +4233,6 @@ fn run_model(run: &Path) -> String {
 /// line (the character's name and the line).
 enum Words {
     Prompt(String),
-    PoseLine(String, String),
     /// A layered pose's GENERATE: its own parts where given, a whole
     /// prompt where the page sent one, and the layer whose draft is tried.
     Own {
@@ -4471,9 +4395,6 @@ fn pose_generate(
     match words {
         Words::Prompt(p) => {
             pose::set_prompt(run, cell, p)?;
-        }
-        Words::PoseLine(c, l) => {
-            pose::set_pose_line(run, cell, c, l)?;
         }
         Words::Own {
             pose: sentence,
@@ -7081,24 +7002,22 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let srv = server(d.path());
         let run = pose::run_dir(&srv.paths.home, "mosshop", "chalk");
-        let (st, v) = post(
-            &srv,
-            "/api/poses/characters/miner?look=chalk",
-            json!({
-                "template": "Redraw @orig painted.\n{description}",
-                "description": "He is a miner.",
-                "look_line": "Match @look's lighting.",
-                "look": "R01",
-            }),
-        );
-        assert_eq!(st, 200, "{v}");
+        miner_looks_like(&run, "R01");
         for cell in ["R01", "R02", "R03"] {
-            let (st, v) = post(
-                &srv,
-                &format!("/api/poses/{cell}/line?look=chalk"),
-                json!({"character": "miner", "pose_line": "Pose: standing."}),
-            );
-            assert_eq!(st, 200, "{v}");
+            pose::write(
+                &run,
+                &pose::Record {
+                    cell: cell.into(),
+                    prompt: "Pose: standing.".into(),
+                    layers: Some(gp_mcp::layers::PoseLayers {
+                        character: "miner".into(),
+                        pose: "Pose: standing.".into(),
+                        ..gp_mcp::layers::PoseLayers::default()
+                    }),
+                    ..pose::Record::default()
+                },
+            )
+            .unwrap();
         }
         let (_, b) = get(&srv, "/api/poses/R01?look=chalk");
         let shown: Value = serde_json::from_str(&b).unwrap();
@@ -7107,10 +7026,11 @@ pub(crate) mod tests {
         let other: Value = serde_json::from_str(&b).unwrap();
         assert_eq!(other["anchor_of"], json!([]));
 
+        let before = pose::read(&run, "R01");
         let (st, v) = post(
             &srv,
             "/api/poses/R01/generate?look=chalk",
-            json!({"pose_line": "Pose: waving."}),
+            json!({"pose": "Pose: waving."}),
         );
         assert_eq!(st, 409, "{v}");
         let said = v.to_string();
@@ -7119,9 +7039,9 @@ pub(crate) mod tests {
             "{said}"
         );
         assert_eq!(
-            pose::read(&run, "R01").unwrap().pose_line,
-            "Pose: standing.",
-            "a refused GENERATE kept its words"
+            pose::read(&run, "R01"),
+            before,
+            "a refused GENERATE kept none of its words"
         );
         assert!(!making_path(&run, "R01").exists());
 
@@ -7129,112 +7049,36 @@ pub(crate) mod tests {
         let (st, v) = post(
             &srv,
             "/api/poses/R01/generate?look=chalk",
-            json!({"pose_line": "Pose: waving.", "anchor": true}),
+            json!({"pose": "Pose: waving.", "anchor": true}),
         );
         assert_eq!(st, 409, "{v}");
         let said = v.to_string();
-        assert!(
-            said.contains("enhance.json") && !said.contains("look anchor"),
-            "{said}"
-        );
+        assert!(!said.contains("look anchor"), "{said}");
         // A follower's GENERATE asks for no such word.
         let (st, v) = post(
             &srv,
             "/api/poses/R02/generate?look=chalk",
-            json!({"pose_line": "Pose: digging."}),
+            json!({"pose": "Pose: digging."}),
         );
         assert_eq!(st, 409, "{v}");
         let said = v.to_string();
-        assert!(
-            said.contains("enhance.json") && !said.contains("look anchor"),
-            "{said}"
-        );
+        assert!(!said.contains("look anchor"), "{said}");
     }
 
-    /// A character's poses (character-description-in-every-pose): two poses
-    /// of one character send prompts the same but for their pose line, a
-    /// new description changes both, the look anchor goes with every pose
-    /// but its own, and a whole prompt that drops the description is
-    /// refused.
-    #[test]
-    fn a_characters_poses_share_every_word_but_their_pose_line() {
-        let d = tempfile::tempdir().unwrap();
-        let srv = server(d.path());
-        let (st, v) = post(
-            &srv,
-            "/api/poses/characters/miner?look=chalk",
-            json!({
-                "template": "@orig is 8-bit art; redraw it painted.\n{description}\nKeep @orig's proportions.",
-                "description": "He is a miner: a yellow helmet, a grey beard, red cheeks.",
-                "look_line": "Match @look's lighting.",
-                "look": "R01",
-            }),
-        );
-        assert_eq!(st, 200, "{v}");
-        for (cell, line) in [("R01", "Pose: standing."), ("R02", "Pose: digging.")] {
-            let (st, v) = post(
-                &srv,
-                &format!("/api/poses/{cell}/line?look=chalk"),
-                json!({"character": "miner", "pose_line": line}),
-            );
-            assert_eq!(st, 200, "{v}");
-        }
-        let prompt = |cell: &str| -> String {
-            let (_, b) = get(&srv, &format!("/api/poses/{cell}?look=chalk"));
-            let v: Value = serde_json::from_str(&b).unwrap();
-            v["prompt"].as_str().unwrap().to_owned()
+    /// A made-up theme's prompt layers keeping one character, the miner,
+    /// whose look pose is `look`.
+    fn miner_looks_like(run: &Path, look: &str) {
+        let words = gp_mcp::layers::Words {
+            name: "miner".into(),
+            description: "He is a miner.".into(),
+            look: look.into(),
+            ..gp_mcp::layers::Words::default()
         };
-        let (one, two) = (prompt("R01"), prompt("R02"));
-        assert_eq!(
-            one,
-            "@orig is 8-bit art; redraw it painted.\nHe is a miner: a yellow helmet, a grey beard, red cheeks.\nKeep @orig's proportions.\nPose: standing."
-        );
-        // The same words, but for the pose line and the @look line the
-        // anchor doesn't send.
-        assert_eq!(
-            two,
-            one.replace("Pose: standing.", "Match @look's lighting.\nPose: digging.")
-        );
-        // What the call sends is the same prompt.
-        let run = gp_mcp::pose::run_dir(&srv.paths.home, "mosshop", "chalk");
-        assert_eq!(gp_mcp::pose::next_prompt(&run, "R02").unwrap(), two);
-
-        // One new description, both poses.
-        let (st, v) = post(
-            &srv,
-            "/api/poses/characters/miner?look=chalk",
-            json!({"description": "He is a miner: a blue helmet, a grey beard, red cheeks."}),
-        );
-        assert_eq!(st, 200, "{v}");
-        for (cell, was) in [("R01", &one), ("R02", &two)] {
-            assert_eq!(
-                prompt(cell),
-                was.replace("a yellow helmet", "a blue helmet"),
-                "{cell}"
-            );
-        }
-        // A whole prompt that drops the description is refused, and the
-        // pose keeps its words.
-        let (st, v) = post(
-            &srv,
-            "/api/poses/R02/generate?look=chalk",
-            json!({"prompt": "@orig is 8-bit art; redraw it painted.\nHe is a miner.\nKeep @orig's proportions.\nMatch @look's lighting.\nPose: digging."}),
-        );
-        assert_eq!(st, 409, "{v}");
-        assert!(v.to_string().contains("drops a line"), "{v}");
-        assert!(prompt("R02").contains("a blue helmet"));
-        // One that keeps it takes its other lines as the pose line.
-        let (st, v) = post(
-            &srv,
-            "/api/poses/R02/generate?look=chalk",
-            json!({"prompt": prompt("R02").replace("Pose: digging.", "Pose: digging, angry.")}),
-        );
-        assert_eq!(st, 409, "{v}");
-        assert!(v.to_string().contains("enhance.json"), "{v}");
-        assert_eq!(
-            gp_mcp::pose::read(&run, "R02").unwrap().pose_line,
-            "Pose: digging, angry."
-        );
+        let l = gp_mcp::layers::Layers {
+            characters: [("miner".to_owned(), words)].into(),
+            ..gp_mcp::layers::Layers::default()
+        };
+        gp_mcp::layers::write(run, &l).unwrap();
     }
 
     /// A made-up theme's run for the pose tests: R01 with a picked result
@@ -7551,20 +7395,18 @@ pub(crate) mod tests {
     fn a_look_taken_off_a_characters_pose_stays_off() {
         let d = tempfile::tempdir().unwrap();
         let srv = server(d.path());
-        pose_run(&srv, d.path(), true);
-        let (st, v) = post(
-            &srv,
-            "/api/poses/characters/baker?look=chalk",
-            json!({"template": "Redraw @orig in chalk.", "description": "He is a baker.",
-                   "look_line": "Match @look's shading.", "look": "R01"}),
-        );
-        assert_eq!(st, 200, "{v}");
-        let (st, v) = post(
-            &srv,
-            "/api/poses/R02/line?look=chalk",
-            json!({"character": "baker", "pose_line": "Pose: kneading."}),
-        );
-        assert_eq!(st, 200, "{v}");
+        let run = pose_run(&srv, d.path(), true);
+        miner_looks_like(&run, "R01");
+        let mut r = gp_mcp::pose::read(&run, "R02").unwrap_or_default();
+        r.cell = "R02".into();
+        r.layers = Some(gp_mcp::layers::PoseLayers {
+            character: "miner".into(),
+            ..gp_mcp::layers::PoseLayers::default()
+        });
+        gp_mcp::pose::write(&run, &r).unwrap();
+        let (st, b) = get(&srv, "/api/poses/R02?look=chalk");
+        assert_eq!(st, 200, "{b}");
+        let v: Value = serde_json::from_str(&b).unwrap();
         assert_eq!(v["look"], "R01");
         let (_, v) = post(
             &srv,

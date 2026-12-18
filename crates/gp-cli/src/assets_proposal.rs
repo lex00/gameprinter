@@ -1,6 +1,6 @@
 //! `gp assets proposal`: the person's answer, from a terminal, to a sprite
 //! edit the agent proposed with `assets_edit` (issue #4), as `gp theme
-//! sound` and `gp theme picture` are for sounds and pictures. The page's
+//! sound` is for sounds. The page's
 //! card (mechanic/sprite-card.js, gp serve's `/api/sprites` routes) does
 //! the same. The proposal stays in the copy's art history and the answer
 //! is written there with the person as who decided

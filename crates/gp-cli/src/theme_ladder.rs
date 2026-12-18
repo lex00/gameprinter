@@ -246,7 +246,6 @@ fn look(g: &str, t: &str, cat: &Cat) -> Stage {
     let mut left: Vec<(String, &str, Option<String>)> = Vec::new();
     for (name, cells) in &chars {
         let mut anchors: BTreeSet<String> = BTreeSet::new();
-        anchors.extend(pose::read_character(run, name).and_then(|c| c.look));
         anchors.extend(cells.iter().filter_map(|c| pose::look_of(run, c)));
         if anchors.is_empty() && cells.len() == 1 {
             anchors.insert(cells[0].to_owned());

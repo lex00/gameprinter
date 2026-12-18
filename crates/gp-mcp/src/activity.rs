@@ -265,23 +265,11 @@ const PHRASES: &[(&str, &str, &str)] = &[
     ("mechanic screen", "show", "you something on the screen"),
     // Themes.
     ("theme generate", "make", "the theme's pictures"),
-    (
-        "theme cast",
-        "make",
-        "the theme's rooms, items and characters",
-    ),
-    ("theme character", "make", "a character's pictures"),
     ("theme check", "check", "the theme"),
     ("theme look check", "check", "the theme"),
     ("theme look new", "start", "a new theme"),
     ("theme look cut", "cut", "a returned picture to size"),
     ("theme look stage", "place", "the theme on your page"),
-    (
-        "theme steps start",
-        "start",
-        "a sprite's steps as cards on your page",
-    ),
-    ("theme steps run", "run", "a step you said yes to"),
     ("theme look scene", "paint", "a scene of the theme"),
     (
         "theme look take",
@@ -293,12 +281,6 @@ const PHRASES: &[(&str, &str, &str)] = &[
         "find",
         "where a clip draws the pictures",
     ),
-    (
-        "theme picture propose",
-        "propose",
-        "a new picture for your theme",
-    ),
-    ("theme picture list", "read", "your answers on its pictures"),
     ("theme kit", "write", "the game's theme kit"),
     ("theme fit", "fit", "the pictures to the game"),
     ("theme sheet", "write", "the prompts for the pictures"),

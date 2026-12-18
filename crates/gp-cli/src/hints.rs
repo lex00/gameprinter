@@ -678,12 +678,6 @@ pub const ROWS: &[Row] = &[
         "the theme in the page's menu: a look on the page, then gp theme look stage ID --game GAME --off",
     ),
     r(
-        "theme steps start",
-        &THEME,
-        6,
-        "the first step's card on the person's page: each YES runs its step and puts up the next",
-    ),
-    r(
         "theme look cut",
         &THEME,
         7,
@@ -695,31 +689,6 @@ pub const ROWS: &[Row] = &[
         7,
         "gp theme look play THEME --game GAME --shots DIR --against Original (step 8)",
     ),
-    r(
-        "theme picture propose",
-        &THEME,
-        7,
-        "the person's ACCEPT or REJECT on the page; gp theme picture list reads it",
-    ),
-    r(
-        "theme picture list",
-        &THEME,
-        7,
-        "after an ACCEPT, gp theme look check again",
-    ),
-    r(
-        "theme picture accept",
-        &THEME,
-        7,
-        "gp theme look check again",
-    ),
-    r(
-        "theme picture reject",
-        &THEME,
-        7,
-        "read what the person wrote and propose again",
-    ),
-    r("theme picture undo", &THEME, 7, "gp theme look check again"),
     // A new character's poses.
     steps(
         "theme pose make",

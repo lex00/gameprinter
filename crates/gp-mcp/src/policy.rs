@@ -344,8 +344,6 @@ pub fn reads(row: &Row, given: &dyn Fn(&str) -> bool) -> bool {
 /// Arguments that count something: given as 0 they are not given.
 const COUNTS: &[&str] = &["agents"];
 
-/// Only the person decides a picture the agent proposes for their theme.
-const PERSON_DECIDES: &str = "only the person decides a proposed picture, with ACCEPT, REJECT or PUT THE OLD ONE BACK on their page. Propose with theme picture propose, wait with next (wait_s) until waits_for_yes shows it answered, and read their answer with theme picture list.";
 /// Only the person decides a sound change the agent proposes for their copy.
 const PERSON_DECIDES_SOUND: &str = "only the person decides a proposed sound change, with ACCEPT, REJECT or PUT THE OLD ONE BACK on their page. Propose with sound_edit (or theme sound propose), wait with next (wait_s) until waits_for_yes shows it answered, and read their answer with theme sound list.";
 /// Only the person decides a sprite edit the agent proposes for their copy.
@@ -474,7 +472,6 @@ pub const TABLE: &[Row] = &[
     r("template served", J, Read),
     // Copies a picture and its record into the run's approved/ folder.
     r("theme approve", J, Write),
-    r("theme cast", J, Rule::Ask(Ask::Spend, DRY_RUN)),
     // Reads what theme element check and theme pose recipe-check read
     // (the theme's art.txt, made-from.txt, pictures and element records,
     // and the poses' records in the run folder) and runs the records'
@@ -482,7 +479,6 @@ pub const TABLE: &[Row] = &[
     // no process, and writes nothing. A script record's proof
     // (elements/proved) is read and its files hashed, which runs nothing.
     r("theme catalogue", J, Read),
-    r("theme character", J, Rule::Ask(Ask::Spend, DRY_RUN)),
     r("theme check", J, Read),
     // With --write adds adopted records (new files only, never over one
     // that is there) to the theme's source folder in the games checkout,
@@ -639,7 +635,6 @@ pub const TABLE: &[Row] = &[
     // the games checkout: a verdict whose judge is the person, written as
     // they gave it.
     r("theme pending say", J, Write),
-    r("theme picture accept", J, Rule::Refuse(PERSON_DECIDES)),
     // Writes a candidate's picture and gp-edit.json into the home's work
     // area (picture-edits/); with --open it starts the person's pixel
     // editor on it, when installed. No call, nothing in the theme.
@@ -648,14 +643,12 @@ pub const TABLE: &[Row] = &[
     // candidate (the pose's run, or the element's candidates in the
     // theme's source folder) with no call; nothing is approved.
     r("theme picture edited", J, Write),
-    r("theme picture list", J, Read),
     // With --write adds a request for changes to the pose's marks file in
     // its run; the next call's words take it in. No call.
     r("theme picture mark", J, Write),
     // With --write keeps a moved and scaled candidate (a pose's new line,
     // an element's nudge) with no call; nothing is approved.
     r("theme picture nudge", J, Write),
-    r("theme picture propose", J, Read),
     // A picture made again from its record is a paid call (GitHub issue
     // 179): asked first, after its dry run's cost.
     r(
@@ -663,8 +656,6 @@ pub const TABLE: &[Row] = &[
         J,
         Rule::Ask(Ask::Spend, DRY_RUN),
     ),
-    r("theme picture reject", J, Rule::Refuse(PERSON_DECIDES)),
-    r("theme picture undo", J, Rule::Refuse(PERSON_DECIDES)),
     // With --write keeps a PNG given as a new candidate with no call;
     // nothing is approved.
     r("theme picture upload", J, Write),
@@ -774,7 +765,6 @@ pub const TABLE: &[Row] = &[
     // another scale (GitHub issue 228).
     r("theme refit", J, Write),
     r("theme room draft", J, Write),
-    r("theme scenery", J, Rule::Ask(Ask::Spend, DRY_RUN)),
     r("theme schema", D, Read),
     r("theme sheet", J, Write),
     r("theme sound accept", J, Rule::Refuse(PERSON_DECIDES_SOUND)),
@@ -785,8 +775,6 @@ pub const TABLE: &[Row] = &[
     // A step's YES on the page runs it (theme-enhance-hand-steps-cards);
     // one called by an agent asks the same yes, and refuses a step whose
     // own card has none.
-    r("theme steps run", J, Rule::Ask(Ask::Spend, &[])),
-    r("theme steps start", J, Write),
     r("theme style list", J, Read),
     r("theme style new", J, Write),
     r("theme style show", J, Read),
@@ -1611,8 +1599,6 @@ mod tests {
             "theme element generate",
             "theme pose make",
             "theme pose edit",
-            "theme scenery",
-            "theme steps run",
         ] {
             assert_eq!(
                 decide(row(p).unwrap(), &given(&[]), &[]),
@@ -1713,37 +1699,6 @@ mod tests {
             decide(play, &given(&["background", "port"]), &port),
             Decision::Refused(_)
         ));
-    }
-
-    #[test]
-    fn a_proposed_picture_is_proposed_freely_and_decided_only_by_the_person() {
-        // Proposing writes only a pending file in the home's work area,
-        // and listing reads the answers: both run at once.
-        for p in ["theme picture propose", "theme picture list"] {
-            assert_eq!(
-                decide(row(p).unwrap(), &given(&[]), &[]),
-                Decision::Run { writes: false },
-                "{p}"
-            );
-        }
-        // Applying is the person's ACCEPT on the page, never the agent's.
-        for p in [
-            "theme picture accept",
-            "theme picture reject",
-            "theme picture undo",
-        ] {
-            match decide(row(p).unwrap(), &given(&[]), &[]) {
-                Decision::Refused(why) => {
-                    assert!(why.contains("only the person decides"), "{p}: {why}")
-                }
-                d => panic!("{p} isn't refused: {d:?}"),
-            }
-            // A yes from the conversation doesn't change it.
-            assert!(matches!(
-                decide(row(p).unwrap(), &given(&["words"]), &[]),
-                Decision::Refused(_)
-            ));
-        }
     }
 
     #[test]

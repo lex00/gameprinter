@@ -458,12 +458,10 @@ function drawParts(v, img, box) {
   box.append(c, says);
 }
 
-/** The whole prompt the box stands for: a character's pose's box holds its
- *  pose line alone, after the character's shared words. */
+/** The whole prompt the box stands for. */
 function wholePrompt() {
   if (shown?.layered) return layers.composedNow(shown);
-  const box = $("pose-prompt").value;
-  return shown?.character_record ? `${shown.shared ?? ""}\n${box}` : box;
+  return $("pose-prompt").value;
 }
 
 /** Says, before GENERATE, a reference the prompt names and the call
@@ -604,14 +602,8 @@ function render(v) {
   origWhy.hidden = !!v.original || !v.original_why;
   drawFigureBox(v);
   const p = $("pose-prompt");
-  // A character's pose (character-description-in-every-pose): its shared
-  // words are its character's, shown here and not edited per pose; the box
-  // holds its own pose line alone, and the description is changed once for
-  // every pose of the character.
-  const ch = v.character_record;
-  sharedBox(v);
   castBox(v);
-  const serverWords = (ch ? v.pose_line : v.prompt) ?? "";
+  const serverWords = v.prompt ?? "";
   const edited = boxCell === v.cell && p.value !== boxServer && !v.approved;
   if (!edited) p.value = serverWords;
   if (boxCell !== v.cell) fitted = null;
@@ -642,9 +634,7 @@ function render(v) {
     approvedWords(v);
     sharedMarks(v);
   }
-  p.closest("label").firstChild.textContent = ch
-    ? `THIS POSE'S OWN LINE (the rest is ${ch.name}'s, the same in every pose)`
-    : "THE WHOLE PROMPT THIS POSE'S NEXT CALL SENDS";
+  p.closest("label").firstChild.textContent = "THE WHOLE PROMPT THIS POSE'S NEXT CALL SENDS";
   // A locked pose's prompt stays selectable and copyable, only not
   // editable (owner 2026-11-29: copy a prompt from a locked one).
   p.disabled = false;
@@ -1114,7 +1104,7 @@ function boxSays() {
   // shut line of a whole prompt's box.
   if ($("pose-bands-length")) $("pose-bands-length").textContent = len.textContent;
   const name = $("pose-box-fold")?.querySelector(".name");
-  if (name) name.textContent = `${shown?.character_record ? "THIS POSE'S OWN LINE" : "THE WHOLE PROMPT"} · ${num(n)} characters`;
+  if (name) name.textContent = `THE WHOLE PROMPT · ${num(n)} characters`;
   paidCounts();
 }
 
@@ -1298,48 +1288,6 @@ function castBox(v) {
   gl.append("BACKGROUND (cut away after): ", g);
   foot.append(gl);
   fold.append(foot);
-}
-
-/** A character's shared words for the pose shown: read-only, and its
- *  description, saved once for all the character's poses. Hidden for a
- *  pose of no character. */
-function sharedBox(v) {
-  let box = $("pose-shared");
-  if (!box) {
-    box = document.createElement("div");
-    box.id = "pose-shared";
-    const pre = document.createElement("pre");
-    pre.id = "pose-shared-words";
-    const d = document.createElement("textarea");
-    d.id = "pose-description";
-    d.className = "field prose";
-    for (const k of ["keydown", "keyup", "keypress"]) d.addEventListener(k, (ev) => ev.stopPropagation());
-    const save = document.createElement("button");
-    save.type = "button";
-    save.id = "pose-description-save";
-    save.className = "btn primary";
-    save.title = "Keeps this description for the character: every pose of the character sends it at its next call. No call is made";
-    save.addEventListener("click", async () => {
-      const name = shown?.character_record?.name;
-      if (!name) return;
-      const r = await fetch(api(`/characters/${encodeURIComponent(name)}`), {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ description: $("pose-description").value }),
-      });
-      const w = await r.json().catch(() => ({}));
-      $("pose-making").textContent = r.ok ? `${name}'s description saved: every pose of his sends it` : (w.error ?? `${r.status}`);
-      if (r.ok && open) render(await fetchPose(open));
-    });
-    box.append(pre, d, save);
-    $("pose-box").before(box);
-  }
-  const ch = v.character_record;
-  box.hidden = !ch;
-  if (!ch) return;
-  $("pose-shared-words").textContent = `${ch.name.toUpperCase()}'S WORDS, SENT BY EVERY POSE OF HIS:\n${v.shared ?? ""}`;
-  const d = $("pose-description");
-  if (document.activeElement !== d) d.value = ch.description ?? "";
-  $("pose-description-save").textContent = `SAVE THE DESCRIPTION FOR ALL ${ch.name.toUpperCase()}'S POSES`;
 }
 
 /** Runs `go(extra)` with what a GENERATE's body needs besides its words.
@@ -1527,11 +1475,7 @@ $("pose-generate").addEventListener("click", async () => {
   if (!open) return;
   const models = ticked();
   if (!models.length) { $("pose-making").textContent = "tick at least one model"; return; }
-  const words = shown?.layered
-    ? layers.generateBody()
-    : shown?.character_record
-      ? { character: shown.character_record.name, pose_line: $("pose-prompt").value }
-      : { prompt: $("pose-prompt").value };
+  const words = shown?.layered ? layers.generateBody() : { prompt: $("pose-prompt").value };
   whenSure(async (extra) => {
     const v = await post("generate", { ...words, models, ...extra });
     if (v) { render(v); void list(); void follow(open); }

@@ -1818,10 +1818,6 @@ pub fn says(n: &New) -> String {
                 "Let {who} work on the clips{of} the tools are stuck on. Each one is a Claude session that costs money on your account while it runs, up to an hour each."
             )
         }
-        // A plan's run pays for many pictures: its own words stay.
-        "theme cast" | "theme character" => format!(
-            "Pay an image service (Runway) to draw the pictures for a theme{of}. The pictures are made from our own words, never the game's art."
-        ),
         // What it pays for, so two cards for two pictures read apart.
         "theme generate" => {
             let (what, model) = pays_for(n);

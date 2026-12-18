@@ -1,5 +1,5 @@
-/* A picture the agent proposes (picture-card.js): the card in the asks
-   on every tab, and the list on THEMES. */
+/* The look of the cards of a sound change and a sprite edit the agent
+   proposes (sound-card.js, sprite-card.js), in the asks on every tab. */
 .pic-card { display: flex; gap: 8px 12px; align-items: baseline; flex-wrap: wrap; border: 2px solid var(--nes-28); padding: 6px 10px; font-size: 13px; min-width: 0; }
 .pic-list .pic-card { margin: 6px 0; border-color: var(--nes-2d); }
 .pic-card .ask-head { color: var(--nes-28); font-weight: 700; }

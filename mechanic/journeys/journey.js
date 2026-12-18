@@ -8,7 +8,6 @@
 // agent. A step with no tool yet says so. Nothing here publishes or
 // deletes: the share step shows what to send, and sends nothing.
 
-import { pictureCard, picturesSection } from "../picture-card.js";
 import { soundCard } from "../sound-card.js";
 import { spriteCard } from "../sprite-card.js";
 
@@ -61,8 +60,6 @@ export function mountJourney(box, kind, name, nav) {
   // Words the person is typing, kept across redraws.
   const typed = new Map();
   const errors = new Map();
-  // The pictures list is kept across redraws: it draws itself.
-  let pictures = null;
   // The moment shown beside the original, kept across redraws.
   let moment = 0;
 
@@ -251,11 +248,9 @@ export function mountJourney(box, kind, name, nav) {
         break;
       }
       case "T5": {
-        b.append(el("p", "", "Play it and tell your agent which pictures to change. A new picture shows as a card with the one you have beside it, and nothing changes until you press ACCEPT."));
+        b.append(el("p", "", "Play it and tell your agent which pictures to change."));
         b.append(beside(f));
         b.append(say("Make the hero's hat bigger."));
-        pictures ??= picturesSection();
-        b.append(pictures);
         b.append(doneButton("pictures", "READY TO SHARE", "You like your theme as it is: on to sharing it"));
         break;
       }
@@ -476,18 +471,14 @@ export function mountJourney(box, kind, name, nav) {
   // -------------------------------------------------------------------
 
   /** The cards of what waits for the person: the agent's asks (YES, NO)
-   * and the pictures, sound changes and sprite edits it proposes
+   * and the sound changes and sprite edits it proposes
    * (ACCEPT, REJECT). */
   function asks() {
     const d = el("div");
     d.id = "asks";
     d.setAttribute("aria-live", "polite");
-    const list = (v.answer.waits_for_yes ?? []).filter((y) => y.id && (!["picture", "sound", "sprite"].includes(y.what) || y.state !== "open" || ((y.picture ?? y.sound ?? y.sprite)?.place ?? 1) === 1));
+    const list = (v.answer.waits_for_yes ?? []).filter((y) => y.id && (!["sound", "sprite"].includes(y.what) || y.state !== "open" || ((y.sound ?? y.sprite)?.place ?? 1) === 1));
     for (const y of list) {
-      if (y.what === "picture" && y.picture) {
-        if (y.state === "open") d.append(pictureCard(y.picture, () => { drawn = ""; void load(); }));
-        continue;
-      }
       if (y.what === "sound" && y.sound) {
         if (y.state === "open") d.append(soundCard(y.sound, () => { drawn = ""; void load(); }));
         continue;

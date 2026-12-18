@@ -32,7 +32,7 @@ use anyhow::{Result, bail};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::next::{Act, Answer, Running, StageId, Step, VERSION, Who, Yes, step};
+use crate::next::{Act, Answer, Running, StageId, Step, VERSION, Who, step};
 
 /// The public page that plays a published game and its published themes
 /// (docs/web.md: `/p?g=NS/NAME&c=NS/THEME`).
@@ -590,9 +590,8 @@ pub(crate) enum Facts {
 /// What every answer carries besides the journey's own facts.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Around {
-    /// The agent's asks and the picture proposals, as crate::next reads them.
+    /// The agent's asks, as crate::next reads them.
     pub asks: Vec<Value>,
-    pub pictures: Vec<Value>,
     /// The sound changes the agent proposes for this copy
     /// (gp_mcp::sound_proposal::for_next).
     pub sounds: Vec<Value>,
@@ -768,9 +767,9 @@ fn gather_with(paths: &gp_evidence::Paths, all: &[Copy], c: &Copy, rom: bool) ->
     }
 }
 
-/// The asks, pictures, sound changes and calls running, as crate::next
-/// reads them; the pictures and a role's sounds only for this theme, the
-/// song changes only for this new game.
+/// The asks, sound changes and calls running, as crate::next reads
+/// them; a role's sounds only for this theme, the song changes only for
+/// this new game.
 pub(crate) fn around(home: &Path, c: &Copy) -> Around {
     let here = c.dir.canonicalize().unwrap_or_else(|_| c.dir.clone());
     let same = |p: &Value| {
@@ -786,14 +785,6 @@ pub(crate) fn around(home: &Path, c: &Copy) -> Around {
     let by_page = |r: &Value| r["by"] == json!("page");
     Around {
         asks: gp_mcp::asks::pending(home),
-        pictures: if c.kind == Kind::Theme {
-            crate::theme_picture::for_next(home)
-                .into_iter()
-                .filter(same)
-                .collect()
-        } else {
-            Vec::new()
-        },
         sounds: if c.kind == Kind::New {
             gp_mcp::sound_proposal::for_next(home)
                 .into_iter()
@@ -1047,17 +1038,17 @@ fn theme_answer(f: &ThemeFacts) -> (u8, String, Vec<Step>) {
             steps.push(
                 step(
                     Who::Person,
-                    "Play it and tell your agent which pictures to change. A new picture shows here as a card with ACCEPT and REJECT. When you like it, press READY TO SHARE.",
+                    "Play it and tell your agent which pictures to change. When you like it, press READY TO SHARE.",
                 )
                 .page("READY TO SHARE"),
             );
             steps.push(
                 step(
                     Who::Agent,
-                    "Your agent can propose a new picture for anything the person wants changed.",
+                    "Your agent can make a new picture for anything the person wants changed.",
                 )
                 .cli(format!(
-                    "gp theme generate, gp theme look cut or gp theme fit {g} for the new picture, then gp theme picture propose {dir} --game {g} --picture ART --png FILE --why WORDS"
+                    "gp theme generate, gp theme look cut or gp theme fit {g} for the new picture"
                 )),
             );
         }
@@ -1227,37 +1218,6 @@ pub(crate) fn answer(facts: &Facts, ar: &Around) -> Answer {
         if a["state"] == json!("open") {
             first.push(step(Who::Person, press));
         }
-    }
-    for p in &ar.pictures {
-        let s = |k: &str| p[k].as_str().map(str::to_owned);
-        let state = s("state").unwrap_or_default();
-        let pic = s("picture").unwrap_or_default();
-        let says = match state.as_str() {
-            "open" => format!("A new {pic}: {}", s("why").unwrap_or_default()),
-            "accepted" => format!("You accepted the new {pic}."),
-            "rejected" => format!("You rejected the new {pic}."),
-            "undone" => format!("You put the old {pic} back."),
-            _ => format!("The new {pic} wasn't used: the picture changed first."),
-        };
-        if state == "open" && p["place"] == json!(1) {
-            first.push(step(
-                Who::Person,
-                format!(
-                    "Your agent proposes a picture: {says} Press ACCEPT or REJECT on the card."
-                ),
-            ));
-        }
-        waits.push(Yes {
-            what: "picture".into(),
-            says,
-            id: s("id"),
-            state: Some(state),
-            game: s("game"),
-            picture: Some(p.clone()),
-            sound: None,
-            sprite: None,
-            buttons: None,
-        });
     }
     for p in &ar.sounds {
         let (y, st) = crate::next::sound_wait(p);

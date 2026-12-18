@@ -45,6 +45,15 @@ DELETED = [
     "loop hand-out",
     "theme pose land",
     "model gate",
+    "theme character",
+    "theme cast",
+    "theme scenery",
+    "theme steps",
+    "theme picture propose",
+    "theme picture list",
+    "theme picture accept",
+    "theme picture reject",
+    "theme picture undo",
 ]
 
 # Where the words are, from the repo's root.

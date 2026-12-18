@@ -63,9 +63,9 @@ pub struct Record {
     pub picked: String,
     #[serde(default)]
     pub approved: bool,
-    /// The character the pose draws (`poses/characters/NAME.toml`), whose
-    /// shared words its prompt is made of, with its own pose line after
-    /// them (character-description-in-every-pose).
+    /// The character the pose draws, by name, where its `[layers]` name
+    /// none. Its old store of shared words is gone (GitHub issue 213); a
+    /// reader falls back on this name only.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub character: String,
     /// The pose's own words, the one part of a character's pose edited

@@ -437,10 +437,9 @@ pub enum ThemeCmd {
         #[command(subcommand)]
         cmd: crate::theme_look::room_draft::RoomCmd,
     },
-    /// A new picture for the person's own copy of a large-art theme,
-    /// proposed by the agent and accepted or rejected by the person on
-    /// their page: propose one (checked first), list the proposals and the
-    /// person's answers, and the person's accept, reject and undo.
+    /// The picture record's commands: a picture with a record made again
+    /// (regenerate, a paid call), and a candidate changed by hand with no
+    /// call (nudge, upload, edit, edited, mark).
     Picture {
         #[command(subcommand)]
         cmd: crate::theme_picture::PictureCmd,
@@ -452,13 +451,6 @@ pub enum ThemeCmd {
     Sound {
         #[command(subcommand)]
         cmd: crate::theme_sound::SoundCmd,
-    },
-    /// The hand steps of enhancing a sprite of the game's own (look piece,
-    /// generate --enhance, fit --large --conform, look stage), each a card
-    /// on the person's page whose YES runs it and raises the next.
-    Steps {
-        #[command(subcommand)]
-        cmd: crate::theme_steps::StepsCmd,
     },
     /// Style cards (docs/theme-kit.md, "Style cards"): how a theme looks,
     /// apart from any game.
@@ -646,17 +638,6 @@ pub enum ThemeCmd {
     /// no call that would draw a cell the sheets wrote with no pose words:
     /// the dry run exits 1 naming them, and a paid run sends nothing.
     Generate(crate::theme_generate::GenerateArgs),
-    /// A large-art theme's backgrounds and items for an arcade game drawn by
-    /// its board, step by step: the plan of pieces from the game's board
-    /// names, crops of the screens (a piece, never a screen) and the items'
-    /// own pictures, one call a piece by `gp theme generate` in its run
-    /// folder (the estimate, then the calls with --yes), each result cut into
-    /// the theme, a draft of its rules, `gp theme look check` and `gp theme
-    /// look coverage`, shots beside the original, then the pictures staged
-    /// into the games checkout (--into). Its plan and state are in
-    /// RUN/scenery; each run goes on from the first step not done and stops
-    /// where the person or the plan is needed.
-    Scenery(crate::theme_scenery::SceneryArgs),
     /// Keep a picture as a cast member's approved reference: a cell's
     /// enhanced frame (`gp theme generate --enhance`) or a PNG of your own,
     /// copied to approved/NAME.png in the folder that holds the run's
@@ -669,29 +650,6 @@ pub enum ThemeCmd {
     /// Example: gp theme approve rooftop --character walker A07 --run
     /// ~/work/rooftop-chars/run --sheets ~/work/rooftop-chars/sheets
     Approve(crate::theme_approve::ApproveArgs),
-    /// Take each named character from the original's frames to the page,
-    /// one resumable step at a time: the original's piece, its reference
-    /// made alone and approved by the person, its other frames with that
-    /// reference, the fit with its frame checks, the frames they fail made
-    /// again within --budget, the check, the coverage, and the theme on the
-    /// page for the person to judge (docs/theme-kit.md, "A character, step
-    /// by step"). Its state is RUN/characters/NAME/state.json; each run goes
-    /// on from the first step not done. With --plan it makes the named
-    /// characters and items of a cast plan instead (cast.toml, "Casting"),
-    /// each one run of `gp theme generate --enhance` over its cells.
-    ///
-    /// Example: gp theme character rooftop roofer --theme ~/my-theme
-    /// --style chalk --yes --budget 200
-    Character(crate::theme_cast::CharacterArgs),
-    /// Take every cast member the sheets' cells name through `gp theme
-    /// character`'s flow in turn, each stopping only where the person
-    /// decides. With --plan it makes every entry of a cast plan instead
-    /// (cast.toml, docs/theme-kit.md, "Casting") in the owner's order: the
-    /// scenery (each room's pieces), then the items, then the characters,
-    /// each one run of `gp theme generate --enhance` sharing the plan's run
-    /// folder, ledger and budget, stopping at the first that fails.
-    /// `--dry-run` goes no further than each step's estimate.
-    Cast(crate::theme_cast::CastArgs),
     /// Publish a theme version for a game (docs/theme-publishing.md). It
     /// refuses an id a theme the game ships with already has, runs every check
     /// (readability and Style, originality against the game's ROM when it is
@@ -1059,7 +1017,6 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
                 crate::theme_sheet::retry_cmd(out, retry)
             }
         }
-        ThemeCmd::Steps { cmd } => crate::theme_steps::run(cmd, paths),
         ThemeCmd::Style { cmd } => crate::theme_style::run(cmd, paths),
         ThemeCmd::Words { cmd } => crate::theme_frame_words::run(cmd, paths),
         ThemeCmd::Prompts { cmd } => crate::theme_prompts::run(cmd, paths),
@@ -1113,10 +1070,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
             *verdicts,
         ),
         ThemeCmd::Generate(a) => crate::theme_generate::run(a, paths),
-        ThemeCmd::Scenery(a) => crate::theme_scenery::run(a, paths),
         ThemeCmd::Approve(a) => crate::theme_approve::run(a, paths),
-        ThemeCmd::Character(a) => crate::theme_cast::character(a, paths),
-        ThemeCmd::Cast(a) => crate::theme_cast::cast(a, paths),
         ThemeCmd::Publish(a) => crate::theme_publish::publish(a, paths, rec),
         ThemeCmd::Recheck(a) => crate::theme_publish::recheck(a, paths, rec),
         ThemeCmd::Fetch {

@@ -367,12 +367,6 @@ pub(crate) struct Yes {
     pub state: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub game: Option<String>,
-    /// A picture the agent proposes for the person's theme
-    /// (crate::theme_picture), with `what` "picture": the proposal as
-    /// stored, with its place in the queue when open. The page's card
-    /// shows the old and new pictures with ACCEPT and REJECT.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub picture: Option<Value>,
     /// A sound change the agent proposes for the person's copy
     /// (gp_mcp::sound_proposal), with `what` "sound": the proposal as
     /// stored, with its place in the queue when open. The page's card
@@ -409,7 +403,6 @@ pub(crate) fn ask_waits(a: &Value) -> (Yes, String) {
         id: s("id"),
         state: s("state"),
         game: s("game"),
-        picture: None,
         sound: None,
         sprite: None,
         buttons: Some(gp_mcp::asks::buttons_json(a)),
@@ -471,7 +464,6 @@ pub(crate) fn sprite_wait(p: &Value) -> (Yes, Option<Step>) {
             id: s("id"),
             state: Some(state),
             game: None,
-            picture: None,
             sound: None,
             sprite: Some(p.clone()),
             buttons: None,
@@ -543,7 +535,6 @@ pub(crate) fn sound_wait(p: &Value) -> (Yes, Option<Step>) {
             id: s("id"),
             state: Some(state),
             game: None,
-            picture: None,
             sound: Some(p.clone()),
             sprite: None,
             buttons: None,
@@ -820,10 +811,6 @@ pub(crate) struct Facts {
     /// The asks `gp_run` left that wait for the person's yes, and the
     /// yeses not used yet (gp_mcp::asks), of every game.
     pub asks: Vec<Value>,
-    /// The pictures the agent proposes for the person's themes, waiting
-    /// for their answer, and answers the agent hasn't read
-    /// (crate::theme_picture::for_next).
-    pub pictures: Vec<Value>,
     /// The sound changes the agent proposes for the person's copies, the
     /// same way (gp_mcp::sound_proposal::for_next).
     pub sounds: Vec<Value>,
@@ -1252,50 +1239,6 @@ pub(crate) fn answer(f: &Facts) -> Answer {
             }
         });
     }
-    // 2b. A picture the agent proposes for the person's theme: the oldest
-    // open one is the card; an answer the agent hasn't read is its step.
-    for p in &f.pictures {
-        let s = |k: &str| p[k].as_str().map(str::to_owned);
-        let pic = s("picture").unwrap_or_default();
-        let title = s("title").unwrap_or_else(|| "your theme".into());
-        let state = s("state").unwrap_or_default();
-        let says = match state.as_str() {
-            "open" => format!("A new {pic} for {title}: {}", s("why").unwrap_or_default()),
-            "accepted" => format!("You accepted the new {pic} for {title}."),
-            "rejected" => format!("You rejected the new {pic} for {title}."),
-            "undone" => format!("You put the old {pic} back in {title}."),
-            _ => format!("The new {pic} for {title} wasn't used: the picture changed first."),
-        };
-        waits.push(Yes {
-            what: "picture".into(),
-            says: says.clone(),
-            id: s("id"),
-            state: Some(state.clone()),
-            game: s("game"),
-            picture: Some(p.clone()),
-            sound: None,
-            sprite: None,
-            buttons: None,
-        });
-        if state == "open" {
-            if p["place"] == json!(1) {
-                steps.push(step(
-                    Who::Person,
-                    format!(
-                        "Your agent proposes a picture: {says} Press ACCEPT or REJECT on the card."
-                    ),
-                ));
-            }
-        } else {
-            steps.push(
-                step(
-                    Who::Agent,
-                    format!("{says} Your agent reads your answer with gp theme picture list."),
-                )
-                .cli("gp theme picture list"),
-            );
-        }
-    }
     // 2c. A sound change the agent proposes for the person's copy, the
     // same way.
     for p in &f.sounds {
@@ -1334,7 +1277,6 @@ pub(crate) fn answer(f: &Facts) -> Answer {
             id: None,
             state: None,
             game: None,
-            picture: None,
             sound: None,
             sprite: None,
             buttons: None,
@@ -1781,7 +1723,7 @@ pub(crate) fn text_of(a: &Answer) -> String {
         ));
     }
     for y in &a.waits_for_yes {
-        if y.what == "picture" || y.what == "sound" {
+        if y.what == "sound" {
             let id = y.id.as_deref().unwrap_or("?");
             let what = &y.what;
             out.push(match y.state.as_deref() {
@@ -2106,7 +2048,6 @@ pub(crate) fn gather(
     let mut f = Facts {
         games: all.clone(),
         asks: gp_mcp::asks::pending(home),
-        pictures: crate::theme_picture::for_next(home),
         sounds: gp_mcp::sound_proposal::for_next(home),
         sprites: gp_mcp::sprite_proposal::for_next(home),
         agent_runs: runs

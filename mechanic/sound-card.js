@@ -1,7 +1,7 @@
 // A sound change the agent proposes for the person's copy (issue #4,
 // crates/gp-mcp/src/sound_proposal.rs): the card in the agent's asks on
 // every tab, drawn by next.js from the status line's waits_for_yes as the
-// picture card is (picture-card.js, whose look it shares). The card plays
+// sprite card is (picture-card.css is the look they share). The card plays
 // the song as it sounds now and with the change, says the agent's
 // sentence, and has ACCEPT, REJECT and a box for what the agent should
 // change. An accepted change can be put back. Answers go to gp serve's

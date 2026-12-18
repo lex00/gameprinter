@@ -20,7 +20,7 @@ JavaScript. Its pages:
 | Address | Files | What |
 |---|---|---|
 | `/mechanic/GAME/` (`screen.html`) | screen.html, screen.js, ui.css, screen.css, model-load.js, card-game.js, card-answer.js, nesplayer.js, and the shared controls.js | [The screen](#the-screen): the original beside the model; with `?page=loop`, the loop's page |
-| `/start/` | start.html, ui.css, style.css, journeys/, picture-card.js, sound-card.js, sprite-card.js | [The first screen](#the-first-screen) and a copy's steps |
+| `/start/` | start.html, ui.css, style.css, journeys/, picture-card.css, sound-card.js, sprite-card.js | [The first screen](#the-first-screen) and a copy's steps |
 | `gp mechanic watch`'s page | watch.html, watch.js, ui.css, style.css | The agent's status, pins, problems, talk and log, for a person watching an agent work |
 | `/refine` | refine.html, refine.js, refine.css, ui.css, style.css | The refinement view: the rule `gp rule` found and the last `gp model refine` run, for developers |
 
@@ -56,10 +56,10 @@ agent and TRY AGAIN (`?again=1`).
 The agent's yes cards (the asks `gp_run` leaves when it refuses a command
 for want of a yes, docs/mcp.md "Every command") are in the screen's YOUR
 TURN, each with its answers (The card, below; `GET /api/asks`, `POST /api/asks/ID`). A copy's
-proposals, a picture for the person's theme, a change to how their copy
-sounds, and a sprite edit (`mechanic/picture-card.js`, `sound-card.js`,
-`sprite-card.js`), are cards on the copy's steps on the first screen, each
-with ACCEPT and REJECT. The sound card plays the first seconds of the song
+proposals, a change to how their copy sounds and a sprite edit
+(`mechanic/sound-card.js`, `sprite-card.js`, whose look is
+`picture-card.css`), are cards on the copy's steps on the first screen,
+each with ACCEPT and REJECT. The sound card plays the first seconds of the song
 as it is and with the change (`GET /api/sounds/ID/old.wav`, `new.wav`;
 the answer goes to `POST /api/sounds/ID`), and takes a sound for one role
 of a large-art theme (a proposal of kind `role`, from `gp theme sound
@@ -160,8 +160,7 @@ the link has no `look`.
 The step says in one sentence what it takes for other people to open it:
 the page and the registry put online together, on a host that sends the
 page's own headers. Nothing is sent anywhere from the page. The THEMES tab of a game stays where a ported game's themes are
-fitted and reviewed; the theme journey reuses its picture cards
-(`mechanic/picture-card.js`).
+fitted and reviewed.
 
 ## Layout
 
@@ -2218,17 +2217,9 @@ into a path.
 Each pose is kept in `RUN/poses/CELL.toml` (the run folder of
 `gp theme generate`, `$GP_HOME/work/theme-runs/GAME/THEME`): its prompt,
 model, references, recipe, the picked candidate's sha256 and whether it is
-approved (and `approved_ms`, when, with `approved_prompt` and `approved_refs`, the words and references of the call that made the picked picture). A pose of a character names it (`character`) and keeps only its
-own `pose_line`: the character's shared words are kept once in
-`RUN/poses/characters/NAME.toml` (its `template`, with `{description}`
-where its `description` goes, the `look_line` every pose but the look
-anchor sends, the `look` anchor pose and the `outline` choice), and the
-prompt each of its poses sends is those words and its pose line, made
-again on every call, so a new description reaches every pose. The editor
-shows the shared words read-only, edits the pose line per pose and the
-description once for all (`GET`/`POST api/poses/characters/NAME`,
-`POST api/poses/CELL/line` with `{character, pose_line}`), and a whole
-prompt set for such a pose that drops a shared line is refused.
+approved (and `approved_ms`, when, with `approved_prompt` and `approved_refs`, the words and references of the call that made the picked picture). A character's words, shared by every pose of it, are its
+prompt layer (`prompts/characters/NAME.toml`, "Prompts in layers" in
+docs/theme-kit.md).
 
 A new pose of a character that has an approved pose starts from that
 pose's prompt (the newest approved pose among the cells of the same cast

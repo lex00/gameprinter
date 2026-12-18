@@ -757,150 +757,6 @@ pub fn sha_of(text: &str) -> String {
         .collect()
 }
 
-/// What every pose of one character sends, kept once
-/// (`RUN/poses/characters/NAME.toml`), so no pose describes the
-/// character differently (owner 2026-11-29: a consistency pass that shared
-/// only the template left the description in each pose's own words, and
-/// one pose lost a detail of the face).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Character {
-    #[serde(default)]
-    pub name: String,
-    /// The words every pose sends first; `{description}` where the
-    /// description goes in them, else it goes after them.
-    #[serde(default)]
-    pub template: String,
-    /// The one line that describes the character ("He is ...").
-    #[serde(default)]
-    pub description: String,
-    /// The words each pose that sends `@look` sends after the shared part
-    /// (every pose of the character but its look anchor).
-    #[serde(default)]
-    pub look_line: String,
-    /// The pose whose picked result every other pose sends as `@look`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub look: Option<String>,
-    /// Whether the poses send `@outline` (unset: as the run does).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outline: Option<bool>,
-}
-
-impl Character {
-    /// The template with the description in it.
-    fn head(&self) -> String {
-        let (t, d) = (self.template.trim(), self.description.trim());
-        if t.contains("{description}") {
-            t.replace("{description}", d)
-        } else {
-            [t, d]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n")
-        }
-    }
-
-    /// Whether pose `cell` sends the look anchor's result as `@look`.
-    pub fn sends_look(&self, cell: &str) -> bool {
-        self.look.as_deref().is_some_and(|l| l != cell)
-    }
-
-    /// The lines every pose `cell` of the character sends, in order.
-    fn shared(&self, cell: &str) -> Vec<String> {
-        let mut out: Vec<String> = self
-            .head()
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_owned)
-            .collect();
-        if self.sends_look(cell) && !self.look_line.trim().is_empty() {
-            out.push(self.look_line.trim().to_owned());
-        }
-        out
-    }
-
-    /// The whole prompt pose `cell` sends: the shared part, then its pose
-    /// line.
-    pub fn prompt(&self, cell: &str, pose_line: &str) -> String {
-        let mut lines = self.shared(cell);
-        if !pose_line.trim().is_empty() {
-            lines.push(pose_line.trim().to_owned());
-        }
-        lines.join("\n")
-    }
-
-    /// The first shared line `prompt` leaves out, when it leaves one out.
-    pub fn dropped(&self, cell: &str, prompt: &str) -> Option<String> {
-        self.shared(cell).into_iter().find(|l| !prompt.contains(l))
-    }
-
-    /// The pose line of a whole prompt that keeps the shared part: its
-    /// lines that aren't shared.
-    fn pose_line_of(&self, cell: &str, prompt: &str) -> String {
-        let shared = self.shared(cell);
-        prompt
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !shared.iter().any(|s| s == l))
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-}
-
-fn character_path(run: &Path, name: &str) -> PathBuf {
-    real(
-        &poses(run)
-            .join("characters")
-            .join(format!("{}.toml", safe(name))),
-    )
-}
-
-/// The character's record, when it has one.
-pub fn read_character(run: &Path, name: &str) -> Option<Character> {
-    toml::from_str(&fs::read_to_string(character_path(run, name)).ok()?).ok()
-}
-
-/// Keeps the character's shared words: every pose of it sends them from
-/// its next call on.
-pub fn write_character(run: &Path, c: &Character) -> Result<(), String> {
-    if c.name.trim().is_empty() {
-        return Err("a character needs a name".into());
-    }
-    if c.description.trim().is_empty() {
-        return Err(format!(
-            "{}: an empty description leaves the character undescribed",
-            c.name
-        ));
-    }
-    let f = character_path(run, &c.name);
-    if let Some(d) = f.parent() {
-        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-    }
-    let text = toml::to_string(c).map_err(|e| e.to_string())?;
-    fs::write(&f, text).map_err(|e| format!("writing {}: {e}", f.display()))
-}
-
-/// The characters kept for the run, by name.
-pub fn characters(run: &Path) -> Vec<Character> {
-    let mut out: Vec<Character> = fs::read_dir(real_dir(&poses(run).join("characters")))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| toml::from_str(&fs::read_to_string(e.path()).ok()?).ok())
-        .collect();
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    out
-}
-
-/// The pose's character, when its record names one that is kept.
-pub fn character_of(run: &Path, cell: &str) -> Option<Character> {
-    let r = read(run, cell)?;
-    (!r.character.is_empty())
-        .then(|| read_character(run, &r.character))
-        .flatten()
-}
-
 /// `poses/CELL.refs.json`: the pose's own references as the pose editor
 /// keeps them (its look, its face, its outline, the other poses it sends).
 pub fn refs_path(run: &Path, cell: &str) -> PathBuf {
@@ -945,12 +801,11 @@ pub fn small_in_wide(run: &Path, cell: &str) -> bool {
 }
 
 /// What [`look_of`] reads that is not the pose's own: the theme's prompt
-/// layers and each character's record. A pass over every pose of a run
-/// ([`followers_all`]) reads each of them once.
+/// layers. A pass over every pose of a run ([`followers_all`]) reads them
+/// once.
 #[derive(Default)]
 struct LookShared {
     layers: Option<Option<crate::layers::Layers>>,
-    characters: std::collections::BTreeMap<String, Option<Character>>,
 }
 
 /// The pose whose picked result `cell`'s calls send as `@look`: the one
@@ -974,20 +829,6 @@ fn look_in(run: &Path, cell: &str, shared: &mut LookShared) -> Option<String> {
         return None;
     }
     let r = read(run, cell)?;
-    // Its character's look anchor (the character's own record).
-    if !r.character.is_empty() {
-        let c = shared
-            .characters
-            .entry(r.character.clone())
-            .or_insert_with(|| read_character(run, &r.character));
-        if let Some(l) = c
-            .as_ref()
-            .filter(|c| c.sends_look(cell))
-            .and_then(|c| c.look.clone())
-        {
-            return Some(l);
-        }
-    }
     // Else the look its character keeps in the theme's prompt layers
     // (`layers::look_of`).
     let p = r.layers.as_ref()?;
@@ -1078,15 +919,9 @@ pub(crate) fn cells_of(run: &Path) -> Vec<String> {
     cells
 }
 
-/// The whole prompt the pose's next call sends: a character's pose made of
-/// its character's shared words and its own pose line, any other its
-/// record's prompt.
+/// The whole prompt the pose's next call sends: its record's prompt.
 pub fn next_prompt(run: &Path, cell: &str) -> Option<String> {
-    let r = read(run, cell)?;
-    let p = match character_of(run, cell) {
-        Some(c) => c.prompt(cell, &r.pose_line),
-        None => r.prompt,
-    };
+    let p = read(run, cell)?.prompt;
     (!p.trim().is_empty()).then(|| with_review_note(run, cell, &p))
 }
 
@@ -1133,35 +968,6 @@ pub fn with_review_note(run: &Path, cell: &str, prompt: &str) -> String {
         ),
         None => prompt.to_owned(),
     }
-}
-
-/// Makes the pose one of the character's, with `pose_line` its own words
-/// (the pose editor's pose line). Refused for an approved pose, an unknown
-/// character and an empty pose line.
-pub fn set_pose_line(
-    run: &Path,
-    cell: &str,
-    character: &str,
-    pose_line: &str,
-) -> Result<Record, String> {
-    let c = read_character(run, character)
-        .ok_or_else(|| format!("{cell}: no character {character} is kept"))?;
-    if pose_line.trim().is_empty() {
-        return Err(format!(
-            "{cell}: an empty pose line says nothing of the pose"
-        ));
-    }
-    let mut r = seeded(run, cell);
-    if r.approved {
-        return Err(format!(
-            "{cell} is approved, so locked: no new call is made for it"
-        ));
-    }
-    character.clone_into(&mut r.character);
-    pose_line.trim().clone_into(&mut r.pose_line);
-    r.prompt = c.prompt(cell, &r.pose_line);
-    write(run, &r)?;
-    Ok(r)
 }
 
 /// The reference rule for a pose of a ported game's character, in the one
@@ -1216,16 +1022,12 @@ pub fn check_pose_reference_rule(run: &Path, cell: &str, sent: &[String]) -> Res
         let l = look.trim();
         !l.is_empty() && l != cell
     };
-    let sends_look = if let Some(c) = character_of(run, cell) {
-        c.look.as_deref().is_some_and(other)
-    } else {
-        match crate::layers::of(run, cell) {
-            Some((l, _, p)) if !p.character.is_empty() => l
-                .characters
-                .get(&p.character)
-                .is_some_and(|c| other(&c.look)),
-            _ => return Ok(()),
-        }
+    let sends_look = match crate::layers::of(run, cell) {
+        Some((l, _, p)) if !p.character.is_empty() => l
+            .characters
+            .get(&p.character)
+            .is_some_and(|c| other(&c.look)),
+        _ => return Ok(()),
     };
     check_reference_rule(cell, sent, sends_look)
 }
@@ -1503,7 +1305,6 @@ pub fn committed(rel: &str) -> bool {
                 || f.ends_with(".refs.json")
                 || *f == "enhance.json"
         }
-        ["poses", "characters", f] => f.ends_with(".toml"),
         ["poses", _, f] => *f == "frame.json",
         _ => false,
     }
@@ -1516,7 +1317,6 @@ pub fn committed(rel: &str) -> bool {
 fn committed_dir(rel: &str) -> bool {
     let rel = rel.trim_matches('/');
     rel == "poses"
-        || rel == "poses/characters"
         || rel == "prompts"
         || rel.starts_with("prompts/")
         || rel == "style"
@@ -2440,14 +2240,6 @@ pub fn show_sent(run: &Path, cell: &str, sent: Option<&[String]>) -> Value {
             read(run, &rec.copied_from).is_none_or(|a| sha_of(&a.prompt) != rec.copied_sha256)
         );
     }
-    // A character's pose shows the prompt its next call sends, made of its
-    // character's words now, and those words apart (shown, not edited, per
-    // pose).
-    if let Some(c) = character_of(run, cell) {
-        v["prompt"] = json!(c.prompt(cell, &rec.pose_line));
-        v["shared"] = json!(c.shared(cell).join("\n"));
-        v["character_record"] = json!(c);
-    }
     if let Some(text) = &composed {
         v["prompt"] = json!(text);
     }
@@ -2539,19 +2331,7 @@ pub fn set_prompt(run: &Path, cell: &str, prompt: &str) -> Result<Record, String
             "{cell} is approved, so locked: no new call is made for it"
         ));
     }
-    match character_of(run, cell) {
-        Some(c) => {
-            if let Some(l) = c.dropped(cell, prompt) {
-                return Err(format!(
-                    "{cell} is one of {}'s poses, and this prompt drops a line every one of them sends: \"{l}\". Change the pose line only, or the character's own words for all of them",
-                    c.name
-                ));
-            }
-            r.pose_line = c.pose_line_of(cell, prompt);
-            r.prompt = c.prompt(cell, &r.pose_line);
-        }
-        None => prompt.clone_into(&mut r.prompt),
-    }
+    prompt.clone_into(&mut r.prompt);
     write(run, &r)?;
     Ok(r)
 }
@@ -3587,9 +3367,6 @@ pub fn worker_prompt(
     add: Option<&str>,
     keep: bool,
 ) -> Result<Option<String>, String> {
-    if character_of(run, cell).is_some() {
-        return Ok(None);
-    }
     let Some(from) = newest_approved(run, same) else {
         return Ok(None);
     };
@@ -3687,13 +3464,7 @@ pub fn remove_tag_sentences(
     if r.approved {
         return Err(format!("{cell} is approved, so locked: UNLOCK it first"));
     }
-    let character = character_of(run, cell);
-    let was = if character.is_some() {
-        r.pose_line.clone()
-    } else {
-        r.prompt.clone()
-    };
-    let mut now = was.clone();
+    let mut now = r.prompt.clone();
     let mut gone = Vec::new();
     for t in tags {
         let (rest, g) = without_tag(&now, t);
@@ -3709,13 +3480,7 @@ pub fn remove_tag_sentences(
         ));
     }
     let mine = r.person_sha256 == sha_of(&r.prompt);
-    match character {
-        Some(c) => {
-            r.pose_line = now;
-            r.prompt = c.prompt(cell, &r.pose_line);
-        }
-        None => r.prompt = now,
-    }
+    r.prompt = now;
     if mine {
         r.person_sha256 = sha_of(&r.prompt);
     }
@@ -3932,7 +3697,6 @@ mod tests {
             "poses/R01.candidates.jsonl",
             "poses/R01.refs.json",
             "poses/enhance.json",
-            "poses/characters/baker.toml",
             "poses/R01/frame.json",
         ] {
             assert!(committed(rel), "{rel} is the source's");
@@ -4045,15 +3809,6 @@ mod tests {
         r.prompt = "draw him".into();
         write(&run, &r).unwrap();
         fs::write(refs_path(&run, "R01"), r#"{"look": "R03"}"#).unwrap();
-        write_character(
-            &run,
-            &Character {
-                name: "baker".into(),
-                description: "A baker in a white hat.".into(),
-                ..Character::default()
-            },
-        )
-        .unwrap();
         crate::layers::save(&run, "global", "Chalk on slate.", "person").unwrap();
         let ledger = ledger_file(&run);
         fs::write(&ledger, "{\"event\":\"submitting\"}\n").unwrap();
@@ -4068,7 +3823,6 @@ mod tests {
         assert_eq!(read(&run, "R01").unwrap().prompt, "draw him");
         assert_eq!(candidates(&run, "R01").len(), 1);
         assert_eq!(look_of(&run, "R01").as_deref(), Some("R03"));
-        assert_eq!(characters(&run).len(), 1);
         assert_eq!(
             crate::layers::read(&run).unwrap().theme.global,
             "Chalk on slate."
@@ -4084,7 +3838,6 @@ mod tests {
             "poses/R01.toml",
             "poses/R01.candidates.jsonl",
             "poses/R01.refs.json",
-            "poses/characters/baker.toml",
             "poses/R01/frame.json",
             "prompts/theme.toml",
             "prompts/history.jsonl",
@@ -4559,6 +4312,30 @@ mod tests {
         assert_eq!(standing(&run, &after), None);
     }
 
+    /// A made-up theme's prompt layers keeping one character, the baker,
+    /// whose look pose is `look`.
+    fn baker_looks_like(run: &Path, look: &str) {
+        let words = crate::layers::Words {
+            name: "baker".into(),
+            description: "He is a baker.".into(),
+            look: look.into(),
+            ..crate::layers::Words::default()
+        };
+        let l = crate::layers::Layers {
+            characters: [("baker".to_owned(), words)].into(),
+            ..crate::layers::Layers::default()
+        };
+        crate::layers::write(run, &l).unwrap();
+    }
+
+    /// A pose's own part of its prompt naming the baker.
+    fn bakers_pose() -> crate::layers::PoseLayers {
+        crate::layers::PoseLayers {
+            character: "baker".into(),
+            ..crate::layers::PoseLayers::default()
+        }
+    }
+
     /// GitHub issue 106: the poses whose look is a pose are its followers,
     /// by a character's anchor and by a pose's own reference, less a pose
     /// whose look was taken off; a pose with followers shows them.
@@ -4576,22 +4353,13 @@ mod tests {
         )
         .unwrap();
         // The baker's poses R01 to R04; R01 is the look anchor.
-        write_character(
-            &run,
-            &Character {
-                name: "baker".into(),
-                description: "He is a baker.".into(),
-                look: Some("R01".into()),
-                ..Character::default()
-            },
-        )
-        .unwrap();
+        baker_looks_like(&run, "R01");
         for cell in ["R01", "R02", "R03", "R04"] {
             write(
                 &run,
                 &Record {
                     cell: cell.into(),
-                    character: "baker".into(),
+                    layers: Some(bakers_pose()),
                     ..Record::default()
                 },
             )
@@ -4655,8 +4423,8 @@ mod tests {
         assert_eq!(real(&record), record);
     }
 
-    /// The pass over every pose reads what the poses share once: a
-    /// character's record, though it has many poses (GitHub issue 230:
+    /// The pass over every pose reads what the poses share once: the
+    /// theme's prompt layers, though they have many poses (GitHub issue 230:
     /// each pose's look read the shared files again, and asking of each
     /// pose of a run of 1200 read them over a million times).
     #[test]
@@ -4673,22 +4441,13 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        write_character(
-            &run,
-            &Character {
-                name: "baker".into(),
-                description: "He is a baker.".into(),
-                look: Some("R01".into()),
-                ..Character::default()
-            },
-        )
-        .unwrap();
+        baker_looks_like(&run, "R01");
         for cell in &cells {
             write(
                 &run,
                 &Record {
                     cell: cell.clone(),
-                    character: "baker".into(),
+                    layers: Some(bakers_pose()),
                     ..Record::default()
                 },
             )
@@ -4700,12 +4459,12 @@ mod tests {
         let mut shared = LookShared::default();
         for (cell, alone) in cells.iter().zip(&alone) {
             assert_eq!(&look_in(&run, cell, &mut shared), alone, "{cell}");
-            // The character's record is taken away once read: a second
-            // read of it would find none, and the pose would have no look.
-            let _ = fs::remove_file(character_path(&run, "baker"));
+            // The layers are taken away once read: a second read of them
+            // would find none, and the pose would have no look.
+            let _ = fs::remove_file(run.join("prompts/theme.toml"));
         }
-        assert_eq!(shared.characters.len(), 1);
-        assert_eq!(look_of(&run, "R02"), None, "the record is gone");
+        assert!(shared.layers.as_ref().is_some_and(Option::is_some));
+        assert_eq!(look_of(&run, "R02"), None, "the layers are gone");
     }
 
     #[test]

@@ -614,15 +614,13 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
             .and_then(|l| l.characters.get(name))
             .and_then(|c| c.bank)
     };
-    // The poses a character takes his look from: the layers' word, and the
-    // older character files' (`poses/characters`).
-    let mut looks: BTreeSet<String> = layers
+    // The poses a character takes his look from: the layers' word.
+    let looks: BTreeSet<String> = layers
         .iter()
         .flat_map(|l| l.characters.values())
         .map(|c| c.look.clone())
         .filter(|l| !l.is_empty())
         .collect();
-    looks.extend(pose::characters(run).into_iter().filter_map(|c| c.look));
 
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
     let mut approved_of: BTreeMap<String, Vec<String>> = BTreeMap::new();

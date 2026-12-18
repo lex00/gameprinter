@@ -572,7 +572,6 @@ body:not(.pose-open) #pose-list .rail-element { width: 260px; }
    their lines under the strip when it is pressed. */
 #pose-candidates .cand-pruned .tile { height: var(--cand-h); min-width: 72px; margin: 0; justify-content: center; }
 #pose-pruned { list-style: none; margin: 4px 0; padding: 0 4px; font-size: 12px; color: var(--muted); }
-#pose-shared-words { white-space: pre-wrap; opacity: .8; border-left: 3px solid var(--grey-4); padding-left: 6px; }
 /* An approved pose's own words: the prompt that made its picture, against
    the prompt in the box. */
 /* Why APPROVE can't be pressed, beside it. */
@@ -608,12 +607,11 @@ body:not(.pose-open) #pose-list .rail-element { width: 260px; }
 #pose-bands-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0; font-size: 12px; }
 #pose-whole[hidden] { display: none; }
 #pose-left-out-fold { border-left: 4px solid var(--grey-4); padding-left: 6px; }
-#pose-prompt, #pose-description, .pose-prose {
+#pose-prompt, .pose-prose {
   display: block; box-sizing: border-box; width: 100%; max-width: 80ch;
   white-space: pre-wrap; overflow-wrap: break-word;
   overflow-y: auto; resize: vertical; min-height: calc(6 * 1.5em + 14px);
 }
-#pose-description { min-height: calc(2 * 1.5em + 14px); }
 #pose-box-tools { margin: 4px 0; max-width: 80ch; }
 #pose-length { margin-left: 10px; }
 #pose-tags { font-family: var(--mono); font-size: 13px; margin-top: 4px; }

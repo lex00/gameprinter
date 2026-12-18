@@ -89,12 +89,11 @@ pub(super) fn routes() -> Vec<Route> {
 // The page's files.
 
 /// The files /start/ may serve from mechanic/: its page, its scripts and
-/// styles, and the page's shared look and picture card.
+/// styles, and the page's shared look and cards.
 const FILES: &[&str] = &[
     "ui.css",
     "style.css",
     "start.html",
-    "picture-card.js",
     "picture-card.css",
     "sound-card.js",
     "sprite-card.js",

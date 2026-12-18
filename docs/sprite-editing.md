@@ -8,7 +8,7 @@ A person who draws by hand opens the sprite set in Pixelorama with `gp assets op
 
 The same tool edits a level tile's look ("make the stone blocks orange"): see [Level tiles](#level-tiles).
 
-This page is the product doc. The design and its prior art are in the research report (game-printer's docs/research/agent-sprite-editor.md, not carried here); the tools are `assets_edit` and `assets_history` in [agent tools over MCP](mcp.md). The person answers an `assets_edit` proposal on their page ([On the page](#on-the-page)); a picture of a large-art theme is proposed with `gp theme picture` and answered there too ([A picture of your own theme](#a-picture-of-your-own-theme)).
+This page is the product doc. The design and its prior art are in the research report (game-printer's docs/research/agent-sprite-editor.md, not carried here); the tools are `assets_edit` and `assets_history` in [agent tools over MCP](mcp.md). The person answers an `assets_edit` proposal on their page ([On the page](#on-the-page)).
 
 Everything is local and free: deterministic operations in Rust, the interpreter for previews, and no hosted service. If an image model is ever added, it is a free model run locally behind the generator trait. The editor is fully useful without one.
 
@@ -124,21 +124,6 @@ An `assets_edit` proposal (`place: false`, or an external editor's save through 
 | Hear | The agent | `assets_history` gives `answers`: each answer the person gave on the page, with what they wrote, which marks it read; until then `next` lists it, so `next` with `wait_s` returns when the person answers |
 
 The person's words and whether the agent has read them are kept beside the history, one file an answer, at `$GP_HOME/work/proposals/sprites/COPY-SEQ.json` (`gp_mcp::sprite_proposal`). gp serve's routes are `GET /api/sprites` (`{open, recent}`), `GET /api/sprites/ID/edit.png` and `context.png`, and `POST /api/sprites/ID` with `{answer: accept|reject|undo, words?}`, where ID is `COPY-SEQ`. When the person answers in the talk instead, the agent tells them to press the card's button; it can't answer for them. Until 2026-11-13 an edit could be told to a capture run (`run`) and accepted in the old editor's game view; nothing made a capture run any more, so that road was removed (the owner approved it on 2026-11-13).
-
-A picture of a large-art theme does go through the page: see the next section.
-
-## A picture of your own theme
-
-The large-art themes the page plays (`theme/look.txt`, `theme/art.txt` and PNGs, lex00/turnips is the pattern) change one picture at a time through `gp theme picture` (crates/gp-cli/src/theme_picture.rs, issue #4). The agent proposes, the person decides on their page, and nothing in the theme changes before their ACCEPT.
-
-| Step | Who | What happens |
-|---|---|---|
-| Propose | The agent, `gp theme picture propose DIR --game GAME --picture art/hero.png --png NEW.png --why "..."` through `gp_run` | Refused in words, and never shown to the person, unless: DIR is the person's own copy (a theme folder under `$GP_HOME/work/themes/`); the picture is one `art.txt` names (by its path, or the game picture a `pic` line draws with it) and is in the theme already; the new file is a PNG of at most 4096 pixels a side whose shape is within 15% of every rule that draws it; and `gp theme look check` on a copy of the theme with the picture in place finds no problem the theme didn't have, the ROM-data check among them. A proposal that passes is kept under `$GP_HOME/work/proposals/pictures/ID/` (`proposal.json`, `new.png`, and `old.png`, the picture as it was) |
-| Show | The page | The oldest open proposal is a card under the status line on every tab, with how many wait ("1 of 2 waiting"): the picture the theme has now beside the new one, each enlarged with square pixels and at game size (the rule's size in game pixels), on a checkerboard so what is see-through shows, the agent's sentence, a box "tell your agent what to change", ACCEPT and REJECT. THEMES lists every open proposal and the last answered |
-| Decide | The person | ACCEPT writes the new picture over the theme's (refused, and the proposal marked not used, when the file changed since it was proposed). REJECT keeps the theme and records the words. After an ACCEPT, PUT THE OLD ONE BACK writes the old picture back (one level). In a terminal, `gp theme picture accept`, `reject --words` and `undo` do the same; `gp_run` refuses those three, so only the person decides |
-| Hear | The agent | `next` lists an open proposal and an answer the agent hasn't read in `waits_for_yes` (`what: "picture"`), so `next` with `wait_s` returns when the person answers; `gp theme picture list` gives the answers with the person's words and marks them read |
-
-The card shows the pictures on their own. A proposal is a whole PNG the agent wrote; the deterministic operations above (`recolor`, `flip` and the rest) work on a model's tiles, not on a theme's PNGs.
 
 ## A theme picture's candidate by hand
 

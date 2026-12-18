@@ -2292,7 +2292,7 @@ mod tests {
         let from = crate::theme_template::test_own_templates().remove(0);
         let d = tempfile::tempdir().unwrap();
         let game = d.path().join("hilltop");
-        crate::theme_picture::copy_tree(&from, &game).unwrap();
+        crate::theme_sound::copy_tree(&from, &game).unwrap();
         let home = tempfile::tempdir().unwrap();
         let paths = Paths {
             home: home.path().to_owned(),

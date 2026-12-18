@@ -2,8 +2,8 @@
 // `assets_edit` (issue #4, crates/gp-mcp/src/sprite_proposal.rs): an NES
 // copy's tiles or an arcade copy's board sprites. The card is in the
 // agent's asks on every tab, drawn by next.js from the status line's
-// waits_for_yes as the picture card is (picture-card.js, whose look it
-// shares). It shows the edit's own pictures: the sprite before and after,
+// waits_for_yes as the sound card is (picture-card.css is the look they
+// share). It shows the edit's own pictures: the sprite before and after,
 // close up (previews/edit-SEQ.png), and the recorded frames before and
 // after when there are any (edit-SEQ-context.png), each with its pixels
 // kept square; the agent's sentence, ACCEPT, REJECT and a box for what

@@ -232,7 +232,7 @@ fn a_new_game_walks_its_steps() {
 /// so with steps_required on they run citing it and are refused citing
 /// another step: a theme's pictures made (the theme-generation skill's
 /// commands, and the generate that asks first), its problems fixed, a
-/// picture proposed; a new game's pictures and levels made, its stage
+/// picture made again; a new game's pictures and levels made, its stage
 /// fixed or put back.
 #[test]
 fn each_journeys_agent_steps_name_the_commands_their_writes_run() {
@@ -273,12 +273,7 @@ fn each_journeys_agent_steps_name_the_commands_their_writes_run() {
         (
             Facts::Theme(seen),
             "T5",
-            vec![
-                "theme generate",
-                "theme look cut",
-                "theme fit",
-                "theme picture propose",
-            ],
+            vec!["theme generate", "theme look cut", "theme fit"],
         ),
         (
             Facts::New(no_assets),
@@ -324,25 +319,6 @@ fn each_journeys_agent_steps_name_the_commands_their_writes_run() {
             );
         }
     }
-}
-
-#[test]
-fn a_picture_waiting_on_the_person_comes_first() {
-    let mut f = theme();
-    f.check = checked(0, 1500);
-    f.played_ms = Some(1600);
-    let ar = Around {
-        pictures: vec![
-            json!({"id": "p1", "state": "open", "place": 1, "picture": "art/hero.png",
-            "why": "A red cap.", "game": "moss-hop"}),
-        ],
-        ..Around::default()
-    };
-    let a = answer(&Facts::Theme(f), &ar);
-    assert_eq!(a.next.who, Who::Person);
-    assert!(a.next.says.contains("ACCEPT or REJECT"));
-    assert_eq!(a.waits_for_yes[0].what, "picture");
-    assert_eq!(a.version, "next 3");
 }
 
 fn mosshop(f: &str) -> String {

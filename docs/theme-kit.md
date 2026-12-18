@@ -540,10 +540,6 @@ A picture of the theme's own that isn't one of the kit's cells (an effect bigger
 
 `--no-fit` stops after the downloads. `--concurrency` (default 2) is the tasks in flight at once: Runway's first tier runs 1 or 2 a model group, and more wait on its side as THROTTLED, which costs nothing.
 
-### Enhancing a sprite, a card a step
-
-Enhancing one of a game's own sprites takes four calls in turn: `gp theme look piece` (the original's frame, the piece the model is sent), `gp theme generate --enhance --only CELLS` (the paid redraw), `gp theme fit --large --conform [--bank N]` and `gp theme look stage` (the folder on the page's theme menu). On 2026-11-29 the owner asked for each to be a card they answer on the page, not a command typed by hand (row theme-enhance-hand-steps-cards). `gp theme steps start GAME --theme DIR --sheets DIR --style NAME --cells CELLS --piece PICTURE[@X,Y] [--bank N] [--as-shipped]` writes the four calls as a plan, `$GP_HOME/work/theme-steps/ID.json`, and puts up the first step's card. A YES on a card has gp serve's runner run `gp theme steps run ID N`: it runs that step's call and puts up the next step's card, or, when the step failed, the same card again with why. A step runs only on a YES to its own card, and only in its turn. The redraw's card says it pays Runway; its call carries `--yes` (the card is the person's yes) and `--no-fit` (fitting is the next card). The test `theme_steps::tests::each_hand_step_is_a_card_and_its_yes_runs_it` walks the four cards of a made-up game with a stand-in for gp.
-
 ### Pieces
 
 A room's backgrounds and things (a painting on the wall, a lamp, a stretch of the bar) aren't cells of a sheet: each is a picture of its own, made one call at a time and taken into the theme by hand. `gp theme generate GAME --style NAME --pieces FILE` makes them from a pieces file in place of the sheets, through the same ledger, budget, retries and refusals; nothing is fitted. The code is `crates/gp-cli/src/theme_pieces.rs`, and its test `theme_pieces::tests::a_piece_job_file_plans_its_calls`.
@@ -858,68 +854,6 @@ As Runway documents them (https://docs.dev.runwayml.com/errors/errors/ and error
 
 For an original game, only the sheets folder's files (grids, a stage's geometry guide, prompts), the run's own results, a style card's own pictures, the pictures named with `--ref`, `--shape`, `--face`, `--character` or `--swap`, and the cast's approved pictures (`gp theme approve`). gp refuses to send a file under the lifted assets (`$GP_HOME/work/assets`), the ROMs (`$GP_ROM_DIR`), a theme kit's local part (`$GP_HOME/work/theme-kits`), or one named `reference*`, and refuses `--enhance`. For a ported game (one with a `roms.toml`) a file under the lifted assets or the local part may go too when it is a small piece, a PNG at most `SMALL_PIECE` (256) pixels a side whose name doesn't start with `screen`: the piece `--enhance` cuts from the player's romset, or a `--shape` reference. A theme of a ported game can't be played or passed off without that ROM, so a crop of the original helps the model and takes nothing from anyone (the owner, 2026-11-28; `theme_generate::forbidden`). The ROMs and `reference*` are refused for every game. No prompt goes that holds a word of the words file's `deny` list: every prompt of the plan, and each cell's retry prompt, is held to it before anything is paid, as a problem of the dry run's plan and a refusal of a paid run, the same check `gp theme sheet` makes of the prompts it writes. A reference made by an earlier call is sent as a data URI of the downloaded file when it is under the API's 5 MB, else as a fresh URL of its task's output.
 
-### Casting
-
-For a game played from the player's own ROM, a theme's pictures are made frame by frame from the original's own (`--enhance`), in the owner's order (2026-11-16): each room's pieces first, then the items in them, then the characters, drawn to fit the finished rooms. One plan file, `cast.toml` in the theme's work folder, lists them, and two commands run it, each entry as one run of `gp theme generate --enhance` over its cells. Items and rooms go through the same engine as the characters, with its ledger, budget, refusals and records (owner 2026-11-29: a workflow for a theme's backgrounds and items like the characters'). The code is `crates/gp-cli/src/theme_cast.rs`.
-
-```sh
-gp theme cast GAME --plan WORK/cast.toml --dry-run          # every entry's calls and credits, in order
-gp theme cast GAME --plan WORK/cast.toml --kind scenery --yes --budget 400
-gp theme character GAME --plan WORK/cast.toml runner kite --yes
-```
-
-```toml
-style = "chalk"             # every entry's --style
-sheets = "sheets"           # --sheets; paths are from the plan's folder
-run = "run"                 # --run: one ledger and budget for the whole cast
-theme = "../theme"          # --theme
-model = "seedream5.5"       # --enhance-model, unless an entry gives its own
-words = "..."               # --enhance-words, unless an entry gives its own
-
-[[scenery]]                 # a room's pieces, made first
-name = "roof"
-only = ["A01", "A02"]       # its cells in sheets.json (--only)
-
-[[item]]                    # a thing in the rooms, made second
-name = "kite"
-only = ["C03"]
-ref = ["look=refs/roof.png"] # the theme's own finished pieces, for the style
-
-[[character]]               # made last
-name = "runner"
-only = ["D01", "D02", "D03"]
-first = "D01"               # made alone for the person to approve (default: the first cell)
-approved = "runner=approved/runner.png"   # once approved: every cell with it as --character
-swap = ["string@kite=../theme/art/kite.png"]
-leave_out = ["sprite-runner-23"]
-```
-
-An entry also takes `shape`, `box`, `rotate`, `slices`, `gray`, `model` and `words`, as `gp theme generate` does. `gp theme cast` runs every entry, or those of `--kind`, scenery then items then characters, each kind in the plan's order, and stops at the first that fails. `gp theme character` runs the characters and items it names, in the same order; a room's pieces are the cast's. A character without `approved` has only its first cell made, and the command says to approve it and name it in the plan; the next run makes the rest with it as their only character reference, and the ledger keeps the first from being paid twice. `approved` and `first` are refused on an item or a room's piece, which keep the theme's look by `ref`. `--dry-run`, `--yes`, `--budget` and `--again` go to every step. The fit is `gp theme fit` afterwards, as for any run.
-
-### A character, step by step
-
-Without `--plan`, `gp theme character GAME NAME... --theme DIR --style NAME` takes each character from the original's frames to the page as one flow over the commands above, and `gp theme cast GAME --theme DIR --style NAME` does the same for every cast member the sheets' cells name (`member`), one after another. The owner asked for it on 2026-11-29: a higher-level flow wrapping the others, so the order of the steps lives in gp and not in a skill or an agent's memory. A character's cells are those whose `member` is its name, or, in sheets written before cells named their member, those whose pose words start with it. The code is `crates/gp-cli/src/theme_character.rs`.
-
-```sh
-gp theme cast GAME --theme ~/my-theme --style chalk --dry-run           # each member to its first estimate
-gp theme character GAME roofer --theme ~/my-theme --style chalk --yes --budget 200
-gp theme approve GAME --character roofer A01 --style chalk               # the person's pick, then run again
-```
-
-| Step | What it does | Where it stops |
-|---|---|---|
-| piece | `gp theme look piece` of the first cell's first game picture into the character's work folder, `original.png`, so the person sees what the reference stands for | |
-| reference | The first cell alone, by `gp theme generate --enhance --no-fit`: its dry run first, then the call with `--yes` | At the estimate without `--yes`; then until `approved/NAME.png` is there (`gp theme approve --character`, its cell or a picture of the person's own) |
-| frames | Every other cell, by `gp theme generate --enhance`, which sends the approved picture and the character's frame words with each | At the estimate without `--yes`, and where generate's budget stops it |
-| fit | `gp theme fit --large --conform --character NAME` (`--bank` passed on), whose frame checks put each failing picture on the sheets' make-again list | |
-| reruns | The character's cells on the make-again list made again (`--again --only`, with `--budget`) and fitted again, up to `--rounds` times (default 2) | At a rerun's estimate without `--yes`, at the budget, and with the cells still failing after the rounds, with why, for the person to pick |
-| check, coverage | `gp theme look check` and `gp theme look coverage` | While either finds something to fix |
-| stage | `gp theme look stage`: the theme on the page's theme menu | Once, for the person to judge the character there; the next run counts it judged |
-
-The state is `RUN/characters/NAME/state.json` (RUN is generate's run folder, `$GP_HOME/work/theme-runs/GAME/STYLE` unless `--run`; the sheets are `RUN/sheets` unless `--sheets`). Each run starts at the first step not done, or at `--from STEP`, which does that step and every later one again. One member that stops doesn't stop the next. The plan's `--again` and `--kind` are refused without a plan, and the flow's `--theme`, `--style`, `--sheets`, `--run`, `--rom`, `--from` and `--bank` with one. Tests: `theme_character::tests::a_character_goes_from_its_original_to_the_page_one_resumable_step_at_a_time` (two cast members of a made-up game and a stand-in image model: the steps in order, each reference's approval stop and the run that goes on from the state file, a frame with the key colour left made again within the budget, and coverage clean for both) and `a_frame_that_keeps_failing_is_left_to_the_person_and_the_budget_holds`.
-
-Each member also has a row in the game's quest log, `theme-STYLE-NAME`, so the loop's runner can drive the cast a member at a time. A run files the row unless the log has it (in the same way as `gp mechanic propose`), with what would measure it: the member's `state.json` with the coverage step done and none of its cells on the sheets' make-again list. The run then moves the row with the flow. While the flow stops at the reference (the cost's yes or the approval, both the person's), the row is parked in line on `later`, and it goes back to next once the flow is past that. When the measure reads done, the run sets the row done; it leaves a done row as it is, and a dry run files no row. Test: `a_cast_files_one_quest_row_per_member_closed_by_its_flow`.
-
 ### A pose's figure box
 
 A pose's original can hold more than its figure: an object the game draws itself, in a tile above or beside the figure, that the prompt tells the model to leave out. For such a pose the piece gives no hold on where the figure goes. A result of the piece's own shape is kept point for point, so the figure lands wherever the model drew it, and the fit box gp works out is the box of all the original's solid pixels, the object included. On 2026-12-02 one such pose, three tiles tall with the figure in the middle tile, came back with its figure's bottom edge between 61.8% and 67.5% of the frame over nine tries, against the original's 66.7%, and each short one showed a strip of background under it (GitHub issue 109).
@@ -1107,7 +1041,7 @@ The one rule, `gp_mcp::pose::REFERENCE_RULE`, which `gp theme pose make`, the po
 
 > A pose of a character sends @orig and @outline, and every pose but the character's look pose also sends @look, the look pose's picture.
 
-A pose is a character's when its record names a character (`poses/characters/NAME.toml`) or its layers do (`prompts/characters/NAME.toml`), and the character's look pose is that record's `look`. A pose of no character is held to no rule. More references than the rule's are no breach of it; `gp theme pose make` sends exactly the rule's.
+A pose is a character's when its layers name a character (`prompts/characters/NAME.toml`), and the character's look pose is that file's `look`. A pose of no character is held to no rule. More references than the rule's are no breach of it; `gp theme pose make` sends exactly the rule's.
 
 #### The original's pictures, made again
 
@@ -1548,20 +1482,3 @@ An item, a picture that is no character's pose, composes from two layers of its 
 ### Tests
 
 game-printer's `crates/gp-cli/tests/theme_generate.rs`, not carried here, ran gp against a mock of the API on 127.0.0.1: a run in order with each result downloaded, a refunded failure made again and a safety refusal not, rate limits, a run killed with a task in flight and continued with no second request, the budget's stop and its continuation, a paid run with no terminal and no `--yes`, and a wrong key that shows in no output and a right one in no file. No test calls Runway.
-
-## A theme's scenery, step by step
-
-`gp theme scenery GAME THEME --style NAME` makes the backgrounds and items of a large-art theme for a game drawn by its board, one step after another, and keeps where it is in RUN/scenery (RUN is `gp theme generate`'s run folder, `$GP_HOME/work/theme-runs/GAME/STYLE`). Characters are another flow's: entities whose role is player, enemy, boss or npc are left out.
-
-| Step | What it does | Where it stops |
-|---|---|---|
-| pieces | The first run writes `plan.toml` from the game's board names: each screen as a note, and a `[[piece]]` for each code the sheet saw each item show (`picture = "sprite-ENTITY-CODE"`). A screen piece names its `screen` and its `crop`, `[x, y, w, h]` on the screen's picture from `gp theme look sheet`; every piece has `words` | Once the plan is written, and while it has problems: a crop over a quarter of its screen, one screen's crops over half of it, a side over SMALL_PIECE, no words |
-| crops | Each crop cut from the screen's picture, enlarged by whole pixels to at most SMALL_PIECE a side on magenta, and each item drawn by `gp theme look piece`, all under the kit's local part (`theme-kits/MODEL/board/scenery-crops`), so `gp theme generate` holds each to its small-piece rule | |
-| generate | `sheets.json` (`gp-sheets 1`) of one picture call a piece, its crop the call's one reference, made by `gp theme generate --sheets RUN/scenery/sheets --run RUN --no-fit`: the same ledger and cap as the run's other calls | At the dry run's estimate, until it is run with `--yes` after the person paying said yes |
-| cut | Each result cut to its piece's size by `gp theme look cut`, into `theme/art/pieces/NAME.png` (a screen piece) or `theme/art/sprite-ENTITY-CODE.png` (an item) | While a result is missing |
-| rules | `theme/scenery-rules.txt`, a draft nothing reads: a `stage_piece` a screen piece, a `#+ room` a screen with a class and a `room_box` a piece and the `gp theme look cells --only-in` command that finds the class's tiles, and a `pic` an item | |
-| check, coverage | `gp theme look check` and `gp theme look coverage` | While either finds something to fix |
-| shots | `gp theme look play --shots RUN/scenery/shots --against original`: the theme beside the game's own pictures | Once, for the person to look; the next run goes on |
-| stage | `gp theme look take --into DIR` with each piece's picture | Without `--into`, and on a dry run |
-
-Each run starts at the first step not done (`--from STEP` does a step and every later one again) and goes on until one stops. `--dry-run` goes no further than the estimate.

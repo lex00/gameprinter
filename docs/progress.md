@@ -36,7 +36,7 @@ The answer (`version` "next 3"; 2 added `steps` and `copies`, 3 added `open`, `h
 | `open` | Every step that can run at once, `next` first: no two touch the same thing. Each step, here and in `next` and `also`, has an `id` (a hash of its command and the facts it was decided from), `touches` (`game:NAME`, `row:GAME/ROW`, `copy:JOURNEY/NAME`, `page`) and `commands` (the gp commands its `how.cli` runs). gp_run's `step` cites the id ([loop.md](loop.md)) |
 | `halted` | Null while the loop runs ([loop.md](loop.md)) |
 | `running` | What the background is doing and when to look again |
-| `waits_for_yes` | Steps that cost money or make something public (putting the game online), which wait for the person's own yes; and a picture the agent proposes for the person's theme (`what: "picture"`), open or answered and not yet read by the agent ([sprite-editing.md](sprite-editing.md#a-picture-of-your-own-theme)) |
+| `waits_for_yes` | Steps that cost money or make something public (putting the game online), which wait for the person's own yes; and a sound change or a sprite edit the agent proposes for the person's copy (`what: "sound"` or `"sprite"`), open or answered and not yet read by the agent |
 | `clue` | A clue when the person seems lost, or null |
 | `facts`, `text` | The counts it read, and all of it as the terminal prints it |
 | `journey`, `subject` | `port`, `theme` or `new`, and the game or copy the answer is about |

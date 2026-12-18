@@ -708,3 +708,81 @@ fn commit_subjects_are_checked_by_the_hook_just_check_and_ci() {
     assert!(check.contains("LIMIT = 72\n"));
     assert!(check.contains("FLOOR = \""));
 }
+
+/// The files under crates/ (this one left out, which names what it looks
+/// for) whose text, with every space and line break taken out, holds one
+/// of `needles`, each written with no space in it.
+fn crates_naming(needles: &[&str]) -> Vec<String> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if e.file_name() != "target" {
+                    walk(&p, out);
+                }
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    let crates = repo_root().join("crates");
+    let me = Path::new(file!()).file_name().unwrap();
+    let mut files = Vec::new();
+    walk(&crates, &mut files);
+    let mut hits = Vec::new();
+    for f in files {
+        if f.file_name() == Some(me) && f.parent().is_some_and(|d| d.ends_with("gp-cli/src")) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&f) else {
+            continue;
+        };
+        let flat: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        if needles.iter().any(|n| flat.contains(n)) {
+            hits.push(f.strip_prefix(&crates).unwrap_or(&f).display().to_string());
+        }
+    }
+    hits.sort();
+    hits
+}
+
+/// GitHub issue 213: each store nothing read is gone with the code that
+/// wrote it, and no code names its path again (docs/stores.md lists the
+/// stores that stay, each with its writer and reader).
+#[test]
+fn no_code_names_a_deleted_store() {
+    let gone: &[(&str, &[&str])] = &[
+        (
+            "the picture proposals, $GP_HOME/work/proposals/pictures",
+            &[
+                "proposals/pictures",
+                r#".join("proposals").join("pictures")"#,
+            ],
+        ),
+        (
+            "the hand steps' plans, $GP_HOME/work/theme-steps",
+            &["work/theme-steps", r#".join("theme-steps")"#],
+        ),
+        (
+            "a character flow's state, RUN/characters/NAME",
+            &["RUN/characters/", r#"run.join("characters")"#],
+        ),
+        (
+            "the scenery flow's state, RUN/scenery",
+            &["RUN/scenery", r#"run.join("scenery")"#],
+        ),
+        ("the cast plan, cast.toml", &["cast.toml"]),
+        (
+            "the old character records, RUN/poses/characters/NAME.toml",
+            &["poses/characters", r#"poses(run).join("characters")"#],
+        ),
+        (
+            "the old publish record in the home",
+            &[concat!("d", "k-publish")],
+        ),
+    ];
+    for (what, needles) in gone {
+        let hits = crates_naming(needles);
+        assert!(hits.is_empty(), "{what} is named in {hits:?}");
+    }
+}

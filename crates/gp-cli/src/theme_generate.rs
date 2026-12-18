@@ -6285,22 +6285,27 @@ mod tests {
         use gp_mcp::pose;
         let d = tempfile::tempdir().unwrap();
         let run = d.path().join("rooftop");
-        pose::write_character(
-            &run,
-            &pose::Character {
-                name: "baker".into(),
-                description: "He is a baker.".into(),
-                look: Some("R01".into()),
-                ..pose::Character::default()
-            },
-        )
-        .unwrap();
+        // The baker's look pose is R01, in the theme's prompt layers.
+        let baker = gp_mcp::layers::Words {
+            name: "baker".into(),
+            description: "He is a baker.".into(),
+            look: "R01".into(),
+            ..gp_mcp::layers::Words::default()
+        };
+        let layers = gp_mcp::layers::Layers {
+            characters: [("baker".to_owned(), baker)].into(),
+            ..gp_mcp::layers::Layers::default()
+        };
+        gp_mcp::layers::write(&run, &layers).unwrap();
         for cell in ["R01", "R02", "R03"] {
             pose::write(
                 &run,
                 &pose::Record {
                     cell: cell.into(),
-                    character: "baker".into(),
+                    layers: Some(gp_mcp::layers::PoseLayers {
+                        character: "baker".into(),
+                        ..gp_mcp::layers::PoseLayers::default()
+                    }),
                     ..pose::Record::default()
                 },
             )
