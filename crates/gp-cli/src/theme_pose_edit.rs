@@ -8,12 +8,18 @@
 //! a mask draws only there.
 //!
 //! 1. The source is one candidate of the pose: the one `--from` names, else
-//!    its picked picture, else its newest.
-//! 2. The mask is the boxes (or the file), less the ground the game draws
-//!    through (the flat backdrop and any hole of it inside the figure),
-//!    unless `--no-keep-ground`: a model that paints over a hole would
-//!    cover what the game draws there.
-//! 3. One call sends the source, the mask and the words, and asks for
+//!    its picked picture, else its newest. With `--element` it is one of an
+//!    element's candidates, and the result is a candidate of the element.
+//! 2. The mask is the boxes, the figure's parts (`--part`, the board
+//!    sprite's box at the part's place) and the file, cut to the colours of
+//!    the original `--colour` names (or those colours alone), less the
+//!    ground the game draws through (the flat backdrop and any hole of it
+//!    inside the figure), unless `--no-keep-ground`: a model that paints
+//!    over a hole would cover what the game draws there.
+//! 3. One call sends the source, the pose's own references (`@orig`,
+//!    `@outline` and `@look`, held to the reference rule before anything is
+//!    paid; GitHub issue 180), the mask and the words with what each
+//!    reference is and the owner's open Request changes note, and asks for
 //!    `--count` results.
 //! 4. Each result is pasted back through the mask by gp: a pixel outside
 //!    the mask is the source's, whatever the model returned. Only one
@@ -39,6 +45,7 @@ use base64::Engine;
 use gp_evidence::Paths;
 use gp_mcp::pose;
 use gp_theme::pix::Rgba;
+use gp_theme_records::element;
 use serde_json::{Value, json};
 
 use crate::Outcome;
@@ -80,6 +87,14 @@ pub(crate) struct Edit<'a> {
     /// Snap the region to the theme's palette and pixel grid after the
     /// call (GitHub issue 181); false is `--no-snap`.
     pub snap: bool,
+    /// Parts of the pose's figure the region holds, by picture name or
+    /// number (GitHub issue 180).
+    pub parts: &'a [String],
+    /// Colours of the original the region holds, each `RRGGBB[:NEAR]`:
+    /// alone, or what of the boxes and parts shows them.
+    pub colours: &'a [String],
+    /// `cell` names an element of the theme's source, not a pose.
+    pub element: bool,
     /// A picture a call already made, taken in with no call.
     pub result: Option<&'a Path>,
     pub task: Option<&'a str>,
@@ -312,16 +327,32 @@ pub(crate) struct Kept {
     pub snapped: Option<usize>,
 }
 
+/// An element edited in place of a pose (`--element`): its record and the
+/// theme source that holds it.
+struct ElementTarget {
+    src: PathBuf,
+    record: element::Record,
+}
+
 /// What every result of one edit shares.
 struct Plan<'a> {
     run: &'a Path,
     cell: &'a str,
     src: &'a Rgba,
-    of: &'a pose::Candidate,
+    /// The candidate edited, by sha256, and its figure box.
+    of_sha: &'a str,
+    of_box: Option<[u32; 4]>,
     mask: &'a [bool],
     mask_sha: &'a str,
     boxes: &'a [[u32; 4]],
-    words: &'a str,
+    /// The parts and colours that named the region, as said.
+    parts: &'a [String],
+    colours: &'a [String],
+    /// The pose's own references sent with the source: tag, file, sha256.
+    refs: &'a [(String, PathBuf, String)],
+    /// The prompt as sent: the words, what each reference is, and an open
+    /// Request changes note.
+    prompt: &'a str,
     model: &'a str,
     quality: &'a str,
     each: u32,
@@ -332,9 +363,11 @@ struct Plan<'a> {
     snap_off: bool,
     key: &'a str,
     task: &'a str,
+    element: Option<&'a ElementTarget>,
 }
 
-/// Pastes a result back through the mask and keeps it as a candidate.
+/// Pastes a result back through the mask and keeps it as a candidate of
+/// the pose, or of the element.
 fn keep(p: &Plan, result: &Rgba) -> Result<Kept> {
     let (mut pasted, put_back) = paste_back(p.src, result, p.mask)?;
     // A model holds no palette: gp snaps the region's colours itself.
@@ -351,22 +384,8 @@ fn keep(p: &Plan, result: &Rgba) -> Result<Kept> {
         pasted = img;
         theme_snap = Some((raw, s.line(&done)));
     }
-    let tmp = p.run.join("poses").join(format!(
-        ".edit-{}-{}.png",
-        pose::safe(p.cell),
-        std::process::id()
-    ));
-    if let Some(d) = tmp.parent() {
-        fs::create_dir_all(d)?;
-    }
-    fs::write(&tmp, pasted.png())?;
-    let piece = p
-        .run
-        .join("pieces")
-        .join(format!("{}.png", pose::safe(p.cell)));
-    let outline = crate::theme_generate::outline_match(&piece, &tmp, 0.0, None).map(|m| m.0);
     let mut settings = BTreeMap::new();
-    settings.insert("edit_of".to_owned(), p.of.sha256.clone());
+    settings.insert("edit_of".to_owned(), p.of_sha.to_owned());
     settings.insert("mask".to_owned(), p.mask_sha.to_owned());
     settings.insert(
         "boxes".to_owned(),
@@ -376,6 +395,12 @@ fn keep(p: &Plan, result: &Rgba) -> Result<Kept> {
             .collect::<Vec<_>>()
             .join(" "),
     );
+    if !p.parts.is_empty() {
+        settings.insert("parts".to_owned(), p.parts.join(" "));
+    }
+    if !p.colours.is_empty() {
+        settings.insert("colours".to_owned(), p.colours.join(" "));
+    }
     settings.insert("quality".to_owned(), p.quality.to_owned());
     settings.insert(
         "size".to_owned(),
@@ -400,35 +425,55 @@ fn keep(p: &Plan, result: &Rgba) -> Result<Kept> {
         }
         None => {}
     }
+    if let Some(t) = p.element {
+        return keep_element(p, t, &pasted, settings, put_back, snapped);
+    }
+    let tmp = p.run.join("poses").join(format!(
+        ".edit-{}-{}.png",
+        pose::safe(p.cell),
+        std::process::id()
+    ));
+    if let Some(d) = tmp.parent() {
+        fs::create_dir_all(d)?;
+    }
+    fs::write(&tmp, pasted.png())?;
+    let piece = p
+        .run
+        .join("pieces")
+        .join(format!("{}.png", pose::safe(p.cell)));
+    let outline = crate::theme_generate::outline_match(&piece, &tmp, 0.0, None).map(|m| m.0);
+    let mut references = vec![pose::SentRef {
+        tag: "source".into(),
+        sha256: p.of_sha.to_owned(),
+        from: "own".into(),
+        candidate: p.of_sha.to_owned(),
+        ..Default::default()
+    }];
+    for (tag, file, sha) in p.refs {
+        references.push(pose::sent_ref(p.run, p.cell, tag, file, sha, p.of_box));
+    }
+    references.push(pose::SentRef {
+        tag: "mask".into(),
+        sha256: p.mask_sha.to_owned(),
+        from: "file".into(),
+        file: format!("kept/{}.png", p.mask_sha),
+        ..Default::default()
+    });
+    let tags: Vec<String> = references.iter().map(|r| r.tag.clone()).collect();
     let sent = pose::Sent {
         settings,
-        references: vec![
-            pose::SentRef {
-                tag: "source".into(),
-                sha256: p.of.sha256.clone(),
-                from: "own".into(),
-                candidate: p.of.sha256.clone(),
-                ..Default::default()
-            },
-            pose::SentRef {
-                tag: "mask".into(),
-                sha256: p.mask_sha.to_owned(),
-                from: "file".into(),
-                file: format!("kept/{}.png", p.mask_sha),
-                ..Default::default()
-            },
-        ],
+        references,
         call: p.key.to_owned(),
         task: p.task.to_owned(),
-        figure_box: p.of.figure_box,
+        figure_box: p.of_box,
         ..Default::default()
     };
     let made = pose::Made {
         model: p.model,
         credits: p.each,
         outline,
-        prompt: p.words,
-        refs: vec!["source".into(), "mask".into()],
+        prompt: p.prompt,
+        refs: tags,
     };
     let c = pose::add_candidate_sent(p.run, p.cell, &tmp, &made, Some(&sent));
     let _ = fs::remove_file(&tmp);
@@ -442,9 +487,111 @@ fn keep(p: &Plan, result: &Rgba) -> Result<Kept> {
     })
 }
 
+/// [`keep`] for an element: the pasted picture is a new candidate of the
+/// element record, built by its steps as a paid call's result is.
+fn keep_element(
+    p: &Plan,
+    t: &ElementTarget,
+    pasted: &Rgba,
+    settings: BTreeMap<String, String>,
+    put_back: usize,
+    snapped: Option<usize>,
+) -> Result<Kept> {
+    let bytes = pasted.png();
+    let sha = element::sha_of(&bytes);
+    let (mut outputs, mut not_built) = (Vec::new(), String::new());
+    match crate::theme_element_item::build_from(&t.record, pasted, None) {
+        Ok(pics) => {
+            let dir = element::built_dir(&t.src, p.cell, &sha);
+            for (file, pic) in pics {
+                let to = dir.join(&file);
+                if let Some(d) = to.parent() {
+                    fs::create_dir_all(d)?;
+                }
+                let png = pic.png();
+                fs::write(&to, &png)?;
+                outputs.push(element::BuiltOutput {
+                    file,
+                    size: [pic.width, pic.height],
+                    sha256: element::sha_of(&png),
+                });
+            }
+        }
+        Err(e) => not_built = e,
+    }
+    let c = element::add_candidate(
+        &t.src,
+        p.cell,
+        &bytes,
+        element::Candidate {
+            model: p.model.to_owned(),
+            credits: p.each,
+            prompt: p.prompt.to_owned(),
+            made_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64),
+            settings,
+            references: vec![
+                element::Reference {
+                    tag: "source".into(),
+                    sha256: p.of_sha.to_owned(),
+                    from: format!("element:{}#kept/{}.png", p.cell, p.of_sha),
+                    source_sha256: String::new(),
+                },
+                element::Reference {
+                    tag: "mask".into(),
+                    sha256: p.mask_sha.to_owned(),
+                    from: format!("file:kept/{}.png", p.mask_sha),
+                    source_sha256: String::new(),
+                },
+            ],
+            call: p.key.to_owned(),
+            task: p.task.to_owned(),
+            gp: pose::GP_VERSION.to_owned(),
+            outputs,
+            not_built,
+            steps_sha: element::steps_sha(&t.record),
+            ..element::Candidate::default()
+        },
+    )
+    .map_err(|e| anyhow!(e))?;
+    Ok(Kept {
+        sha256: c.sha256,
+        round: c.round,
+        outline: None,
+        put_back,
+        snapped,
+    })
+}
+
+/// What one call sends besides its options: the prompt, the source, the
+/// pose's own references (tag and bytes) and the mask.
+struct Sending<'a> {
+    prompt: &'a str,
+    src_png: &'a [u8],
+    refs: &'a [(String, Vec<u8>)],
+    mask_png: &'a [u8],
+}
+
+/// The call's body: the source first (the picture the mask is of), then
+/// the pose's own references, each by its tag.
+fn body_of(e: &Edit, s: &Sending) -> Value {
+    let mut images = vec![json!({"uri": data_uri(s.src_png), "tag": "source"})];
+    for (tag, png) in s.refs {
+        images.push(json!({"uri": data_uri(png), "tag": tag}));
+    }
+    json!({
+        "model": e.model,
+        "promptText": s.prompt,
+        "referenceImages": images,
+        "maskUri": data_uri(s.mask_png),
+        "quality": e.quality,
+        "outputCount": e.count,
+    })
+}
+
 /// The call: submitted, polled to its end and its outputs downloaded, with
 /// a ledger line for each step. Gives the task and the outputs' bytes.
-#[allow(clippy::too_many_arguments)]
 fn call(
     client: &Client,
     ledger: &mut Ledger,
@@ -452,8 +599,7 @@ fn call(
     e: &Edit,
     key: &str,
     est: u32,
-    src_png: &[u8],
-    mask_png: &[u8],
+    s: &Sending,
 ) -> Result<(String, u32, Vec<Vec<u8>>)> {
     let entry = |event: &str| Entry {
         event: event.into(),
@@ -461,18 +607,11 @@ fn call(
         key: key.into(),
         attempt: 0,
         model: e.model.into(),
-        prompt_sha256: sha_of(e.words.as_bytes()),
+        prompt_sha256: sha_of(s.prompt.as_bytes()),
         credits_est: est,
         ..Default::default()
     };
-    let body = json!({
-        "model": e.model,
-        "promptText": e.words,
-        "referenceImages": [{"uri": data_uri(src_png)}],
-        "maskUri": data_uri(mask_png),
-        "quality": e.quality,
-        "outputCount": e.count,
-    });
+    let body = body_of(e, s);
     let file = run.join(format!(".edit-body-{}.json", std::process::id()));
     fs::write(&file, body.to_string())?;
     ledger.record(entry("submitting"))?;
@@ -550,14 +689,183 @@ fn call(
     Ok((task, paid, outs))
 }
 
+/// The candidate of an element an edit starts from (`--element`): the one
+/// `--from` names, else its newest with a kept picture.
+fn element_source(src: &Path, id: &str, from: Option<&str>) -> Result<(String, PathBuf)> {
+    let have: Vec<element::Candidate> = element::candidates(src, id)
+        .into_iter()
+        .filter(|c| element::kept_path(src, &c.sha256).is_file())
+        .collect();
+    let c = match from {
+        Some(p) => {
+            let hits: Vec<&element::Candidate> =
+                have.iter().filter(|c| c.sha256.starts_with(p)).collect();
+            match hits[..] {
+                [one] => one,
+                [] => bail!("--from {p}: no candidate of {id} starts so"),
+                _ => bail!("--from {p}: {} candidates of {id} start so", hits.len()),
+            }
+        }
+        None => have.last().ok_or_else(|| {
+            anyhow!(
+                "the element {id} has no candidate with a kept picture in {}",
+                element::kept(src).display()
+            )
+        })?,
+    };
+    Ok((c.sha256.clone(), element::kept_path(src, &c.sha256)))
+}
+
+/// Boxes of the named parts of a pose's figure (`--part`), in the
+/// candidate's pixels: each part by its picture's name or its number in
+/// the figure (from 1), a board sprite's size at its place, scaled from
+/// the game's pixels to the candidate's.
+pub(crate) fn part_boxes(
+    parts: &Value,
+    sprite: [u32; 2],
+    names: &[String],
+    game: [u32; 2],
+    picture: [u32; 2],
+) -> Result<Vec<[u32; 4]>> {
+    let all = parts.as_array().cloned().unwrap_or_default();
+    if all.is_empty() {
+        bail!("--part: the pose's figure has no parts in the run's sheets");
+    }
+    let sx = f64::from(picture[0]) / f64::from(game[0].max(1));
+    let sy = f64::from(picture[1]) / f64::from(game[1].max(1));
+    let mut out = Vec::new();
+    for n in names {
+        let hit = match n.parse::<usize>() {
+            Ok(k) if k >= 1 => all.get(k - 1),
+            _ => all
+                .iter()
+                .find(|p| p["picture"].as_str() == Some(n.as_str())),
+        };
+        let Some(part) = hit else {
+            bail!(
+                "--part {n}: the figure's parts are {}",
+                all.iter()
+                    .enumerate()
+                    .map(|(k, p)| format!("{} ({})", k + 1, p["picture"].as_str().unwrap_or("?")))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        };
+        let at = |k: usize| part["at"][k].as_i64().unwrap_or(0).max(0) as f64;
+        out.push([
+            (at(0) * sx).round() as u32,
+            (at(1) * sy).round() as u32,
+            (f64::from(sprite[0]) * sx).round().max(1.0) as u32,
+            (f64::from(sprite[1]) * sy).round().max(1.0) as u32,
+        ]);
+    }
+    Ok(out)
+}
+
+/// A colour of the original (`--colour RRGGBB[:NEAR]`): the colour and how
+/// far a channel may be from it (24 when left out).
+pub(crate) fn colour_of(text: &str) -> Result<([u8; 3], u8)> {
+    let (c, near) = match text.split_once(':') {
+        Some((c, n)) => (
+            c,
+            n.parse::<u8>()
+                .map_err(|_| anyhow!("--colour {text}: RRGGBB:NEAR, NEAR 0 to 255"))?,
+        ),
+        None => (text, 24),
+    };
+    let pal = crate::theme_models::palette(c)?;
+    match pal[..] {
+        [one] => Ok((one, near)),
+        _ => bail!("--colour {text}: one colour, RRGGBB"),
+    }
+}
+
+/// True where the original (`orig`, any size) shows one of `colours`, at
+/// the candidate's size `w` by `h`.
+pub(crate) fn colour_mask(orig: &Rgba, colours: &[([u8; 3], u8)], w: u32, h: u32) -> Vec<bool> {
+    let mut m = vec![false; (w * h) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let ox = (u64::from(x) * u64::from(orig.width) / u64::from(w.max(1))) as u32;
+            let oy = (u64::from(y) * u64::from(orig.height) / u64::from(h.max(1))) as u32;
+            let p = orig.pixels
+                [(oy.min(orig.height - 1) * orig.width + ox.min(orig.width - 1)) as usize];
+            if p[3] >= 128
+                && colours
+                    .iter()
+                    .any(|(c, near)| (0..3).all(|i| p[i].abs_diff(c[i]) <= *near))
+            {
+                m[(y * w + x) as usize] = true;
+            }
+        }
+    }
+    m
+}
+
+/// The pose's own references an edit sends with the source (GitHub issue
+/// 180), as its calls send them: `orig` (the original's piece), `outline`
+/// and, for a pose that takes its look from another, `look` (that pose's
+/// picked picture, or its hint sheet). Each that is there, by tag.
+fn edit_refs(run: &Path, cell: &str) -> Vec<(String, PathBuf)> {
+    let safe = pose::safe(cell);
+    let mut out = Vec::new();
+    for (tag, f) in [
+        ("orig", run.join("pieces").join(format!("{safe}.png"))),
+        (
+            "outline",
+            run.join("pieces").join(format!("{safe}.outline.png")),
+        ),
+    ] {
+        if f.is_file() {
+            out.push((tag.to_owned(), f));
+        }
+    }
+    if let Some(look) = pose::look_of(run, cell) {
+        let picked = pose::read(run, &look).map(|r| r.picked).unwrap_or_default();
+        let pic = pose::picture(run, &look, &picked);
+        if !picked.is_empty() && pic.is_file() {
+            out.push((
+                "look".to_owned(),
+                crate::theme_hint::look_sent(run, cell, pic),
+            ));
+        }
+    }
+    out
+}
+
+/// The prompt an edit sends: the person's words, a sentence on what each
+/// reference is, and the owner's open Request changes note (GitHub issue
+/// 182).
+pub(crate) fn prompt_of(words: &str, tags: &[String], note: Option<&str>) -> String {
+    let mut p = words.trim().to_owned();
+    if !tags.is_empty() {
+        let says: Vec<&str> = tags
+            .iter()
+            .filter_map(|t| match t.as_str() {
+                "orig" => Some("@orig is the original sprite of this pose"),
+                "outline" => Some("@outline is its shape"),
+                "look" => Some("@look is the character as finished, his colours and finish"),
+                _ => None,
+            })
+            .collect();
+        p.push_str("\n@source is the picture to change, only inside the mask");
+        for s in says {
+            p.push_str("; ");
+            p.push_str(s);
+        }
+        p.push('.');
+    }
+    if let Some(n) = note.map(str::trim).filter(|n| !n.is_empty()) {
+        p.push_str(&format!("\nChange this from the picture before: {n}."));
+    }
+    p
+}
+
 pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<Outcome> {
     let run = e
         .run
         .cloned()
         .unwrap_or_else(|| pose::run_dir(&paths.home, e.game, e.theme));
-    if !run.is_dir() {
-        bail!("{} is not there: no run of that theme", run.display());
-    }
     if e.words.trim().is_empty() {
         bail!("--words: say what the region should show");
     }
@@ -569,13 +877,43 @@ pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<O
             e.model
         );
     }
-    if pose::approved(&run, e.cell) && !e.redo {
-        bail!(
-            "{} is approved: an approved pose is made again only on the owner's word, with --redo. Its approved picture stays in the theme until they approve another",
-            e.cell
-        );
-    }
-    let (of, pic) = source(&run, e.cell, e.from)?;
+    // An element (GitHub issue 180): its record in the theme's source, its
+    // candidates' kept pictures, no pose of the run.
+    let target = if e.element {
+        if !e.parts.is_empty() || !e.colours.is_empty() {
+            bail!("--part and --colour name a pose's region; an element's is --box or --mask");
+        }
+        let src = crate::theme_pose::src_of(e.game, e.theme, None).ok_or_else(|| {
+            anyhow!("no games checkout: an element's record is in the theme's source there")
+        })?;
+        let record = element::read(&src, e.cell).map_err(|x| anyhow!(x))?;
+        Some(ElementTarget { src, record })
+    } else {
+        if !run.is_dir() {
+            bail!("{} is not there: no run of that theme", run.display());
+        }
+        if pose::approved(&run, e.cell) && !e.redo {
+            bail!(
+                "{} is approved: an approved pose is made again only on the owner's word, with --redo. Its approved picture stays in the theme until they approve another",
+                e.cell
+            );
+        }
+        None
+    };
+    let (of_sha, of_round, of_box, pic) = match &target {
+        Some(t) => {
+            let (sha, pic) = element_source(&t.src, e.cell, e.from)?;
+            let round = element::candidates(&t.src, e.cell)
+                .iter()
+                .find(|c| c.sha256 == sha)
+                .map_or(0, |c| c.round);
+            (sha, round, None, pic)
+        }
+        None => {
+            let (of, pic) = source(&run, e.cell, e.from)?;
+            (of.sha256, of.round, of.figure_box, pic)
+        }
+    };
     let src_png = fs::read(&pic)?;
     let src = Rgba::from_png(&src_png).map_err(|x| anyhow!("{}: {x}", pic.display()))?;
     let palette: Option<Vec<[u8; 3]>> = match e.palette.map(str::trim) {
@@ -593,10 +931,35 @@ pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<O
         }
         Some(p) => Some(crate::theme_models::palette(p)?),
     };
-    let boxes: Vec<[u32; 4]> = e.boxes.iter().map(|b| box_of(b)).collect::<Result<_>>()?;
-    let theme_snap = crate::theme_snap::for_run(&run, e.cell).map_err(|x| anyhow!(x))?;
-    let ground = gp_mcp::layers::ground_of(&run, e.cell).unwrap_or(gp_mcp::layers::GROUNDS[0].1);
-    let mask = match e.mask {
+    let mut boxes: Vec<[u32; 4]> = e.boxes.iter().map(|b| box_of(b)).collect::<Result<_>>()?;
+    let theme_snap = match &target {
+        Some(t) => crate::theme_snap::settings_for(&t.src, e.cell, gp_mcp::layers::GROUNDS[0].1),
+        None => crate::theme_snap::for_run(&run, e.cell),
+    }
+    .map_err(|x| anyhow!(x))?;
+    let ground = match target {
+        Some(_) => gp_mcp::layers::GROUNDS[0].1,
+        None => gp_mcp::layers::ground_of(&run, e.cell).unwrap_or(gp_mcp::layers::GROUNDS[0].1),
+    };
+    // Parts of the figure, by the run's sheets (GitHub issue 180).
+    if !e.parts.is_empty() {
+        let (parts, size) = crate::mechanic::server::pose_parts(&run, e.cell);
+        let sprite = [
+            size[0].as_u64().unwrap_or(32) as u32,
+            size[1].as_u64().unwrap_or(32) as u32,
+        ];
+        let game = pose::original_size(&run, e.cell)
+            .map(|[w, h]| [w / 4, h / 4])
+            .ok_or_else(|| anyhow!("--part: {} has no frame size in the run", e.cell))?;
+        boxes.extend(part_boxes(
+            &parts,
+            sprite,
+            e.parts,
+            game,
+            [src.width, src.height],
+        )?);
+    }
+    let mut region: Option<Vec<bool>> = match e.mask {
         Some(f) => {
             let m = Rgba::load(f).map_err(|x| anyhow!("{}: {x}", f.display()))?;
             if (m.width, m.height) != (src.width, src.height) {
@@ -610,20 +973,48 @@ pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<O
                 );
             }
             let mut m = mask_from(&m);
-            if e.keep_ground {
-                for (k, g) in ground_of(&src, ground).into_iter().enumerate() {
-                    if g {
-                        m[k] = false;
-                    }
-                }
+            for (k, on) in mask_of(&src, &boxes, ground, false).into_iter().enumerate() {
+                m[k] |= on;
             }
-            m
+            Some(m)
         }
-        None if boxes.is_empty() => {
-            bail!("say the region: --box X,Y,W,H (once or more) or --mask FILE")
-        }
-        None => mask_of(&src, &boxes, ground, e.keep_ground),
+        None if boxes.is_empty() => None,
+        None => Some(mask_of(&src, &boxes, ground, false)),
     };
+    // A colour region of the original: alone, or what of the boxes shows
+    // it.
+    if !e.colours.is_empty() {
+        let colours: Vec<([u8; 3], u8)> = e
+            .colours
+            .iter()
+            .map(|c| colour_of(c))
+            .collect::<Result<_>>()?;
+        let orig_file = pose::original_path(&run, e.cell);
+        let orig = Rgba::load(&orig_file).map_err(|x| {
+            anyhow!(
+                "--colour: {} has no original ({}): {x}",
+                e.cell,
+                orig_file.display()
+            )
+        })?;
+        let c = colour_mask(&orig, &colours, src.width, src.height);
+        region = Some(match region {
+            Some(r) => r.iter().zip(&c).map(|(a, b)| *a && *b).collect(),
+            None => c,
+        });
+    }
+    let Some(mut mask) = region else {
+        bail!(
+            "say the region: --box X,Y,W,H, --part NAME, --colour RRGGBB (each once or more) or --mask FILE"
+        )
+    };
+    if e.keep_ground {
+        for (k, g) in ground_of(&src, ground).into_iter().enumerate() {
+            if g {
+                mask[k] = false;
+            }
+        }
+    }
     let on = mask.iter().filter(|m| **m).count();
     if on == 0 {
         bail!(
@@ -632,16 +1023,37 @@ pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<O
             src.height
         );
     }
+    // The pose's own references go with the source, as every call of the
+    // pose sends them (GitHub issue 180; the reference rule). An element
+    // is sent its source alone.
+    let refs: Vec<(String, PathBuf, Vec<u8>)> = match target {
+        Some(_) => Vec::new(),
+        None => edit_refs(&run, e.cell)
+            .into_iter()
+            .filter_map(|(t, f)| fs::read(&f).ok().map(|b| (t, f, b)))
+            .collect(),
+    };
+    let tags: Vec<String> = refs.iter().map(|r| r.0.clone()).collect();
+    let rule = match target {
+        Some(_) => Ok(()),
+        None => pose::check_pose_reference_rule(&run, e.cell, &tags),
+    };
+    let note = match target {
+        Some(_) => None,
+        None => pose::review_note(&run, e.cell),
+    };
+    let prompt = prompt_of(e.words, &tags, note.as_deref());
     let each = match e.result {
         Some(_) => e.credits.unwrap_or(0),
         None => credits(e.model, e.quality, src.width, src.height)?,
     };
     let est = each * if e.result.is_some() { 1 } else { e.count };
     let mut text = format!(
-        "{}: an edit of candidate {} (round {}), {} by {}\n  region: {} pixels ({:.1}% of the picture){}\n  model: {} at {}, {} result(s), {est} credits\n  words: {}\n",
+        "{}{}: an edit of candidate {} (round {}), {} by {}\n  region: {} pixels ({:.1}% of the picture){}\n  references: @source{}\n  model: {} at {}, {} result(s), {est} credits\n  prompt: {}\n",
+        if target.is_some() { "element " } else { "" },
         e.cell,
-        pose::sha12(&of.sha256),
-        of.round,
+        pose::sha12(&of_sha),
+        of_round,
         src.width,
         src.height,
         on,
@@ -651,11 +1063,15 @@ pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<O
         } else {
             ""
         },
+        tags.iter().map(|t| format!(", @{t}")).collect::<String>(),
         e.model,
         e.quality,
         if e.result.is_some() { 1 } else { e.count },
-        e.words.trim(),
+        prompt.replace('\n', "\n    "),
     );
+    if let Err(r) = &rule {
+        text.push_str(&format!("  refused when paid: {r}\n"));
+    }
     if let Some(f) = e.preview {
         fs::write(f, preview_of(&src, &mask).png())?;
         text.push_str(&format!(
@@ -663,10 +1079,17 @@ pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<O
             f.display()
         ));
     }
-    let head = json!({
-        "cell": e.cell, "edit_of": of.sha256, "region_pixels": on,
+    let mut head = json!({
+        "cell": e.cell, "edit_of": of_sha, "region_pixels": on,
         "model": e.model, "quality": e.quality, "credits": est,
+        "references": tags, "prompt": prompt,
     });
+    if e.element {
+        head["element"] = json!(true);
+    }
+    if let Err(r) = &rule {
+        head["refused"] = json!(r);
+    }
     if dry_run {
         text.push_str("dry run: nothing was sent and nothing was written\n");
         return Ok(Outcome::ok(head, text));
@@ -683,8 +1106,14 @@ pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<O
         e.cell,
         &sha_of(
             format!(
-                "{}|{}|{}|{}|{}|{}",
-                of.sha256, mask_sha, e.model, e.quality, e.count, e.words
+                "{}|{}|{}|{}|{}|{}|{}",
+                of_sha,
+                mask_sha,
+                e.model,
+                e.quality,
+                e.count,
+                prompt,
+                tags.join(",")
             )
             .as_bytes()
         )[..16]
@@ -697,30 +1126,49 @@ pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<O
             (task.to_owned(), vec![fs::read(f)?])
         }
         None => {
+            // The reference rule before anything is paid for.
+            rule.as_ref().map_err(|r| anyhow!("{r}"))?;
             crate::theme_generate::may_ask(yes, std::io::stdin().is_terminal(), &|k| {
                 std::env::var_os(k)
             })?;
             let client = Client::new(e.api, rw::load_key(&paths.home)?);
             crate::theme_generate::lock(&run)?;
-            let sent = mask_for(e.model, &mask, src.width, src.height).png();
-            let made = Ledger::open(&pose::ledger_file(&run)).and_then(|mut ledger| {
-                call(&client, &mut ledger, &run, e, &key, est, &src_png, &sent)
-            });
+            let sent_mask = mask_for(e.model, &mask, src.width, src.height).png();
+            let ref_pngs: Vec<(String, Vec<u8>)> = refs
+                .iter()
+                .map(|(t, _, b)| (t.clone(), b.clone()))
+                .collect();
+            let sending = Sending {
+                prompt: &prompt,
+                src_png: &src_png,
+                refs: &ref_pngs,
+                mask_png: &sent_mask,
+            };
+            let made = Ledger::open(&pose::ledger_file(&run))
+                .and_then(|mut ledger| call(&client, &mut ledger, &run, e, &key, est, &sending));
             crate::theme_generate::unlock(&run);
             let (task, _paid, outs) =
                 made.map_err(|x| anyhow!("{}", client.redact(&format!("{x:#}"))))?;
             (task, outs)
         }
     };
+    let sent_refs: Vec<(String, PathBuf, String)> = refs
+        .iter()
+        .map(|(t, f, b)| (t.clone(), f.clone(), sha_of(b)))
+        .collect();
     let plan = Plan {
         run: &run,
         cell: e.cell,
         src: &src,
-        of: &of,
+        of_sha: &of_sha,
+        of_box,
         mask: &mask,
         mask_sha: &mask_sha,
         boxes: &boxes,
-        words: e.words.trim(),
+        parts: e.parts,
+        colours: e.colours,
+        refs: &sent_refs,
+        prompt: &prompt,
         model: e.model,
         quality: e.quality,
         each,
@@ -730,6 +1178,7 @@ pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<O
         snap_off: !e.snap,
         key: &key,
         task: &task,
+        element: target.as_ref(),
     };
     let mut kept = Vec::new();
     for bytes in &outs {
@@ -750,10 +1199,17 @@ pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<O
                 .unwrap_or_default(),
         ));
     }
-    text.push_str(&format!(
-        "task {task}. Nothing is approved: the round(s) wait on the pending page (gp theme pending {} {}), and the owner picks.\n",
-        e.game, e.theme
-    ));
+    if e.element {
+        text.push_str(&format!(
+            "task {task}. Nothing is approved: the candidate(s) wait in the element's candidates (gp theme element candidates {} {} {}), and the owner picks.\n",
+            e.game, e.theme, e.cell
+        ));
+    } else {
+        text.push_str(&format!(
+            "task {task}. Nothing is approved: the round(s) wait on the pending page (gp theme pending {} {}), and the owner picks.\n",
+            e.game, e.theme
+        ));
+    }
     let mut out: Value = head;
     out["task"] = json!(task);
     out["kept"] = json!(kept);
@@ -902,6 +1358,9 @@ mod tests {
             palette: None,
             redo: false,
             snap: true,
+            parts: &[],
+            colours: &[],
+            element: false,
             result: Some(&result),
             task: Some("t-1"),
             credits: Some(6),
@@ -959,5 +1418,156 @@ mod tests {
 
     fn run_edit(paths: &Paths, e: &Edit, dry: bool) -> Outcome {
         super::run(paths, e, dry, true).unwrap()
+    }
+
+    /// GitHub issue 180: a part of the figure is the board sprite's box at
+    /// its place, scaled from game pixels to the candidate's, by name or by
+    /// number; an unknown part names the ones there are.
+    #[test]
+    fn a_part_is_the_sprites_box_at_its_place() {
+        let parts = json!([
+            {"picture": "head", "at": [0, 0]},
+            {"picture": "legs", "at": [0, 16]},
+        ]);
+        let b = part_boxes(&parts, [16, 16], &["legs".into()], [16, 32], [64, 128]).unwrap();
+        assert_eq!(b, vec![[0, 64, 64, 64]]);
+        let b = part_boxes(&parts, [16, 16], &["1".into()], [16, 32], [64, 128]).unwrap();
+        assert_eq!(b, vec![[0, 0, 64, 64]]);
+        let e = part_boxes(&parts, [16, 16], &["tail".into()], [16, 32], [64, 128])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("1 (head), 2 (legs)"), "{e}");
+        assert!(part_boxes(&Value::Null, [16, 16], &["1".into()], [16, 32], [64, 128]).is_err());
+    }
+
+    /// A colour of the original names its pixels, scaled to the
+    /// candidate's size, within NEAR on each channel.
+    #[test]
+    fn a_colour_of_the_original_is_a_region() {
+        assert_eq!(colour_of("ff0000").unwrap(), ([255, 0, 0], 24));
+        assert_eq!(colour_of("00ff00:4").unwrap(), ([0, 255, 0], 4));
+        assert!(colour_of("ff0000,00ff00").is_err());
+        assert!(colour_of("ff0000:x").is_err());
+        let mut orig = Rgba::new(2, 1);
+        orig.set(0, 0, [250, 10, 0, 255]);
+        orig.set(1, 0, [0, 0, 255, 255]);
+        let m = colour_mask(&orig, &[([255, 0, 0], 24)], 4, 2);
+        assert_eq!(m, vec![true, true, false, false, true, true, false, false]);
+        assert!(
+            colour_mask(&orig, &[([255, 0, 0], 2)], 4, 2)
+                .iter()
+                .all(|b| !b)
+        );
+    }
+
+    /// The prompt says what each reference is and carries the owner's open
+    /// note; the body sends the source first, then each reference by tag.
+    #[test]
+    fn the_call_sends_the_poses_own_references_after_the_source() {
+        let tags = vec!["orig".to_owned(), "outline".to_owned(), "look".to_owned()];
+        let p = prompt_of("the hand is open", &tags, Some("fewer fingers"));
+        assert!(
+            p.starts_with("the hand is open\n@source is the picture to change"),
+            "{p}"
+        );
+        assert!(
+            p.contains("@orig is the original sprite of this pose; @outline is its shape; @look"),
+            "{p}"
+        );
+        assert!(
+            p.ends_with("Change this from the picture before: fewer fingers."),
+            "{p}"
+        );
+        assert_eq!(prompt_of("words", &[], None), "words");
+        let boxes: Vec<String> = Vec::new();
+        let e = Edit {
+            game: "agame",
+            theme: "alook",
+            cell: "R01",
+            from: None,
+            boxes: &boxes,
+            mask: None,
+            keep_ground: true,
+            words: "w",
+            model: "ideogram_4_6",
+            quality: "medium",
+            count: 2,
+            palette: None,
+            redo: false,
+            snap: true,
+            parts: &[],
+            colours: &[],
+            element: false,
+            result: None,
+            task: None,
+            credits: None,
+            preview: None,
+            run: None,
+            api: "",
+            poll_ms: 1,
+        };
+        let refs = vec![
+            ("orig".to_owned(), vec![1u8]),
+            ("outline".to_owned(), vec![2u8]),
+        ];
+        let b = body_of(
+            &e,
+            &Sending {
+                prompt: &p,
+                src_png: &[0],
+                refs: &refs,
+                mask_png: &[3],
+            },
+        );
+        let tags: Vec<&str> = b["referenceImages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["tag"].as_str().unwrap())
+            .collect();
+        assert_eq!(tags, ["source", "orig", "outline"]);
+        assert_eq!(b["promptText"], json!(p));
+        assert!(
+            b["maskUri"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+    }
+
+    /// The references a pose's edit sends are the ones there: the piece,
+    /// its outline, and the look pose's picked picture for a pose that
+    /// takes its look from it.
+    #[test]
+    fn an_edit_finds_the_poses_own_references() {
+        let run = tempfile::tempdir().unwrap();
+        let run = run.path();
+        fs::create_dir_all(run.join("pieces")).unwrap();
+        assert!(edit_refs(run, "R01").is_empty());
+        fs::write(run.join("pieces/R01.png"), figure().png()).unwrap();
+        fs::write(run.join("pieces/R01.outline.png"), figure().png()).unwrap();
+        let tags: Vec<String> = edit_refs(run, "R01").into_iter().map(|r| r.0).collect();
+        assert_eq!(tags, ["orig", "outline"]);
+    }
+
+    /// GitHub issue 180: an element's edit starts from the candidate
+    /// `--from` names, else its newest with a kept picture.
+    #[test]
+    fn an_elements_edit_starts_from_its_candidate() {
+        let src = tempfile::tempdir().unwrap();
+        let src = src.path();
+        assert!(element_source(src, "lamp", None).is_err());
+        let a = element::add_candidate(src, "lamp", &figure().png(), element::Candidate::default())
+            .unwrap();
+        let mut other = figure();
+        other.set(0, 0, [0, 0, 0, 255]);
+        let b = element::add_candidate(src, "lamp", &other.png(), element::Candidate::default())
+            .unwrap();
+        assert_eq!(element_source(src, "lamp", None).unwrap().0, b.sha256);
+        assert_eq!(
+            element_source(src, "lamp", Some(&a.sha256[..8])).unwrap().0,
+            a.sha256
+        );
+        assert!(element_source(src, "lamp", Some("zzzz")).is_err());
     }
 }

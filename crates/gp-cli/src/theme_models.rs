@@ -199,11 +199,13 @@ pub(crate) fn run() -> Outcome {
         "model", "region", "results", "refs", "prompt", "quality"
     );
     for m in MODELS {
-        // A masked model is sent the picture edited and nothing else, and
-        // its prompt's limit has not been met: neither is claimed.
+        // A masked model is sent the picture edited and the pose's own
+        // references, three at most (GitHub issue 180; no paid call has
+        // shown how many it takes), and its prompt's limit has not been
+        // met: that is not claimed.
         let masked = m.mask != Mask::None;
         let (least, most) = if masked {
-            (1, 1)
+            (1, 4)
         } else {
             rw::reference_limits(m.id)
         };
@@ -248,7 +250,7 @@ pub(crate) fn run() -> Outcome {
         }));
     }
     text.push_str(
-        "\nregion: the model changes a region by a mask (gp theme pose edit); gp pastes every result back through the mask, so nothing outside it changes.\nresults: the most pictures one call gives. refs: the references a call may send. prompt: the most characters.\nNo model here holds a palette or draws at a sprite's own size: gp snaps colours after the call (gp theme pose edit --palette) and fits the picture to the sprite's box.\n",
+        "\nregion: the model changes a region by a mask (gp theme pose edit); gp pastes every result back through the mask, so nothing outside it changes.\nresults: the most pictures one call gives. refs: the references a call may send. prompt: the most characters.\nNo model here holds a palette or draws at a sprite's own size: gp snaps colours after the call (the theme's palette and pixel grid, and gp theme pose edit --palette) and fits the picture to the sprite's box.\n",
     );
     let seen: Vec<String> = MODELS
         .iter()

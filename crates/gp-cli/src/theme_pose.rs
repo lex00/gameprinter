@@ -57,14 +57,17 @@ use crate::Outcome;
 
 #[derive(Subcommand)]
 pub enum PoseCmd {
-    /// Change one region of a pose's picture and leave the rest as it is
-    /// (GitHub issue 265). The region is boxes in the picture's pixels
-    /// (--box X,Y,W,H, once or more) or a mask file the picture's size
-    /// (--mask: white may change, black stays), less the ground the game
-    /// draws through unless --no-keep-ground. One paid call sends the
-    /// candidate named by --from (else the pose's picked picture, else its
-    /// newest), the mask and --words to a model that draws inside a mask,
-    /// and asks for --count results. gp pastes each result back through
+    /// Change one region of a pose's picture, or of an element's with
+    /// --element, and leave the rest as it is (GitHub issues 265 and 180).
+    /// The region is boxes in the picture's pixels (--box X,Y,W,H, once or
+    /// more), parts of the figure (--part), colours of the original
+    /// (--colour) or a mask file the picture's size (--mask: white may
+    /// change, black stays), less the ground the game draws through unless
+    /// --no-keep-ground. One paid call sends the candidate named by --from
+    /// (else the pose's picked picture, else its newest), the pose's own
+    /// references (@orig, @outline and @look, as the reference rule says),
+    /// the mask and --words to a model that draws inside a mask, and asks
+    /// for --count results. gp pastes each result back through
     /// the mask, so a pixel outside the region is the source's whatever
     /// the model returned, and keeps it as a new candidate of the pose
     /// whose line names the candidate it is an edit of, the mask (kept as
@@ -81,14 +84,28 @@ pub enum PoseCmd {
         game: String,
         /// The theme, by its name.
         theme: String,
-        /// The pose: a cell of the theme's sheet (R01).
+        /// The pose: a cell of the theme's sheet (R01); with --element, an
+        /// element's record name.
         cell: String,
+        /// CELL is an element of the theme's source: its candidate's kept
+        /// picture is edited and the result is a new candidate of it.
+        #[arg(long)]
+        element: bool,
         /// The candidate to edit, by the start of its sha256.
         #[arg(long, value_name = "SHAPREFIX")]
         from: Option<String>,
         /// A box of the region, in the candidate picture's pixels.
         #[arg(long = "box", value_name = "X,Y,W,H")]
         boxes: Vec<String>,
+        /// A part of the pose's figure as the region: its picture's name or
+        /// its number in the figure (from 1), the board sprite's box.
+        #[arg(long = "part", value_name = "NAME|N")]
+        parts: Vec<String>,
+        /// A colour of the original as the region: its pixels that show it
+        /// (a channel at most NEAR from it, 24 by default). With --box or
+        /// --part, only what of those shows it.
+        #[arg(long = "colour", value_name = "RRGGBB[:NEAR]")]
+        colours: Vec<String>,
         /// A mask the picture's size: white may change, black stays.
         #[arg(long, value_name = "FILE", conflicts_with = "boxes")]
         mask: Option<PathBuf>,
@@ -1740,8 +1757,11 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             game,
             theme,
             cell,
+            element,
             from,
             boxes,
+            parts,
+            colours,
             mask,
             no_keep_ground,
             words,
@@ -1776,6 +1796,9 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                 palette: palette.as_deref(),
                 redo: *redo,
                 snap: !*no_snap,
+                parts,
+                colours,
+                element: *element,
                 result: result.as_deref(),
                 task: task.as_deref(),
                 credits: *credits,
