@@ -17,7 +17,10 @@
 //!   of each, the calls no line names, and the lines that name a call the
 //!   ledger has not finished or name none. Such a line made before gp
 //!   kept every call ([`CALLS_KEPT_MS`]) is listed apart, as made before
-//!   calls were kept, and fails nothing (GitHub issue 289).
+//!   calls were kept, and fails nothing (GitHub issue 289). A candidate
+//!   made by hand (uploaded, nudged, back from a pixel editor:
+//!   gp_mcp::pose_hand) made no call: it is listed apart too, and fails
+//!   nothing.
 //! - [`backfill`]: the lines the ledger says were owed and are not there,
 //!   from its `downloaded` lines (a made picture's sha256) and its
 //!   `ended` lines with no picture. A line that is there and lacks its
@@ -169,6 +172,9 @@ pub(crate) struct Count {
     /// no call or one the ledger has not finished: counted apart, no
     /// failure.
     pub(crate) before: Vec<String>,
+    /// The candidates made by hand, with no call (gp_mcp::pose_hand), as
+    /// `CELL SHA12 (ORIGIN)`: counted apart, no failure.
+    pub(crate) by_hand: Vec<String>,
 }
 
 impl Count {
@@ -196,6 +202,15 @@ impl Count {
             t.push_str(&format!(
                 "a line made after calls were kept that names no call: {u}\n"
             ));
+        }
+        if !self.by_hand.is_empty() {
+            t.push_str(&format!(
+                "{} candidate(s) made by hand, no call, counted apart:\n",
+                self.by_hand.len()
+            ));
+            for h in &self.by_hand {
+                t.push_str(&format!("  {h}\n"));
+            }
         }
         if !self.before.is_empty() {
             t.push_str(&format!(
@@ -233,6 +248,11 @@ pub(crate) fn check(run: &Path) -> Count {
             } else {
                 pose::sha12(&l.sha256).to_owned()
             };
+            // Made by hand: no call, whatever call it took its recipe from.
+            if gp_mcp::pose_hand::by_hand(&l) {
+                c.by_hand.push(format!("{cell} {sha} ({})", l.origin));
+                continue;
+            }
             if l.call.is_empty() {
                 if old {
                     c.before.push(format!("{cell} {sha}: names no call"));
@@ -674,6 +694,62 @@ mod tests {
         assert!(n.before.is_empty(), "{n:?}");
         assert_eq!(n.unnamed, ["R01 aaaaaaaaaaaa"]);
         assert_eq!(n.strays, ["R01 edit:R01@9 attempt 0"]);
+        assert!(!n.holds());
+    }
+
+    /// GitHub issue 289: an uploaded candidate and a nudged one made
+    /// after calls were kept made no call: counted apart as made by hand,
+    /// no failure. A model's line made then that names no call still fails.
+    #[test]
+    fn a_candidate_made_by_hand_is_counted_apart() {
+        let d = tempfile::tempdir().unwrap();
+        let run = d.path();
+        fs::create_dir_all(run.join("poses/R01")).unwrap();
+        let a = "a".repeat(64);
+        let ledger = [
+            line(json!({"event": "ended", "call": "enhance:R01", "key": "enhance:R01@1", "attempt": 1, "task": "t1", "status": "SUCCEEDED", "credits": 2})),
+            line(json!({"event": "downloaded", "call": "enhance:R01", "key": "enhance:R01@1", "attempt": 1, "note": a})),
+        ]
+        .concat();
+        fs::write(run.join("ledger.jsonl"), ledger).unwrap();
+        fs::write(
+            run.join("poses/R01.candidates.jsonl"),
+            line(json!({"sha256": a, "round": 1, "model": "seedream5.5", "credits": 2, "made_ms": CALLS_KEPT_MS + 1, "call": "enhance:R01@1", "attempt": 1, "outcome": "made"})),
+        )
+        .unwrap();
+        let from = pose::call_lines(run, "R01").remove(0);
+        let up = gp_mcp::pose_hand::Hand {
+            origin: gp_mcp::pose_hand::ORIGIN_UPLOADED.into(),
+            file: "mine.png".into(),
+            ..Default::default()
+        };
+        gp_mcp::pose_hand::add(run, "R01", b"uploaded", &up).unwrap();
+        let nudge = gp_mcp::pose_hand::Hand {
+            origin: gp_mcp::pose_hand::ORIGIN_NUDGE.into(),
+            from: Some(from),
+            ..Default::default()
+        };
+        gp_mcp::pose_hand::add(run, "R01", b"nudged", &nudge).unwrap();
+        let n = check(run);
+        assert!(n.holds(), "{}", n.text());
+        assert_eq!((n.finished, n.candidates), (1, 1));
+        assert_eq!(n.by_hand.len(), 2, "{n:?}");
+        assert!(n.by_hand[0].ends_with("(uploaded)"), "{n:?}");
+        assert!(n.by_hand[1].ends_with("(nudge)"), "{n:?}");
+        assert!(
+            n.text().contains("2 candidate(s) made by hand, no call"),
+            "{}",
+            n.text()
+        );
+        // A model's line made after calls were kept naming no call fails.
+        let b = "b".repeat(64);
+        gp_evidence::jsonl::append(
+            &run.join("poses/R01.candidates.jsonl"),
+            &line(json!({"sha256": b, "round": 4, "model": "seedream5.5", "credits": 2, "made_ms": CALLS_KEPT_MS + 9, "outcome": "made"})),
+        )
+        .unwrap();
+        let n = check(run);
+        assert_eq!(n.unnamed, ["R01 bbbbbbbbbbbb"]);
         assert!(!n.holds());
     }
 
