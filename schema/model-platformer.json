@@ -1,5 +1,33 @@
 {
   "$defs": {
+    "Actor": {
+      "additionalProperties": false,
+      "description": "A body a scene drives.",
+      "properties": {
+        "entity": {
+          "description": "The entity it is a body of.",
+          "type": "string"
+        },
+        "free": {
+          "description": "Feature `scene.free_actor`: the actor keeps its own components, for\na scene that only sets where a body starts.",
+          "type": "boolean"
+        },
+        "slot": {
+          "description": "The original's object slot it is, for a start in the middle and for\n`gp scene find`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "entity"
+      ],
+      "type": "object"
+    },
     "AssetKind": {
       "oneOf": [
         {
@@ -6186,6 +6214,59 @@
       ],
       "type": "object"
     },
+    "Scene": {
+      "additionalProperties": false,
+      "description": "One scene of the model (`scenes.NAME`).",
+      "properties": {
+        "actors": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Actor"
+          },
+          "description": "The bodies the scene drives, by name.",
+          "type": "object"
+        },
+        "code": {
+          "description": "The `table` slots that lift the routine's code, which `imm` values\nare read from.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "routine": {
+          "description": "The routine the scene models, by address (`$C400`).",
+          "type": "string"
+        },
+        "steps": {
+          "description": "The steps, in the order the routine runs them.",
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "type": "array"
+        },
+        "then": {
+          "description": "The model event fired after the last step, as the original's\nroutine sets the next game state.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "while": {
+          "description": "The rule state the scene plays in, `MACHINE.STATE`: it starts on\nthe frame the state is entered.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "routine",
+        "while"
+      ],
+      "type": "object"
+    },
     "Screen": {
       "additionalProperties": false,
       "description": "The screen a game draws to.",
@@ -6368,6 +6449,44 @@
       },
       "required": [
         "at"
+      ],
+      "type": "object"
+    },
+    "Set": {
+      "additionalProperties": false,
+      "description": "A write of one field of one actor: `from` a value, or `add` an amount.",
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "add": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "field": {
+          "description": "`x`, `y`, `vx`, `vy`, `facing`, `shown` or `word0` to `word3`\n([`FIELDS`]).",
+          "type": "string"
+        },
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "actor",
+        "field"
       ],
       "type": "object"
     },
@@ -7456,6 +7575,40 @@
       ],
       "type": "object"
     },
+    "Step": {
+      "additionalProperties": false,
+      "description": "One step: a write or a wait, citing its instruction.",
+      "properties": {
+        "pc": {
+          "description": "The instruction the step models, by address.",
+          "type": "string"
+        },
+        "set": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Set"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "wait": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wait"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "pc"
+      ],
+      "type": "object"
+    },
     "Stream": {
       "additionalProperties": false,
       "description": "A level marker that sends entities in (a side-scroller's frenzy objects).\nOnce it appears, and while a slot of the level is free, a new `entity`\ncomes in `past_edge` pixels past the view's last column, then the next\nafter `wait` frames plus the next row of the entity's `times` table, in\nturn. A shift counter's byte (`draw`, read as a leap's, by the new body's\nslot) picks its row of the `heights` table, which is its y; its `ext`\nword 0 is that row and word 3 is 1, so a hook sees it is set up. The\nmarker needs `no_slot`, and it ends once a body of `until` is in the\nlevel. It keeps the wait and the turn in its mechanic words 0 and 1.\nNeeds a level with `spawn_slots`.",
@@ -7540,6 +7693,61 @@
       "required": [
         "at"
       ],
+      "type": "object"
+    },
+    "Test": {
+      "additionalProperties": false,
+      "description": "A test on an actor's field or a counter.",
+      "properties": {
+        "actor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at_least": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "below": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "counter": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "equals": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "field": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "TileKind": {
@@ -7759,6 +7967,73 @@
       ],
       "type": "object"
     },
+    "Value": {
+      "additionalProperties": false,
+      "description": "A value a step uses: exactly one of its kinds.",
+      "properties": {
+        "actor": {
+          "description": "Feature `scene.from_actor`: another actor's field.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "counter": {
+          "description": "A counter of the model.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "field": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "imm": {
+          "description": "The byte at this address of the ROM's code (`$C40B`): the operand\nof an immediate load or compare, read from the scene's `code`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "row": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "row_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "table": {
+          "description": "Feature `scene.from_table`: a column of a `table` slot,\n`SLOT.COLUMN`, at `row` (or at the row `row_from` gives).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "description": "A number the ROM doesn't hold as data (the 0 a clear stands for).",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Via": {
       "oneOf": [
         {
@@ -7798,6 +8073,45 @@
           "type": "string"
         }
       ]
+    },
+    "Wait": {
+      "additionalProperties": false,
+      "description": "A wait: so many frames, or until a test holds, with writes made on\neach frame it holds.",
+      "properties": {
+        "each": {
+          "description": "Feature `scene.wait_each`: writes made on every frame of the wait.",
+          "items": {
+            "$ref": "#/$defs/Set"
+          },
+          "type": "array"
+        },
+        "frames": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "same_frame": {
+          "description": "The step after the wait runs on the frame the wait ends, for a\nroutine whose branch falls through into the next step.",
+          "type": "boolean"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Test"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `scene.wait_until`."
+        }
+      },
+      "type": "object"
     },
     "Walk": {
       "additionalProperties": false,
@@ -8169,6 +8483,13 @@
         "$ref": "#/$defs/Machine"
       },
       "description": "The game's state machines by name, such as playing, dying and won.",
+      "type": "object"
+    },
+    "scenes": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Scene"
+      },
+      "description": "Feature `scene`: scripted scenes by name, each a list of steps a\nscript plays rather than the player (crate::scene,\ndocs/scripted-scenes.md).",
       "type": "object"
     },
     "stages": {

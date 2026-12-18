@@ -509,6 +509,11 @@ pub fn validate(model: &Model) -> Vec<Problem> {
         }
     }
 
+    // Scripted scenes (feature `scene`).
+    for (at, message) in crate::scene::check(model) {
+        c.add(at, message);
+    }
+
     // Asset slots.
     let slot_kind = |name: &str| model.assets.get(name).map(|s| s.kind);
     for (name, slot) in &model.assets {

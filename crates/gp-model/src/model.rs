@@ -62,6 +62,11 @@ pub struct Model {
     /// them, for a model that holds fewer levels than the game has stages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stages: Option<Stages>,
+    /// Feature `scene`: scripted scenes by name, each a list of steps a
+    /// script plays rather than the player (crate::scene,
+    /// docs/scripted-scenes.md).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scenes: BTreeMap<String, crate::scene::Scene>,
     /// How the game is shown: the screen, the HUD and palette changes over
     /// time. Presentation only: the simulation never reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

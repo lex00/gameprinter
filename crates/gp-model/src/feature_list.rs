@@ -397,6 +397,47 @@ pub const FEATURES: &[Feature] = &[
         &["stages"],
     ),
     core(
+        "scene",
+        "",
+        "Scripted scenes: steps a script plays rather than the player, each a write of an actor's field or a wait of so many frames, citing its instruction (docs/scripted-scenes.md)",
+        &["scenes"],
+    ),
+    core(
+        "scene.wait_until",
+        "",
+        "A scene's wait until a test on an actor's field or a counter holds",
+        &["scenes.*.steps.wait.until"],
+    ),
+    core(
+        "scene.wait_each",
+        "",
+        "Writes a scene makes on every frame of a wait",
+        &["scenes.*.steps.wait.each"],
+    ),
+    core(
+        "scene.from_table",
+        "",
+        "A scene's value read from a row of a table slot's column",
+        &["scenes.**.table"],
+    ),
+    core(
+        "scene.from_actor",
+        "",
+        "A scene's value read from another actor's field",
+        &[
+            "scenes.*.steps.**.from.actor",
+            "scenes.*.steps.**.at_least.actor",
+            "scenes.*.steps.**.below.actor",
+            "scenes.*.steps.**.equals.actor",
+        ],
+    ),
+    core(
+        "scene.free_actor",
+        "",
+        "A scene's actor that keeps its own components",
+        &["scenes.*.actors.*.free"],
+    ),
+    core(
         "stages.skip",
         "",
         "Stages the game passes over: the stage counter steps on past each, as a version of the game without that stage does",

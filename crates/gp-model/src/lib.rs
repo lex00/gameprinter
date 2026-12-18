@@ -14,6 +14,7 @@
 //! - [`features`]: named optional features, which a model lists or which
 //!   are derived from what it uses, and [`feature_list`], the ones this
 //!   build knows.
+//! - [`scene`]: scripted scenes, steps a script plays.
 //! - [`profile`]: named sets of overrides of mechanic parameters and
 //!   options (`profiles.toml`), applied when a game is built or played.
 //!
@@ -31,6 +32,7 @@ pub mod model;
 pub mod path;
 pub mod platformer;
 pub mod profile;
+pub mod scene;
 pub mod schema;
 pub mod topdown;
 pub mod validate;
