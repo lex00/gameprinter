@@ -791,7 +791,7 @@ and `__gp.shrinks`.
 When a model gate card lands a change to `GAME/themes/ID/theme/` and the
 picker shows ID from a copy of the game's, gp serve's runner stages the
 games checkout's theme there again, as `--as-shipped` does
-(crates/gp-cli/src/theme_look/restage.rs), within half an hour of the
+(crates/gp-theme-cli/src/theme_look/restage.rs), within half an hour of the
 landing and once a card, while the games checkout is at main's tip. What
 an approval card still waiting brings (its patch under
 `$GP_HOME/work/theme-approvals/`) is carried over from the copy as it was:

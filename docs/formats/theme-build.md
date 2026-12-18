@@ -1,6 +1,6 @@
 # A theme built from its records (`gp theme build`)
 
-A theme's art.txt is built from its records, and the built file is committed, so a reviewer sees what a change of a record does (GitHub issue 208; decision 3 of issue 170). The facts that were side files beside it, `theme/made-from.txt` (where each picture came from) and `theme/frame-checks.txt` (what the fit's frame checks saw), are on the records too, and the files are gone. The code is `crates/gp-theme-records/src/build.rs` and `crates/gp-cli/src/theme_build.rs`.
+A theme's art.txt is built from its records, and the built file is committed, so a reviewer sees what a change of a record does (GitHub issue 208; decision 3 of issue 170). The facts that were side files beside it, `theme/made-from.txt` (where each picture came from) and `theme/frame-checks.txt` (what the fit's frame checks saw), are on the records too, and the files are gone. The code is `crates/gp-theme-records/src/build.rs` and `crates/gp-theme-cli/src/theme_build.rs`.
 
 ## Whose each line is
 

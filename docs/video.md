@@ -41,7 +41,7 @@ A video of a commercial game shows its graphics, so it's private, like the recor
 
 ## Format
 
-The output is an animated PNG (APNG): lossless, so pixel art and the overlay's text stay sharp, and played by browsers, so it shows in a pull request or an issue. Its frame delay is 1000/60099 of a second for NTSC (60.099 frames a second, the console's 60.0988 to within 0.0004%) and 1000/50007 for PAL. It plays once. Each frame after the first stores only the rectangle that changed since the frame before, compressed with deflate by the `png` crate. The writer is `crates/gp-cli/src/theme_apng.rs`, which `gp theme video` uses too.
+The output is an animated PNG (APNG): lossless, so pixel art and the overlay's text stay sharp, and played by browsers, so it shows in a pull request or an issue. Its frame delay is 1000/60099 of a second for NTSC (60.099 frames a second, the console's 60.0988 to within 0.0004%) and 1000/50007 for PAL. It plays once. Each frame after the first stores only the rectangle that changed since the frame before, compressed with deflate by the `png` crate. The writer is `crates/gp-theme-cli/src/theme_apng.rs`, which `gp theme video` uses too.
 
 game-printer measured it on 2026-10-27 with its debug build (`png` and its compressors are optimized even there):
 

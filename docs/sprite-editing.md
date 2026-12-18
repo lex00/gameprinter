@@ -127,7 +127,7 @@ The person's words and whether the agent has read them are kept beside the histo
 
 ## A theme picture's candidate by hand
 
-A pose or an element of a ported game's theme is changed by hand with no call (issue #142). Each change is a new candidate beside the ones calls made, with an `origin` that says how it was made; nothing is approved until the person presses APPROVE. The pose workspace (`?page=poses&look=THEME&pose=CELL`) has the buttons in its bar beside GENERATE and APPROVE, and each calls the command of its name, which an agent runs through `gp_run` (crates/gp-cli/src/theme_picture_hand.rs).
+A pose or an element of a ported game's theme is changed by hand with no call (issue #142). Each change is a new candidate beside the ones calls made, with an `origin` that says how it was made; nothing is approved until the person presses APPROVE. The pose workspace (`?page=poses&look=THEME&pose=CELL`) has the buttons in its bar beside GENERATE and APPROVE, and each calls the command of its name, which an agent runs through `gp_run` (crates/gp-theme-cli/src/theme_picture_hand.rs).
 
 | Button | Command | What it keeps |
 |---|---|---|

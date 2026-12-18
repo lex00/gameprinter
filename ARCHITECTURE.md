@@ -182,10 +182,20 @@ The page holds no game data. A game's module runs in a Worker (`page/module-host
 
 `gp-cli` builds `gp`, a thin client over the library crates: each command is one call into a library. It links every crate above but the page's own (gp-web, gp-web-lift, gp-web-registry) and gp-wasm-check, most of them directly. [CLI.md](CLI.md) lists every command, in a public set and a lab set, and `gp self docs --check CLI.md` fails `just check` when it drifts.
 
+Two library crates hold part of the command (GitHub issue 196), so a change to a theme command builds and tests the theme crate and `gp` alone:
+
+| Crate | What it is | Depends on |
+|---|---|---|
+| `gp-cli-kit` | The helpers both halves share: a command's `Outcome`, git, files, the worker pool, the browser, the games checkout and the home's folders, dates, the registry reader, clips, ROM sets and the hosted module. `host::Cli` is what it asks of `gp` (a game's module build, a recording's presses) | gp-arcade, gp-assets, gp-evidence, gp-exts, gp-interp, gp-look, gp-mcp, gp-model, gp-module, gp-nes, gp-package, gp-present, gp-runtime, gp-sim |
+| `gp-theme-cli` | The `gp theme` commands, their clap tree (`theme::ThemeCmd`), the ladder and the pose editor's helpers the page's server calls. `cli::Cli` is what it asks of `gp` (the page's served state, a template's lift, a lockstep run, a picture's sprites, the registry's recheck) | gp-cli-kit, gp-assets, gp-contract, gp-evidence, gp-explore, gp-interp, gp-look, gp-mcp, gp-metrics, gp-model, gp-package, gp-present, gp-runtime, gp-sim, gp-theme, gp-theme-records, gp-web-lift, gp-web-registry |
+
+`gp` keeps one `Theme` variant and one call into `gp_theme_cli::theme::run`, and gives both crates its side of `Cli` at start (`crates/gp-cli/src/cli_host.rs`).
+
 ### How the layers stack
 
 ```
 gp-cli
+ |-- gp-theme-cli -- gp-cli-kit
  |-- gp-mcp, gp-host .................. agents and the local host
  |-- gp-validate, gp-extract, gp-derive, gp-sprites, gp-gaps
  |-- gp-look -- gp-theme, gp-sound-bank

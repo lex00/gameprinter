@@ -1,6 +1,6 @@
 # Actor records (`gp-actor 1`)
 
-An actor is anything a theme draws from the board's sprites and gives pictures to: a guest, the server, a mug, a tap (GitHub issue 169). Its record is `GAME/themes/NAME-src/actors/ACTOR.toml`. The code is `crates/gp-theme-records/src/actor.rs`; the commands are `gp theme actor import`, `lines` and `check` (`crates/gp-cli/src/theme_actor.rs`).
+An actor is anything a theme draws from the board's sprites and gives pictures to: a guest, the server, a mug, a tap (GitHub issue 169). Its record is `GAME/themes/NAME-src/actors/ACTOR.toml`. The code is `crates/gp-theme-records/src/actor.rs`; the commands are `gp theme actor import`, `lines` and `check` (`crates/gp-theme-cli/src/theme_actor.rs`).
 
 | Field | What it holds |
 |---|---|
