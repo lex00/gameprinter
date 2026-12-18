@@ -2507,6 +2507,75 @@ pub mod tests {
         );
     }
 
+    /// GitHub issue 289 (issue 123's third line): no approved picture
+    /// whose inputs are as they were is flagged stale, and every flag
+    /// says what changed. Before and after the inputs of two poses
+    /// change, the approved element whose inputs did not change stays
+    /// clean, and every stale line, in the rows and in the text, is a
+    /// reason that names what changed.
+    #[test]
+    fn no_approved_picture_with_its_inputs_unchanged_is_stale_and_each_flag_says_why() {
+        let d = tempfile::tempdir().unwrap();
+        let (theme, src, run) = made_up(d.path());
+        let p = paths(d.path());
+        let check = |o: &Outcome| {
+            let rep = report(o);
+            for r in &rep.rows {
+                for s in &r.stale {
+                    assert!(
+                        s.contains(" changed")
+                            || s.contains(" no longer ")
+                            || s.contains(" has another ")
+                            || s.contains(" is now "),
+                        "{}: a stale flag that names no change: {s:?}",
+                        r.file
+                    );
+                }
+            }
+            for l in o.text.lines().filter(|l| l.starts_with("  stale:")) {
+                assert!(l.len() > "  stale: ".len() + 10, "{l:?}");
+            }
+            // --stale lists the rows with a reason, and only them.
+            let mut a = args(&theme, &src, &run);
+            a.stale = true;
+            let only = report(&super::run(&a, &p).unwrap());
+            let with: Vec<&str> = rep
+                .rows
+                .iter()
+                .filter(|r| !r.stale.is_empty())
+                .map(|r| r.file.as_str())
+                .collect();
+            assert_eq!(
+                only.rows
+                    .iter()
+                    .map(|r| r.file.as_str())
+                    .collect::<Vec<_>>(),
+                with
+            );
+            rep
+        };
+        let rep = check(&super::run(&args(&theme, &src, &run), &p).unwrap());
+        let approved: Vec<&Row> = rep.rows.iter().filter(|r| r.approved).collect();
+        assert_eq!(
+            approved.iter().map(|r| r.file.as_str()).collect::<Vec<_>>(),
+            ["art/hero.png", "art/guest.png", "art/lamp.png"]
+        );
+        for r in &approved {
+            assert_eq!(r.stale, Vec::<String>::new(), "{}", r.file);
+        }
+        // The tile is not approved, and its swatch changed: stale, saying so.
+        assert_eq!(row(&rep, "tile").stale.len(), 1);
+
+        layers::save(&run, "global", "Dim pixel art.", "person").unwrap();
+        let mut look = pose::read(&run, "R01").unwrap();
+        look.picked = "b".repeat(64);
+        pose::write(&run, &look).unwrap();
+        let rep = check(&super::run(&args(&theme, &src, &run), &p).unwrap());
+        assert_eq!(row(&rep, "hero").stale.len(), 1);
+        assert_eq!(row(&rep, "guest").stale.len(), 2);
+        assert_eq!(row(&rep, "lamp").stale, Vec::<String>::new());
+    }
+
     /// An approved pose is stale when a shared layer its recipe names
     /// has other words now, or the pose it took its look from has
     /// another picked picture; and what the catalogue can't tell, it

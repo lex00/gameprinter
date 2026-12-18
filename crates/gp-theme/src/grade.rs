@@ -430,7 +430,7 @@ pub fn grade(
     let coarser = cs.share / base;
     let added = added_parts(candidate, approved, original);
     let palette = palette_distance(candidate, approved);
-    let mut g = Grade {
+    let g = Grade {
         candidate: cs,
         approved: aps,
         theme_share,
@@ -439,6 +439,14 @@ pub fn grade(
         palette,
         refused: Vec::new(),
     };
+    held_to(g, t)
+}
+
+/// The grade held to other thresholds: its numbers as they are, its
+/// refusals those `t` makes.
+pub fn held_to(mut g: Grade, t: &Thresholds) -> Grade {
+    g.refused.clear();
+    let (cs, coarser, theme_share) = (g.candidate, g.coarser, g.theme_share);
     let [p, a, c] = numbers(&g);
     if p > t.coarser {
         g.refused.push((
@@ -527,6 +535,20 @@ pub fn fit(judged: &[Judged], default: &Thresholds) -> [Fitted; 3] {
             }
         }
         best
+    })
+}
+
+/// The thresholds the person's verdicts set ([`fit`] from the defaults),
+/// or None when they judged nothing: then the defaults stand.
+pub fn fitted(judged: &[Judged]) -> Option<Thresholds> {
+    if judged.is_empty() {
+        return None;
+    }
+    let [p, a, c] = fit(judged, &Thresholds::default());
+    Some(Thresholds {
+        coarser: p.threshold,
+        added: a.threshold,
+        palette: c.threshold,
     })
 }
 
@@ -632,6 +654,30 @@ mod tests {
         // accepted ones, and it keeps its default.
         assert_eq!(f[2].agree, 2);
         assert_eq!(f[2].threshold, Thresholds::default().palette);
+    }
+
+    /// GitHub issue 289: a picture the person accepted though it is
+    /// coarser than the default allows moves the threshold, and the same
+    /// picture then passes; with nothing judged the defaults stand.
+    #[test]
+    fn thresholds_the_verdicts_set_change_a_grade_and_none_leave_the_defaults() {
+        assert_eq!(fitted(&[]), None);
+        let approved = figure(240, 360, false, 1);
+        let coarse = figure(240, 360, false, 12);
+        let g = grade(&coarse, &approved, None, None, &Thresholds::default());
+        assert_eq!(g.refused[0].0, "pixel-size", "{g:?}");
+        let n = numbers(&g);
+        let t = fitted(&[Judged {
+            numbers: n,
+            refused: false,
+        }])
+        .unwrap();
+        assert!(t.coarser >= n[0] && t != Thresholds::default(), "{t:?}");
+        assert!(held_to(g.clone(), &t).refused.is_empty());
+        let g2 = grade(&coarse, &approved, None, None, &t);
+        assert!(g2.refused.is_empty(), "{g2:?}");
+        // Held to the defaults again, it is refused as before.
+        assert_eq!(held_to(g2, &Thresholds::default()).refused, g.refused);
     }
 
     #[test]

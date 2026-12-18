@@ -13,6 +13,9 @@
 //!   verdicts on candidates of poses, at its default threshold and at the
 //!   one the verdicts set.
 //!
+//! A theme's candidates are graded at the thresholds the person's
+//! verdicts set, the defaults while there is none (GitHub issue 289).
+//!
 //! It reads pictures only: no call, no picture written.
 
 use std::fmt::Write as _;
@@ -176,6 +179,7 @@ pub fn run(cmd: &GradeCmd, paths: &gp_evidence::Paths) -> Result<Outcome> {
                 &a,
                 o.as_ref(),
                 theme_share(o.as_ref(), *pixel_scale),
+                // Pictures named, of no theme: no verdict sets a threshold.
                 &Thresholds::default(),
             );
             let part = o.as_ref().and_then(|o| gp_theme::guide::part_score(&c, o));
@@ -270,6 +274,7 @@ fn pose_grades(
     write: bool,
 ) -> Result<Outcome> {
     let a = against(src, run, cell).map_err(anyhow::Error::msg)?;
+    let (t, set) = thresholds(src, run)?;
     let mut cands: Vec<(String, Option<u32>)> = pose::candidates(run, cell)
         .into_iter()
         .map(|c| (c.sha256, Some(c.round)))
@@ -307,13 +312,14 @@ fn pose_grades(
             .collect();
     }
     let mut text = format!(
-        "{cell}: graded against its approved picture {}{}\n",
+        "{cell}: graded against its approved picture {}{}, {}\n",
         &a.approved_sha[..12],
         if a.original.is_some() {
             " and its original"
         } else {
             " (no original on this machine)"
-        }
+        },
+        thresholds_words(&t, set)
     );
     let mut out = Vec::new();
     let mut kept = Vec::new();
@@ -327,13 +333,7 @@ fn pose_grades(
             continue;
         };
         let c = Rgba::load(&f).map_err(anyhow::Error::msg)?;
-        let g = grade::grade(
-            &c,
-            &a.approved,
-            a.original.as_ref(),
-            a.share,
-            &Thresholds::default(),
-        );
+        let g = grade::grade(&c, &a.approved, a.original.as_ref(), a.share, &t);
         let part = a
             .original
             .as_ref()
@@ -373,7 +373,9 @@ fn pose_grades(
         );
     }
     Ok(Outcome::ok(
-        json!({"cell": cell, "approved": a.approved_sha, "graded": out, "written": write && !kept.is_empty()}),
+        json!({"cell": cell, "approved": a.approved_sha, "graded": out, "written": write && !kept.is_empty(),
+            "set_by_verdicts": set,
+            "thresholds": {"pixel_size": t.coarser, "added_part": t.added, "palette": t.palette}}),
         text.trim_end().to_owned(),
     ))
 }
@@ -400,7 +402,14 @@ pub(crate) fn judged_by_person(vs: &[Verdict]) -> Vec<(String, String, bool, Str
         .collect()
 }
 
-fn report(src: &Path, run: &Path) -> Result<Outcome> {
+/// A candidate the person judged, graded at the defaults: its cell,
+/// sha256, whether they refused it, their reason, and its grade.
+type Row = (String, String, bool, String, Grade);
+
+/// The candidates of poses the person judged, each graded against its
+/// pose's approved picture at the default thresholds (a grade's numbers
+/// don't depend on them), and those that could not be graded, with why.
+fn judged_grades(src: &Path, run: &Path) -> Result<(Vec<Row>, Vec<String>)> {
     let vs = verdict::read(src).map_err(anyhow::Error::msg)?;
     let judged = judged_by_person(&vs);
     let mut rows = Vec::new();
@@ -434,15 +443,47 @@ fn report(src: &Path, run: &Path) -> Result<Outcome> {
         );
         rows.push((cell.clone(), sha.clone(), *refused, reason.clone(), g));
     }
-    let js: Vec<Judged> = rows
-        .iter()
+    Ok((rows, skipped))
+}
+
+fn judged_of(rows: &[Row]) -> Vec<Judged> {
+    rows.iter()
         .map(|(_, _, r, _, g)| Judged {
             numbers: grade::numbers(g),
             refused: *r,
         })
-        .collect();
+        .collect()
+}
+
+/// The thresholds a theme's candidates are graded at (GitHub issue 289):
+/// those the person's verdicts set, or the defaults while they judged
+/// nothing that can be graded here. True when the verdicts set them.
+fn thresholds(src: &Path, run: &Path) -> Result<(Thresholds, bool)> {
+    let (rows, _) = judged_grades(src, run)?;
+    Ok(grade::fitted(&judged_of(&rows)).map_or((Thresholds::default(), false), |t| (t, true)))
+}
+
+fn thresholds_words(t: &Thresholds, set: bool) -> String {
+    format!(
+        "at the thresholds {} (pixel size {:.3}, added part {:.4}, palette {:.3})",
+        if set {
+            "the person's verdicts set"
+        } else {
+            "by default: no verdict of the person's can be graded"
+        },
+        t.coarser,
+        t.added,
+        t.palette
+    )
+}
+
+fn report(src: &Path, run: &Path) -> Result<Outcome> {
+    let (rows, skipped) = judged_grades(src, run)?;
+    let js = judged_of(&rows);
     let d = Thresholds::default();
     let fitted = grade::fit(&js, &d);
+    let set = grade::fitted(&js);
+    let t = set.unwrap_or_default();
     let defaults = [d.coarser, d.added, d.palette];
     let refused_n = js.iter().filter(|j| j.refused).count();
     let mut text = format!(
@@ -472,12 +513,25 @@ fn report(src: &Path, run: &Path) -> Result<Outcome> {
             "threshold": f.threshold, "agree": f.agree, "of": f.of}),
         );
     }
-    let any = |r: &(String, String, bool, String, Grade)| !r.4.refused.is_empty();
-    let together = rows.iter().filter(|r| any(r) == r.2).count();
+    let together = rows
+        .iter()
+        .filter(|r| r.4.refused.is_empty() != r.2)
+        .count();
+    // The grades held to the thresholds the verdicts set: what `grade
+    // pose` refuses now.
+    let rows: Vec<Row> = rows
+        .into_iter()
+        .map(|(c, s, r, w, g)| (c, s, r, w, grade::held_to(g, &t)))
+        .collect();
+    let together_set = rows
+        .iter()
+        .filter(|r| r.4.refused.is_empty() != r.2)
+        .count();
     let _ = writeln!(
         text,
-        "  all checks together, at the defaults: agree on {together} of {}",
-        rows.len()
+        "  all checks together: agree on {together} of {} at the defaults, {together_set} {}",
+        rows.len(),
+        thresholds_words(&t, set.is_some())
     );
     for (cell, sha, _, reason, g) in rows.iter().filter(|r| r.2) {
         let _ = writeln!(
@@ -505,6 +559,8 @@ fn report(src: &Path, run: &Path) -> Result<Outcome> {
     }
     Ok(Outcome::ok(
         json!({"judged": js.len(), "refused": refused_n, "checks": checks, "together": together,
+            "together_set": together_set, "set_by_verdicts": set.is_some(),
+            "thresholds": {"pixel_size": t.coarser, "added_part": t.added, "palette": t.palette},
             "rows": rows.iter().map(|(c, s, r, w, g)| json!({"cell": c, "sha256": s, "refused": r, "reason": w, "grade": grade_json(g)})).collect::<Vec<_>>(),
             "skipped": skipped}),
         text.trim_end().to_owned(),
@@ -541,6 +597,100 @@ mod tests {
                 ("Y01".to_owned(), h('a'), true, "his hat".to_owned()),
                 ("Y01".to_owned(), h('c'), false, String::new()),
             ]
+        );
+    }
+
+    /// A made-up figure on a magenta key: a box in smooth colour steps,
+    /// or flat in blocks of `block`.
+    fn figure(block: u32) -> Rgba {
+        let (w, h) = (240, 360);
+        let mut img = Rgba::new(w, h);
+        img.pixels.fill([255, 0, 255, 255]);
+        for y in h / 6..5 * h / 6 {
+            for x in w / 3..2 * w / 3 {
+                let (bx, by) = (x / block * block, y / block * block);
+                let (r, g) = ((bx.max(w / 3) - w / 3) * 2, by.max(h / 6) - h / 6);
+                img.set(x, y, [r as u8, g as u8, 120, 255]);
+            }
+        }
+        img
+    }
+
+    /// GitHub issue 289: `grade pose` holds a candidate to the thresholds
+    /// the person's verdicts set. With no verdict a coarse candidate is
+    /// refused at the default; once the person kept one as coarse, the
+    /// fit moves the threshold and the same candidate passes.
+    #[test]
+    fn a_pose_is_graded_at_the_thresholds_the_verdicts_set_else_the_defaults() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("src");
+        let run = pose::source_run(&src);
+        let approved =
+            crate::theme_catalogue::tests::approved_pose(&run, "R01", "hero", 200, &|_| {});
+        std::fs::write(pose::picture(&run, "R01", &approved), figure(1).png()).unwrap();
+        let coarse = |n: u32| {
+            let sha = format!("{n}").repeat(64);
+            std::fs::write(pose::picture(&run, "R01", &sha), figure(n).png()).unwrap();
+            sha
+        };
+        let (kept, other) = (coarse(8), coarse(6));
+        let graded = |sha: &str| {
+            let o = pose_grades(&src, &run, "R01", &[sha.to_owned()], false).unwrap();
+            let refused: Vec<String> = o.json["graded"][0]["grade"]["refused"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["check"].as_str().unwrap().to_owned())
+                .collect();
+            (o, refused)
+        };
+        let (o, refused) = graded(&other);
+        assert_eq!(refused, ["pixel-size"], "{}", o.text);
+        assert_eq!(o.json["set_by_verdicts"], false);
+        assert_eq!(
+            o.json["thresholds"]["pixel_size"],
+            Thresholds::default().coarser
+        );
+        assert!(
+            o.text.contains("at the thresholds by default"),
+            "{}",
+            o.text
+        );
+
+        // The person keeps the coarser one.
+        verdict::append(
+            &src,
+            &[Verdict::new(
+                &verdict::pose("R01"),
+                &kept,
+                Kind::Keep,
+                "",
+                verdict::OWNER,
+                1,
+            )],
+        )
+        .unwrap();
+        let (o, refused) = graded(&other);
+        assert_eq!(refused, Vec::<String>::new(), "{}", o.text);
+        assert_eq!(o.json["set_by_verdicts"], true);
+        assert!(
+            o.json["thresholds"]["pixel_size"].as_f64().unwrap() > Thresholds::default().coarser,
+            "{}",
+            o.json
+        );
+        assert!(
+            o.text
+                .contains("at the thresholds the person's verdicts set"),
+            "{}",
+            o.text
+        );
+        let rep = report(&src, &run).unwrap();
+        assert_eq!(rep.json["set_by_verdicts"], true);
+        assert_eq!(
+            (&rep.json["together"], &rep.json["together_set"]),
+            (&json!(0), &json!(1)),
+            "{}",
+            rep.text
         );
     }
 
