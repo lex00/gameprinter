@@ -260,6 +260,7 @@ pub fn generate(config: &Config, a: GenerateArgs) -> Result<Reply, String> {
     Ok(Reply {
         json: out,
         is_error: placed.is_error,
+        images: Vec::new(),
     })
 }
 

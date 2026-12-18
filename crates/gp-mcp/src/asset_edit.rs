@@ -732,6 +732,7 @@ pub(crate) fn record(
     Ok(Reply {
         json: out.take(),
         is_error: placed.is_error,
+        images: Vec::new(),
     })
 }
 
@@ -1845,6 +1846,7 @@ pub fn decide(
     Ok(Reply {
         json: out,
         is_error: placed.is_error,
+        images: Vec::new(),
     })
 }
 

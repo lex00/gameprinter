@@ -207,7 +207,7 @@ pub fn list() -> Vec<ToolDef> {
         ToolDef {
             name: "run_preview",
             title: "Preview a run",
-            description: "Run the copy in the model interpreter on scripted input (frames and button holds, such as a@60-70) or a baseline's input, and return its events and its state at chosen paths and frames. No picture yet: the model has no renderer.",
+            description: "Run the copy in the model interpreter on scripted input (frames and button holds, such as a@60-70) or a baseline's input, and return its events and its state at chosen paths and frames. With picture true it also returns the last frame as an image, drawn as the interpreter preview draws it.",
             input_schema: schema::<PreviewArgs>(),
             read_only: true,
             destructive: false,
@@ -340,18 +340,90 @@ pub fn list() -> Vec<ToolDef> {
             idempotent: true,
         },
         ToolDef {
-            name: "pose_show",
-            title: "Show one pose of a generated theme",
-            description: "One pose (a cell of the theme's sheet, R01) of a theme whose figures gp theme generate --enhance makes from an arcade game's own frames, as the pose editor on the screen page shows it (docs/mechanic-page.md, \"The pose editor\"): its record from $GP_HOME/work/theme-runs/GAME/THEME/poses/CELL.toml (the whole prompt its next call sends, the model, the references' tags, the recipe, the picked candidate's sha256 and approved), or one seeded from its last result when it has none, and every candidate made for it with its round, model, credits and outline score. Reads only.",
-            input_schema: schema::<crate::pose::PoseArgs>(),
+            name: "actor_sheet",
+            title: "A picture of an actor's poses",
+            description: "One picture of an actor's poses for looking at once (gp theme pose sheet): for each pose its original on top and its newest candidate under it, at the game's size below, returned as an image. actor names the character (its poses when no cell is named); cells names poses; all gives a column for every candidate; banks draws the originals in each colour bank instead. No call is made.",
+            input_schema: schema::<crate::picture_tools::SheetArgs>(),
             read_only: true,
             destructive: false,
             idempotent: true,
         },
         ToolDef {
+            name: "actor_make",
+            title: "Make an actor's poses (a paid call)",
+            description: "Make a character's poses with one paid call a pose (gp theme pose make): spec holds each cell's pose sentence ({\"Y01\": {\"pose\": \"...\"}}), look_first makes the look pose first and every other pose from it, as the reference rule says. A dry run by default: it prints each pose's references, hint and credits and pays for nothing. With dry_run false it asks the person first with the cost (the policy for a paid call), and makes the calls after their yes. Nothing is approved: the candidates wait for the person's review.",
+            input_schema: schema::<crate::picture_tools::MakeArgs>(),
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+        },
+        ToolDef {
+            name: "picture_show",
+            title: "Show one picture of a theme",
+            description: "One picture of a theme (a pose: a cell of the theme's sheet, R01) as the pose workspace shows it: its record (the prompt its next call sends, the model, the references, the recipe, the picked candidate and approved), every candidate with its round, model, credits and outline score, each proposal's review and an open Request changes note (review_note), and as images the three pictures the stage draws: the original, the picked candidate (or sha256's) and that candidate as the game draws it. Reads only. pose_show is its old name.",
+            input_schema: schema::<crate::picture_tools::ShowArgs>(),
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+        },
+        ToolDef {
+            name: "pose_show",
+            title: "Show one pose (picture_show's old name)",
+            description: "The same as picture_show, kept for callers of the old name.",
+            input_schema: schema::<crate::picture_tools::ShowArgs>(),
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+        },
+        ToolDef {
+            name: "candidate_show",
+            title: "Show one candidate of a picture",
+            description: "One candidate of a picture (sha256 by its start; default the picked one, else the newest): its line (what made it, what it cost, its outline score, how gp snapped it to the theme's palette and grid), its review, and as images the picture's original, the candidate, the candidate as the game draws it, its raw output before the snap when gp snapped it, and the original's outline as a call sends it. Reads only.",
+            input_schema: schema::<crate::picture_tools::CandidateArgs>(),
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+        },
+        ToolDef {
+            name: "picture_edit",
+            title: "Change one region of a picture (a paid call)",
+            description: "Change one region of a pose's picture, or of an element's with element true, and keep the rest exactly (gp theme pose edit): the region is boxes in the candidate's pixels, parts of the figure, or colours of the original, words say what it should show, and gp pastes the result back through the region so no pixel outside it changes. The call sends the pose's own references with the candidate, as the reference rule says. A dry run by default: it gives the region tinted on the picture as an image and the credits, and pays for nothing. With dry_run false it asks the person first with the cost. The result is a new candidate that waits for review.",
+            input_schema: schema::<crate::picture_tools::EditArgs>(),
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+        },
+        ToolDef {
+            name: "candidate_propose",
+            title: "Propose a candidate for the person's review",
+            description: "Propose a candidate of a picture for the person's review, with why in a sentence: it approves nothing. The person answers Approve, Request changes (with a note) or Reject on the pending page (APPROVE, or SEND BACK with their words) or in chat, which candidate_review enters. A Request changes note goes into the next paid call's words for the picture. Gives the stage's pictures of the candidate as images; picture_show and candidate_show give the review's state.",
+            input_schema: schema::<crate::picture_tools::ProposeArgs>(),
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+        },
+        ToolDef {
+            name: "candidate_review",
+            title: "Enter the person's answer to a review",
+            description: "Enter what the person answered in chat about a candidate: approve (kept as their verdict, then approved with gp theme pose approve, which fits it and makes the patch for the games checkout; needs gp serve), request_changes (their note, kept as a send-back; the next paid call for the picture adds it to its words) or reject (a send-back that starts \"rejected\"). Through gp theme pending say, the verdicts the page writes too. Enter only what the person said, in their words.",
+            input_schema: schema::<crate::picture_tools::ReviewArgs>(),
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+        },
+        ToolDef {
+            name: "picture_approve",
+            title: "Approve one picture of a theme",
+            description: "Approves a pose (a cell of the theme's sheet) with one of its candidates (sha256, default its last) in the home's run folder: writes its record, RUN/poses/CELL.toml, with that candidate picked and approved = true, and gives the pose as picture_show does. An approved pose is locked: gp theme generate makes no call for it and gp theme fit --large leaves its pictures as they are. Approve only what the person approved; candidate_review with approve also fits and lands it. pose_approve is its old name.",
+            input_schema: schema::<crate::pose::PoseArgs>(),
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+        },
+        ToolDef {
             name: "pose_approve",
-            title: "Approve one pose of a generated theme",
-            description: "Approves a pose (a cell of the theme's sheet) with one of its candidates (sha256, default its last): writes its record, RUN/poses/CELL.toml, with that candidate picked and approved = true, and gives the pose as pose_show does. An approved pose is locked: gp theme generate makes no call for it and gp theme fit --large leaves its pictures as they are. Approve only what the person approved.",
+            title: "Approve one pose (picture_approve's old name)",
+            description: "The same as picture_approve, kept for callers of the old name.",
             input_schema: schema::<crate::pose::PoseArgs>(),
             read_only: false,
             destructive: false,
@@ -556,8 +628,14 @@ fn call_tool(config: &Config, name: &str, args: Value) -> Option<Reply> {
         "watch_point" => with(args, |a| crate::watch::point(config, a)),
         "view_now" => with(args, |a| crate::watch::view_now(config, a)),
         "screen_show" => with(args, |a| crate::screen::show(config, a)),
-        "pose_show" => with(args, |a| crate::pose::show_tool(config, a)),
-        "pose_approve" => with(args, |a| crate::pose::approve_tool(config, a)),
+        "picture_show" | "pose_show" => with(args, |a| crate::picture_tools::show(config, a)),
+        "candidate_show" => with(args, |a| crate::picture_tools::candidate(config, a)),
+        "actor_sheet" => with(args, |a| crate::picture_tools::sheet(config, a)),
+        "actor_make" => with(args, |a| crate::picture_tools::make(config, a)),
+        "picture_edit" => with(args, |a| crate::picture_tools::edit(config, a)),
+        "candidate_propose" => with(args, |a| crate::picture_tools::propose(config, a)),
+        "candidate_review" => with(args, |a| crate::picture_tools::review(config, a)),
+        "picture_approve" | "pose_approve" => with(args, |a| crate::pose::approve_tool(config, a)),
 
         "moments" => with(args, |a| crate::moments::moments(config, a)),
         "search" => with(args, |a| crate::search::find(config, a)),
@@ -974,8 +1052,9 @@ pub struct PreviewArgs {
     /// Frames to read the paths at, besides the last.
     #[serde(default)]
     pub at: Vec<u64>,
-    /// Ask for a picture of the last frame. Not available yet; the reply
-    /// says why.
+    /// Return a picture of the last frame, drawn on the CPU from the
+    /// presentation the generator compiles, as the interpreter preview
+    /// draws it (gp_present::raster).
     #[serde(default)]
     pub picture: bool,
 }
@@ -1094,6 +1173,13 @@ fn preview(config: &Config, a: PreviewArgs) -> Result<Reply, String> {
     let mut events = Vec::new();
     let mut dropped = 0usize;
     let mut samples = Vec::new();
+    // The pictures and the animator that draw the last frame, when asked:
+    // the animator steps with the world, reading it only.
+    let mut drawing = if a.picture {
+        Some(preview_art(&model, rt.spec(), &assets).map(|art| (art, gp_present::Animator::new())))
+    } else {
+        None
+    };
     if at.first() == Some(&0) && !frames.is_empty() {
         samples.push(json!({ "frame": 0, "state": read_paths(&rt, &a.paths)? }));
     }
@@ -1107,6 +1193,9 @@ fn preview(config: &Config, a: PreviewArgs) -> Result<Reply, String> {
             } else {
                 dropped += 1;
             }
+        }
+        if let Some(Ok((art, anim))) = drawing.as_mut() {
+            anim.step(&art.0, rt.spec(), rt.world());
         }
         let n = rt.frame();
         if at.binary_search(&n).is_ok() && n != frames.len() as u64 {
@@ -1123,13 +1212,83 @@ fn preview(config: &Config, a: PreviewArgs) -> Result<Reply, String> {
     if dropped > 0 {
         out["events_dropped"] = json!(dropped);
     }
-    if a.picture {
-        out["picture"] = json!(null);
-        out["picture_note"] = json!(
-            "no picture: the interpreter has no renderer yet (the runtime protocol's present interface isn't implemented), so a preview returns state and events only"
-        );
+    match drawing {
+        Some(Ok((art, anim))) => {
+            let png = preview_frame(&art, &anim, rt.spec(), rt.world());
+            out["picture"] = json!({"frame": rt.frame(), "width": png.1[0], "height": png.1[1]});
+            return Ok(Reply::ok(out).with_image(
+                format!(
+                    "frame {} of the run, as the interpreter preview draws it",
+                    rt.frame()
+                ),
+                png.0,
+            ));
+        }
+        Some(Err(e)) => {
+            out["picture"] = json!(null);
+            out["picture_note"] = json!(format!("no picture: {e}"));
+        }
+        None => {}
     }
     Ok(Reply::ok(out))
+}
+
+/// The presentation of a model and its pictures by number, decoded, for
+/// [`preview_frame`].
+type PreviewArt = (gp_present::Present, Vec<Option<gp_present::raster::Image>>);
+
+fn preview_art(model: &Model, spec: &gp_sim::Spec, assets: &FsPath) -> Result<PreviewArt, String> {
+    let art = gp_look::present::art(model, spec, assets)?;
+    let by_file: BTreeMap<&str, &[u8]> = art
+        .pictures
+        .iter()
+        .map(|p| (p.file.as_str(), p.png.as_slice()))
+        .collect();
+    let pics = art
+        .present
+        .pictures
+        .iter()
+        .map(|p| {
+            by_file
+                .get(p.file.as_str())
+                .map(|b| {
+                    gp_theme::pix::Rgba::from_png(b).map(|i| gp_present::raster::Image {
+                        w: i.width,
+                        h: i.height,
+                        px: i.pixels,
+                    })
+                })
+                .transpose()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((art.present, pics))
+}
+
+/// The world's frame drawn as the preview draws it, as a PNG, with its
+/// width and height.
+fn preview_frame(
+    art: &PreviewArt,
+    anim: &gp_present::Animator,
+    spec: &gp_sim::Spec,
+    w: &gp_sim::World,
+) -> (Vec<u8>, [u32; 2]) {
+    let scene = anim.scene(&art.0, spec, w);
+    let names: Vec<String> = w
+        .bodies
+        .iter()
+        .map(|b| {
+            spec.kinds
+                .get(b.kind)
+                .map(|k| k.name.clone())
+                .unwrap_or_default()
+        })
+        .collect();
+    let f = gp_present::raster::draw(&art.0, w, &art.1, &scene, &names, &[]);
+    let mut img = gp_theme::pix::Rgba::new(f.w, f.h);
+    for (p, c) in img.pixels.iter_mut().zip(&f.rgb) {
+        *p = [c[0], c[1], c[2], 255];
+    }
+    (img.png(), [f.w, f.h])
 }
 
 #[derive(Deserialize, JsonSchema)]

@@ -40,6 +40,7 @@ pub mod moments;
 pub mod next;
 pub mod next_step;
 pub mod page_headers;
+pub mod picture_tools;
 pub mod place;
 pub mod policy;
 pub mod pose;
@@ -208,6 +209,17 @@ pub fn is_source_name(s: &str) -> bool {
 pub struct Reply {
     pub json: Value,
     pub is_error: bool,
+    /// Pictures the reply shows besides its JSON, each sent as MCP image
+    /// content after a line naming it (GitHub issue 182): what the person
+    /// sees on the page, so the agent judges the same picture.
+    pub images: Vec<Image>,
+}
+
+/// A picture a tool returns: a PNG and the words that name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub label: String,
+    pub png: Vec<u8>,
 }
 
 impl Reply {
@@ -215,6 +227,7 @@ impl Reply {
         Self {
             json,
             is_error: false,
+            images: Vec::new(),
         }
     }
 
@@ -223,7 +236,18 @@ impl Reply {
         Self {
             json,
             is_error: true,
+            images: Vec::new(),
         }
+    }
+
+    /// The reply with one more picture, named by `label`.
+    #[must_use]
+    pub fn with_image(mut self, label: impl Into<String>, png: Vec<u8>) -> Self {
+        self.images.push(Image {
+            label: label.into(),
+            png,
+        });
+        self
     }
 
     pub fn error(message: impl Into<String>) -> Self {

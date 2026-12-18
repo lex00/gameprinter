@@ -4086,10 +4086,33 @@ function keep() {
   try { localStorage.setItem("gp-screen", JSON.stringify({ view: show.view, opacity: show.opacity, pictures: show.pictures })); } catch (e) { /* not kept */ }
 }
 
+/** The picture of the screen an ask of the agent's wants (screen_show's
+ *  picture: true): the original and the model side by side, as one PNG
+ *  data address; null when a canvas can't be read. */
+let snapWanted = false;
+function snapshot() {
+  const a = $("a"), b = $("b");
+  if (!a || !b) return null;
+  try {
+    const c = document.createElement("canvas");
+    c.width = a.width + 8 + b.width;
+    c.height = Math.max(a.height, b.height);
+    const g = c.getContext("2d");
+    g.drawImage(a, 0, 0);
+    g.drawImage(b, a.width + 8, 0);
+    return c.toDataURL("image/png");
+  } catch (e) {
+    console.error(e);
+    return null;
+  }
+}
+
 /** Says what the screen shows (POST api/screen), for screen_show. */
 let lastReport = 0;
 function report() {
   lastReport = performance.now();
+  const frame = snapWanted ? snapshot() : null;
+  snapWanted = false;
   const v = {
     applied, by: show.by, mode, view: show.view, opacity: show.opacity, pictures: show.pictures,
     clip: clip?.n ?? null, mechanic: clip?.mechanic ?? null, frame: clip ? clip.f : null,
@@ -4111,6 +4134,7 @@ function report() {
     model_asked: clip && model.on ? modelStepAt(clip, clip.f) : null,
     model_error: model.error,
   };
+  if (frame) v.frame_png = frame;
   void api("api/screen", v).catch(() => undefined);
 }
 
@@ -4118,6 +4142,7 @@ function report() {
 async function applyAsk(a) {
   applied = a.seq;
   askError = null;
+  if (a.snapshot) snapWanted = true;
   if (a.view) setView(a.view, "agent");
   if (typeof a.opacity === "number") setOpacity(a.opacity, "agent");
   if (a.pictures) setPictures(a.pictures, "agent");

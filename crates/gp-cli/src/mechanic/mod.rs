@@ -1131,6 +1131,7 @@ pub(crate) fn run(cmd: &MechanicCmd, paths: &Paths) -> Result<Outcome> {
                 pictures: pictures.clone(),
                 view: view.clone(),
                 opacity: *opacity,
+                picture: false,
             };
             let v = gp_mcp::screen::show_at(&paths.home, &a, std::time::Duration::from_secs(4))
                 .map_err(anyhow::Error::msg)?;

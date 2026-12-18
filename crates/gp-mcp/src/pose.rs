@@ -1087,7 +1087,52 @@ pub fn next_prompt(run: &Path, cell: &str) -> Option<String> {
         Some(c) => c.prompt(cell, &r.pose_line),
         None => r.prompt,
     };
-    (!p.trim().is_empty()).then_some(p)
+    (!p.trim().is_empty()).then(|| with_review_note(run, cell, &p))
+}
+
+/// How a send-back that rejects a picture begins its words: a rejection
+/// asks for nothing to be changed, so its words go into no call.
+pub const REJECTED: &str = "rejected";
+
+/// The person's Request changes note for pose `cell` that no call has
+/// taken yet (GitHub issue 182): the words of the newest send-back of the
+/// pose in the run's `verdicts.jsonl` (the pending page's SEND BACK, or
+/// `candidate_review` with request_changes) when no candidate was made
+/// after it. A rejection ([`REJECTED`]) is no note.
+pub fn review_note(run: &Path, cell: &str) -> Option<String> {
+    let made = candidates(run, cell)
+        .iter()
+        .map(|c| c.made_ms)
+        .max()
+        .unwrap_or(0);
+    let newest = fs::read_to_string(run.join("verdicts.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["cell"].as_str() == Some(cell))
+        .filter(|v| v["kind"] == "sent_back" || v["kind"] == "approved")
+        .max_by_key(|v| v["at_ms"].as_u64().unwrap_or(0))?;
+    let words = newest["words"].as_str()?.trim();
+    (newest["kind"] == "sent_back"
+        && newest["at_ms"].as_u64().unwrap_or(0) > made
+        && !words.is_empty()
+        && !words.to_lowercase().starts_with(REJECTED))
+    .then(|| words.to_owned())
+}
+
+/// `prompt` with the person's open Request changes note for pose `cell`
+/// ([`review_note`]) as its last sentence, so the next paid call for the
+/// pose says what they asked to change; `prompt` itself when there is
+/// none.
+pub fn with_review_note(run: &Path, cell: &str, prompt: &str) -> String {
+    match review_note(run, cell) {
+        Some(n) => format!(
+            "{}\nChange this from the picture before: {}",
+            prompt.trim_end(),
+            n.trim_end_matches('.').to_owned() + "."
+        ),
+        None => prompt.to_owned(),
+    }
 }
 
 /// Makes the pose one of the character's, with `pose_line` its own words

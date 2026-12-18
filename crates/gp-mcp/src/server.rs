@@ -69,7 +69,7 @@ pub const INSTRUCTIONS_WORDS: usize = 300;
 pub const INSTRUCTIONS: &str = concat!(
     "Game Printer (gp) ports a ROM the person owns, and makes their own games and themes from templates. gp reads the ROM on their machine the way an emulator does; the model (model.toml) is the game's rules and numbers as text, checked against clips of that ROM. No ROM bytes, art lifted from the ROM or built game go in any repo, commit or release, and the port plays only for someone who has the ROM: porting it is what gp is for, not recreating someone else's game. ",
     agents_start!(),
-    " gp_commands lists every gp command, search finds one, and gp_run runs one; a refusal says what to run instead. A copy: registry_search, template_fork, surface_describe, model_edit, contract_edit, validate, run_preview, build_publish, host_your_own, model_refine, model_questions. Art and sound: assets_generate, assets_place, assets_edit, assets_history, assets_export, sound_banks, sound_describe, sound_edit, sound_preview, pose_show, pose_approve. Showing: screen_show, moments, view_now. Code: watch_start, watch_events, watch_watch, watch_hook, watch_detail, watch_explore, watch_point. Only a paid call and a publish ask the person first, with the cost or the public address: wait with next (wait_s, at most 30) and call again with the ask_id. Ask the person only what they judge by watching, with the clip that shows it. ",
+    " gp_commands lists every gp command, search finds one, and gp_run runs one; a refusal says what to run instead. A copy: registry_search, template_fork, surface_describe, model_edit, contract_edit, validate, run_preview, build_publish, host_your_own, model_refine, model_questions. Art and sound: assets_generate, assets_place, assets_edit, assets_history, assets_export, sound_banks, sound_describe, sound_edit, sound_preview, the actor_, picture_ and candidate_ tools. Showing: screen_show, moments, view_now. Code: watch_start, watch_events, watch_watch, watch_hook, watch_detail, watch_explore, watch_point. Only a paid call and a publish ask the person first, with the cost or the public address: wait with next (wait_s) and call again with the ask_id. Ask the person only what they judge by watching, with the clip that shows it. ",
     how_a_change_lands!(),
     " Prompts: port and porter; the skills element-extraction, level-design, theme-generation and character-poses (gp://skills/NAME)."
 );
@@ -129,6 +129,16 @@ pub fn tool_result(reply: &Reply) -> CallToolResult {
     let mut content = vec![json!({ "type": "text", "text": text })];
     if let Some(l) = crate::next_step::line(&reply.json) {
         content.push(json!({ "type": "text", "text": l }));
+    }
+    // Each picture after a line that names it (GitHub issue 182).
+    for i in &reply.images {
+        use base64::Engine as _;
+        content.push(json!({ "type": "text", "text": i.label }));
+        content.push(json!({
+            "type": "image",
+            "data": base64::engine::general_purpose::STANDARD.encode(&i.png),
+            "mimeType": "image/png",
+        }));
     }
     serde_json::from_value(json!({
         "content": content,

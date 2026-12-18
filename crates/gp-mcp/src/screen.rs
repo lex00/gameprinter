@@ -135,8 +135,46 @@ pub fn report(home: &Path, game: &str, shown: &Value) -> Result<Value, String> {
         _ => return Err("the page reports an object".into()),
     };
     v["at_ms"] = json!(now_ms());
+    // A picture of the screen the page sent for an ask (`snapshot`), as a
+    // PNG data address: kept as its own file, with the ask it was for.
+    if let Some(png) = v
+        .as_object_mut()
+        .and_then(|m| m.remove("frame_png"))
+        .and_then(|p| p.as_str().map(str::to_owned))
+    {
+        let bytes = png_of_data(&png)?;
+        std::fs::write(frame_file(home, game)?, bytes).map_err(|e| e.to_string())?;
+        v["frame_seq"] = v["applied"].clone();
+    } else {
+        // The picture an earlier report kept stays named.
+        let was = read(&dir(home, game)?.join("screen-shown.json"));
+        if !was["frame_seq"].is_null() {
+            v["frame_seq"] = was["frame_seq"].clone();
+        }
+    }
     write(&dir(home, game)?.join("screen-shown.json"), &v)?;
     Ok(v)
+}
+
+/// The picture of the screen the page sent last (`screen-frame.png`).
+pub fn frame_file(home: &Path, game: &str) -> Result<PathBuf, String> {
+    Ok(dir(home, game)?.join("screen-frame.png"))
+}
+
+/// The bytes of a `data:image/png;base64,` address; refused for anything
+/// but a PNG.
+fn png_of_data(uri: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    let b64 = uri
+        .strip_prefix("data:image/png;base64,")
+        .ok_or("the page's picture is no PNG data address")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .map_err(|e| format!("the page's picture: {e}"))?;
+    if bytes.get(..4) != Some(&[0x89, b'P', b'N', b'G']) {
+        return Err("the page's picture is no PNG".into());
+    }
+    Ok(bytes)
 }
 
 /// The mechanic open on the game's page (`$GP_HOME/mechanics/GAME/current`).
@@ -180,6 +218,11 @@ pub struct ShowArgs {
     /// to 1.
     #[serde(default)]
     pub opacity: Option<f64>,
+    /// Return a picture of what the screen shows (the original beside
+    /// the model, as the page draws them) once the page shows the ask.
+    /// It needs the page open.
+    #[serde(default)]
+    pub picture: bool,
 }
 
 impl ShowArgs {
@@ -190,6 +233,7 @@ impl ShowArgs {
             || self.pictures.is_some()
             || self.view.is_some()
             || self.opacity.is_some()
+            || self.picture
     }
 }
 
@@ -243,6 +287,9 @@ fn parts(home: &Path, a: &ShowArgs) -> Result<Map<String, Value>, String> {
             return Err(format!("opacity is 0 to 1 (got {o})"));
         }
         m.insert("opacity".into(), json!(o));
+    }
+    if a.picture {
+        m.insert("snapshot".into(), json!(true));
     }
     Ok(m)
 }
@@ -391,7 +438,26 @@ fn model_words(s: &Value) -> String {
 /// `screen_show`: asks the game's screen page to show a clip, a frame, a
 /// theme or a view, and says what it shows.
 pub fn show(config: &Config, a: ShowArgs) -> Result<Reply, String> {
-    Ok(Reply::ok(show_at(&config.home, &a, APPLY_WAIT)?))
+    let picture = a.picture;
+    let mut v = show_at(&config.home, &a, APPLY_WAIT)?;
+    if !picture {
+        return Ok(Reply::ok(v));
+    }
+    let asked = v["asked"]["seq"].as_u64().unwrap_or(0);
+    let got = v["shown"]["frame_seq"].as_u64().unwrap_or(0);
+    let file = frame_file(&config.home, &a.game)?;
+    match std::fs::read(&file) {
+        Ok(b) if got >= asked && asked > 0 => {
+            let label = format!("the screen: {}", v["said"].as_str().unwrap_or(""));
+            Ok(Reply::ok(v).with_image(label, b))
+        }
+        _ => {
+            v["picture_note"] = json!(
+                "no picture yet: the page hasn't sent one for this ask (it needs the screen page open); call again to read it"
+            );
+            Ok(Reply::ok(v))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -597,6 +663,50 @@ mod tests {
         assert!(
             said.contains("your refine works on, pour-2, at frame 3"),
             "{said}"
+        );
+    }
+
+    /// GitHub issue 182: an ask for a picture asks the page for one, and
+    /// the picture the page sends with its report is kept as a file, named
+    /// by the ask it was for, and stays named by later reports.
+    #[test]
+    fn a_picture_of_the_screen_is_kept_for_the_ask_it_answers() {
+        use base64::Engine as _;
+        let d = home();
+        let v = show_at(
+            d.path(),
+            &args(json!({"game": "rooftop", "picture": true})),
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(v["asked"]["snapshot"], true);
+        let png = gp_theme::pix::Rgba::new(2, 1).png();
+        let uri = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png)
+        );
+        let r = report(
+            d.path(),
+            "rooftop",
+            &json!({"applied": 1, "frame_png": uri}),
+        )
+        .unwrap();
+        assert_eq!(r["frame_seq"], 1);
+        assert!(r.get("frame_png").is_none());
+        assert_eq!(
+            std::fs::read(frame_file(d.path(), "rooftop").unwrap()).unwrap(),
+            png
+        );
+        let later = report(d.path(), "rooftop", &json!({"applied": 1})).unwrap();
+        assert_eq!(later["frame_seq"], 1);
+        // Anything but a PNG is refused.
+        assert!(
+            report(
+                d.path(),
+                "rooftop",
+                &json!({"applied": 2, "frame_png": "data:image/png;base64,AAAA"})
+            )
+            .is_err()
         );
     }
 }
