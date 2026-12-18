@@ -18,7 +18,8 @@ import { explainSpot, wantedFile } from "./explain.js";
 const SLOP = { touch: 6, pen: 3, mouse: 2 };
 
 /** Sets the button up. `frame` is the game's iframe; `installing` the
- * page's promise of the installed game ({ game: its record }). */
+ * page's promise of the installed game ({ game: its record }), or a
+ * function that starts the install and gives that promise. */
 export function whatIsThis({ frame, installing }) {
   const link = document.createElement("link");
   link.rel = "stylesheet";
@@ -142,9 +143,12 @@ export function whatIsThis({ frame, installing }) {
   // read once from this browser's store as text.
   const readFiles = async () => {
     if (files) return files;
-    const { game } = await installing;
+    const { game } = await (typeof installing === "function" ? installing() : installing);
     const x = await import("./game/install.js");
-    const got = await x.filesOf({ ...game, files: game.files.filter((f) => wantedFile(f.path)) }, "");
+    // The model, mapping and hooks' source aren't among what plays, so
+    // they are got from the source the first time they are asked for.
+    const kept = await x.more(game, (f) => wantedFile(f.path));
+    const got = await x.filesOf({ ...kept, files: kept.files.filter((f) => wantedFile(f.path)) }, "");
     const text = new TextDecoder();
     files = new Map([...got].map(([k, v]) => [k, text.decode(v)]));
     return files;

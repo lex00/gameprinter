@@ -8,6 +8,15 @@
 // Store `games` holds a record per install under `NAME@VERSION`, the latest
 // version of a name under `latest/NAME`, and the game being played under
 // `current`.
+//
+// Only what plays is downloaded (GitHub issue 188): of a game, the files
+// whose role is `play` (a manifest line's `role`, where it has one) or that
+// are under `play/`; of a theme, its files under `theme/` but the pictures,
+// and of those the pictures its own text files (art.txt, its scenes,
+// look.txt) name. The rest of a package (its evidence, its model and
+// source) is `gp game fetch`'s. A record keeps every file its manifest
+// names, and in `plays` the paths downloaded; `more` gets others of it on
+// demand (What is this? reads a game's model and mapping).
 
 const DB = "gp-installs";
 const FETCHES_AT_ONCE = 12;
@@ -113,11 +122,49 @@ export async function installed(name, version = null) {
   });
 }
 
+// The files of a record kept in this browser: those downloaded (`plays`),
+// or every file of a record kept before only what plays was downloaded.
+export function keptFiles(rec) {
+  if (!Array.isArray(rec.plays)) return rec.files;
+  const p = new Set(rec.plays);
+  return rec.files.filter((f) => p.has(f.path));
+}
+
+const PICTURE = /\.(png|jpe?g|webp|gif|avif)$/i;
+
+// Whether a file of a package plays, before a theme's pictures are known:
+// a game's play files, and a theme's files under theme/ but its pictures.
+export function playsFirst(rec, f) {
+  if (typeof f.role === "string") return f.role === "play";
+  if (rec.kind === "game") return f.path.startsWith("play/");
+  return f.path.startsWith("theme/") && !PICTURE.test(f.path);
+}
+
+// The pictures under theme/ a theme draws: those its text files name, as a
+// path from theme/ or from the text's own folder (art.txt's `pic sprite-x
+// art/obj/x.png`). A theme with no large-art rules (no text starting
+// `gp-art`) draws its pictures by their names alone: all of them.
+// `texts` is a Map of path to text.
+export function namedPictures(rec, texts) {
+  const pics = rec.files.filter((f) => f.path.startsWith("theme/") && PICTURE.test(f.path) && (typeof f.role !== "string" || f.role === "play"));
+  if (![...texts.values()].some((t) => t.startsWith("gp-art"))) return pics;
+  const named = new Set();
+  for (const [path, t] of texts) {
+    const dir = path.slice(0, path.lastIndexOf("/") + 1);
+    for (const w of t.split(/[\s"'=,;()[\]{}]+/)) {
+      if (!PICTURE.test(w)) continue;
+      named.add(`theme/${w.replace(/^\.\//, "")}`);
+      named.add(`${dir}${w.replace(/^\.\//, "")}`);
+    }
+  }
+  return pics.filter((f) => named.has(f.path));
+}
+
 async function haveAll(rec) {
   return withStore(["blobs"], "readonly", async (tx) => {
     const s = tx.objectStore("blobs");
     const keys = new Set(await request(s.getAllKeys()));
-    return rec.files.every((f) => keys.has(f.hash));
+    return keptFiles(rec).every((f) => keys.has(f.hash));
   });
 }
 
@@ -128,19 +175,20 @@ async function askToKeep() {
   if (first) await navigator.storage?.persist?.().catch(() => false);
 }
 
-async function download(source, r, progress) {
+// The files of `files` not in this browser yet, fetched from the source
+// and checked against their hashes: a Map of hash to bytes. Once one file
+// is refused the others stop, and none says how far the download got
+// after it: a game of many files went on saying "Getting the game: 88 of
+// 89 files" over the refusal (check-page, own-game-tampered-blob).
+async function fetchMissing(source, files, progress, done = 0, of = null) {
   const x = await registry();
   const missing = await withStore(["blobs"], "readonly", async (tx) => {
     const s = tx.objectStore("blobs");
     const keys = new Set(await request(s.getAllKeys()));
-    return [...new Map(r.files.filter((f) => !keys.has(f.hash)).map((f) => [f.hash, f])).values()];
+    return [...new Map(files.filter((f) => !keys.has(f.hash)).map((f) => [f.hash, f])).values()];
   });
-  await askToKeep();
   const got = new Map();
   let next = 0;
-  // Once one file is refused the others stop, and none says how far the
-  // download got after it: a game of many files went on saying "Getting
-  // the game: 88 of 89 files" over the refusal (check-page, own-game-tampered-blob).
   let failed = false;
   const worker = async () => {
     while (next < missing.length && !failed) {
@@ -152,45 +200,133 @@ async function download(source, r, progress) {
         throw new Error(b === null ? `${f.path} isn't on the source` : `the file ${f.path} doesn't match what its maker signed`);
       }
       got.set(f.hash, b);
-      progress?.(got.size, missing.length);
+      progress?.(done + got.size, of ?? missing.length);
     }
   };
   await Promise.all(Array.from({ length: FETCHES_AT_ONCE }, worker));
-  const rec = { ...r, at: Date.now() };
-  // All at once: a record never names files that aren't kept.
+  return got;
+}
+
+// The text of each file of `files`, from `got` or this browser's store.
+async function textsOf(files, got) {
+  const out = new Map();
+  await withStore(["blobs"], "readonly", async (tx) => {
+    const s = tx.objectStore("blobs");
+    for (const f of files) {
+      const b = got.get(f.hash) ?? (await request(s.get(f.hash)));
+      if (b) out.set(f.path, dec.decode(b));
+    }
+  });
+  return out;
+}
+
+// Keeps the blobs and the record, all at once: a record never names files
+// that aren't kept.
+async function keep(rec, got) {
   await withStore(["blobs", "games"], "readwrite", async (tx) => {
     const blobs = tx.objectStore("blobs");
     for (const [h, b] of got) blobs.put(b.buffer.slice(b.byteOffset, b.byteOffset + b.length), h);
     const games = tx.objectStore("games");
-    games.put(rec, `${r.name}@${r.version}`);
-    games.put(r.version, `latest/${r.name}`);
+    games.put(rec, `${rec.name}@${rec.version}`);
+    games.put(rec.version, `latest/${rec.name}`);
   });
+}
+
+async function download(source, r, progress) {
+  await askToKeep();
+  const first = r.files.filter((f) => playsFirst(r, f));
+  const got = await fetchMissing(source, first, progress);
+  let wanted = first;
+  if (r.kind !== "game") {
+    // A theme's pictures: those its text files name, fetched once they are read.
+    const texts = await textsOf(
+      first.filter((f) => f.path.startsWith("theme/")),
+      got,
+    );
+    const pics = namedPictures(r, texts);
+    for (const [h, b] of await fetchMissing(source, pics, progress, got.size, got.size + pics.length)) got.set(h, b);
+    wanted = [...first, ...pics];
+  }
+  const rec = { ...r, plays: wanted.map((f) => f.path), from: source, at: Date.now() };
+  await keep(rec, got);
   return rec;
 }
 
-// The game or content `what` names, installed. Asks the source each time, so
-// new versions and withdrawals are seen; a source that can't be reached or
-// doesn't check out leaves what is installed playing, with a `notice`.
-// Resolves to { record, notice }.
-export async function ensure(source, what, progress) {
+// The files of a kept record that `want(file)` picks, got from the source
+// the record came from when they aren't kept yet (What is this? reads a
+// game's model and mapping, which only `gp game fetch` would otherwise
+// get). Resolves to the record as kept now.
+export async function more(rec, want) {
+  const kept = new Set(keptFiles(rec).map((f) => f.path));
+  const need = rec.files.filter((f) => want(f) && !kept.has(f.path));
+  if (!need.length) return rec;
+  if (!rec.from) throw new Error(`${rec.name}@${rec.version} doesn't say where it came from`);
+  const got = await fetchMissing(rec.from, need);
+  const next = { ...rec, plays: [...kept, ...need.map((f) => f.path)] };
+  await keep(next, got);
+  return next;
+}
+
+// A few files of a resolved game, before it is installed: the ones `want`
+// picks, from this browser's store or fetched and checked. A Map of path
+// to ArrayBuffer for every file of the record under `folder/`, those not
+// picked holding null, so a question of which files there are (has) is
+// answered as for the whole package. The page reads a game's facts this
+// way before a ROM is picked (play/page.json, the lift's index).
+export async function peek(source, rec, folder, want) {
+  const prefix = folder ? `${folder}/` : "";
+  const under = rec.files.filter((f) => f.path.startsWith(prefix));
+  const picked = under.filter((f) => want(f.path.slice(prefix.length)));
+  const got = await fetchMissing(source, picked);
+  if (got.size) {
+    await withStore(["blobs"], "readwrite", async (tx) => {
+      const blobs = tx.objectStore("blobs");
+      for (const [h, b] of got) blobs.put(b.buffer.slice(b.byteOffset, b.byteOffset + b.length), h);
+    });
+  }
+  const texts = await withStore(["blobs"], "readonly", async (tx) => {
+    const s = tx.objectStore("blobs");
+    const out = new Map();
+    for (const f of picked) out.set(f.hash, await request(s.get(f.hash)));
+    return out;
+  });
+  const want_ = new Set(picked.map((f) => f.path));
+  return new Map(under.map((f) => [f.path.slice(prefix.length), want_.has(f.path) ? (texts.get(f.hash) ?? null) : null]));
+}
+
+// What the source has for the game or content `what` names, nothing
+// downloaded: its record and a notice. Asks the source each time, so new
+// versions and withdrawals are seen; a source that can't be reached or
+// doesn't check out leaves what is installed, with a `notice`. `kept` is
+// set when the record is the one this browser holds whole.
+export async function resolve(source, what) {
   const kept = await installed(what.name, what.version ?? null);
   let a;
   try {
     a = await ask(source, what);
   } catch (err) {
     if (!(err instanceof Unreachable)) throw err;
-    if (kept && (await haveAll(kept))) return { record: kept, notice: null, offline: true };
+    if (kept && (await haveAll(kept))) return { record: kept, notice: null, offline: true, kept: true };
     throw new Error(`it isn't installed in this browser and ${err.message}`);
   }
   if (a.error) {
-    if (kept && (await haveAll(kept))) return { record: kept, notice: `Using the copy in this browser: ${a.error}.` };
+    if (kept && (await haveAll(kept))) return { record: kept, notice: `Using the copy in this browser: ${a.error}.`, kept: true };
     throw new Error(a.error);
   }
   const r = a.ok;
   if (r.yank?.severity === "security") throw new Error(`${r.name}@${r.version} was withdrawn for safety: ${r.yank.reason}`);
   const notice = r.yank ? `${r.name}@${r.version} was withdrawn: ${r.yank.reason}.` : null;
-  if (kept?.id === r.id && (await haveAll(kept))) return { record: kept, notice };
-  return { record: await download(source, r, progress), notice };
+  if (kept?.id === r.id && (await haveAll(kept))) return { record: kept, notice, kept: true };
+  return { record: r, notice, kept: false };
+}
+
+// The game or content `what` names, installed: what plays of it. Resolves
+// to { record, notice } (and `offline` when the source couldn't be
+// reached). `resolved` is resolve's answer when it was asked already.
+export async function ensure(source, what, progress, resolved = null) {
+  const g = resolved ?? (await resolve(source, what));
+  if (g.kept) return g.offline ? { record: g.record, notice: g.notice, offline: true } : { record: g.record, notice: g.notice };
+  return { record: await download(source, g.record, progress), notice: g.notice };
 }
 
 // What the source offers for a game: [{ name, version, id, title }], the
@@ -220,11 +356,12 @@ export async function setCurrent(rec) {
 }
 
 // A record's files under `folder/` as a Map of path (the folder taken off)
-// to ArrayBuffer, each checked against its hash again.
+// to ArrayBuffer, each checked against its hash again: those kept in this
+// browser (keptFiles).
 export async function filesOf(rec, folder) {
   const x = await registry();
   const prefix = folder ? `${folder}/` : "";
-  const wanted = rec.files.filter((f) => f.path.startsWith(prefix));
+  const wanted = keptFiles(rec).filter((f) => f.path.startsWith(prefix));
   const out = new Map();
   await withStore(["blobs"], "readonly", async (tx) => {
     const s = tx.objectStore("blobs");

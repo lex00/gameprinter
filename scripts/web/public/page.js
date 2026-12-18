@@ -266,34 +266,50 @@ const ready = pageFile.then((p) => {
 });
 ready.catch(() => {});
 
-// The game, installed from the page's source or already in this browser,
-// and the link's content. Everything that plays waits for this.
+// The game: what the page's source has for it, read before a ROM is
+// picked with nothing of it downloaded but its facts (GitHub issue 188: a
+// friend opening the page fetched the whole package, 14.6 MB for one game,
+// before choosing a ROM). Another game's facts are its package's
+// play/page.json, or its lift's index, checked before anything of it
+// runs: a player this page hasn't, or a ROM kind that player doesn't
+// take, is refused here, before a ROM is asked for.
 let installer = null;
 const install = () => (installer ??= import("./game/install.js"));
 let notices = [];
-const installing = ready.then(async () => {
+const FACTS = /^(page\.json|profiles\.toml|lift\/(index\.json|game\.json|sources-nes\.toml))$/;
+const resolving = ready.then(async () => {
   const x = await install();
-  const progress = (n, of) => say(`Getting the game: ${n} of ${of} files. It stays in this browser so it plays offline.`);
-  const g = await x.ensure(source, { name: link.game.name, version: link.game.version }, progress);
+  const g = await x.resolve(source, { name: link.game.name, version: link.game.version });
   if (g.record.kind !== "game") throw new Error(`${g.record.name} isn't a game on this page's source`);
-  if (!g.record.files.some((f) => f.path.startsWith("play/"))) throw new Error(`${g.record.name}@${g.record.version} has no files this player can run`);
-  const files = await x.filesOf(g.record, "play");
-  // Another game's facts are its package's, checked before anything of
-  // it runs: a player this page hasn't, or a ROM kind that player doesn't
-  // take, is refused here, before a ROM is asked for.
-  if (!link.own) facts = gamePageOf(files, g.record.title);
+  if (!g.record.files.some((f) => x.playsFirst(g.record, f))) throw new Error(`${g.record.name}@${g.record.version} has no files this player can run`);
+  if (!link.own) facts = gamePageOf(await x.peek(source, g.record, "play", (f) => FACTS.test(f)), g.record.title);
   player = PLAYERS[facts.player];
   if (!player) throw new Error(`${g.record.name} needs the ${facts.player} player, which this page doesn't have yet`);
   if (!player.kinds.includes(facts.rom.kind) || !KINDS[facts.rom.kind]) throw new Error(`${g.record.name} takes a ${facts.rom.kind} file, which the ${facts.player} player doesn't read`);
   if (!link.own) showFacts(facts);
   const accept = KINDS[facts.rom.kind].accept;
+  if (accept) $("rom").setAttribute("accept", accept);
+  if (g.notice) notices.push(g.notice);
+  return g;
+});
+resolving.catch(() => {});
+
+// The game, installed from the page's source or already in this browser,
+// and the link's content: what plays of them and nothing else. Started
+// when a ROM is picked (or one kept plays), or at once for a game that
+// plays from its own files; everything that plays waits for it.
+let installed_ = null;
+const installing = () => (installed_ ??= resolving.then(installGame));
+async function installGame(resolved) {
+  const x = await install();
+  const progress = (n, of) => say(`Getting the game: ${n} of ${of} files. It stays in this browser so it plays offline.`);
+  const g = await x.ensure(source, { name: link.game.name, version: link.game.version }, progress, resolved);
+  const files = await x.filesOf(g.record, "play");
   // A game that plays from its own files has no lift, so its package's
   // own play/ files are the frame's (preview.js reads the installed game's
   // when it is opened with no `files`): they must hold what it plays.
   if (KINDS[facts.rom.kind].own && !["bundle.json", "preview.json"].every((n) => files.has(n))) throw new Error(`${g.record.name} has no bundle.json and preview.json to play`);
-  if (accept) $("rom").setAttribute("accept", accept);
   await x.setCurrent(g.record);
-  if (g.notice) notices.push(g.notice);
   // A registry left out is said on its own (showSource).
   const ignored = link.ignored.filter((k) => k !== "r");
   if (ignored.length) notices.push(`The link's ${ignored.join(", ")} ${ignored.length === 1 ? "wasn't" : "weren't"} understood and ${ignored.length === 1 ? "was" : "were"} left out.`);
@@ -408,8 +424,7 @@ const installing = ready.then(async () => {
   $("about-versions").hidden = !versions;
   say("");
   return { game: g.record, theme, themes, files, names, profile: settings.profile, notOffered, rechecked };
-});
-installing.catch(() => {});
+}
 
 function focusGame() {
   try {
@@ -652,7 +667,7 @@ $("share").addEventListener("click", async () => {
   $("share").blur();
   let url;
   try {
-    await installing;
+    await resolving;
     url = currentShare();
   } catch (err) {
     say(`No link to share: ${err.message ?? err}`, "error");
@@ -852,7 +867,7 @@ async function liftAndPlay(file, name) {
     const { liftRom } = await lift().catch((err) => {
       throw new Error(`the page's ROM reader (game/lift.js) didn't load: ${err.message ?? err}`);
     });
-    linked = await installing;
+    linked = await installing();
     const r = await liftRom(file, {
       moduleUrl: LIFT_MODULE,
       romPath: kindOf().romPath,
@@ -919,7 +934,9 @@ boot?.markReady();
 let started = false;
 try {
   await ready;
-  linked = await installing;
+  await resolving;
+  // A game that plays from its own files needs no ROM: it is installed now.
+  if (ownFiles()) linked = await installing();
   started = true;
   if (notices.length) say(notices.join(" "), "warn");
 } catch (err) {
@@ -927,7 +944,16 @@ try {
   if (link && !link.own) $("rom-help").textContent = "";
   say(`${what} couldn't be installed: ${err.message ?? err}.`, "error");
 }
-window.__page = { play, liftRom: async (...a) => (await lift()).liftRom(...a), showSkipped, installing };
+// `installing` starts the install when asked (as a ROM picked does), so a
+// check that waits on it installs the game.
+window.__page = {
+  play,
+  liftRom: async (...a) => (await lift()).liftRom(...a),
+  showSkipped,
+  get installing() {
+    return installing();
+  },
+};
 // "What is this?": answered in this browser from the game's package.
 whatIsThis({ frame, installing });
 // A game that plays from its own files plays at once; any other, no game

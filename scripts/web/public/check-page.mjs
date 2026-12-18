@@ -981,10 +981,13 @@ async function session(browser, name, opts = {}) {
     await p.waitForFunction(() => document.getElementById("game").src.includes("files=idb:"), null, { timeout: 5000 });
     return said;
   };
-  // The page done installing (page.js sets __page once the game and its
-  // content are in this browser, or couldn't be): true when the game is.
+  // The page done installing: true when the game is. page.js sets __page
+  // once it knows the game, before a ROM is picked and with nothing of it
+  // downloaded (GitHub issue 188); asking for __page.installing starts the
+  // install as a ROM picked does, and it is waited for.
   S.installed = async (ms = 60000) => {
     await p.waitForFunction(() => window.__page !== undefined, null, { timeout: ms }).catch(() => {});
+    await p.evaluate(() => window.__page?.installing?.then(() => {}, () => {})).catch(() => {});
     return (await installedOf(p)) !== null;
   };
   // Canvas pixels to a game pixel in the game's frame: more than 1 while a
@@ -1001,7 +1004,7 @@ async function session(browser, name, opts = {}) {
 async function noRomPage(S) {
   const { p, check, errors } = S;
   await p.goto(`${S.origin}/${entry}`);
-  check(await S.installed(), "the game is installed with no click");
+  check(await S.installed(), "the game is installed once asked for (a ROM picked asks)");
   const title = await p.title();
   check(title === page.title, `the page is titled ${page.title} (${title})`);
   const characters = pageGame?.check?.page?.characters ?? [];
@@ -1063,6 +1066,38 @@ async function noRomPage(S) {
   check(!(await skippedLine.isVisible()), "and no ROM playing hides it again");
   check(errors.length === 0, `no page errors (${errors.join("; ")})`);
 }
+
+// Only what plays, and only after a ROM is picked (GitHub issue 188;
+// docs/web.md, "What the page downloads"): the page opened with no ROM
+// knows its game (__page is set) having fetched under 1 MB in all, no
+// file of the package but its facts, and nothing installed. A ROM game's
+// install, once asked for, keeps only its play/ files.
+const NO_ROM_BYTES = 1 << 20;
+async function noRomFetch(S) {
+  const { p, check, errors } = S;
+  const got = [];
+  p.on("response", (r) => got.push(r));
+  await p.goto(`${S.origin}/${entry}`);
+  await p.waitForFunction(() => window.__page !== undefined, null, { timeout: 60000 }).catch(() => {});
+  // Time for anything the page would fetch on its own after it knows the game.
+  await p.waitForTimeout(3000);
+  let bytes = 0;
+  for (const r of got) bytes += (await r.request().sizes().catch(() => null))?.responseBodySize ?? 0;
+  check(bytes < NO_ROM_BYTES, `before a ROM is picked the page fetched ${(bytes / 1e6).toFixed(2)} MB in ${got.length} requests, under ${NO_ROM_BYTES / (1 << 20)} MB`);
+  const blobs = got.map((r) => r.url()).filter((u) => /\/blobs\/[0-9a-f]{64}$/.test(new URL(u).pathname));
+  check(registryStopped || blobs.length === 0, `and no file of ${page.game}'s package (${blobs.length} asked for)`);
+  check(registryStopped || (await installedOf(p)) === null, "and nothing is installed");
+  check(!(await p.locator("#game").getAttribute("src")), "nothing plays");
+  if (!ownFilesPage()) {
+    check(await S.installed(), "once asked for (a ROM picked asks), the game installs");
+    const rec = await installedOf(p);
+    const kept = (rec?.plays ?? []).filter((f) => !f.startsWith("play/"));
+    check(Array.isArray(rec?.plays) && rec.plays.length > 0 && kept.length === 0, `and keeps only its play/ files (${rec?.plays?.length ?? 0} of ${rec?.files?.length ?? 0}; outside play/: ${kept.slice(0, 3).join(", ") || "none"})`);
+  }
+  check(errors.length === 0, `no page errors (${errors.join("; ")})`);
+}
+// Whether the page's own game plays from its own files (no ROM).
+const ownFilesPage = () => page.rom?.kind === "none";
 
 // Analytics are off unless the page's owner turns them on (docs/web.md,
 // "Analytics"). A page built with no PostHog key (page.json has no
@@ -3147,6 +3182,7 @@ async function arcadeTheme(S) {
 // it is, or couldn't be).
 const arcadeInstalled = async (p, name = ARCADE) => {
   await p.waitForFunction(() => window.__page !== undefined, null, { timeout: 60000 }).catch(() => {});
+  await p.evaluate(() => window.__page?.installing?.then(() => {}, () => {})).catch(() => {});
   return (await installedOf(p, name)) !== null;
 };
 function findZip(name) {
@@ -3586,6 +3622,7 @@ async function arcadeUnplaced(S, { garbled }) {
 const SECTIONS = [];
 const add = (name, est, run, extra = {}) => SECTIONS.push({ name, est, run, ...extra });
 add("no-rom", 15, noRomPage);
+add("no-rom-fetch", 8, noRomFetch);
 add("analytics", 6, analyticsSection);
 add("wrong-rom", 3, wrongRom);
 const skips = [];
