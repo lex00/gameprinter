@@ -110,7 +110,9 @@ pub enum HandCmd {
     /// picture over itself in the editor, then bring it back with gp theme
     /// picture edited DIR. With --open the editor is started on it when it
     /// is installed (GP_PIXELORAMA, GP_ASEPRITE or GP_LIBRESPRITE, the
-    /// PATH, the usual application folders); nothing is downloaded.
+    /// PATH, the usual application folders); nothing is downloaded. An
+    /// agent's --open is refused (GP_CALLER, AI_AGENT or CLAUDECODE set):
+    /// it would start an editor on the person's screen.
     /// Example: gp theme picture edit moss-hop meadow R01 --candidate r3
     Edit {
         /// The game, by its folder's name in the games checkout.
@@ -204,6 +206,24 @@ fn parse_pair(s: &str) -> Result<[i32; 2], String> {
 }
 
 pub(crate) fn run(cmd: &HandCmd, paths: &Paths) -> Result<Outcome> {
+    run_as(cmd, paths, &|k| std::env::var_os(k))
+}
+
+/// Why `edit --open` is refused for an agent: it would start an editor on
+/// the person's screen, unasked (GitHub issue 276). None for a person.
+pub(crate) fn open_refused(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<String> {
+    let k = crate::theme_generate::agent_caller(var)?;
+    Some(format!(
+        "--open starts a pixel editor on the person's screen, and an agent runs this ({k} is set), so nothing was written or opened. Run it without --open: it writes the picture and names its folder. Then tell the person the folder, so they open the picture in their editor themselves (or run this with --open at their own terminal), or they use EDIT IN on the page; gp theme picture edited DIR --write brings it back"
+    ))
+}
+
+/// [`run`], with `var` read for who runs it.
+fn run_as(
+    cmd: &HandCmd,
+    paths: &Paths,
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Outcome> {
     match cmd {
         HandCmd::Nudge {
             game,
@@ -286,6 +306,9 @@ pub(crate) fn run(cmd: &HandCmd, paths: &Paths) -> Result<Outcome> {
             out,
             src,
         } => {
+            if *open && let Some(why) = open_refused(var) {
+                bail!("{why}");
+            }
             let o = edit_out(
                 paths,
                 game,
@@ -939,6 +962,54 @@ mod tests {
             (all[1].from.as_str(), all[1].file.as_str()),
             (base.sha256.as_str(), "pixelorama")
         );
+    }
+
+    /// GitHub issue 276: an agent's `edit --open` is refused before
+    /// anything is written, and says what to use instead; a person's is
+    /// not refused.
+    #[test]
+    fn an_agents_edit_open_is_refused_and_says_what_to_use() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let run = pose::run_dir(&p.home, "moss-hop", "meadow");
+        made(&run, "R01", &png(8, 8, (2, 2)));
+        let out = d.path().join("edit");
+        let cmd = HandCmd::Edit {
+            game: "moss-hop".into(),
+            theme: "meadow".into(),
+            id: "R01".into(),
+            candidate: None,
+            editor: "pixelorama".into(),
+            open: true,
+            out: Some(out.clone()),
+            src: Some(d.path().join("src")),
+        };
+        let agent = |k: &str| (k == "GP_CALLER").then(|| std::ffi::OsString::from("mcp"));
+        let Err(e) = run_as(&cmd, &p, &agent) else {
+            panic!("an agent's --open went on")
+        };
+        let e = e.to_string();
+        assert!(
+            e.starts_with("--open starts a pixel editor on the person's screen, and an agent runs this (GP_CALLER is set), so nothing was written or opened. Run it without --open")
+                && e.contains("gp theme picture edited DIR --write"),
+            "{e}"
+        );
+        assert!(!out.exists());
+        // A person at a terminal: not refused.
+        assert_eq!(open_refused(&|_| None), None);
+        // Without --open the agent's edit writes the folder, as before.
+        let cmd = HandCmd::Edit {
+            game: "moss-hop".into(),
+            theme: "meadow".into(),
+            id: "R01".into(),
+            candidate: None,
+            editor: "pixelorama".into(),
+            open: false,
+            out: Some(out.clone()),
+            src: Some(d.path().join("src")),
+        };
+        run_as(&cmd, &p, &agent).unwrap();
+        assert!(out.join("R01.png").is_file());
     }
 
     #[test]

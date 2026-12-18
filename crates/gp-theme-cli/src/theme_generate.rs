@@ -5196,7 +5196,9 @@ const NEEDS_YES: &str = "a paid run asks for its yes on a terminal, never from a
 /// The environment variable that says an agent is running gp, and its
 /// value when there is one: `GP_CALLER`, which gp mcp sets on every gp it
 /// runs, or `AI_AGENT` or `CLAUDECODE`, which agents' shells set.
-fn agent_caller(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<&'static str> {
+pub(crate) fn agent_caller(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<&'static str> {
     ["GP_CALLER", "AI_AGENT", "CLAUDECODE"]
         .into_iter()
         .find(|k| var(k).is_some_and(|v| !v.is_empty() && v != "0"))
