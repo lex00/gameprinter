@@ -362,6 +362,131 @@ pub(crate) fn line(sprites: &mut Vec<SpriteRule>, w: &[&str], line: usize) -> Re
     Ok(true)
 }
 
+/// What is wrong with a theme's sprites that its lines alone show, each
+/// with the line it is about (`gp theme look check`): a sprite that holds
+/// itself through its slots, a slot's `on` or `frame` input the anchored
+/// sprite at its top hasn't got, a frame a slot shows that its sprite has
+/// no picture for (a fixed frame, or for an input, frame 1 and any frame
+/// between two it has), and a part no anchored sprite holds, which is
+/// never drawn.
+#[must_use]
+pub fn problems(rules: &[SpriteRule]) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = Vec::new();
+    let find = |name: &str| rules.iter().position(|s| s.name == name);
+    // Frames missing from a sprite's own: one between two it has.
+    for s in rules {
+        let mut ks: Vec<u32> = s.frames.iter().map(|(k, _)| *k).collect();
+        ks.sort_unstable();
+        if let Some(&top) = ks.last() {
+            let gaps: Vec<String> = (1..top)
+                .filter(|k| !ks.contains(k))
+                .map(|k| k.to_string())
+                .collect();
+            if !gaps.is_empty() {
+                out.push((
+                    s.line,
+                    format!(
+                        "sprite {} has frames up to {top} and none for {}: on those it draws nothing of its own",
+                        s.name,
+                        gaps.join(", ")
+                    ),
+                ));
+            }
+        }
+    }
+    let mut held = vec![false; rules.len()];
+    // Each anchored sprite's slots, walked whole: the inputs are the top's.
+    fn walk(
+        rules: &[SpriteRule],
+        top: &SpriteRule,
+        slots: &[Slot],
+        path: &mut Vec<usize>,
+        held: &mut [bool],
+        out: &mut Vec<(usize, String)>,
+    ) {
+        for slot in slots {
+            let has = |i: &str| top.inputs.iter().any(|x| x.name == i);
+            for i in &slot.on {
+                if !has(i) {
+                    out.push((
+                        slot.line,
+                        format!(
+                            "slot {} is drawn on input {i}, which sprite {} (its anchored sprite) hasn't got, so it is never drawn there",
+                            slot.name, top.name
+                        ),
+                    ));
+                }
+            }
+            let Some(c) = rules.iter().position(|s| s.name == slot.child) else {
+                continue;
+            };
+            let child = &rules[c];
+            let has_frame = |k: u32| child.frames.iter().any(|(n, _)| *n == k);
+            match &slot.frame {
+                FrameBy::Fixed(k) if !has_frame(*k) => out.push((
+                    slot.line,
+                    format!(
+                        "slot {} shows frame {k} of sprite {}, which has no picture for it",
+                        slot.name, child.name
+                    ),
+                )),
+                FrameBy::Input(i) if !has(i) => out.push((
+                    slot.line,
+                    format!(
+                        "slot {} takes its frame from input {i}, which sprite {} (its anchored sprite) hasn't got",
+                        slot.name, top.name
+                    ),
+                )),
+                FrameBy::Input(i) if !has_frame(1) && !child.frames.is_empty() => out.push((
+                    slot.line,
+                    format!(
+                        "slot {} takes its frame from input {i}, and sprite {} has no frame 1",
+                        slot.name, child.name
+                    ),
+                )),
+                _ => {}
+            }
+            if path.contains(&c) {
+                out.push((
+                    slot.line,
+                    format!(
+                        "slot {} holds sprite {}, which holds it: the sprites go round, and the page stops after {MAX_DEPTH}",
+                        slot.name, child.name
+                    ),
+                ));
+                continue;
+            }
+            held[c] = true;
+            path.push(c);
+            let inner: Vec<Slot> = child.slots.iter().chain(&slot.slots).cloned().collect();
+            walk(rules, top, &inner, path, held, out);
+            path.pop();
+        }
+    }
+    for (k, s) in rules.iter().enumerate() {
+        if s.anchors.is_empty() {
+            continue;
+        }
+        let mut path = vec![k];
+        walk(rules, s, &s.slots, &mut path, &mut held, &mut out);
+    }
+    for (k, s) in rules.iter().enumerate() {
+        if s.anchors.is_empty() && !held[k] && find(&s.name).is_some() {
+            out.push((
+                s.line,
+                format!(
+                    "sprite {} has no anchor and no anchored sprite holds it in a slot, so it is never drawn",
+                    s.name
+                ),
+            ));
+        }
+    }
+    // One message a line and problem.
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Whether the game's picture `file` is the one `name` names: that name,
 /// or, for a name with no colour bank (`sprite-ENTITY-CODE`), that name in
 /// any bank (`NAME@0` to `NAME@3`, as a board names a sprite of a bank).
@@ -684,4 +809,60 @@ pub(super) fn part_draw(
     e.flip_x = flip_x && !as_is;
     e.flip_y = d.flip_y;
     e
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Vec<SpriteRule> {
+        let mut v = Vec::new();
+        for (n, l) in text.lines().enumerate() {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            assert!(line(&mut v, &w, n + 1).unwrap(), "{l}");
+        }
+        v
+    }
+
+    #[test]
+    fn a_frame_missing_an_input_not_there_a_loop_and_a_part_never_held_are_told() {
+        let rules = read(
+            "sprite cup\n\
+             sprite_frame cup 1 art/cup-1.png 16 16 0 0\n\
+             sprite_frame cup 3 art/cup-3.png 16 16 0 0\n\
+             sprite lid\n\
+             sprite_frame lid 1 art/lid.png 16 16 0 0\n\
+             sprite_slot lid inner lid\n\
+             sprite spare\n\
+             sprite frog\n\
+             sprite_anchor frog sprite-frog-1f@0\n\
+             sprite_input frog sipping pose sprite-frog-1f@0\n\
+             sprite_slot frog mug cup on sipping|hopping frame level\n\
+             sprite_slot frog hat cup frame 2\n\
+             sprite_slot frog top lid",
+        );
+        let p: Vec<String> = problems(&rules).into_iter().map(|(_, m)| m).collect();
+        let has = |s: &str| p.iter().any(|m| m.contains(s));
+        assert!(has("sprite cup has frames up to 3 and none for 2"), "{p:?}");
+        assert!(has("on input hopping"), "{p:?}");
+        assert!(has("from input level"), "{p:?}");
+        assert!(has("shows frame 2 of sprite cup"), "{p:?}");
+        assert!(has("the sprites go round"), "{p:?}");
+        assert!(has("sprite spare has no anchor"), "{p:?}");
+        assert!(!has("sprite cup has no anchor"), "{p:?}");
+    }
+
+    #[test]
+    fn sprites_whose_lines_hold_together_have_no_problem() {
+        let rules = read(
+            "sprite cup\n\
+             sprite_frame cup 1 art/cup-1.png 16 16 0 0\n\
+             sprite_frame cup 2 art/cup-2.png 16 16 0 0\n\
+             sprite frog\n\
+             sprite_anchor frog sprite-frog-1f@0\n\
+             sprite_input frog level count sprite-drop-15 at 6 -8..0\n\
+             sprite_slot frog mug cup on level frame level",
+        );
+        assert_eq!(problems(&rules), Vec::new());
+    }
 }

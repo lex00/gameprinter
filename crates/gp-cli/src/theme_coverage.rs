@@ -112,6 +112,9 @@ pub(crate) enum Why {
     Named,
     /// The theme draws another sprite of its body, and none by its name.
     Part,
+    /// The theme draws it as a figure's part (a sprite's anchor, or one
+    /// its `claim` or `count` input finds), and no figure took it here.
+    Unclaimed,
 }
 
 impl Why {
@@ -119,6 +122,7 @@ impl Why {
         match self {
             Why::Named => "named",
             Why::Part => "part",
+            Why::Unclaimed => "unclaimed",
         }
     }
 }
@@ -156,13 +160,16 @@ pub(crate) struct Gap {
 /// each kept one whose banked or plain name `has_pic` gives, and each kept
 /// one of a body the theme draws another sprite of, unless the theme
 /// recolours it (`recolored`, a `#+ recolor` on its name: the theme's own
-/// colours on the board's sprite, a hand on the theme's mug).
+/// colours on the board's sprite, a hand on the theme's mug), and each
+/// kept one a figure has as a part (`part`, a sprite's anchor or what its
+/// `claim` and `count` inputs find) that no figure took there.
 pub(crate) fn gaps(
     drawn: &[Drawn],
     kept: &[bool],
     kinds: &[String],
     has_pic: &dyn Fn(&str) -> bool,
     recolored: &dyn Fn(&str) -> bool,
+    part: &dyn Fn(&str) -> bool,
 ) -> Vec<(Gap, [i64; 4])> {
     let is_kept = |k: usize| kept.get(k).copied().unwrap_or(true);
     let themed: BTreeSet<usize> = drawn
@@ -184,6 +191,10 @@ pub(crate) fn gaps(
             (banked, Why::Named)
         } else if has_pic(&plain) {
             (plain, Why::Named)
+        } else if part(&banked) {
+            (banked, Why::Unclaimed)
+        } else if part(&plain) {
+            (plain, Why::Unclaimed)
         } else if themed.contains(&d.body) && !recolored(&banked) && !recolored(&plain) {
             (plain, Why::Part)
         } else {
@@ -318,6 +329,12 @@ fn line(s: &Stretch) -> String {
             s.clip,
             what_words(&g.what),
             g.name,
+            g.name
+        ),
+        (_, Why::Unclaimed) => format!(
+            "{} {frames}: {}: the theme draws {} as a figure's part, and no figure took it here, so the board draws it",
+            s.clip,
+            what_words(&g.what),
             g.name
         ),
         (What::Cell { .. }, Why::Part) => format!(
@@ -617,6 +634,24 @@ pub(crate) fn run(a: &CoverageArgs, paths: &Paths) -> Result<Outcome> {
         .iter()
         .map(|p| p.build.clone())
         .collect();
+    // A figure's parts (`#+ sprite`): its anchors and what its `claim`
+    // and `count` inputs find are the theme's (GitHub issue 169).
+    let parts: BTreeSet<String> = probe
+        .art
+        .rules
+        .sprites
+        .iter()
+        .flat_map(|s| {
+            s.anchors
+                .iter()
+                .cloned()
+                .chain(s.inputs.iter().filter_map(|i| match &i.kind {
+                    gp_present::art::sprite::InputKind::Claim(f)
+                    | gp_present::art::sprite::InputKind::Count(f) => Some(f.build.clone()),
+                    _ => None,
+                }))
+        })
+        .collect();
     let recolors: BTreeSet<String> = probe
         .art
         .rules
@@ -756,6 +791,7 @@ pub(crate) fn run(a: &CoverageArgs, paths: &Paths) -> Result<Outcome> {
                 &kinds,
                 &|n: &str| pics.contains(n),
                 &|n: &str| recolors.contains(n),
+                &|n: &str| parts.contains(n),
             );
             let level = w.level;
             found.extend(cell_gaps(
@@ -946,10 +982,11 @@ pub(crate) fn run(a: &CoverageArgs, paths: &Paths) -> Result<Outcome> {
         };
         let _ = writeln!(
             text,
-            "{} stretches: {} where the board draws a sprite the theme has a picture for, {} where the theme draws a body in part, {} where the board draws a digit or letter the theme has a picture for, {} where the theme draws a counter or text in part.",
+            "{} stretches: {} where the board draws a sprite the theme has a picture for, {} where the theme draws a body in part, {} where the board draws a figure's part no figure took, {} where the board draws a digit or letter the theme has a picture for, {} where the theme draws a counter or text in part.",
             all.len(),
             count(true, Why::Named),
             count(true, Why::Part),
+            count(true, Why::Unclaimed),
             count(false, Why::Named),
             count(false, Why::Part),
         );
@@ -1404,7 +1441,7 @@ mod tests {
             drawn(4, Some(0), 0x41, 0),
         ];
         let kept = [false, true, true, true, true, false, true];
-        let found: Vec<Gap> = gaps(&frame, &kept, &kinds, &has, &rec)
+        let found: Vec<Gap> = gaps(&frame, &kept, &kinds, &has, &rec, &|_: &str| false)
             .into_iter()
             .map(|(g, _)| g)
             .collect();
@@ -1419,7 +1456,30 @@ mod tests {
         // With every sprite the theme has a picture for the theme's, and
         // body 0 all the theme's, nothing.
         let all_themed = [false, false, false, false, true];
-        assert!(gaps(&frame[..5], &all_themed, &kinds, &has, &rec).is_empty());
+        assert!(
+            gaps(&frame[..5], &all_themed, &kinds, &has, &rec, &|_: &str| {
+                false
+            })
+            .is_empty()
+        );
+        // A figure's part (what a claim finds) the board still draws is
+        // listed as unclaimed; one a figure took is not kept, so not listed.
+        let part = |n: &str| n == "sprite-guest-41";
+        let found: Vec<Gap> = gaps(&frame, &kept, &kinds, &has, &|_: &str| false, &part)
+            .into_iter()
+            .map(|(g, _)| g)
+            .collect();
+        assert!(
+            found.contains(&gap(4, 0x41, 0, "sprite-guest-41", Why::Unclaimed)),
+            "{found:?}"
+        );
+        let mut taken = kept;
+        taken[6] = false;
+        let found: Vec<Gap> = gaps(&frame, &taken, &kinds, &has, &|_: &str| false, &part)
+            .into_iter()
+            .map(|(g, _)| g)
+            .collect();
+        assert!(!found.iter().any(|g| g.why == Why::Unclaimed), "{found:?}");
 
         let a = gap(1, 0x10, 1, "sprite-guest-10", Why::Named);
         let b = gap(0, 0x31, 0, "sprite-guest-31", Why::Part);

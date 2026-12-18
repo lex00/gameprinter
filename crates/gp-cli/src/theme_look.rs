@@ -2106,6 +2106,18 @@ fn added_checks(
             format!("the page can't read this line ({why}), and passes over it, so the theme is drawn without it. Fix the line and check again"),
         );
     }
+    // The sprites' lines that read but don't hold together: a frame a
+    // slot shows and its sprite hasn't got, an input not there, a loop, a
+    // part nothing holds (GitHub issue 169).
+    for (line, said) in gp_present::art::sprite::problems(&rules.sprites) {
+        r.add(
+            Group::Files,
+            Level::Problem,
+            Some(art_rel),
+            Some(line),
+            format!("{said}. Fix the sprite's lines and check again"),
+        );
+    }
     // A draw scale over the theme's own: the page draws the theme at its
     // own scale, as if the line were not there.
     if let Some(d) = rules.draw_scale.filter(|d| *d > rules.scale) {

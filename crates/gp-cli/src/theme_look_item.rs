@@ -710,6 +710,7 @@ mod tests {
                 &kinds,
                 &|n: &str| pics.contains(n),
                 &|n: &str| recs.contains(n),
+                &|_: &str| false,
             )
         };
         let was = count(&before);
