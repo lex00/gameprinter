@@ -619,9 +619,15 @@ mod tests {
             j([1.0, 0.04, 0.02], true),
         ];
         let f = fit(&judged, &Thresholds::default());
-        // The defaults agree on all four already.
-        assert_eq!((f[0].agree, f[0].of), (4, 4));
-        assert_eq!((f[1].agree, f[1].of), (4, 4));
+        // Each check is held to the person on its own: it agrees on a
+        // refused candidate only by refusing it. The defaults agree on
+        // three of four for pixel size and for the added part, each
+        // passing the one refused for the other check's reason, and no
+        // value seen does better, so each keeps its default.
+        assert_eq!((f[0].agree, f[0].of), (3, 4));
+        assert_eq!(f[0].threshold, Thresholds::default().coarser);
+        assert_eq!((f[1].agree, f[1].of), (3, 4));
+        assert_eq!(f[1].threshold, Thresholds::default().added);
         // Palette tells none of them apart: at best it passes the two
         // accepted ones, and it keeps its default.
         assert_eq!(f[2].agree, 2);
