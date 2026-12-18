@@ -256,7 +256,7 @@ or gamepad.
 
 | State | Keys |
 |---|---|
-| Live: the person plays the original, the model follows | Game buttons play. R records; R again sends the clip to the row it goes to. T pauses to point and tell. F1 opens the settings screen. U turns the model's sound off and on (kept in the browser) |
+| Live: the person plays the original, the model follows | Game buttons play. R records; R again sends the clip to the row it goes to. T pauses to point and tell. V starts and stops a video of the play ([a video of your play](#a-video-of-your-play)). F puts the screens in full screen and back. F1 opens the settings screen. U turns the model's sound off and on (kept in the browser) |
 | Recording | Game buttons play. R stops and sends. STOP AND SEAL keeps the run sealed instead ([sealed runs](#sealed-runs)) |
 | A clip on both screens | Space or Enter plays and stands still. Left and right step a frame. Esc goes back to live play |
 | Following the agent's work | As a clip. R takes the screen back and records; any other game button goes back to live play |
@@ -392,6 +392,40 @@ beside the original, a clip of the play up to it (the row's `clip`, and
 (`from_clip`); in MODEL ONLY, the model's presses from its own start, kept
 as `$GP_HOME/reports/GAME/ROW.frames` (`play`). Nothing is sent to an agent;
 the loop takes the row.
+
+### A video of your play
+
+RECORD VIDEO (or V, unless the game plays on it) records what the person
+sees and hears as they play, in any view, to a video file:
+`$GP_HOME/videos/GAME/play-DATE-TIME[-THEME].webm` (`.mp4` in a browser
+that records only that), on their own machine and never in a repo. The
+picture is the screens as the page draws them at their own size: in MODEL
+ONLY the themed model at the theme's size, its scenes included, as they
+paint on the model's canvas. The sound is the model's: the page keeps one
+sound context (`__gpAudio`, as the public page does) and the model's frame
+plays through the way to the speakers the page offers (`__gpAudioOut`),
+which the recording taps, silence first so the sound starts with the
+first picture. The pieces go to the server a second at a time
+(`api/video/piece`), so a long play is never held in the browser, and the
+end (`api/video/done`) writes the file again with its length (ffmpeg
+copies the streams; with no ffmpeg it is left as recorded). The presses go
+with it: beside the original RECORD runs at the same time and its clip is
+sent to the row as RECORD sends one; in MODEL ONLY the model's frames from
+its start go beside the video as `NAME.frames`, which the model's page
+plays again with `run=`, and `NAME.json` says what it was (the view, the
+pictures, the model's frame it began at, the clip). In MODEL ONLY, RECORD
+VIDEO also puts the screens in full screen, so one press plays the themed
+model full screen; F or Esc leaves full screen and the video goes on. A
+clip opened or the view changed ends the video and keeps it, and the
+agent's asks for the screen wait for its end.
+
+RECORD keeps the original's presses as a clip, so in MODEL ONLY, where the
+original stands still, it records nothing: pressed there it says so beside
+itself, in the header, and names RECORD VIDEO.
+
+FULL SCREEN (or F) puts the screens alone in full screen, each as large as
+the screen holds it with its shape kept; F or Esc brings the page back.
+Point and tell works there too.
 
 ### The scale
 
@@ -2554,6 +2588,7 @@ page's do not yet.
 | `POST /api/pending/keep-approved?look=THEME` | KEEP APPROVED: `{"cell" or "element", "sha256s", "seen_approved", "words"}`, the owner keeps what is approved and turns down those rounds made since: a `[[turned_down]]` table in the record and a `kept_approved` line of `RUN/verdicts.jsonl` with `by: "page"`; refused with nothing written when the approved picture is not `seen_approved`, a round named no longer waits, or nothing is named. Approves nothing |
 | `POST /api/pending/sent-back?look=THEME` | `{"cell" or "element", "sha256s", "words"}`: a send-back of those candidates with the owner's words, a line of `RUN/verdicts.jsonl` with `by: "page"`; refused with no words or a picture that is no candidate. No call is made. The page has no button for it |
 | `GET /api/paths/SHA` | A stored path's log, for PLAY FROM HERE |
+| `POST /api/video/piece?name=NAME&at=BYTES[&type=TYPE]`, `POST /api/video/done` | [A video of your play](#a-video-of-your-play): a piece of the recording written at `at`, the file's length so far (409 for a piece sent again or out of order, or a name used already; 400 for a name that isn't small letters, digits, `-` and `_`); and its end, `{name, type, frames, about}`, which writes the file again with its length and `NAME.frames` and `NAME.json` beside it, answering `{path, bytes, seconds}` (404 for no such recording) |
 | `POST /api/report` | [Point and tell](#point-and-tell)'s REPORT IT: `{words, choice, box, under, view, side, pictures, frame, model_frame}` and the frame's way back (`path`, `start`, `inputs` as `api/clips` takes them; `clip`; or `model_frames`). Writes the report into the games checkout and files its row; answers `{report, n, row, asset, link}`. 400 with no words and no choice or no box, 404 with no games checkout |
 | `POST /api/confirm` | `{mechanic}`: CONFIRM, the owner's yes to a row's look in the game's own pictures, which gp serve's runner locks |
 

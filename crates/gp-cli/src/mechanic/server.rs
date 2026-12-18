@@ -1021,6 +1021,10 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
     if let Some(r) = crate::watch_serve::handle(req) {
         return r;
     }
+    // RECORD VIDEO's pieces and its end (super::play_video, GitHub issue 257).
+    if let Some(r) = super::play_video::route(&s.paths.home, &s.game, req) {
+        return Ok(r);
+    }
     match (req.method.as_str(), req.path.as_str()) {
         // The screen page is the one page (the owner, 2026-11-26: "get rid
         // of the older one"): gp serve's /mechanic/GAME/, and its root,
@@ -1044,6 +1048,10 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
         // screen.js imports it: point and tell (GitHub issue 211).
         ("GET" | "HEAD", "/point-tell.js") => {
             page("point-tell.js", "text/javascript; charset=utf-8")
+        }
+        // screen.js imports it: RECORD VIDEO and full screen (issue 257).
+        ("GET" | "HEAD", "/video-record.js") => {
+            page("video-record.js", "text/javascript; charset=utf-8")
         }
         ("GET" | "HEAD", "/style.css") => page("style.css", "text/css; charset=utf-8"),
         // The refinement view: the rule `gp rule` found and the last
@@ -9133,6 +9141,42 @@ pub(crate) mod tests {
             .arg("--test")
             .arg(dir.join("scene-modes.test.mjs"))
             .arg(dir.join("scene-play.test.mjs"))
+            .output()
+        {
+            Ok(o) => assert!(
+                o.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(_) => eprintln!("skipped: no node"),
+        }
+    }
+
+    /// RECORD VIDEO (mechanic/video-record.test.mjs, GitHub issue 257):
+    /// the page records what the person sees and hears through the sound
+    /// context it keeps, sends the pieces in order, and RECORD says what
+    /// it does in MODEL ONLY; the server gives the module and takes the
+    /// pieces under the home. Skipped where there is no node.
+    #[test]
+    fn the_page_records_a_video_of_the_play() {
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        fs::write(d.path().join("repo/mechanic/video-record.js"), "the video").unwrap();
+        let (status, _, body) = call(&srv, "GET", "/video-record.js", None);
+        assert_eq!((status, body.as_str()), (200, "the video"));
+        let (status, _, body) = call(
+            &srv,
+            "POST",
+            "/api/video/done",
+            Some(json!({"name": "play-1"})),
+        );
+        assert_eq!(status, 404, "{body}");
+        let test =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mechanic/video-record.test.mjs");
+        match std::process::Command::new("node")
+            .arg("--test")
+            .arg(&test)
             .output()
         {
             Ok(o) => assert!(

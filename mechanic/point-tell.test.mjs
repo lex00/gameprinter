@@ -18,6 +18,10 @@ test("a pointer is a pixel of the canvas, wherever the page draws it", () => {
   assert.deepEqual(screenPoint(100, 50, r, 256, 240), { x: 0, y: 0 });
   assert.deepEqual(screenPoint(356, 290, r, 256, 240), { x: 128, y: 120 });
   assert.deepEqual(screenPoint(9999, -5, r, 256, 240), { x: 255, y: 0 });
+  // Full screen: the picture fitted in a wider box, bars at its sides.
+  const full = { left: 0, top: 0, width: 1920, height: 960 };
+  assert.deepEqual(screenPoint(448, 0, full, 256, 240), { x: 0, y: 0 });
+  assert.deepEqual(screenPoint(960, 480, full, 256, 240), { x: 128, y: 120 });
 });
 
 test("a click is a cell-sized box around the spot, a drag its own box, both kept on the canvas", () => {

@@ -66,6 +66,8 @@ import { pendingRoute, start as startPending, wireLink as wirePending } from "./
 // Point and tell (GitHub issue 211): a report from play naming the asset
 // under the pointer, ported from the editor's point.ts.
 import { CHOICES, POINT_KEY, boxFrom, clipStart, modelFraction, reportBody, screenPoint, sideOf, underThings, underWords } from "./point-tell.js";
+// RECORD VIDEO and FULL SCREEN (GitHub issue 257).
+import { FULL_KEY, RECORD_IN_SOLO, VIDEO_KEY, audioKeeper, clock, pieceSender, startVideo, videoEnding, videoName, videoType } from "./video-record.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -136,11 +138,11 @@ function shortText(cls, text) {
 const LAYOUTS = {
   nes: {
     fps: 60.0988,
-    footer: "Arrows move, X is A, Z is B, Enter is Start. R records. T points at what is wrong. U turns the sound off and on.",
+    footer: "Arrows move, X is A, Z is B, Enter is Start. R records. T points at what is wrong. V records a video, F is full screen. U turns the sound off and on.",
   },
   arcade: {
     fps: 30,
-    footer: "5 drops a coin and 1 starts. Arrows move, X or Space taps. On a controller: Select is the coin, Start starts, any face button or the right stick taps. R records. T points at what is wrong. U turns the sound off and on.",
+    footer: "5 drops a coin and 1 starts. Arrows move, X or Space taps. On a controller: Select is the coin, Start starts, any face button or the right stick taps. R records. T points at what is wrong. V records a video, F is full screen. U turns the sound off and on.",
   },
 };
 let LAYOUT = LAYOUTS.nes;
@@ -593,6 +595,16 @@ const scenes = screenScenes();
 function modelPost(m) {
   $("model-frame").contentWindow?.postMessage(m, location.origin);
 }
+
+// The model's sound plays through this page's one AudioContext, as on the
+// public page (page.js's `__gpAudio`): the model's frame takes it
+// (preview.js's `shared`), it outlives a frame loaded again, and its way
+// to the speakers (`__gpAudioOut`) is where RECORD VIDEO hears the sound.
+// It is made or resumed on every key and click of this page.
+const audioKeep = audioKeeper(() => new AudioContext({ sampleRate: 44100 }));
+window.__gpAudio = (make = true) => audioKeep.context(make);
+window.__gpAudioOut = (c) => audioKeep.out(c);
+for (const e of ["keydown", "pointerdown", "click", "touchend"]) addEventListener(e, () => audioKeep.context(true), true);
 
 // The model's sound: its frame plays it as the page steps it a frame at a
 // time (live play, a clip at the game's speed), and is told here when the
@@ -1065,6 +1077,7 @@ function softOf(text) {
  * played once to learn which frames read the pad, then both games stood at
  * `f`. */
 async function openClip(n, mechanic, f) {
+  if (video) await stopVideo("A clip opened: your video ended there.");
   if (recording) stopRecording(false);
   const key = `${mechanic ?? ""}/${n}`;
   // Any clip but a gate card's (judgeOn) plays on main's model.
@@ -1470,7 +1483,7 @@ function backToLive() {
   // Live play is main's model.
   toMainModel();
   $("clipbar").hidden = true;
-  $("record").disabled = show.view === "solo";
+  $("record").disabled = false;
   model.say = "THE MODEL IS STARTING";
   void loadModel("Playing the game live. The model follows your presses.");
   report();
@@ -1505,7 +1518,7 @@ function workRange(w) {
 /** Why the screen isn't following the work now, or null when it may. */
 function holdBy() {
   if (!follow.on) return "off";
-  if (recording || sending) return "recording";
+  if (recording || sending || video) return "recording";
   if (mode === "live" && performance.now() - lastPlay < QUIET_MS) return "playing";
   if (mode === "clip" && clip?.work && show.by === "person") return "looking";
   if (mode === "clip" && clip && !clip.work) {
@@ -1596,7 +1609,7 @@ let warming = null;
 let saved = null;
 function startRecording() {
   if (mode !== "live" || sending) return;
-  if (show.view === "solo") { note("RECORD records the original: pick another view to record."); return; }
+  if (show.view === "solo") { sayBesideRecord(RECORD_IN_SOLO); return; }
   recording = { start: player.frame(0) };
   saved = null;
   drawClips();
@@ -1657,7 +1670,7 @@ async function stopRecording(send = true, seal = false) {
     sending = false;
     clipFor = null;
     markTarget();
-    $("record").disabled = mode !== "live" || show.view === "solo";
+    $("record").disabled = mode !== "live";
   }
 }
 
@@ -1690,7 +1703,113 @@ async function sealRecording(r, log) {
     sending = false;
     clipFor = null;
     markTarget();
-    $("record").disabled = mode !== "live" || show.view === "solo";
+    $("record").disabled = mode !== "live";
+  }
+}
+
+// A video of the play (RECORD VIDEO, V) and full screen (F) --------------
+//
+// GitHub issue 257 (video-record.js): what the person sees and hears as
+// they play, in any view, recorded to $GP_HOME/videos/GAME/ through gp
+// serve, a piece a second. Beside the original RECORD runs with it and its
+// clip is sent as RECORD sends one; in MODEL ONLY, where the original
+// stands still and a theme's scenes play, the model's frames from its
+// start go beside the video as NAME.frames.
+
+let video = null; // the recording (startVideo's), with name, type, about
+let videoSaying = 0; // when the button last said the time
+
+/** Words beside RECORD, in the header where the person pressed, for a while. */
+let saysUntil = 0;
+function sayBesideRecord(text, ms = 10000) {
+  saysUntil = performance.now() + ms;
+  $("rec-to").textContent = text;
+  $("rec-to").classList.add("says");
+  $("rec-to").title = text;
+  note(text, ms);
+  setTimeout(() => { if (performance.now() >= saysUntil) { $("rec-to").classList.remove("says"); markTarget(); } }, ms + 50);
+}
+
+/** The model's frames from its start, as its frame played them. */
+function modelPlayed() {
+  return askModel({ gp: "played" });
+}
+
+/** The screens the person sees now, left to right. */
+function videoScreens() {
+  return show.view === "side" ? [$("a"), $("b")] : [$("a")];
+}
+
+function videoButton() {
+  const b = $("record-video");
+  b.classList.toggle("on", !!video);
+  b.textContent = video ? `STOP VIDEO ${clock(video.seconds())}` : "RECORD VIDEO";
+}
+
+/** RECORD VIDEO: starts a video of the play; beside the original RECORD too. */
+function startVideoRecording() {
+  if (video) return;
+  if (mode !== "live") { note("RECORD VIDEO records your play: BACK TO PLAYING first."); return; }
+  if (sending) { note("Your clip is still being sent: RECORD VIDEO in a moment."); return; }
+  if (typeof MediaRecorder === "undefined" || typeof HTMLCanvasElement.prototype.captureStream !== "function") {
+    fault("This browser can't record a video of the page (no MediaRecorder): Chrome, Edge or Firefox can.");
+    return;
+  }
+  const type = videoType((t) => MediaRecorder.isTypeSupported(t));
+  const name = videoName(new Date(), show.pictures);
+  // The press is a gesture: the sound's context is made or resumed by it.
+  const audio = audioKeep.context(true);
+  const sender = pieceSender(async (at, bytes) => {
+    const r = await fetch(`api/video/piece?name=${name}&at=${at}&type=${encodeURIComponent(type)}`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: bytes });
+    if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `${r.status}`);
+  });
+  try {
+    video = startVideo({ screens: videoScreens, audio, bus: audioKeep.out(audio), doc: document, Recorder: MediaRecorder, type, sender });
+  } catch (e) {
+    fault(`The video couldn't start: ${e.message ?? e}`);
+    return;
+  }
+  video.name = name;
+  video.about = { view: show.view, pictures: show.pictures, sound: soundOn ? "on" : "off", model_frame: model.at, started: new Date().toISOString(), size: [video.width, video.height] };
+  // Beside the original the presses are a clip, as RECORD makes one.
+  video.clip = show.view !== "solo" && !recording;
+  if (video.clip) startRecording();
+  videoButton();
+  // The themed model alone is played full screen: one press, the press a
+  // gesture full screen needs. F or Esc leaves it; the video goes on.
+  if (show.view === "solo" && !document.fullscreenElement) toggleFullScreen();
+  const where = show.view === "solo"
+    ? "your presses go beside it"
+    : `your presses go to ${clipFor ?? "the open row"} as a clip`;
+  note(`Recording a video of your play${soundOn ? ", with its sound" : " (the sound is off: U turns it on)"}: ${where}. RECORD VIDEO again (or V) stops it. F: full screen.`, 8000);
+}
+
+/** Ends the video and keeps it: the file under the home, the presses with it. */
+async function stopVideo(why = "") {
+  const v = video;
+  if (!v) return;
+  video = null;
+  videoButton();
+  $("record-video").disabled = true;
+  line("Saving your video.");
+  try {
+    const end = await v.stop();
+    const frames = v.about.view === "solo" ? await modelPlayed() : null;
+    if (frames) Object.assign(v.about, { frames_from: frames.from, kept_high_scores: frames.kept });
+    if (v.clip && recording) {
+      await stopRecording(true);
+      if (saved) v.about.clip = saved;
+    }
+    if (end.error) throw new Error(end.error);
+    const r = await api("api/video/done", { name: v.name, type: v.type, frames: frames?.text, about: { ...v.about, seconds: end.seconds, frames_drawn: v.frames } });
+    const mb = (r.bytes / 1e6).toFixed(1);
+    const presses = frames?.text ? ` Your presses are beside it (${v.name}.frames).` : v.about.clip ? ` Your presses are clip ${v.about.clip.n} of ${v.about.clip.mechanic}.` : "";
+    sayBesideRecord(`VIDEO SAVED: ${v.name}.${videoEnding(v.type)}`, 20000);
+    note(`${why ? `${why} ` : ""}Your video is saved: ${r.path} (${clock(r.seconds ?? end.seconds)}, ${mb} MB).${presses}`, 20000);
+  } catch (e) {
+    fault(`Your video wasn't saved whole: ${e.message ?? e}`, 15000);
+  } finally {
+    $("record-video").disabled = false;
   }
 }
 
@@ -1872,6 +1991,14 @@ async function sendReport() {
   }
 }
 
+/** F: the screens fill the screen, or the page comes back. */
+function toggleFullScreen() {
+  const el = $("screens");
+  if (document.fullscreenElement) { void document.exitFullscreen?.(); return; }
+  if (typeof el.requestFullscreen !== "function") { note("This browser has no full screen for a page."); return; }
+  Promise.resolve(el.requestFullscreen({ navigationUI: "hide" })).catch((e) => note(`Full screen was refused: ${e?.message ?? e}`));
+}
+
 // The quest log and the clips --------------------------------------------
 
 // What the queue's statuses show as (app.js's LABELS).
@@ -1898,6 +2025,7 @@ function markTarget() {
     if (here) here.hidden = on;
     li.querySelector(".qto").textContent = on ?(recording ? "RECORDING INTO THIS ROW" : sending ? "SENDING TO THIS ROW" : "RECORD GOES HERE") : "";
   }
+  if (performance.now() < saysUntil) return;
   const done = !recording && !sending && saved;
   $("rec-to").textContent = done
     ? `SAVED: CLIP ${saved.n} OF ${String(saved.mechanic).toUpperCase()}`
@@ -3759,6 +3887,8 @@ function drawWorkers(v) {
 function setView(v, by = "person") {
   if (!["side", "top", "diff", "solo"].includes(v)) return;
   const was = show.view;
+  // A video is of one view: another ends it, kept.
+  if (video && v !== was) void stopVideo("The view changed: your video ended there.");
   show.view = v;
   // Live, the model alone plays from its own start and beside the
   // original it follows the original's presses: a change starts it again.
@@ -3772,7 +3902,7 @@ function setView(v, by = "person") {
     if (profileName() !== "retro") void loadModel();
     else void startModel(++model.token);
   }
-  $("record").disabled = mode !== "live" || v === "solo" || sending;
+  $("record").disabled = mode !== "live" || sending;
   show.by = by;
   for (const b of document.querySelectorAll("#views button")) b.classList.toggle("on", b.dataset.view === v);
   $("opacity-pick").hidden = v !== "top";
@@ -3894,7 +4024,8 @@ async function poll() {
     themeTimes = s.themes ?? {};
     addPictures(Object.keys(themeTimes));
     const a = s.ask;
-    if (a && typeof a.seq === "number" && a.seq > applied) await applyAsk(a);
+    // A video recording keeps the screen as it is: the ask waits for its end.
+    if (a && typeof a.seq === "number" && a.seq > applied && !video) await applyAsk(a);
     void followWork(s.work);
     const t = themeTimes[show.pictures];
     // A changed theme is shown once its change has settled
@@ -4011,6 +4142,10 @@ function frame(now) {
     const have = grabModel();
     drawPair(have);
     drawPointBox();
+    if (video) {
+      video.draw();
+      if (now - videoSaying > 500) { videoSaying = now; videoButton(); }
+    }
     drawSpriteBoxes();
     usualLine();
     showLastPress();
@@ -4079,6 +4214,17 @@ window.addEventListener("keydown", (e) => {
     if (!e.repeat) setSound(!soundOn);
     return;
   }
+  // F: full screen; V: RECORD VIDEO. A game that plays on them keeps them.
+  if (e.code === FULL_KEY && !gameKey(e.code)) {
+    e.preventDefault();
+    if (!e.repeat) toggleFullScreen();
+    return;
+  }
+  if (e.code === VIDEO_KEY && !gameKey(e.code)) {
+    e.preventDefault();
+    if (!e.repeat) { if (video) void stopVideo(); else startVideoRecording(); }
+    return;
+  }
   if (e.code === "KeyR" && !e.repeat) {
     e.preventDefault();
     // Following the work, R takes the screen back and records.
@@ -4121,6 +4267,11 @@ function wire() {
     e.currentTarget.blur();
     if (recording) void stopRecording(true); else startRecording();
   });
+  $("record-video").addEventListener("click", (e) => {
+    e.currentTarget.blur();
+    if (video) void stopVideo(); else startVideoRecording();
+  });
+  $("full-screen").addEventListener("click", (e) => { e.currentTarget.blur(); toggleFullScreen(); });
   $("record-seal").addEventListener("click", (e) => {
     e.currentTarget.blur();
     if (recording) void stopRecording(true, true);

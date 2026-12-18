@@ -1546,6 +1546,19 @@ async function main() {
   };
   t.unlockAudio = unlock;
   t.audioState = () => sound()?.state ?? "none";
+  // Where the sound goes: the speakers, or the way to them the page around
+  // offers for the context it keeps (the screen page's, which it records
+  // a video's sound from: GitHub issue 257). Asked for each piece, since a
+  // frame loaded again keeps the page around's context.
+  const speakers = (audio) => {
+    try {
+      const o = parent !== window && typeof parent.__gpAudioOut === "function" ? parent.__gpAudioOut(audio) : null;
+      if (o) return o;
+    } catch {
+      // Not the server's page around: the speakers.
+    }
+    return audio.destination;
+  };
   if (soundText) p.loadSound(soundText);
   if (hasSound) {
     for (const e of ["keydown", "keyup", "pointerdown", "pointerup", "mousedown", "click", "touchend"]) addEventListener(e, unlock, true);
@@ -1624,7 +1637,7 @@ async function main() {
     b.copyToChannel(right, 1);
     const src = audio.createBufferSource();
     src.buffer = b;
-    src.connect(audio.destination);
+    src.connect(speakers(audio));
     src.start(audioAt);
     audioAt += n / rate;
     return src;
@@ -1650,7 +1663,7 @@ async function main() {
     b.copyToChannel(f, 0);
     const src = audio.createBufferSource();
     src.buffer = b;
-    src.connect(audio.destination);
+    src.connect(speakers(audio));
     src.start(audioAt);
     audioAt += f.length / 44100;
   };

@@ -62,6 +62,7 @@ mod page_files;
 pub(crate) mod paths;
 pub(crate) mod pending;
 pub(crate) mod play_report;
+mod play_video;
 pub(crate) mod probe;
 pub(crate) mod propose;
 pub(crate) mod review;

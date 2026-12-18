@@ -30,10 +30,16 @@ export const CHOICES = [
 export const LEAD_FRAMES = 300;
 
 /** Where a pointer is on a canvas `w` by `h`, from where the canvas is
- * drawn on the page (its bounding box `r`). */
+ * drawn on the page (its bounding box `r`). The picture keeps its shape
+ * in the box (full screen draws it with object-fit: contain), so a box of
+ * another shape has bars beside or above it that are no part of it. */
 export function screenPoint(clientX, clientY, r, w, h) {
-  const x = Math.floor(((clientX - r.left) / Math.max(1, r.width)) * w);
-  const y = Math.floor(((clientY - r.top) / Math.max(1, r.height)) * h);
+  const s = Math.min(Math.max(1, r.width) / w, Math.max(1, r.height) / h);
+  const [pw, ph] = [w * s, h * s];
+  const left = r.left + (r.width - pw) / 2;
+  const top = r.top + (r.height - ph) / 2;
+  const x = Math.floor(((clientX - left) / pw) * w);
+  const y = Math.floor(((clientY - top) / ph) * h);
   return { x: Math.max(0, Math.min(w - 1, x)), y: Math.max(0, Math.min(h - 1, y)) };
 }
 
