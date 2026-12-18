@@ -352,9 +352,10 @@ function stageK(v) {
  *  picture gp snapped to the theme's palette and grid (GitHub issue 181). */
 let showRaw = false;
 
-/** The toggle on the picked tile's caption, for a candidate gp snapped: RAW
- *  shows the model's own output, SNAPPED what gp kept. One button on the
- *  caption's line, so the stage keeps its size. */
+/** The toggle on the picked tile's caption, for a candidate gp snapped: SHOW
+ *  RAW draws the model's own output, SHOW SNAPPED what gp kept; its title
+ *  is the snap step. A small button of ui.css with two words, so it takes
+ *  one line under the caption at any pose's width. */
 function rawToggle(v, sha) {
   const cap = $("pose-result").querySelector("figcaption");
   cap?.querySelector("#pose-raw")?.remove();
@@ -364,7 +365,8 @@ function rawToggle(v, sha) {
   const b = document.createElement("button");
   b.id = "pose-raw";
   b.type = "button";
-  b.textContent = showRaw ? "RAW (SHOW SNAPPED)" : "SNAPPED (SHOW RAW)";
+  b.className = "btn s quiet";
+  b.textContent = showRaw ? "SHOW SNAPPED" : "SHOW RAW";
   b.title = c.settings.snap ?? "";
   b.onclick = () => {
     showRaw = !showRaw;

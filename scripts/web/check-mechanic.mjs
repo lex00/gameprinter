@@ -2035,8 +2035,42 @@ async function the_pose_workspace_is_one_window_with_three_panels_that_scroll_al
     put(`poses/${c.cell}.toml`, `cell = "${c.cell}"\nprompt = ${JSON.stringify(words)}\nmodel = "seedream5.5"\nrefs = ["orig"]\npicked = "${approved ? picked[c.cell] : ""}"\napproved = ${approved}\n\n[recipe]\nplacement = "height"\nedge = "model"\n${recipe}`);
   }
   put("poses/R05.refs.json", { look: "R04" });
+  // S01's newest candidate is one gp snapped to the theme's palette and
+  // grid (GitHub issue 181): its line names the raw picture, the model's
+  // own output, which the home's run keeps under the pose's raw/.
+  const rawPic = pngOf(128, 128, (x, y) => ((x - 64) ** 2 + (y - 64) ** 2 < 50 ** 2 ? [200 + ((x * 7 + y * 3) % 40), 60 + ((x * 5 + y * 11) % 50), 30 + ((x + y) % 30), 255] : [255, 0, 255, 255]));
+  const snappedPic = pngOf(128, 128, (x, y) => (((x >> 2) * 4 + 2 - 64) ** 2 + ((y >> 2) * 4 + 2 - 64) ** 2 < 50 ** 2 ? [208, 64, 32, 255] : [255, 0, 255, 255]));
+  const snapLine = "palette 3 colours (theme): 7823 pixels; grid 4: 303 pixels; strays: 0";
+  put(`poses/S01/raw/${sha(rawPic)}.png`, rawPic);
+  put(`poses/S01/${sha(snappedPic)}.png`, snappedPic);
+  put("poses/S01.candidates.jsonl", `${readFileSync(join(run, "poses/S01.candidates.jsonl"), "utf8")}${JSON.stringify({ sha256: sha(snappedPic), round: 2, model: "seedream5.5", credits: 2, outline: 0.9, prompt: short, refs: ["orig", "outline"], made_ms: 2, settings: { raw: sha(rawPic), snap: snapLine } })}\n`);
 
   const base = await gpServe(games);
+  // The snapped candidate's toggle, in a window of its own: a button of
+  // ui.css on one line that shows the raw picture from the server and the
+  // snapped one again.
+  {
+    const w = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const got = [], thrown = [];
+    w.on("response", (r) => { if (/\/raw\//.test(r.url())) got.push(`${r.status()} ${r.headers()["content-type"]}`); });
+    w.on("pageerror", (e) => thrown.push(String(e)));
+    await w.goto(`${base}mechanic/${GAME}/?page=poses&look=${theme}&pose=S01`);
+    await until("the snapped candidate's toggle", () => w.isVisible("#pose-raw"), 240000);
+    const drawn = () => w.evaluate(() => { const c = document.querySelector("#pose-result canvas"); const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let h = 0; for (let i = 0; i < d.length; i += 3) h = (h * 31 + d[i]) >>> 0; return h; });
+    const button = () => w.evaluate(() => { const b = document.querySelector("#pose-raw"), cs = getComputedStyle(b), r = b.getBoundingClientRect(); return { text: b.textContent, title: b.title, btn: b.classList.contains("btn"), height: Math.round(r.height), ground: cs.backgroundColor, page: getComputedStyle(document.body).backgroundColor }; });
+    const settle = async (was) => { let now = was; for (let i = 0; i < 40 && now === was; i++) { await w.waitForTimeout(100); now = await drawn(); } return now; };
+    await settle(await drawn());
+    const snapped = { ...(await button()), drawn: await drawn() };
+    if (shots) await w.screenshot({ path: join(shots, "pose-snapped.png") });
+    await w.click("#pose-raw");
+    const raw = { ...(await button()), drawn: await settle(snapped.drawn) };
+    if (shots) await w.screenshot({ path: join(shots, "pose-raw.png") });
+    await w.click("#pose-raw");
+    const back = { ...(await button()), drawn: await settle(raw.drawn) };
+    if (snapped.text !== "SHOW RAW" || raw.text !== "SHOW SNAPPED" || back.text !== "SHOW RAW" || snapped.title !== snapLine || !snapped.btn || snapped.height !== 22 || snapped.ground !== snapped.page || raw.drawn === snapped.drawn || back.drawn !== snapped.drawn || got[0] !== "200 image/png" || thrown.length) fail(`the snapped candidate's toggle: ${JSON.stringify({ snapped, raw, back, got, thrown })}`);
+    ok(`a candidate gp snapped has SHOW RAW on its picked tile, a 22px button of ui.css whose title is the snap step ("${snapLine}"): it draws the raw picture the server keeps (${got[0]}), says SHOW SNAPPED, and a second press draws the snapped one again`);
+    await w.close();
+  }
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
