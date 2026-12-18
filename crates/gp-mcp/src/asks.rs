@@ -251,7 +251,10 @@ fn lined(id: &str, mut v: Value) -> Option<Value> {
     }
 }
 
-fn write(home: &Path, v: &Value) -> Result<(), String> {
+/// Writes card `v` whole, through a temp file and a rename. A gp older
+/// than the published one writes no card (crate::build_guard).
+pub(crate) fn write(home: &Path, v: &Value) -> Result<(), String> {
+    crate::build_guard::check(home)?;
     let id = v["id"].as_str().unwrap_or_default();
     let f = file(home, id).ok_or_else(|| format!("{id:?} isn't an ask's id"))?;
     std::fs::create_dir_all(dir(home)).map_err(|e| format!("making the asks' folder: {e}"))?;

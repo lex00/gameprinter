@@ -18,6 +18,7 @@ pub mod asks;
 pub mod asset_edit;
 pub mod base;
 pub mod board_trip;
+pub mod build_guard;
 pub mod catalog;
 pub mod clients;
 pub mod contexts;

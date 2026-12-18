@@ -80,6 +80,16 @@ pub(crate) fn update_queue<R>(
     f: &Path,
     change: impl FnOnce(&mut Vec<Value>) -> Result<R>,
 ) -> Result<R> {
+    // A gp older than the published one changes no home's quest log
+    // (gp_mcp::build_guard): the home is the folder over `mechanics/`.
+    if let Some(home) = f
+        .parent()
+        .and_then(Path::parent)
+        .filter(|m| m.file_name().is_some_and(|n| n == "mechanics"))
+        .and_then(Path::parent)
+    {
+        gp_mcp::build_guard::check(home).map_err(anyhow::Error::msg)?;
+    }
     if let Some(d) = f.parent() {
         fs::create_dir_all(d)?;
     }

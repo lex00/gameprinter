@@ -160,6 +160,7 @@ pub(crate) fn take(home: &Path, claim: &Claim) -> Result<(), NotTaken> {
     let unwritten = |what: &str, e: std::io::Error| {
         NotTaken::Unwritten(format!("{what} {}: {e}", dir(home).display()))
     };
+    gp_mcp::build_guard::check(home).map_err(NotTaken::Unwritten)?;
     fs::create_dir_all(dir(home)).map_err(|e| unwritten("making", e))?;
     let text = serde_json::to_string(claim).expect("a claim serializes");
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -210,6 +211,9 @@ pub(crate) fn take(home: &Path, claim: &Claim) -> Result<(), NotTaken> {
 /// Releases `holder`'s claim on `asset`; another holder's stays. Whether
 /// one was released.
 pub(crate) fn release(home: &Path, asset: &str, holder: &str) -> bool {
+    if gp_mcp::build_guard::check(home).is_err() {
+        return false;
+    }
     let f = file_of(home, asset);
     match read_file(&f) {
         Some(c) if c.holder == holder => fs::remove_file(&f).is_ok(),
@@ -416,5 +420,62 @@ mod tests {
         mark_rows(home, "moss-hop", &mut rows, NOW);
         assert_eq!(rows[0]["claimed_by"], "loop-s1");
         assert!(rows[1].get("claimed_by").is_none());
+    }
+
+    /// Issue 276 (from 215): a gp whose build is older than the home's
+    /// published one takes no claim and changes no quest log, saying both
+    /// builds and to update; reads still work. The older build is made up:
+    /// two build files, a publish log naming them in order, bin/gp the
+    /// newer.
+    #[test]
+    fn an_older_build_takes_no_claim_and_changes_no_quest_log() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let old = bin.join("gp-aaaaaaaaaaaa");
+        fs::write(&old, "old").unwrap();
+        fs::write(bin.join("gp-bbbbbbbbbbbb"), "new").unwrap();
+        std::os::unix::fs::symlink("gp-bbbbbbbbbbbb", bin.join("gp")).unwrap();
+        fs::write(
+            bin.join("published.jsonl"),
+            "{\"commit\": \"aaaaaaaaaaaa\"}\n{\"commit\": \"bbbbbbbbbbbb\"}\n",
+        )
+        .unwrap();
+        let q = home.join("mechanics").join("moss-hop").join("queue.json");
+        crate::mechanic::session::update_queue(&q, |rows| {
+            rows.push(serde_json::json!({"mechanic": "jump", "status": "next"}));
+            Ok(())
+        })
+        .unwrap();
+        take(home, &mine("row:moss-hop/jump", "loop-s1")).unwrap();
+
+        gp_mcp::build_guard::pretend_running(Some(old));
+        let claim = take(home, &mine("row:moss-hop/run", "loop-s2"));
+        let released = release(home, "row:moss-hop/jump", "loop-s1");
+        let row = crate::mechanic::session::update_queue(&q, |rows| {
+            rows[0]["status"] = serde_json::json!("done");
+            Ok(())
+        });
+        let rows = crate::mechanic::session::read_queue(&q);
+        let held = of(home, "row:moss-hop/jump", NOW);
+        gp_mcp::build_guard::pretend_running(None);
+
+        let words = match claim {
+            Err(NotTaken::Unwritten(w)) => w,
+            other => panic!("{other:?}"),
+        };
+        for w in [words, format!("{:#}", row.unwrap_err())] {
+            assert!(w.contains("gp-aaaaaaaaaaaa"), "{w}");
+            assert!(
+                w.contains("older than the published gp-bbbbbbbbbbbb"),
+                "{w}"
+            );
+            assert!(w.contains("Update"), "{w}");
+        }
+        assert!(!released);
+        // Reads still work, and nothing changed.
+        assert_eq!(rows[0]["status"], "next");
+        assert_eq!(held.unwrap().holder, "loop-s1");
     }
 }

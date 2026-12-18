@@ -2185,6 +2185,9 @@ fn first_word(name: &str) -> &str {
 }
 
 fn main() -> ExitCode {
+    // The build this process runs, before bin/gp can move: an older one
+    // than the published writes no shared file (gp_mcp::build_guard).
+    gp_mcp::build_guard::pin();
     // What the crates under gp-cli call of it (crate::cli_host).
     cli_host::install();
     // The commands no one but gp, the repo or the tests runs are hidden
