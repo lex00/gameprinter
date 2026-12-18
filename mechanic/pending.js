@@ -47,6 +47,10 @@
 // pose with nothing waiting is opened by its label in the line under the
 // page's head (EDIT A REGION OF: A04).
 //
+// Where the theme holds a fit of a candidate (the picture its pose picked),
+// the pictures that fit made and its frame checks' faults are under it
+// (GitHub issue 247).
+//
 // A pose drawn in several colour banks shows each other bank's version of it
 // (its own cell) beside its candidates (GitHub issue 247).
 //
@@ -334,6 +338,18 @@ export function bankParts(banks, theme) {
   }));
 }
 
+/** The theme's pictures fitted from a candidate and what the fit's frame
+ *  checks found in each (GitHub issue 247); empty where the theme holds
+ *  no fit of it. */
+export function fitParts(fit) {
+  return (fit ?? []).map((f) => ({
+    label: `FITTED ${f.name}`,
+    picture: f.picture,
+    faults: (f.faults ?? []).map((x) => `FAULT ${x}`),
+    says: [(f.faults ?? []).length ? null : "NO FAULT", f.changed ? "THE FILE CHANGED SINCE IT WAS CHECKED" : null].filter(Boolean),
+  }));
+}
+
 /** The fold under a pose's or an element's newest round: how many earlier
  *  rounds it holds, or null when there are none (GitHub issue 247). */
 export function earlierHead(rounds) {
@@ -359,7 +375,7 @@ function beforeOf(s, now) {
  */
 export function groupParts(g, theme, now = Date.now()) {
   const keepRoute = `api/pending/keep-approved?look=${encodeURIComponent(theme)}`;
-  const approvedOf = (a, label) => a?.picture ? { label: a.round ? `${label} APPROVED (R${a.round})` : `${label} APPROVED`, picture: a.picture } : null;
+  const approvedOf = (a, label) => a?.picture ? { label: a.round ? `${label} APPROVED (R${a.round})` : `${label} APPROVED`, picture: a.picture, ...(a.fit?.length ? { fit: fitParts(a.fit) } : {}) } : null;
   const parts = {
     key: groupKey(g),
     head: groupHead(g, now),
@@ -384,6 +400,7 @@ export function groupParts(g, theme, now = Date.now()) {
         approvedSaid: i.approved_said ? `APPROVED ${saidWords(i.approved_said, now)}, NOT ENTERED YET` : null,
         note: agentNoteWords(i.note),
         folded: i.folded_under != null,
+        fit: fitParts(i.fit),
       })),
       approved: approvedOf(p.approved, p.cell),
       seenApproved: p.approved?.sha256 ?? null,
@@ -614,6 +631,18 @@ function regionOpener(theme) {
   return form;
 }
 
+/** A candidate's fit under it: each picture the theme's fit made from it,
+ *  at its size, with its faults. Nothing for a candidate with none. */
+function drawFit(f, fit) {
+  for (const x of fit ?? []) {
+    const img = picture(x.picture, x.label, "pend-fitted px");
+    img.onerror = () => img.remove();
+    f.append(el("p", "pend-said", x.label), img);
+    for (const w of x.faults) f.append(el("p", "pend-cut", w));
+    for (const w of x.says) f.append(el("p", "pend-said", w));
+  }
+}
+
 function drawItem(p, kind) {
   const key = `${kind}:${p.cell ?? p.id}`;
   const box = el("div", kind === "pose" ? "pend-pose" : "pend-pose pend-element");
@@ -662,6 +691,7 @@ function drawItem(p, kind) {
       f.append(el("p", "pend-cut", r.cut.words));
       if (r.cut.picture) f.append(picture(r.cut.picture, `${r.label}, what the paste would cut`, "pend-cut-pic"), el("p", "pend-said pend-cut-caption", CUT_CAPTION));
     }
+    drawFit(f, r.fit);
     if (r.note) f.append(el("p", "pend-said pend-agent", r.note));
     if (r.sentBack) f.append(el("p", "pend-mark pend-bad", r.sentBack));
     if (r.approvedSaid) f.append(el("p", "pend-mark", r.approvedSaid));
@@ -687,6 +717,7 @@ function drawItem(p, kind) {
       const edit = regionButton(p, p.seenApproved, p.approved.picture, p.approved.label);
       img.onerror = () => { img.replaceWith(el("p", "pend-gone", "THE APPROVED PICTURE IS NOT IN THIS RUN")); small.remove(); edit.remove(); };
       f.append(small, edit);
+      drawFit(f, p.approved.fit);
     }
     row.append(f);
   }

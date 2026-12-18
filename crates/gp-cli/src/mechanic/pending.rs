@@ -7,6 +7,7 @@
 //! |---|---|
 //! | `GET api/pending` | The list: its counts and groups, newest first, each pose with its original, its waiting pictures, its approved one, its size in the game and what an approval's paste would cut; each character's approved poses |
 //! | `GET api/pending/cut/CELL/SHA.png` | What the paste would cut from a candidate: the figure on grey with the pixels it clears inside the figure in yellow |
+//! | `GET api/pending/fit/CELL/K.png` | The K-th picture the theme's fit made from CELL's picked candidate (a candidate's `fit`) |
 //! | `POST api/pending/sent-back` | `{"cell" or "element", "sha256s", "words"}`: the owner sends the pictures back with their words, a line in `RUN/verdicts.jsonl` (crate::theme_verdicts); no call is made |
 //! | `POST api/pending/keep-approved` | `{"cell" or "element", "sha256s", "seen_approved", "words"}`: KEEP APPROVED, the owner keeps what is approved and turns down the rounds made since that the page showed: a `[[turned_down]]` table in the record (the home's pose record and the source's copy with the same approval; an element's record in the games checkout) and a `kept_approved` line in `RUN/verdicts.jsonl`. It approves nothing and changes no picture. Refused, with nothing written, when the approved picture is not the one the page showed or a picture shown no longer waits |
 //!
@@ -141,8 +142,17 @@ pub(crate) fn cut_picture(run: &Path, cell: &str, img: &Rgba) -> Rgba {
 
 /// The list as the page reads it: `gp theme pending`'s JSON with each
 /// picture's address and each candidate's cut.
-pub(crate) fn view(run: &Path, src: Option<&Path>, game: &str, theme: &str) -> Value {
-    let p = crate::theme_pending::list(run, src);
+pub(crate) fn view(
+    run: &Path,
+    src: Option<&Path>,
+    art: Option<&Path>,
+    game: &str,
+    theme: &str,
+) -> Value {
+    let mut p = crate::theme_pending::list(run, src);
+    if let Some(art) = art {
+        crate::theme_pending::with_fits(&mut p, art);
+    }
     let mut v = crate::theme_pending::to_json(&p, game, theme);
     let q = format!("?look={}", part(theme));
     let pose_url = |cell: &str, what: &str| format!("api/poses/{}/{what}{q}", part(cell));
@@ -166,10 +176,20 @@ pub(crate) fn view(run: &Path, src: Option<&Path>, game: &str, theme: &str) -> V
                 let c = b["cell"].as_str().unwrap_or_default().to_owned();
                 b["picture"] = json!(pose_url(&c, "thumb.png"));
             }
+            // The theme's pictures fitted from a candidate, each by its
+            // place in the cell's fit (GitHub issue 247).
+            let fit_urls = |x: &mut Value| {
+                let fit = x.get_mut("fit").and_then(Value::as_array_mut);
+                for (k, f) in fit.into_iter().flatten().enumerate() {
+                    f["picture"] = json!(format!("api/pending/fit/{}/{k}.png{q}", part(&cell)));
+                }
+            };
             if let Some(sha) = x["approved"]["sha256"].as_str().map(str::to_owned) {
                 x["approved"]["picture"] = json!(pose_url(&cell, &format!("{}.png", part(&sha))));
+                fit_urls(&mut x["approved"]);
             }
             for i in x["items"].as_array_mut().into_iter().flatten() {
+                fit_urls(i);
                 let sha = i["sha256"].as_str().unwrap_or_default().to_owned();
                 i["picture"] = json!(pose_url(&cell, &format!("{}.png", part(&sha))));
                 if let Some(c) = cut_of(run, &cell, &sha) {
@@ -275,6 +295,7 @@ fn keep_approved(run: &Path, src: Option<&Path>, body: &[u8]) -> Response {
 pub(crate) fn route_in(
     run: &Path,
     src: Option<&Path>,
+    art: Option<&Path>,
     game: &str,
     theme: &str,
     req: &Request,
@@ -296,7 +317,21 @@ pub(crate) fn route_in(
         return Response::error(404, "no such pending route");
     }
     match parts[..] {
-        [] => Response::json(&view(run, src, game, theme)),
+        [] => Response::json(&view(run, src, art, game, theme)),
+        ["fit", cell, file] if file.ends_with(".png") => {
+            let fitted = art.and_then(|a| {
+                let k: usize = file.trim_end_matches(".png").parse().ok()?;
+                let f = crate::theme_pending::fits_in(a)
+                    .remove(cell)?
+                    .into_iter()
+                    .nth(k)?;
+                std::fs::read(a.join(&f.file)).ok()
+            });
+            match fitted {
+                Some(b) => Response::bytes("image/png", b),
+                None => Response::error(404, &format!("{cell} has no fitted picture {file}")),
+            }
+        }
         ["cut", cell, file] if file.ends_with(".png") => {
             let sha = file.trim_end_matches(".png");
             if sha.is_empty() || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -322,7 +357,14 @@ pub(crate) fn route(paths: &Paths, game: &str, req: &Request) -> Response {
     }
     let run = pose::run_dir(&paths.home, game, theme);
     let src = crate::theme_pose::src_of(game, theme, None);
-    route_in(&run, src.as_deref(), game, theme, req)
+    // The theme's folder an approval fits into, whose fits the page shows.
+    // (crate::theme_pose_editor::approve_target's, read as the pose routes
+    // read it.)
+    let art = super::live::own_themes(paths, game)
+        .into_iter()
+        .find(|(id, _)| id == theme)
+        .and_then(|(_, d)| d.parent().map(crate::theme_pose_editor::art_dir));
+    route_in(&run, src.as_deref(), art.as_deref(), game, theme, req)
 }
 
 #[cfg(test)]
@@ -335,7 +377,7 @@ mod tests {
             path: format!("/api/pending{rest}"),
             ..Request::default()
         };
-        let r = route_in(run, Some(src), "agame", "alook", &req);
+        let r = route_in(run, Some(src), None, "agame", "alook", &req);
         (r.status, r.body)
     }
 
@@ -456,6 +498,64 @@ mod tests {
         assert_eq!(get(&run, &src, "/other").0, 404);
     }
 
+    /// A candidate the theme holds a fit of carries each fitted picture
+    /// with its faults and its address, which serves the theme's file;
+    /// with no theme folder, or a place past the fit, there is none
+    /// (GitHub issue 247).
+    #[test]
+    fn a_fitted_candidate_has_its_pictures_on_the_route() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, src) = crate::theme_pending::tests::made_up(d.path());
+        let art = d.path().join("theme");
+        std::fs::create_dir_all(art.join("sprites")).unwrap();
+        std::fs::write(art.join("sprites/guest-a.png"), b"fitted").unwrap();
+        std::fs::write(
+            art.join("art.txt"),
+            "pic sprite-guest-a@2 sprites/guest-a.png\n",
+        )
+        .unwrap();
+        std::fs::write(
+            art.join(crate::theme_frame_checks::CHECKS_FILE),
+            format!(
+                "gp-frame-checks 1\nsprite-guest-a@2 Y02 {} rim: a light rim at 1,1-2,2\n",
+                gp_theme_records::verdict::sha256_hex(b"fitted")
+            ),
+        )
+        .unwrap();
+        let ask = |art: Option<&Path>, rest: &str| {
+            let req = Request {
+                method: "GET".into(),
+                path: format!("/api/pending{rest}"),
+                ..Request::default()
+            };
+            route_in(&run, Some(&src), art, "agame", "alook", &req)
+        };
+        let v: Value = serde_json::from_slice(&ask(Some(&art), "").body).unwrap();
+        let guest = v["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["name"] == "guest")
+            .unwrap();
+        let fit = &guest["poses"][1]["approved"]["fit"][0];
+        assert_eq!(fit["faults"], json!(["rim: a light rim at 1,1-2,2"]));
+        assert_eq!(fit["picture"], "api/pending/fit/Y02/0.png?look=alook");
+        assert!(guest["poses"][0]["items"][0].get("fit").is_none());
+        let r = ask(Some(&art), "/fit/Y02/0.png");
+        assert_eq!((r.status, r.body.as_slice()), (200, b"fitted".as_slice()));
+        assert_eq!(ask(Some(&art), "/fit/Y02/1.png").status, 404);
+        assert_eq!(ask(Some(&art), "/fit/Y01/0.png").status, 404);
+        assert_eq!(ask(None, "/fit/Y02/0.png").status, 404);
+        let v: Value = serde_json::from_slice(&ask(None, "").body).unwrap();
+        let guest = v["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["name"] == "guest")
+            .unwrap();
+        assert!(guest["poses"][1]["approved"].get("fit").is_none());
+    }
+
     /// The route wants a theme by a name a folder may have.
     #[test]
     fn the_route_wants_a_theme() {
@@ -500,7 +600,7 @@ mod tests {
                 body: serde_json::to_vec(&body).unwrap(),
                 ..Request::default()
             };
-            let r = route_in(&run, Some(&src), "agame", "alook", &req);
+            let r = route_in(&run, Some(&src), None, "agame", "alook", &req);
             (
                 r.status,
                 serde_json::from_slice::<Value>(&r.body).unwrap_or(Value::Null),

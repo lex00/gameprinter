@@ -217,6 +217,92 @@ pub struct Item {
     /// issue 247).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folded_under: Option<u32>,
+    /// The theme's pictures fitted from this candidate, with what the
+    /// fit's frame checks found, when the theme holds a fit of it
+    /// ([`with_fits`]); empty when none does.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fit: Vec<Fitted>,
+}
+
+/// One picture of the theme a fit wrote from a pose's cell, and the
+/// faults its frame checks found (`theme/frame-checks.txt`; GitHub issue
+/// 247).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Fitted {
+    /// The game picture's name, as the checks and art.txt name it.
+    pub name: String,
+    /// Its file in the theme's art folder.
+    pub file: String,
+    /// Each failed check, `CHECK: what it saw`; empty when it passed.
+    pub faults: Vec<String>,
+    /// The file is no longer the one the checks measured.
+    #[serde(skip_serializing_if = "is_false")]
+    pub changed: bool,
+}
+
+/// The fits a theme's art folder holds, by the cell each was fitted from:
+/// each picture `frame-checks.txt` names, its file by art.txt's `pic`
+/// line, and whether that file is still the one measured.
+pub fn fits_in(art: &Path) -> BTreeMap<String, Vec<Fitted>> {
+    let mut out: BTreeMap<String, Vec<Fitted>> = BTreeMap::new();
+    let Ok(checks) = crate::theme_build::side_text(art, crate::theme_frame_checks::CHECKS_FILE)
+    else {
+        return out;
+    };
+    let art_txt = crate::theme_build::side_text(art, "art.txt").unwrap_or_default();
+    let file_of = |name: &str| -> Option<String> {
+        art_txt.lines().find_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            let k = w.iter().position(|t| *t == "pic")?;
+            (w.get(k + 1) == Some(&name)).then(|| w.get(k + 2).map(|f| (*f).to_owned()))?
+        })
+    };
+    for l in checks.lines().skip(1).filter(|l| !l.starts_with('#')) {
+        let Some((name, cell, sha, faults)) = crate::theme_frame_checks::read_line(l) else {
+            continue;
+        };
+        let Some(file) = file_of(&name) else {
+            continue;
+        };
+        let now = std::fs::read(art.join(&file))
+            .map(|b| crate::theme_frame_checks::hash(&b))
+            .unwrap_or_default();
+        out.entry(cell).or_default().push(Fitted {
+            name,
+            file,
+            faults,
+            changed: now != sha,
+        });
+    }
+    out
+}
+
+/// Marks each candidate the theme in `art` holds a fit of with that fit:
+/// the picture a pose's record has picked, beside the candidate on the
+/// list or as its approved picture. A candidate with no fit gets none.
+pub fn with_fits(p: &mut Pending, art: &Path) {
+    let fits = fits_in(art);
+    if fits.is_empty() {
+        return;
+    }
+    for x in p.groups.iter_mut().flat_map(|g| g.poses.iter_mut()) {
+        let Some(fit) = fits.get(&x.cell) else {
+            continue;
+        };
+        let Some(r) = pose::read(&p.run, &x.cell).filter(|r| !r.picked.is_empty()) else {
+            continue;
+        };
+        for i in x.items.iter_mut().filter(|i| i.sha256 == r.picked) {
+            i.fit = fit.clone();
+        }
+        if let Some(a) = x
+            .approved
+            .as_mut()
+            .filter(|a| a.sha256.as_deref() == Some(&r.picked))
+        {
+            a.fit = fit.clone();
+        }
+    }
 }
 
 /// Marks every round of `items` but the newest as folded under it.
@@ -237,6 +323,9 @@ pub struct Approved {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub round: Option<u32>,
     pub at_ms: u64,
+    /// The theme's pictures fitted from it and their faults ([`with_fits`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fit: Vec<Fitted>,
 }
 
 /// A pose that waits, with its pictures oldest first.
@@ -1038,6 +1127,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
             not_built_old: false,
             note: note_of(&cell, &c.sha256),
             folded_under: None,
+            fit: Vec::new(),
         };
         let (why, mut items, approved) = if r.approved {
             approved_of
@@ -1070,6 +1160,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                     sha256: picked,
                     round,
                     at_ms: at,
+                    fit: Vec::new(),
                 }),
             )
         } else if let Some(u) = &r.unapproved {
@@ -1245,6 +1336,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                 not_built_old: !c.not_built.is_empty() && !element::not_built_holds(src, &r, c),
                 note: note_of(&r.id, &c.sha256),
                 folded_under: None,
+                fit: Vec::new(),
             };
             let (why, mut items, approved) = match &r.approved {
                 None => (Why::Open, cands.iter().map(item).collect::<Vec<_>>(), None),
@@ -1270,6 +1362,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                             sha256: sha,
                             round,
                             at_ms: a.at_ms,
+                            fit: Vec::new(),
                         }),
                     )
                 }
@@ -1411,6 +1504,19 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
                 quoted(&a.words)
             ));
         }
+        for f in &i.fit {
+            t.push_str(&format!(
+                "{pad}      fitted as {} ({}){}: {}\n",
+                f.name,
+                f.file,
+                if f.changed { ", changed since" } else { "" },
+                if f.faults.is_empty() {
+                    "no fault".to_owned()
+                } else {
+                    f.faults.join("; ")
+                }
+            ));
+        }
         if !i.note.is_empty() {
             t.push_str(&format!("{pad}      the agent's note: \"{}\"\n", i.note));
         }
@@ -1502,6 +1608,19 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
                     })
                     .collect();
                 t.push_str(&format!("    in the other banks: {}\n", b.join(", ")));
+            }
+            for f in x.approved.iter().flat_map(|a| &a.fit) {
+                t.push_str(&format!(
+                    "    its approved picture fitted as {} ({}){}: {}\n",
+                    f.name,
+                    f.file,
+                    if f.changed { ", changed since" } else { "" },
+                    if f.faults.is_empty() {
+                        "no fault".to_owned()
+                    } else {
+                        f.faults.join("; ")
+                    }
+                ));
             }
             rounds(&mut t, &x.items);
         }
@@ -1776,7 +1895,10 @@ pub(crate) fn run(
         anyhow::bail!("{} is not there: no run of that theme", run.display());
     }
     let src = crate::theme_pose::src_of(game, theme, src);
-    let p = list(&run, src.as_deref());
+    let mut p = list(&run, src.as_deref());
+    if let Some(into) = crate::theme_pose_editor::approve_target(paths, game, theme).0 {
+        with_fits(&mut p, &crate::theme_pose_editor::art_dir(&into));
+    }
     let t = if verdicts {
         verdicts_text(&p, game, theme)
     } else {
@@ -2234,6 +2356,107 @@ pub mod tests {
             t.contains("  Y01: not approved\n    in the other banks: Z01 (bank 1, approved)\n"),
             "{t}"
         );
+    }
+
+    /// A candidate the theme holds a fit of (the picture its pose's record
+    /// picked) carries the theme's pictures fitted from it and the faults
+    /// the fit's frame checks found, on the list and as its pose's approved
+    /// picture; a file changed since it was checked is marked so; a
+    /// candidate with no fit, and a theme with no checks, carry none
+    /// (GitHub issue 247).
+    #[test]
+    fn a_fitted_candidate_carries_its_fit_and_faults() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, src) = made_up(d.path());
+        let art = d.path().join("theme");
+        std::fs::create_dir_all(art.join("sprites")).unwrap();
+        // Nothing fitted yet: nothing is carried.
+        let mut p = list(&run, Some(&src));
+        with_fits(&mut p, &art);
+        assert!(p.groups[2].poses.iter().all(|x| {
+            x.items.iter().all(|i| i.fit.is_empty())
+                && x.approved.as_ref().is_none_or(|a| a.fit.is_empty())
+        }));
+        std::fs::write(art.join("sprites/guest-a.png"), b"a").unwrap();
+        std::fs::write(art.join("sprites/guest-b.png"), b"b").unwrap();
+        std::fs::write(
+            art.join("art.txt"),
+            "pic sprite-guest-a@2 sprites/guest-a.png\npic sprite-guest-b@2 sprites/guest-b.png\n",
+        )
+        .unwrap();
+        let h = |b: &[u8]| crate::theme_frame_checks::hash(b);
+        std::fs::write(
+            art.join(crate::theme_frame_checks::CHECKS_FILE),
+            format!(
+                "gp-frame-checks 1\n# made up\nsprite-guest-a@2 Y02 {} outline: 0.61 of the outline, under 0.70 | rim: a light rim at 3,4-5,6\nsprite-guest-b@2 Y02 {} ok\n",
+                h(b"a"),
+                h(b"was b")
+            ),
+        )
+        .unwrap();
+        let mut p = list(&run, Some(&src));
+        with_fits(&mut p, &art);
+        let y02 = &p.groups[2].poses[1];
+        assert_eq!(y02.cell, "Y02");
+        let fit = &y02.approved.as_ref().unwrap().fit;
+        assert_eq!(
+            fit,
+            &[
+                Fitted {
+                    name: "sprite-guest-a@2".into(),
+                    file: "sprites/guest-a.png".into(),
+                    faults: vec![
+                        "outline: 0.61 of the outline, under 0.70".into(),
+                        "rim: a light rim at 3,4-5,6".into()
+                    ],
+                    changed: false,
+                },
+                Fitted {
+                    name: "sprite-guest-b@2".into(),
+                    file: "sprites/guest-b.png".into(),
+                    faults: Vec::new(),
+                    changed: true,
+                },
+            ]
+        );
+        // Y02's waiting round R2 is not what the theme was fitted from.
+        assert!(y02.items[0].fit.is_empty());
+        assert!(p.groups[2].poses[0].items.iter().all(|i| i.fit.is_empty()));
+        let v = to_json(&p, "agame", "alook");
+        assert_eq!(
+            v["groups"][2]["poses"][1]["approved"]["fit"][0]["file"],
+            "sprites/guest-a.png"
+        );
+        assert!(v["groups"][2]["poses"][0]["items"][0].get("fit").is_none());
+        let t = text(&p, "agame", "alook");
+        assert!(
+            t.contains("    its approved picture fitted as sprite-guest-a@2 (sprites/guest-a.png): outline: 0.61 of the outline, under 0.70; rim: a light rim at 3,4-5,6\n"),
+            "{t}"
+        );
+        assert!(
+            t.contains("(sprites/guest-b.png), changed since: no fault"),
+            "{t}"
+        );
+
+        // A pose whose approval was taken off keeps its fit on the picture
+        // that waits sent back.
+        let mut r = pose::read(&run, "Y02").unwrap();
+        r.approved = false;
+        r.unapproved = Some(pose::TakenOff {
+            by: "owner".into(),
+            given: "chat".into(),
+            at: "1970-01-01".into(),
+            at_ms: 3500,
+            why: "the hat".into(),
+            picture: r.picked.clone(),
+            approved_ms: 2000,
+        });
+        pose::write(&run, &r).unwrap();
+        let mut p = list(&run, Some(&src));
+        with_fits(&mut p, &art);
+        let y02 = p.groups[2].poses.iter().find(|x| x.cell == "Y02").unwrap();
+        let picked = y02.items.iter().find(|i| i.sha256 == r.picked).unwrap();
+        assert_eq!(picked.fit.len(), 2);
     }
 
     /// With every pose approved and nothing newer, and no source folder,

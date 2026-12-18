@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { pendingRoute, pendingAddress, countWords, whyWords, cutWords, gameSize, groupHead, groupKey, groupParts, EVERY_MS,
   APPROVE_SAYS, CUT_CAPTION, approveBody, refusedWords, notWrittenWords, judgedParts, judgedHead, saidWords,
-  keepBody, keptMark, notBuiltWords, notBuiltOldWords, unshippedWords, stamp, agentNoteWords, earlierHead, bankParts } from "./pending.js";
+  keepBody, keptMark, notBuiltWords, notBuiltOldWords, unshippedWords, stamp, agentNoteWords, earlierHead, bankParts, fitParts } from "./pending.js";
 
 const SHA = (c) => c.repeat(64);
 
@@ -430,4 +430,22 @@ test("a pose of a two-bank figure shows the other bank's version beside its cand
     [{ cell: "Z02", label: "Z02 · BANK 0", picture: "api/poses/Z02/thumb.png?look=alook", editor: "?page=poses&look=alook&pose=Z02" }]);
   const src = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
   assert.match(src, /for \(const b of p\.banks \?\? \[\]\)/, "the page draws each bank's version in the pose's row");
+});
+
+test("a candidate the theme holds a fit of shows the fitted pictures and their faults; one with none shows nothing", () => {
+  const g = structuredClone(reply.groups[0]);
+  g.poses[1].approved.fit = [
+    { name: "sprite-guest-a@2", file: "sprites/guest-a.png", faults: ["rim: a light rim at 3,4-5,6"], picture: "api/pending/fit/Y02/0.png?look=alook" },
+    { name: "sprite-guest-b@2", file: "sprites/guest-b.png", faults: [], changed: true, picture: "api/pending/fit/Y02/1.png?look=alook" },
+  ];
+  const [y01, y02] = groupParts(g, "alook").poses;
+  assert.deepEqual(y02.approved.fit, [
+    { label: "FITTED sprite-guest-a@2", picture: "api/pending/fit/Y02/0.png?look=alook", faults: ["FAULT rim: a light rim at 3,4-5,6"], says: [] },
+    { label: "FITTED sprite-guest-b@2", picture: "api/pending/fit/Y02/1.png?look=alook", faults: [], says: ["NO FAULT", "THE FILE CHANGED SINCE IT WAS CHECKED"] },
+  ]);
+  assert.deepEqual(y01.rounds.map((r) => r.fit), [[], []], "no fit, nothing shown");
+  assert.deepEqual(fitParts(undefined), []);
+  const src = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
+  assert.match(src, /drawFit\(f, r\.fit\)/, "the page draws a round's fit beside it");
+  assert.match(src, /drawFit\(f, p\.approved\.fit\)/, "and the approved picture's");
 });
