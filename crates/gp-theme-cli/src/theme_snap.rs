@@ -28,17 +28,28 @@
 //!   element's call (raw kept as `elements/ID/raw/SHA.png` of the run) and
 //!   a region edit. When the theme sets nothing to snap to, the `snap`
 //!   setting says so and the candidate's picture is the model's own.
+//! - `gp theme picture snap` snaps an earlier candidate again from its kept
+//!   raw output (or its own picture, when nothing snapped it), to the
+//!   theme's palette and grid as they are now: a new candidate, origin
+//!   `snapped`, with the candidate's recipe and no call (GitHub issue 276).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use anyhow::{Result, anyhow, bail};
 use gp_theme::pix::Rgba;
+use serde_json::json;
+
+use crate::Outcome;
 
 /// The setting naming the raw picture's sha256.
 pub(crate) const RAW: &str = "raw";
 /// The setting saying the step that ran, or that it was off.
 pub(crate) const STEP: &str = "snap";
+/// The origin of a candidate snapped again from its raw output, with no
+/// call (`gp theme picture snap`).
+pub(crate) const ORIGIN: &str = "snapped";
 /// The switch that turns the snap off for one call.
 pub(crate) const OFF_VAR: &str = "GP_SNAP";
 
@@ -379,7 +390,9 @@ fn snap_out(
         Ok(line)
     })();
     Some(match snapped {
-        Ok(l) => format!("{cell}: snapped ({l})"),
+        Ok(l) => format!(
+            "{cell}: snapped ({l}); the raw output is kept, and gp theme picture snap snaps it again"
+        ),
         Err(e) => format!("{cell}: not snapped: {e}"),
     })
 }
@@ -391,6 +404,168 @@ fn keep_raw_in(dir: &Path, png: &[u8]) -> Result<String, String> {
     let keep = dir.join(format!("{raw}.png"));
     fs::write(&keep, png).map_err(|e| format!("{}: {e}", keep.display()))?;
     Ok(raw)
+}
+
+/// The raw output a candidate's call returned, and its sha256: the one
+/// its `raw` setting names in `raw_dir`, or the candidate's own picture
+/// (`own`) when the snap step found nothing to snap to. None when neither
+/// is kept.
+fn raw_of(
+    settings: &BTreeMap<String, String>,
+    raw_dir: &Path,
+    own: &Path,
+    own_sha: &str,
+) -> Option<(Vec<u8>, String)> {
+    if let Some(raw) = settings.get(RAW).filter(|r| !r.is_empty()) {
+        return fs::read(raw_dir.join(format!("{raw}.png")))
+            .ok()
+            .map(|b| (b, raw.clone()));
+    }
+    if settings.get(STEP).map(String::as_str) == Some(NOTHING) {
+        return fs::read(own).ok().map(|b| (b, own_sha.to_owned()));
+    }
+    None
+}
+
+/// Why a candidate cannot be snapped again.
+fn no_raw(id: &str, round: u32, sha: &str) -> anyhow::Error {
+    anyhow!(
+        "{id}'s candidate r{round} {} keeps no raw output: it was made before gp kept one, or by hand, or with the snap off, so there is nothing to snap again",
+        &sha[..sha.len().min(12)]
+    )
+}
+
+/// `gp theme picture snap` of a pose (GitHub issues 181 and 276): the
+/// candidate's kept raw output snapped to `s`, today's palette and grid,
+/// kept as a new candidate (origin `snapped`, `from` the candidate) with
+/// the candidate's recipe, and no call. An edit's is snapped inside its
+/// kept mask alone. Without `write`, what it would do.
+pub(crate) fn again_pose(
+    run: &Path,
+    cell: &str,
+    candidate: Option<&str>,
+    s: &Snap,
+    write: bool,
+) -> Result<Outcome> {
+    let c = gp_mcp::pose_hand::named(run, cell, candidate).map_err(|e| anyhow!("{e}"))?;
+    let own = gp_mcp::pose::picture(run, cell, &c.sha256);
+    let (bytes, raw) = raw_of(&c.settings, &pose_raw_dir(run, cell), &own, &c.sha256)
+        .ok_or_else(|| no_raw(cell, c.round, &c.sha256))?;
+    let img = Rgba::from_png(&bytes).map_err(|e| anyhow!("{cell}'s raw output: {e}"))?;
+    let mask = c
+        .settings
+        .get("mask")
+        .filter(|_| c.settings.contains_key("edit_of"))
+        .map(|m| {
+            Rgba::load(&run.join("kept").join(format!("{m}.png")))
+                .map(|k| crate::theme_pose_edit::mask_from(&k))
+                .map_err(|_| anyhow!("{cell}: the edit's mask {m} is not kept in the run"))
+        })
+        .transpose()?;
+    let (snapped, done) = snap(&img, s, mask.as_deref());
+    let line = s.line(&done);
+    let mut text = format!(
+        "{cell}: candidate r{} {} snapped again from its raw output {} ({line}), with no call\n",
+        c.round,
+        &c.sha256[..c.sha256.len().min(12)],
+        &raw[..raw.len().min(12)],
+    );
+    if !write {
+        text.push_str("nothing was written: give --write\n");
+        return Ok(Outcome::ok(
+            json!({"cell": cell, "from": c.sha256, "raw": raw, "snap": line, "written": false}),
+            text,
+        ));
+    }
+    keep_raw(run, cell, &bytes).map_err(|e| anyhow!(e))?;
+    let mut base = c.clone();
+    base.settings.insert(RAW.to_owned(), raw.clone());
+    base.settings.insert(STEP.to_owned(), line.clone());
+    let hand = gp_mcp::pose_hand::Hand {
+        origin: ORIGIN.to_owned(),
+        from: Some(base),
+        steps: Vec::new(),
+        file: String::new(),
+    };
+    let n = gp_mcp::pose_hand::add(run, cell, &snapped.png(), &hand).map_err(|e| anyhow!("{e}"))?;
+    text.push_str(&format!(
+        "written: candidate r{} {}, origin {}; APPROVE takes it\n",
+        n.round,
+        &n.sha256[..12],
+        n.origin
+    ));
+    Ok(Outcome::ok(
+        json!({"cell": cell, "from": c.sha256, "raw": raw, "snap": line, "candidate": n.sha256, "round": n.round, "written": true}),
+        text,
+    ))
+}
+
+/// [`again_pose`] for an element's candidate: its raw output is kept in
+/// `run` ([`element_raw_dir`]), and the new candidate is built by the
+/// record's steps.
+pub(crate) fn again_element(
+    f: &crate::theme_element::Folders,
+    run: &Path,
+    id: &str,
+    candidate: Option<&str>,
+    s: &Snap,
+    write: bool,
+) -> Result<Outcome> {
+    let all = gp_mcp::element::candidates(&f.src, id);
+    let c = match candidate.map(str::trim).filter(|w| !w.is_empty()) {
+        None => all.last(),
+        Some(w) => match w.strip_prefix('r').and_then(|n| n.parse::<u32>().ok()) {
+            Some(n) => all.iter().find(|c| c.round == n),
+            None => all.iter().find(|c| c.sha256.starts_with(w)),
+        },
+    }
+    .cloned()
+    .ok_or_else(|| anyhow!("element {id} has no such candidate"))?;
+    let own = gp_mcp::element::kept_path(&f.src, &c.sha256);
+    let (bytes, raw) = raw_of(&c.settings, &element_raw_dir(run, id), &own, &c.sha256)
+        .ok_or_else(|| no_raw(id, c.round, &c.sha256))?;
+    let img = Rgba::from_png(&bytes).map_err(|e| anyhow!("{id}'s raw output: {e}"))?;
+    let (snapped, done) = snap(&img, s, None);
+    let line = s.line(&done);
+    let mut text = format!(
+        "{id}: candidate r{} {} snapped again from its raw output {} ({line}), with no call\n",
+        c.round,
+        &c.sha256[..c.sha256.len().min(12)],
+        &raw[..raw.len().min(12)],
+    );
+    if !write {
+        text.push_str("nothing was written: give --write\n");
+        return Ok(Outcome::ok(
+            json!({"element": id, "from": c.sha256, "raw": raw, "snap": line, "written": false}),
+            text,
+        ));
+    }
+    keep_raw_in(&element_raw_dir(run, id), &bytes).map_err(|e| anyhow!(e))?;
+    let mut settings = c.settings.clone();
+    settings.insert(RAW.to_owned(), raw.clone());
+    settings.insert(STEP.to_owned(), line.clone());
+    let n = crate::theme_element_item::add_snapped(f, id, &c, &snapped.png(), settings)?;
+    text.push_str(&format!(
+        "written: candidate r{} {}, origin {}; gp theme element approve takes it\n",
+        n.round,
+        &n.sha256[..12],
+        n.origin
+    ));
+    Ok(Outcome::ok(
+        json!({"element": id, "from": c.sha256, "raw": raw, "snap": line, "candidate": n.sha256, "round": n.round, "written": true}),
+        text,
+    ))
+}
+
+/// What the theme snaps a picture to, or why there is nothing.
+pub(crate) fn needed(s: Result<Option<Snap>, String>) -> Result<Snap> {
+    match s {
+        Ok(Some(s)) => Ok(s),
+        Ok(None) => bail!(
+            "the theme sets no palette or pixel_scale (its theme.toml), so there is nothing to snap to"
+        ),
+        Err(e) => bail!("{e}"),
+    }
 }
 
 #[cfg(test)]
@@ -581,5 +756,72 @@ mod tests {
         );
         assert_eq!(set[STEP], NOTHING);
         assert!(!set.contains_key(RAW));
+    }
+
+    /// GitHub issue 276: a pose's candidate whose raw output was kept is
+    /// snapped again to the palette given, as a new candidate with no
+    /// call; one whose raw output was not kept is refused.
+    #[test]
+    fn a_poses_candidate_is_snapped_again_from_its_raw_output() {
+        let run = tempfile::tempdir().unwrap();
+        let run = run.path();
+        fs::create_dir_all(run.join("poses")).unwrap();
+        let raw_png = pic(4, 4, |x, _| {
+            if x < 2 {
+                [200, 10, 10, 255]
+            } else {
+                [255, 0, 255, 255]
+            }
+        })
+        .png();
+        let raw = keep_raw(run, "Y01", &raw_png).unwrap();
+        let first = run.join("first.png");
+        fs::write(&first, &raw_png).unwrap();
+        let made = gp_mcp::pose::Made {
+            model: "seedream5.5",
+            credits: 4,
+            outline: None,
+            prompt: "a frog",
+            refs: vec![],
+        };
+        let mut sent = gp_mcp::pose::Sent::default();
+        sent.settings.insert(RAW.into(), raw.clone());
+        sent.settings
+            .insert(STEP.into(), "palette 1 colours (theme): 8 pixels".into());
+        let c = gp_mcp::pose::add_candidate_sent(run, "Y01", &first, &made, Some(&sent)).unwrap();
+        let o = again_pose(run, "Y01", None, &snap_of(&[[0, 0, 255]], 1), true).unwrap();
+        let all = gp_mcp::pose::candidates(run, "Y01");
+        assert_eq!(all.len(), 2, "{}", o.text);
+        let n = &all[1];
+        assert_eq!(
+            (n.origin.as_str(), n.from.as_str()),
+            (ORIGIN, c.sha256.as_str())
+        );
+        assert_eq!(
+            (n.model.as_str(), n.prompt.as_str(), n.credits),
+            ("seedream5.5", "a frog", 0)
+        );
+        assert_eq!(n.settings[RAW], raw);
+        let p = Rgba::load(&gp_mcp::pose::picture(run, "Y01", &n.sha256)).unwrap();
+        assert_eq!(p.get(0, 0), [0, 0, 255, 255]);
+        assert_eq!(p.get(3, 0), [255, 0, 255, 255]);
+        // An upload keeps no raw output.
+        let up = gp_mcp::pose_hand::Hand {
+            origin: gp_mcp::pose_hand::ORIGIN_UPLOADED.into(),
+            ..Default::default()
+        };
+        let u = gp_mcp::pose_hand::add(run, "Y01", &pic(4, 4, |_, _| [1, 2, 3, 255]).png(), &up)
+            .unwrap();
+        let e = again_pose(
+            run,
+            "Y01",
+            Some(&u.sha256),
+            &snap_of(&[[0, 0, 255]], 1),
+            true,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(e.contains("keeps no raw output"), "{e}");
     }
 }

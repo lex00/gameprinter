@@ -376,6 +376,11 @@ pub(crate) const REACH: &[Reach] = &[
         "crates/gp-theme-cli/src/theme_ladder.rs",
     ),
     r("theme picture nudge", Page, "mechanic/pose-hand.js"),
+    r(
+        "theme picture snap",
+        Gp,
+        "crates/gp-theme-cli/src/theme_snap.rs",
+    ),
     r("theme picture upload", Page, "mechanic/pose-hand.js"),
     r("theme picture edit", Page, "mechanic/pose-hand.js"),
     r("theme picture edited", Page, "mechanic/pose-hand.js"),

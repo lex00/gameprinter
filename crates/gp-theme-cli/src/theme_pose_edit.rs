@@ -176,7 +176,7 @@ pub(crate) fn mask_of(
 }
 
 /// A mask file's pixels: white (or any light pixel) may change.
-fn mask_from(img: &Rgba) -> Vec<bool> {
+pub(crate) fn mask_from(img: &Rgba) -> Vec<bool> {
     img.pixels
         .iter()
         .map(|p| p[3] >= 128 && u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]) > 382)

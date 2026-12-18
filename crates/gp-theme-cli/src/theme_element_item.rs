@@ -554,6 +554,58 @@ fn fit_of(f: &Folders, r: &Record, built: &[(String, Rgba)]) -> Option<Fit> {
         .min_by(|a, b| a.iou.total_cmp(&b.iou))
 }
 
+/// A candidate snapped again from its call's raw output (GitHub issues
+/// 181 and 276): `base`'s recipe with `bytes` as its picture, its outputs
+/// built again by the record's steps, origin `snapped`, `from` the base,
+/// no credits and the snap's `settings`. With no call.
+pub(crate) fn add_snapped(
+    f: &Folders,
+    id: &str,
+    base: &Candidate,
+    bytes: &[u8],
+    settings: BTreeMap<String, String>,
+) -> Result<Candidate> {
+    let r = element::read(&f.src, id).map_err(|e| anyhow!("{e}"))?;
+    let img = Rgba::from_png(bytes).map_err(|e| anyhow!("{e}"))?;
+    let sha = element::sha_of(bytes);
+    let (mut outputs, mut not_built, mut fit) = (Vec::new(), String::new(), None);
+    match build_from(&r, &img, base.nudge.as_ref()) {
+        Ok(pics) => {
+            let dir = element::built_dir(&f.src, id, &sha);
+            for (file, pic) in &pics {
+                let to = dir.join(file);
+                if let Some(d) = to.parent() {
+                    fs::create_dir_all(d).with_context(|| d.display().to_string())?;
+                }
+                let png = pic.png();
+                fs::write(&to, &png).with_context(|| to.display().to_string())?;
+                outputs.push(element::BuiltOutput {
+                    file: file.clone(),
+                    size: [pic.width, pic.height],
+                    sha256: element::sha_of(&png),
+                });
+            }
+            fit = fit_of(f, &r, &pics);
+        }
+        Err(e) => not_built = e,
+    }
+    let c = Candidate {
+        credits: 0,
+        made_ms: now_ms(),
+        settings,
+        gp: gp_mcp::pose::GP_VERSION.to_owned(),
+        outputs,
+        not_built,
+        steps_sha: element::steps_sha(&r),
+        fit,
+        origin: crate::theme_snap::ORIGIN.to_owned(),
+        from: base.sha256.clone(),
+        file: String::new(),
+        ..base.clone()
+    };
+    element::add_candidate(&f.src, id, bytes, c).map_err(|e| anyhow!("{e}"))
+}
+
 /// The record of a prompt element, or why `id` has none to generate.
 fn prompt_record(f: &Folders, id: &str) -> Result<(Record, Prompt)> {
     let r = element::read(&f.src, id).map_err(|e| anyhow!("{e}"))?;
@@ -2594,6 +2646,73 @@ pub mod tests {
             crate::theme_snap::NOTHING
         );
         assert_eq!(c.sha256, raw);
+    }
+
+    /// GitHub issue 276: `gp theme picture snap` takes a candidate whose
+    /// raw output was kept and writes it snapped to today's palette as a
+    /// new candidate, with the candidate's recipe and no call.
+    #[test]
+    fn a_candidate_is_snapped_again_from_its_kept_raw_output_with_no_call() {
+        let d = tempfile::tempdir().unwrap();
+        let (f, run) = made_up(d.path());
+        let theme_toml = |c: &str| {
+            fs::write(
+                f.src.join("theme.toml"),
+                format!("format = \"gp-theme 1\"\npalette = [\"{c}\"]\n"),
+            )
+            .unwrap();
+        };
+        theme_toml("ff0000");
+        let sent = result(200, 200, [20, 30, 60, 90], BROWN);
+        let (client, said) = service(vec![sent.clone()]);
+        let o = generate(&f, &ask(&run, 1, false), &paths(d.path()), Some(&client)).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(posts(&said), 1);
+        let first = element::candidates(&f.src, "barrel")[0].clone();
+        let ledger = fs::read(run.join("ledger.jsonl")).unwrap();
+        // The palette changes to one green.
+        theme_toml("00ff00");
+        let s = crate::theme_snap::needed(crate::theme_snap::settings_for(
+            &f.src,
+            "barrel",
+            layers::GROUNDS[0].1,
+        ))
+        .unwrap();
+        let dry =
+            crate::theme_snap::again_element(&f, &run, "barrel", Some("r1"), &s, false).unwrap();
+        assert!(dry.text.contains("nothing was written"), "{}", dry.text);
+        assert_eq!(element::candidates(&f.src, "barrel").len(), 1);
+        let o = crate::theme_snap::again_element(&f, &run, "barrel", Some("r1"), &s, true).unwrap();
+        let all = element::candidates(&f.src, "barrel");
+        assert_eq!(all.len(), 2, "{}", o.text);
+        let c = &all[1];
+        assert_eq!(
+            (c.origin.as_str(), c.from.as_str()),
+            ("snapped", first.sha256.as_str())
+        );
+        assert_eq!(c.credits, 0);
+        assert_eq!(
+            (c.model.as_str(), c.prompt.as_str()),
+            (first.model.as_str(), first.prompt.as_str())
+        );
+        assert_eq!(c.settings[crate::theme_snap::RAW], element::sha_of(&sent));
+        assert!(c.settings[crate::theme_snap::STEP].starts_with("palette 1 colours"));
+        let pic =
+            Rgba::from_png(&fs::read(element::kept_path(&f.src, &c.sha256)).unwrap()).unwrap();
+        assert_eq!(pic.get(30, 50), [0, 255, 0, 255], "today's palette");
+        assert_eq!(pic.get(0, 0), [255, 0, 255, 255], "the ground stays");
+        assert!(!c.outputs.is_empty(), "built by the record's steps");
+        // No service was called and the ledger is as it was.
+        assert_eq!(said.try_iter().count(), 0);
+        assert_eq!(fs::read(run.join("ledger.jsonl")).unwrap(), ledger);
+        // A picture given by hand keeps no raw output, and is refused.
+        let up = result(200, 200, [10, 10, 50, 50], BROWN);
+        add_by_hand(&f, "barrel", &up, "uploaded", "", "up.png", true).unwrap();
+        let e = crate::theme_snap::again_element(&f, &run, "barrel", Some("r3"), &s, true)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(e.contains("keeps no raw output"), "{e}");
     }
 
     #[test]

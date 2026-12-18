@@ -317,6 +317,7 @@ pub const WRITES_WITH: &[(&str, &[&str])] = &[
     ("theme picture edited", &["write"]),
     ("theme picture mark", &["write"]),
     ("theme picture nudge", &["write"]),
+    ("theme picture snap", &["write"]),
     ("theme picture upload", &["write"]),
     // Without --write it names the copies that disagree and writes nothing.
     ("package check-sources", &["write"]),
@@ -671,6 +672,9 @@ pub const TABLE: &[Row] = &[
         J,
         Rule::Ask(Ask::Spend, DRY_RUN),
     ),
+    // With --write keeps a candidate snapped again from its kept raw
+    // output as a new candidate with no call; nothing is approved.
+    r("theme picture snap", J, Write),
     // With --write keeps a PNG given as a new candidate with no call;
     // nothing is approved.
     r("theme picture upload", J, Write),
