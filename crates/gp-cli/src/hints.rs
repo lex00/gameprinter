@@ -162,7 +162,7 @@ pub const NEW: Flow = Flow {
     ],
 };
 
-/// A fix to a published game, sent back through the gate (improve.md).
+/// A fix to a published game, sent back as a commit (improve.md).
 pub const IMPROVE: Flow = Flow {
     name: "improving a game",
     skill: None,
@@ -170,8 +170,8 @@ pub const IMPROVE: Flow = Flow {
     doc: Some("site page Improve a game, improve.md"),
     steps: &[
         "make the change in your fork",
-        "run the gate with --dry-run",
-        "open a pull request with the gate's result",
+        "commit it and run gp clip check GAME --since main",
+        "open a pull request with the check's result",
     ],
 };
 
@@ -279,14 +279,14 @@ pub const ROWS: &[Row] = &[
         "model check",
         &PORT,
         4,
-        "gp model gate GAME --patch FILE -m MSG lands it (step 5)",
+        "a commit lands it, then gp clip check GAME --since HEAD~ (step 5)",
     ),
     r("model check", &LEVEL, 4, "gp level measure --template T"),
     r(
         "template check",
         &PORT,
         4,
-        "gp model gate GAME --patch FILE -m MSG lands it (step 5)",
+        "a commit lands it, then gp clip check GAME --since HEAD~ (step 5)",
     ),
     r(
         "template check",
@@ -298,26 +298,26 @@ pub const ROWS: &[Row] = &[
         "package scan",
         &PORT,
         4,
-        "gp model gate GAME --patch FILE -m MSG lands it (step 5)",
+        "a commit lands it, then gp clip check GAME --since HEAD~ (step 5)",
     ),
-    r("model gate", &PORT, 5, "a movie that syncs (step 7)"),
+    r("clip check", &PORT, 5, "a movie that syncs (step 7)"),
     r(
-        "model gate",
+        "clip check",
         &PORT,
         16,
         "the next quest log row, from gp mechanic queue GAME",
     ),
     r(
-        "model gate",
+        "clip check",
         &ELEMENT,
         8,
         "the done checks: gp picture, gp model fmt --check",
     ),
     r(
-        "model gate",
+        "clip check",
         &IMPROVE,
         2,
-        "on PASS, a pull request with the gate's result",
+        "when it passes, a pull request with its result",
     ),
     r(
         "movie import",
@@ -439,7 +439,7 @@ pub const ROWS: &[Row] = &[
         "mechanic queue",
         &PORT,
         15,
-        "the next row's clips; land each change with gp model gate (step 16)",
+        "the next row's clips; land each change as a commit (step 16)",
     ),
     r(
         "mechanic leads",
@@ -489,7 +489,7 @@ pub const ROWS: &[Row] = &[
         "element inputs",
         &PORT,
         15,
-        "gp model refine for the numbers; land with gp model gate (step 16)",
+        "gp model refine for the numbers; land it as a commit (step 16)",
     ),
     r(
         "agent brief",
@@ -568,26 +568,26 @@ pub const ROWS: &[Row] = &[
         "model refine",
         &ELEMENT,
         8,
-        "score the fix, then land it with gp model gate GAME --patch FILE -m MSG",
+        "score the fix, commit it, then gp clip check GAME --since HEAD~",
         &["model_refine"],
     ),
     r(
         "model refine",
         &PORT,
         15,
-        "land each change with gp model gate (step 16)",
+        "land each change as a commit, then gp clip check (step 16)",
     ),
     r(
         "model refine",
         &IMPROVE,
         1,
-        "gp model questions for what it couldn't fix, then the gate with --dry-run (step 2)",
+        "gp model questions for what it couldn't fix, then commit and gp clip check (step 2)",
     ),
     r(
         "agent attempt",
         &ELEMENT,
         8,
-        "gp agent score for the try, then land it with gp model gate",
+        "gp agent score for the try, then commit it and gp clip check",
     ),
     r(
         "model fmt",
@@ -600,7 +600,7 @@ pub const ROWS: &[Row] = &[
         "model questions",
         &IMPROVE,
         1,
-        "copy the numbers you want into your fork, then the gate with --dry-run (step 2)",
+        "copy the numbers you want into your fork, then commit and gp clip check (step 2)",
         &["model_questions"],
     ),
     r(
@@ -613,14 +613,14 @@ pub const ROWS: &[Row] = &[
         "validate",
         &IMPROVE,
         1,
-        "gp model refine for what fails, then the gate with --dry-run (step 2)",
+        "gp model refine for what fails, then commit and gp clip check (step 2)",
         &["validate"],
     ),
     r(
         "model derive",
         &IMPROVE,
         1,
-        "answer where the facts and their evidence differ, then the gate with --dry-run (step 2)",
+        "answer where the facts and their evidence differ, then commit and gp clip check (step 2)",
     ),
     r(
         "game kit",
@@ -784,7 +784,7 @@ pub const ROWS: &[Row] = &[
         "theme look take",
         &THEME,
         8,
-        "git diff in the games checkout into a patch, then gp model gate GAME --patch FILE --dry-run",
+        "commit it in the games checkout, then gp clip check GAME --since HEAD~",
     ),
     // Hosting your own, and shipping a theme.
     r(

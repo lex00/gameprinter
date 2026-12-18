@@ -51,11 +51,11 @@ pub enum FindingsCmd {
     /// inputs) to the game's `findings` session.
     Cut {
         game: String,
-        /// Then run the gate on every finding that has a clip.
+        /// Then run the confirm check on every finding that has a clip.
         #[arg(long)]
         confirm: bool,
     },
-    /// Run the gate on a finding. A finding with a clip is replayed from its
+    /// Run the confirm check on a finding. A finding with a clip is replayed from its
     /// checked start, its video made (every frame checked), and the detector
     /// its kind names run again. Confirmed only if the detector fires.
     Confirm { game: String, id: String },
@@ -712,7 +712,7 @@ fn confirm(paths: &Paths, game: &str, id: &str) -> Result<Outcome> {
         bail!("no finding {id} for {game}: gp findings list {game}");
     };
     let r = rows[i].clone();
-    let (verdict, reason, video) = gate(paths, game, &r);
+    let (verdict, reason, video) = confirm_check(paths, game, &r);
     let row = &mut rows[i];
     row["status"] = json!(verdict);
     row["reason"] = json!(reason);
@@ -736,8 +736,8 @@ fn confirm(paths: &Paths, game: &str, id: &str) -> Result<Outcome> {
     ))
 }
 
-/// The gate's verdict, its reason, and the video when one was made.
-fn gate(paths: &Paths, game: &str, r: &Value) -> (&'static str, String, Value) {
+/// The confirm check's verdict, its reason, and the video when one was made.
+fn confirm_check(paths: &Paths, game: &str, r: &Value) -> (&'static str, String, Value) {
     let (Some(session), Some(n)) = (r["clip"]["session"].as_str(), r["clip"]["n"].as_u64()) else {
         return (
             "lead",
@@ -992,7 +992,7 @@ fn near(kind: &str, e: &Value, (lx, y): (i64, i64), wx: i64, wy: Option<i64>) ->
 }
 
 /// Cut clips for a game's farm leads from its blind run's path log, then
-/// (with `confirm`) run the gate on every finding with a clip.
+/// (with `confirm`) run the confirm check on every finding with a clip.
 fn cut(paths: &Paths, game: &str, confirm_all: bool) -> Result<Outcome> {
     let f = file_of(paths, game)?;
     let mut rows = read_all(&f)?;
@@ -1256,7 +1256,7 @@ fn cut(paths: &Paths, game: &str, confirm_all: bool) -> Result<Outcome> {
             let Some(i) = rows.iter().position(|r| r["id"].as_str() == Some(id)) else {
                 continue;
             };
-            let (verdict, reason, video) = gate(paths, game, &rows[i]);
+            let (verdict, reason, video) = confirm_check(paths, game, &rows[i]);
             rows[i]["status"] = json!(verdict);
             rows[i]["reason"] = json!(reason);
             if !video.is_null() {
@@ -1264,7 +1264,7 @@ fn cut(paths: &Paths, game: &str, confirm_all: bool) -> Result<Outcome> {
             }
             write_all(&f, &rows)?;
         }
-        let _ = writeln!(text, "ran the gate on {} findings", ids.len());
+        let _ = writeln!(text, "ran the check on {} findings", ids.len());
     }
     let rows = read_all(&f)?;
     text.push_str(&table(&rows));

@@ -20,7 +20,7 @@ Each step says what exists in gameprinter and what doesn't yet.
 | Playing and recording | Free play, F5 and F8 save points, and the controller's left and right triggers for save and load; clips as recipes from a save point | A record button of its own on the controller (R or the right bumper records) |
 | Saying what a clip shows | A note on each clip, handed off with the controller's A or Enter; the agent's words over the paused game, with choices picked with the controller (`gp mechanic say GAME MECHANIC TEXT --choice ... --show CLIP`) | |
 | The agent's answer | `gp mechanic show` (the session and whose turn it is), `gp mechanic wait`, `gp mechanic say`; `gp mechanic probe`; `gp element inputs` for the routine behind a wrong byte | |
-| Checking and sending | `gp clip score GAME SESSION`, `gp mechanic probe GAME`, `gp corpus import GAME`, `gp model gate GAME`, the pre-commit hook, `gp dataset grade` | |
+| Checking and sending | `gp clip score GAME SESSION`, `gp mechanic probe GAME`, `gp corpus import GAME`, `gp clip check GAME`, the pre-commit hook, `gp dataset grade` | |
 
 ## 1. Setup
 
@@ -50,7 +50,7 @@ gp mechanic start donkey-kong jump
 
 This opens the game's page in your browser, on `gp serve` at `http://127.0.0.1:7710/mechanic/donkey-kong/` (started when none is running), and starts a session your agent follows. It prints one line to give your agent; the `gp mcp` tools are in [mcp.md](mcp.md). For a game with several sets in its roms.toml, `--rom` picks one (Donkey Kong's OE or JU, Tapper's five).
 
-The server follows the newest published build, so nobody rebuilds and restarts it by hand. It watches `$GP_HOME/bin/gp`, which the gate (or `gp self publish`) points at each build it publishes ([gate.md](gate.md)). When the link points at a new file, the server waits until no request is running, checks that the new file runs, and replaces itself with the new build on the same port, with the mechanic open in the page. `--no-follow` keeps the server on the build it started with.
+The server follows the newest published build, so nobody rebuilds and restarts it by hand. It watches `$GP_HOME/bin/gp`, which `gp self publish` points at each build it publishes ([landing.md](landing.md), "Published builds"). When the link points at a new file, the server waits until no request is running, checks that the new file runs, and replaces itself with the new build on the same port, with the mechanic open in the page. `--no-follow` keeps the server on the build it started with.
 
 ## 4. The loop
 
@@ -72,7 +72,7 @@ Any clip can be watched on the model: its ON THE MODEL button, or C (the left bu
 
 ### The quest log
 
-The list of mechanics beside the game is the quest log (`$GP_HOME/mechanics/GAME/queue.json`, `gp mechanic queue GAME`). Its statuses and notes are typed by the agent, and the page shows them as typed: a row the log says is done shows done. Where the gate has scored the row (its clips are in the corpus), it also gets a line of scores from the gate's status file (`$GP_HOME/work/refine/GAME/status.json`, [gate.md](gate.md)), shown above the typed note.
+The list of mechanics beside the game is the quest log (`$GP_HOME/mechanics/GAME/queue.json`, `gp mechanic queue GAME`). Its statuses and notes are typed by the agent, and the page shows them as typed: a row the log says is done shows done. Where the row's clips are in the corpus and a score of them is kept, it also gets a line of scores from the kept status file (`$GP_HOME/work/refine/GAME/status.json`, written by the model gate until 2026-12-17), shown above the typed note.
 
 Donkey Kong's log on 2026-11-02, in game-printer, from the gate's status after c610add3 (two rows):
 
@@ -100,22 +100,21 @@ A clip handed off stays in its session until it joins the game's corpus, the cli
 ```sh
 gp corpus import donkey-kong            # what it would add, change and leave out, and the version step
 gp corpus import donkey-kong --write    # writes corpus.toml and inputs/, and records the version
-gp model gate donkey-kong --import      # or: the import on the games repo's tip, gated and landed
 ```
 
 Sealed runs never join it. Before it joins, a session's clip is scored with `gp clip score donkey-kong jump:3` (or `jump` for every clip of the session).
 
-Not here yet: game-printer's `[gate] import = true` in a template's `loop.toml`, which had the page's server run the gate's import after each hand-off. loop.toml is gone; run the import yourself, or let the agent.
+While gp serve's runner is on, it imports the sessions' new clips on its own as a commit ([landing.md](landing.md), "Clips go in on their own").
 
 ## 5. Check and send
 
 ```sh
 gp mechanic probe donkey-kong
 gp clip score donkey-kong jump
-gp model gate donkey-kong --patch my.patch --dry-run
+git commit -m "..." && gp clip check donkey-kong --since HEAD~
 ```
 
-The probes run the mechanic's measures again from their recipes, the clip scores say how the model does on the session's clips, and the gate holds the change to the corpus: PASS or FAIL, and with no `--dry-run` it lands what passes. A change to a game goes to the games repo:
+The probes run the mechanic's measures again from their recipes, the clip scores say how the model does on the session's clips, and the play check after the commit holds the change to the scoreboard: it exits 1 when a clip's screen fell or a locked look moved. A change to a game goes to the games repo:
 
 | In the change | Not in it |
 |---|---|

@@ -256,7 +256,7 @@ pub(crate) struct Approval<'a> {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    crate::gate::git(dir, args)
+    crate::git::git(dir, args)
 }
 
 /// The file `rel` of the run folder `run` where it is: in the theme's
@@ -1471,7 +1471,7 @@ mod tests {
             // One commit, of the theme and its pose run alone.
             assert!(v["commit"].is_string(), "{v}");
             let names =
-                crate::gate::git(&games, &["show", "--name-only", "--format=", "HEAD"]).unwrap();
+                crate::git::git(&games, &["show", "--name-only", "--format=", "HEAD"]).unwrap();
             assert!(
                 names
                     .lines()
@@ -1482,14 +1482,14 @@ mod tests {
             picks.push(c.sha256);
         }
         assert_ne!(picks[0], picks[1]);
-        let log = crate::gate::git(&games, &["log", "--format=%s"]).unwrap();
+        let log = crate::git::git(&games, &["log", "--format=%s"]).unwrap();
         assert_eq!(log.lines().count(), 3, "{log}");
         assert!(
             log.lines().next().unwrap().contains("pose R01 approved"),
             "{log}"
         );
         assert_eq!(
-            crate::gate::git(&games, &["status", "--porcelain"])
+            crate::git::git(&games, &["status", "--porcelain"])
                 .unwrap()
                 .trim(),
             ""
@@ -1527,7 +1527,7 @@ mod tests {
         assert!(v["commit"].is_string(), "{v}");
         assert!(src.join(format!("kept/{}.png", c.sha256)).is_file());
         assert_eq!(
-            crate::gate::git(&games, &["status", "--porcelain"])
+            crate::git::git(&games, &["status", "--porcelain"])
                 .unwrap()
                 .trim(),
             ""
@@ -2316,11 +2316,6 @@ mod tests {
         assert_eq!(waiting.len(), 1, "{waiting:?}");
         assert_eq!(waiting[0]["id"], json!(third));
         assert_eq!(waiting[0]["approval"]["poses"], json!(["A04", "A06"]));
-        // A card that stood on the first stands on the one holding it.
-        assert!(matches!(
-            crate::gate::stands_on(&home, &[first], gp_mcp::asks::now_ms()),
-            crate::gate::StandsOn::Waiting(w) if w.contains(&third)
-        ));
 
         // Its patch on the tip: each pose's latest picture, the first
         // try's picked picture not in the pose record.

@@ -99,8 +99,8 @@ pub struct Config {
     pub games: Option<PathBuf>,
     /// A loop worker's own worktree of the games checkout (`gp mcp
     /// --worker-games`): gp_run runs its commands there, so what they write
-    /// stays in the worktree and reaches `games` only through a gate. The
-    /// gates themselves still run in `games`, the checkout they land on.
+    /// stays in the worktree and reaches `games` only as commits the runner
+    /// lands.
     pub worker_games: Option<PathBuf>,
 }
 

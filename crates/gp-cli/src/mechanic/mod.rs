@@ -120,8 +120,8 @@ pub enum MechanicCmd {
         #[arg(long)]
         rom: Option<String>,
         /// Stay on this build. By default the server restarts into
-        /// $GP_HOME/bin/gp when a new one is published (by the gate or `gp
-        /// self publish`), between requests, on the same port and mechanic.
+        /// $GP_HOME/bin/gp when a new one is published (by `gp self
+        /// publish`), between requests, on the same port and mechanic.
         #[arg(long)]
         no_follow: bool,
     },
@@ -225,8 +225,7 @@ pub enum MechanicCmd {
         from: String,
         /// games (the game's folder) or tools (gameprinter). Left out, it is
         /// tools when the step it is proposed in (GP_STEP) or a step --from
-        /// names is a tools step, or the words name crates/ or the tool
-        /// gate; else games.
+        /// names is a tools step, or the words name crates/; else games.
         #[arg(long, value_parser = ["games", "tools"])]
         repo: Option<String>,
         /// The row's triage test: a test on RAM that comes to hold when a
@@ -274,9 +273,9 @@ pub enum MechanicCmd {
     /// clip N once it is in the corpus), its frames and look (the game's
     /// own) are measured on the game as it is and written to the game's
     /// approved.toml, each frame's pixels apart from the original. The
-    /// model gate then fails a change that draws one of those frames
-    /// further apart. Run it on the owner's yes only, and again to move
-    /// the lock (docs/gate.md, "Approved looks").
+    /// play check after a commit (gp clip check) then fails a change that
+    /// draws one of those frames further apart. Run it on the owner's yes
+    /// only, and again to move the lock.
     Approve {
         game: String,
         /// The row whose clip the owner approved.
@@ -431,7 +430,7 @@ pub enum MechanicCmd {
     },
     /// An old home's mechanic work for GAME, brought into this home: its
     /// sessions (clips, conversation, watch files), the quest log, the
-    /// gate's scores and the sealed runs. The old name is --old-name, else
+    /// kept scores and the sealed runs. The old name is --old-name, else
     /// the games checkout's corpus.toml `[import] prefix` (the old source id
     /// its clips were imported under), else GAME. Nothing here is overwritten: a session this
     /// home has but never used takes the old one's place; one with clips or
@@ -489,7 +488,7 @@ pub enum MechanicCmd {
     /// prints the quest log. A change prints only that row, the fields it
     /// changed (with `--json`, each one's before and after) and the
     /// runner's line. A row whose clips are in the corpus takes a
-    /// line of scores from the gate's status.json, and keeps its typed
+    /// line of scores from the kept status.json, and keeps its typed
     /// status; the typed note is shown under it. A row done for an hour is
     /// moved to the game's archive by gp serve's runner; `--archived` lists
     /// the archive instead (with a row's name, that row; with words, the
@@ -613,9 +612,8 @@ pub enum MechanicCmd {
         #[arg(long, requires = "mechanic")]
         no_wait: bool,
         /// Mark the row iterating, with why: the person is still trying it,
-        /// and no worker gates it (gp_run refuses its model gate and tool
-        /// gate, dry run or card) until they press LAND IT on the row or
-        /// say to gate it (--no-iterating). The card's LOOKS GOOD, KEEP
+        /// and the runner lands none of its worker's commits until they
+        /// press LAND IT on the row or say to land it (--no-iterating). The card's LOOKS GOOD, KEEP
         /// GOING marks it so.
         #[arg(
             long,
@@ -625,11 +623,11 @@ pub enum MechanicCmd {
         )]
         iterating: Option<String>,
         /// A folder the iterating row's work is in (a working copy:
-        /// rooftop/themes/last-call), repeat for each: a model gate from any
-        /// row whose patch changes a file under it is refused too.
+        /// rooftop/themes/last-call), repeat for each: commits of any row
+        /// that change a file under it are held too.
         #[arg(long, value_name = "PATH", requires = "iterating")]
         iterating_on: Vec<String>,
-        /// Take the iterating mark off: the person says to gate it now. Not
+        /// Take the iterating mark off: the person says to land it now. Not
         /// a worker's (the person's LAND IT on the row does it).
         #[arg(long, requires = "mechanic")]
         no_iterating: bool,
@@ -1753,7 +1751,7 @@ pub(crate) fn worker_ask_refused(r: &Value, card: Option<&str>) -> Option<String
                 _ => "it ran out unanswered",
             }
         ),
-        None => "a worker asks the person only about a look: give the row the clip that shows it (--clip N --frames A-B --look THEME), or raise the change's card first (its gate without dry_run) and then set the row asking you. A question about the tools, the routing or how to do the work is yours: pick, say why in --note, and go on (--status next, or carry on in this step)".to_owned(),
+        None => "a worker asks the person only about a look: give the row the clip that shows it (--clip N --frames A-B --look THEME), or commit the change first and then set the row asking you. A question about the tools, the routing or how to do the work is yours: pick, say why in --note, and go on (--status next, or carry on in this step)".to_owned(),
     })
 }
 
@@ -1775,7 +1773,7 @@ fn unlocked_look(game: &str, r: &Value, games: Option<&std::path::Path>) -> Opti
         return None;
     }
     Some(format!(
-        "its look ({}) isn't locked: approved.toml on the games checkout's main saves no look of it on this row (gp mechanic approve in a worktree lands nothing). A lock is in when its model gate lands it (a FAIL lands nothing), and then the row closes itself; put the lock on a card and set the row \"in line\". A row whose look isn't to be locked takes --no-clip with the done",
+        "its look ({}) isn't locked: approved.toml on the games checkout's main saves no look of it on this row (gp mechanic approve in a worktree lands nothing). A lock is in when its commit lands on main, and then the row closes itself; commit the lock and set the row \"in line\". A row whose look isn't to be locked takes --no-clip with the done",
         clip_words(c)
     ))
 }
@@ -2067,7 +2065,7 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
                 if !short.is_empty() {
                     let ids: Vec<&str> = short.iter().map(|(id, _)| id.as_str()).collect();
                     bail!(
-                        "{m} can't be marked done: {} of its clips don't meet the bars on the gate's last scores ({}), and {game} isn't published until every clip does. Leave it next with what is known, or park it in line with why",
+                        "{m} can't be marked done: {} of its clips don't meet the bars on the last kept scores ({}), and {game} isn't published until every clip does. Leave it next with what is known, or park it in line with why",
                         ids.len(),
                         ids.join(", ")
                     );
@@ -2514,7 +2512,7 @@ fn row_line(r: &Value) -> String {
     }
     if let Some(w) = r["iterating"].as_str() {
         l.push_str(&format!(
-            "\n    iterating: {w} (no worker gates it until the person presses LAND IT on the row)"
+            "\n    iterating: {w} (no worker lands it until the person presses LAND IT on the row)"
         ));
     }
     if let Some(w) = blocker::words(r) {

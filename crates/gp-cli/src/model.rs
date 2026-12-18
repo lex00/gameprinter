@@ -30,6 +30,7 @@ fn problem(file: &str, path: &str, message: &str) -> Value {
     json!({ "file": file, "path": path, "message": message })
 }
 
+#[cfg(test)]
 pub fn check(dir: &Path, assets: Option<&Path>) -> Result<Outcome> {
     let home = gp_evidence::Paths::from_env()?.home;
     check_in(dir, assets, None, &home)
@@ -252,12 +253,6 @@ fn report(
         text,
         exit: u8::from(!ok),
     }
-}
-
-/// Whether the model and contract are in canonical form, as the gate asks:
-/// [`fmt`] with `--check`.
-pub fn fmt_check(dir: &Path) -> Result<Outcome> {
-    fmt(dir, true)
 }
 
 /// `gp model fmt`: rewrites model.toml and fidelity.toml in their canonical

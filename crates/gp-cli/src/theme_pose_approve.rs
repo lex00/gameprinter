@@ -186,12 +186,10 @@ pub(crate) fn picks(run: &Path, targets: &[String]) -> Result<Vec<Pick>, Vec<Str
 
 /// Whether the checkout at `root` has changes staged.
 fn staged(root: &Path) -> Result<Vec<String>> {
-    Ok(
-        crate::gate::git(root, &["diff", "--cached", "--name-only"])?
-            .lines()
-            .map(str::to_owned)
-            .collect(),
-    )
+    Ok(crate::git::git(root, &["diff", "--cached", "--name-only"])?
+        .lines()
+        .map(str::to_owned)
+        .collect())
 }
 
 /// The files staged in a checkout, for a refusal: each by path, the first
@@ -523,7 +521,7 @@ pub(crate) fn run_on(
 
 /// The branch the checkout is on, for the push command.
 fn branch(root: &Path) -> String {
-    crate::gate::git(root, &["rev-parse", "--abbrev-ref", "HEAD"])
+    crate::git::git(root, &["rev-parse", "--abbrev-ref", "HEAD"])
         .ok()
         .filter(|b| !b.is_empty() && b != "HEAD")
         .unwrap_or_else(|| "BRANCH".to_owned())
@@ -543,7 +541,7 @@ struct Landed {
 fn take_off(root: &Path, applied: &[&PathBuf]) -> String {
     for p in applied.iter().rev() {
         let ps = p.to_string_lossy().into_owned();
-        if let Err(e) = crate::gate::git(root, &["apply", "-R", "--index", "--binary", &ps]) {
+        if let Err(e) = crate::git::git(root, &["apply", "-R", "--index", "--binary", &ps]) {
             let left = staged(root).map(|f| staged_list(&f)).unwrap_or_default();
             return format!(
                 "taking {} off again failed ({e:#}), so the checkout is not as it was: staged there now: {left}",
@@ -567,8 +565,8 @@ fn land(root: &Path, patches: &[PathBuf], message: Option<&str>) -> Result<Lande
     let mut applied: Vec<&PathBuf> = Vec::new();
     for p in patches {
         let ps = p.to_string_lossy().into_owned();
-        let tried = crate::gate::git(root, &["apply", "--check", "--index", "--binary", &ps])
-            .and_then(|_| crate::gate::git(root, &["apply", "--index", "--binary", &ps]));
+        let tried = crate::git::git(root, &["apply", "--check", "--index", "--binary", &ps])
+            .and_then(|_| crate::git::git(root, &["apply", "--index", "--binary", &ps]));
         if let Err(e) = tried {
             let back = if applied.is_empty() {
                 "nothing was applied".to_owned()
@@ -579,7 +577,7 @@ fn land(root: &Path, patches: &[PathBuf], message: Option<&str>) -> Result<Lande
         }
         applied.push(p);
     }
-    let files: Vec<String> = crate::gate::git(root, &["diff", "--cached", "--name-only"])?
+    let files: Vec<String> = crate::git::git(root, &["diff", "--cached", "--name-only"])?
         .lines()
         .map(str::to_owned)
         .collect();
@@ -593,7 +591,7 @@ fn land(root: &Path, patches: &[PathBuf], message: Option<&str>) -> Result<Lande
     let push = format!("git -C {at} push origin {}", branch(root));
     let commit = match message {
         Some(m) => {
-            if let Err(e) = crate::gate::git(root, &["commit", "-q", "-m", m]) {
+            if let Err(e) = crate::git::git(root, &["commit", "-q", "-m", m]) {
                 let back = take_off(root, &applied);
                 let again = patches
                     .iter()
@@ -604,7 +602,7 @@ fn land(root: &Path, patches: &[PathBuf], message: Option<&str>) -> Result<Lande
                     "the commit was refused, and {back}. The patch is kept for a retry once what refused it is fixed: {again} (gp theme pose approve --land again, or git -C {at} apply --index --binary with it, then commit). What git said: {e:#}"
                 );
             }
-            let sha = crate::gate::git(root, &["rev-parse", "--short", "HEAD"])?;
+            let sha = crate::git::git(root, &["rev-parse", "--short", "HEAD"])?;
             text.push_str(&format!(
                 "Committed {sha} there. Nothing was pushed. To push: {push}\n"
             ));
@@ -643,7 +641,7 @@ pub(crate) fn run(paths: &Paths, a: &Approve, dry_run: bool) -> Result<Outcome> 
     let root = crate::theme_template::games_root()
         .map(|r| r.join(a.game))
         .filter(|d| d.is_dir())
-        .and_then(|d| crate::gate::git(&d, &["rev-parse", "--show-toplevel"]).ok())
+        .and_then(|d| crate::git::git(&d, &["rev-parse", "--show-toplevel"]).ok())
         .map(PathBuf::from);
     let port = serve_port(&paths.home);
     if dry_run {
@@ -1087,7 +1085,7 @@ mod tests {
     /// that adds `name` with `text`.
     fn checkout(root: &Path) {
         std::fs::create_dir_all(root).unwrap();
-        let git = |args: &[&str]| crate::gate::git(root, args).unwrap();
+        let git = |args: &[&str]| crate::git::git(root, args).unwrap();
         git(&["init", "-q", "-b", "main"]);
         git(&["config", "user.email", "t@example.com"]);
         git(&["config", "user.name", "T"]);
@@ -1100,7 +1098,7 @@ mod tests {
     /// A patch, kept at `at`, of the checkout's files as they are now
     /// against its HEAD; the files are then put back.
     fn patch_of(root: &Path, at: &Path) {
-        let git = |args: &[&str]| crate::gate::git(root, args).unwrap();
+        let git = |args: &[&str]| crate::git::git(root, args).unwrap();
         git(&["add", "-A"]);
         let diff = crate::mechanic::approve_card::git_bytes(
             root,
@@ -1125,7 +1123,7 @@ mod tests {
         let (run, shas) = made_up(d.path());
         let root = d.path().join("games");
         checkout(&root);
-        let git = |args: &[&str]| crate::gate::git(&root, args).unwrap();
+        let git = |args: &[&str]| crate::git::git(&root, args).unwrap();
         // Three patches: Y01's file, both files, and Y02's file alone.
         let (one, both, two) = (
             d.path().join("one.patch"),
@@ -1291,7 +1289,7 @@ mod tests {
         let (run, _) = made_up(d.path());
         let root = d.path().join("games");
         checkout(&root);
-        let git = |args: &[&str]| crate::gate::git(&root, args).unwrap();
+        let git = |args: &[&str]| crate::git::git(&root, args).unwrap();
         let (one, both) = (d.path().join("one.patch"), d.path().join("both.patch"));
         std::fs::write(root.join("y01.txt"), "pic Y01\n").unwrap();
         patch_of(&root, &one);

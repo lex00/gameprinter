@@ -176,9 +176,9 @@ pub(crate) fn listed(a: &Answer, s: &Step) -> Value {
     v
 }
 
-/// What a quest-log item's step may run: the item's own record, the
-/// checks and the gate its change lands through.
-pub(crate) const ROW_CLI: &str = "gp mechanic show GAME ROW, gp mechanic start GAME ROW, gp mechanic busy GAME ROW, gp mechanic log GAME ROW, gp mechanic say GAME ROW, gp mechanic queue GAME ROW, gp mechanic probe GAME, gp clip presses GAME, gp corpus import GAME, gp model gate GAME";
+/// What a quest-log item's step may run: the item's own record and the
+/// checks, among them the play check after its commit.
+pub(crate) const ROW_CLI: &str = "gp mechanic show GAME ROW, gp mechanic start GAME ROW, gp mechanic busy GAME ROW, gp mechanic log GAME ROW, gp mechanic say GAME ROW, gp mechanic queue GAME ROW, gp mechanic probe GAME, gp clip presses GAME, gp corpus import GAME, gp clip check GAME";
 
 /// What a row gp loop health filed runs besides: the set-aside its problem
 /// names for the games checkout's local changes, a card for the person's

@@ -121,7 +121,7 @@ pub(crate) fn resume(home: &Path, repo: &Path, branch: &str, id: &str) -> Result
     if v["state"] != json!("open") {
         bail!("objection {id} is cleared already");
     }
-    let found = crate::gate::git(repo, &["log", "--format=%H", "-S", id, branch])?;
+    let found = crate::git::git(repo, &["log", "--format=%H", "-S", id, branch])?;
     let Some(commit) = found.lines().next().filter(|c| !c.is_empty()) else {
         bail!(
             "no commit on {branch} adds a line naming {id}: commit the rule change with a test that names it, then run gp loop resume {id} again"

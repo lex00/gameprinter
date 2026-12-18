@@ -1,13 +1,13 @@
 //! Approved looks: when the owner says yes to a look (a quest-log row's
 //! clip and frames, judged on the screens), the frames' pictures are locked
-//! as they were then, and the model gate holds every change to them
-//! (docs/gate.md, "Approved looks").
+//! as they were then, and the play check after a commit holds every change
+//! to them (`gp clip check`, crate::land).
 //!
 //! A lock is a table of the game's `approved.toml`: the corpus clip, its
 //! frames, the look (the game's own pictures), and each frame's pixels
 //! apart from the original then, by the screen measure (gp_interp::screen,
-//! as `gp picture` draws it). The gate plays the clip again on the patched
-//! game and fails the change when a locked frame is further apart on either
+//! as `gp picture` draws it). The play check plays the clip again on the
+//! changed game and fails the change when a locked frame is further apart on either
 //! layer, or is no longer drawn. Only the owner moves a lock: `gp mechanic
 //! approve` again, on their yes.
 
@@ -114,8 +114,8 @@ pub(crate) fn parse(text: &str) -> std::result::Result<Vec<Look>, String> {
 /// The file's text, one table a look, a frame a line.
 pub(crate) fn text(looks: &[Look]) -> String {
     let mut s = String::new();
-    s.push_str("# Looks the owner approved: the gate fails a change that draws a locked\n");
-    s.push_str("# frame further from the original (docs/gate.md, \"Approved looks\").\n");
+    s.push_str("# Looks the owner approved: the play check after a commit fails a change\n");
+    s.push_str("# that draws a locked frame further from the original (gp clip check).\n");
     s.push_str("# apart: frame, sprites' and background's pixels apart when approved.\n");
     let q = |x: &str| toml::Value::String(x.to_owned()).to_string();
     for l in looks {
@@ -210,18 +210,11 @@ pub(crate) fn check(
     let mut clips: Vec<&str> = looks.iter().map(|l| l.clip.as_str()).collect();
     clips.sort_unstable();
     clips.dedup();
-    let t = std::time::Instant::now();
     let measured = crate::pool::map(
         &clips,
         || (),
         |(), _, clip| measure(paths, game, module, assets, run, clip).map_err(|e| format!("{e:#}")),
         &mut |_| {},
-    );
-    crate::gate_hold::step(
-        "locked looks",
-        t.elapsed().as_secs_f64(),
-        measured.iter().all(Result::is_ok),
-        serde_json::json!({"clips": clips.len(), "looks": looks.len()}),
     );
     let mut by: BTreeMap<&str, std::result::Result<Apart, String>> =
         clips.iter().copied().zip(measured).collect();
@@ -240,20 +233,6 @@ pub(crate) fn check(
         }
     }
     out
-}
-
-/// The looks of `now` that `before` hasn't as they are: what a patch to
-/// approved.toml locks anew or again. The gate measures these on the tree
-/// the patch lands on (gate.rs, `free_trial`): on 2026-11-23 the runner
-/// locked a look on a worktree taken before a landing that moved its clip
-/// (games 620441d), its approved.toml took the free lane on top of that
-/// landing (e0d6c3b), and every later gate failed on the lock
-/// (docs/gate.md, "Approved looks").
-pub(crate) fn written(before: &[Look], now: &[Look]) -> Vec<Look> {
-    now.iter()
-        .filter(|l| !before.contains(l))
-        .cloned()
-        .collect()
 }
 
 /// A row's clip as a corpus id: its own id, or clip N of a row once it is
@@ -365,7 +344,7 @@ fn close_saved(o: &mut serde_json::Map<String, Value>, l: &Look, how: &str, now:
     let [a, b] = l.frames;
     let (clip, day, n) = (&l.clip, &l.approved, l.apart.len());
     let note = format!(
-        "{how}: {clip} frames {a}-{b} ({n} frames, saved {day}); the model gate fails a change that draws one further from the original."
+        "{how}: {clip} frames {a}-{b} ({n} frames, saved {day}); the play check after a commit fails a change that draws one further from the original."
     );
     let target = o.get("target").and_then(Value::as_str).map(str::to_owned);
     let (status, note) = match target {
@@ -611,7 +590,7 @@ pub(crate) fn approve(
     };
     let shown = file.display();
     let text_out = format!(
-        "{how}: {id} frames {from}-{to} for row {row} in {shown}: {n} frames locked (sprites the same as the original on {sp}, background on {bg}); the model gate now fails a change that draws one further apart"
+        "{how}: {id} frames {from}-{to} for row {row} in {shown}: {n} frames locked (sprites the same as the original on {sp}, background on {bg}); the play check after a commit now fails a change that draws one further apart"
     );
     let v = json!({"row": row, "clip": id, "frames": [from, to], "look": look,
         "frames_locked": n, "sprites_same": sp, "background_same": bg, "replaced": was.is_some()});
@@ -650,37 +629,6 @@ mod tests {
         assert!(w.contains("frame 12's background"), "{w}");
         let w = worse(&l, &[[10, 0, 0], [11, 5, 0]]).unwrap();
         assert!(w.contains("frame 12 isn't compared"), "{w}");
-    }
-
-    #[test]
-    fn a_lock_taken_after_a_landing_that_moves_its_clip_holds_only_with_the_moved_values() {
-        // As on 2026-11-23 (docs/gate.md): the build before the landing
-        // drew frames 83, 84 and 88; the tip draws 81 to 87, further apart.
-        let kept = look();
-        let lock = |apart: Vec<[u64; 3]>| Look {
-            row: "shoved".into(),
-            clip: "rooftop.ending.001".into(),
-            frames: [80, 90],
-            apart,
-            ..look()
-        };
-        let stale = lock(vec![[83, 151, 0], [84, 230, 0], [88, 101, 0]]);
-        let tip: Vec<[u64; 3]> = (81..=87).map(|f| [f, 642 - (f - 81) * 92, 0]).collect();
-        let before = vec![kept.clone()];
-        // Only the look the patch writes is measured; one already locked isn't.
-        let w = written(&before, &[kept.clone(), stale.clone()]);
-        assert_eq!(w, vec![stale.clone()]);
-        assert!(written(&before, &before).is_empty());
-        let why = worse(&w[0], &tip).expect("the stale lock fails on the tip");
-        assert!(
-            why.contains("frame 83's sprites are 458 pixels apart"),
-            "{why}"
-        );
-        // Measured again on the tip, it records the moved values and holds.
-        let moved = lock(tip.clone());
-        let again = written(&[stale], std::slice::from_ref(&moved));
-        assert_eq!(again, vec![moved.clone()]);
-        assert_eq!(worse(&moved, &tip), None);
     }
 
     #[test]

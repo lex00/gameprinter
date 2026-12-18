@@ -106,7 +106,7 @@ pub struct PictureArgs {
     pub line: Option<String>,
     /// Each compared frame's pixels apart, kept in the JSON as `apart`
     /// (frame, sprites, background): what an approved look is locked to
-    /// (crate::approved). Not a flag: the gate and `gp mechanic approve`
+    /// (crate::approved). Not a flag: `gp clip check` and `gp mechanic approve`
     /// set it.
     #[arg(skip)]
     pub apart: bool,

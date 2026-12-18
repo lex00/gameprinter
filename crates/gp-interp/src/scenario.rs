@@ -940,13 +940,12 @@ pub struct Outcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out_of_scope: Option<OutOfScope>,
     /// What the run read of the spec and the hooks it called, when the
-    /// scorer asked for it (`gp corpus score`; docs/gate.md, "Affected
+    /// scorer asked for it (`gp corpus score`; docs/landing.md, "Affected
     /// clips"). None: not recorded, so a change can move it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reads: Option<crate::reads::ReadSet>,
     /// The run stopped at its first split, as a scorer asks on a clip it
-    /// knows was exact (docs/gate.md, "Stopping at the first wrong
-    /// frame"): its counts cover the frames to there.
+    /// knows was exact (docs/landing.md, "Affected clips"): its counts cover the frames to there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
 }

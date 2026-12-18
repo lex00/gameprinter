@@ -32,4 +32,4 @@ Without a ROM, the Donkey Kong step says so and passes without running, and a ma
 
 A patch can't change the commit hook or the ROM checks in `.githooks/` and `scripts/romguard/`. Only the owner edits those.
 
-[The gates](https://github.com/lex00/gameprinter/blob/main/docs/gate.md) has the details.
+[Landing a change](https://github.com/lex00/gameprinter/blob/main/docs/landing.md) has the details.

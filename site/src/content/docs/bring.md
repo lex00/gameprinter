@@ -21,7 +21,7 @@ The plugin's porter runs the steps below for you one at a time, and `/gp:port my
 
 ## The steps, in order
 
-This is the checklist from game-printer, the older tool (its `docs/new-game.md`), with the command that does each step today. Donkey Kong's first stage taught us the order (`docs/research/dk-25m-retrospective.md` in the gameprinter repo). Set up the corpus and the gate before the first clip, and every clip gets scored the same way from the start. Put the player's place in the state mapping before the first clip joins the corpus too: a clip scored over no fields agrees on every frame and tells you nothing.
+This is the checklist from game-printer, the older tool (its `docs/new-game.md`), with the command that does each step today. Donkey Kong's first stage taught us the order (`docs/research/dk-25m-retrospective.md` in the gameprinter repo). Set up the corpus and the scoreboard before the first clip, and every clip gets scored the same way from the start. Put the player's place in the state mapping before the first clip joins the corpus too: a clip scored over no fields agrees on every frame and tells you nothing.
 
 In the table, GAME is the game's folder in your games checkout (`games/my-game`) and RUN is a scoring run's name. The page is the one `gp serve` hosts and `gp mechanic start` opens. Its tabs are CLIPS, REFINE, PLAY and THEMES. The sections after the table go into each part.
 
@@ -31,18 +31,18 @@ In the table, GAME is the game's folder in your games checkout (`games/my-game`)
 | 2 | Compare revisions, if there are several | `gp roms diff A.nes B.nes --summary` | `gp roms diff` on two sets' zips | | One revision is chosen as the target |
 | 3 | Start the game | `gp game new GAME --rom ROM --genre G` | The same, `--genre other` | | The game's folder, its model skeleton, the corpus plan and the quest log are written |
 | 4 | Check the skeleton | `gp model check GAME`, `gp template check GAME --rom ROM`, `gp package scan GAME` | The same | | All three pass |
-| 5 | Land the skeleton | `gp model gate GAME --patch FILE -m MSG` in the games checkout | The same | | It is on the games branch: the gate takes a patch that adds a game the tip doesn't have |
+| 5 | Land the skeleton | A commit of the game's folder in the games checkout | The same | | It is on the games branch |
 | 6 | Verify the source | An edit to the game's `roms.toml`: `status = "verified"` with its evidence | The same; a set is known by its chips' SHA-1s from MAME's source | | It can wait; nothing downstream needs it |
 | 7 | Find a movie that syncs | `gp movie import FILE.fm2` (or `.bk2`), `gp movie diagnose` | `gp movie import FILE.inp`, a MAME recording of the set | | A run of the first stage plays in the emulator, or none does (`docs/movies.md`) |
 | 8 | Name the stage byte | An edit to `observe.toml`'s `[level]`, from RAM at each stage of the movie; then `gp mechanic harvest GAME RECORDING --add` cuts it into events per stage and adds them to the quest log | The `[level]` edit, from `gp query` on a recording; harvest runs on the board too | | The quest log has the stages |
 | 9 | Find the player's bytes | Record a walk clip, then `gp model blind DIR --rom ROM`, or read the clip's RAM; `gp labels lookup` names what's there | Record a walk clip and read its RAM; `gp labels propose` drafts a labels file from a run's access log; `gp model blind DIR --rom SET.zip` finds the player on the board too | CLIPS: `gp mechanic start GAME walk`, R records, Enter hands it off | The player's x and y are `[[field]]`s in `mapping.toml`, each with the clip and frames it was read from |
 | 10 | Set the scope | An edit to `mapping.toml`'s `[scope]` (the stub `gp game new` wrote) | The same | | Scoring stops where a run leaves the stage the model holds |
-| 11 | Record the first clips | A row of the quest log at a time; `gp corpus import GAME --write`, or `gp model gate GAME --import` | The same; `gp clip presses GAME ID --from-session SESSION/N` keeps one clip as presses | CLIPS: click a row, play, record, hand off | The clips are in `corpus.toml` and `inputs/` |
+| 11 | Record the first clips | A row of the quest log at a time; `gp corpus import GAME --write`, then a commit | The same; `gp clip presses GAME ID --from-session SESSION/N` keeps one clip as presses | CLIPS: click a row, play, record, hand off | The clips are in `corpus.toml` and `inputs/` |
 | 12 | Find the random draws | `gp interp draws --find ROM --input LOG`, with LOG from `gp clip log GAME SESSION:N` | The same; it reads the main Z80's code | | Its proposed `[[draws]]` are in `mapping.toml` with `score_draws = true` (`gp game new` already tried an idle run) |
 | 13 | Score a clip | `gp clip score GAME SESSION:N`, or `gp corpus score GAME --run RUN --only ID` | The same; `gp clip screen` checks the screen measure on the board first | CLIPS: a clip's ON THE MODEL | Its frames together, its pairing and its first split |
 | 14 | Measure what a clip shows | `gp mechanic probe GAME --import SESSION:N`, then `gp mechanic probe GAME` | The same | | The measures are probes in `probes.toml`, so they run again with no agent |
-| 15 | Model each mechanic | The element-extraction skill (`.claude/skills/element-extraction/SKILL.md`): `gp element inputs --run GAME --clip ID` for the routine behind a wrong byte; `gp model refine` for the numbers | The same; `element inputs` and `code listing` read the Z80 | REFINE: the background rounds, what each kept, its questions | Each row of the quest log is done from the gate's scores (`gp mechanic queue GAME`) |
-| 16 | Land each change | `gp model gate GAME --patch FILE -m MSG` | The same | REFINE shows the gate's scores; PLAY plays the landed model with its settings | PASS: no clip at 100% got worse and no contract bar was lost |
+| 15 | Model each mechanic | The element-extraction skill (`.claude/skills/element-extraction/SKILL.md`): `gp element inputs --run GAME --clip ID` for the routine behind a wrong byte; `gp model refine` for the numbers | The same; `element inputs` and `code listing` read the Z80 | REFINE: the background rounds, what each kept, its questions | Each row of the quest log is done from the scoreboard's measures (`gp mechanic queue GAME`) |
+| 16 | Land each change | A commit, then `gp clip check GAME --since HEAD~` | The same | REFINE shows the scores; PLAY plays the landed model with its settings | The play check passes: no clip's screen fell and no locked look moved |
 | 17 | Ask for clips no sweep can make | `gp mechanic leads GAME --add`, `gp mechanic sweep jump GAME` (the jumpathon: a grid of jumps on both games) | `gp mechanic leads` runs on the board; the sweep is NES-only for now, so ask for jumps from the quest log | CLIPS: the rows the leads add | The person is asked only for what the tools can't make |
 | 18 | Check the picture | `gp picture GAME --run RUN` | The same | CLIPS: ON THE MODEL's overlay and differences | The picture gap is measured from the first model, not after the behaviour is done |
 | 19 | Record the held-out runs | The sealed-run row of the quest log | The same | CLIPS: Select or Tab in review seals a run | Full runs of the first stage are under `~/.gameprinter/sealed/GAME/`, never in a session's clips |
@@ -112,9 +112,9 @@ AGENT'S LOG in the header (or L) shows what your agent is doing, beside any tab.
 
 Play with the keyboard or a controller. R (or the right bumper) starts and stops a recording. Type a note and press Enter to hand the clip to your agent. The agent reads the session with `gp mechanic show my-game walk` and replies with `gp mechanic say`. Its words show over the game, which waits for your answer. Click another row of the quest log to work on that next. In PLAY, your agent's words wait until Esc takes you back to CLIPS.
 
-`gp mechanic start --own-server` serves the page on a server of its own, as before. When a new `gp` is published to `~/.gameprinter/bin/gp` (by the gate, or `gp self publish`), that server restarts into it between requests, on the same port and mechanic; `--no-follow` keeps it on the build it started with.
+`gp mechanic start --own-server` serves the page on a server of its own, as before. When a new `gp` is published to `~/.gameprinter/bin/gp` (by `gp self publish`), that server restarts into it between requests, on the same port and mechanic; `--no-follow` keeps it on the build it started with.
 
-Once a mechanic's clips are in the corpus and a patch lands through `gp model gate`, the gate writes its scores to `~/.gameprinter/work/refine/my-game/status.json`. The quest log (`gp mechanic queue my-game`, and the list on the page) then shows each row's scores: how many clips meet the contract's bars, the share of frames that agree, and the first split. When all of a row's clips meet the bars, the row shows as done.
+Once a mechanic's clips are in the corpus and scored, the scores are kept in `~/.gameprinter/work/refine/my-game/status.json` (written by the model gate until 2026-12-17). The quest log (`gp mechanic queue my-game`, and the list on the page) then shows each row's scores: how many clips meet the contract's bars, the share of frames that agree, and the first split. When all of a row's clips meet the bars, the row shows as done.
 
 If you worked on a game with game-printer, the old tool, `gp mechanic import my-game --from ~/.game-printer` brings over its mechanic sessions, quest log, scores and sealed runs, under the game's name here. The old name becomes the corpus's import prefix, such as donkey-kong-oe for donkey-kong. `--dry-run` lists what it would copy, and it never overwrites anything.
 
@@ -137,7 +137,7 @@ gp corpus import my-game --write
 
 The first line tells you which clips it would add, change and leave out, and the version step. With `--write` it puts them in `corpus.toml` and `inputs/` and records the new version. Clips already there stay as they are, and nothing is removed unless you name it with `--remove`. `--session walk` takes only that session's clips. Sealed runs, rows marked out of scope and anything `[import] exclude` names stay out. If you edit `corpus.toml` by hand, `gp corpus bump my-game` says what changed since the recorded version, and `--write` records the next one. The format and the version rules are in `docs/formats/scoring-corpus.md` in the gameprinter repo.
 
-In a games repo the import can go through the gate instead. `gp model gate my-game --import` runs the import from your sessions on the branch's tip, gates the result as a patch (scoring the corpus before and after), and lands it if nothing got worse. If the sessions hold nothing new, it lands nothing. `--removes ID` lets it remove a clip, as with a patch.
+In a games repo the import lands as a commit. While gp serve's runner is on, it imports your sessions' new clips on the branch's tip itself, commits them and runs the play check after.
 
 A corpus grows a session at a time, and a lot of clips end up running the same code. `gp corpus reduce my-game` proposes the fewest clips that still run every routine and branch way the corpus runs in each stage. Clips that your fix commits name are always kept. Without `--write` nothing changes; `--write ~/.gameprinter/work/reduce.toml` writes the plan, with each clip kept or dropped and why. On an arcade romset it counts both Z80s' code. The rules are in `docs/formats/scoring-corpus.md`, "Reduce".
 
@@ -233,7 +233,7 @@ Tapper's board has habits a model must copy to match it frame for frame. Model e
 
 Also still missing: games on a cartridge type the emulator doesn't handle yet. Those need a [change to the tool](../contribute/) first.
 
-[Improving a game](../improve/) uses the same model, clips and gate, if you'd like to start there.
+[Improving a game](../improve/) uses the same model, clips and play check, if you'd like to start there.
 
 ## Recordings, the event stream and press searches
 
@@ -281,7 +281,7 @@ These read a recording of the original (`gp record`) beside your game's folder, 
 
 ## What the tools found, as one record
 
-`gp findings ingest my-game` collects what the tools have written about a game, one line per finding with its evidence and status, in `~/.gameprinter/findings/my-game.ndjson`. A finding stays a lead until a clip of real inputs shows it. `gp findings cut my-game` cuts those clips from a farm run's path (`gp farm --blind`) and the jumpathon's strips into the game's `findings` session. `gp findings confirm my-game ID` is the gate. It records the clip with `gp record`, checks it frame by frame with `gp replay`, and runs the detector for the finding's kind again. The finding is confirmed only if that detector fires, and at the finding's place when it has one. `--confirm` on `cut` runs the gate on every clip, and `gp findings list my-game` counts the findings by kind and status. On Tapper the same steps run on gp-arcade with the board's work RAM and sprite list.
+`gp findings ingest my-game` collects what the tools have written about a game, one line per finding with its evidence and status, in `~/.gameprinter/findings/my-game.ndjson`. A finding stays a lead until a clip of real inputs shows it. `gp findings cut my-game` cuts those clips from a farm run's path (`gp farm --blind`) and the jumpathon's strips into the game's `findings` session. `gp findings confirm my-game ID` is the check. It records the clip with `gp record`, checks it frame by frame with `gp replay`, and runs the detector for the finding's kind again. The finding is confirmed only if that detector fires, and at the finding's place when it has one. `--confirm` on `cut` runs the gate on every clip, and `gp findings list my-game` counts the findings by kind and status. On Tapper the same steps run on gp-arcade with the board's work RAM and sprite list.
 
 ## Holding the emulators to a reference
 

@@ -430,7 +430,7 @@ fn plans(p: &Places, u: &Unapprove, now: u64) -> Result<Vec<Plan>, Vec<String>> 
                         s.display()
                     ));
                 }
-                match crate::gate::git(root, &["diff", "--cached", "--name-only"]) {
+                match crate::git::git(root, &["diff", "--cached", "--name-only"]) {
                     Ok(staged) if staged.is_empty() => {}
                     Ok(_) => problems.push(format!(
                         "--land: {} has staged changes, and the commit is made by path. Commit or unstage them first",
@@ -822,7 +822,7 @@ fn land(
     }
     let mut add = vec!["add", "--"];
     add.extend(files.iter().map(String::as_str));
-    crate::gate::git(root, &add)?;
+    crate::git::git(root, &add)?;
     let mut text = format!(
         "Written in the source's records in {at} and staged by path: {}\n",
         files.join(", ")
@@ -831,10 +831,10 @@ fn land(
         Some(m) => {
             let mut args = vec!["commit", "-q", "-m", m, "--"];
             args.extend(files.iter().map(String::as_str));
-            crate::gate::git(root, &args).map_err(|e| {
+            crate::git::git(root, &args).map_err(|e| {
                 anyhow::anyhow!("the records are written and staged, and the commit failed: {e:#}")
             })?;
-            let sha = crate::gate::git(root, &["rev-parse", "--short", "HEAD"])?;
+            let sha = crate::git::git(root, &["rev-parse", "--short", "HEAD"])?;
             text.push_str(&format!(
                 "Committed {sha} there. Nothing was pushed. To push: {push}\n"
             ));
@@ -858,7 +858,7 @@ fn land(
 
 /// The branch the checkout is on, for the push command.
 fn branch(root: &Path) -> String {
-    crate::gate::git(root, &["rev-parse", "--abbrev-ref", "HEAD"])
+    crate::git::git(root, &["rev-parse", "--abbrev-ref", "HEAD"])
         .ok()
         .filter(|b| !b.is_empty() && b != "HEAD")
         .unwrap_or_else(|| "BRANCH".to_owned())
@@ -897,7 +897,7 @@ pub(crate) fn run(paths: &Paths, u: &Unapprove, dry_run: bool) -> Result<Outcome
         .as_ref()
         .and_then(|s| s.parent())
         .filter(|d| d.is_dir())
-        .and_then(|d| crate::gate::git(d, &["rev-parse", "--show-toplevel"]).ok())
+        .and_then(|d| crate::git::git(d, &["rev-parse", "--show-toplevel"]).ok())
         .map(PathBuf::from);
     let mut themes: Vec<(String, PathBuf)> = Vec::new();
     if let Some((_, d)) = crate::mechanic::live::own_themes(paths, u.game)
@@ -1290,7 +1290,7 @@ mod tests {
     /// A games checkout in `root` whose theme source keeps the run's Y01
     /// record as it is now, committed.
     fn checkout(root: &Path, run: &Path) -> PathBuf {
-        let git = |args: &[&str]| crate::gate::git(root, args).unwrap();
+        let git = |args: &[&str]| crate::git::git(root, args).unwrap();
         let source = root.join("agame/themes/alook-src/pose-run");
         std::fs::create_dir_all(source.join("poses")).unwrap();
         std::fs::copy(
@@ -1320,7 +1320,7 @@ mod tests {
         let root = d.path().join("games");
         std::fs::create_dir_all(&root).unwrap();
         let source = checkout(&root, &m.run);
-        let git = |args: &[&str]| crate::gate::git(&root, args).unwrap();
+        let git = |args: &[&str]| crate::git::git(&root, args).unwrap();
         let mut p = places(&m);
         p.source = Some(source.clone());
         p.root = Some(root.clone());

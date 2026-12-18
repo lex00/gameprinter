@@ -2,17 +2,17 @@
 title: Improve a game
 description: Fix something in how a published game plays, check nothing got worse, and send the fix back.
 prompt: |
-  Read this page. Then help me find where the behaviour I describe next lives in the game's model.toml or its ext/ hook code, make the change in my fork of lex00/games, and run the gate with --dry-run. Show me its result before anything else.
+  Read this page. Then help me find where the behaviour I describe next lives in the game's model.toml or its ext/ hook code, make the change in my fork of lex00/games, commit it, and run gp clip check on the game. Show me its result before anything else.
 ---
 
-Spotted something Donkey Kong gets wrong? You can fix it. How a game plays lives in a text file of rules and numbers, `model.toml`, plus some Rust code (hooks) in games like Donkey Kong where the text isn't enough. Each game also keeps a set of recorded play clips, its corpus. After you change something, the gate plays every clip on the original and on your version, and your change is good if no clip got worse.
+Spotted something Donkey Kong gets wrong? You can fix it. How a game plays lives in a text file of rules and numbers, `model.toml`, plus some Rust code (hooks) in games like Donkey Kong where the text isn't enough. Each game also keeps a set of recorded play clips, its corpus. After you commit a change, the play check measures each clip it can move against the game's scoreboard, and your change is good if no clip got worse.
 
 For now Donkey Kong is the game you can improve, played from a ROM you own.
 
 ## What you need
 
 - [`gp` installed](../install/).
-- Your own ROM of the game, in `GP_ROM_DIR`. The gate can't compare anything with the original without it. See the [ROM rules](../rom-rules/).
+- Your own ROM of the game, in `GP_ROM_DIR`. The play check can't compare anything with the original without it. See the [ROM rules](../rom-rules/).
 
 ## Send a change
 
@@ -24,19 +24,16 @@ cd games
 just setup
 ```
 
-Make your change. Then save it as a patch and put the files back, and the gate tests the patch on a clean checkout.
+Make your change and commit it on a branch. Then run the play check on the commit.
 
 ```sh
-git diff > /tmp/fix.patch
-git checkout -- donkey-kong
-gp model gate donkey-kong --patch /tmp/fix.patch --dry-run -m "Donkey Kong: what you changed"
+git commit -am "Donkey Kong: what you changed"
+gp clip check donkey-kong --since main
 ```
 
-The gate scores the corpus before and after the patch and says PASS or FAIL. It takes a few minutes, and with `--dry-run` it changes nothing.
+The play check measures the clips your change can move, holds each to the game's scoreboard and plays the looks the owner approved again. It says what moved and exits 1 when a clip fell or a locked look moved.
 
-If it passes, apply the patch again and open a pull request with the gate's result in the description. A maintainer runs the same gate and lands it. Never paste ROM data, lifted art or score output into the pull request.
-
-A patch can only touch one game's folder. If it removes a clip on purpose, name the clip with `--removes`, or the gate refuses it.
+If it passes, open a pull request with its result in the description. A maintainer runs the same check and merges it. Never paste ROM data, lifted art or score output into the pull request.
 
 ## Let the clips find a number
 
@@ -56,7 +53,7 @@ gp model refine donkey-kong --lockstep --model ~/dk-refine --module ~/dk.wasm
 
 Here's an example. Change Mario's jump gravity in a copy from `0.06640625` to `0.0625`, and 49 of Donkey Kong's 114 clips still play exactly. The first that doesn't is `dk.double-barrel-jump.003`, where Mario's height is wrong from frame 29 of the clip. Gravity moves that the most, and `0.06640625` makes the window exact. Every other clip is checked before the value is kept, and afterwards all 114 play exactly. On an unchanged copy it changes nothing.
 
-For each clip it worked on, it prints the window it looked at, the number it changed, and the splits before and after. Each value it writes becomes a fact in `~/dk-refine/model.toml`, with the clip and frames as evidence. When no number fixes a window, it leaves the mechanic alone and asks you instead, in `~/dk-refine/questions.toml`. List and answer those with `gp model questions ~/dk-refine` (`--answer ID=N` picks an answer). Then copy the numbers you want into your fork and run the gate as above.
+For each clip it worked on, it prints the window it looked at, the number it changed, and the splits before and after. Each value it writes becomes a fact in `~/dk-refine/model.toml`, with the clip and frames as evidence. When no number fixes a window, it leaves the mechanic alone and asks you instead, in `~/dk-refine/questions.toml`. List and answer those with `gp model questions ~/dk-refine` (`--answer ID=N` picks an answer). Then copy the numbers you want into your fork, commit them and run the play check as above.
 
 Numbers in a hook (an entity's `ext_params`, such as a walk's step or a hold's frames) get tried the same way. Change Kong's `hold` from 16 to 20 in a copy, and `gp model refine donkey-kong --lockstep --model ~/dk-refine --module ~/dk.wasm --clip dk.clear-25m.001` finds 16 again. `--mechanic ext:dk_throw` sticks to one hook's numbers, which is quicker. When no mechanic's numbers write a measure (a score the model only counts, say), it notes that the measure isn't held from that point and moves on to the next window a mechanic owns.
 
@@ -105,7 +102,7 @@ gp game fetch lex00/donkey-kong@1.0.9 \
 
 Without `--id`, it uses the id the registry's index lists for that version and prints it, saying where it came from. Without `@VERSION` too, it takes the newest version that isn't yanked (from a registry folder on your machine) or the catalog's latest (over https). A version yanked for security only comes with `--id`. It checks every file against its hash and lifts the art from your ROM into the folder, which stays on your machine.
 
-Then `gp model gate ~/my-donkey-kong -m "what you changed"` gates your edits in place and keeps its history in a private repo of its own. To send the work back, make the same change in a fork as above.
+Then make your edits in that folder and try them with `gp game build`. To send the work back, make the same change in a fork as above.
 
 ## How far each game has come
 

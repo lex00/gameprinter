@@ -672,7 +672,7 @@ pub enum ThemeCmd {
     /// scans it for game data and signs its manifest with a maintainer's SSH
     /// key. It keeps the package in the local store, copies it to the mirrors
     /// in mirrors.toml and adds it to the game's themes index,
-    /// `themes/index/GAME.toml`, through the gate (GAME is the template's
+    /// `themes/index/GAME.toml`, as a commit (GAME is the template's
     /// `game`, else its id). A game with no ROM art gets a look package (the
     /// theme, the look gp drew, the check results); a game lifted from a ROM
     /// gets a source package (the theme's own files and the check results,
@@ -686,7 +686,7 @@ pub enum ThemeCmd {
     /// mirror (every hash and the signature checked), runs the same checks
     /// as publish for the model, compares the look drawn here with the one
     /// recorded, and lands the index line with the model's result, slot
-    /// fingerprint and look digest through the gate. A look that differs
+    /// fingerprint and look digest as a commit. A look that differs
     /// from the recorded one is reported and not added. The package and
     /// its signature are left as they are. --dry-run writes nothing. With
     /// --registry TARGET, GAME and THEME are package names and the theme

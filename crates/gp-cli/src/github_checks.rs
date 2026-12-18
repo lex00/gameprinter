@@ -597,7 +597,7 @@ pub(crate) fn line(
         Repo::Gameprinter => {
             "`just check` runs no such check, so fix it as a tools row and land it as a commit"
         }
-        Repo::Games => "Fix it as a games row and land it through the model gate",
+        Repo::Games => "Fix it as a games row and land it as a commit",
     };
     let words = format!(
         "GitHub's {} of {repo} fails on main{step}: its last {} finished run(s) failed, the newest on {at}. {fix}; `gh run view {} --log-failed` in the {repo} checkout prints the whole failure.{kept}",
@@ -1849,7 +1849,7 @@ mod tests {
             words.starts_with("GitHub's check of games fails on main at rom (job rom):"),
             "{words}"
         );
-        assert!(words.contains("Fix it as a games row and land it through the model gate"));
+        assert!(words.contains("Fix it as a games row and land it as a commit"));
         assert!(words.contains("--log-failed` in the games checkout"));
         assert_eq!(
             line(

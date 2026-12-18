@@ -101,11 +101,11 @@ export HOME="$tmp/empty-home" GP_HOME="$tmp/empty-home/.gameprinter" GP_HIDE_BUI
 
 # gp self check hides the checkout gp was built from itself (issue 46: 0.1.2's
 # gp game kit read crates/ under the runner's checkout, so its check there
-# passed while gp model gate failed everywhere else), and GP_HIDE_BUILT_SOURCE
+# passed while the model gate of then failed everywhere else), and GP_HIDE_BUILT_SOURCE
 # hides it from the other two. self check opens the page's files and the
 # templates, makes the module kit and builds a module from it, and asks the
 # page's server for its first page, each from the bundle alone; gp game kit is
-# then the command gp model gate runs first. --strict fails the check when
+# then run from the bundle too. --strict fails the check when
 # self check skips a use (0.1.3's module build from the kit was never tried
 # in a shell without Rust, and failed on every archive; docs/release.md), so
 # this machine must have Rust with wasm32 and the sandbox. Windows has no

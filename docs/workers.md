@@ -1,6 +1,6 @@
 # Workers
 
-A worker is an agent given one task, working in a git worktree of its own, on a machine other workers share. Point a new worker at this page; its brief then says only the task, the branch and what to report. gp serve's runner starts workers on the loop's open steps this way, each told its step ([loop.md](loop.md)). This page and [docs/gate.md](gate.md) are enough to take a task and land it, in `gameprinter` (the tool) or `games` (the games).
+A worker is an agent given one task, working in a git worktree of its own, on a machine other workers share. Point a new worker at this page; its brief then says only the task, the branch and what to report. gp serve's runner starts workers on the loop's open steps this way, each told its step ([loop.md](loop.md)). This page and [docs/landing.md](landing.md) are enough to take a task and land it, in `gameprinter` (the tool) or `games` (the games).
 
 ## Before the first task on a machine
 
@@ -11,7 +11,7 @@ cd gameprinter && just setup && just publish
 cd ../games && just setup
 ```
 
-`just setup` turns on the ROM-blocking git hook and installs the locked cargo at `$GP_HOME/bin/locked/cargo`. `just publish` builds gp (optimized) and publishes it at `$GP_HOME/bin/gp`, so workers have a gp to run before any gate has run. Each change to gp that lands is published the same way ([docs/gate.md](gate.md), "A commit lands it"). `$GP_HOME` is `~/.gameprinter`. `$GP_ROM_DIR` is where ROMs live (`/Users/alex/Documents/roms` on the maintainer's machine).
+`just setup` turns on the ROM-blocking git hook and installs the locked cargo at `$GP_HOME/bin/locked/cargo`. `just publish` builds gp (optimized) and publishes it at `$GP_HOME/bin/gp`, so workers have a gp to run. Each change to gp that lands is published the same way ([docs/landing.md](landing.md), "A commit lands it"). `$GP_HOME` is `~/.gameprinter`. `$GP_ROM_DIR` is where ROMs live (`/Users/alex/Documents/roms` on the maintainer's machine).
 
 ## Setup, at the start of each shell
 
@@ -31,7 +31,7 @@ A worker changing Rust passes `--rust`. Run it again at the start of each new sh
 | `GP_WORKER`, `GP_WORKER_OUT` | The name, and your private folder `$GP_HOME/work/workers/NAME`. Write outputs there, never in a shared folder |
 | `CARGO_TARGET_DIR` | This worktree's own target folder, `$GP_HOME/work/target/BRANCH/HASH`. Never another worktree's: cargo mixes checkouts that share a folder. Sharing happens through the compile cache below instead, |
 | `GP`, `GP_BIN`, `PATH` | The published gp, first on `PATH`, unless `--rust`: `$GP` runs the games repo's `just check`. A worker not changing Rust builds nothing and runs this build |
-| `GP_PROFILE` | `fastdev`, the optimized profile the gate also publishes. Workers changing Rust build with it: `cargo build --profile fastdev -p gp-cli`, then run `$CARGO_TARGET_DIR/fastdev/gp`. A debug build runs the game gate three times slower |
+| `GP_PROFILE` | `fastdev`, the optimized profile `just publish` also publishes. Workers changing Rust build with it: `cargo build --profile fastdev -p gp-cli`, then run `$CARGO_TARGET_DIR/fastdev/gp`. A debug build runs a corpus score three times slower |
 | `CARGO_BUILD_JOBS` | The cores divided by the loop's workers in a `gameprinter` worktree now (this one among them), at least 2. The load average used to set it, and on a machine busy scoring that left -j 2 |
 | nice level | From the machine's load: 10 under half load, 15 under full, 19 past it |
 
@@ -45,11 +45,11 @@ While working, run the tests of the crate you change: `cargo test -p <crate>`. A
 
 To see whether main itself passes (after a merge, before blaming a change), run `just check` in a worktree of main.
 
-`just check` (through `just test`) runs every test, the slow ones included: each test binary as a process of its own, several at once, so the run takes about as long as its longest binary ([docs/gate.md](gate.md), "The tests lane"; `GP_TEST_JOBS=N` sets how many at once). They also run in `gp tool preflight` before a push or a release ([docs/release.md](release.md)) and on GitHub after the push. Run `just test` yourself before landing a change to code a slow test covers.
+`just check` (through `just test`) runs every test, the slow ones included: each test binary as a process of its own, several at once, so the run takes about as long as its longest binary ([docs/landing.md](landing.md), "The tests lane"; `GP_TEST_JOBS=N` sets how many at once). They also run in `gp tool preflight` before a push or a release ([docs/release.md](release.md)) and on GitHub after the push. Run `just test` yourself before landing a change to code a slow test covers.
 
 ## Dependencies
 
-Each crate added to the workspace is built by every worker, every gate and CI, so a common job uses what the workspace already has. A test needs a crate even less: write the small check in the test, as `tests/schema_mapping.rs` checks the JSON Schemas with serde_json and a hundred lines of its own (jsonschema had brought 56 crates into the lock for that one file).
+Each crate added to the workspace is built by every worker and CI, so a common job uses what the workspace already has. A test needs a crate even less: write the small check in the test, as `tests/schema_mapping.rs` checks the JSON Schemas with serde_json and a hundred lines of its own (jsonschema had brought 56 crates into the lock for that one file).
 
 | Job | Use |
 |-----|-----|
@@ -75,12 +75,12 @@ No regex crate is in the build (regex comes only with criterion's benches): matc
 - No `rm` in any form. List what should be deleted in your report; the person deletes it.
 - Remove a worktree with `git worktree remove`, adding `--force` once its patch has landed: the change is still uncommitted in it. Empty a build folder with `cargo clean --target-dir DIR`.
 - A loop worker leaves its worktree where it is: gp serve removes it and its `loop/ID` branch 6 hours after the worker ended, unless a card or a quest-log row still names a file in it, or its branch holds a commit main doesn't. The `*.patch` files at the tree's top are copied to `$GP_HOME/work/loop/tree-patches/ID/` first, so write a patch file there and not in a folder below ([loop.md](loop.md), "Its tree's end").
-- Never commit with `--no-verify`, and never push. A loop worker that runs `git push`, a gate from its shell, a gp_run call citing another step, or an edit of the person's games checkout is stopped by the runner as it runs ([loop.md](loop.md), "The runner's limits").
+- Never commit with `--no-verify`, and never push. A loop worker that runs `git push`, a gp_run call citing another step, or an edit of the person's games checkout is stopped by the runner as it runs ([loop.md](loop.md), "The runner's limits").
 - A commit's subject is 72 characters or fewer and ends with its issue or row; the detail goes in the body after a blank line. `.githooks/commit-msg` refuses a longer subject, and `just check` and GitHub's check refuse a push that adds one (`scripts/check/commit-subjects.py`).
 - Never release gp: no `just release`, `just release-on-main`, `chant release cut --yes` or `chant release publish`, and no release tag pushed. The owner starts a release ([docs/release.md](release.md)); `just release-plan` is a dry run anyone may use.
 - Never open `$GP_HOME/sealed` or a sealed run's session.
 - ROMs stay in `$GP_ROM_DIR`. Nothing made from a ROM (bytes, lifted files, a built game) goes into a commit or leaves the machine.
-- A game's change lands through `gp model gate`; a change to the tool lands as a commit on your branch, never on main. See [docs/gate.md](gate.md).
+- A change lands as a commit on your branch, never on main: a game's once `gp clip check GAME --since main` passes there, the tool's once the tests of the code it touches pass. See [docs/landing.md](landing.md).
 - Not changing Rust? Run the published gp and build nothing. Changing Rust? Pass `--rust` and build in your worktree's target folder, in the `fastdev` profile. At most two workers change Rust at once.
 - Write outputs in your own folder.
 - Do one task, then stop with a report: what changed, the numbers you checked, and what is left.
@@ -91,14 +91,14 @@ These came from the owner while working with agent sessions, and lived only in t
 
 - 2026-11-15. Make a small change directly, in the working branch, and run the test that covers it. Add no survey, extra agent, second validation or status message the owner did not ask for.
 - 2026-11-15. The tools know no ported game. Code, checks, tests and schemas name none, and what is true of one game lives in that game's folder of the games repo, read by code that works for any game.
-- 2026-11-15. The tools' checks read no ROM and no games checkout. The one game they build is the template game, from its source. A game is checked by the games repo's own gate when its files change.
+- 2026-11-15. The tools' checks read no ROM and no games checkout. The one game they build is the template game, from its source. A game is checked by the games repo's own checks when its files change.
 - 2026-11-15. The owner's registry carries only the owner's own themes. Another maker hosts their own page and registry ([host-your-own.md](host-your-own.md)).
 - 2026-11-18. Write one idea a sentence. Do not tack a clause onto a short sentence after a comma. This holds in replies, commit messages, docs and comments.
 - 2026-11-19. Run a gp command that writes the games repo, a corpus or a registry dry first and read what it would change. If it would replace, shorten or remove something already there, ask before writing.
 - 2026-11-20. Report at milestones, in a few lines: what the person can now see in the game, how to see it, and what comes next. Send no message for each worker or card event. Fix trouble with the loop or the tools without a report unless it costs the person something.
 - 2026-11-21. One ported game is carried deep to check the tools. A trial port of another ROM stops at its first model step, lands nothing in the games repo and puts no rows in the loop. What it finds goes to the tools' issues.
 - 2026-11-22. When the owner says to stop or to drop a piece of work, stop it at once and then say what was done. A cost they may not have seen gets one line after stopping.
-- 2026-11-22. A model fix whose gate dry run measures its clip closer to the original, with every approved look held, lands with no question to the person. A card that copies an open card is refused. The person is shown the looks to confirm and the fixes that are a real judgment.
+- 2026-11-22. A model fix whose play check measures its clip closer to the original, with every approved look held, lands with no question to the person. A card that copies an open card is refused. The person is shown the looks to confirm and the fixes that are a real judgment.
 - 2026-11-22. A fix to the page is checked on the page the person reported it on before it is called fixed.
 - 2026-11-29. A rule or step that lives only in a skill, a note or a session becomes gp code: a command, a check or a test. A step done by hand gets an issue for gp to do it or check it.
 - 2026-12-01. Tools work is tracked in GitHub issues. Quest-log rows are for a game's own work.
@@ -108,6 +108,6 @@ These came from the owner while working with agent sessions, and lived only in t
 
 1. Make a worktree and run the setup above.
 2. Change what the task asks, and make sure `just check` passes in that worktree (it needs `just setup` run in the repo).
-3. Make a patch with `git diff > "$GP_WORKER_OUT/fix.patch"`, or `git format-patch` for a commit with its own message and author. A worker gp serve's runner started on a game's row has the game's pending patches (its model gate cards not landed yet) as commits on its branch above main, and its brief names them and the commit above them: build on them rather than making them again, diff from that commit (`git diff BASE`), never from main, and name the cards the patch stands on to the gate with `--after ID` (repeated), so it lands after them or is refused if one of them is ([loop.md](loop.md), "A game row's worker starts from the pending patches").
-4. Land it with the gate for that repo ([docs/gate.md](gate.md)).
+3. Commit it on your branch. A worker gp serve's runner started on a game's row commits in its worktree of the games checkout, and the runner lands its commits on the games checkout's branch when its step ends, then runs the play check ([landing.md](landing.md), "A commit lands it").
+4. Commit it on your branch; for a game, run `gp clip check GAME --since main` there ([docs/landing.md](landing.md)).
 5. Write your report and stop.

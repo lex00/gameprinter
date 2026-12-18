@@ -1022,7 +1022,7 @@ fn mapping_toml(name: &str, source: &str, device: Device, draws: Option<Option<&
         "# The state mapping, written by gp game new: where the game's RAM holds\n\
          # each part of the model's state. Nothing is mapped yet. Add the player's\n\
          # place first, before the first clip: a clip scored over no fields agrees\n\
-         # on every frame, and the gate would then hold every clip to it.\n\
+         # on every frame, and the play check would then hold every clip to it.\n\
          schema = {}\nmodel = {}\nsource = {}\ndescription = \"Nothing measured yet\"\nalign = \"polled\"\n\
          # No fields yet: replace this line with the first [[field]] tables.\nfield = []\n\n\
          {}\
@@ -1073,7 +1073,7 @@ fn fidelity_toml(name: &str, title: &str) -> String {
         q(gp_contract::VERSION),
         q(name),
         q(&format!(
-            "{title}: the original's play frame for frame through the state mapping, its random choices given. The corpus bars are what `gp corpus score` and `gp model gate` hold every clip to: the owner's bar of 2026-11-02 for the first game ported, every game's default until its own is set (written by gp game new)"
+            "{title}: the original's play frame for frame through the state mapping, its random choices given. The corpus bars are what `gp corpus score` holds every clip to: the owner's bar of 2026-11-02 for the first game ported, every game's default until its own is set (written by gp game new)"
         ))
     );
     gp_contract::Contract::parse(&text)

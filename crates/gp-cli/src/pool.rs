@@ -172,9 +172,7 @@ where
             .enumerate()
             .map(|(i, x)| {
                 started(i);
-                let r = f(&mut s, i, x);
-                crate::gate_hold::beat();
-                r
+                f(&mut s, i, x)
             })
             .collect();
     }
@@ -208,10 +206,7 @@ where
         for (i, r) in rx {
             match r {
                 None => started(i),
-                Some(r) => {
-                    out[i] = Some(r);
-                    crate::gate_hold::beat();
-                }
+                Some(r) => out[i] = Some(r),
             }
         }
     });

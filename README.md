@@ -40,7 +40,7 @@ gp --help
 
 The tool knows no game by name, and none of its recipes reads a game's files. The checks of a game against its ROM are the games repo's: its justfile runs them from a game's folder with an installed gp (or `GP=path`), each saying plainly when a ROM is missing: `just check-game` (the game's model checked and in canonical form, `gp corpus score` with every clip exact, each MAME capture its `oracle/mame-captures.toml` names on gp-arcade, the arcade player against the native replay, the model in the page's player against the native run), or its check-all recipe, run at its top, for every game. The few of those that run a script or example of this repo find it through `GAMEPRINTER` (else `../gameprinter`); `just play-arcade-wasm` here builds the arcade player and its native examples for them. What is left here of the old by-hand checks needs no game: `just web-page check` (the public page, played headless), `just page-tests` (its `share.test.mjs` and `theme-line.test.mjs`) and `gp baseline check`.
 
-Changes land on `main` as commits, with the tests of the code they touch passing ([docs/gate.md](docs/gate.md)).
+Changes land on `main` as commits, with the tests of the code they touch passing ([docs/landing.md](docs/landing.md)).
 
 ROMs never go in a repo. They live in `$GP_ROM_DIR` (`~/.gameprinter/roms` by default), and the git hook refuses them. Read the [ROM rules](site/src/content/docs/rom-rules.md) before you use one.
 
@@ -60,7 +60,7 @@ The docs site's pages, in `site/src/content/docs/`, are for people using the too
 | [contribute.md](site/src/content/docs/contribute.md) | Changing the tool |
 | [rom-rules.md](site/src/content/docs/rom-rules.md) | What may and may not happen with a ROM |
 
-The files in [docs/](docs/) are for contributors and agents. A good place to start is [CLI.md](CLI.md), every `gp` command, generated from the code. For taking a task and landing it, read [docs/workers.md](docs/workers.md) and [docs/gate.md](docs/gate.md); everyone who ports a ROM gets the same agent setup from the gp plugin for Claude Code ([docs/plugin.md](docs/plugin.md)), while other harnesses read the same tools and rules in [AGENTS.md](AGENTS.md). For the page and game modules, read [docs/modules.md](docs/modules.md), [docs/web.md](docs/web.md) and [docs/mechanic-page.md](docs/mechanic-page.md). For what of the workflow plan is built and what is frozen, read [docs/shape.md](docs/shape.md).
+The files in [docs/](docs/) are for contributors and agents. A good place to start is [CLI.md](CLI.md), every `gp` command, generated from the code. For taking a task and landing it, read [docs/workers.md](docs/workers.md) and [docs/landing.md](docs/landing.md); everyone who ports a ROM gets the same agent setup from the gp plugin for Claude Code ([docs/plugin.md](docs/plugin.md)), while other harnesses read the same tools and rules in [AGENTS.md](AGENTS.md). For the page and game modules, read [docs/modules.md](docs/modules.md), [docs/web.md](docs/web.md) and [docs/mechanic-page.md](docs/mechanic-page.md). For what of the workflow plan is built and what is frozen, read [docs/shape.md](docs/shape.md).
 
 ## Licence
 

@@ -1470,11 +1470,6 @@ fn value<'a>(values: &'a [(String, String)], names: &[&str]) -> Option<&'a str> 
         .map(|(_, v)| v.as_str())
 }
 
-/// A call's value `name`, or None.
-pub(crate) fn value_of<'a>(values: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    value(values, &[name])
-}
-
 /// The files a patch (`git diff` output, or a format-patch mail) changes,
 /// by the paths its `diff --git` lines name; none when it can't be read.
 pub(crate) fn patch_files(path: &str) -> Vec<String> {

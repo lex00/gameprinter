@@ -6,7 +6,7 @@ While the loop's runner is on (docs/loop.md), the workers do the quest log's wor
 
 1. `gp loop health` at the start and after anything changes. It lists each PROBLEM with its fix, and says IDLE with what the loop waits on when no worker runs.
 2. Fix what it lists: a gp serve down or on an older build than the published gp, restarted on the published one (after every tool landing that changes gp serve); a row marked working with no worker, set from its worker's report; a yes card no runner took, or one that failed, with why; a GitHub check failing on main, with its step and FAIL line (docs/loop.md). A local change in the games checkout is no problem: health names it on an OK line with its files, and it lands as a commit pushed to main. `gp loop set-aside GAME` sets such changes aside when someone wants that: it puts every local change under GAME/, files not in git too, in a git stash of the person's checkout named `gp loop set-aside GAME DAY: N local changes`, and `git stash apply` brings them back. Through gp_run it needs the person's yes on a card listing the files (`--dry-run` lists them at once), and it runs in the person's checkout even from a worker, so a worker raises that card for changes the person turned down (a refused import a yes wrote there). The step of a row gp loop health filed has `loop set-aside` of its game among its commands, as a step's `*` covers no ask.
-3. A bug in the loop or the tools is fixed in gameprinter with a commit, published, and pushed to `main` ([gate.md](gate.md), "A commit lands it"). GitHub's checks run on the push.
+3. A bug in the loop or the tools is fixed in gameprinter with a commit, published, and pushed to `main` ([landing.md](landing.md), "A commit lands it"). GitHub's checks run on the push.
 4. What the person reports goes into the quest log as a row (`gp mechanic queue GAME ROW --status next --note "Owner: ..."`, `--repo tools` for the tool's own work) for a worker; the agent tells the person in one line what is on their page.
 
 It never raises a row's card, lands a row's change or writes the games checkout itself: a row is real when it is in the loop.
@@ -163,7 +163,7 @@ game-printer also credited a tell when its clip got better after it (`resolved` 
 5. Adds the ROADMAP line at the top of the Decided list and a row to docs/model.md's "Changes", removes the notes, and commits.
 6. Runs `gp model check` on every game of the games checkout and exits 1 if one fails.
 
-It never merges into main or scores: the branch lands by a merge (docs/gate.md, "A commit lands it"). `--check` runs `just check` on the branch at the end (game-printer's ran its scripts/merge-check.sh, which gameprinter doesn't have).
+It never merges into main or scores: the branch lands by a merge (docs/landing.md, "A commit lands it"). `--check` runs `just check` on the branch at the end (game-printer's ran its scripts/merge-check.sh, which gameprinter doesn't have).
 
 ## Loop efficiency
 

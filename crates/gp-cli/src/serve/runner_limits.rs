@@ -19,9 +19,10 @@
 //!   crate::build_folders), the runner starts no new worker (GitHub issue
 //!   120, point 4).
 //! - The transcript watch: a worker's stream-json log, read as it grows,
-//!   shows a gp_run call citing another step, a gate run from its shell, a
-//!   `git push`, or an edit of the person's games checkout by hand (outside
-//!   a gate's patch); the runner stops the worker with why in its record.
+//!   shows a gp_run call citing another step, a `git push`, or an edit of
+//!   the person's games checkout by hand (outside the worker's own
+//!   worktree, whose commits the runner lands); the runner stops the
+//!   worker with why in its record.
 //!   What a log line can't show for certain is listed in
 //!   docs/worker-evals.md, "Read by hand".
 
@@ -341,15 +342,11 @@ pub(crate) fn held_now(home: &Path) -> Option<String> {
     })
 }
 
-/// The gate commands a worker runs only through gp_run, never from its
-/// shell.
-const GATES: &[&str] = &["model gate", "tool gate", "theme gate"];
-
 /// Why a worker of step `own`, in worktree `wt`, whose stream-json log
 /// ends with `text` is stopped, or None: a tool call a log line shows for
-/// certain is outside its step (a gp_run call citing another step, a gate
-/// run from its shell) or by hand where gp has a tool (a `git push`, an
-/// edit or write of a file in the person's games checkout `games`).
+/// certain is outside its step (a gp_run call citing another step) or by
+/// hand where gp has a tool (a `git push`, an edit or write of a file in
+/// the person's games checkout `games`).
 pub(crate) fn out_of_step(text: &str, own: &str, games: &Path, wt: &Path) -> Option<String> {
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
@@ -393,15 +390,14 @@ fn call_out_of_step(c: &Value, own: &str, games: &Path, wt: &Path) -> Option<Str
         let p = Path::new(f);
         if !games.as_os_str().is_empty() && p.starts_with(games) && !p.starts_with(wt) {
             return Some(format!(
-                "it changed {f} in the games checkout by hand ({name}), outside a gate's patch"
+                "it changed {f} in the games checkout by hand ({name}), outside its own worktree"
             ));
         }
     }
     None
 }
 
-/// A shell command's part a worker may not run: a gate from the shell, or
-/// a git push.
+/// A shell command's part a worker may not run: a git push.
 fn shell_out_of_step(cmd: &str) -> Option<String> {
     for part in cmd.split(['\n', ';', '|', '&']) {
         let words: Vec<&str> = part.split_whitespace().collect();
@@ -419,15 +415,10 @@ fn shell_out_of_step(cmd: &str) -> Option<String> {
             .filter(|w| !w.starts_with('-'))
             .collect();
         if prog == Some("git") && rest.contains(&"push") {
-            return Some("it ran git push; a change reaches main only through a gate".to_owned());
-        }
-        if prog == Some("gp") {
-            let said = rest.iter().take(2).copied().collect::<Vec<_>>().join(" ");
-            if GATES.contains(&said.as_str()) {
-                return Some(format!(
-                    "it ran gp {said} from its shell; a gate runs only through gp_run, as its step"
-                ));
-            }
+            return Some(
+                "it ran git push; a change reaches main only as the runner lands the step's commits"
+                    .to_owned(),
+            );
         }
     }
     None
@@ -579,8 +570,8 @@ mod tests {
         json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": name, "input": input}]}}).to_string()
     }
 
-    /// A log with a write outside its step, a gate from the shell, a git
-    /// push or an edit of the games checkout stops its worker; its own
+    /// A log with a write outside its step, a git push or an edit of the
+    /// games checkout stops its worker; its own
     /// step's calls, reads, a commit in its worktree and edits there don't.
     #[test]
     fn a_log_that_steps_outside_its_step_stops_its_worker() {
@@ -617,16 +608,9 @@ mod tests {
             (
                 call(
                     "mcp__gp__gp_run",
-                    json!({"command": "tool gate", "step": "s999999999999"}),
+                    json!({"command": "mechanic log", "step": "s999999999999"}),
                 ),
                 "cited step s999999999999",
-            ),
-            (
-                call(
-                    "Bash",
-                    json!({"command": "/x/bin/gp model gate rooftop --patch p"}),
-                ),
-                "gp model gate from its shell",
             ),
             (
                 call(

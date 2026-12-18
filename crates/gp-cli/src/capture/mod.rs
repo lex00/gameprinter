@@ -88,7 +88,7 @@ pub enum CaptureCmd {
         #[arg(long)]
         rom: Option<PathBuf>,
     },
-    /// What a change since an earlier score reaches (docs/gate.md,
+    /// What a change since an earlier score reaches (docs/landing.md,
     /// "Affected clips"), and how many of the run's clips it would score
     /// again by what each read. Scores none: `gp corpus score GAME --run
     /// RUN --reuse FILE --impact`.

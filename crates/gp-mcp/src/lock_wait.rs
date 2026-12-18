@@ -1,5 +1,7 @@
-//! A loop step's time spent waiting for a gate's lock (docs/gate.md, "The
-//! locks"; row dry-runs-dont-wait-behind-the-gate-lock). A gate a worker
+//! A loop step's time spent waiting for a lock (row
+//! dry-runs-dont-wait-behind-the-gate-lock). The model gate that wrote
+//! these records is gone (GitHub issue 195); the reading stays for a lock
+//! that keeps one. A gate a worker
 //! starts through gp_run has `GP_STEP` set; while it waits for its lock
 //! (`gate.lock`, `tool.lock`) it keeps a record of the wait in
 //! `$GP_HOME/work/loop/lock-waits/`, closed when it holds the lock. That

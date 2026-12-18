@@ -270,7 +270,6 @@ pub const READS_WITH: &[(&str, &[&str])] = &[
     ("mechanic import", DRY_RUN),
     ("mechanic triage", DRY_RUN),
     ("model fmt", &["check"]),
-    ("model gate", &["dry-run", "score-only"]),
     // gp progress SUBJECT (a game, or GAME/THEME for a theme's ladder)
     // takes none of the command's writing flags: clap refuses it with
     // --measure, --write-ignore and --propose-mapping.
@@ -410,10 +409,6 @@ pub const TABLE: &[Row] = &[
     r("model derive", S, Write),
     r("model diff", J, Read),
     r("model fmt", J, Write),
-    // Lands a patch in the person's games checkout with a commit there; it
-    // pushes nothing, so it is a write. --dry-run and --score-only land
-    // nothing (READS_WITH).
-    r("model gate", J, Write),
     r("model mechanics", S, Read),
     r("model mutants", D, Write),
     r("model propose", S, Write),
@@ -1008,8 +1003,8 @@ pub const TABLE: &[Row] = &[
 /// The commands known to run longer than gp_run's usual limit
 /// (`run::DEFAULT_TIMEOUT`, 300 s), with the seconds a call that gives no
 /// `timeout_s` gets instead. Measured on 2026-11-14: `corpus score` on
-/// an arcade game took 444 s in a debug build; a gate runs a whole check and a
-/// corpus, 30 to 60 minutes. Every path is a row of [`TABLE`] (a test
+/// an arcade game took 444 s in a debug build; a preflight runs a whole check,
+/// 30 to 60 minutes. Every path is a row of [`TABLE`] (a test
 /// holds it), and none is past `run::MAX_TIMEOUT`.
 pub const LONG: &[(&str, u64)] = &[
     // Whole corpora: every clip through the module, or the ROM again.
@@ -1030,8 +1025,6 @@ pub const LONG: &[(&str, u64)] = &[
     ("game share", 1800),
     ("game test", 900),
     ("agent attempt", 1800),
-    // The gates (their dry runs and score-only runs are free).
-    ("model gate", 3600),
     // just check with the slow tests, then just check-web.
     ("tool preflight", 3600),
     // A release waits for its run on GitHub.
@@ -1566,23 +1559,9 @@ mod tests {
         }
         assert!(!asking(Ask::Spend).is_empty() && !asking(Ask::Publish).is_empty());
         assert!(asking(Ask::Replace).is_empty());
-        // A landing in the person's checkout is a commit, a write: no yes.
-        let gate = row("model gate").unwrap();
-        assert_eq!(gate.rule, Rule::Write);
-        for flags in [&[][..], &["import"], &["import", "replaces"]] {
-            assert_eq!(
-                decide(gate, &given(flags), &[]),
-                Decision::Run { writes: true },
-                "{flags:?}"
-            );
-        }
-        for flags in [&["dry-run"][..], &["score-only"]] {
-            assert_eq!(
-                decide(gate, &given(flags), &[]),
-                Decision::Run { writes: false },
-                "{flags:?}"
-            );
-        }
+        // The model gate is gone: a game's change lands as a commit
+        // (GitHub issue 195).
+        assert!(row("model gate").is_none());
         assert_eq!(
             decide(row("self publish").unwrap(), &given(&[]), &[]),
             Decision::Run { writes: true }
@@ -2218,7 +2197,7 @@ mod tests {
     #[test]
     fn a_star_step_runs_any_plain_write_but_no_landing() {
         let open = [
-            json!({"id": "s444444444444", "who": "agent", "subject": "g", "says": "Work on a row.", "commands": ["model gate", "*"]}),
+            json!({"id": "s444444444444", "who": "agent", "subject": "g", "says": "Work on a row.", "commands": ["registry publish", "*"]}),
         ];
         let st = Steps {
             cited: Some("s444444444444"),
@@ -2228,9 +2207,9 @@ mod tests {
         let w = Decision::Run { writes: true };
         assert_eq!(decide_step(w.clone(), "picture", &st), w);
         let land = Decision::NeedsYes(Ask::Publish);
-        assert_eq!(decide_step(land.clone(), "model gate", &st), land);
+        assert_eq!(decide_step(land.clone(), "registry publish", &st), land);
         assert!(matches!(
-            decide_step(land, "registry publish", &st),
+            decide_step(land, "tool release", &st),
             Decision::Refused(_)
         ));
     }
@@ -2285,9 +2264,13 @@ mod tests {
             decide_step(w.clone(), "corpus import", &st(Some("s999999999999"))),
             Decision::Refused(r) if r.contains("isn't open now")
         ));
-        // A landing needs its step too; a live worker's step still counts.
+        // A publish needs its step too; a live worker's step still counts.
         assert!(matches!(
-            decide_step(Decision::Run { writes: true }, "model gate", &st(None)),
+            decide_step(
+                Decision::NeedsYes(Ask::Publish),
+                "registry publish",
+                &st(None)
+            ),
             Decision::Refused(_)
         ));
         assert_eq!(
@@ -2316,7 +2299,7 @@ mod tests {
             json!({"id": "s111111111111", "who": "agent", "subject": "g", "says": "Add.", "commands": ["corpus import"]}),
         ];
         let held = [
-            json!({"id": "s333333333333", "who": "agent", "subject": "h", "says": "Fix.", "commands": ["mechanic say", "model gate"]}),
+            json!({"id": "s333333333333", "who": "agent", "subject": "h", "says": "Fix.", "commands": ["mechanic say", "registry publish"]}),
         ];
         let st = |cited| Steps {
             cited,
@@ -2335,7 +2318,7 @@ mod tests {
             w
         );
         assert!(matches!(
-            decide_step(Decision::NeedsYes(Ask::Publish), "model gate", &st(Some("s333333333333"))),
+            decide_step(Decision::NeedsYes(Ask::Publish), "registry publish", &st(Some("s333333333333"))),
             Decision::Refused(r) if r.contains("Nothing spends or publishes")
         ));
     }

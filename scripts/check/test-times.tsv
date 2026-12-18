@@ -13,7 +13,7 @@ gp-cli.gp	282.6
 doctests	261.3
 gp-cli.validate	227.4
 gp-cli.model_static	221.4
-gp-cli.gate_mosshop	53.8
+gp-cli.mosshop_level_lift	20.0
 gp-cli.detectors	34.2
 gp-cli.watch	32.4
 gp-capture	31.9

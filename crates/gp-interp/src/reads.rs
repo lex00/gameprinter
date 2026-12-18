@@ -2,7 +2,7 @@
 //! counters and cameras of the spec it read, and which `ext` hooks it
 //! called, from what `gp_sim::reads` noted by index. A clip's score keeps
 //! it, so a scorer can tell which clips a change to the model or a hook
-//! can move (docs/gate.md, "Affected clips").
+//! can move (docs/landing.md, "Affected clips").
 
 use std::collections::{BTreeMap, BTreeSet};
 

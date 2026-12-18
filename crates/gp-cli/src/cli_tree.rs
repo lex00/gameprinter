@@ -213,18 +213,18 @@ mod tests {
                 .find(|c| c["path"] == p)
                 .unwrap_or_else(|| panic!("{p} is in the tree"))
         };
-        let gate = find("model gate");
-        let args = gate["args"].as_array().unwrap();
+        let check = find("clip check");
+        let args = check["args"].as_array().unwrap();
         let arg = |n: &str| {
             args.iter()
                 .find(|a| a["name"] == n)
-                .unwrap_or_else(|| panic!("model gate has {n}"))
+                .unwrap_or_else(|| panic!("clip check has {n}"))
         };
-        assert_eq!(arg("dry-run")["kind"], "switch");
+        assert_eq!(arg("accept")["kind"], "switch");
         assert_eq!(arg("game")["position"], 1);
         assert_eq!(arg("game")["required"], true);
-        assert_eq!(arg("patch")["kind"], "value");
-        assert_eq!(arg("dry-run")["default"], json!([]));
+        assert_eq!(arg("since")["kind"], "value");
+        assert_eq!(arg("accept")["default"], json!([]));
         // A command's own --version isn't taken for clap's.
         let publish = find("registry publish");
         assert!(

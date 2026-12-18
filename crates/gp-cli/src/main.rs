@@ -25,7 +25,6 @@ mod build_folders;
 mod builds;
 mod bundle;
 mod capture;
-mod card_check;
 mod catalog;
 mod chrome;
 mod chunks;
@@ -74,12 +73,7 @@ mod game_new;
 mod game_share;
 mod gaps;
 mod gaps_arcade;
-mod gate;
-mod gate_append;
-mod gate_copy;
-mod gate_hold;
-mod gate_lfs;
-mod gate_queue;
+mod git;
 mod github_checks;
 mod harvest;
 mod hints;
@@ -94,6 +88,7 @@ mod journeys;
 mod labels;
 mod labels_propose;
 mod ladder;
+mod land;
 mod laya;
 mod leads;
 mod level_edit;
@@ -356,7 +351,7 @@ enum Cmd {
     },
     /// What capture has found so far for each game: one row per game.
     Scorecard(scorecard::ScorecardArgs),
-    /// One record of what the tools found in a game, and the gate that
+    /// One record of what the tools found in a game, and the check that
     /// turns a finding into evidence.
     Findings {
         #[command(subcommand)]
@@ -929,9 +924,6 @@ enum ModelCmd {
         #[arg(long, value_name = "DIR")]
         root: Option<PathBuf>,
     },
-    /// Hold a patch to a game in the games repo to its corpus: PASS or FAIL,
-    /// and what passes lands.
-    Gate(gate::GateArgs),
     /// A model's mechanic catalog: every mechanic it uses, from the record
     /// the simulation's components and the model's hooks declare (system,
     /// parameters with types, units and ranges, reads and writes, events,
@@ -1687,7 +1679,6 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
             ModelCmd::Diff { a, b } => model_w9::diff(a, b),
             ModelCmd::Mutants { dir, out } => mutants::cli(dir, out.as_deref()),
             ModelCmd::Schema { which } => schemas::print(*which),
-            ModelCmd::Gate(a) => gate::kept_yes(gate::run(a, &gp_evidence::Paths::from_env()?)),
             ModelCmd::Mechanics(a) => mechanics::run(a, &gp_evidence::Paths::from_env()?),
             ModelCmd::Static(a) => model_static::run(a, &gp_evidence::Paths::from_env()?),
             ModelCmd::Refine(a) => refine::run(a, &gp_evidence::Paths::from_env()?),
@@ -2060,7 +2051,7 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
                 let paths = gp_evidence::Paths::from_env()?;
                 let game_roms = *game_roms || *need_roms;
                 let mut o = match baseline {
-                    None => package::kept::scan_keeping(dir, rom, wasm, &paths, game_roms)?,
+                    None => package::scan::run_with(dir, rom, wasm, &paths, game_roms)?,
                     Some(b) => package::scan::run_against(dir, rom, wasm, b, &paths, game_roms)?,
                 };
                 if *need_roms {

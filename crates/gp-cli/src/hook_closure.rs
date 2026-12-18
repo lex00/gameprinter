@@ -1,6 +1,6 @@
 // Each hook's code, as a hash: the items of its hook crate that the hook
 // can reach, so a change to a hook crate names the hooks it can move
-// (docs/gate.md, "Affected clips"). In game-printer build.rs included this
+// (docs/landing.md, "Affected clips"). In game-printer build.rs included this
 // file to hash every template's hook crate into the gp binary; in
 // gameprinter a game's hook crate is its package's ext/, outside gp's
 // build, so affected.rs reads it with this at run time. It uses std, syn,

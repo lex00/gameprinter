@@ -115,7 +115,7 @@ impl Template {
             })
             .map(|l| {
                 format!(
-                    ". It is a ROM the template loads only to play ([[loads]] {}): nothing scores, gates, records clips on or derives from it",
+                    ". It is a ROM the template loads only to play ([[loads]] {}): nothing scores, records clips on or derives from it",
                     l.get("source").and_then(|v| v.as_str()).unwrap_or("")
                 )
             })

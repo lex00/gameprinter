@@ -2,7 +2,7 @@
 //! (docs/theme-publishing.md): a theme version as a package
 //! (gp_package, docs/theme-packages.md), checked, signed, kept in the local
 //! store, copied to the mirrors and listed in its game's themes index,
-//! `themes/index/<game>.toml`, through the gate. A game is a template's
+//! `themes/index/<game>.toml`, as a commit. A game is a template's
 //! `template.game` (two versions of one game, each its own template, are
 //! both that game), else its id.
 //!
@@ -71,14 +71,11 @@ pub struct PublishArgs {
     /// themes/index/<game>.toml).
     #[arg(long, value_name = "FILE")]
     pub index: Option<PathBuf>,
-    /// The template whose gate lands the index change (default: the game
-    /// the games checkout's page.toml names).
+    /// Write the index file in place and commit nothing (for a fork's own
+    /// index, or a test's). Without it the index change lands as a commit
+    /// of the index file alone in its repo.
     #[arg(long)]
-    pub gate: Option<PathBuf>,
-    /// Write the index file in place instead of landing it through the
-    /// gate (for a fork's own index, or a test's).
-    #[arg(long)]
-    pub no_gate: bool,
+    pub no_commit: bool,
     /// Keep the package in the local store only: copy nothing to the
     /// mirrors and leave the index as it is.
     #[arg(long)]
@@ -113,14 +110,11 @@ pub struct RecheckArgs {
     /// The index file (default: the repo's themes/index/<game>.toml).
     #[arg(long, value_name = "FILE")]
     pub index: Option<PathBuf>,
-    /// The template whose gate lands the index change (default: the game
-    /// the games checkout's page.toml names).
+    /// Write the index file in place and commit nothing (for a fork's own
+    /// index, or a test's). Without it the index change lands as a commit
+    /// of the index file alone in its repo.
     #[arg(long)]
-    pub gate: Option<PathBuf>,
-    /// Write the index file in place instead of landing it through the
-    /// gate (for a fork's own index, or a test's).
-    #[arg(long)]
-    pub no_gate: bool,
+    pub no_commit: bool,
     /// Run the checks and print the index line it would write, and stop:
     /// nothing goes to the index or the mirrors.
     #[arg(long)]
@@ -135,7 +129,7 @@ pub struct RecheckArgs {
     /// and exits 1; the page still offers the theme and says why. A
     /// recheck that couldn't run records nothing. Example: --registry
     /// git:$HOME/gp-registry
-    #[arg(long, value_name = "TARGET", conflicts_with_all = ["model", "assets", "index", "no_gate"])]
+    #[arg(long, value_name = "TARGET", conflicts_with_all = ["model", "assets", "index", "no_commit"])]
     pub registry: Option<String>,
     /// With --registry: the registry's signing private key file, for a
     /// registry whose list files are signed. Example: --key ~/.ssh/gp-signing
@@ -822,62 +816,45 @@ fn checks_text(model: &str, record: &Value) -> String {
     )
 }
 
-/// Lands a game's new index text: in place with `no_gate`, else as a
-/// patch through the gate of the template `gate`; then, once it has
-/// landed, its copy on each writable mirror. Whether it landed, and a
-/// line saying how.
+/// Lands a game's new index text: in place with `no_commit`, else written
+/// and committed in its repo as a commit of the index file alone (a
+/// commit lands it; GitHub issue 195); then, once it has landed, its copy
+/// on each writable mirror. Whether it landed, and a line saying how.
 #[allow(clippy::too_many_arguments)]
 fn land_index(
     repo: &Path,
     ipath: &Path,
     new_index: &str,
-    (no_gate, gate): (bool, Option<&Path>),
+    no_commit: bool,
     msg: &str,
-    work: &Path,
-    tag: &str,
     (game, mirrors, home): (&str, &[&Mirror], &Path),
 ) -> Result<(bool, String)> {
-    let (landed, line) = if no_gate {
-        if let Some(d) = ipath.parent() {
-            fs::create_dir_all(d)?;
-        }
+    if let Some(d) = ipath.parent() {
+        fs::create_dir_all(d)?;
+    }
+    let (landed, line) = if no_commit {
         fs::write(ipath, new_index)?;
         (true, format!("index {} written", ipath.display()))
     } else {
         let rel = ipath
             .strip_prefix(repo)
-            .context("the index given with --index is outside the repo: pass --no-gate")?;
-        let old = fs::read_to_string(ipath).unwrap_or_default();
-        let patch = whole_file_patch(&rel.to_string_lossy(), &old, new_index);
-        let pfile = work.join(format!("index-{tag}.patch"));
-        fs::write(&pfile, patch)?;
-        let gate = match gate {
-            Some(g) => g.to_owned(),
-            None => crate::theme_template::games_root()
-                .and_then(|g| crate::theme_template::page_game(&g))
-                .map(PathBuf::from)
-                .context(
-                    "no --gate: give the template whose gate lands the index change, or a games checkout whose page.toml names a game (game = \"FOLDER\")",
-                )?,
-        };
-        let exe = std::env::current_exe()?;
-        let g = Command::new(exe)
-            .current_dir(repo)
-            .args(["model", "gate"])
-            .arg(&gate)
-            .arg("--patch")
-            .arg(&pfile)
-            .arg("-m")
-            .arg(msg)
-            .output()
-            .context("running the gate")?;
-        let gout = String::from_utf8_lossy(&g.stdout);
-        let last = gout
-            .lines()
-            .rev()
-            .find(|l| l.contains("PASS") || l.contains("FAIL"))
-            .unwrap_or("");
-        (g.status.success(), format!("gate: {last}"))
+            .context("the index given with --index is outside the repo: pass --no-commit")?
+            .to_string_lossy()
+            .into_owned();
+        fs::write(ipath, new_index)?;
+        crate::git::git(repo, &["add", "--", &rel])?;
+        let staged = crate::git::git(repo, &["diff", "--cached", "--name-only", "--", &rel])?;
+        if staged.is_empty() {
+            (true, format!("index {rel} already says it"))
+        } else {
+            match crate::git::git(repo, &["commit", "-q", "-m", msg, "--", &rel]) {
+                Ok(_) => {
+                    let c = crate::git::git(repo, &["rev-parse", "--short", "HEAD"])?;
+                    (true, format!("index {rel} committed as {c}"))
+                }
+                Err(e) => (false, format!("index {rel} not committed: {e:#}")),
+            }
+        }
     };
     if landed {
         for mi in mirrors {
@@ -1292,7 +1269,7 @@ pub(crate) fn publish(a: &PublishArgs, paths: &Paths, rec: &mut RunRecorder) -> 
     let sig = sign(&key, &store.path(&package_key(&id)))?;
     let allowed = allowed_signers(&paths.home, &repo);
     verify(&allowed, &signer, &sig, m.write().as_bytes()).with_context(|| {
-        format!("only maintainers sign: a maintainer adds `{signer} namespaces=\"{NAMESPACE}\" <public key>` to {ALLOWED_SIGNERS} through the gate")
+        format!("only maintainers sign: a maintainer adds `{signer} namespaces=\"{NAMESPACE}\" <public key>` to {ALLOWED_SIGNERS} with a commit")
     })?;
     store
         .put(&signature_key(&id), &sig)
@@ -1350,10 +1327,8 @@ pub(crate) fn publish(a: &PublishArgs, paths: &Paths, rec: &mut RunRecorder) -> 
         &repo,
         &ipath,
         &new_index,
-        (a.no_gate, a.gate.as_deref()),
+        a.no_commit,
         &msg,
-        &work,
-        &id[..12],
         (&game, &writable, &paths.home),
     )?;
     let _ = writeln!(text, "{line}");
@@ -1363,7 +1338,7 @@ pub(crate) fn publish(a: &PublishArgs, paths: &Paths, rec: &mut RunRecorder) -> 
         if landed {
             "published"
         } else {
-            "not listed (the gate didn't pass)"
+            "not listed (the index change didn't land)"
         },
         th.id,
     );
@@ -1722,20 +1697,12 @@ pub(crate) fn recheck(a: &RecheckArgs, paths: &Paths, rec: &mut RunRecorder) -> 
         added.join(", "),
         &e.package[..12.min(e.package.len())]
     );
-    let tag = format!(
-        "recheck-{}",
-        gp_package::hash(new_index.as_bytes())
-            .get(..12)
-            .unwrap_or_default()
-    );
     let (landed, l) = land_index(
         &repo,
         &ipath,
         &new_index,
-        (a.no_gate, a.gate.as_deref()),
+        a.no_commit,
         &msg,
-        &work,
-        &tag,
         (&game, &writable, &paths.home),
     )?;
     let _ = writeln!(text, "{l}");
@@ -1745,7 +1712,7 @@ pub(crate) fn recheck(a: &RecheckArgs, paths: &Paths, rec: &mut RunRecorder) -> 
         if landed {
             format!("added {}", added.join(", "))
         } else {
-            "nothing added (the gate didn't pass)".to_owned()
+            "nothing added (the index change didn't land)".to_owned()
         },
         e.id
     );
@@ -1821,34 +1788,6 @@ fn entry_json(e: &Entry) -> Value {
         "preview": e.preview, "signer": e.signer, "originality": e.originality,
         "readability": e.readability, "geometry": e.geometry, "size": e.size,
     })
-}
-
-/// A patch that replaces a file's whole text, for `git apply`.
-pub(crate) fn whole_file_patch(rel: &str, old: &str, new: &str) -> String {
-    let lines = |s: &str| s.lines().map(str::to_owned).collect::<Vec<_>>();
-    let (o, n) = (lines(old), lines(new));
-    let mut p = format!("diff --git a/{rel} b/{rel}\n");
-    if o.is_empty() {
-        p.push_str("new file mode 100644\n--- /dev/null\n");
-    } else {
-        let _ = writeln!(p, "--- a/{rel}");
-    }
-    let _ = writeln!(p, "+++ b/{rel}");
-    let range = |len: usize| {
-        if len == 0 {
-            "0,0".to_owned()
-        } else {
-            format!("1,{len}")
-        }
-    };
-    let _ = writeln!(p, "@@ -{} +{} @@", range(o.len()), range(n.len()));
-    for l in &o {
-        let _ = writeln!(p, "-{l}");
-    }
-    for l in &n {
-        let _ = writeln!(p, "+{l}");
-    }
-    p
 }
 
 /// Gets a key from the local store, else from the first mirror that has
@@ -2113,37 +2052,5 @@ mod tests {
         f.insert("theme/rom.txt".to_owned(), b"NES\x1a....".to_vec());
         let p = scan(&f);
         assert_eq!(p.len(), 4, "{p:?}");
-    }
-
-    #[test]
-    fn a_whole_file_patch_applies() {
-        let d = tempfile::tempdir().unwrap();
-        let g = |args: &[&str]| {
-            let o = Command::new("git")
-                .current_dir(d.path())
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                o.status.success(),
-                "{args:?}: {}",
-                String::from_utf8_lossy(&o.stderr)
-            );
-        };
-        g(&["init", "-q"]);
-        let new = whole_file_patch("themes/index/x.toml", "", "a\nb\n");
-        fs::write(d.path().join("p1"), &new).unwrap();
-        g(&["apply", "p1"]);
-        assert_eq!(
-            fs::read_to_string(d.path().join("themes/index/x.toml")).unwrap(),
-            "a\nb\n"
-        );
-        let changed = whole_file_patch("themes/index/x.toml", "a\nb\n", "a\nc\nd\n");
-        fs::write(d.path().join("p2"), &changed).unwrap();
-        g(&["apply", "p2"]);
-        assert_eq!(
-            fs::read_to_string(d.path().join("themes/index/x.toml")).unwrap(),
-            "a\nc\nd\n"
-        );
     }
 }

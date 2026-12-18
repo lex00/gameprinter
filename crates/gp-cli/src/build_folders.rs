@@ -203,7 +203,7 @@ pub(crate) fn known(home: &Path, checkout: Option<&Path>, gate_home: Option<&Pat
     }
     if let Some(g) = gate_home {
         for b in crate::builds::gate_folders(g) {
-            add(b, "the gate's build");
+            add(b, "a build of the retired landing home");
         }
     }
     for (path, what) in leftover_places(home) {
@@ -287,7 +287,12 @@ pub(crate) fn leftovers(
                 .map(crate::builds::gate_folders)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|p| (p, "the gate's build, which nothing builds in")),
+                .map(|p| {
+                    (
+                        p,
+                        "a build of the retired landing home, which nothing builds in",
+                    )
+                }),
         )
         .filter(|(p, _)| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) && old(p))
         .filter(|(p, _)| held_cargo_lock(p).is_none())
@@ -724,7 +729,7 @@ pub(crate) fn health(
         )
     };
     Some(Err(format!(
-        "{}, under the floor of {} (disk_floor_gb in loop.toml, gp loop set --disk-floor). {list}. gp loop trees clean lists the target folders of worktrees nothing uses, with sizes, and --write removes them; gp loop clean clears ended workers' builds, old regenerate folders, module kits and score cache files older than a day, the worktrees of workers that ended over 6 hours ago and the object files later builds replaced in the checkout's target (--gate also the gate's builds).",
+        "{}, under the floor of {} (disk_floor_gb in loop.toml, gp loop set --disk-floor). {list}. gp loop trees clean lists the target folders of worktrees nothing uses, with sizes, and --write removes them; gp loop clean clears ended workers' builds, old regenerate folders, module kits and score cache files older than a day, the worktrees of workers that ended over 6 hours ago and the object files later builds replaced in the checkout's target (--retired also the retired landing home's builds).",
         capital(
             &low.iter()
                 .map(|(n, v)| format!("{} has {} free", named(n, v), gb(v.free)))
@@ -1324,7 +1329,7 @@ mod tests {
             {"path": "/c/target", "what": "the checkout's target", "bytes": 80u64 << 30, "size": "80.0 GB", "last_ms": now - 3_600_000, "leftover": false},
             {"path": "/h/work/release-main/target", "what": "the old release checkout's target", "bytes": 33u64 << 30, "size": "33.0 GB", "last_ms": now - 12 * 86_400_000, "leftover": true},
             {"path": "/h/small", "what": "a loop worker's build", "bytes": 1u64 << 30, "size": "1.0 GB", "last_ms": now, "leftover": false},
-            {"path": "/h/huge", "what": "the gate's build", "bytes": null, "size": "over 120 s, not measured", "last_ms": null, "leftover": false},
+            {"path": "/h/huge", "what": "a build of the retired landing home", "bytes": null, "size": "over 120 s, not measured", "last_ms": null, "leftover": false},
         ]});
         fs::write(&f, v.to_string()).unwrap();
         let l = big_folders_line(home, now).unwrap();
@@ -1451,7 +1456,7 @@ mod tests {
         assert_eq!(
             p,
             format!(
-                "The home's and the checkout's disk (/) has 9.0 GB free, under the floor of 50.0 GB (disk_floor_gb in loop.toml, gp loop set --disk-floor). The largest build folders gp knows: {} 0.0 GB (an agent worktree's target), {} 0.0 GB (a loop worker's build), {} 0.0 GB (the checkout's target), {} 0.0 GB (the gate's build), {} 0.0 GB (the gate's build); and 3 more. gp loop trees clean lists the target folders of worktrees nothing uses, with sizes, and --write removes them; gp loop clean clears ended workers' builds, old regenerate folders, module kits and score cache files older than a day, the worktrees of workers that ended over 6 hours ago and the object files later builds replaced in the checkout's target (--gate also the gate's builds).",
+                "The home's and the checkout's disk (/) has 9.0 GB free, under the floor of 50.0 GB (disk_floor_gb in loop.toml, gp loop set --disk-floor). The largest build folders gp knows: {} 0.0 GB (an agent worktree's target), {} 0.0 GB (a loop worker's build), {} 0.0 GB (the checkout's target), {} 0.0 GB (a build of the retired landing home), {} 0.0 GB (a build of the retired landing home); and 3 more. gp loop trees clean lists the target folders of worktrees nothing uses, with sizes, and --write removes them; gp loop clean clears ended workers' builds, old regenerate folders, module kits and score cache files older than a day, the worktrees of workers that ended over 6 hours ago and the object files later builds replaced in the checkout's target (--retired also the retired landing home's builds).",
                 d(agent_trees(&co).join("a/target")),
                 d(crate::builds::target_root(&home).join("loop-s00000000ee02")),
                 d(co.join("target")),

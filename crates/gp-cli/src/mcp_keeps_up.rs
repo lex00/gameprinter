@@ -279,7 +279,7 @@ mod tests {
         assert!(unknown_commands("run gp mechanic wait GAME, then gp loop health").is_empty());
         assert!(unknown_commands("the gp this server runs, with gp serve's runner").is_empty());
         assert!(unknown_commands("gp_run runs reads; gp_run mechanic queue with game").is_empty());
-        assert!(unknown_commands("gp model gate GAME --patch FILE -m MESSAGE.").is_empty());
+        assert!(unknown_commands("gp clip check GAME --since main.").is_empty());
         assert!(unknown_commands("the shape of the `gp element` output").is_empty());
         assert!(unknown_commands("`gp element inputs --json`'s `bytes`").is_empty());
         assert_eq!(
@@ -292,8 +292,8 @@ mod tests {
             ["gp mechanic qeue"]
         );
         assert_eq!(
-            unknown_commands("gp model gate --pach FILE"),
-            ["gp model gate --pach"]
+            unknown_commands("gp clip check --snice main"),
+            ["gp clip check --snice"]
         );
     }
 

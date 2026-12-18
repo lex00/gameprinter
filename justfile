@@ -28,7 +28,7 @@ setup:
     mkdir -p {{quote(gp_home / "bin" / "locked")}}
     install -m 755 scripts/cargo/locked.py {{quote(gp_home / "bin" / "locked" / "cargo")}}
 
-# Publishes this checkout's gp, optimized, at $GP_HOME/bin/gp (docs/gate.md,
+# Publishes this checkout's gp, optimized, at $GP_HOME/bin/gp (docs/landing.md,
 # "A commit lands it": a change to gp is published from its build).
 # The editor is built first: a gp is published only with its page's files
 # (mechanic/ and editor/dist) beside it.
@@ -337,9 +337,8 @@ test SHARD="":
         exit 1
     fi
     # Every crate the lock names, for any platform, in cargo's cache: the
-    # tests of gp-kit's make and of the model gate run cargo metadata and
-    # cargo vendor --offline, which read them all, where a build downloads
-    # only what it compiles. GitHub's tests job, with a cache of its own,
+    # tests of gp-kit's make run cargo metadata and cargo vendor --offline,
+    # which read them all, where a build downloads only what it compiles. GitHub's tests job, with a cache of its own,
     # had no fiat-crypto (trouble-github-s-check-of-gameprinter-fails-on-c77ece).
     # Reads no network when they are all there.
     cargo fetch --locked || exit

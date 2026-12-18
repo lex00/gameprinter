@@ -99,14 +99,14 @@ pub(crate) fn take(copy: &Path, into: &Path, only: &[String]) -> Result<Outcome>
     }
     let to = theme_of(into);
     let above = existing_above(&to).with_context(|| format!("no folder above {}", to.display()))?;
-    let top = crate::gate::git(above, &["rev-parse", "--show-toplevel"]).map_err(|_| {
+    let top = crate::git::git(above, &["rev-parse", "--show-toplevel"]).map_err(|_| {
         anyhow::anyhow!(
             "{} isn't in a git checkout: give the theme's folder in a games checkout or a worktree of one (GAME/themes/NAME)",
             into.display()
         )
     })?;
     let top = PathBuf::from(top);
-    let common = crate::gate::git(&top, &["rev-parse", "--git-common-dir"])?;
+    let common = crate::git::git(&top, &["rev-parse", "--git-common-dir"])?;
     let common = top.join(common);
     if only.is_empty() {
         bail!(
@@ -171,7 +171,7 @@ pub(crate) fn take(copy: &Path, into: &Path, only: &[String]) -> Result<Outcome>
     let rels: Vec<String> = read.iter().map(|(r, _)| repo_rel(r)).collect();
     let mut args = vec!["check-attr", "-z", "filter", "--"];
     args.extend(rels.iter().map(String::as_str));
-    let attrs = crate::gate::git(&top, &args)?;
+    let attrs = crate::git::git(&top, &args)?;
     let parts: Vec<&str> = attrs.split('\0').collect();
     let lfs_of = |path: &str| {
         parts
@@ -223,7 +223,7 @@ pub(crate) fn take(copy: &Path, into: &Path, only: &[String]) -> Result<Outcome>
     if !fresh.is_empty() {
         let mut args = vec!["add", "--intent-to-add", "--"];
         args.extend(fresh.iter().copied());
-        crate::gate::git(&top, &args)?;
+        crate::git::git(&top, &args)?;
     }
 
     let count = |s: &str| taken.iter().filter(|t| t.state == s).count();
@@ -256,7 +256,7 @@ pub(crate) fn take(copy: &Path, into: &Path, only: &[String]) -> Result<Outcome>
     }
     let _ = write!(
         text,
-        "\nNext: `git diff{} > FILE` in {} (the pictures show as their LFS pointers), then gp model gate GAME --patch FILE --dry-run.",
+        "\nNext: `git diff{} > FILE` in {} (the pictures show as their LFS pointers), then git apply --index FILE and git commit in the games checkout, and gp clip check GAME --since HEAD~ there.",
         if not_lfs.is_empty() { "" } else { " --binary" },
         top.display()
     );
@@ -279,7 +279,7 @@ mod tests {
     use super::*;
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        crate::gate::git(dir, args).unwrap()
+        crate::git::git(dir, args).unwrap()
     }
 
     fn png(n: u8) -> Vec<u8> {

@@ -93,7 +93,7 @@ None yet (see Open).
 |---|---|
 | 1. Reachable | gp interp reach templates/mosshop: the goal reachable by the hero alone |
 | 2. The scenarios | gp host scenarios on a copy (templates/mosshop/AGENTS.md): a scenario that fails after the change names a behavior that moved |
-| 3. The ROM | A new level is templates/mosshop/level-data/level.toml (gp level edit on a copy writes the copy's), read by gp level with no build; the ROM is built from it with cc65 (scripts/mosshop/build.sh writes its rows as level.inc) and gate_mosshop holds the built ROM's lift to the file |
+| 3. The ROM | A new level is templates/mosshop/level-data/level.toml (gp level edit on a copy writes the copy's), read by gp level with no build; the ROM is built from it with cc65 (scripts/mosshop/build.sh writes its rows as level.inc) and the test mosshop_level_lift holds the built ROM's lift to the file |
 
 ## Open
 

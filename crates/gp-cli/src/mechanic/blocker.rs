@@ -47,7 +47,7 @@ pub(crate) const STOPPED: &str = "stopped";
 pub(crate) fn refused(kind: &str, card: Option<&str>, iterating: bool) -> Option<String> {
     match kind {
         "card" if card != Some("in play") => Some(format!(
-            "--blocker card parks the row on its card, and {}: nothing on the person's page waits for them. Raise the card first (its gate without dry_run), or park it --blocker later, or set it next",
+            "--blocker card parks the row on its card, and {}: nothing on the person's page waits for them. Raise the card first, or park it --blocker later, or set it next",
             match card {
                 None => "the row has no card".to_owned(),
                 Some(s) => format!("its newest card is no longer in play ({s})"),

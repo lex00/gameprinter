@@ -68,7 +68,7 @@ A module declares the `runtime-wit` and `sim-api` it was built for, and the host
 | Browser builds | `wasm32-unknown-unknown` cdylibs with a small hand-written ABI, no bindings generator |
 | The page | Plain HTML, CSS and JavaScript in `mechanic/` and `scripts/web/`; the editor in `editor/` is TypeScript, React and Vite |
 | Agent tools | An MCP server in `gp-mcp` |
-| Checks | `just check` on Moss Hop, which needs no ROM; the gates in [docs/gate.md](docs/gate.md) |
+| Checks | `just check` on Moss Hop, which needs no ROM; a game's play check after a commit, `gp clip check` ([docs/landing.md](docs/landing.md)) |
 | Licence | Apache-2.0 for the workspace |
 
 ## The crates
@@ -211,7 +211,7 @@ The emulator crates don't depend on the model, and the model crates (gp-model, g
 5. Clips: in `gp serve`'s CLIPS tab the person plays the original, records a mechanic's clips and hands them to the agent. Sessions are kept in `$GP_HOME/mechanics/GAME`. `gp corpus import` turns them into the corpus: `corpus.toml` and `inputs/`, presses only.
 6. The model is written and fitted: by hand and by agent in `model.toml`, `mapping.toml`, `fidelity.toml` and the `ext/` hook crate, with `gp model refine --lockstep`, `gp rule`, `gp solve` and `gp model questions` proposing numbers with evidence.
 7. Scoring: `gp corpus score` or `gp game score` makes each clip again from the ROM on gp-nes or gp-arcade, plays it through the model (gp-interp, or the module under gp-module), and compares the two each frame through the state mapping. The result is clips exact and a fidelity figure, with a score record.
-8. Landing: `gp model gate` takes a patch to a game, scores the corpus before and after, and lands it only if no clip got worse ([docs/gate.md](docs/gate.md)).
+8. Landing: a game's change lands as a commit, and `gp clip check GAME --since REV` holds the clips it can move to the scoreboard and plays the locked looks again ([docs/landing.md](docs/landing.md)).
 9. Publishing: `gp registry publish` puts the package, and its module, in a registry. The public page installs it from there and lifts the visitor's ROM in their browser.
 
 Sealed runs, kept under `$GP_HOME/sealed/GAME/`, measure the model on play no worker has seen; every reader goes through one guard that refuses them, and only `gp sealed score` scores one ([docs/sealed.md](docs/sealed.md)).
@@ -257,4 +257,4 @@ Moss Hop, the test game the tool owns, stays in this repo: its source in `games/
 
 `just check` builds gp, assembles Moss Hop with cc65, and runs formatting, clippy, the workspace tests, the CLI.md check, the baselines, the asset round trip, the model checks, the interpreter on Moss Hop, the browser players against their native replays (`play-web`, on Moss Hop; a game's arcade player is checked by the games repo's play-web-arcade recipe, run in the game's folder), the editor's tests, the mechanic page, web parity, the template check, the hook's self-test and the ROM guard's tests.
 
-A change to gp lands on `main` as a commit with the tests of the code it touches passing, and `just publish` puts its build at `$GP_HOME/bin`; GitHub runs `just check` (which holds Moss Hop, built from source with no ROM, to its baselines, the interpreter, web parity and the page's players) and the whole test suite after the push ([docs/gate.md](docs/gate.md), "A commit lands it"). `gp model gate` tests a game's patch on its corpus. Workers each have a worktree, an output folder and a target folder of their own ([docs/workers.md](docs/workers.md)).
+A change to gp lands on `main` as a commit with the tests of the code it touches passing, and `just publish` puts its build at `$GP_HOME/bin`; GitHub runs `just check` (which holds Moss Hop, built from source with no ROM, to its baselines, the interpreter, web parity and the page's players) and the whole test suite after the push ([docs/landing.md](docs/landing.md), "A commit lands it"). `gp clip check` holds a game's screens after its commit. Workers each have a worktree, an output folder and a target folder of their own ([docs/workers.md](docs/workers.md)).

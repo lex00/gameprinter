@@ -5,8 +5,8 @@
 # check and every push, and went unscanned until 2026-12-01 (GitHub issue
 # 85). Tests use made-up games
 # (rooftop, hilltop, made-up) and comments cite a quest-log row by its name
-# alone, never as GAME/ROW. Fails with each line that names one. gp tool
-# gate runs it first, right after the patch applies, before it builds. The ported games are
+# alone, never as GAME/ROW. Fails with each line that names one. just
+# check runs it. The ported games are
 # listed here; with GP_GAMES_DIR set, each folder of it holding a
 # model.toml is added. A name's hyphen also matches a space, an underscore
 # or nothing (donkey-kong, "Donkey Kong", donkey_kong, DonkeyKong).

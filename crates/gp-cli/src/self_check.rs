@@ -711,7 +711,7 @@ fn uses(paths: &Paths, src: Source<'_>, rust: Option<&str>, sandbox: bool) -> Ve
             Ok(o) => o.text.clone(),
             Err(e) => format!("{e:#}"),
         },
-        for_what: "gp game kit, which gp model gate runs first, and gp game build",
+        for_what: "gp game kit and gp game build",
         needed_by: vec![Game, Port],
     });
 

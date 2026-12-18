@@ -877,7 +877,7 @@ fn land_it_rows(q: &mut [Value], game: &str, m: &str) -> Result<Value> {
         bail!("{m} isn't in the quest log");
     };
     if !r["iterating"].is_string() {
-        bail!("{m} isn't marked iterating: its worker gates it when its work is ready");
+        bail!("{m} isn't marked iterating: its worker lands it when its work is ready");
     }
     let on: Vec<String> = r["iterating_on"]
         .as_array()
@@ -948,7 +948,7 @@ fn land_it_rows(q: &mut [Value], game: &str, m: &str) -> Result<Value> {
         o.insert(
             "note".into(),
             json!(format!(
-                "You pressed LAND IT: gate its work now as one patch{folders}{also}, dry run first, and raise one card for your YES. Don't cut it into pieces."
+                "You pressed LAND IT: commit its work now as one commit{folders}{also}; the runner lands it on main when the step ends, and the play check runs after it. Don't cut it into pieces."
             )),
         );
         o.insert(

@@ -123,7 +123,7 @@ impl LoopGp {
         let hex = commit.len() >= 7 && commit.bytes().all(|b| b.is_ascii_hexdigit());
         let known = |c: &str| {
             let obj = format!("{c}^{{commit}}");
-            crate::gate::git(tools, &["cat-file", "-e", &obj]).is_ok()
+            crate::git::git(tools, &["cat-file", "-e", &obj]).is_ok()
         };
         (hex && known(commit)).then(|| Self {
             tools: tools.to_path_buf(),
@@ -136,7 +136,7 @@ impl LoopGp {
     /// gameprinter hasn't (a game's landing) or one this gp's commit holds.
     fn has(&self, c: &str) -> bool {
         let obj = format!("{c}^{{commit}}");
-        let tools = |args: &[&str]| crate::gate::git(&self.tools, args).is_ok();
+        let tools = |args: &[&str]| crate::git::git(&self.tools, args).is_ok();
         !tools(&["cat-file", "-e", &obj])
             || tools(&["merge-base", "--is-ancestor", c, &self.commit])
     }
@@ -425,7 +425,7 @@ mod tests {
         let h = h.path();
         let tools = tempfile::tempdir().unwrap();
         let t = tools.path();
-        let git = |args: &[&str]| crate::gate::git(t, args).unwrap();
+        let git = |args: &[&str]| crate::git::git(t, args).unwrap();
         git(&["init", "-q"]);
         let commit = |m: &str| {
             let args = ["-c", "user.name=t", "-c", "user.email=t@t", "commit"];

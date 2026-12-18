@@ -41,7 +41,7 @@ Four were folded into the command that already does their job, with that command
 |---|---|
 | `gp capture fidelity RUN` | `gp corpus score games/RUN --run RUN`: every clip made again from the ROM and played through the model, with the fidelity line and record |
 | `gp capture regenerate --template DIR --run RUN` | `gp corpus score DIR --run RUN` |
-| `gp capture impact RUN --reuse FILE` | `gp corpus score games/RUN --run RUN --reuse FILE --impact`: what changed since that score and the clips it would score again ([gate.md](gate.md), "Affected clips"), scoring none. game-printer's took two git revisions of gp's own code; a score's fingerprint now says what changed |
+| `gp capture impact RUN --reuse FILE` | `gp corpus score games/RUN --run RUN --reuse FILE --impact`: what changed since that score and the clips it would score again ([landing.md](landing.md), "Affected clips"), scoring none. game-printer's took two git revisions of gp's own code; a score's fingerprint now says what changed |
 | `gp capture verify RUN` | `gp corpus verify games/RUN --run RUN` |
 
 ## Capture runs

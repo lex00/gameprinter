@@ -1109,31 +1109,20 @@ pub(crate) fn new_patch(dir: &std::path::Path, what: &str) -> PathBuf {
     patch
 }
 
-/// The command that lands `patch` in the games repo. The game is named
-/// by its whole folder, since the gate finds GAME from the folder it is
-/// run in.
-pub(crate) fn gate_line(
-    game_dir: &std::path::Path,
-    patch: &std::path::Path,
-    message: &str,
-) -> String {
-    format!(
-        "gp model gate {} --patch {} -m {}",
-        quoted(&game_dir.to_string_lossy()),
-        quoted(&patch.to_string_lossy()),
+/// The command that lands the change to `files` (paths from the top of
+/// the games checkout `root`) as a commit there (a commit lands it;
+/// GitHub issue 195).
+pub(crate) fn commit_line(root: &std::path::Path, files: &[String], message: &str) -> String {
+    let mut line = format!(
+        "git -C {} commit -m {} --",
+        quoted(&root.to_string_lossy()),
         quoted(message)
-    )
-}
-
-/// The game's folder a theme's pose run is in: GAME of
-/// GAME/themes/THEME-src/pose-run, whole.
-pub(crate) fn game_dir_of(source_run: &std::path::Path) -> PathBuf {
-    let d = source_run
-        .ancestors()
-        .nth(3)
-        .unwrap_or(source_run)
-        .to_path_buf();
-    d.canonicalize().unwrap_or(d)
+    );
+    for f in files {
+        line.push(' ');
+        line.push_str(&quoted(f));
+    }
+    line
 }
 
 /// Where a command that writes approved poses' records works.
@@ -1328,7 +1317,7 @@ fn landed(
     }
     // The landing: the records are files of the games repo.
     let files: Vec<PathBuf> = cells.iter().map(|c| pose::record_path(&p.run, c)).collect();
-    let Ok(root) = crate::gate::git(&p.run, &["rev-parse", "--show-toplevel"]) else {
+    let Ok(root) = crate::git::git(&p.run, &["rev-parse", "--show-toplevel"]) else {
         l.text
             .push_str("the theme's source is in no git checkout, so there is nothing to land\n");
         return Ok(l);
@@ -1359,7 +1348,7 @@ fn landed(
     // The files the patch changes, which are the ones to take back out.
     let mut names = vec!["diff", "--name-only", "--no-ext-diff", "HEAD", "--"];
     names.extend(rels.iter().map(String::as_str));
-    let changed: Vec<String> = crate::gate::git(&root, &names)
+    let changed: Vec<String> = crate::git::git(&root, &names)
         .unwrap_or_default()
         .lines()
         .map(|n| n.trim().to_owned())
@@ -1387,17 +1376,11 @@ fn landed(
             )
         }
     );
-    let mut back = format!("git -C {} checkout --", quoted(&root.to_string_lossy()));
-    for r in &changed {
-        back.push(' ');
-        back.push_str(&quoted(r));
-    }
-    l.next = vec![back, gate_line(&game_dir_of(&p.run), &patch, &message)];
+    l.next = vec![commit_line(&root, &changed, &message)];
     l.text.push_str(&format!(
-        "the patch of it, against the checkout's HEAD: {}\nnext, to land it in the games repo, in this order:\n  {}\n  {}\nThe first command takes the change out of your checkout, because the gate will not land a patch on a checkout that holds its own uncommitted change to the same file. The landing brings it back. Until it lands, the theme's source says what it said before.\n",
+        "the patch of it, against the checkout's HEAD: {}\nnext, to land it in the games repo, commit it:\n  {}\nThen gp clip check GAME --since HEAD~ there holds the game's screens to its scoreboard; these records change no picture the game draws.\n",
         patch.display(),
         l.next[0],
-        l.next[1]
     ));
     l.patch = Some(patch);
     Ok(l)
@@ -1619,12 +1602,12 @@ fn move_run(
         };
         let dir = s.parent()?;
         let name = s.file_name()?.to_str()?;
-        let changed = crate::gate::git(dir, &["status", "--porcelain", "--", name])
+        let changed = crate::git::git(dir, &["status", "--porcelain", "--", name])
             .is_ok_and(|o| !o.trim().is_empty());
         let src_time = if changed {
             mtime(&s)
         } else {
-            crate::gate::git(dir, &["log", "-1", "--format=%ct", "--", name])
+            crate::git::git(dir, &["log", "-1", "--format=%ct", "--", name])
                 .ok()
                 .and_then(|o| o.trim().parse::<u64>().ok())
                 .or_else(|| mtime(&s))
@@ -3156,27 +3139,20 @@ mod tests {
             .iter()
             .map(|n| n.as_str().unwrap())
             .collect();
+        assert_eq!(next.len(), 1, "{next:?}");
         assert!(
             next[0].starts_with("git -C ")
-                && next[0].ends_with(" checkout -- agame/themes/alook-src/pose-run/poses/R02.toml"),
-            "{next:?}"
-        );
-        assert!(
-            next[1].starts_with(&format!(
-                "gp model gate {} --patch {} -m '",
-                games.canonicalize().unwrap().join("agame").display(),
-                patch.display()
-            )),
+                && next[0].contains(" commit -m ")
+                && next[0].ends_with(" -- agame/themes/alook-src/pose-run/poses/R02.toml"),
             "{next:?}"
         );
         assert!(
             o.text.contains(&format!(
-                "1 pose's decision written\nwritten in the theme's source, {}\nand the same in the home's run folder, {}: R02\nthe patch of it, against the checkout's HEAD: {}\nnext, to land it in the games repo, in this order:\n  {}\n  {}\n",
+                "1 pose's decision written\nwritten in the theme's source, {}\nand the same in the home's run folder, {}: R02\nthe patch of it, against the checkout's HEAD: {}\nnext, to land it in the games repo, commit it:\n  {}\n",
                 src_run.join("poses").display(),
                 home.display(),
                 patch.display(),
                 next[0],
-                next[1]
             )),
             "{}",
             o.text

@@ -4,7 +4,7 @@
 //! version only for a note that says `breaking:`, regenerates schema/,
 //! writes the notes into the ROADMAP and the change log, and runs `gp
 //! model check` on the games. It never merges into main: in gameprinter
-//! the branch lands by a merge (docs/gate.md, "A commit lands it"). Changed from
+//! the branch lands by a merge (docs/landing.md, "A commit lands it"). Changed from
 //! game-printer: the schema comes from `gp self schemas` (was `gp docs
 //! schemas`), the model check runs on the games of the games checkout
 //! (was templates/), and `--check` runs `just check` on the branch (was

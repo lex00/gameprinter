@@ -14,14 +14,14 @@
 //!   BRANCH doesn't hold (a commit on main while it is in progress) is a
 //!   problem ([`health_line`]).
 //!
-//! BRANCH goes into main as any change does, by a commit (docs/gate.md,
+//! BRANCH goes into main as any change does, by a commit (docs/landing.md,
 //! "A commit lands it"), and `gp loop set --in-progress ""` clears it.
 
 use std::path::Path;
 
 use anyhow::{Result, bail};
 
-use crate::gate::git;
+use crate::git::git;
 
 /// The branch everything lands on when no work is in progress.
 pub(crate) const MAIN: &str = "main";
@@ -186,7 +186,7 @@ mod tests {
         assert_eq!(git(&repo, &["rev-parse", "batch"]).unwrap(), base);
         assert_eq!(onto(&home, &repo, "other").unwrap(), "other");
         let landed = commit(&repo, "work.txt", "work");
-        crate::gate::land(&repo, "batch", &base, &landed).unwrap();
+        crate::git::land(&repo, "batch", &base, &landed).unwrap();
         assert_eq!(git(&repo, &["rev-parse", MAIN]).unwrap(), base);
         assert!(
             health_line(&home, Some(&repo))

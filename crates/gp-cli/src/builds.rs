@@ -288,7 +288,7 @@ pub(crate) fn ended_worktrees_after(
 /// Whether worktree `tree` is one of gameprinter's (it has crates/gp-cli)
 /// whose HEAD holds commits that neither main nor the home's in-progress
 /// branch (crate::in_progress) holds: a tools worker's change, which
-/// lands as a commit on its branch (docs/gate.md, "A commit lands it") and
+/// lands as a commit on its branch (docs/landing.md, "A commit lands it") and
 /// is not merged yet. Removing the tree would delete its branch with it.
 /// False when git can't say.
 pub(crate) fn unmerged_commits(home: &Path, tree: &Path) -> bool {
@@ -615,9 +615,22 @@ pub(crate) fn idle_module_kits(home: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// The home the deleted model gate kept its runs, scores and builds in
+/// ($GP_GATE_HOME, else ~/.gameprinter/gate), when it is still there:
+/// gp loop clean clears what it left (GitHub issue 195).
+pub(crate) fn old_gate_home() -> Option<PathBuf> {
+    let h = match std::env::var_os("GP_GATE_HOME") {
+        Some(h) => PathBuf::from(h),
+        None => PathBuf::from(std::env::var_os("HOME")?)
+            .join(".gameprinter")
+            .join("gate"),
+    };
+    h.is_dir().then_some(h)
+}
+
 /// The tool gate's build folders under the gate's home
-/// (crate::gate::gate_home). No gate builds there since the tool gate was
-/// deleted (GitHub issue 202), so gp loop clean --gate clears them all:
+/// ([`old_gate_home`]). No gate builds there since the tool gate was
+/// deleted (GitHub issue 202), so gp loop clean --retired clears them all:
 /// `target`, `target-clippy` and `target-tests`, and the build inside each
 /// tree the tool gate worked in (`tree`, then `tree-tool-lock`).
 fn gate_builds(gate_home: &Path) -> Vec<PathBuf> {

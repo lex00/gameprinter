@@ -449,10 +449,10 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
             for p in crate::builds::ended_loop_builds(&home, &running_ids()) {
                 let _ = fs::remove_dir_all(p);
             }
-            // The score caches still in use, the gate's among them, lose
-            // their files older than a day every hour; else they grow
-            // with no limit (loop-clean-gate-score-cache: 47 GB).
-            let gate = crate::gate::gate_home(None).ok();
+            // The score caches still in use, the old gate home's among
+            // them, lose their files older than a day every hour; else they
+            // grow with no limit (loop-clean-gate-score-cache: 47 GB).
+            let gate = crate::builds::old_gate_home();
             let mut caches_at = Instant::now();
             loop {
                 if Instant::now() >= caches_at {
@@ -608,20 +608,6 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
 fn run_yeses(ctx: &Arc<Ctx>) {
     let home = ctx.paths.home.clone();
     let now = gp_mcp::asks::now_ms();
-    // A worker's model fix that shows only inside clips, whose dry run
-    // passed with nothing measured worse, lands with no question to the
-    // person (cards-must-say-what-changes), and so does one whose dry run
-    // measured the game closer to the original, holding every approved
-    // look (runner-yes-when-closer).
-    for a in gp_mcp::asks::all(&home) {
-        if let Some(why) = clips_only_yes(&a, now).or_else(|| closer_yes(&a, now))
-            && let Some(id) = a["id"].as_str()
-            && gp_mcp::asks::answer(&home, id, gp_mcp::asks::Answer::Yes).is_ok()
-        {
-            let _ = gp_mcp::asks::mark(&home, id, "answered_by", json!("the gate"));
-            let _ = gp_mcp::asks::mark(&home, id, "answered_why", json!(why));
-        }
-    }
     for a in gp_mcp::asks::all(&home) {
         if !gp_mcp::asks::is_yes(&a, now) {
             continue;
@@ -635,17 +621,6 @@ fn run_yeses(ctx: &Arc<Ctx>) {
         // A pose approval's card is held a while, so the approvals made
         // close together go in it (approval-cards-one-a-pose-on-the-loops-yes).
         if crate::mechanic::approve_card::settling(&a, now) {
-            continue;
-        }
-        // A gate's patch made on top of cards not landed (`--after`) runs
-        // after them: held, its yes kept alive, while one waits; failed
-        // with why once one was refused.
-        if let Some(why) = hold_for_after(&home, &a, now) {
-            if let Err(e) = why
-                && gp_mcp::asks::claim_for_runner(&home, &id).is_some()
-            {
-                let _ = gp_mcp::asks::set_ran(&home, &id, "failed", &[e]);
-            }
             continue;
         }
         // A patch file gone with no copy kept: closed unrun, with why.
@@ -699,38 +674,32 @@ fn run_yeses(ctx: &Arc<Ctx>) {
                 }
             }
             let _ran = Ran(id.clone());
-            // Gates all start at once (owner, yeses-land-together): they
-            // hold the gate's lock in turn (gate_hold::Lane) and the one
-            // holding it takes the waiting ones into its batch
-            // (gate_queue), so several yeses land in one run of the checks. Any other yes
-            // runs one at a time.
-            // A corpus import that writes runs as `gp model gate --import`:
-            // in a tree of its own, landing on main through the gate, never
-            // in the person's games checkout.
-            let call = match import_as_gate(&a, &games) {
-                Some(Ok(call)) => call,
-                Some(Err(why)) => {
-                    let _ = gp_mcp::asks::set_ran(&home, &id, "failed", &[why]);
-                    return;
-                }
-                None => {
-                    let mut call: Vec<String> = a["command"]
-                        .as_str()
-                        .unwrap_or("")
-                        .split(' ')
-                        .map(str::to_owned)
-                        .collect();
-                    // Its patch is read from the card's own copy, so the
-                    // worker's tree that wrote it may be gone.
-                    call.extend(gp_mcp::asks::run_argv(&a));
-                    call
-                }
-            };
+            // A change to a game lands as a commit (crate::land): a model
+            // gate card's patch (an old worker's card, or a pose approval's)
+            // and a corpus import that writes are made in a tree of their
+            // own on main's tip, committed, landed, and held by the play
+            // check. The person's games checkout is never written outside
+            // a landing.
+            if let Some(how) = lands_as_commit(&a, &games) {
+                let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+                let (state, lines) = land_ask(&home, &games, &gp, &id, how);
+                let _ = gp_mcp::asks::set_ran(&home, &id, state, &lines);
+                return;
+            }
+            let mut call: Vec<String> = a["command"]
+                .as_str()
+                .unwrap_or("")
+                .split(' ')
+                .map(str::to_owned)
+                .collect();
+            // Its patch is read from the card's own copy, so the
+            // worker's tree that wrote it may be gone.
+            call.extend(gp_mcp::asks::run_argv(&a));
             // A release waits up to an hour for its run on GitHub, and
             // holds no other yes back meanwhile.
             let words = call[..call.len().min(2)].join(" ");
-            let _one = (!is_gate(&words) && words != "tool release")
-                .then(|| ONE.lock().unwrap_or_else(|e| e.into_inner()));
+            let _one =
+                (words != "tool release").then(|| ONE.lock().unwrap_or_else(|e| e.into_inner()));
             let mut args: Vec<String> = vec!["--json".into()];
             args.extend(call);
             // The tool's own commands (gp tool release) act on gameprinter's
@@ -743,19 +712,11 @@ fn run_yeses(ctx: &Arc<Ctx>) {
             // that outlives this server still ends with its words kept, and
             // the next server reads them (gp_mcp::asks::end_dead_runs).
             let (out_f, err_f) = gp_mcp::asks::run_files(&home, &id);
-            // Where the patch came from, which a gate's landed line names
-            // (issue 50): the worker whose step raised the card, else the
-            // card.
-            let from = match a["step"].as_str().filter(|s| !s.is_empty()) {
-                Some(s) => format!("worker loop-{s}"),
-                None => format!("card {id}"),
-            };
             let child = File::create(&out_f).and_then(|o| {
                 let e = File::create(&err_f)?;
                 Command::new(&gp)
                     .args(&args)
                     .current_dir(dir)
-                    .env(crate::gate_hold::LANDING_FROM_ENV, &from)
                     // The ask it runs on, which gp tool release hands on
                     // to scripts/release/person-only.sh.
                     .env(gp_mcp::asks::ASK_ENV, &id)
@@ -1112,69 +1073,213 @@ fn settle_if_on_main(home: &Path, games: &Path, tools: &Path, a: &Value) -> bool
     })
 }
 
-/// A yes to `gp corpus import GAME --write ...` (a --replace or --remove
-/// asks) as the call the runner makes instead: `model gate GAMES/GAME
-/// --import` with the same clips (`--replaces`, `--removes`), sessions
-/// and changelog line, so the import is made on main's tip in the gate's
-/// own tree and lands through the gate, where run as asked it wrote the
-/// person's games checkout outside any gate (ask 1795591778060-0d6074b2).
-/// None for any other ask, and for an import that doesn't write; Err for
-/// one with what the gate can't take (`--from`, `--date`).
-fn import_as_gate(a: &Value, games: &Path) -> Option<Result<Vec<String>, String>> {
-    if a["command"] != json!("corpus import") {
-        return None;
+/// How a yes lands as a commit ([`crate::land`]).
+#[derive(Debug, Clone, PartialEq)]
+enum LandHow {
+    /// A model gate card's patch (an old worker's card, or a pose
+    /// approval's), with its commit message, for `game`.
+    Patch {
+        game: String,
+        patch: Option<PathBuf>,
+        message: String,
+    },
+    /// `gp corpus import GAME --write ...` as asked, made in the tree: its
+    /// arguments after the game, less any `--template` (the tree's own
+    /// game folder is the template).
+    Import { game: String, args: Vec<String> },
+}
+
+impl LandHow {
+    fn game(&self) -> &str {
+        match self {
+            LandHow::Patch { game, .. } | LandHow::Import { game, .. } => game,
+        }
     }
-    let argv: Vec<&str> = a["argv"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    if !argv.contains(&"--write") {
-        return None;
-    }
-    let mut out: Vec<String> = Vec::new();
-    let mut folder: Option<PathBuf> = None;
-    let mut game: Option<&str> = None;
+}
+
+/// The flags of a card's arguments that take no value.
+const NO_VALUE: [&str; 6] = [
+    "--dry-run",
+    "--clips-only",
+    "--import",
+    "--score-only",
+    "--card-check",
+    "--write",
+];
+
+/// A game named by a path or a name: its folder's name.
+fn game_name(g: &str) -> String {
+    Path::new(g)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| g.to_owned())
+}
+
+/// How yes `a` lands as a commit, or None for a yes that runs as asked:
+/// a model gate card (the command is gone; GitHub issue 195), and a
+/// corpus import that writes (ask 1795591778060-0d6074b2: run as asked it
+/// wrote the person's games checkout outside any landing).
+fn lands_as_commit(a: &Value, games: &Path) -> Option<LandHow> {
+    let command = a["command"].as_str()?;
+    let argv = gp_mcp::asks::run_argv(a);
+    // Each `--flag value` (or `--flag=value`) and the plain arguments.
+    let mut flags: Vec<(String, String)> = Vec::new();
+    let mut plain: Vec<String> = Vec::new();
     let mut it = argv.iter();
-    while let Some(&x) = it.next() {
-        let (flag, inline) = match x.split_once('=') {
-            Some((f, v)) if f.starts_with("--") => (f, Some(v)),
-            _ => (x, None),
-        };
-        if flag == "--write" {
-            continue;
-        }
-        if !flag.starts_with("--") {
-            game = Some(x);
-            continue;
-        }
-        let Some(v) = inline.or_else(|| it.next().copied()) else {
-            return Some(Err(format!("gp corpus import's {flag} has no value")));
-        };
-        match flag {
-            "--replace" => out.extend(["--replaces".into(), v.to_owned()]),
-            "--remove" => out.extend(["--removes".into(), v.to_owned()]),
-            "--session" | "--says" => out.extend([flag.to_owned(), v.to_owned()]),
-            "--template" => folder = Some(PathBuf::from(v)),
-            _ => {
-                return Some(Err(format!(
-                    "gp corpus import's {flag} has no place in gp model gate --import, which lands the import on main: ask again without it"
-                )));
+    while let Some(x) = it.next() {
+        match x.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => flags.push((f.to_owned(), v.to_owned())),
+            _ if NO_VALUE.contains(&x.as_str()) => flags.push((x.clone(), String::new())),
+            _ if x.starts_with('-') => {
+                let v = it.next().cloned().unwrap_or_default();
+                flags.push((x.clone(), v));
             }
+            _ => plain.push(x.clone()),
         }
     }
-    let Some(dir) = folder.or_else(|| game.map(|g| games.join(g))) else {
-        return Some(Err("gp corpus import names no game".into()));
+    let value = |f: &str| flags.iter().find(|(k, _)| k == f).map(|(_, v)| v.clone());
+    match command {
+        "model gate" => {
+            let game = a["game"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| plain.last().cloned())
+                .map(|g| game_name(&g))?;
+            let patch = value("--patch").map(|p| {
+                let p = PathBuf::from(p);
+                if p.is_relative() { games.join(p) } else { p }
+            });
+            let message = value("--message")
+                .or_else(|| value("-m"))
+                .unwrap_or_else(|| format!("{game}: a change from the loop"));
+            Some(LandHow::Patch {
+                game,
+                patch,
+                message,
+            })
+        }
+        "corpus import" if flags.iter().any(|(k, _)| k == "--write") => {
+            let game = plain.first().map(|g| game_name(g))?;
+            let mut args = Vec::new();
+            for (k, v) in &flags {
+                if k == "--template" {
+                    continue;
+                }
+                args.push(k.clone());
+                if !NO_VALUE.contains(&k.as_str()) {
+                    args.push(v.clone());
+                }
+            }
+            Some(LandHow::Import { game, args })
+        }
+        _ => None,
+    }
+}
+
+/// The branch the games checkout has checked out, which a landing moves
+/// (main, unless the person checked out another).
+fn games_branch(games: &Path) -> String {
+    crate::git::git(games, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .ok()
+        .filter(|b| !b.is_empty() && b != "HEAD")
+        .unwrap_or_else(|| crate::in_progress::MAIN.to_owned())
+}
+
+/// The game's folder in `games`, from the repo's top.
+fn game_rel(games: &Path, game: &str) -> String {
+    crate::labels::game_folder(games, game)
+        .and_then(|d| {
+            d.strip_prefix(games)
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| game.to_owned())
+}
+
+/// Lands `how` as a commit on the games checkout's branch, made in a tree
+/// of its own (`work/loop/land/NAME`), then runs the after-commit play
+/// check: the state its ask records (landed or failed) and its lines.
+fn land_ask(
+    home: &Path,
+    games: &Path,
+    gp: &Path,
+    name: &str,
+    how: LandHow,
+) -> (&'static str, Vec<String>) {
+    let game = how.game().to_owned();
+    let onto = games_branch(games);
+    let folder = game_rel(games, &game);
+    let tree = loop_state::loop_dir(home).join("land").join(
+        name.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>(),
+    );
+    let landed = match &how {
+        LandHow::Patch { patch: None, .. } => {
+            return ("failed", vec!["the card names no patch to land".into()]);
+        }
+        LandHow::Patch {
+            patch: Some(p),
+            message,
+            ..
+        } => {
+            let p = p.to_string_lossy().into_owned();
+            crate::land::commit_in_tree(games, &onto, &tree, &folder, message, |t| {
+                crate::git::git(t, &["apply", "--index", "--3way", "--binary", &p]).map(|_| ())
+            })
+        }
+        LandHow::Import { args, .. } => {
+            let says = args
+                .windows(2)
+                .find(|w| w[0] == "--says")
+                .map(|w| format!(" ({})", w[1]))
+                .unwrap_or_default();
+            let message = format!("{game}: clips from the mechanic sessions{says}");
+            crate::land::commit_in_tree(games, &onto, &tree, &folder, &message, |t| {
+                let o = Command::new(gp)
+                    .args(["corpus", "import", &game, "--template"])
+                    .arg(t.join(&folder))
+                    .args(args)
+                    .current_dir(t)
+                    .env("GP_HOME", home)
+                    .env("GP_GAMES_DIR", t)
+                    .env("GP_NO_HINTS", "1")
+                    .stdin(Stdio::null())
+                    .output()?;
+                if !o.status.success() {
+                    anyhow::bail!(
+                        "gp corpus import: {}",
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    );
+                }
+                Ok(())
+            })
+        }
     };
-    let mut call = vec![
-        "model".to_owned(),
-        "gate".to_owned(),
-        dir.to_string_lossy().into_owned(),
-        "--import".to_owned(),
-    ];
-    call.extend(out);
-    Some(Ok(call))
+    match landed {
+        Err(e) => ("failed", vec![format!("it didn't land: {e:#}")]),
+        Ok(None) => (
+            "landed",
+            vec![format!("nothing to commit: {onto} has the change already")],
+        ),
+        Ok(Some(l)) => {
+            let check = crate::land::play_check(gp, home, games, &game, &l.from);
+            let mut lines = vec![l.words()];
+            lines.extend(check.lines);
+            if check.fell {
+                lines.push(format!(
+                    "the play check says a clip fell or a locked look moved: the commit stays on {onto}, and its row fixes it"
+                ));
+            }
+            ("landed", lines)
+        }
+    }
 }
 
 /// The values of `flag` in an ask's arguments.
@@ -1189,110 +1294,6 @@ fn arg_values(a: &Value, flag: &str) -> Vec<String> {
         .filter(|w| w[0] == flag)
         .map(|w| w[1].to_owned())
         .collect()
-}
-
-/// Whether a yes to a model gate with `--after` waits: Some(Ok) while a
-/// card it stands on hasn't landed (its yes is kept alive, `after_held_ms`,
-/// and the card says why in `after_waits`), Some(Err(why)) once one was
-/// refused, None when it runs now.
-fn hold_for_after(home: &Path, a: &Value, now: u64) -> Option<Result<(), String>> {
-    if a["command"] != json!("model gate") {
-        return None;
-    }
-    let after = arg_values(a, "--after");
-    if after.is_empty() {
-        return None;
-    }
-    let id = a["id"].as_str().unwrap_or("");
-    match crate::gate::stands_on(home, &after, now) {
-        crate::gate::StandsOn::Landed(_) => None,
-        crate::gate::StandsOn::Refused(why) => Some(Err(why)),
-        crate::gate::StandsOn::Waiting(why) => {
-            let _ = gp_mcp::asks::mark(home, id, "after_held_ms", json!(now));
-            if a["after_waits"] != json!(why) {
-                let _ = gp_mcp::asks::mark(home, id, "after_waits", json!(why));
-            }
-            Some(Ok(()))
-        }
-    }
-}
-
-/// Why the runner says yes itself to open card `a`, or None: a worker's
-/// model gate (it cites a step) marked `--clips-only`, the change showing
-/// only inside clips, with nothing changing in a game played from
-/// power-on, whose patch a dry run passed with no regression let pass
-/// (gate::passed_clean, in the card's `--home` or the gate's own). The
-/// owner's standing rule of 2026-11-22: such a fix is the session's to
-/// answer, and the person isn't asked (owner, 2026-11-25, of one such
-/// card: "no fucking idea what it wants"). The gate that lands it scores
-/// it again when main moved, and fails it as any other.
-fn clips_only_yes(a: &Value, now: u64) -> Option<String> {
-    if a["command"] != json!("model gate")
-        || !gp_mcp::asks::is_open(a, now)
-        || !a["step"].as_str().is_some_and(|s| !s.trim().is_empty())
-        || !a["argv"]
-            .as_array()
-            .is_some_and(|v| v.iter().any(|w| w == "--clips-only"))
-    {
-        return None;
-    }
-    let patch = arg_values(a, "--patch").into_iter().next()?;
-    let gate = match arg_values(a, "--home").into_iter().next() {
-        Some(h) => PathBuf::from(h),
-        None => crate::gate::gate_home(None).ok()?,
-    };
-    let at = crate::gate::passed_clean(&gate, Path::new(&patch)).ok()?;
-    Some(format!(
-        "it changes only what clips show (a game played from power-on is as before), and its dry run passed at {at} with nothing measured worse, so it lands with no question (the owner's rule of 2026-11-22)"
-    ))
-}
-
-/// Why the runner says yes itself to open card `a`, or None: a worker's
-/// model gate (it cites a step) whose patch a dry run passed clean and
-/// scored closer to the original than the tip, no clip worse, every look
-/// the owner approved held (gate::passed_closer). The owner's rule of
-/// 2026-11-29 (runner-yes-when-closer): a fix the gate measures closer is
-/// the session's to answer. A judgment call stays the person's: a card
-/// whose look is a theme's pictures (what they look like is theirs to
-/// say), one that removes or replaces a clip, and one whose dry run
-/// measured nothing closer. The gate that lands it scores it again when
-/// main moved, and fails it as any other.
-fn closer_yes(a: &Value, now: u64) -> Option<String> {
-    if a["command"] != json!("model gate")
-        || !gp_mcp::asks::is_open(a, now)
-        || !a["step"].as_str().is_some_and(|s| !s.trim().is_empty())
-        || arg_values(a, "--look").iter().any(|l| l != "game")
-        || !arg_values(a, "--removes").is_empty()
-        || !arg_values(a, "--replaces").is_empty()
-    {
-        return None;
-    }
-    let patch = arg_values(a, "--patch").into_iter().next()?;
-    let gate = match arg_values(a, "--home").into_iter().next() {
-        Some(h) => PathBuf::from(h),
-        None => crate::gate::gate_home(None).ok()?,
-    };
-    let (at, closer) = crate::gate::passed_closer(&gate, Path::new(&patch)).ok()?;
-    let few: Vec<&str> = closer.iter().take(3).map(String::as_str).collect();
-    let more = match closer.len() {
-        n if n > 3 => format!(" and {} more", n - 3),
-        _ => String::new(),
-    };
-    Some(format!(
-        "its dry run passed at {at} and scored {} closer to the original ({}{more}) with none worse, every look you approved held, so it lands with no question (the owner's rule of 2026-11-29)",
-        if closer.len() == 1 {
-            "1 clip".to_owned()
-        } else {
-            format!("{} clips", closer.len())
-        },
-        few.join(", ")
-    ))
-}
-
-/// A yes's command that is a gate, which batches with the gates waiting
-/// beside it: `model gate` and `tool gate`.
-fn is_gate(command: &str) -> bool {
-    matches!(command, "model gate" | "tool gate")
 }
 
 /// The quest-log row a card is for: its step's (`row:GAME/ROW`), read from
@@ -1929,7 +1930,7 @@ const KEPT_GOING: &str = "you said DON'T LAND IT YET on its card";
 /// The row's note after a card of it (`what`) was kept with no words.
 fn kept_going_note(what: &str, words: Option<&str>) -> String {
     let mut n = format!(
-        "You said DON'T LAND IT YET to its card ({what}): nothing landed. The work stays where it is, and no worker gates it until you press LAND IT on this row; then it is gated as one patch, on one card."
+        "You said DON'T LAND IT YET to its card ({what}): nothing landed. The work stays where it is, and no worker lands it until you press LAND IT on this row; then it lands as one commit."
     );
     if let Some(w) = words {
         n.push_str(&format!(" You wrote: \"{w}\"."));
@@ -2232,19 +2233,12 @@ fn keeping(home: &Path, games: &Path) -> Vec<String> {
 /// The clips every recording and every worker makes go into the corpus
 /// with no card (owner, gate-keeps-clips): every [`KEEP_EVERY`], for each
 /// game with mechanic sessions, a dry `gp corpus import`, and when it
-/// would add clips, `gp model gate GAME --import`, which lands them only
-/// if no clip scores worse. It never changes or removes a clip already in
-/// the corpus (no --replaces: that asks). A set of clips that failed isn't
-/// tried again until the sessions give another.
-///
-/// A clip enters only when it plays together with the original (owner,
-/// gate-refuses-failing-clips): the gate fails one that doesn't with
-/// `refused`, and the runner holds it out (`--removes` keeps a new clip
-/// out of the import), puts why on its session's quest-log row
-/// ([`hold_rows`]) and gates the rest again at once. Held clips are tried
-/// again once the game's folder has a new commit. What it did is in
-/// `work/loop/kept/GAME.json` (with `held` and `held_at`), and the
-/// runner's status says it.
+/// would add clips, the import made in a tree of its own on the games
+/// tip, committed and landed, then the after-commit play check
+/// ([`land_ask`]). It never changes or removes a clip already in the
+/// corpus (no --replace: that asks). A set of clips that failed isn't
+/// tried again until the sessions give another. What it did is in
+/// `work/loop/kept/GAME.json`, and the runner's status says it.
 fn keep_clips(ctx: &Arc<Ctx>) {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     {
@@ -2265,150 +2259,60 @@ fn keep_clips(ctx: &Arc<Ctx>) {
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or(Value::Null);
-            // The game's last commit: clips held out are tried again once
-            // it moves (the model may play them now).
-            let at = crate::gate::git(&ctx.games, &["log", "-1", "--format=%H", "--", &game])
-                .unwrap_or_default();
-            let mut held: Vec<Value> = if before["held_at"] == json!(at) {
-                before["held"].as_array().cloned().unwrap_or_default()
-            } else {
-                Vec::new()
+            let Ok(o) = crate::corpus_import::run(
+                &crate::corpus_import::Args {
+                    game: &game,
+                    template: Some(&dir),
+                    from: Some(home),
+                    write: false,
+                    says: None,
+                    date: None,
+                    remove: &[],
+                    replace: &[],
+                    sessions: &[],
+                },
+                &ctx.paths,
+            ) else {
+                continue;
             };
-            // At most a few rounds: each holds out what the gate refused.
-            for _ in 0..3 {
-                let remove: Vec<String> = held
-                    .iter()
-                    .filter_map(|h| h["id"].as_str().map(str::to_owned))
-                    .collect();
-                let Ok(o) = crate::corpus_import::run(
-                    &crate::corpus_import::Args {
-                        game: &game,
-                        template: Some(&dir),
-                        from: Some(home),
-                        write: false,
-                        says: None,
-                        date: None,
-                        remove: &remove,
-                        replace: &[],
-                        sessions: &[],
-                    },
-                    &ctx.paths,
-                ) else {
-                    break;
-                };
-                let added: Vec<String> = o.json["added"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|x| x.as_str().map(str::to_owned))
-                    .collect();
-                if added.is_empty() {
-                    break;
-                }
-                if before["state"] == json!("failed") && before["added"] == json!(added) {
-                    break;
-                }
-                let (state, lines, refused) = gate_import(&ctx, &dir, &remove);
-                let fresh: Vec<Value> = refused
-                    .into_iter()
-                    .filter(|r| {
-                        r["id"]
-                            .as_str()
-                            .is_some_and(|i| added.iter().any(|a| a == i))
-                    })
-                    .collect();
-                let keep = lines.len().saturating_sub(6);
-                let mut rec = json!({
-                    "game": game,
-                    "at_ms": gp_mcp::asks::now_ms(),
-                    "added": added,
-                    "state": state,
-                    "lines": lines[keep..],
-                    "held": held,
-                    "held_at": at,
-                });
-                if !fresh.is_empty() {
-                    let _ = hold_rows(home, &game, &fresh);
-                    held.extend(fresh);
-                    rec["held"] = json!(held);
-                    rec["state"] = json!("held");
-                    let _ = fs::create_dir_all(f.parent().unwrap_or(home));
-                    let _ = fs::write(&f, serde_json::to_vec_pretty(&rec).unwrap_or_default());
-                    continue;
-                }
-                let _ = fs::create_dir_all(f.parent().unwrap_or(home));
-                let _ = fs::write(&f, serde_json::to_vec_pretty(&rec).unwrap_or_default());
-                break;
-            }
-        }
-        KEEPING.store(false, Ordering::SeqCst);
-    });
-}
-
-/// `gp model gate GAME --import`, holding out the clips `remove` names:
-/// its state (landed, passed or failed), its lines, and the clips it
-/// refused for not playing together (`refused`, `{id, why}`).
-fn gate_import(
-    ctx: &Ctx,
-    dir: &Path,
-    remove: &[String],
-) -> (&'static str, Vec<String>, Vec<Value>) {
-    let home = &ctx.paths.home;
-    let gp = loop_gp(home);
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut cmd = Command::new(&gp);
-    cmd.args(["--json", "model", "gate"])
-        .arg(dir)
-        .arg("--import");
-    for id in remove {
-        cmd.arg("--removes").arg(id);
-    }
-    let out = cmd
-        .current_dir(&ctx.games)
-        .env("GP_HOME", home)
-        .env("GP_GAMES_DIR", &ctx.games)
-        .env("GP_NO_HINTS", "1")
-        .stdin(Stdio::null())
-        .output();
-    gate_said(out)
-}
-
-/// A `gp --json model gate` run's state (landed, passed or failed), its
-/// lines, and the clips it refused (`refused`).
-fn gate_said(
-    out: std::io::Result<std::process::Output>,
-) -> (&'static str, Vec<String>, Vec<Value>) {
-    match out {
-        Ok(o) => {
-            let v: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
-            let lines: Vec<String> = v["lines"]
+            let added: Vec<String> = o.json["added"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|l| l.as_str().map(str::to_owned))
-                .chain(
-                    v["lines"]
-                        .is_null()
-                        .then(|| String::from_utf8_lossy(&o.stderr).trim().to_owned())
-                        .filter(|s| !s.is_empty()),
-                )
+                .filter_map(|x| x.as_str().map(str::to_owned))
                 .collect();
-            let state = if !o.status.success() || v["verdict"] == json!("FAIL") {
-                "failed"
-            } else if v["landed"].is_string() {
-                "landed"
-            } else {
-                "passed"
+            if added.is_empty()
+                || (before["state"] == json!("failed") && before["added"] == json!(added))
+            {
+                continue;
+            }
+            let gp = loop_gp(home);
+            let (state, lines) = {
+                let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+                land_ask(
+                    home,
+                    &ctx.games,
+                    &gp,
+                    &format!("keep-{game}"),
+                    LandHow::Import {
+                        game: game.clone(),
+                        args: vec!["--write".into()],
+                    },
+                )
             };
-            let refused = v["refused"].as_array().cloned().unwrap_or_default();
-            (state, lines, refused)
+            let keep = lines.len().saturating_sub(6);
+            let rec = json!({
+                "game": game,
+                "at_ms": gp_mcp::asks::now_ms(),
+                "added": added,
+                "state": state,
+                "lines": lines[keep..],
+            });
+            let _ = fs::create_dir_all(f.parent().unwrap_or(home));
+            let _ = fs::write(&f, serde_json::to_vec_pretty(&rec).unwrap_or_default());
         }
-        Err(e) => (
-            "failed",
-            vec![format!("it couldn't start: {e}")],
-            Vec::new(),
-        ),
-    }
+        KEEPING.store(false, Ordering::SeqCst);
+    });
 }
 
 /// The rows whose confirmed look this server locks now (`GAME/ROW`).
@@ -2440,7 +2344,7 @@ enum Locked {
 /// yes-on-a-look-locks-it): each quest-log row a yes marked `confirmed`
 /// (crate::approved::confirm: CONFIRM on the page, or a typed plain yes)
 /// gets `gp mechanic approve` on a worktree of the games tip, and the
-/// approved.toml it writes lands through `gp model gate`, no card (the
+/// approved.toml it writes lands as a commit (crate::land), no card (the
 /// yes was the owner's) and no worker. The row goes to done with the
 /// frames it locked (`locked`); a clip not in the corpus yet waits for the
 /// clip keeping and is tried again; any other failure sends the row to
@@ -2499,8 +2403,8 @@ fn run_confirms(ctx: &Arc<Ctx>) {
 
 /// Each game's open rows whose look its approved.toml in the games checkout
 /// has saved go done with what was saved (crate::approved::settle_saved):
-/// a worker's model gate card that saved a look closes its row as the
-/// runner's own lock does. Returns the rows closed, `GAME/ROW`.
+/// a worker's commit that saved a look closes its row as the runner's own
+/// lock does. Returns the rows closed, `GAME/ROW`.
 fn settle_saved_rows(home: &Path, games: &Path, now: u64) -> Vec<String> {
     let mut out = Vec::new();
     for game in crate::next::games_in(games) {
@@ -2524,19 +2428,22 @@ fn settle_saved_rows(home: &Path, games: &Path, now: u64) -> Vec<String> {
 /// it, before it waits and is tried again later.
 const LOCK_TIP_TRIES: usize = 3;
 
+/// Why a lock is measured again: the game changed on the games tip while
+/// it was measured.
+const STALE_LOCK: &str = "a look this lock measured isn't what the tip draws";
+
 /// `gp mechanic approve GAME ROW` on a worktree of the games tip, and its
-/// approved.toml landed through the model gate. A tip that moved while it
-/// measured (another landing, the gate's [`crate::gate::STALE_LOCK`]) has
-/// it measured again on the new tip: on 2026-11-23 a lock measured on the
-/// build before games 620441d landed on top of it, and every later gate
-/// failed on it.
+/// approved.toml landed as a commit (crate::land). A tip that moved while
+/// it measured, changing the game ([`STALE_LOCK`]), has it measured again
+/// on the new tip: on 2026-11-23 a lock measured on the build before games
+/// 620441d landed on top of it, and every later landing failed on it.
 fn lock_look(ctx: &Ctx, game: &str, row: &str) -> Locked {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut out = Locked::No("not tried".to_owned());
     for _ in 0..LOCK_TIP_TRIES {
         out = lock_look_once(ctx, game, row);
         match &out {
-            Locked::No(why) if why.contains(crate::gate::STALE_LOCK) => {}
+            Locked::No(why) if why.contains(STALE_LOCK) => {}
             _ => return out,
         }
     }
@@ -2550,134 +2457,88 @@ fn lock_look(ctx: &Ctx, game: &str, row: &str) -> Locked {
 fn lock_look_once(ctx: &Ctx, game: &str, row: &str) -> Locked {
     let home = &ctx.paths.home;
     let gp = loop_gp(home);
-    let locks = loop_state::loop_dir(home).join("locks");
-    let wt = locks.join(format!("{game}-{row}"));
-    let patch = locks.join(format!("{game}-{row}.patch"));
     let games = &ctx.games;
-    let w = wt.to_string_lossy().into_owned();
-    let clear = || {
-        let _ = crate::gate::git(games, &["worktree", "remove", "--force", &w]);
-        let _ = fs::remove_dir_all(&wt);
-        let _ = crate::gate::git(games, &["worktree", "prune"]);
-    };
-    clear();
-    let _ = fs::create_dir_all(&locks);
-    if let Err(e) = crate::gate::git(games, &["worktree", "add", "--detach", &w, "HEAD"]) {
-        return Locked::No(format!("no worktree of the games tip: {e:#}"));
-    }
-    let out = approve_and_gate(ctx, &gp, game, row, &wt, &patch);
-    clear();
-    let _ = fs::remove_file(&patch);
-    out
-}
-
-/// [`lock_look`]'s work in the worktree `wt`: the approve, its diff as
-/// `patch`, and the gate.
-fn approve_and_gate(
-    ctx: &Ctx,
-    gp: &Path,
-    game: &str,
-    row: &str,
-    wt: &Path,
-    patch: &Path,
-) -> Locked {
-    let (home, games) = (&ctx.paths.home, &ctx.games);
-    let at = crate::gate::git(wt, &["rev-parse", "HEAD"]).unwrap_or_default();
-    let o = Command::new(gp)
-        .args(["--json", "mechanic", "approve", game, row, "--games"])
-        .arg(wt)
-        .current_dir(wt)
-        .env("GP_HOME", home)
-        .env("GP_GAMES_DIR", wt)
-        .env("GP_NO_HINTS", "1")
-        .stdin(Stdio::null())
-        .output();
-    let o = match o {
-        Ok(o) => o,
-        Err(e) => return Locked::No(format!("gp mechanic approve couldn't start: {e}")),
-    };
-    if !o.status.success() {
-        let why = String::from_utf8_lossy(&o.stderr);
-        let why = why.trim().trim_start_matches("gp: ").to_owned();
-        return if why.contains("import it first") || why.contains("the corpus has no clip") {
-            Locked::Wait(why)
-        } else {
-            Locked::No(why)
-        };
-    }
-    let v: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
-    let clip = v["clip"].as_str().unwrap_or("").to_owned();
-    let frames = v["frames"].clone();
-    let n = v["frames_locked"].as_u64().unwrap_or(0);
-    // Only the game's folder: git-lfs writes its hooks (post-checkout and
-    // the like) into the new worktree's .githooks, which the model gate
-    // refuses as outside the game.
-    let folder = crate::labels::game_folder(wt, game)
-        .and_then(|d| {
-            d.strip_prefix(wt)
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned())
-        })
-        .unwrap_or_else(|| game.to_owned());
-    let _ = crate::gate::git(wt, &["add", "-A", "--", &folder]);
-    let diff = match crate::gate::git(wt, &["diff", "--cached", "--binary", "--", &folder]) {
-        Ok(d) => d,
-        Err(e) => return Locked::No(format!("{e:#}")),
-    };
-    if diff.trim().is_empty() {
-        return Locked::Yes {
+    let onto = games_branch(games);
+    let folder = game_rel(games, game);
+    let tree = loop_state::loop_dir(home)
+        .join("locks")
+        .join(format!("{game}-{row}"));
+    let at =
+        crate::git::git(games, &["rev-parse", &format!("refs/heads/{onto}")]).unwrap_or_default();
+    let mut said: Option<Locked> = None;
+    let message = format!("{game}: lock the look the owner said yes to on {row}");
+    let landed = crate::land::commit_in_tree(games, &onto, &tree, &folder, &message, |t| {
+        let o = Command::new(&gp)
+            .args(["--json", "mechanic", "approve", game, row, "--games"])
+            .arg(t)
+            .current_dir(t)
+            .env("GP_HOME", home)
+            .env("GP_GAMES_DIR", t)
+            .env("GP_NO_HINTS", "1")
+            .stdin(Stdio::null())
+            .output()?;
+        if !o.status.success() {
+            let why = String::from_utf8_lossy(&o.stderr);
+            let why = why.trim().trim_start_matches("gp: ").to_owned();
+            said = Some(
+                if why.contains("import it first") || why.contains("the corpus has no clip") {
+                    Locked::Wait(why.clone())
+                } else {
+                    Locked::No(why.clone())
+                },
+            );
+            anyhow::bail!("{why}");
+        }
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
+        let clip = v["clip"].as_str().unwrap_or("").to_owned();
+        let frames = v["frames"].clone();
+        let n = v["frames_locked"].as_u64().unwrap_or(0);
+        said = Some(Locked::Yes {
             clip,
             frames,
             n,
             landed: false,
-        };
-    }
-    // The game changed on the tip while it was measured: measure it again
-    // there (lock_look) rather than land a lock of the build before.
-    let tip = crate::gate::git(games, &["rev-parse", "HEAD"]).unwrap_or_default();
-    let at = at.trim();
-    if !at.is_empty() && tip.trim() != at {
-        let range = format!("{at}..{}", tip.trim());
-        let moved = crate::gate::git(games, &["diff", "--name-only", &range, "--", &folder]);
-        if moved.is_ok_and(|m| !m.trim().is_empty()) {
-            return Locked::No(format!(
-                "{}: {game} changed on the games tip while it was measured",
-                crate::gate::STALE_LOCK
-            ));
+        });
+        // The game changed on the tip while it was measured: measure it
+        // again there (lock_look) rather than land a lock of the build
+        // before.
+        let tip = crate::git::git(games, &["rev-parse", &format!("refs/heads/{onto}")])
+            .unwrap_or_default();
+        if !at.is_empty() && tip != at {
+            let moved = crate::git::git(
+                games,
+                &[
+                    "diff",
+                    "--name-only",
+                    &format!("{at}..{tip}"),
+                    "--",
+                    &folder,
+                ],
+            );
+            if moved.is_ok_and(|m| !m.trim().is_empty()) {
+                said = Some(Locked::No(format!(
+                    "{STALE_LOCK}: {game} changed on the games tip while it was measured"
+                )));
+                anyhow::bail!("{STALE_LOCK}");
+            }
         }
-    }
-    if let Err(e) = fs::write(patch, format!("{diff}\n")) {
-        return Locked::No(format!("the patch couldn't be written: {e}"));
-    }
-    let [a, b] = [0, 1].map(|i| frames[i].as_u64().unwrap_or(0));
-    let msg = format!(
-        "{game}: lock the look the owner said yes to on {row} ({clip} frames {a}-{b}, {n} frames). Expect: the model gate fails a change that draws one of those frames further from the original. Checked: gp mechanic approve on the games tip, by gp serve's runner on the owner's yes"
-    );
-    let dir = crate::labels::game_folder(games, game).unwrap_or_else(|| games.join(game));
-    let gated = Command::new(gp)
-        .args(["--json", "model", "gate"])
-        .arg(&dir)
-        .arg("--patch")
-        .arg(patch)
-        .arg("-m")
-        .arg(&msg)
-        .current_dir(games)
-        .env("GP_HOME", home)
-        .env("GP_GAMES_DIR", games)
-        .env("GP_NO_HINTS", "1")
-        .stdin(Stdio::null())
-        .output();
-    match gate_said(gated) {
-        ("landed", ..) => Locked::Yes {
+        Ok(())
+    });
+    match (landed, said) {
+        (
+            Ok(l),
+            Some(Locked::Yes {
+                clip, frames, n, ..
+            }),
+        ) => Locked::Yes {
             clip,
             frames,
             n,
-            landed: true,
+            landed: l.is_some(),
         },
-        (_, lines, _) => Locked::No(format!(
-            "the model gate didn't land it: {}",
-            lines.last().map_or("no reason given", String::as_str)
-        )),
+        (Err(_), Some(s @ (Locked::No(_) | Locked::Wait(_)))) => s,
+        (Err(e), _) => Locked::No(format!("the lock didn't land: {e:#}")),
+        (Ok(_), _) => Locked::No("gp mechanic approve said nothing".into()),
     }
 }
 
@@ -2760,68 +2621,6 @@ fn settle_lock_rows(q: &mut [Value], row: &str, out: &Locked, now: u64) {
     o.insert("changed_ms".into(), json!(now));
 }
 
-/// The quest-log row a corpus clip's ID names: its session,
-/// `drink-far-end` of `rooftop.drink-far-end.001`.
-fn row_of_clip(id: &str) -> Option<&str> {
-    let (rest, _n) = id.rsplit_once('.')?;
-    Some(rest.rsplit_once('.').map_or(rest, |(_, s)| s))
-}
-
-/// Each clip held out of the corpus waits on its session's quest-log row
-/// with why: the row's `open` gets a line for it (one a clip), and a row
-/// marked done goes back to next with that line as its note, since its
-/// clip doesn't play together yet. A row with no entry gets one.
-fn hold_rows(home: &Path, game: &str, held: &[Value]) -> anyhow::Result<()> {
-    if !crate::mechanic::session::name_ok(game) {
-        bail!("not a game name: {game}");
-    }
-    let f = home.join("mechanics").join(game).join("queue.json");
-    crate::mechanic::session::update_queue(&f, |q| {
-        for h in held {
-            let (Some(id), Some(why)) = (h["id"].as_str(), h["why"].as_str()) else {
-                continue;
-            };
-            let Some(row) = row_of_clip(id) else {
-                continue;
-            };
-            let line = format!(
-                "{id} is held out of the corpus: {why}. It enters once the model plays it together with the original"
-            );
-            let at = match q.iter().position(|r| r["mechanic"] == json!(row)) {
-                Some(i) => i,
-                None => {
-                    q.push(json!({"mechanic": row, "status": "next", "by": "loop"}));
-                    q.len() - 1
-                }
-            };
-            let Some(o) = q[at].as_object_mut() else {
-                continue;
-            };
-            let mut open: Vec<Value> = o
-                .get("open")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            open.retain(|l| {
-                !l.as_str()
-                    .is_some_and(|s| s.starts_with(&format!("{id} is held out")))
-            });
-            open.push(json!(line));
-            o.insert("open".into(), json!(open));
-            let status = o.get("status").and_then(Value::as_str).unwrap_or("");
-            if status == "done" || status.is_empty() {
-                o.insert("status".into(), json!("next"));
-                o.insert("note".into(), json!(crate::next::cut(&line, 600)));
-                o.remove("clip");
-            } else if o.get("note").is_none() {
-                o.insert("note".into(), json!(crate::next::cut(&line, 600)));
-            }
-            o.insert("changed_ms".into(), json!(gp_mcp::asks::now_ms()));
-        }
-        Ok(())
-    })
-}
-
 /// What the runner last took into each game's corpus, in words.
 fn kept_says(home: &Path) -> Vec<String> {
     let Ok(dir) = fs::read_dir(loop_state::loop_dir(home).join("kept")) else {
@@ -2872,7 +2671,7 @@ fn kept_says(home: &Path) -> Vec<String> {
                     "{game}: couldn't take {} into the corpus: {why}",
                     ids.join(", ")
                 ),
-                _ => format!("{game}: gated {}: {why}", ids.join(", ")),
+                _ => format!("{game}: tried {}: {why}", ids.join(", ")),
             };
             format!("{said}{held_says}")
         })
@@ -3277,8 +3076,12 @@ fn watched(setup: Setup, mut rec: Value, resume: bool) -> std::thread::JoinHandl
         if let Some(log) = rec["log"].as_str().map(PathBuf::from) {
             crate::worker_runs::note(&setup.home, &mut rec, &log, gp_mcp::asks::now_ms());
         }
-        // Its build folder: nothing needs it once the worker ended (its
-        // card's gate builds in the gate's own tree from the patch).
+        // A games step's commits land on main, then the after-commit play
+        // check (crate::land).
+        if claim.is_ok() {
+            land_step(&setup, &mut rec);
+        }
+        // Its build folder: nothing needs it once the worker ended.
         let freed = crate::builds::remove_loop_build(&setup.home, &id);
         if freed > 0 {
             rec["build_removed"] = json!(freed);
@@ -3314,6 +3117,82 @@ fn watched(setup: Setup, mut rec: Value, resume: bool) -> std::thread::JoinHandl
             .unwrap_or_else(|e| e.into_inner())
             .remove(&id);
     })
+}
+
+/// A games step's landing: the commits its worker made on its branch
+/// (in its worktree of the games checkout) put on the games checkout's
+/// branch, then the after-commit play check of its game (crate::land).
+/// The record keeps both (`landed`, `play_check`), and the row's report
+/// says them. A step outside the games checkout, or one with no commit,
+/// lands nothing.
+fn land_step(setup: &Setup, rec: &mut Value) {
+    let step = rec["step"].clone();
+    if !in_games(&step) {
+        return;
+    }
+    let Some(wt) = rec["worktree"].as_str().map(PathBuf::from) else {
+        return;
+    };
+    let game = row_of(&step).map(|(g, _)| g).or_else(|| {
+        step["touches"]
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .find_map(|t| t.strip_prefix("game:"))
+            .map(str::to_owned)
+    });
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let onto = games_branch(&setup.games);
+    // A row the person is still iterating on lands nothing until their
+    // LAND IT (gp_mcp::iterating).
+    if let Some(g) = &game {
+        let files = crate::land::branch_files(&setup.games, &wt, &onto).unwrap_or_default();
+        if files.is_empty() {
+            return;
+        }
+        if let Some(why) = gp_mcp::iterating::holds(&setup.home, g, step["id"].as_str(), &files) {
+            rec["landed"] = json!({"held": why});
+            return;
+        }
+    }
+    match crate::land::land_branch(&setup.games, &wt, &onto) {
+        Ok(None) => {}
+        Err(e) => rec["landed"] = json!({"error": format!("{e:#}")}),
+        Ok(Some(l)) => {
+            rec["landed"] =
+                json!({"from": l.from, "to": l.to, "commits": l.commits, "words": l.words()});
+            if let Some(game) = game {
+                let c =
+                    crate::land::play_check(&setup.gp, &setup.home, &setup.games, &game, &l.from);
+                rec["play_check"] = json!({"fell": c.fell, "lines": c.lines});
+            }
+        }
+    }
+}
+
+/// What a step's landing and play check say on its row, or "".
+fn landing_words(rec: &Value) -> String {
+    let l = &rec["landed"];
+    let mut out = match (l["words"].as_str(), l["error"].as_str()) {
+        (Some(w), _) => format!(" Landed: {w}."),
+        (None, Some(e)) => format!(" Its commits didn't land: {e}."),
+        _ => match l["held"].as_str() {
+            Some(h) => return format!(" Its commits stay on its branch: {h}"),
+            None => return String::new(),
+        },
+    };
+    let c = &rec["play_check"];
+    if c["fell"] == json!(true) {
+        let last = c["lines"]
+            .as_array()
+            .and_then(|a| a.last())
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        out.push_str(&format!(" The play check after it failed: {last}"));
+    } else if c.is_object() {
+        out.push_str(" The play check after it passed.");
+    }
+    out
 }
 
 /// Claims the quest-log row of `step` for its worker `loop-ID` and this
@@ -3384,10 +3263,14 @@ fn report_on_row(setup: &Setup, rec: &Value) {
     let said = report.clone().unwrap_or_else(|| why.to_owned());
     let words = match &report {
         Some(r) => format!(
-            "Worker loop-{id} ended ({state}): {}",
-            crate::next::cut(r, 1500)
+            "Worker loop-{id} ended ({state}): {}{}",
+            crate::next::cut(r, 1500),
+            landing_words(rec)
         ),
-        None => format!("Worker loop-{id} ended ({state}): {said}"),
+        None => format!(
+            "Worker loop-{id} ended ({state}): {said}{}",
+            landing_words(rec)
+        ),
     };
     let _ = settle_row(&setup.home, &game, &row, &said, result.as_ref());
     let _ = Command::new(&setup.gp)
@@ -3405,7 +3288,7 @@ fn report_on_row(setup: &Setup, rec: &Value) {
 /// The structured result a worker ends with (claude's --json-schema): the
 /// runner reads it, not the report's prose, for the row's note, so the
 /// same work gives the same note and the same next step.
-pub(crate) const WORKER_RESULT_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["outcome","did","left"],"properties":{"outcome":{"type":"string","enum":["done","on a card","asking you","left","blocked"],"description":"done: nothing is left (a row with no target you set done yourself); on a card: a gate card waits for the person's YES; asking you: the row asks the person about a look with its clip; left: work is left for the next worker; blocked: the step can't go on"},"did":{"type":"string","description":"One or two sentences: what this step did and how it was checked"},"left":{"type":"string","description":"What is left for the next worker, or why it is blocked; empty when done"},"target_met":{"type":["boolean","null"],"description":"Whether the row's target measured as met, null when it has none"},"measures":{"type":"array","items":{"type":"string"},"description":"Measures taken, as LINE: VALUE"},"next_rows":{"type":"array","items":{"type":"string"},"description":"Rows this step proposed (gp mechanic propose), by name"}}}"#;
+pub(crate) const WORKER_RESULT_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["outcome","did","left"],"properties":{"outcome":{"type":"string","enum":["done","on a card","asking you","left","blocked"],"description":"done: nothing is left (a row with no target you set done yourself); on a card: a card waits for the person's YES (a paid call or a publish); asking you: the row asks the person about a look with its clip; left: work is left for the next worker; blocked: the step can't go on"},"did":{"type":"string","description":"One or two sentences: what this step did and how it was checked"},"left":{"type":"string","description":"What is left for the next worker, or why it is blocked; empty when done"},"target_met":{"type":["boolean","null"],"description":"Whether the row's target measured as met, null when it has none"},"measures":{"type":"array","items":{"type":"string"},"description":"Measures taken, as LINE: VALUE"},"next_rows":{"type":"array","items":{"type":"string"},"description":"Rows this step proposed (gp mechanic propose), by name"}}}"#;
 
 /// A row's note from a worker's structured result: what is left, or for a
 /// row with nothing left what was done.
@@ -3594,16 +3477,6 @@ fn worktree(setup: &Setup, id: &str, games: bool) -> anyhow::Result<(PathBuf, St
     Ok((path, branch, !has_branch))
 }
 
-/// One of a game's pending patches as a worker's tree took it: its card's
-/// id, row, what it changes, and why it was left out when it didn't apply.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Pending {
-    pub id: String,
-    pub row: Option<String>,
-    pub what: String,
-    pub skipped: Option<String>,
-}
-
 /// Whether a model gate card is still pending: open, holding a yes, or
 /// running.
 fn is_pending(a: &Value, now: u64) -> bool {
@@ -3722,7 +3595,7 @@ fn restage_for_card(
     let checked = |_: &Path| {
         Ok(crate::Outcome::ok(
             json!({"findings": []}),
-            "The model gate checked it as it landed.".into(),
+            "The play check after the commit checked it as it landed.".into(),
         ))
     };
     let out: Vec<Value> = ids
@@ -3858,76 +3731,6 @@ fn git_in(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&o.stdout).trim().to_owned())
 }
 
-/// The game's pending patches put on the worker's tree `wt` (its branch
-/// just made from main), oldest raised first, each one a commit of its
-/// own (git's plumbing: no hooks, nothing leaves the branch). A patch
-/// that doesn't apply on what is below it is left out, with why. The
-/// patches are kept in the worker's folder `dir`. Returns each card as it
-/// was taken and the commit the worker's own change starts from.
-fn stack_pending(
-    home: &Path,
-    wt: &Path,
-    dir: &Path,
-    game: &str,
-    now: u64,
-) -> anyhow::Result<(Vec<Pending>, String)> {
-    let mut out = Vec::new();
-    for a in pending_cards(home, game, now) {
-        let id = a["id"].as_str().unwrap_or("").to_owned();
-        let row = ask_row(home, &a).map(|(_, r)| r);
-        let what = card_what(&a);
-        let mut p = Pending {
-            id: id.clone(),
-            row,
-            what,
-            skipped: None,
-        };
-        let msg = format!("pending card {id}: {}", p.what);
-        let applied = card_patch(home, game, &a).and_then(|text| {
-            commit_patch(wt, &dir.join(format!("pending-{id}.patch")), &text, &msg)
-                .map_err(|e| format!("it doesn't apply on main with the cards before it ({e})"))
-        });
-        if let Err(why) = applied {
-            p.skipped = Some(why);
-        }
-        out.push(p);
-    }
-    let base = git_in(wt, &["rev-parse", "HEAD"])?;
-    Ok((out, base))
-}
-
-/// Patch `text`, kept as `file`, applied on the worker's tree `wt` as a
-/// commit of its own with message `msg` (git's plumbing: no hooks, nothing
-/// leaves the branch). When it doesn't apply nothing of it stays, and the
-/// Err is git's words.
-fn commit_patch(wt: &Path, file: &Path, text: &[u8], msg: &str) -> Result<(), String> {
-    let applied = apply_and_commit(wt, file, text, msg);
-    if applied.is_err() {
-        // The index and files as the last commit.
-        let _ = git_in(wt, &["reset", "-q", "--hard", "HEAD"]);
-    }
-    applied
-}
-
-/// [`commit_patch`]'s work, leaving what it did when it fails.
-fn apply_and_commit(wt: &Path, file: &Path, text: &[u8], msg: &str) -> Result<(), String> {
-    if let Some(d) = file.parent() {
-        fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    fs::write(file, text).map_err(|e| e.to_string())?;
-    let f = file.to_string_lossy().into_owned();
-    git_in(wt, &["apply", "--index", "--whitespace=nowarn", &f]).map_err(|e| {
-        let e = format!("{e:#}");
-        let e = e.lines().find(|l| l.contains("error")).unwrap_or(&e);
-        e.trim().to_owned()
-    })?;
-    let tree = git_in(wt, &["write-tree"]).map_err(|e| format!("{e:#}"))?;
-    let c = git_in(wt, &["commit-tree", &tree, "-p", "HEAD", "-m", msg])
-        .map_err(|e| format!("{e:#}"))?;
-    git_in(wt, &["update-ref", "HEAD", &c]).map_err(|e| format!("{e:#}"))?;
-    Ok(())
-}
-
 /// The change row `row` of `game` kept (its `kept`, from KEEP IT AND FIX
 /// THIS on its card) put on its new worker's tree `wt`: the card's patch
 /// applied to the files and the index, with no commit, so the worker's
@@ -4008,108 +3811,6 @@ fn kept_words(kept: &Value) -> String {
     format!("{lead} {rest}")
 }
 
-/// A row with a target whose gap the pending patches on its tree `wt`
-/// already close (its line measured there meets it): set in line, waiting
-/// on the row of the newest such card (the gates land them in the order
-/// they were raised, so that one lands last), with a note, and the why
-/// for the worker's record. None when the row has no target, no patch
-/// went on the tree, the measure can't be made, or it isn't met.
-fn closed_by_pending(
-    setup: &Setup,
-    wt: &Path,
-    dir: &Path,
-    game: &str,
-    row: &str,
-    pending: &[Pending],
-) -> Option<String> {
-    let on: Vec<&Pending> = pending.iter().filter(|p| p.skipped.is_none()).collect();
-    let last = on.last()?;
-    let qf = setup.home.join("mechanics").join(game).join("queue.json");
-    let target = crate::mechanic::session::read_queue(&qf)
-        .into_iter()
-        .find(|r| r["mechanic"] == json!(row))?["target"]
-        .as_str()?
-        .to_owned();
-    let (met, reading) =
-        crate::scoreboard::met_in(&setup.home, dir, wt, game, &target, &setup.gp).ok()?;
-    if !met {
-        return None;
-    }
-    let cards: Vec<String> = on.iter().map(|p| format!("card {}", p.id)).collect();
-    let other = on
-        .iter()
-        .rev()
-        .find(|p| p.row.as_deref().is_some_and(|r| r != row));
-    let wait = other.and_then(|p| p.row.clone());
-    let note = match &wait {
-        Some(r) => format!(
-            "Its gap is closed by the patches still on cards ({}): its target ({target}) measures {reading} on main with them, so it isn't worked again. It waits on {r}, whose card {} lands last of them, and closes on its measure once they land.",
-            cards.join(", "),
-            last.id
-        ),
-        None => format!(
-            "Its own card {} closes its gap: its target ({target}) measures {reading} on main with it, so it isn't worked again. It closes on its measure once the card lands.",
-            last.id
-        ),
-    };
-    // The measure ran with the lock let go; the row is read again under it.
-    let set = crate::mechanic::session::update_queue(&qf, |q| {
-        let Some(o) = q
-            .iter_mut()
-            .find(|r| r["mechanic"] == json!(row))
-            .and_then(Value::as_object_mut)
-        else {
-            return Ok(false);
-        };
-        let now = gp_mcp::asks::now_ms();
-        o.insert("status".into(), json!("in line"));
-        o.insert("note".into(), json!(note));
-        o.remove("worker");
-        if let Some(w) = &wait {
-            o.insert("waits_on".into(), json!(format!("{game}/{w}")));
-            o.insert("waits_since".into(), json!(now));
-        }
-        o.insert("changed_ms".into(), json!(now));
-        Ok(true)
-    });
-    if !set.ok()? {
-        return None;
-    }
-    Some(format!(
-        "its row's target is met on main with the pending patches ({reading}): no worker needed"
-    ))
-}
-
-/// The brief's words on the pending patches the worker's tree has.
-fn pending_words(game: &str, pending: &[Pending], base: &str) -> String {
-    let (on, off): (Vec<&Pending>, Vec<&Pending>) =
-        pending.iter().partition(|p| p.skipped.is_none());
-    if pending.is_empty() {
-        return String::new();
-    }
-    let name = |p: &Pending| match &p.row {
-        Some(r) => format!("card {} (row {r}): {}", p.id, p.what),
-        None => format!("card {}: {}", p.id, p.what),
-    };
-    let mut b = Vec::new();
-    if !on.is_empty() {
-        let ids: Vec<&str> = on.iter().map(|p| p.id.as_str()).collect();
-        b.push(format!(
-            "Your worktree is main plus {game}'s pending patches, the model gate cards not landed yet, applied in the order they were raised, each a commit on your branch: {}. Build on these, don't remake them: a gap one of them closes is closed. Make your patch with git diff {base} (main plus them; a diff from main would carry them again), and name the cards it stands on to the gate: gp_run model gate with after [{}]. The gate lands it after them, or refuses it if one of them is refused. A dry run is on main without them, so it may say a patch that needs them doesn't apply: raise the card anyway.",
-            on.iter().map(|p| name(p)).collect::<Vec<_>>().join("; "),
-            ids.join(", ")
-        ));
-    }
-    for p in off {
-        b.push(format!(
-            "Left out of your worktree: {}, since {}.",
-            name(p),
-            p.skipped.as_deref().unwrap_or("it didn't apply")
-        ));
-    }
-    b.join("\n")
-}
-
 /// What a brief says of the run it is for, beside the step.
 #[derive(Default)]
 pub(crate) struct Run<'a> {
@@ -4169,7 +3870,7 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
         format!("Run gp commands that write, land or publish with the MCP tool gp_run only: from your shell they are refused. Reads may run in Bash as {gp} COMMAND ARGS, one command a call: no eval, no &&, no pipes. Before cargo in the worktree, run {gp} worker env loop-{id} --rust and set what it prints."),
         format!("Every gp_run call that writes, lands or publishes is this step: gp_run cites {id} for you and refuses any other step."),
         format!("python3 and cp are not yours to run bare: run them as {gp} worker confined -- python3 SCRIPT ARGS (or -- cp FROM TO), which lets them write only in your worktree and keeps them off the network. You read files in your worktree, the gameprinter and games checkouts and the home's work folders, nowhere else, and your shell has only the variables it was started with."),
-        "A change to a game lands only through gp model gate, and its landing waits for the person's yes on their page; ask and wait, never work around it. A change to gameprinter lands as a commit on your branch (docs/gate.md, \"A commit lands it\").".to_owned(),
+        "A change to a game lands as a commit: commit on your branch in your worktree, and the runner puts your commits on the games checkout's main when the step ends, then runs the play check after it (gp clip check). A change to gameprinter lands as a commit on your branch (docs/landing.md, \"A commit lands it\"). Only a paid call and a publish ask the person first.".to_owned(),
         "The step is the whole item: do what it needs now, as far as a card for the person's yes. If what is left is a landing, make the patch, dry-run it and raise the card in this step; never leave it to another step. Don't answer the person with an explanation in place of the work: when they say they don't understand, do the next thing and tell them in one line what is on their page.".to_owned(),
         "When the step is done, or you can't do it, stop with a short report: what you did, what you checked, and what is left.".to_owned(),
         limits_words(setup),
@@ -4180,17 +3881,17 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
         b.push(String::new());
         b.extend([
             if step["repo"] == json!("tools") {
-                format!("The step is quest-log item {row} of {game}, and its work is in gameprinter itself: your worktree is of the gameprinter checkout. The change lands as a commit on your branch {branch} (docs/gate.md, \"A commit lands it\"): build gp, run the tests you added or changed and those of the code you touched (cargo test -p CRATE NAME), cargo clippy -p CRATE --all-targets -- -D warnings, cargo fmt, and scripts/check/no-game-names.sh, then git commit: a subject of 72 characters or fewer that says what changes and ends with the row, then a blank line and the body with why and what you checked (.githooks/commit-msg refuses a longer subject). Commit only on {branch}: never on main, and never push. The commit on your branch is the landing; the person's session merges it into main and publishes gp. Say the commit in your report and set the row in line with its note naming the commit. In gameprinter's code, comments and tests, cite a row by its name alone ({row}), never with the game ({game}/{row}), and name no ported game or any theme of one; a test uses a made-up game (rooftop, hilltop); a commit message may name them. The name check fails on any such word.")
+                format!("The step is quest-log item {row} of {game}, and its work is in gameprinter itself: your worktree is of the gameprinter checkout. The change lands as a commit on your branch {branch} (docs/landing.md, \"A commit lands it\"): build gp, run the tests you added or changed and those of the code you touched (cargo test -p CRATE NAME), cargo clippy -p CRATE --all-targets -- -D warnings, cargo fmt, and scripts/check/no-game-names.sh, then git commit: a subject of 72 characters or fewer that says what changes and ends with the row, then a blank line and the body with why and what you checked (.githooks/commit-msg refuses a longer subject). Commit only on {branch}: never on main, and never push. The commit on your branch is the landing; the person's session merges it into main and publishes gp. Say the commit in your report and set the row in line with its note naming the commit. In gameprinter's code, comments and tests, cite a row by its name alone ({row}), never with the game ({game}/{row}), and name no ported game or any theme of one; a test uses a made-up game (rooftop, hilltop); a commit message may name them. The name check fails on any such word.")
             } else {
                 format!("The step is quest-log item {row} of {game}. Your worktree is of the games checkout: make the change there. A row about {game}'s own look (no theme named) is the port's fidelity work, not a theme: the model draws the original's pictures from the person's own ROM as it plays (gp needs their ROM file to run it), and the games repo holds no ROM bytes and no art copied from it, so making the model's screen match the original frame for frame is what an emulator does. A theme is new art of its own under {game}/themes/NAME, and only a row that names one is theme work.")
             },
             format!("First: {gp} mechanic show {game} {row} (the item, its notes and talk; before the row has a session it prints the row's note). Your first gp_run mechanic busy or mechanic log makes the row's session; mechanic start serves a page and isn't a worker's."),
             format!("At every step say where you are on the person's page: {gp} mechanic busy {game} {row} \"WHAT YOU ARE DOING. Next: WHAT COMES NEXT\"; put what you found with {gp} mechanic log {game} {row} \"...\"."),
-            format!("When you ask the person to judge something they can see, give the row the clip that shows it: gp_run mechanic queue with game {game}, mechanic {row}, status \"asking you\", the question as note, clip N (or ROW/N, or a corpus clip's id), frames A-B and look THEME (the theme it is about, or game). The row and its card then have LOOK AT IT, which sets it up on their screens, the original beside the model, and a look in the game's own pictures (look game) has CONFIRM: their CONFIRM, or a plain yes typed, is locked by gp serve's runner with no worker. When they say yes to such a look in other words, lock it: gp_run mechanic approve with game {game} and mechanic {row} (the clip must be in the corpus), and the model gate then fails a change that draws it further from the original."),
-            format!("Land a change with git diff > a patch file in your worktree, then gp_run model gate with game {game}, patch FILE, message \"{game}: WHAT CHANGES. Expect: WHAT THE PERSON SEES. Checked: HOW\", clip N (or ROW/N, or a corpus clip's id), frames A-B and look THEME (or game) for the clip that shows the change, see \"WHAT THE PERSON WILL SEE CHANGE IN THE GAME\" (one plain sentence, the question their card asks, for someone who hasn't read the code: no clip ids, frame numbers, addresses, file or function names), and clips_only when nothing changes in a game played from power-on (only what a clip that starts in the middle of play shows), and dry_run first; then the same without dry_run puts a card with LOOK AT IT on the person's page and the loop runs it on their YES (a clips_only card whose dry run passed with nothing worse lands with no question to them). Don't wait for it: say in your report that the card is up, and stop. Never run a gate from your shell, and never land onto your own branch."),
+            format!("When you ask the person to judge something they can see, give the row the clip that shows it: gp_run mechanic queue with game {game}, mechanic {row}, status \"asking you\", the question as note, clip N (or ROW/N, or a corpus clip's id), frames A-B and look THEME (the theme it is about, or game). The row and its card then have LOOK AT IT, which sets it up on their screens, the original beside the model, and a look in the game's own pictures (look game) has CONFIRM: their CONFIRM, or a plain yes typed, is locked by gp serve's runner with no worker. When they say yes to such a look in other words, lock it: gp_run mechanic approve with game {game} and mechanic {row} (the clip must be in the corpus), and the play check after a commit then fails a change that draws it further from the original."),
+            format!("Land a change as a commit on your branch {branch}: git add the game's files and git commit, a subject of 72 characters or fewer that says what changes for the person (\"{game}: WHAT CHANGES\"), then a blank line and the body with what the person will see and how you checked it. The games repo's hooks run on the commit; never commit with --no-verify, never on main, and never push. Before you stop, run the play check in your worktree: {gp} clip check {game} --since main, which measures the screens of the clips your commits can move against the scoreboard and holds the looks the person locked; when it exits 1, fix what fell (another commit) before you stop. When your step ends the runner puts your commits on main and runs the same check there; a fall it finds goes on this row. Uncommitted work lands nothing."),
             format!("A row with a target (the TARGET line of mechanic show, a measure on the scoreboard) closes itself when gp serve's scoreboard measures it there; you don't set it done, and --status done is refused before. Without one, give it one as you start: gp_run mechanic queue with game {game}, mechanic {row}, target \"LINE sprites at least N of M\" (a line of {game}/scoreboard.toml), or measure_needed \"WHAT WOULD MEASURE IT\" when no line can."),
-            format!("When an item with no target is done: {gp} mechanic queue {game} {row} --status done --note \"WHAT LANDED\". A row with a target whose change is on a card: --status \"in line\"; the YES lands it and the measure closes it. A row that can't go on until another row lands: --status \"in line\" --waits-on ROW (GAME/ROW for another game's), never a note alone; the runner moves it to next with the landing named once that row lands or is done. A row parked for any other reason names what it waits on: --parked WHY --blocker card (its card is on the person's page), iterating (it is marked iterating, for their LAND IT) or later (nothing now, no one); nothing else waits on the person, and the runner sends a row back to next once its card or mark is gone. Only a look asks the person: --status \"asking you\" with a clip and frames for them to watch (above), or a card for their YES. The person has handed you every other choice (the tools, the routing, how to do the work): pick, say why in the note, and go on; a question in your report doesn't reach them."),
-            format!("A problem you find that isn't this item's becomes a row of its own, with no card: gp_run mechanic propose with game {game}, mechanic NEW-ROW, what \"WHAT IS WRONG\", plain \"ONE SENTENCE A PERSON CAN READ\", from \"WHERE YOU SAW IT\", its measure (measure_needed \"THE TEST OR COMMAND THAT READS DONE WHEN IT IS DONE\", or target \"LINE sprites at least N of M\"; a new row with neither is refused) and its test in the same call (goal \"RAM TEST\", do, stop), which goes in triage.toml so the triage tries it first. A row about gp itself (its code, the loop, the gates) takes repo tools and one about the game repo games; left out, it is this step's repo. Don't fix it in this step."),
+            format!("When an item with no target is done: {gp} mechanic queue {game} {row} --status done --note \"WHAT LANDED\". A row with a target whose change you committed: --status \"in line\"; the runner lands it as the step ends and the measure closes it. A row that can't go on until another row lands: --status \"in line\" --waits-on ROW (GAME/ROW for another game's), never a note alone; the runner moves it to next with the landing named once that row lands or is done. A row parked for any other reason names what it waits on: --parked WHY --blocker card (its card is on the person's page), iterating (it is marked iterating, for their LAND IT) or later (nothing now, no one); nothing else waits on the person, and the runner sends a row back to next once its card or mark is gone. Only a look asks the person: --status \"asking you\" with a clip and frames for them to watch (above), or a card for their YES. The person has handed you every other choice (the tools, the routing, how to do the work): pick, say why in the note, and go on; a question in your report doesn't reach them."),
+            format!("A problem you find that isn't this item's becomes a row of its own, with no card: gp_run mechanic propose with game {game}, mechanic NEW-ROW, what \"WHAT IS WRONG\", plain \"ONE SENTENCE A PERSON CAN READ\", from \"WHERE YOU SAW IT\", its measure (measure_needed \"THE TEST OR COMMAND THAT READS DONE WHEN IT IS DONE\", or target \"LINE sprites at least N of M\"; a new row with neither is refused) and its test in the same call (goal \"RAM TEST\", do, stop), which goes in triage.toml so the triage tries it first. A row about gp itself (its code, the loop, the checks) takes repo tools and one about the game repo games; left out, it is this step's repo. Don't fix it in this step."),
             format!("The person's page shows each row's plain sentence on its card in place of your note: when you set a row's status, give it plain \"ONE SENTENCE A PERSON CAN READ\" too (gp_run mechanic queue with game {game}, mechanic {row} and plain: what it is about or where it stands, with no addresses, row names or ids)."),
         ]);
     }
@@ -4242,7 +3943,7 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
         // work is what's left.
         b.push(String::new());
         b.push(format!(
-            "This row's measure has landed: the test {}, ignored until the work lands. Don't make another measure: do the row's work, take the ignore off that test in the same patch, run it (cargo test -p CRATE NAME), and gate the patch. The row closes on the landing that takes the ignore off; a landing that leaves it ignored keeps the row open.",
+            "This row's measure has landed: the test {}, ignored until the work lands. Don't make another measure: do the row's work, take the ignore off that test in the same patch, run it (cargo test -p CRATE NAME), and commit it. The row closes on the landing that takes the ignore off; a landing that leaves it ignored keeps the row open.",
             landed_tests.join(", ")
         ));
     } else if let Some((game, row)) = row_of(step)
@@ -4251,7 +3952,7 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
     {
         b.push(String::new());
         b.push(format!(
-            "This row has no target yet, only what would measure it (in the row record, as written on the row). Your first job, before any other change, is its measure: find the line of {game}/scoreboard.toml or the test that reads done when the row is done and not before, and set it with gp_run mechanic queue with game {game}, mechanic {row} and target \"LINE sprites at least N of M\". When nothing can measure it yet, make the measure first (the scoreboard line, or a test that fails today, ignored until the work lands) and gate it: a landing that only adds an ignored test leaves the row open, and the row closes on the landing that takes the ignore off. When the gate refuses it (the row is iterating, or no gate can run), don't stop there: go on to the row's work in the same tree, take the test's ignore off, and leave one patch of both. Say in your result's measures what you set. The words for what would measure it were: {}",
+            "This row has no target yet, only what would measure it (in the row record, as written on the row). Your first job, before any other change, is its measure: find the line of {game}/scoreboard.toml or the test that reads done when the row is done and not before, and set it with gp_run mechanic queue with game {game}, mechanic {row} and target \"LINE sprites at least N of M\". When nothing can measure it yet, make the measure first (the scoreboard line, or a test that fails today, ignored until the work lands) and commit it: a landing that only adds an ignored test leaves the row open, and the row closes on the landing that takes the ignore off. Then go on to the row's work in the same tree, take the test's ignore off, and commit that too. Say in your result's measures what you set. The words for what would measure it were: {}",
             crate::next::cut(&as_record(needed), 300)
         ));
     }
@@ -4733,28 +4434,6 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
     rec["branch"] = json!(branch);
     let dir = files_dir(&setup.home, &id);
     fs::create_dir_all(&dir)?;
-    // A game row's worker starts from main plus the game's pending
-    // patches, so it builds on the fixes waiting on a card or in the
-    // gate's queue instead of making them again; a row whose target they
-    // already meet waits for them, with no worker.
-    if fresh
-        && in_games
-        && let Some((game, row)) = row_of(&step)
-    {
-        match stack_pending(&setup.home, &wt, &dir, &game, gp_mcp::asks::now_ms()) {
-            Ok((pending, base)) => {
-                rec["pending"] = json!(pending);
-                rec["base"] = json!(base);
-                write(&setup.home, rec);
-                if let Some(why) = closed_by_pending(setup, &wt, &dir, &game, &row, &pending) {
-                    rec["state"] = json!("done");
-                    rec["why"] = json!(why);
-                    return Ok(());
-                }
-            }
-            Err(e) => rec["pending_error"] = json!(format!("{e:#}")),
-        }
-    }
     // A row whose card the person answered KEEP IT AND FIX THIS: its
     // worker starts from the kept change, put on the tree after the
     // patches above, so it fixes what they wrote on top of it.
@@ -4765,24 +4444,15 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
         rec["kept"] = kept;
         write(&setup.home, rec);
     }
-    let pending: Vec<Pending> = serde_json::from_value(rec["pending"].clone()).unwrap_or_default();
-    let base = rec["base"].as_str().unwrap_or("main").to_owned();
-    let row_game = row_of(&step).map(|(g, _)| g).unwrap_or_default();
-    let mut on_pending = if in_games {
-        pending_words(&row_game, &pending, &base)
+    let on_pending = if rec["kept"].is_object() {
+        kept_words(&rec["kept"])
     } else {
         String::new()
     };
-    if rec["kept"].is_object() {
-        if !on_pending.is_empty() {
-            on_pending.push('\n');
-        }
-        on_pending.push_str(&kept_words(&rec["kept"]));
-    }
     // A games step's gp writes (corpus import's clips, a probe's saves) go
     // to its own worktree, never into the person's checkout, which a
-    // landing may be using; they reach it only through a gate, and the
-    // gates still run on the person's checkout, the one they land on.
+    // landing may be using; they reach it only as the commits the runner
+    // lands when the step ends (land_step).
     let games = if in_games { &wt } else { &setup.games };
     let mcp = dir.join("mcp.json");
     let mut env = json!({"GP_HOME": setup.home, "GP_GAMES_DIR": games});
@@ -4933,7 +4603,7 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
                 let waited = lock_waited(gp_mcp::asks::now_ms()) / 60_000;
                 rec["why"] = json!(if waited > 0 {
                     format!(
-                        "its time ran out ({} minutes, not counting {waited} minutes its gates waited for a lock)",
+                        "its time ran out ({} minutes, not counting {waited} minutes its calls waited for a lock)",
                         setup.timeout.as_secs() / 60
                     )
                 } else {
@@ -5355,220 +5025,9 @@ fn stop(ctx: &Ctx, req: &Request, params: &Params) -> Result<Response, Fail> {
 mod tests {
     use super::*;
 
-    /// A worker's clips-only model gate card whose patch a dry run passed
-    /// with nothing let pass gets the gate's yes, with why; one without
-    /// --clips-only, one whose dry run let a regression pass or kept no
-    /// pass, and one raised outside a step keep asking the person
-    /// (cards-must-say-what-changes).
-    #[test]
-    fn a_clips_only_fix_whose_dry_run_passed_lands_with_no_question() {
-        let d = tempfile::tempdir().unwrap();
-        let gate = d.path().join("gate");
-        let patch = d.path().join("fix.patch");
-        fs::write(&patch, "diff --git a/g/model.toml b/g/model.toml\n").unwrap();
-        let now = 1_000_000;
-        let card = |extra: &[&str], step: &str| {
-            let mut argv = vec![
-                "--patch".to_owned(),
-                patch.to_string_lossy().into_owned(),
-                "--home".to_owned(),
-                gate.to_string_lossy().into_owned(),
-            ];
-            argv.extend(extra.iter().map(|s| (*s).to_owned()));
-            json!({"id": "ask-1", "command": "model gate", "state": "open", "made_ms": now - 1000,
-                "step": step, "argv": argv})
-        };
-        let only = card(&["--clips-only"], "s000000000001");
-        assert_eq!(clips_only_yes(&only, now), None, "no dry run passed");
-        let kept = |tolerated: Vec<String>| {
-            let f = crate::gate::pass_by_diff(&gate, &patch).unwrap();
-            fs::create_dir_all(f.parent().unwrap()).unwrap();
-            let p = crate::gate::DryPass {
-                tip: "a".repeat(40),
-                gp: "gp".into(),
-                kit_hash: "k".into(),
-                commit: "b".repeat(40),
-                at: "2026-11-25T12:00:00Z".into(),
-                remeasured: false,
-                tolerated,
-            };
-            fs::write(f, serde_json::to_vec(&p).unwrap()).unwrap();
-        };
-        kept(vec!["rooftop.x.001: worse (reason)".into()]);
-        assert_eq!(clips_only_yes(&only, now), None, "a regression let pass");
-        kept(Vec::new());
-        let why = clips_only_yes(&only, now).expect("a clean pass");
-        assert!(
-            why.contains("2026-11-25T12:00:00Z") && why.contains("power-on"),
-            "{why}"
-        );
-        assert_eq!(
-            clips_only_yes(&card(&[], "s000000000001"), now),
-            None,
-            "not clips-only"
-        );
-        assert_eq!(
-            clips_only_yes(&card(&["--clips-only"], ""), now),
-            None,
-            "no step"
-        );
-        let mut answered = only.clone();
-        answered["state"] = json!("no");
-        assert_eq!(clips_only_yes(&answered, now), None, "not open");
-    }
-
-    /// A worker's fix card whose dry run passed clean and scored a clip
-    /// closer to the original than the tip, none worse, gets the gate's
-    /// yes with why (runner-yes-when-closer); one whose dry run scored
-    /// nothing closer, kept no scores or let a regression pass, one looked
-    /// at in a theme's pictures, one that replaces or removes a clip, and
-    /// one raised outside a step keep asking the person.
-    #[test]
-    fn a_fix_its_dry_run_measured_closer_lands_with_no_question() {
-        let d = tempfile::tempdir().unwrap();
-        let gate = d.path().join("gate");
-        let patch = d.path().join("fix.patch");
-        fs::write(&patch, "diff --git a/g/model.toml b/g/model.toml\n").unwrap();
-        let now = 1_000_000;
-        let card = |extra: &[&str], step: &str| {
-            let mut argv = vec![
-                "--patch".to_owned(),
-                patch.to_string_lossy().into_owned(),
-                "--home".to_owned(),
-                gate.to_string_lossy().into_owned(),
-                "--clip".to_owned(),
-                "rooftop.hop.001".to_owned(),
-            ];
-            argv.extend(extra.iter().map(|s| (*s).to_owned()));
-            json!({"id": "ask-1", "command": "model gate", "state": "open", "made_ms": now - 1000,
-                "step": step, "argv": argv})
-        };
-        let fix = card(&["--look", "game"], "s000000000001");
-        let f = crate::gate::pass_by_diff(&gate, &patch).unwrap();
-        fs::create_dir_all(f.parent().unwrap()).unwrap();
-        let kept = |tolerated: Vec<String>| {
-            let p = crate::gate::DryPass {
-                tip: "a".repeat(40),
-                gp: "gp".into(),
-                kit_hash: "k".into(),
-                commit: "b".repeat(40),
-                at: "2026-11-29T12:00:00Z".into(),
-                remeasured: false,
-                tolerated,
-            };
-            fs::write(&f, serde_json::to_vec(&p).unwrap()).unwrap();
-        };
-        let scores = |name: &str, hop: u64, walk: u64| {
-            let clip = |id: &str, t: u64| json!({"id": id, "frames": 100, "frames_together": t});
-            let v = json!({"record": {"predicate": {"clips": [
-                clip("rooftop.hop.001", hop), clip("rooftop.walk.001", walk)]}}});
-            fs::write(
-                f.with_extension(format!("{name}.json")),
-                serde_json::to_vec(&v).unwrap(),
-            )
-            .unwrap();
-        };
-        assert_eq!(closer_yes(&fix, now), None, "no dry run passed");
-        kept(Vec::new());
-        assert_eq!(closer_yes(&fix, now), None, "no scores kept");
-        scores("tip", 40, 90);
-        scores("new", 40, 90);
-        assert_eq!(closer_yes(&fix, now), None, "nothing closer");
-        scores("new", 70, 90);
-        let why = closer_yes(&fix, now).expect("a clip closer, none worse");
-        assert!(
-            why.contains("2026-11-29T12:00:00Z")
-                && why.contains("1 clip closer")
-                && why.contains("rooftop.hop.001")
-                && why.contains("approved"),
-            "{why}"
-        );
-        assert!(
-            closer_yes(&card(&[], "s000000000001"), now).is_some(),
-            "no look named is the game's own"
-        );
-        for (extra, what) in [
-            (&["--look", "chalk"][..], "a theme's look"),
-            (&["--replaces", "rooftop.hop.001"][..], "replaces a clip"),
-            (&["--removes", "rooftop.walk.001"][..], "removes a clip"),
-        ] {
-            assert_eq!(
-                closer_yes(&card(extra, "s000000000001"), now),
-                None,
-                "{what}"
-            );
-        }
-        assert_eq!(closer_yes(&card(&[], ""), now), None, "no step");
-        let mut answered = fix.clone();
-        answered["state"] = json!("no");
-        assert_eq!(closer_yes(&answered, now), None, "not open");
-        kept(vec!["rooftop.walk.001: worse (reason)".into()]);
-        assert_eq!(closer_yes(&fix, now), None, "a regression let pass");
-        kept(Vec::new());
-        scores("new", 70, 80);
-        assert_eq!(closer_yes(&fix, now), None, "a clip scored worse");
-    }
-
     fn s(id: &str, who: &str, touches: &[&str]) -> Value {
         json!({"id": id, "journey": "quest log", "who": who, "subject": "g", "says": "Do it.", "commands": ["corpus import"],
             "touches": touches, "how": {"cli": "gp corpus import g --write"}})
-    }
-
-    /// A yes to a corpus import that writes runs as the model gate's
-    /// import, with the same clips, sessions and line, never in the games
-    /// checkout; one that only plans runs as asked.
-    #[test]
-    fn a_yes_to_a_corpus_import_that_writes_runs_through_the_model_gate() {
-        let games = Path::new("/games");
-        let ask = |argv: Value| json!({"command": "corpus import", "argv": argv});
-        let call = import_as_gate(
-            &ask(json!([
-                "--write",
-                "--says",
-                "the arcade buttons",
-                "--replace",
-                "g.a.001",
-                "--remove=g.b.*",
-                "--session",
-                "a",
-                "g"
-            ])),
-            games,
-        );
-        assert_eq!(
-            call,
-            Some(Ok([
-                "model",
-                "gate",
-                "/games/g",
-                "--import",
-                "--says",
-                "the arcade buttons",
-                "--replaces",
-                "g.a.001",
-                "--removes",
-                "g.b.*",
-                "--session",
-                "a"
-            ]
-            .map(str::to_owned)
-            .to_vec()))
-        );
-        let t = import_as_gate(&ask(json!(["--template", "/x/g", "--write", "g"])), games);
-        assert_eq!(
-            t,
-            Some(Ok(["model", "gate", "/x/g", "--import"]
-                .map(str::to_owned)
-                .to_vec()))
-        );
-        assert_eq!(
-            import_as_gate(&ask(json!(["--replace", "g.a.001", "g"])), games),
-            None
-        );
-        let from = import_as_gate(&ask(json!(["--write", "--from", "/h", "g"])), games);
-        assert!(matches!(from, Some(Err(w)) if w.contains("--from")));
-        let gate = json!({"command": "model gate", "argv": ["g", "--write"]});
-        assert_eq!(import_as_gate(&gate, games), None);
     }
 
     #[test]
@@ -6700,79 +6159,6 @@ mod tests {
         assert_eq!(row("plugin")["status"], "in line");
     }
 
-    /// A clip the gate held out waits on its session's row with why: a
-    /// done row goes back to next with it as its note, a row asking the
-    /// person keeps its note and gets the line in `open` (once a clip), a
-    /// session with no row gets one; the runner's status says it.
-    #[test]
-    fn a_held_clip_waits_on_its_row_with_why() {
-        assert_eq!(
-            row_of_clip("rooftop.drink-far-end.001"),
-            Some("drink-far-end")
-        );
-        assert_eq!(row_of_clip("hop.walk.002"), Some("walk"));
-        let t = tempfile::tempdir().unwrap();
-        let home = t.path();
-        let f = home.join("mechanics").join("g").join("queue.json");
-        fs::create_dir_all(f.parent().unwrap()).unwrap();
-        let q = vec![
-            json!({"mechanic": "drink", "status": "done", "note": "Landed it"}),
-            json!({"mechanic": "tip", "status": "asking you", "note": "Is the tip right?"}),
-        ];
-        crate::mechanic::session::write_queue(&f, &q).unwrap();
-        let held = vec![
-            json!({"id": "g.drink.001", "why": "1/400 frames together straight through"}),
-            json!({"id": "g.tip.002", "why": "8/10 frames together straight through"}),
-            json!({"id": "g.bonus.001", "why": "can't be scored: no presses"}),
-        ];
-        hold_rows(home, "g", &held).unwrap();
-        hold_rows(home, "g", &held[..1]).unwrap();
-        let q = crate::mechanic::session::read_queue(&f);
-        let row = |m: &str| {
-            q.iter()
-                .find(|r| r["mechanic"] == json!(m))
-                .unwrap()
-                .clone()
-        };
-        let drink = row("drink");
-        assert_eq!(drink["status"], "next");
-        assert!(
-            drink["note"]
-                .as_str()
-                .unwrap()
-                .starts_with("g.drink.001 is held out of the corpus: 1/400 frames together")
-        );
-        assert_eq!(drink["open"].as_array().unwrap().len(), 1);
-        let tip = row("tip");
-        assert_eq!(tip["status"], "asking you");
-        assert_eq!(tip["note"], "Is the tip right?");
-        assert!(
-            tip["open"][0]
-                .as_str()
-                .unwrap()
-                .starts_with("g.tip.002 is held out")
-        );
-        assert_eq!(row("bonus")["status"], "next");
-        let kept = kept_file(home, "g");
-        fs::create_dir_all(kept.parent().unwrap()).unwrap();
-        fs::write(
-            &kept,
-            serde_json::to_vec(
-                &json!({"game": "g", "added": ["g.walk.001"], "state": "landed",
-                "lines": [], "held": held[..1]}),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let says = kept_says(home);
-        assert_eq!(
-            says,
-            [
-                "g: took 1 clip into the corpus on its own: g.walk.001. Held out, since it doesn't play together with the original yet (why is on its quest-log row): g.drink.001."
-            ]
-        );
-    }
-
     #[test]
     fn a_confirmed_look_locks_with_no_worker_or_waits_for_its_clip() {
         let t = tempfile::tempdir().unwrap();
@@ -7544,6 +6930,10 @@ mod tests {
         step["repo"] = json!("games");
         let b = brief(&setup, &step, &wt, "loop/s0000000000h2", &Run::default());
         assert!(!b.contains("cite a row by its name alone"), "{b}");
+        // Its change lands as a commit and the play check after it: no
+        // gate (GitHub issue 195).
+        assert!(b.contains("gp clip check g --since main"), "{b}");
+        assert!(!b.to_lowercase().contains("gate"), "{b}");
     }
 
     /// A row with only words for its measure is told its first job is the
@@ -7696,9 +7086,9 @@ mod tests {
             b.contains("Your first job, before any other change, is its measure"),
             "{b}"
         );
-        // A worker whose gate refuses the measure goes on to the work.
+        // Then it goes on to the work, committed too.
         assert!(
-            b.contains("don't stop there: go on to the row's work"),
+            b.contains("Then go on to the row's work in the same tree"),
             "{b}"
         );
         // Its measure landed as an ignored test: the work is what's left.
@@ -8564,243 +7954,6 @@ mod tests {
         let other = s("s000000000015", "agent", &["row:h/x", "game:h"]);
         let open = [other];
         assert_eq!(ids(plan(&open, &workers, &live, 5, 0)), ["s000000000015"]);
-    }
-
-    /// A model gate card of game `game` in `home`, made `made` ms after a
-    /// minute ago (so their order is theirs), for the
-    /// step `step` of row `row` (its worker's record written), with its
-    /// patch `patch`.
-    #[allow(clippy::too_many_arguments)]
-    fn card(
-        home: &Path,
-        id: &str,
-        game: &str,
-        state: &str,
-        made: u64,
-        step: &str,
-        row: &str,
-        patch: &Path,
-    ) {
-        let now = gp_mcp::asks::now_ms();
-        let a = json!({"id": id, "command": "model gate", "game": game, "state": state,
-            "made_ms": now - 60_000 + made, "answered_ms": now, "step": step,
-            "argv": ["--patch", patch, "--message", format!("{game}: fix {row}. Expect: x"), game]});
-        let d = gp_mcp::asks::dir(home);
-        fs::create_dir_all(&d).unwrap();
-        fs::write(d.join(format!("{id}.json")), a.to_string()).unwrap();
-        write(
-            home,
-            &json!({"step": {"id": step, "touches": [format!("row:{game}/{row}")]}, "state": "done"}),
-        );
-    }
-
-    #[test]
-    fn a_game_rows_worker_starts_from_main_with_the_games_pending_patches() {
-        let t = tempfile::tempdir().unwrap();
-        let out = t.path().join("seen");
-        let setup = rig(
-            t.path(),
-            &format!(
-                "cat > {o}\necho '--- log' >> {o}\ngit log --format=%s >> {o}\necho '--- files' >> {o}\ncat g.txt h.txt >> {o}\n",
-                o = out.display()
-            ),
-        );
-        let p = |name: &str, text: &str| {
-            let f = t.path().join(name);
-            fs::write(&f, text).unwrap();
-            f
-        };
-        let g1 = p(
-            "g1.patch",
-            "diff --git a/g.txt b/g.txt\n--- a/g.txt\n+++ b/g.txt\n@@ -1 +1 @@\n-g\n+g1\n",
-        );
-        let h = p(
-            "h.patch",
-            "diff --git a/h.txt b/h.txt\nnew file mode 100644\n--- /dev/null\n+++ b/h.txt\n@@ -0,0 +1 @@\n+h\n",
-        );
-        let bad = p(
-            "bad.patch",
-            "diff --git a/g.txt b/g.txt\n--- a/g.txt\n+++ b/g.txt\n@@ -1 +1 @@\n-x\n+y\n",
-        );
-        let home = &setup.home;
-        // Raised out of order: the tree takes them oldest first.
-        card(
-            home,
-            "2-bbb",
-            "g",
-            "yes",
-            2000,
-            "s0000000000b2",
-            "slide",
-            &h,
-        );
-        card(
-            home,
-            "1-aaa",
-            "g",
-            "open",
-            1000,
-            "s0000000000b1",
-            "gap",
-            &g1,
-        );
-        card(
-            home,
-            "3-ccc",
-            "g",
-            "open",
-            3000,
-            "s0000000000b3",
-            "late",
-            &bad,
-        );
-        // Not pending, or another game's: left out.
-        card(
-            home,
-            "4-ddd",
-            "g",
-            "no",
-            4000,
-            "s0000000000b4",
-            "nope",
-            &bad,
-        );
-        card(
-            home,
-            "5-eee",
-            "other",
-            "open",
-            5000,
-            "s0000000000b5",
-            "x",
-            &bad,
-        );
-        let id = "s0000000000b9";
-        let mut st = row_step(id, "r", None);
-        st["repo"] = json!("games");
-        spawn(setup.clone(), st).join().unwrap();
-        let seen = fs::read_to_string(&out).unwrap();
-        let (brief, rest) = seen.split_once("--- log\n").unwrap();
-        let (log, files) = rest.split_once("--- files\n").unwrap();
-        // Each pending patch is a commit on the worker's branch, oldest
-        // raised first, above main's; the one that doesn't apply isn't.
-        let log: Vec<&str> = log.lines().collect();
-        assert_eq!(log.len(), 3, "{log:?}");
-        assert!(
-            log[0].starts_with("pending card 2-bbb: fix slide"),
-            "{log:?}"
-        );
-        assert!(log[1].starts_with("pending card 1-aaa: fix gap"), "{log:?}");
-        assert_eq!(log[2], "first");
-        assert_eq!(files, "g1\nh\n");
-        // The brief lists them, says to build on them, how to make the
-        // patch above them and which cards to name to the gate.
-        let r = record(home, id);
-        let base = r["base"].as_str().unwrap();
-        assert!(brief.contains("card 1-aaa (row gap): fix gap"), "{brief}");
-        assert!(
-            brief.contains("card 2-bbb (row slide): fix slide"),
-            "{brief}"
-        );
-        assert!(
-            brief.contains("Build on these, don't remake them"),
-            "{brief}"
-        );
-        assert!(brief.contains(&format!("git diff {base}")), "{brief}");
-        assert!(brief.contains("after [1-aaa, 2-bbb]"), "{brief}");
-        assert!(
-            brief.contains("Left out of your worktree: card 3-ccc (row late)"),
-            "{brief}"
-        );
-        assert!(
-            !brief.contains("4-ddd") && !brief.contains("5-eee"),
-            "{brief}"
-        );
-        assert_eq!(r["state"], "done", "{r}");
-        let took: Vec<Pending> = serde_json::from_value(r["pending"].clone()).unwrap();
-        assert_eq!(took.len(), 3);
-        assert!(
-            took[2]
-                .skipped
-                .as_deref()
-                .unwrap()
-                .contains("doesn't apply")
-        );
-        // Its patches are kept beside its brief.
-        assert!(files_dir(home, id).join("pending-1-aaa.patch").is_file());
-    }
-
-    #[test]
-    fn a_yes_to_a_patch_made_on_top_waits_for_the_cards_under_it() {
-        let t = tempfile::tempdir().unwrap();
-        let home = t.path();
-        let f = t.path().join("x.patch");
-        let now = gp_mcp::asks::now_ms();
-        card(
-            home,
-            "1-base",
-            "g",
-            "open",
-            1000,
-            "s0000000000d1",
-            "gap",
-            &f,
-        );
-        card(
-            home,
-            "2-top",
-            "g",
-            "yes",
-            2000,
-            "s0000000000d2",
-            "slide",
-            &f,
-        );
-        let d = gp_mcp::asks::dir(home).join("2-top.json");
-        let mut top: Value = serde_json::from_str(&fs::read_to_string(&d).unwrap()).unwrap();
-        top["argv"] = json!(["--patch", f, "--after", "1-base", "g"]);
-        // Answered long ago: a yes the runner holds stays alive.
-        top["answered_ms"] = json!(now - 2 * gp_mcp::asks::YES_FOR_MS);
-        fs::write(&d, top.to_string()).unwrap();
-        let read = |id: &str| gp_mcp::asks::read(home, id).unwrap();
-        let set = |id: &str, k: &str, v: Value| gp_mcp::asks::mark(home, id, k, v).unwrap();
-        // The base waits for the person: the yes is held, kept alive and
-        // says why.
-        assert_eq!(hold_for_after(home, &read("2-top"), now), Some(Ok(())));
-        let held = read("2-top");
-        assert_eq!(held["after_held_ms"], json!(now));
-        assert!(gp_mcp::asks::is_yes(&held, now + 1000));
-        assert!(held["after_waits"].as_str().unwrap().contains("1-base"));
-        // The base runs on its yes: still held.
-        set("1-base", "state", json!("running"));
-        assert_eq!(hold_for_after(home, &read("2-top"), now), Some(Ok(())));
-        // The base landed: the yes runs now.
-        set("1-base", "state", json!("used"));
-        set("1-base", "ran", json!({"state": "landed"}));
-        assert_eq!(hold_for_after(home, &read("2-top"), now), None);
-        // The base failed, or the person said NO to it: the yes fails, why
-        // named, and the gate itself refuses the patch.
-        set("1-base", "ran", json!({"state": "failed"}));
-        let why = hold_for_after(home, &read("2-top"), now)
-            .unwrap()
-            .unwrap_err();
-        assert!(why.contains("1-base") && why.contains("failed"), "{why}");
-        set("1-base", "ran", Value::Null);
-        set("1-base", "state", json!("no"));
-        let why = hold_for_after(home, &read("2-top"), now)
-            .unwrap()
-            .unwrap_err();
-        assert!(why.contains("said NO"), "{why}");
-        match crate::gate::stands_on(home, &["1-base".into()], now) {
-            crate::gate::StandsOn::Refused(w) => assert!(w.contains("1-base"), "{w}"),
-            o => panic!("{o:?}"),
-        }
-        // A card gone holds nothing back; a yes with no --after runs.
-        assert!(matches!(
-            crate::gate::stands_on(home, &["9-gone".into()], now),
-            crate::gate::StandsOn::Landed(g) if g.len() == 1
-        ));
-        assert_eq!(hold_for_after(home, &read("1-base"), now), None);
     }
 
     /// GitHub issue 215: a card's patch names the version of each file it

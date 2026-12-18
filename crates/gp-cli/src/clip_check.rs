@@ -19,6 +19,12 @@
 //! Without `--since`, every clip is measured. The check needs the person's
 //! ROM, so it runs in the games repo (its `just screens` recipe), not in
 //! gameprinter's own `just check`.
+//!
+//! It is the after-commit play check that replaced the model gate (GitHub
+//! issue 195, crate::land): when it measures any clip, it also holds the
+//! game's locked looks (approved.toml, crate::approved): a locked frame
+//! drawn further from the original than when the owner approved it, or
+//! not drawn, fails the check as a clip that fell does.
 
 use std::path::{Path, PathBuf};
 
@@ -289,7 +295,33 @@ pub(crate) fn run(
         |c| keys.key(&game_dir, c, &gp),
         |c| scoreboard::measure(&gp, &games, &game, c, module),
     );
-    Ok(outcome(&game, &why, &checked))
+    // The locked looks, when the change can move any clip.
+    let looks = if clips.is_empty() {
+        Vec::new()
+    } else {
+        match crate::approved::read(&game_dir) {
+            Ok(looks) if looks.is_empty() => Vec::new(),
+            Ok(looks) => crate::approved::check(paths, &game_dir, module, None, &game, &looks),
+            Err(e) => vec![format!("{}: {e}", crate::approved::FILE)],
+        }
+    };
+    let mut o = outcome(&game, &why, &checked);
+    with_looks(&mut o, &looks);
+    Ok(o)
+}
+
+/// The check's outcome with the locked looks that moved (`moved`, in
+/// words): each a line, and the exit 1 when there is one.
+pub(crate) fn with_looks(o: &mut Outcome, moved: &[String]) {
+    o.json["looks_moved"] = json!(moved);
+    if moved.is_empty() {
+        return;
+    }
+    o.text.push('\n');
+    o.text.push_str(&moved.join("\n"));
+    o.text
+        .push_str(&format!("\n{} locked look(s) moved", moved.len()));
+    o.exit = 1;
 }
 
 /// The check's output: a line for each clip, then how many fell; exit 1
@@ -454,6 +486,14 @@ mod tests {
             |_| Ok(n(100, 97)),
         );
         assert_eq!(outcome("hop", "x", &again).exit, 0);
+        // A locked look that moved fails a check whose clips held.
+        let mut o = outcome("hop", "x", &again);
+        with_looks(
+            &mut o,
+            &["hop.walk.001 frame 3: further from the original".into()],
+        );
+        assert_eq!(o.exit, 1);
+        assert!(o.text.ends_with("1 locked look(s) moved"), "{}", o.text);
     }
 
     #[test]

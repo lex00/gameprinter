@@ -2,7 +2,7 @@
 //! level of templates/mosshop is a file in the template
 //! (level-data/level.toml, which scripts/mosshop/build.sh assembles the
 //! ROM's level from), read with no ROM, no lift and no cc65, and `gp level
-//! edit` on a copy changes that file. crates/gp-cli/tests/gate_mosshop.rs
+//! edit` on a copy changes that file. crates/gp-cli/tests/mosshop_level_lift.rs
 //! holds the built ROM's lift to the same files.
 //!
 //! A fresh home with no lifted assets, no ROM folder and a PATH with

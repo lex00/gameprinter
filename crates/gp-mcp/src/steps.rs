@@ -262,7 +262,7 @@ pub fn test_home() -> bool {
 }
 
 /// Whether a gp started this one, at any remove: gp serve's children, a
-/// gate's checks, gp_run's commands. The runner check holds the person's
+/// play check's runs, gp_run's commands. The runner check holds the person's
 /// and an agent's own calls to it, not the loop's own machinery.
 pub fn inside() -> bool {
     ancestors().iter().any(|c| is_gp(c))
@@ -292,8 +292,8 @@ fn check_ancestor(pid: u32, up: &[(u32, String)]) -> bool {
 
 /// Whether a GitHub Actions job started this gp: `GITHUB_ACTIONS` is
 /// `true` and the runner's job process (`Runner.Worker`) is one of this
-/// process's ancestors. Its gp calls are the workflow's own lines, pushed
-/// through a gate, not an agent's choice, even on a self-hosted runner whose
+/// process's ancestors. Its gp calls are the workflow's own lines, landed
+/// as commits, not an agent's choice, even on a self-hosted runner whose
 /// service inherited an agent's variables
 /// (trouble-github-s-check-of-games-fails-on-main-at-a15b1a). The variable
 /// alone counts for nothing, so setting it in a shell passes nothing off.
@@ -309,8 +309,8 @@ fn actions_job(github_actions: Option<&str>, up: &[String]) -> bool {
 }
 
 /// A worker's own write from its shell, not through gp_run: refused, so
-/// the step and the person's yes hold for it (a gate run from a shell asks
-/// no one). None when this gp may go on.
+/// the step and the person's yes hold for it (a publish run from a shell
+/// asks no one). None when this gp may go on.
 pub fn worker_shell_write() -> Option<String> {
     let step = std::env::var(STEP_ENV)
         .ok()

@@ -222,11 +222,11 @@ pub(crate) fn lacks_own_commit(
 fn commit_holds(home: &Path, old: &str, new: &str) -> Option<bool> {
     if let Some(repo) = crate::repo::built().filter(|r| r.join(".git").exists()) {
         let known = |c: &str| {
-            crate::gate::git(&repo, &["cat-file", "-e", &format!("{c}^{{commit}}")]).is_ok()
+            crate::git::git(&repo, &["cat-file", "-e", &format!("{c}^{{commit}}")]).is_ok()
         };
         if known(old) && known(new) {
             return Some(
-                crate::gate::git(&repo, &["merge-base", "--is-ancestor", old, new]).is_ok(),
+                crate::git::git(&repo, &["merge-base", "--is-ancestor", old, new]).is_ok(),
             );
         }
     }
@@ -291,7 +291,7 @@ fn still_at_work() -> Option<String> {
         ));
     }
     if keeping {
-        parts.push("the clip keeping's gate ends".into());
+        parts.push("the clip keeping's landing ends".into());
     }
     if jobs > 0 {
         parts.push(format!(

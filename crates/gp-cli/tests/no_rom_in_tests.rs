@@ -6,7 +6,6 @@
 //! or one of the variables that point at this machine's ROMs or games,
 //! except as the variable a child gp's `.env(..)` or `.env_remove(..)` pins
 //! to a scratch folder, which is how a test keeps the child off them.
-//! gate_mosshop.rs is left to another row.
 
 use std::path::{Path, PathBuf};
 
@@ -19,8 +18,6 @@ fn words() -> [String; 4] {
         format!("GP_{}_DIR", "ROM"),
     ]
 }
-
-const LEFT_TO_ANOTHER_ROW: &[&str] = &["gate_mosshop.rs"];
 
 /// Each place in `text` that names a word, as `LINE: WORD`, but a GP_
 /// variable passed straight to `.env("` or `.env_remove("`.
@@ -65,10 +62,6 @@ fn no_test_folder_reads_a_rom_or_a_games_checkout() {
     assert!(files.len() > 10, "only {} test files found", files.len());
     let mut found = Vec::new();
     for f in &files {
-        let name = f.file_name().unwrap().to_string_lossy();
-        if LEFT_TO_ANOTHER_ROW.contains(&name.as_ref()) {
-            continue;
-        }
         let text = std::fs::read_to_string(f).unwrap();
         let rel = f.strip_prefix(&crates).unwrap_or(f).display().to_string();
         found.extend(

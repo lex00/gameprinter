@@ -1,6 +1,6 @@
 //! What a run reads of its [`Spec`]: which kinds, levels, machines,
 //! counters and cameras, and which `ext` hooks it calls, so a scorer can
-//! tell which clips a change to the model can move (docs/gate.md,
+//! tell which clips a change to the model can move (docs/landing.md,
 //! "Affected clips").
 //!
 //! The spec's lists of those are [`Parts`], whose every access on a thread

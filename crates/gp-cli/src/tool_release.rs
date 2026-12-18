@@ -23,7 +23,7 @@ use clap::Args;
 use serde_json::json;
 
 use crate::Outcome;
-use crate::gate::git;
+use crate::git::git;
 
 #[derive(Args)]
 pub struct ToolReleaseArgs {

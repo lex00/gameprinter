@@ -32,7 +32,7 @@ use crate::{Config, Reply, run_gp};
 /// How long a command runs when the call doesn't say and the command
 /// isn't one known to run long (`policy::LONG`).
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
-/// The longest a call may ask for: a gate runs 30 to 60 minutes.
+/// The longest a call may ask for: a preflight runs 30 to 60 minutes.
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(3600);
 
 /// The limit a call of `path` runs under when it gives no `timeout_s`.
@@ -538,7 +538,7 @@ pub struct RunArgs {
     pub step: Option<String>,
     /// Seconds before the command is stopped: at most 3600. Left out, 300,
     /// or for a command known to run long (corpus score, model refine,
-    /// the gates) the longer default gp_commands shows as timeout_s.
+    /// tool preflight) the longer default gp_commands shows as timeout_s.
     #[serde(default)]
     pub timeout_s: Option<u64>,
 }
@@ -749,7 +749,7 @@ pub fn run_limited(mut cmd: Command, limit: Duration) -> Result<Ran, String> {
     let out = reader(Box::new(child.stdout.take().expect("piped")));
     let err = reader(Box::new(child.stderr.take().expect("piped")));
     let mut timed_out = false;
-    // The time a gate it started stood in line for its lock isn't counted
+    // The time a command it started stood in line for a lock isn't counted
     // (crate::lock_wait): read once a second once the limit has passed.
     let home = cmd
         .get_envs()
@@ -1334,8 +1334,7 @@ pub fn plan_of(config: &Config, c: &CommandDef, path: &str, argv: &[String]) -> 
 
 /// The games checkout `gp PATH` runs in: a loop worker's own worktree of
 /// it, when it has one, so what the command writes stays there; else the
-/// person's. A gate always runs in the person's, the checkout it lands on,
-/// and so does gp loop health, which reports on the person's setup: from a
+/// person's. gp loop health runs in the person's, which reports on the person's setup: from a
 /// worker's worktree it said the checkout was clean while the person's held
 /// a refused import (loop-health-misses-checkout-changes). gp loop
 /// set-aside, which puts the local changes health names in a stash, runs
@@ -1343,7 +1342,7 @@ pub fn plan_of(config: &Config, c: &CommandDef, path: &str, argv: &[String]) -> 
 pub(crate) fn games_for<'a>(config: &'a Config, path: &str) -> Option<&'a Path> {
     const PERSONS: &[&str] = &["loop health", "loop set-aside"];
     match &config.worker_games {
-        Some(w) if !path.ends_with(" gate") && !PERSONS.contains(&path) => Some(w),
+        Some(w) if !PERSONS.contains(&path) => Some(w),
         _ => config.games.as_deref(),
     }
 }
@@ -1529,7 +1528,7 @@ fn loop_check(
     cited: Option<&str>,
     row: &policy::Row,
 ) -> Option<Value> {
-    // A test's server isn't the worker whose gate runs the tests.
+    // A test's server isn't the worker whose step runs the tests.
     let bound = std::env::var(steps::STEP_ENV)
         .ok()
         .filter(|s| !cfg!(test) && !s.trim().is_empty());
@@ -1629,22 +1628,6 @@ pub fn run_in(
     if let Some(r) = loop_check(config, &path, &decision, a.step.as_deref(), &row) {
         return Ok(Reply::refused(r));
     }
-    // A row the person is still iterating on isn't gated by its worker, dry
-    // run or card, until they press LAND IT on it (crate::iterating).
-    let step = a.step.clone().filter(|s| !s.trim().is_empty()).or_else(|| {
-        std::env::var(steps::STEP_ENV)
-            .ok()
-            .filter(|s| !cfg!(test) && !s.trim().is_empty())
-    });
-    if let Some(why) =
-        crate::iterating::refused(&config.home, &path, step.as_deref(), &built.values)
-    {
-        return Ok(Reply::refused(json!({
-            "refused": why,
-            "needs": "land it",
-            "rule": row.rule.name(),
-        })));
-    }
     match decision.clone() {
         Decision::Refused(why) => {
             return Ok(Reply::refused(json!({
@@ -1692,7 +1675,7 @@ pub fn run_in(
     // The net: a write's change to what is already in the games checkout
     // waits for the person's yes (crate::held). A command run in a loop
     // worker's own worktree leaves the person's checkout alone, and its
-    // changes reach it only through a gate.
+    // changes reach it only as commits the runner lands.
     let games = games_for(config, &path);
     let mut snap: Option<(held::Snap, PathBuf)> = None;
     if decision == Decision::RunHeld
@@ -1859,9 +1842,9 @@ mod tests {
         serde_json::from_value(json!({
             "commands": [
                 {
-                    "path": "model gate",
-                    "about": "Hold a patch to a game in the games repo to its corpus.",
-                    "help": "Hold a patch to a game in the games repo to its corpus: PASS or FAIL, and what passes lands",
+                    "path": "tool release",
+                    "about": "Release a patch to the tools after its corpus.",
+                    "help": "Release a patch to the tools after its corpus: PASS or FAIL, and what passes is released",
                     "args": [
                         {"name": "game", "position": 1, "kind": "value", "type": "path", "required": true, "value_name": "GAME", "help": "The game"},
                         {"name": "patch", "long": "patch", "kind": "value", "type": "path", "help": "The patch"},
@@ -1909,9 +1892,9 @@ mod tests {
     #[test]
     fn arguments_become_gp_s_words() {
         let t = tree();
-        let gate = t.command("model gate").unwrap();
+        let release = t.command("tool release").unwrap();
         let b = build(
-            gate,
+            release,
             &args(json!({
                 "game": "rooftop",
                 "dry_run": true,
@@ -1939,25 +1922,25 @@ mod tests {
             ]
         );
         assert!(b.given.contains("dry-run"));
-        let b = build(gate, &args(json!({"game": "-odd"}))).unwrap();
+        let b = build(release, &args(json!({"game": "-odd"}))).unwrap();
         assert_eq!(b.argv, ["--", "-odd"]);
     }
 
     #[test]
     fn a_wrong_argument_is_refused_with_the_nearest_names() {
         let t = tree();
-        let gate = t.command("model gate").unwrap();
-        let e = build(gate, &args(json!({"game": "g", "dryrun": true}))).unwrap_err();
+        let release = t.command("tool release").unwrap();
+        let e = build(release, &args(json!({"game": "g", "dryrun": true}))).unwrap_err();
         assert!(e.contains("`dryrun` (nearest: dry-run)"), "{e}");
-        let e = build(gate, &args(json!({}))).unwrap_err();
+        let e = build(release, &args(json!({}))).unwrap_err();
         assert!(e.contains("needs `game`"), "{e}");
-        let e = build(gate, &args(json!({"game": "g", "dry-run": "yes"}))).unwrap_err();
+        let e = build(release, &args(json!({"game": "g", "dry-run": "yes"}))).unwrap_err();
         assert!(e.contains("switch"), "{e}");
-        let e = build(gate, &args(json!({"game": ["a", "b"]}))).unwrap_err();
+        let e = build(release, &args(json!({"game": ["a", "b"]}))).unwrap_err();
         assert!(e.contains("one value"), "{e}");
-        let e = build(gate, &args(json!({"game": "g", "jobs-n": "many"}))).unwrap_err();
+        let e = build(release, &args(json!({"game": "g", "jobs-n": "many"}))).unwrap_err();
         assert!(e.contains("whole number"), "{e}");
-        let e = build(gate, &args(json!({"game": "g", "mode": "slow"}))).unwrap_err();
+        let e = build(release, &args(json!({"game": "g", "mode": "slow"}))).unwrap_err();
         assert!(e.contains("fast, full"), "{e}");
     }
 
@@ -1975,7 +1958,7 @@ mod tests {
     }
 
     #[test]
-    fn a_loop_workers_commands_run_in_its_worktree_and_its_gates_on_the_persons_checkout() {
+    fn a_loop_workers_commands_run_in_its_worktree_and_health_on_the_persons_checkout() {
         let d = Path::new("/x");
         let mut c = config(d, d);
         c.games = Some(d.join("games"));
@@ -1992,8 +1975,6 @@ mod tests {
             games_for(&c, "mechanic probe"),
             Some(d.join("tree").as_path())
         );
-        assert_eq!(games_for(&c, "model gate"), Some(d.join("games").as_path()));
-        assert_eq!(games_for(&c, "tool gate"), Some(d.join("games").as_path()));
         assert_eq!(
             games_for(&c, "loop health"),
             Some(d.join("games").as_path())
@@ -2138,25 +2119,25 @@ mod tests {
             why.contains("serve.json") && why.contains("never start a second"),
             "{why}"
         );
-        let r = call(&c, json!({"command": "modle gate"}));
+        let r = call(&c, json!({"command": "tool relase"}));
         assert!(r.is_error);
-        assert_eq!(r.json["nearest"][0], "model gate");
-        let r = call(&c, json!({"command": "model"}));
+        assert_eq!(r.json["nearest"][0], "tool release");
+        let r = call(&c, json!({"command": "tool"}));
         assert!(r.is_error);
-        assert_eq!(r.json["commands"][0]["command"], "model gate");
+        assert_eq!(r.json["commands"][0]["command"], "tool release");
     }
 
-    /// A gate that stands in line for its lock past the call's limit isn't
+    /// A command that stands in line for a lock past the call's limit isn't
     /// stopped for it: the time its own record of the wait covers isn't the
     /// call's (crate::lock_wait). One with no such record is stopped.
     #[test]
-    fn a_calls_time_waiting_for_a_gate_lock_is_not_counted() {
+    fn a_calls_time_waiting_for_a_lock_is_not_counted() {
         let dir = tempfile::tempdir().unwrap();
         let waits = crate::lock_wait::dir(dir.path());
         std::fs::create_dir_all(&waits).unwrap();
         // It waits 4 s for "the lock", closes its record (to the second)
         // and works 0.2 s; the limit is 2 s. It writes its record beside
-        // it and moves it into place, as a gate does (lock_wait's write):
+        // it and moves it into place, as lock_wait's write does:
         // written in place, the record was once read empty in the moment
         // of its closing, 4 s in, which is when the limit and the 2 s
         // counted so far are up and the record is read again, and the run
@@ -2367,7 +2348,7 @@ mod tests {
         let c = config(dir.path(), &gp);
         let r = call(
             &c,
-            json!({"command": "model gate", "args": {"game": "x", "dry-run": true}}),
+            json!({"command": "tool release", "args": {"game": "x", "dry-run": true}}),
         );
         assert!(!r.is_error, "{}", r.json);
         assert!(r.json.get("json").is_none(), "too long to carry whole");
@@ -2477,7 +2458,7 @@ mod tests {
         .unwrap();
         assert_eq!(all.json["commands"], 5);
         let groups = all.json["groups"].as_array().unwrap();
-        assert!(groups.iter().any(|g| g["path"] == "model"));
+        assert!(groups.iter().any(|g| g["path"] == "tool"));
         assert!(
             all.json["rules"]["ask"]["means"]
                 .as_str()
@@ -2490,7 +2471,7 @@ mod tests {
         let one = commands_in(
             &t,
             CommandsArgs {
-                path: Some("gp model gate".into()),
+                path: Some("gp tool release".into()),
                 find: None,
             },
         )
@@ -2540,8 +2521,8 @@ mod tests {
             "corpus score",
             "model refine",
             "model static",
-            "model gate",
-            "tool gate",
+            "tool preflight",
+            "tool release",
         ] {
             assert!(default_timeout(path) > DEFAULT_TIMEOUT, "{path}");
         }
@@ -2568,7 +2549,7 @@ mod tests {
         let w = timed_out_words("env", Duration::from_secs(5), Some(5));
         assert!(w.contains("after 5 s, the timeout_s this call gave"), "{w}");
         assert!(w.contains("10 for example"), "{w}");
-        let w = timed_out_words("tool gate", MAX_TIMEOUT, Some(9999));
+        let w = timed_out_words("tool release", MAX_TIMEOUT, Some(9999));
         assert!(
             w.contains("longest gp_run gives") && w.contains("terminal"),
             "{w}"

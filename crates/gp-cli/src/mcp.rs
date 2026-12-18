@@ -43,7 +43,7 @@ pub struct McpArgs {
     #[arg(long, value_name = "DIR")]
     games: Option<PathBuf>,
     /// A loop worker's own worktree of the games checkout: gp_run runs its
-    /// commands there, all but the gates, which land on --games.
+    /// commands there, and the runner lands its commits on --games.
     #[arg(long, value_name = "DIR")]
     worker_games: Option<PathBuf>,
 }

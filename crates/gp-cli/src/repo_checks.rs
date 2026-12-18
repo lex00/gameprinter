@@ -89,7 +89,7 @@ fn just_test_runs_with_no_roms_and_no_games() {
 }
 
 /// `just test` puts every crate the lock names in cargo's cache before
-/// any test runs: gp-kit's make and the model gate's test run cargo
+/// any test runs: gp-kit's make runs cargo
 /// metadata --offline, which reads them all, and GitHub's tests job,
 /// whose cache held only what its build compiled, failed on a crate of
 /// another platform (trouble-github-s-check-of-gameprinter-fails-on-c77ece).
@@ -129,11 +129,11 @@ fn the_tests_lane_fetches_every_locked_crate_before_the_tests() {
 #[test]
 fn words_only_is_markdown_and_the_sites_pages_never_cli_md_or_code() {
     assert!(docs_only(
-        "README.md\nsite/src/content/docs/themes.md\ndocs/gate.md"
+        "README.md\nsite/src/content/docs/themes.md\ndocs/landing.md"
     ));
     assert!(docs_only("site/public/logo.svg"));
     assert!(!docs_only("CLI.md"));
-    assert!(!docs_only("docs/gate.md\ncrates/gp-cli/src/main.rs"));
+    assert!(!docs_only("docs/landing.md\ncrates/gp-cli/src/main.rs"));
     assert!(!docs_only("site/src/components/Landing.astro"));
     assert!(!docs_only("justfile"));
 }

@@ -699,7 +699,7 @@ impl Held {
 
 /// Whether `id` is named by one of the `--remove` patterns.
 fn named(remove: &[String], id: &str) -> bool {
-    remove.iter().any(|p| crate::gate::matches(p, id))
+    remove.iter().any(|p| matches(p, id))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1180,7 +1180,7 @@ pub(crate) fn run(a: &Args<'_>, paths: &Paths) -> Result<Outcome> {
     });
     if a.write && step != "none" && measures_nothing(&dir) {
         bail!(
-            "{}'s mapping.toml maps no field yet: a clip scored over nothing agrees on every frame, and the gate would hold every clip to that. Add the player's place first",
+            "{}'s mapping.toml maps no field yet: a clip scored over nothing agrees on every frame, and the play check would hold every clip to that. Add the player's place first",
             dir.display()
         );
     }
@@ -1259,6 +1259,32 @@ pub(crate) fn run(a: &Args<'_>, paths: &Paths) -> Result<Outcome> {
     text.push(o.text.clone());
     v["corpus"] = o.json;
     Ok(Outcome::ok(v, text.join("\n")))
+}
+
+/// Whether clip `id` matches `pattern`: the id itself, or a pattern with
+/// `*` standing for any run of characters.
+pub(crate) fn matches(pattern: &str, id: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == id;
+    }
+    let mut rest = id;
+    for (i, p) in parts.iter().enumerate() {
+        if i == 0 {
+            let Some(r) = rest.strip_prefix(p) else {
+                return false;
+            };
+            rest = r;
+        } else if i == parts.len() - 1 {
+            return rest.ends_with(p);
+        } else {
+            let Some(at) = rest.find(p) else {
+                return false;
+            };
+            rest = &rest[at + p.len()..];
+        }
+    }
+    true
 }
 
 #[cfg(test)]

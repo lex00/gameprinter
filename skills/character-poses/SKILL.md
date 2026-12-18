@@ -21,7 +21,7 @@ The reference rule, as gp says it (`gp_mcp::pose::REFERENCE_RULE`; `gp theme pos
 - One character is one colour bank. The game draws one set of sprite codes as several characters by colour bank, and each bank is another character with a name of his own. Every make command carries his `--bank K`. A character the game draws in no bank (the player's figure) has no `bank` line in his file and takes no `--bank`.
 - Nothing is approved by the tool or by you. The owner picks; `gp theme pose approve` enters what they said, and `gp theme pose unapprove` enters an approval they take back.
 - An approved pose is made again only on the owner's word, with `--redo`.
-- A commit lands a change (AGENTS.md): change a game through gp's tools or in a worktree of the games repo, commit it there and push it to main; change gameprinter with a commit, run the tests of the code it touches, publish the build with gp self publish and push it to main. Never start a gate and never propose one.
+- A commit lands a change (AGENTS.md): change a game through gp's tools or in a worktree of the games repo, commit it there and push it to main; change gameprinter with a commit, run the tests of the code it touches, publish the build with gp self publish and push it to main.
 - One paid command at a time on a theme's run. Two at once left an unreadable ledger line (2026-12-07). When an agent is making poses on the run, queue corrections to it.
 
 ## What you need
@@ -158,5 +158,5 @@ One character after another, one paid command at a time. After each character is
 - Do not approve, keep or prune without the owner's word, and do not enter an approval for a picture they did not see.
 - Do not make an approved pose again without the owner's word.
 - Do not run two paid commands at once on one theme's run.
-- Do not start a second gp serve on the home, and do not start a gate.
+- Do not start a second gp serve on the home.
 - Do not edit `RUN/prompts/characters/NAME.toml`, `RUN/poses/CELL.toml` or call the editor's routes by hand for what the commands above do.

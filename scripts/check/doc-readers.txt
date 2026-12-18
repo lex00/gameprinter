@@ -14,10 +14,9 @@ crates/gp-cli/src/code.rs
 crates/gp-cli/src/element.rs
 crates/gp-cli/src/farm/mod.rs
 crates/gp-cli/src/game_empty.rs
-crates/gp-cli/src/gate_append.rs
-crates/gp-cli/src/gate.rs
 crates/gp-cli/src/hints.rs
 crates/gp-cli/src/level_kit.rs
+crates/gp-cli/src/loop_cmd.rs
 crates/gp-cli/src/loop_hook.rs
 crates/gp-cli/src/mcp_keeps_up.rs
 crates/gp-cli/src/mechanic/server.rs

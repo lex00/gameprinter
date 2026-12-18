@@ -1,13 +1,14 @@
 //! Scoring the workers (issue 53): a replay set made from archived rows,
 //! and `gp loop replay`, which runs a worker on one of them again and
-//! scores what it makes: a game's with the model gate's dry run, a tools
-//! row's with `just check` in its tree. Nothing lands.
+//! scores what it makes: a game's with the play check after a commit
+//! (`gp clip check`), a tools row's with `just check` in its tree. Nothing
+//! lands.
 //!
-//! The corpus, the gates and the bench score the games. Nothing scored
+//! The corpus, the play check and the bench score the games. Nothing scored
 //! the workers: a change to the brief, the tools a worker is given or the
 //! model it runs on was tried in production and judged by feel. Each
 //! archived row with a landed commit is a real task with a known good
-//! outcome and a gate that says pass or fail, so a set of them, run more
+//! outcome and a check that says pass or fail, so a set of them, run more
 //! than once on each side of a change, gives a pass rate, turns, cost and
 //! refusals to compare (docs/worker-evals.md).
 //!
@@ -23,9 +24,8 @@
 //! branch made at the task's base commit, so nothing that landed after
 //! the base is in it: the first real trial, on 2026-11-26, was a worktree
 //! of the person's checkout, and its worker found the fix on main with
-//! git log and in the checkout with Grep, and changed nothing. The model
-//! gate's dry run is the real gate's, onto that branch, which is deleted
-//! after.
+//! git log and in the checkout with Grep, and changed nothing. The branch
+//! is deleted after.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -117,7 +117,7 @@ pub(crate) fn task_row(r: &Value, prompt: Option<&str>) -> Value {
         }
     }
     if crate::steps::no_measure(&row) {
-        row["measure_needed"] = json!("the gate's dry run passes on the change");
+        row["measure_needed"] = json!("the play check passes on the change");
     }
     row
 }
@@ -482,8 +482,8 @@ fn wait(child: &mut std::process::Child, timeout: Duration) -> Option<i32> {
 }
 
 /// One trial of `task`: a worker with today's brief and tools on the
-/// task's base commit, in a scratch home, then the model gate's dry run
-/// (a game's row) or `just check` (a tools row) on what it made. Gives the trial's result line; nothing lands, and the trial's
+/// task's base commit, in a scratch home, then the play check (a game's
+/// row) or `just check` (a tools row) on what it made. Gives the trial's result line; nothing lands, and the trial's
 /// worktree and branch are removed.
 pub(crate) fn trial(rig: &Rig, task: &Value, label: &str, n: u32, stamp: &str) -> Result<Value> {
     let (game, row) = (
@@ -639,7 +639,7 @@ pub(crate) fn trial(rig: &Rig, task: &Value, label: &str, n: u32, stamp: &str) -
             (false, "the worker changed nothing".to_owned())
         } else if tools_row {
             // A tools row's change lands as a commit once its checks pass
-            // (docs/gate.md, "A commit lands it"), so the trial runs those
+            // (docs/landing.md, "A commit lands it"), so the trial runs those
             // checks, `just check`, in its tree with the change in it.
             let o = Command::new("just")
                 .arg("check")
@@ -663,36 +663,33 @@ pub(crate) fn trial(rig: &Rig, task: &Value, label: &str, n: u32, stamp: &str) -
             };
             (o.status.success(), why)
         } else {
-            let mut gate = Command::new(&rig.gp);
-            gate.arg("--json");
-            gate.args(["model", "gate", game]);
-            gate.arg("--patch")
-                .arg(&patch_path)
-                .args([
-                    "-m",
-                    &format!("A replay of {game}/{row}"),
-                    "--onto",
-                    &branch,
-                ])
-                .arg("--dry-run")
-                .current_dir(repo)
+            // A game's change lands as a commit and the play check after
+            // it (crate::land): the trial runs that check in its tree, from
+            // the task's base to the change.
+            let o = Command::new(&rig.gp)
+                .args(["clip", "check"])
+                .arg(tree.join(game))
+                .args(["--since", base])
+                .current_dir(&tree)
                 .env("GP_HOME", &rig.home)
-                .env("GP_GAMES_DIR", &rig.games)
+                .env("GP_GAMES_DIR", &tree)
                 .env("GP_NO_HINTS", "1")
                 .env_remove(gp_mcp::steps::STEP_ENV)
-                .stdin(Stdio::null());
-            let o = gate.output().context("running the gate's dry run")?;
-            let said: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
-            let why = said["why"]
-                .as_str()
-                .map(|w| format!("{}: {w}", said["phase"].as_str().unwrap_or("gate")))
-                .unwrap_or_else(|| {
-                    if o.status.success() {
-                        "the gate's dry run passed".to_owned()
-                    } else {
-                        crate::next::cut(String::from_utf8_lossy(&o.stderr).trim(), 300)
-                    }
-                });
+                .stdin(Stdio::null())
+                .output()
+                .context("running the play check")?;
+            let out = String::from_utf8_lossy(&o.stdout);
+            let why = if o.status.success() {
+                "the play check passed on the change".to_owned()
+            } else {
+                let last = out
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| String::from_utf8_lossy(&o.stderr).trim().to_owned());
+                format!("the play check: {}", crate::next::cut(&last, 300))
+            };
             (o.status.success(), why)
         };
         Ok(json!({

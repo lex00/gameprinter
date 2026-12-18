@@ -1,5 +1,5 @@
 //! The published gp: `$GP_HOME/bin/gp`, a link to `$GP_HOME/bin/gp-<commit>`,
-//! which `gp self publish` moves (docs/gate.md, "Published builds"), and
+//! which `gp self publish` moves (docs/landing.md, "Published builds"), and
 //! `gp self path`, which names the file behind the link.
 //! A publish never goes backwards, and each one that takes the link is a
 //! line of `$GP_HOME/bin/published.jsonl` (docs/loop.md, "One line
@@ -14,7 +14,7 @@ use gp_evidence::Paths;
 use serde_json::json;
 
 use crate::Outcome;
-use crate::gate::git;
+use crate::git::git;
 
 /// How many earlier builds are kept beside the linked one.
 const KEEP: usize = 8;
@@ -26,7 +26,7 @@ pub enum SelfCmd {
     /// building gp. Exits 1 when none is published yet.
     Path,
     /// Publish this binary as the build of the commit checked out here, as
-    /// a change to gp is published once it lands (docs/gate.md, "A commit
+    /// a change to gp is published once it lands (docs/landing.md, "A commit
     /// lands it"). `just publish` builds and publishes in one. Refuses a
     /// tree with uncommitted changes, and a commit that doesn't contain the
     /// published one.

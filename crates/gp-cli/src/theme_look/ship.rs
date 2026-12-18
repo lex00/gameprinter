@@ -214,7 +214,7 @@ fn lfs(root: &Path, out: &mut Vec<Found>) {
     if media.is_empty() {
         return;
     }
-    let Ok(top) = crate::gate::git(root, &["rev-parse", "--show-toplevel"]) else {
+    let Ok(top) = crate::git::git(root, &["rev-parse", "--show-toplevel"]) else {
         out.push(problem(
             None,
             "it isn't in a git checkout, so nothing keeps its pictures and sound in Git LFS: ship it from the games checkout",
@@ -227,7 +227,7 @@ fn lfs(root: &Path, out: &mut Vec<Found>) {
     let in_repo: Vec<String> = media.iter().map(|f| format!("{base}/{f}")).collect();
     let mut args = vec!["check-attr", "-z", "filter", "--"];
     args.extend(in_repo.iter().map(String::as_str));
-    let attrs = crate::gate::git(&top, &args).unwrap_or_default();
+    let attrs = crate::git::git(&top, &args).unwrap_or_default();
     let parts: Vec<&str> = attrs.split('\0').collect();
     let lfs_of = |path: &str| {
         parts
@@ -340,7 +340,7 @@ mod tests {
     use super::*;
 
     fn git(dir: &Path, args: &[&str]) {
-        crate::gate::git(dir, args).unwrap();
+        crate::git::git(dir, args).unwrap();
     }
 
     fn put(p: &Path, b: &[u8]) {

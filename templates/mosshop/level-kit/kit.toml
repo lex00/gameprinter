@@ -162,4 +162,4 @@ how = "gp host scenarios on a copy (templates/mosshop/AGENTS.md): a scenario tha
 
 [[verify]]
 step = "3. The ROM"
-how = "A new level is templates/mosshop/level-data/level.toml (gp level edit on a copy writes the copy's), read by gp level with no build; the ROM is built from it with cc65 (scripts/mosshop/build.sh writes its rows as level.inc) and gate_mosshop holds the built ROM's lift to the file"
+how = "A new level is templates/mosshop/level-data/level.toml (gp level edit on a copy writes the copy's), read by gp level with no build; the ROM is built from it with cc65 (scripts/mosshop/build.sh writes its rows as level.inc) and the test mosshop_level_lift holds the built ROM's lift to the file"

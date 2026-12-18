@@ -35,7 +35,7 @@ pub enum LoopCmd {
     /// --disk-floor says; under it, the five largest build folders gp
     /// knows with their sizes: the checkout's target, each agent
     /// worktree's under .claude/worktrees, the loop's trees' and workers'
-    /// builds and the gate's, a size read for at most 5 s a folder and
+    /// builds and the retired landing home's, a size read for at most 5 s a folder and
     /// said to be not measured past that), the workers' trees and
     /// branches left, how the last day's workers ended, the open rows with no
     /// target, whether the installed agent takes the flags the runner gives a
@@ -49,7 +49,7 @@ pub enum LoopCmd {
     /// Clear the build folders the loop left: each ended worker's cargo
     /// target ($GP_HOME/work/target/loop-STEP, or under $GP_TARGET_DIR)
     /// and the folders of $GP_HOME/work/regenerate no run touched in six
-    /// hours, and of those still in use (the gate's home's too) the score
+    /// hours, and of those still in use (the retired landing home's too) the score
     /// cache files older than a day, and the worktrees
     /// ($GP_HOME/work/loop/trees/STEP) of workers that ended over six
     /// hours ago, each with its loop/STEP branch, unless a card open,
@@ -67,20 +67,20 @@ pub enum LoopCmd {
     /// its floor of free disk). The target folders of agents' worktrees
     /// are gp loop trees clean's.
     Clean {
-        /// Also clear the build folders the tool gate left in the gate's
-        /// home ($GP_GATE_HOME else ~/.gameprinter/gate): tool/target,
+        /// Also clear the build folders left in the retired landing home
+        /// ($GP_GATE_HOME else ~/.gameprinter/gate): tool/target,
         /// tool/target-clippy, tool/target-tests and the builds in its
         /// trees (tool/tree/target, tool/tree-tool-lock/target). Nothing
-        /// builds there since the tool gate was deleted.
+        /// builds there now: a change lands as a commit.
         #[arg(long)]
-        gate: bool,
+        retired: bool,
         /// List what would be cleared, with sizes, and remove nothing.
         #[arg(long)]
         dry_run: bool,
         /// Also remove the build folders nothing has used in this many days
         /// (GitHub issue 191): the old release checkout's target
         /// ($GP_HOME/work/release-main/target), the deleted train's folder
-        /// ($GP_HOME/work/loop/train), the gate's builds, and the target
+        /// ($GP_HOME/work/loop/train), the retired landing home's builds, and the target
         /// folder of each agent worktree under the checkout's
         /// .claude/worktrees that nothing uses (gp loop trees clean's
         /// checks), the tree itself kept.
@@ -100,7 +100,7 @@ pub enum LoopCmd {
     /// waited for the person against the median time a worker worked, in
     /// all and for each day. Read from the runs ledger gp serve's runner
     /// writes as each worker's try ends ($GP_HOME/work/loop/runs.jsonl,
-    /// from each log's result line), the gates' landed lines and the
+    /// from each log's result line), the old landing logs and the
     /// cards. It records each whole day's numbers in the metrics store
     /// (loop.workers.NAME), so a change to the brief, the tools or the
     /// model can be compared before and after. Reads only, but for those
@@ -116,7 +116,8 @@ pub enum LoopCmd {
     /// fixes, each with the commit before its landing as its base. ROW
     /// (GAME/ROW, or a row's name) runs its trials: a worker with today's
     /// brief and tools in a fresh worktree of the base, in a scratch home
-    /// of its own, then the gate's dry run on what it made. Nothing lands,
+    /// of its own, then the play check (a game's row) or just check (a
+    /// tools row) on what it made. Nothing lands,
     /// and the trial's worktree and branch are removed. --report prints
     /// each label's pass rate, the share of tasks that pass every trial,
     /// and the mean turns, cost and refusals. With no row it lists the
@@ -684,23 +685,23 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
             Ok(o)
         }
         LoopCmd::Clean {
-            gate,
+            retired,
             dry_run,
             days,
         } => {
             let home = &paths.home;
             let none = std::collections::BTreeSet::new();
-            let gate_home = if *gate {
-                Some(crate::gate::gate_home(None)?)
+            let gate_home = if *retired {
+                crate::builds::old_gate_home()
             } else {
                 None
             };
             let g = gate_home.as_deref();
-            // The gate's score cache is cleared with or without --gate: a
-            // gate runs on without it, only scoring its clips again.
+            // The retired home's score cache is cleared with or without
+            // --retired.
             let cache = match &gate_home {
                 Some(h) => Some(h.clone()),
-                None => crate::gate::gate_home(None).ok(),
+                None => crate::builds::old_gate_home(),
             };
             let (done, skipped) = if *dry_run {
                 (
@@ -739,14 +740,14 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
             }
             o.json["branches"] = json!(branches);
             // The build folders nothing used in --days days (GitHub issue
-            // 191); the gate's are --gate's when it is given. A test's home
+            // 191); the retired home's are --retired's when it is given. A test's home
             // in the temp folder has no checkout or gate of its own.
             let live = crate::trouble::live_home(home);
             let checkout = own_checkout(None).filter(|_| live);
-            let gate_builds = if *gate || !live {
+            let gate_builds = if *retired || !live {
                 None
             } else {
-                crate::gate::gate_home(None).ok()
+                crate::builds::old_gate_home()
             };
             let (l, v) = crate::build_folders::clean_leftovers(
                 home,
@@ -808,15 +809,10 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
         LoopCmd::Stats { days } => {
             let home = &paths.home;
             let runs = crate::worker_runs::lines_of(&crate::worker_runs::ledger(home));
-            // The gates' logs: the model gate's and the tool gate's.
-            let logs: Vec<std::path::PathBuf> = crate::gate::gate_home(None)
-                .ok()
-                .map(|g| {
-                    vec![
-                        crate::gate::steps_file(&g),
-                        g.join("tool").join("steps.jsonl"),
-                    ]
-                })
+            // The deleted gates' logs, kept as history: the model gate's
+            // and the tool gate's.
+            let logs: Vec<std::path::PathBuf> = crate::builds::old_gate_home()
+                .map(|g| vec![g.join("steps.jsonl"), g.join("tool").join("steps.jsonl")])
                 .unwrap_or_default();
             let landings = crate::worker_runs::landings(&logs);
             let now = gp_mcp::asks::now_ms();
@@ -1018,10 +1014,8 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
         }
         LoopCmd::Resume { id, onto } => {
             let cwd = std::env::current_dir()?;
-            let repo = std::path::PathBuf::from(crate::gate::git(
-                &cwd,
-                &["rev-parse", "--show-toplevel"],
-            )?);
+            let repo =
+                std::path::PathBuf::from(crate::git::git(&cwd, &["rev-parse", "--show-toplevel"])?);
             let v = crate::wrong::resume(&paths.home, &repo, onto, id)?;
             let text = format!(
                 "The loop resumes: objection {id} is cleared by {}.",
@@ -1110,6 +1104,10 @@ fn clean_outcome(
     )
 }
 
+/// How the old model gate's card that fell with the card it stood on
+/// began its why.
+const FELL_WITH: &str = "it stands on card ";
+
 /// A card that failed in the last hour, as gp loop health's problem, unless
 /// its row took it back (the runner set the row next with why, or a newer
 /// card of the row has it): then the loop takes it up again and nothing is
@@ -1131,7 +1129,7 @@ pub(crate) fn failed_card_problem(a: &Value, now: u64) -> Option<String> {
     let why = gp_mcp::asks::ran_why(a).unwrap_or_default();
     // A card closed unrun because its patch is gone is its row's to make
     // again, not the loop's (gp_mcp::asks::close_if_patch_gone).
-    if why.starts_with(crate::gate::FELL_WITH) || why.starts_with(gp_mcp::asks::PATCH_GONE) {
+    if why.starts_with(FELL_WITH) || why.starts_with(gp_mcp::asks::PATCH_GONE) {
         return None;
     }
     Some(format!(
@@ -1318,7 +1316,7 @@ fn published_against(
 ) -> Option<Result<String, String>> {
     let real = std::fs::canonicalize(link).ok()?;
     let short = real.file_name()?.to_str()?.strip_prefix("gp-")?.to_owned();
-    let git = |args: &[&str]| crate::gate::git(repo, args).ok();
+    let git = |args: &[&str]| crate::git::git(repo, args).ok();
     let tip = git(&[
         "rev-parse",
         "--verify",
@@ -1391,7 +1389,7 @@ fn on_a_branch_of_its_own(
     tip: &str,
     branch: &str,
 ) -> Option<String> {
-    let git = |args: &[&str]| crate::gate::git(repo, args).ok();
+    let git = |args: &[&str]| crate::git::git(repo, args).ok();
     let held = git(&[
         "for-each-ref",
         "--contains",
@@ -1421,7 +1419,7 @@ fn on_a_branch_of_its_own(
 /// The newest of the last 500 commits up to `tip` whose files (git's tree)
 /// are `commit`'s, in full; None when there is none or git can't say.
 fn same_files_on(repo: &std::path::Path, commit: &str, tip: &str) -> Option<String> {
-    let git = |args: &[&str]| crate::gate::git(repo, args).ok();
+    let git = |args: &[&str]| crate::git::git(repo, args).ok();
     let tree = git(&["rev-parse", &format!("{commit}^{{tree}}")])?;
     let log = git(&["log", "-n", "500", "--format=%H %T", tip])?;
     log.lines().find_map(|l| {
@@ -1660,7 +1658,7 @@ fn port_workers(workers: &[Value], game: &str) -> usize {
 /// How far `of` is from `base` in `repo`: commits it has that `base`
 /// lacks, and commits `base` has that it lacks. None when git can't say.
 fn ahead_behind(repo: &std::path::Path, of: &str, base: &str) -> Option<(usize, usize)> {
-    let out = crate::gate::git(
+    let out = crate::git::git(
         repo,
         &[
             "rev-list",
@@ -1678,7 +1676,7 @@ fn ahead_behind(repo: &std::path::Path, of: &str, base: &str) -> Option<(usize, 
 /// words (a .md file, or under docs/): a build behind by those alone is
 /// the same gp.
 fn words_only(repo: &std::path::Path, a: &str, b: &str) -> bool {
-    crate::gate::git(repo, &["diff", "--name-only", a, b]).is_ok_and(|files| {
+    crate::git::git(repo, &["diff", "--name-only", a, b]).is_ok_and(|files| {
         files
             .lines()
             .map(str::trim)
@@ -1701,7 +1699,7 @@ fn drift_line(
     repo: &std::path::Path,
     published: Option<&str>,
 ) -> Option<Result<String, String>> {
-    let git = |args: &[&str]| crate::gate::git(repo, args).ok();
+    let git = |args: &[&str]| crate::git::git(repo, args).ok();
     let origin = git(&["rev-parse", "--verify", "-q", "refs/remotes/origin/main"])?;
     let at = &origin[..origin.len().min(12)];
     let mut said: Vec<String> = Vec::new();
@@ -2247,7 +2245,7 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
                 &mut lines,
                 &mut problems,
                 format!(
-                    "{g} can't be published: clips of its corpus don't meet the bars on the gate's last scores, and a game is published only when every clip does. Set each of their rows that is done or parked to next and fix the model."
+                    "{g} can't be published: clips of its corpus don't meet the bars on the last kept scores, and a game is published only when every clip does. Set each of their rows that is done or parked to next and fix the model."
                 ),
             );
             let rows: std::collections::BTreeSet<&str> =
@@ -2318,7 +2316,7 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     // targets of agents' worktrees (GitHub issue 120). A test's home in
     // the temp folder has no checkout or gate of its own.
     let (checkout, gate_home) = if crate::trouble::live_home(home) {
-        (own_checkout(None), crate::gate::gate_home(None).ok())
+        (own_checkout(None), crate::builds::old_gate_home())
     } else {
         (None, None)
     };
@@ -2355,22 +2353,6 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
         Some(Ok(l)) => ok(&mut lines, l),
         Some(Err(l)) => bad(&mut lines, &mut problems, l),
         None => {}
-    }
-    // The model gate's lock: who holds it, and a holder that logs no step or names no pid
-    // (gate-lock-orphan) is a problem.
-    if let Some(g) = crate::gate::gate_home(None).ok().as_deref() {
-        for lane in crate::gate_hold::Lane::ALL {
-            match crate::gate_hold::health_line(g, lane, now) {
-                Some(Ok(l)) => ok(&mut lines, l),
-                Some(Err(l)) => bad(&mut lines, &mut problems, l),
-                None => {}
-            }
-            // A dry run in the line whose caller is gone
-            // (orphaned-dry-runs-leave-the-gate-line).
-            for l in crate::gate_hold::line_problems(g, lane) {
-                bad(&mut lines, &mut problems, l);
-            }
-        }
     }
     // Each game's scoreboard, as gp serve last measured it.
     if let Some(d) = games.as_deref() {
@@ -3027,7 +3009,7 @@ mod tests {
     fn health_says_drift_from_origin_main_per_repo() {
         let d = tempfile::tempdir().unwrap();
         let repo = d.path();
-        let git = |args: &[&str]| crate::gate::git(repo, args).unwrap();
+        let git = |args: &[&str]| crate::git::git(repo, args).unwrap();
         git(&["init", "-q", "-b", "main"]);
         git(&["config", "user.email", "test@example.invalid"]);
         git(&["config", "user.name", "drift test"]);
@@ -3795,10 +3777,7 @@ mod tests {
         let dir = gp_mcp::asks::dir(home);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("1-base.json"), base.to_string()).unwrap();
-        let why = match crate::gate::stands_on(home, &["1-base".into()], now) {
-            crate::gate::StandsOn::Refused(w) => w,
-            o => panic!("{o:?}"),
-        };
+        let why = format!("{FELL_WITH}1-base, which the gate refused");
         let top = json!({"id": "2-top", "ran": {"state": "failed", "done_ms": now - 500,
             "lines": [why]}});
         assert_eq!(failed_card_problem(&top, now), None);

@@ -166,6 +166,7 @@ pub(crate) fn games_root() -> Option<PathBuf> {
 /// The game a games checkout's page.toml names (`game = "FOLDER"`): the
 /// public page's game, which the tools use where they need one game of
 /// the checkout and are given none.
+#[cfg(test)]
 pub(crate) fn page_game(games: &Path) -> Option<String> {
     let text = fs::read_to_string(games.join("page.toml")).ok()?;
     let t: toml::Table = text.parse().ok()?;

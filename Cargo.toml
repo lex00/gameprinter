@@ -21,8 +21,9 @@ all = { level = "warn", priority = -1 }
 [profile.release]
 strip = "symbols"
 
-# What the gate builds and publishes: `gp model gate` took 3.5 minutes cold on
-# this, 10 on a debug build. A one-line change rebuilds gp in seconds.
+# What `just publish` builds and publishes: a corpus score runs about three
+# times faster on this than on a debug build. A one-line change rebuilds gp in
+# seconds.
 [profile.fastdev]
 inherits = "release"
 opt-level = 1

@@ -341,7 +341,24 @@ pub(crate) fn schema() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gate::recipe_ids;
+
+    /// The clip ids a corpus plan's text names (its `[[clip]]` tables, or
+    /// an older plan's `[recipes]`).
+    fn recipe_ids(text: &str) -> std::collections::BTreeSet<String> {
+        let Ok(v) = toml::from_str::<toml::Value>(text) else {
+            return std::collections::BTreeSet::new();
+        };
+        if let Some(clips) = v.get("clip").and_then(|c| c.as_array()) {
+            return clips
+                .iter()
+                .filter_map(|c| c.get("id")?.as_str().map(str::to_owned))
+                .collect();
+        }
+        v.get("recipes")
+            .and_then(|r| r.as_table())
+            .map(|t| t.keys().cloned().collect())
+            .unwrap_or_default()
+    }
 
     const PLAN: &str = r#"
 [corpus]

@@ -48,7 +48,7 @@ A look is a theme drawn for one game (`look.txt` and the pictures and sounds it 
 
 ## The index
 
-Each game has its own index file, `themes/index/<game>.toml`. The game is the template's `template.game` when it has one, else the template's id: Donkey Kong JU and Original Edition both list their themes in `donkey-kong.toml`, and Rivet Rodeo (no `template.game`) in `rivet-rodeo.toml`. `gp theme publish`, `fetch` and `list` take a template's id or a game and read the same file. It is the source of truth: reviewed in git and changed only through the gate. It names packages by hash, never by URL. Each mirror holds a byte-for-byte copy at `index/themes/<game>.toml`, which the runtimes fetch.
+Each game has its own index file, `themes/index/<game>.toml`. The game is the template's `template.game` when it has one, else the template's id: Donkey Kong JU and Original Edition both list their themes in `donkey-kong.toml`, and Rivet Rodeo (no `template.game`) in `rivet-rodeo.toml`. `gp theme publish`, `fetch` and `list` take a template's id or a game and read the same file. It is the source of truth: reviewed in git and changed only by a commit. It names packages by hash, never by URL. Each mirror holds a byte-for-byte copy at `index/themes/<game>.toml`, which the runtimes fetch.
 
 ```toml
 format = "0.1.0"
@@ -104,7 +104,7 @@ One file per game, not one index beside games.toml, for these reasons:
 | Reason | Detail |
 |---|---|
 | The runtime's download | A rebuild fetches only its own game's file, a few KB, at every start. One index for every game (thousands, docs/research/model-data-storage.md) would grow with every theme of every game |
-| Merges | Each publish changes one small file. Publishes for different games never touch the same file, so the gate's three-way merge has nothing to resolve |
+| Merges | Each publish changes one small file. Publishes for different games never touch the same file, so two publishes' commits never conflict |
 | One static object | A mirror serves each game's file as one key, with no query or server code |
 | games.toml stays small | games.toml is a line a game (its sources and pinned model package). Themes are many a game and change more often |
 
@@ -116,7 +116,7 @@ Mirrors are listed apart from the index, in `mirrors.toml` ([theme packages](the
 
 ```sh
 gp theme publish THEME_DIR --game TEMPLATE [--assets DIR] [--rom FILE] [--key FILE] [--signer NAME]
-                 [--gate TEMPLATE | --no-gate] [--index FILE] [--local | --dry-run]
+                 [--no-commit] [--index FILE] [--local | --dry-run]
 ```
 
 | Step | What |
@@ -131,7 +131,7 @@ gp theme publish THEME_DIR --game TEMPLATE [--assets DIR] [--rom FILE] [--key FI
 | Store | The blobs and the manifest into `$GP_STORE` |
 | Sign | `ssh-keygen -Y sign -n game-printer-package` over the manifest with `--key` (else `$GP_SIGNING_KEY`, else git's `user.signingkey`), checked against the allowed signers before anything is sent. Only maintainers sign and publish (the user, 2026-11-04): the allowed signers are the maintainers' keys. An artist runs `--dry-run` and hands the theme folder to a maintainer |
 | Mirrors | For each mirror with a write endpoint or folder: the blobs it lacks, then the manifest, then its signature |
-| Index | The theme's line in the game's index file, as a patch landed through `gp model gate` on the game `--gate` names (default `donkey-kong`); `--no-gate` writes the file in place instead, for a fork's own index or a test's |
+| Index | The theme's line in the game's index file, written and committed in its repo as a commit of that file alone; `--no-commit` writes the file in place and commits nothing, for a fork's own index or a test's |
 | Index copies | Once the index has landed, its copy on each mirror |
 
 A dry run of Donkey Kong's paper theme for JU, 2026-11-04, with both ROMs in `$GP_ROM_DIR`. It is from before 2026-11-06, when `templates/donkey-kong-ju` was a template and the theme was for both models (`donkey_kong` and `donkey_kong_oe`); since then the theme is in `templates/donkey-kong-oe/themes/paper` and for `donkey_kong_oe` alone, and `--game donkey-kong-oe` is the one game to name:
@@ -163,16 +163,16 @@ models: donkey_kong_oe not checked: no donkey-kong-oe ROM on this machine: no fi
   results = "donkey_kong_oe:unchecked donkey_kong:pass"
 ```
 
-A publish that fails at a mirror stops before the index, so the index never names a package a mirror lacks; run it again, and only what is missing is sent. `--local` stops after the signature. Output goes to `$GP_HOME/work/theme-publish/GAME/THEME/` (the gate's patch).
+A publish that fails at a mirror stops before the index, so the index never names a package a mirror lacks; run it again, and only what is missing is sent. `--local` stops after the signature. Output goes to `$GP_HOME/work/theme-publish/GAME/THEME/`.
 
 ## Recheck
 
 ```sh
 gp theme recheck GAME THEME [--model MODEL] [--rom FILE] [--assets DIR]
-                 [--gate TEMPLATE | --no-gate] [--index FILE] [--dry-run]
+                 [--no-commit] [--index FILE] [--dry-run]
 ```
 
-A theme published by someone without every ROM of its game lists the other models as unchecked. `gp theme recheck` lets someone who has one of those ROMs check the published package on its model and add the result to the index. The package and its signature are left as they are: a recheck adds a result to the theme's index line and signs nothing, and the line still names the publisher as `signer`. The index change lands through the gate, so a maintainer lands it, as for a publish.
+A theme published by someone without every ROM of its game lists the other models as unchecked. `gp theme recheck` lets someone who has one of those ROMs check the published package on its model and add the result to the index. The package and its signature are left as they are: a recheck adds a result to the theme's index line and signs nothing, and the line still names the publisher as `signer`. The index change lands as a commit, so a maintainer pushes it, as for a publish.
 
 | Step | What |
 |---|---|
@@ -181,7 +181,7 @@ A theme published by someone without every ROM of its game lists the other model
 | Checks | The same as publish's for each model ([publish](#publish)), on the package's own files: `gp theme check --original` over assets lifted from the ROM here (or `--assets`), the look drawn and its coverage, a drawn file in the package, and the ROM-bytes check of the package's files against the model's ROM and the ROM of the template it is derived from |
 | Look | The digest of the look drawn here is compared with the one recorded for the model: the index's `looks`, else the package's checks.json. The same digest, or none recorded yet, adds the model. A different one is reported and not added: "the look drawn here differs from the maker's for donkey_kong_oe: the maker's ROM or gp differs (recorded 7c941b02fb72, drawn here ...); not added", with both ROMs' SHA-256 when they differ |
 | Dry run | With `--dry-run`, it prints each model's checks and the index line it would write, and stops |
-| Index | The theme's line with each model checked added to `models`, `slots`, `results` and `looks`, landed through `gp model gate` on the game `--gate` names, as a whole-file patch (`--no-gate` writes it in place), then its copy on each mirror |
+| Index | The theme's line with each model checked added to `models`, `slots`, `results` and `looks`, committed in its repo (`--no-commit` writes it in place), then its copy on each mirror |
 
 A failed check, a different look, or a ROM-bytes find refuses the whole recheck: nothing is written to the index, exit 1, and the JSON's `models` gives each model's result (`pass`, `fail` with the checks that failed, or `differs` with both digests).
 
@@ -191,12 +191,12 @@ Every recheck, refused or not, keeps each model it checked or passed over in `la
 
 For a theme in a registry this is built, in the registry rather than the themes index (the owner's choice, 2026-11-14): `gp theme recheck GAME THEME --registry TARGET` reads the version the game's list offers as the page's lift reads it and records the date, `pass` or `fail` and the reason in that version's by-game line, inside the file the list signature covers, and the page and `gp registry check --for` show a failed one ([registry list files](formats/registry-lists.md#the-recheck)). For the themes index below it is still a proposal.
 
-Proposed, not built: a string key `rechecks` in a theme's line of `themes/index/GAME.toml`, holding `last-recheck.json`'s `index_text`, a line a model (`\n` in the TOML string, which `gp_package::index` already reads and writes), each `MODEL RESULT: WHY`, the newest result of each model replacing its line. `gp theme recheck` would write it with its index change (through the gate, as now), refused or not, and `results` would take `fail` and `differs` beside `pass` and `unchecked`. `gp theme list` and `Theme::recheck_for(model)` would read it; no runtime would. The theme index has no signature of its own (packages are signed, the index is reviewed in git and copied to the mirrors as it is), so nothing to re-sign. An older gp passes over a key it doesn't know, as it does `kind` and `looks`, so the index format's version stays 0.1.0; an older gp reading `results = "m:fail"` reports that model's result as `fail` and offers the theme on it nowhere, as for `unchecked`.
+Proposed, not built: a string key `rechecks` in a theme's line of `themes/index/GAME.toml`, holding `last-recheck.json`'s `index_text`, a line a model (`\n` in the TOML string, which `gp_package::index` already reads and writes), each `MODEL RESULT: WHY`, the newest result of each model replacing its line. `gp theme recheck` would write it with its index change (a commit, as now), refused or not, and `results` would take `fail` and `differs` beside `pass` and `unchecked`. `gp theme list` and `Theme::recheck_for(model)` would read it; no runtime would. The theme index has no signature of its own (packages are signed, the index is reviewed in git and copied to the mirrors as it is), so nothing to re-sign. An older gp passes over a key it doesn't know, as it does `kind` and `looks`, so the index format's version stays 0.1.0; an older gp reading `results = "m:fail"` reports that model's result as `fail` and offers the theme on it nowhere, as for `unchecked`.
 
 On this machine, 2026-11-04, with a key made for the run and a private index: Donkey Kong's paper published for JU with only the JU ROM in `$GP_ROM_DIR` (`donkey_kong_oe` unchecked), then rechecked with both ROMs there:
 
 ```text
-$ gp theme recheck donkey-kong paper --index FILE --no-gate
+$ gp theme recheck donkey-kong paper --index FILE --no-commit
 recheck of `paper` (Paper) for donkey-kong, package e2eb61125753 signed by ...; its files are left as they are
 checks on donkey_kong_oe: readability pass with a warning: hazards (41% of its pixels stand out from the background); originality pass: art at most 0.383, shape 0.562, melody 0.125; no ROM bytes: donkey-kong-oe against Donkey Kong - Original Edition (USA, Europe) (3DS Virtual Console).nes, donkey-kong-ju against Donkey Kong (JU).nes; geometry pass: 9 slots and stages checked, 3 flags, none refused
 donkey_kong_oe (template donkey-kong-oe, ROM Donkey Kong - Original Edition (USA, Europe) (3DS Virtual Console).nes): pass, 74 of 75 pictures, 14 of 14 sound roles; look 7c941b02fb72, the first look recorded for this model
@@ -204,7 +204,7 @@ index FILE written
 added donkey_kong_oe for `paper` in the index of donkey-kong
 ```
 
-The line then has `results = "donkey_kong:pass donkey_kong_oe:pass"`, and OE's look digest (`7c941b02...`) is the one a publish with both ROMs records. `--model donkey_kong` then draws JU's look again and reports "the same look as the one recorded" (`110d26c6...`). The patch for the gate is written in `$GP_HOME/work/theme-recheck/GAME/THEME/`.
+The line then has `results = "donkey_kong:pass donkey_kong_oe:pass"`, and OE's look digest (`7c941b02...`) is the one a publish with both ROMs records. `--model donkey_kong` then draws JU's look again and reports "the same look as the one recorded" (`110d26c6...`). Its work is written in `$GP_HOME/work/theme-recheck/GAME/THEME/`.
 
 ## Fetch and list
 
