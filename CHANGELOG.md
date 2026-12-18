@@ -2,6 +2,16 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.17
+
+A demo video can show a theme's scene: `node scripts/web/demo-record-scene.mjs URL SCENE THEME OUT.webm` records a scene by its name with its tune, checks the recording as a clip's is, and a cut plan places it (`[[part]] scene = "credits"` in `demo-rooms.py`, `show = "whole"` in `demo-cut.py`).
+
+The demo recorder starts the picture and the sound together on the clip's first frame: it stands the clip at its start and waits until the page draws smoothly before it records and plays, where it used to start as the clip looped back and lose the first ~0.7 s of picture. Its check also names a picture that stands still, a sound track that starts after the picture and a file that ends early. The first pass before a recording is gone.
+
+A board's one-frame sprite lag is a setting a game can change, `[present] board.sprites_lag` (0 or 1, default 1, so nothing changes unless a game sets it), and a run stepped from power-on hands over the frame before its start only in the start's scene, loaded as the start is.
+
+A clip that starts before the game is in play (in the boot) no longer shows an error on the screen page: the model joins where the game is and stands still till the clip reaches it.
+
 ## gp 0.1.16
 
 A pose's picture can be changed in one region and left as it is everywhere else. `gp theme pose edit` takes the region and words for what it should show, and can hold the change to a palette; the pending page has EDIT A REGION, where you mark the place on the picture and say what goes there. Its paid button says what it costs, as the page's other paid buttons do. `gp theme models` lists what each image model takes, and an item's dry run prices each reference its call sends.
