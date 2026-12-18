@@ -53,7 +53,7 @@ pub(crate) fn id_of(journey: &str, subject: Option<&str>, s: &Step, facts: &Valu
 pub(crate) fn root() -> &'static clap::Command {
     static ROOT: OnceLock<clap::Command> = OnceLock::new();
     ROOT.get_or_init(|| {
-        crate::deep_thread::spawn(crate::Cli::command)
+        crate::deep_thread::spawn(|| crate::cli_reach::hide(crate::Cli::command()))
             .join()
             .expect("building gp's command tree")
     })

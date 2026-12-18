@@ -141,7 +141,7 @@ pub(crate) fn tree(cli: &clap::Command) -> Value {
             .map(|a| a.to_string())
             .unwrap_or_else(|| about.clone());
         if !leaf {
-            groups.push(json!({ "path": w, "about": about.trim() }));
+            groups.push(json!({ "path": w, "about": about.trim(), "hidden": c.is_hide_set() }));
         }
         if runnable(c, leaf) {
             commands.push(json!({
@@ -151,6 +151,8 @@ pub(crate) fn tree(cli: &clap::Command) -> Value {
                 "args": own_args(c).into_iter().map(arg_json).collect::<Vec<_>>(),
                 // gp mcp speaks JSON-RPC on stdout, so it takes no --json.
                 "json": w != "mcp",
+                // Left out of CLI.md and --help: nothing public reaches it.
+                "hidden": c.is_hide_set(),
                 // What reaches it (crate::cli_reach, issue 204).
                 "reach": crate::cli_reach::of(w),
             }));

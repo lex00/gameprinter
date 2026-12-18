@@ -2238,7 +2238,9 @@ fn first_word(name: &str) -> &str {
 }
 
 fn main() -> ExitCode {
-    let matches = <Cli as clap::CommandFactory>::command().get_matches();
+    // The commands no one but gp, the repo or the tests runs are hidden
+    // from --help (crate::cli_reach, issue 204); each still runs.
+    let matches = cli_reach::hide(<Cli as clap::CommandFactory>::command()).get_matches();
     let cli = match <Cli as clap::FromArgMatches>::from_arg_matches(&matches) {
         Ok(c) => c,
         Err(e) => e.exit(),

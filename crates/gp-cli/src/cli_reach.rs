@@ -704,6 +704,45 @@ pub(crate) const REACH: &[Reach] = &[
     r("self check", Person, "site/src/content/docs/install.md"),
 ];
 
+/// Whether a command is public: something that makes it so reaches it.
+pub(crate) fn public(command: &str) -> bool {
+    REACH.iter().any(|r| r.command == command && r.by.public())
+}
+
+/// gp's command tree with every command that isn't public hidden, and
+/// every group none of whose commands is: `gp --help` and CLI.md leave
+/// them out, and each still runs.
+pub(crate) fn hide(cli: clap::Command) -> clap::Command {
+    /// The command with its own hidden, and whether any of it is shown.
+    fn walk(mut cmd: clap::Command, words: &str) -> (clap::Command, bool) {
+        let subs: Vec<String> = cmd
+            .get_subcommands()
+            .map(|c| c.get_name().to_owned())
+            .filter(|n| n != "help")
+            .collect();
+        let mut shown = public(words);
+        for name in subs {
+            let w = if words.is_empty() {
+                name.clone()
+            } else {
+                format!("{words} {name}")
+            };
+            let mut sub_shown = false;
+            cmd = cmd.mut_subcommand(&name, |c| {
+                let (c, s) = walk(c, &w);
+                sub_shown = s;
+                c
+            });
+            shown |= sub_shown;
+        }
+        if !words.is_empty() && !shown {
+            cmd = cmd.hide(true);
+        }
+        (cmd, shown)
+    }
+    walk(cli, "").0
+}
+
 /// What reaches a command, as `gp self commands` gives it: each row's
 /// `by` and `at`, and whether it makes the command public.
 pub(crate) fn of(command: &str) -> Vec<serde_json::Value> {
@@ -1019,6 +1058,25 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// `gp --help` and CLI.md show exactly the public commands.
+    #[test]
+    fn the_tree_hides_what_no_public_row_reaches() {
+        let mut wrong = Vec::new();
+        crate::cli_doc::walk(crate::steps::root(), "", &mut |w, c, leaf| {
+            if !w.is_empty()
+                && crate::cli_tree::runnable(c, leaf)
+                && leaf
+                && c.is_hide_set() == public(w)
+            {
+                wrong.push(w.to_owned());
+            }
+        });
+        assert!(
+            wrong.is_empty(),
+            "hidden when public, or shown when not: {wrong:?}"
+        );
     }
 
     #[test]

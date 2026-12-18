@@ -10,7 +10,9 @@ at hand (`--commands FILE`, the JSON of `gp --json self commands`, or a gp
 to run as $GP_CHECK_BIN or `--gp GP`), each `--flag` in the span is one of
 the command's own or a global flag. Without them (a push of words alone,
 where nothing is built), the commands are read from CLI.md, which `gp self
-docs --check` holds to gp's tree in the full check, and flags aren't held.
+docs --check` holds to gp's tree in the full check, and the hidden ones
+CLI.md leaves out from the list of what reaches each command
+(crates/gp-cli/src/cli_reach.rs), and flags aren't held.
 
 It also holds every format word a doc names (`gp-art 1`, `gp-element 1`)
 to one the code reads: the same words in a source file under crates/.
@@ -101,8 +103,11 @@ class Tree:
         return t
 
     @classmethod
-    def from_cli_md(cls, text):
+    def from_cli_md(cls, text, reach=""):
+        """The commands CLI.md lists, and the hidden ones it leaves out,
+        from the rows of crates/gp-cli/src/cli_reach.rs (`reach`)."""
         paths = re.findall(r"^\| `gp ([^`]+)` \|", text, re.M)
+        paths += re.findall(r'^\s*r\(\s*"([a-z][a-z0-9 -]*)",', reach, re.M)
         return cls({p: None for p in paths})
 
     def known(self, path):
@@ -242,7 +247,10 @@ def load_tree(root, args):
     if gp:
         out = subprocess.run([gp, "--json", "self", "commands"], capture_output=True, text=True, check=True)
         return Tree.from_json(json.loads(out.stdout))
-    return Tree.from_cli_md((root / "CLI.md").read_text())
+    reach = root / "crates/gp-cli/src/cli_reach.rs"
+    return Tree.from_cli_md(
+        (root / "CLI.md").read_text(), reach.read_text() if reach.is_file() else ""
+    )
 
 
 def self_test(root):
@@ -260,6 +268,8 @@ def self_test(root):
     md = Tree.from_cli_md("| `gp corpus score` | x |\n| `gp serve` | y |\n")
     assert faults("corpus score g --anything", md) == [], "no flags known from CLI.md"
     assert faults("corpus prune", md) == ["gp corpus prune: no such command"]
+    hid = Tree.from_cli_md("| `gp serve` | y |\n", '    r("store gc", Gp, "x.rs"),\n')
+    assert faults("store gc", hid) == [], "a hidden command, from cli_reach.rs"
     got = spans("Run `gp corpus score g` and `gp-cli`.\n```sh\n$ gp serve --port 1\n```\n")
     assert got == [(1, "corpus score g"), (3, "serve --port 1")], got
     assert spans("`gp sound export` was removed on 2026-11-13.\n") == [], "history"
