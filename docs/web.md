@@ -43,8 +43,10 @@ The page plays any game package its source offers, named in the address. The pag
 | `&look=original` | Opens in the original's look, whatever theme the page would pick |
 | `&mode=NAME` | Starts in that mode: `retro`, or a preset of the game's `profiles.toml` (`normal`) |
 | `&on=A,B` | Starts with exactly these switches of the game's `profiles.toml` on (a custom set); wins over `mode` |
-| `&r=https://...` | Also offers the themes the registry at that https address lists for the game, beside the source's; the game still comes from the source. A line under the header says so ([host your own](host-your-own.md)) |
+| `&r=https://...` | Also offers the themes the registry at that https address lists for the game, beside the source's; the game still comes from the source. A line under the header says so ([host your own](host-your-own.md)). Read only on a page built to take it (`page.json`'s `link_registry`), which every page is unless built with `GP_PAGE_LINK_REGISTRY=0` or `gp page build --no-link-registry` |
 | `&rk=KEY` | With `r`, that registry's root key (an ssh-ed25519 key's base64 body): its signatures and expiries are checked against it |
+
+A theme is shared from a registry of your own: the public page plays it from a link that names your registry (r=), and installs the game from its own registry as always. That is the one policy for sharing a theme (decision 13 of #170): the project's registry, lex00/gp-registry, holds the project's own games and themes, and `gp registry host`, the theme journey's share step and the tool `host_your_own` give the link with `r=`.
 
 Every value read from the address is untrusted. A name must look like `ns/name` (lower-case letters, digits and `-`), a version `1.2.3`, a mode or switch a word of letters, digits and `_`; anything else, and any key not in the table, is ignored with no request made for it. A game name must be a `game` package in the source's catalog, a theme must be on its by-game list, and a mode or switch must be one the game's `profiles.toml` has; the page says in words what it left out. No text from the address goes into the page as HTML. `r` must be an `https://` address with no query, fragment or login; an `r` that isn't is left out in words. A page built with `GP_PAGE_THEMES_URL` has such a second registry of themes in `page.json` (`themes`), which a link's `r` takes the place of. The Share button (`share.js`) writes a link of the same shape from what is playing: the game, the theme or `look=original`, the mode or switches, and `r` (and `rk`) when the link named a registry. It never carries the ROM, a save, or anything of the player.
 
@@ -103,7 +105,7 @@ A new game (a copy of a template such as Moss Hop, whose `template.toml` says `s
 
 A page from before this kind refuses such a package in words: every page since the one that plays any game by name reads `play/page.json` first and says `Own Hop couldn't be installed: its package has no lift/index.json.` The page on `main` at the time of writing (cc6bd49) predates that: it installs any package named in the address without reading its facts, and goes on asking for a Donkey Kong ROM.
 
-`gp registry publish` refuses such a package if it holds anything of a ROM ([packages.md](packages.md#what-a-package-may-hold)), and `gp game share` publishes a new game this way into the person's own registry (docs/mechanic-page.md). By itself it writes the registry and the page into `$GP_HOME/work/share/`, the page reading the registry from its own address (`source.url` `.`); with `--registry DIR --namespace NS --source URL --page DIR` it publishes into the person's registry folder and writes a page whose source is that registry's https address, so the two go online on two hosts (the registry on GitHub's raw host, the page on Cloudflare) and the link `p?g=NS/NAME` plays it for anyone ([host-your-own.md](host-your-own.md#a-game-with-its-own-pictures)). gp commits, pushes and uploads none of it.
+`gp registry publish` refuses such a package if it holds anything of a ROM ([packages.md](packages.md#what-a-package-may-hold)), and `gp game share` publishes a new game this way into the person's own registry (docs/mechanic-page.md). By itself it writes the registry and the page into `$GP_HOME/work/share/`, the page reading the registry from its own address (`source.url` `.`); with `--registry DIR --namespace NS --source URL --page DIR` it publishes into the person's registry folder and writes a page whose source is that registry's https address, so the two go online on two hosts (the registry on GitHub's raw host, the page on Cloudflare) and the link `p?g=NS/NAME` plays it for anyone ([host-your-own.md](host-your-own.md#a-game-with-its-own-pictures)). gp commits, pushes and uploads none of it. To host the game in one folder with no registry repo, `gp page build OUT --registry DIR --game NS/NAME` puts the registry beside the page in OUT, the page reading it from its own address, and `gp page deploy OUT --worker NAME` uploads that one folder ([host-your-own.md](host-your-own.md#one-game-in-one-folder)).
 
 #### Players
 
@@ -168,7 +170,7 @@ A page sends nothing to anyone unless its owner turns analytics on. With them on
 
 They are off by default. build-page.sh turns them on only when it is given a PostHog project key in `GP_PAGE_POSTHOG_KEY` (`phc_...`), with `GP_PAGE_POSTHOG_HOST` the https address events go to (default `https://us.i.posthog.com`). The key and host go in the page's `page.json` as `analytics.posthog`; `posthog.js` (posthog-js's `array.full.no-external.js`, pinned in `scripts/web/package.json`) and `posthog-init.js` go in the page and are named last in `index.html`; and About gets the line saying what is sent. With no key the page holds neither file, `index.html` names neither and About says nothing of PostHog. `posthog-init.js` reads the key from `page.json`, and starts nothing on a page served from this machine or opened by an automated browser. No key is in this repo.
 
-The project's public page is built by the games repo's release check, which runs build-page.sh, so the owner sets `GP_PAGE_POSTHOG_KEY` (and `GP_PAGE_POSTHOG_HOST` if not the US address) in the environment `just page-release` runs in. A page someone hosts for themselves ([host-your-own.md](host-your-own.md)) records nothing unless they give a key of their own.
+`gp page build` takes the key as `--posthog-key` (or `GP_PAGE_POSTHOG_KEY`) and `--posthog-host`; without one it takes out a carried page's key, its PostHog files and its About line, so a page someone builds from a released gp sends nothing. The project's public page is built by the games repo's release check, which runs build-page.sh, so the owner sets `GP_PAGE_POSTHOG_KEY` (and `GP_PAGE_POSTHOG_HOST` if not the US address) in the environment `just page-release` runs in. A page someone hosts for themselves ([host-your-own.md](host-your-own.md)) records nothing unless they give a key of their own.
 
 The page check's `analytics` section holds a page built with no key to this: no PostHog file, nothing of PostHog in `index.html` or About, and no request to PostHog. `just check-web` runs it on Own Hop's page. On a page built with a key it checks that both scripts are named and About says so, and that the check's own browser sends PostHog nothing.
 
@@ -220,6 +222,25 @@ The tools know no ported game by name: what the page check holds a game to lives
 
 
 check-page.mjs takes playwright-core from `scripts/web/node_modules` (`npm ci --prefix scripts/web`, which the recipes run when it's missing), as check-mechanic.mjs does.
+
+## A page of your own, from a released gp
+
+`gp page build OUT` builds a page with no gameprinter or games checkout, no cargo and no ROM (GitHub issue 161). A released gp carries the public page, built and release-checked (`page/` in its bundle, crates/gp-cli/src/bundle.rs); the command copies it to OUT and writes its `page.json`:
+
+| Flag | page.json |
+|---|---|
+| `--source URL` | `source`: the registry games install from (an https address); left out, the carried page's |
+| `--registry DIR` | The registry folder copied into OUT beside the page, and `source.url` `.`: one folder hosts its games ([one game in one folder](host-your-own.md#one-game-in-one-folder)) |
+| `--source-root LINE`, `--home URL` | `source.root` (a signed registry's root key line), `source.home` (the header's "All games" link) |
+| `--themes URL`, `--themes-root LINE` | `themes`: a second registry of themes |
+| `--content NAME` | `content`: the theme the page's own game opens in |
+| `--game NAME` | `game`, with its facts (`title`, `player`, `rom`, `howto`, `made_by`, `about`, `trademark`) from its package's `play/page.json` in `--registry`, or `--facts FILE`. Left out, the carried page's own game stays |
+| `--title TEXT` | `title`, and the title in `index.html` |
+| `--no-link-registry` | No `link_registry`: a link's `r=` is not read. Without it the page takes one |
+| `--posthog-key KEY`, `--posthog-host URL` | `analytics.posthog`; without a key, none (above, Analytics) |
+| `--from DIR` | Start from this built page instead of the carried one (a dev build carries none; it then takes the newest page that passed the release check in `$GP_HOME/work/page-release/passed/`) |
+
+It ends with `gp page check OUT`, the publish check: `page.json` has its title, game, source and ROM facts and an https (or `.`) source; every script and style `index.html` loads is there; `game/` has the player and the installer; PostHog's files are there exactly when `page.json` has a key; and with source `.`, the registry in the folder reads as a page reads it (`gp registry check`) and lists the page's own game. Exit 1 when one fails. `gp page deploy OUT --worker NAME` runs the check, then `npx wrangler@4.157.0 deploy --assets OUT --name NAME --compatibility-date 2026-11-01` on the person's own Cloudflare account (log in once with `npx wrangler login`); it is a publish, so through `gp_run` it asks the person first, and `--dry-run` says the command and uploads nothing. `GP_NPX` names another program for npx. The browser check, `scripts/web/public/check-page.mjs --dist OUT`, runs on such a page as on the public one (it needs the checkout and a browser).
 
 ## Serving a game on this machine
 
@@ -277,7 +298,7 @@ A preview address needs `preview_urls = true` in wrangler.toml, which `wrangler 
 
 `versions upload` refuses a Worker that doesn't exist yet, so the first deploy to a new Worker starts with `page/deploy.sh --first` (`just page-deploy first`). It refuses if the address already serves a page; otherwise, after the typed name, it puts a one-file placeholder page live with `npx wrangler@4.157.0 deploy --assets DIR`, which makes the Worker with its workers.dev address and preview addresses on. Then deploy as above.
 
-Someone deploying their own copy names their worker and address with `--worker NAME` and `--subdomain SUB` (or `--address URL`; `GP_PAGE_WORKER`, `GP_PAGE_SUBDOMAIN`, `GP_PAGE_ADDRESS`), with the owner's as defaults, and with no ROMs runs the release check as `--no-roms`, which skips each check that needs a ROM with a line and records the pass as made without ROMs; `deploy.sh --no-roms` passes it on. `scripts/web/pages.sh` makes a passed page ready for GitHub Pages, where games with a module can't run ([host-your-own.md](host-your-own.md#a-page-of-your-own-optional)). The games repo's `page/test-deploy.sh` checks deploy.sh's flags and guards against a wrangler stand-in, and this repo's `scripts/web/test-pages.sh` checks `pages.sh`.
+Someone deploying their own copy names their worker and address with `--worker NAME` and `--subdomain SUB` (or `--address URL`; `GP_PAGE_WORKER`, `GP_PAGE_SUBDOMAIN`, `GP_PAGE_ADDRESS`), with the owner's as defaults, and with no ROMs runs the release check as `--no-roms`, which skips each check that needs a ROM with a line and records the pass as made without ROMs; `deploy.sh --no-roms` passes it on. `scripts/web/pages.sh` makes a passed page ready for GitHub Pages, where games with a module can't run ([host-your-own.md](host-your-own.md#on-github-pages)). The games repo's `page/test-deploy.sh` checks deploy.sh's flags and guards against a wrangler stand-in, and this repo's `scripts/web/test-pages.sh` checks `pages.sh`.
 
 `GP_WRANGLER` replaces the wrangler command, so every step can be tried against a stand-in that prints what wrangler would do and serves the folder at a made-up preview address; `GP_PAGE_ADDRESS` replaces the live address and `GP_PREVIEW_ONLY` passes `--only` to the preview's check. Cloudflare keeps earlier versions: `npx wrangler@4.157.0 rollback` from `page/worker` makes the one before live again, and `npx wrangler@4.157.0 deployments list` shows what is live.
 

@@ -443,6 +443,12 @@ pub const TABLE: &[Row] = &[
     r("search", J, Read),
     r("index rebuild", J, Read),
     r("index status", J, Read),
+    // A page of one's own (crates/gp-cli/src/page_cmd.rs): build writes
+    // the folder it is given; deploy uploads it to the person's Cloudflare
+    // account, public at once.
+    r("page build", J, Write),
+    r("page check", J, Read),
+    r("page deploy", J, Rule::Ask(Ask::Publish, DRY_RUN)),
     r("roms clean", J, Write),
     r("roms diff", J, Read),
     r("roms scan", J, Read),

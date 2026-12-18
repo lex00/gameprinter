@@ -131,6 +131,7 @@ mod oracle_captures;
 mod oracle_mame;
 mod original;
 mod package;
+mod page_cmd;
 mod picture;
 mod pinned;
 mod plan;
@@ -610,6 +611,13 @@ enum Cmd {
     Index {
         #[command(subcommand)]
         cmd: index_cmd::IndexCmd,
+    },
+    /// A page of your own that plays games from a registry, built from the
+    /// page this gp carries with no checkout: build it, check it, upload
+    /// it to your Cloudflare account (docs/host-your-own.md).
+    Page {
+        #[command(subcommand)]
+        cmd: page_cmd::PageCmd,
     },
     /// Ask about a package folder.
     Package {
@@ -2078,6 +2086,7 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
         Cmd::Registry { cmd } => registry::run(cmd),
         Cmd::Search(a) => index_cmd::search_cmd(a, &gp_evidence::Paths::from_env()?),
         Cmd::Index { cmd } => index_cmd::index_cmd(cmd, &gp_evidence::Paths::from_env()?),
+        Cmd::Page { cmd } => page_cmd::run(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Explore(a) => explore::run(a, &gp_evidence::Paths::from_env()?),
         Cmd::Watch { cmd } => watch::run(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Capture { cmd } => capture::run(cmd, &gp_evidence::Paths::from_env()?),
