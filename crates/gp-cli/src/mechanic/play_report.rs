@@ -219,15 +219,36 @@ pub(crate) fn next_number(dir: &Path) -> u32 {
 }
 
 /// Writes report `record` as the next `NNN.toml` of `dir`: its number and
-/// its file.
+/// its file. The file is made new, never written over: a number another
+/// report took a moment before is passed and the next tried (GitHub issue
+/// 284: two reports at once took one number, and the second replaced the
+/// first).
 pub(crate) fn write(dir: &Path, record: &Value) -> Result<(u32, PathBuf)> {
     fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
-    let n = next_number(dir);
-    let mut r = record.clone();
-    r["n"] = json!(n);
-    let path = dir.join(format!("{n:03}.toml"));
-    fs::write(&path, text(&r)?).with_context(|| format!("writing {}", path.display()))?;
-    Ok((n, path))
+    write_from(dir, record, next_number(dir))
+}
+
+/// [`write`] from number `n` on.
+fn write_from(dir: &Path, record: &Value, mut n: u32) -> Result<(u32, PathBuf)> {
+    use std::io::Write as _;
+    loop {
+        let mut r = record.clone();
+        r["n"] = json!(n);
+        let path = dir.join(format!("{n:03}.toml"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                f.write_all(text(&r)?.as_bytes())
+                    .with_context(|| format!("writing {}", path.display()))?;
+                return Ok((n, path));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e).with_context(|| format!("making {}", path.display())),
+        }
+    }
 }
 
 /// A report's text: the format line as a comment, then the record as TOML
@@ -398,5 +419,58 @@ mod tests {
         assert!(note.contains("reports/001.toml"), "{note}");
         assert_eq!(frames_to(100, 400), "180-300");
         assert_eq!(frames_to(0, 50), "0-50");
+    }
+
+    /// GitHub issue 284: reports written at once each take a number of
+    /// their own, and none replaces another.
+    #[test]
+    fn reports_written_at_once_each_keep_their_own_file() {
+        let d = game();
+        let dir = reports_dir(d.path(), None);
+        let at_once = 8;
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(at_once));
+        let made: Vec<_> = (0..at_once)
+            .map(|i| {
+                let (dir, gate) = (dir.clone(), gate.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    write(&dir, &json!({"words": format!("report {i}")})).unwrap()
+                })
+            })
+            .collect();
+        let mut numbers: Vec<u32> = made.into_iter().map(|t| t.join().unwrap().0).collect();
+        numbers.sort_unstable();
+        assert_eq!(numbers, (1..=at_once as u32).collect::<Vec<_>>());
+        let mut words: Vec<String> = (1..=at_once)
+            .map(|n| {
+                let t = fs::read_to_string(dir.join(format!("{n:03}.toml"))).unwrap();
+                toml::from_str::<toml::Value>(&t).unwrap()["words"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        words.sort();
+        let mut want: Vec<String> = (0..at_once).map(|i| format!("report {i}")).collect();
+        want.sort();
+        assert_eq!(words, want, "no report replaced another");
+    }
+
+    /// A number taken after it was counted (another report's, a moment
+    /// before) is passed and the next tried, and that file is left as it
+    /// was.
+    #[test]
+    fn a_number_taken_after_the_count_is_passed_and_its_file_kept() {
+        let d = game();
+        let dir = reports_dir(d.path(), None);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("001.toml"), "# kept\n").unwrap();
+        let (n, f) = write_from(&dir, &json!({"words": "a"}), 1).unwrap();
+        assert_eq!(n, 2);
+        assert!(f.ends_with("002.toml"));
+        assert_eq!(
+            fs::read_to_string(dir.join("001.toml")).unwrap(),
+            "# kept\n"
+        );
     }
 }

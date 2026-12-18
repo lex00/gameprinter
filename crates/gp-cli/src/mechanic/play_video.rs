@@ -110,9 +110,12 @@ fn done(home: &Path, game: &str, req: &Request) -> Response {
     }
     let seconds = with_length(&path);
     let base = path.with_extension("");
-    if let Some(frames) = v["frames"]
+    // The side file names a frames file only when one was written: words
+    // that are no frames file are not kept (GitHub issue 284).
+    let frames = v["frames"]
         .as_str()
-        .filter(|f| f.starts_with("gp-frames 1\n"))
+        .filter(|f| f.starts_with("gp-frames 1\n"));
+    if let Some(frames) = frames
         && let Err(e) = fs::write(base.with_extension("frames"), frames)
     {
         return Response::error(
@@ -123,7 +126,7 @@ fn done(home: &Path, game: &str, req: &Request) -> Response {
     let about = json!({
         "game": game,
         "video": path.file_name().map(|n| n.to_string_lossy().into_owned()),
-        "frames": v["frames"].as_str().is_some().then(|| format!("{name}.frames")),
+        "frames": frames.is_some().then(|| format!("{name}.frames")),
         "seconds": seconds,
         "about": v["about"],
     });
@@ -302,5 +305,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(none.status, 404);
+    }
+
+    /// GitHub issue 284: frames that are no frames file are not written,
+    /// and the side file then names none.
+    #[test]
+    fn the_side_file_names_a_frames_file_only_when_one_was_written() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        let piece = req("/api/video/piece", "name=play-2&at=0", b"not a video");
+        assert_eq!(route(home, "agame", &piece).unwrap().status, 200);
+        let body = json!({"name": "play-2", "frames": "not frames"});
+        let r = route(
+            home,
+            "agame",
+            &req("/api/video/done", "", body.to_string().as_bytes()),
+        )
+        .unwrap();
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        assert!(!home.join("videos/agame/play-2.frames").exists());
+        let about: Value = serde_json::from_str(
+            &fs::read_to_string(home.join("videos/agame/play-2.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(about["frames"], Value::Null, "{about}");
     }
 }

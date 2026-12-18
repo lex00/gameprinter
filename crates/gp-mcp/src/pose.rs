@@ -1155,6 +1155,18 @@ pub fn safe(id: &str) -> String {
         .collect()
 }
 
+/// Whether `id` is a cell's name: letters, digits, `.`, `-` and `_`,
+/// starting with a letter or a digit, at most 64 long. A name from an
+/// address is held to it before it goes into a path, so `..` or a name
+/// with a `/` reaches no file outside the pose's own (GitHub issue 284).
+pub fn cell_ok(id: &str) -> bool {
+    id.len() <= 64
+        && id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
 /// A theme's run folder: `$GP_HOME/work/theme-runs/GAME/THEME`.
 pub fn run_dir(home: &Path, game: &str, theme: &str) -> PathBuf {
     home.join("work")

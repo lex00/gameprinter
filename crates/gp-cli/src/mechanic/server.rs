@@ -1923,6 +1923,16 @@ fn poses_route(
     };
     let run = pose::run_dir(&paths.home, game, theme);
     let parts: Vec<&str> = rest.trim_start_matches('/').split('/').collect();
+    // The first part names the whole run's route or a cell, and a cell
+    // goes into paths: one that is no cell's name is refused (GitHub issue
+    // 284: `..` read one level above poses/).
+    if !matches!(
+        parts[0],
+        "" | "prompts" | "recipe-check" | "prune" | "remake"
+    ) && !pose::cell_ok(parts[0])
+    {
+        return Response::error(400, &format!("{:?} is no cell's name", parts[0]));
+    }
     let show = |cell: &str| {
         // The pictures the pose's next call sends, as the run's options
         // say now (owner 2026-11-29: the face was dropped but @server still
@@ -2290,6 +2300,17 @@ fn poses_route(
                 .flatten()
                 .filter_map(|m| m.as_str().map(str::to_owned))
                 .collect();
+            // The models the editor offers, as a remake holds them (GitHub
+            // issue 284).
+            if let Some(m) = models.iter().find(|m| !POSE_MODELS.contains(&m.as_str())) {
+                return Response::error(
+                    400,
+                    &format!(
+                        "{m} is not a model the pose editor offers: {}. No call was made",
+                        POSE_MODELS.join(", ")
+                    ),
+                );
+            }
             // A pose composed from the theme's layers sends its own parts
             // (its pose sentence and additions), and `try` names a layer
             // whose draft this one call composes with.
@@ -9912,17 +9933,13 @@ pub(crate) mod tests {
         REMAKE_MAKERS.lock().unwrap().retain(|(r, _)| r != &run);
     }
 
-    /// GitHub issue 280: GENERATEs of one pose that come at once make one
-    /// call, and each other is refused as being made already. The maker is
-    /// a stand-in that counts its calls and holds a while.
-    #[test]
-    fn generate_twice_at_once_for_one_pose_makes_one_call() {
+    /// A run of the theme chalk with one pose, R01, ready for GENERATE:
+    /// its sheet, its piece and the run's enhance options. Its calls go to
+    /// a stand-in maker that counts them and holds each a while.
+    fn one_pose_run(p: &Paths) -> (PathBuf, Arc<std::sync::atomic::AtomicUsize>) {
         use crate::theme_generate as tg;
-        use gp_mcp::pose;
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let d = tempfile::tempdir().unwrap();
-        let p = paths(d.path());
-        let run = pose::run_dir(&p.home, "mosshop", "chalk");
+        let run = gp_mcp::pose::run_dir(&p.home, "mosshop", "chalk");
         for f in ["sheets", "pieces", "poses"] {
             fs::create_dir_all(run.join(f)).unwrap();
         }
@@ -9957,6 +9974,17 @@ pub(crate) mod tests {
             })
         };
         maker_in_test(&run, maker);
+        (run, calls)
+    }
+
+    /// GitHub issue 280: GENERATEs of one pose that come at once make one
+    /// call, and each other is refused as being made already.
+    #[test]
+    fn generate_twice_at_once_for_one_pose_makes_one_call() {
+        use std::sync::atomic::Ordering;
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (run, calls) = one_pose_run(&p);
         let at_once = 2;
         let gate = Arc::new(std::sync::Barrier::new(at_once));
         let posts: Vec<_> = (0..at_once)
@@ -9995,6 +10023,65 @@ pub(crate) mod tests {
         assert!(!making_now(&run, "R01"));
         assert_eq!(calls.load(Ordering::SeqCst), 1, "one call was made");
         REMAKE_MAKERS.lock().unwrap().retain(|(r, _)| r != &run);
+    }
+
+    /// GitHub issue 284: GENERATE refuses a model the editor does not
+    /// offer, as a remake does, and makes no call.
+    #[test]
+    fn generate_refuses_a_model_the_editor_does_not_offer() {
+        use std::sync::atomic::Ordering;
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (run, calls) = one_pose_run(&p);
+        let r = poses_route(
+            &p,
+            "mosshop",
+            "POST",
+            "/R01/generate",
+            Some("chalk"),
+            None,
+            json!({"prompt": "Draw the baker.", "models": ["seedream5.5", "a_model_of_ours"]})
+                .to_string()
+                .as_bytes(),
+        );
+        let body = String::from_utf8_lossy(&r.body).into_owned();
+        assert_eq!(r.status, 400, "{body}");
+        assert!(body.contains("a_model_of_ours is not a model"), "{body}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!making_now(&run, "R01"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "no call was made");
+        REMAKE_MAKERS.lock().unwrap().retain(|(r, _)| r != &run);
+    }
+
+    /// GitHub issue 284: a cell from the address is refused unless it is
+    /// a cell's name, so `..` reads nothing above `poses/`.
+    #[test]
+    fn a_pose_route_refuses_what_is_no_cells_name() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let run = gp_mcp::pose::run_dir(&p.home, "mosshop", "chalk");
+        fs::create_dir_all(run.join("poses")).unwrap();
+        fs::write(run.join("X.png"), b"not the pose's").unwrap();
+        let ask = |rest: &str| {
+            let r = poses_route(&p, "mosshop", "GET", rest, Some("chalk"), None, b"");
+            (r.status, String::from_utf8_lossy(&r.body).into_owned())
+        };
+        for rest in [
+            "/../X.png",
+            "/./X.png",
+            "/../X",
+            "/.hidden",
+            "/a b/thumb.png",
+            "/R01%2F/x",
+        ] {
+            let (st, b) = ask(rest);
+            assert_eq!(st, 400, "{rest}: {b}");
+            assert!(b.contains("is no cell's name"), "{rest}: {b}");
+        }
+        assert_eq!(ask("/R01").0, 200);
+        assert_ne!(ask("/R01/X.png").0, 400);
+        assert!(gp_mcp::pose::cell_ok("FL01") && gp_mcp::pose::cell_ok("r-1.b_2"));
+        assert!(!gp_mcp::pose::cell_ok("") && !gp_mcp::pose::cell_ok(".."));
     }
 
     /// GitHub issue 129: a home's run folder made from the pose run the
