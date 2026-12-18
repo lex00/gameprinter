@@ -492,7 +492,10 @@ mod tests {
         let run = d.path();
         fs::create_dir_all(run.join("poses/R01")).unwrap();
         let ended = |key: &str, task: &str, status: &str, code: Option<&str>| {
-            let mut v = json!({"event": "ended", "call": "enhance:R01", "key": key, "attempt": 0, "model": "seedream5.5", "task": task, "status": status, "credits": 2});
+            // The ledger's call is the call's id, its key's words before
+            // the @: a section of a frame is `enhance:CELL#sK`.
+            let call = key.split('@').next().unwrap_or(key);
+            let mut v = json!({"event": "ended", "call": call, "key": key, "attempt": 0, "model": "seedream5.5", "task": task, "status": status, "credits": 2});
             if let Some(c) = code {
                 v["failure_code"] = json!(c);
                 v["note"] = json!("Text prompt did not pass moderation check");
@@ -545,7 +548,7 @@ mod tests {
         fs::write(run.join(format!("poses/R01/{a}.png")), b"png").unwrap();
         fs::write(
             run.join("poses/R01.candidates.jsonl"),
-            line(json!({"sha256": a, "round": 1, "call": "enhance:R01@1", "prompt": "Draw him."})),
+            line(json!({"sha256": a, "round": 1, "model": "seedream5.5", "credits": 2, "call": "enhance:R01@1", "prompt": "Draw him."})),
         )
         .unwrap();
         let done = backfill(run, true).unwrap();
