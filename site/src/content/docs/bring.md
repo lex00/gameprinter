@@ -114,7 +114,7 @@ Play with the keyboard or a controller. R (or the right bumper) starts and stops
 
 `gp mechanic start --own-server` serves the page on a server of its own, as before. When a new `gp` is published to `~/.gameprinter/bin/gp` (by `gp self publish`), that server restarts into it between requests, on the same port and mechanic; `--no-follow` keeps it on the build it started with.
 
-Once a mechanic's clips are in the corpus and scored, the scores are kept in `~/.gameprinter/work/refine/my-game/status.json` (written by the model gate until 2026-12-17). The quest log (`gp mechanic queue my-game`, and the list on the page) then shows each row's scores: how many clips meet the contract's bars, the share of frames that agree, and the first split. When all of a row's clips meet the bars, the row shows as done.
+Once a mechanic's clips are in the corpus, gp serve scores them on the game's model in the background while it runs, and keeps the scores with the game (`~/.gameprinter/work/serve/my-game/background/state.json`). Your agent's next step reads them: how many clips agree with the original exactly, and the first that doesn't. The quest log (`gp mechanic queue my-game`, and the list on the page) shows each row as your agent typed it, and a row with a target shows where the game's scoreboard stands on it.
 
 If you worked on a game with game-printer, the old tool, `gp mechanic import my-game --from ~/.game-printer` brings over its mechanic sessions, quest log, scores and sealed runs, under the game's name here. The old name becomes the corpus's import prefix, such as donkey-kong-oe for donkey-kong. `--dry-run` lists what it would copy, and it never overwrites anything.
 

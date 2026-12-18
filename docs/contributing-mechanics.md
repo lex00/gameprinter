@@ -72,24 +72,9 @@ Any clip can be watched on the model: its ON THE MODEL button, or C (the left bu
 
 ### The quest log
 
-The list of mechanics beside the game is the quest log (`$GP_HOME/mechanics/GAME/queue.json`, `gp mechanic queue GAME`). Its statuses and notes are typed by the agent, and the page shows them as typed: a row the log says is done shows done. Where the row's clips are in the corpus and a score of them is kept, it also gets a line of scores from the kept status file (`$GP_HOME/work/refine/GAME/status.json`, written by the model gate until 2026-12-17), shown above the typed note.
+The list of mechanics beside the game is the quest log (`$GP_HOME/mechanics/GAME/queue.json`, `gp mechanic queue GAME`). Its statuses and notes are typed by the agent, and the page shows them as typed: a row the log says is done shows done. A row with a target (a line of the game's scoreboard) also shows where the scoreboard stands on it (`target_says` and `target_line` in the JSON). No row gets a line of clip scores: those were read from the model gate's status file, which nothing writes since 2026-12-17.
 
-Donkey Kong's log on 2026-11-02, in game-printer, from the gate's status after c610add3 (two rows):
-
-```text
-hammer: done. 4 of 4 clips meet the bars; 100.0% straight through; 100.0% with resync; longest exact stretch 12.1 s; 2 clips not in the game's tests yet; scored on model version c610add3
-    hammer: measured (819 frames, smash 500, no jump or climb), not yet in the rebuild: clips score 0 to 8%, clip 4 91% resync; worker A
-clear-25m: agent working. 0 of 1 clips meet the bars; 89.3% straight through; 94.9% with resync; longest exact stretch 27.3 s; first split: clip 1 at frame 3447 (the clip's 1915), entities.player[0].x apart (gate, model c610add3)
-    clear-25m: the 25m part scores 92.3% resync, 48.3% straight through; longest exact stretch 11.4 s; waits on the hammer and barrel drift
-```
-
-The hammer's typed note still quotes 0 to 8%; the line above it is the gate's.
-
-| From the status file | What |
-|---|---|
-| Meets the bars | `meets_bars` in the JSON: whether every clip of the row meets the contract's bars (100% of frames together where it sets none). It never changes the row's status, which stays the typed one |
-| Scores | The clips that meet the bars, the row's frames together straight through and with resync, its longest exact stretch, the first split of the first clip below the bars (the original's frame, the clip's frame and what differs), and how many of the session's clips aren't in the corpus yet |
-| Note | Typed, unchanged: what a person reads. Scores are never typed |
+The clips' scores are gp serve's background's. While it runs, it scores each clip in the corpus on the model as it stands and keeps the scores in the game's run (`$GP_HOME/work/serve/GAME/background/state.json`). `next` reads them there (`crates/gp-cli/src/next.rs`): how many clips are scored on this model, how many agree exactly, how many wait to be scored and the first that doesn't agree. A clip scored on an older model counts as not scored.
 
 A row the corpus shouldn't hold (a blind farm, title demos, another stage) is marked with `gp mechanic queue GAME ROW --out-of-scope WHY`, and `--in-scope` takes the mark off. `gp corpus import` leaves its clips out ([formats/scoring-corpus.md](formats/scoring-corpus.md)), and its line stays as typed.
 

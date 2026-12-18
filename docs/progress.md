@@ -70,27 +70,27 @@ Porting a game is one of three journeys. The other two make a copy: a theme for 
 
 What a journey keeps of its own is under `$GP_HOME/work/journeys/KIND/NAME/` (KIND `theme` or `new`), never in the copy: `journey.json` (where it came from, the person's style words, the steps the person marked done), `check.json` (the last `gp theme look check` of the theme), `play.json` (the theme last seen in the game), `verify.json` (the last `gp level verify` of the new game's stage), and `do-WHICH.json` (a page button's last run). The commands write their part whoever runs them, the page or the agent, so the answer is the same either way. Without `--template` or `--copy`, the copy opened last on the page answers when it was opened after the last game.
 
-A theme's steps:
+A step's id in the answer is its rung's key in `gp_mcp::ladders` (`crates/gp-mcp/src/ladders.rs`), which holds the steps' order and names. A theme's steps:
 
 | Step | Whose turn | It is the step while | The page has |
 |---|---|---|---|
-| T1 Pick the game and a style | You | The theme doesn't say which game, or has no style words | The style box |
-| T2 Make the pictures | Your agent | It has no pictures | What to say; the folder for the person's own pictures |
-| T3 The look check | The tools | It changed since its last check, or the check found problems | CHECK MY THEME and the findings in words |
-| T4 See it in the game | You | It passes and wasn't played since | SEE IT IN THE GAME (the game's screen on gp serve with the theme picked, for a game of the games checkout; `gp theme look play --background` for a theme of a new game or a template), PICTURES OF IT IN THE GAME (`--shots`) when the ROM is here or the game has pictures of its own |
-| T5 Change pictures | You | Until the person presses READY TO SHARE | BESIDE THE ORIGINAL (`gp theme look play --shots DIR --against original`): each moment of the game's route in the theme and in the game's own pictures, side by side, stepped through with BEFORE and NEXT; and the pictures the agent proposes, on their cards |
-| T6 Share it | You | Then | The share link and the publish request, shown to send by hand: nothing is published from the page |
+| `style` Pick the game and a style | You | The theme doesn't say which game, or has no style words | The style box |
+| `pictures` Make the pictures | Your agent | It has no pictures | What to say; the folder for the person's own pictures |
+| `check` The look check | The tools | It changed since its last check, or the check found problems | CHECK MY THEME and the findings in words |
+| `see` See it in the game | You | It passes and wasn't played since | SEE IT IN THE GAME (the game's screen on gp serve with the theme picked, for a game of the games checkout; `gp theme look play --background` for a theme of a new game or a template), PICTURES OF IT IN THE GAME (`--shots`) when the ROM is here or the game has pictures of its own |
+| `change` Change pictures | You | Until the person presses READY TO SHARE | BESIDE THE ORIGINAL (`gp theme look play --shots DIR --against original`): each moment of the game's route in the theme and in the game's own pictures, side by side, stepped through with BEFORE and NEXT; and the pictures the agent proposes, on their cards |
+| `share` Share it | You | Then | The share link and the publish request, shown to send by hand: nothing is published from the page |
 
 A new game's steps:
 
 | Step | Whose turn | It is the step while | The page has |
 |---|---|---|---|
-| N1 Start from nothing or a template | You | (done once the copy exists) | Nothing, the first choice (`gp game new NAME --empty`: one stage of floor, a player that walks and jumps, a goal, its own plain pictures and no sound), then each template and what a template is |
-| N2 Name it | You | (done once the copy exists) | Its folder |
-| N3 See it play | The tools | Its pictures and levels aren't there, or it was never built to play | BUILD IT TO PLAY (`build_publish`) and PLAY IT |
-| N4 Change a stage | You | Until the person presses DONE WITH THE STAGE | SHOW THE STAGE (`gp level render`), CHECK THE STAGE (`gp level verify`), UNDO THE LAST CHANGE (`gp level undo`) |
-| N5 Give it a look | You | Until DONE WITH THE LOOK or SKIP | MAKE A THEME FOR IT: the theme journey on the new game |
-| N6 Play and share | You | Then | PLAY IT, and MAKE A SHARE LINK (`gp game share`): the game in the person's own registry on this computer, with the themes made for it, and the link that plays it, `/share/p?g=local/NAME&look=ID`. For anyone else, `gp game share --registry --namespace --source --page` writes the person's registry and a page that reads it at its https address, which they put online ([host-your-own.md](host-your-own.md#a-game-with-its-own-pictures)) |
+| `start` Start from nothing or a template | You | (done once the copy exists) | Nothing, the first choice (`gp game new NAME --empty`: one stage of floor, a player that walks and jumps, a goal, its own plain pictures and no sound), then each template and what a template is |
+| `name` Name it | You | (done once the copy exists) | Its folder |
+| `see_play` See it play | The tools | Its pictures and levels aren't there, or it was never built to play | BUILD IT TO PLAY (`build_publish`) and PLAY IT |
+| `change_stage` Change a stage | You | Until the person presses DONE WITH THE STAGE | SHOW THE STAGE (`gp level render`), CHECK THE STAGE (`gp level verify`), UNDO THE LAST CHANGE (`gp level undo`) |
+| `give_look` Give it a look | You | Until DONE WITH THE LOOK or SKIP | MAKE A THEME FOR IT: the theme journey on the new game |
+| `share` Play and share | You | Then | PLAY IT, and MAKE A SHARE LINK (`gp game share`): the game in the person's own registry on this computer, with the themes made for it, and the link that plays it, `/share/p?g=local/NAME&look=ID`. For anyone else, `gp game share --registry --namespace --source --page` writes the person's registry and a page that reads it at its https address, which they put online ([host-your-own.md](host-your-own.md#a-game-with-its-own-pictures)) |
 
 Not there yet, and said so on the page: CHECK THE STAGE on a stage `gp level verify` can't play to its end answers NOT CHECKED with the reason (docs/level-kit.md, "Editing a stage", says which kinds it plays; Moss Hop's tile stage is one).
 

@@ -12,7 +12,7 @@ In this order:
 |---|---|
 | `id`, `scene`, `note`, `class` | The cell or the element's name, the scene of the prompt layers, a person's words, `item` or `block` |
 | `[draws]` | The sprites it stands for, by the kit's names only: `pictures` (one sprite a picture, or a few) or `parts` (`at`, `picture`, `flip`), and `sheet`, the sheet it was laid out in. The rest of the table is the cell as `gp theme sheet` laid it out (`slot`, `label`, `pose`, `size`, `frames`, `rect`, `body`, `keep` and so on) |
-| `[next]` | A pose's next call: `prompt` where it is not the approved one, `model`, `refs`, `[next.recipe]`, `picked` while no approval names it, `character`, `pose_line`, `copied_from`, `copied_sha256`, `person_sha256`, `figure_box`, `[next.layers]` |
+| `[next]` | A pose's next call: `prompt` where it is not the approved one, `model`, `refs`, `[next.recipe]`, `picked` while no approval names it, `character`, `copied_from`, `copied_sha256`, `person_sha256`, `figure_box`, `[next.layers]` |
 | `[source]` | Where its pixels came from, by `kind`: `enhance` (a pose's call: `model`, `prompt`, `call`, `task`, `gp`, `made_ms`, `outline`, `figure_box`, `settings`, `paste`, each input in `[[source.references]]` by tag and sha256, `layers` by version, and `own` where the approved layers are not `[next.layers]`), or an element's `prompt`, `drawn`, `derived` and `adopted` ([element records](element.md)). None for a cell with nothing made yet |
 | `[[step]]`, `[[output]]`, `[[shown_with]]`, `[fit]` | An element's steps, files, what an output is shown with and its fit rule, as in [element records](element.md) |
 | `[approved]` | `at_ms`, and `picture` (a pose's approved picture by its sha256) or each `[[approved.output]]` by its sha256 |

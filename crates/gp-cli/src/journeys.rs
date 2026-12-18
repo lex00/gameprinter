@@ -22,7 +22,8 @@
 //!
 //! The answer `next` gives for a copy is [`answer`]'s, from [`gather`]'s
 //! facts alone, as a port's is crate::next's: it reads files and runs
-//! nothing. The stages are the steps the page shows, T1 to T6 and N1 to N6.
+//! nothing. The stages are the steps the page shows: the theme and new
+//! game ladders' rungs (gp_mcp::ladders), by key.
 
 use std::fs;
 use std::path::{Path, PathBuf};
