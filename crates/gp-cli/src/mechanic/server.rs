@@ -1890,7 +1890,8 @@ fn level_key(file: &Path) -> Option<(u16, std::collections::HashMap<u8, String>)
 /// `api/poses/CELL/original.png` the original frame at 4x; a POST to
 /// `api/poses/CELL/generate` (`{"prompt": WORDS}`) keeps that whole prompt
 /// as the pose's and makes it again on its own, in the background, as the
-/// run's last enhance run made it (`gp theme generate`, the same ledger),
+/// run's last enhance run made it (`gp theme generate`, the same ledger;
+/// `"seed": N`, a regenerate's, is sent on a model that takes one),
 /// and a POST to `api/poses/CELL/approve` (`{"sha256": SHA}`, default the
 /// last) puts that candidate into the theme and locks it. For the whole
 /// run: `api/poses/recipe-check`, `api/poses/prune` (`keep`: its ?keep=N)
@@ -2334,6 +2335,23 @@ fn poses_route(
                 Some("make") => "make",
                 _ => "generate",
             };
+            // A regenerate's recorded seed (`"seed"`), sent again on a
+            // model that takes one (GitHub issue 287).
+            let seed = match &v["seed"] {
+                Value::Null => None,
+                x => match x.as_u64().filter(|n| *n <= u64::from(u32::MAX)) {
+                    Some(n) => Some(n),
+                    None => {
+                        return Response::error(
+                            400,
+                            &format!(
+                                "seed {x}: a seed is a whole number from 0 to {}. No call was made",
+                                u32::MAX
+                            ),
+                        );
+                    }
+                },
+            };
             match pose_generate(
                 paths,
                 &run,
@@ -2342,6 +2360,7 @@ fn poses_route(
                 &models,
                 !follow.is_empty(),
                 origin,
+                seed,
             ) {
                 Ok(()) => Response::json(&show(cell)),
                 Err(e) => Response::error(409, &e),
@@ -3370,7 +3389,9 @@ fn pose_call_args(
 /// character's pose's prompt drops a shared line), then one call for it
 /// alone (`anchor`: the pose is a look anchor and the person said to make
 /// it again), made again (paid again) as the run's last enhance run made its
-/// calls, in a thread of its own; its state in `making_path`.
+/// calls, in a thread of its own; its state in `making_path`. `seed`: a
+/// regenerate's recorded seed, sent on a model that takes one.
+#[allow(clippy::too_many_arguments)]
 fn pose_generate(
     paths: &Paths,
     run: &Path,
@@ -3379,6 +3400,7 @@ fn pose_generate(
     models: &[String],
     anchor: bool,
     origin: &str,
+    seed: Option<u64>,
 ) -> Result<(), String> {
     use gp_mcp::pose;
     if pose::approved(run, cell) {
@@ -3468,6 +3490,7 @@ fn pose_generate(
     }
     let mut a = pose_call_args(run, cell, anchor, try_layer)?;
     a.origin = Some(origin.to_owned());
+    a.seed = seed;
     said(json!({"state": "making", "at_ms": now_ms()}));
     let (paths, run, cell) = (paths.clone(), run.to_owned(), cell.to_owned());
     // One call for each model ticked (owner 2026-11-29: side by side with
@@ -10022,6 +10045,114 @@ pub(crate) mod tests {
         }
         assert!(!making_now(&run, "R01"));
         assert_eq!(calls.load(Ordering::SeqCst), 1, "one call was made");
+        REMAKE_MAKERS.lock().unwrap().retain(|(r, _)| r != &run);
+    }
+
+    /// GitHub issue 287: a regenerate's GENERATE carries the seed the
+    /// pose's approved candidate recorded; the paid run sends it on a
+    /// model that takes one, and the new candidate keeps it. A seed that
+    /// is no seed is refused with no call. The service is a stand-in.
+    #[test]
+    fn generate_sends_a_regenerates_seed_and_the_candidate_keeps_it() {
+        use crate::theme_generate as tg;
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (run, _) = one_pose_run(&p);
+        let (api, _said) = stand_in_service();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let maker: Maker = {
+            let (run, game, heard) = (run.clone(), d.path().to_owned(), heard.clone());
+            Arc::new(move |a, _| {
+                heard.lock().unwrap().push(a.seed);
+                let cell = a.only.first().cloned().unwrap_or_default();
+                let id = format!("enhance:{cell}");
+                // The call as gp theme generate's enhance run builds it:
+                // no seed of its own.
+                let call = tg::Call {
+                    id: id.clone(),
+                    kind: "cell".into(),
+                    model: a.enhance_model.clone(),
+                    ratio: "1024:1024".into(),
+                    quality: None,
+                    background: None,
+                    prompt: "Draw the baker standing.".into(),
+                    seed: None,
+                    refs: vec![(
+                        "orig".into(),
+                        tg::Source::File(run.join("pieces").join(format!("{cell}.png"))),
+                    )],
+                    out: run.join(format!("{cell}.enhanced.png")),
+                    paste: None,
+                    credits: 8,
+                    slots: Vec::new(),
+                    cells: vec![cell.clone()],
+                };
+                let mut a = a.clone();
+                a.api.clone_from(&api);
+                a.poll_ms = 1;
+                a.concurrency = 1;
+                let key = crate::theme_runway::Key::new("test-key-12345", "the test").unwrap();
+                let client = crate::theme_runway::Client::new(&api, key);
+                let ledger = tg::Ledger::open(&run.join("ledger.jsonl"))?;
+                tg::paid_run(
+                    &a,
+                    &game,
+                    &run,
+                    &run.join("sheets"),
+                    &tg::Manifest::default(),
+                    vec![call],
+                    ledger,
+                    100_000,
+                    "",
+                    8,
+                    &[id].into_iter().collect(),
+                    &client,
+                )
+            })
+        };
+        maker_in_test(&run, maker);
+        let generate = |body: Value| {
+            let r = poses_route(
+                &p,
+                "mosshop",
+                "POST",
+                "/R01/generate",
+                Some("chalk"),
+                None,
+                body.to_string().as_bytes(),
+            );
+            (r.status, String::from_utf8_lossy(&r.body).into_owned())
+        };
+        for bad in [json!(-1), json!("7"), json!(1_u64 << 33)] {
+            let (st, b) = generate(json!({"models": ["gen4_image"], "seed": bad}));
+            assert_eq!(st, 400, "{bad}: {b}");
+            assert!(b.contains("No call was made"), "{b}");
+        }
+        assert!(heard.lock().unwrap().is_empty(), "no call was made");
+        let (st, b) = generate(json!({
+            "prompt": "Draw the baker standing.",
+            "models": ["gen4_image"],
+            "origin": "generate",
+            "seed": 4242,
+        }));
+        assert_eq!(st, 200, "{b}");
+        for _ in 0..1000 {
+            if !making_now(&run, "R01") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!making_now(&run, "R01"));
+        assert_eq!(*heard.lock().unwrap(), vec![Some(4242)]);
+        let made = gp_mcp::pose::candidates(&run, "R01");
+        assert_eq!(
+            made.len(),
+            1,
+            "{}",
+            fs::read_to_string(making_path(&run, "R01")).unwrap_or_default()
+        );
+        assert_eq!(made[0].model, "gen4_image");
+        assert_eq!(made[0].settings["seed"], "4242", "the seed sent and kept");
         REMAKE_MAKERS.lock().unwrap().retain(|(r, _)| r != &run);
     }
 

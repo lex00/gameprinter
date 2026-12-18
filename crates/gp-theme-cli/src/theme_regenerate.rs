@@ -20,7 +20,8 @@
 //! - A pose: the running gp serve's pose editor makes it again, on the
 //!   recorded model, with the pose's words as its layers say them today
 //!   (a pose's words are its layers; the recorded prompt is said beside
-//!   them when they differ). An approved pose is unlocked first, and its
+//!   them when they differ), with the seed its approved candidate's call
+//!   sent on a model that takes one. An approved pose is unlocked first, and its
 //!   approved picture stays in the theme until another is approved. The
 //!   new candidate shows beside the approved picture in the pose editor.
 //! - A drawn, derived or adopted picture is refused: gp makes the first
@@ -463,11 +464,19 @@ fn pose_again(
         &crate::theme_pose_editor::pose_sent(run, &p.cell),
     )
     .map(|c| c.text);
+    // The seed the approved candidate's call sent, sent again on a model
+    // that takes one (GitHub issue 287).
+    let seed = recipe.and_then(|a| a.seed);
     let mut text = format!(
-        "regenerate pose {}: one call on {model} through the pose editor, {} reference{}, {credits} credits\n{}\n",
+        "regenerate pose {}: one call on {model} through the pose editor, {} reference{}, {credits} credits{}\n{}\n",
         p.cell,
         refs,
         if refs == 1 { "" } else { "s" },
+        match seed {
+            Some(s) if crate::theme_generate::seeded(model) => format!(", seed {s}"),
+            Some(s) => format!(", seed {s} kept but not sent: {model} takes no seed"),
+            None => String::new(),
+        },
         version_words(recipe.map_or("", |a| a.model_version.as_str()), model),
     );
     match &now {
@@ -487,6 +496,7 @@ fn pose_again(
         "model_version_now": model_version(model),
         "credits": credits,
         "approved": p.approved,
+        "seed": seed,
     });
     if g.dry_run {
         text.push_str("dry run: no call was made\n");
@@ -527,7 +537,11 @@ fn pose_again(
         .call(
             "POST",
             &format!("{cell}/generate"),
-            Some(&json!({"models": [model], "origin": "generate"})),
+            Some(&json!({
+                "models": [model],
+                "origin": "generate",
+                "seed": seed.filter(|_| crate::theme_generate::seeded(model)),
+            })),
         )
         .map_err(|e| anyhow!("{}: {e}", p.cell))?;
     text.push_str(

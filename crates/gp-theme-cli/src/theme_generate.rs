@@ -183,6 +183,12 @@ pub struct GenerateArgs {
     #[arg(skip)]
     #[serde(skip)]
     pub beside_approved: bool,
+    /// Set by the pose editor's GENERATE for a regenerate, never by a
+    /// flag: the seed the pose's approved candidate recorded, sent again
+    /// on its enhance call where the model takes one (GitHub issue 287).
+    #[arg(skip)]
+    #[serde(skip)]
+    pub seed: Option<u64>,
     /// With --enhance: the model to redraw each frame on: seedream5.5 (the
     /// default, 2 credits, 4 at 2K), gpt_image_2 (at --quality: 1, 5 or 20
     /// credits), gen4_image (8), gen4_image_turbo (2), nano_banana_2.1 (4)
@@ -5208,9 +5214,11 @@ fn paid_run_locked(
 ) -> Result<Outcome> {
     // A call on a model that takes a seed sends one gp picked, and its
     // candidate keeps it (GitHub issue 287).
+    // A pose's regenerate sends its recorded seed on its enhance call.
     let mut calls = calls;
     for c in &mut calls {
-        c.seed = seed_for(&c.model, c.seed);
+        let kept = a.seed.filter(|_| c.id.starts_with("enhance:"));
+        c.seed = seed_for(&c.model, c.seed.or(kept));
     }
     // The balance, a free call, before asking.
     confirm_spend(client, spend_gate(a.yes, Person::here())?, text, cap, total)?;

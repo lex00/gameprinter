@@ -330,3 +330,46 @@ fn a_seed_is_picked_sent_kept_and_sent_again_by_a_regenerate() {
     let all = element::candidates(&f.src, "barrel");
     assert_eq!(all.last().unwrap().settings["seed"], sent.to_string());
 }
+
+/// GitHub issue 287: a pose's regenerate asks the pose editor for the
+/// seed its approved candidate's call sent, on a model that takes one,
+/// and for none on a model that takes none.
+#[test]
+fn a_pose_regenerate_sends_the_recorded_seed() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, run) = made_up(d.path());
+    let p = paths(d.path());
+    for (model, sent) in [
+        ("gen4_image", json!(4_242_u64)),
+        ("seedream5.5", Value::Null),
+    ] {
+        let mut rec = gp_mcp::pose::Record {
+            cell: "hop-1".into(),
+            model: model.into(),
+            prompt: "A frog mid-hop.".into(),
+            approved: true,
+            approved_recipe: Some(gp_mcp::pose::ApprovedRecipe {
+                model: model.into(),
+                seed: Some(4242),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        rec.approved_ms = 1;
+        gp_mcp::pose::write(&run, &rec).unwrap();
+        let heard = Heard(RefCell::new(Vec::new()));
+        let o = regenerate(&f, &regen(&run, "hop-1", false), &p, None, Some(&heard)).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(o.json["seed"], json!(4242), "{}", o.json);
+        let said = heard.0.borrow();
+        let body: Value =
+            serde_json::from_str(said[1].strip_prefix("POST hop-1/generate ").unwrap()).unwrap();
+        assert_eq!(body["seed"], sent, "{model}: {body}");
+        assert_eq!(body["models"], json!([model]));
+        if sent.is_null() {
+            assert!(o.text.contains("seed 4242 kept but not sent"), "{}", o.text);
+        } else {
+            assert!(o.text.contains(", seed 4242\n"), "{}", o.text);
+        }
+    }
+}
