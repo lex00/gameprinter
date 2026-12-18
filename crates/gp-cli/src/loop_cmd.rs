@@ -163,7 +163,7 @@ pub enum LoopCmd {
     /// With no flag, print them. Only the person runs this: gp_run refuses
     /// it, so an agent can't turn the loop's rules off.
     Set {
-        /// on: gp_run runs a call that writes, lands or publishes only
+        /// on: gp_run runs a call that writes, spends or publishes only
         /// citing an open step that runs its command (off by default).
         #[arg(long, value_parser = ["on", "off"])]
         steps_required: Option<String>,

@@ -24,10 +24,10 @@ A step names the commands its work writes with and the landing it leads to, so a
 
 ## gp_run runs writes as steps
 
-With the home's `steps_required` on, gp_run (crates/gp-mcp/src/run.rs, `loop_check`) runs a call that writes, lands or publishes only when it cites an open step (its `step` argument) whose `commands` include the call's command. Reads stay free. The check (`policy::decide_step`) comes after `policy::decide` and before the ask cards and the net for writes that change what is already there, which work as before for a call that passes it. A call with no step, a step not open now (the facts it was decided from changed) or a step that runs another command is refused with `needs: "step"`, `open_steps`, and a sentence like this one:
+With the home's `steps_required` on, gp_run (crates/gp-mcp/src/run.rs, `loop_check`) runs a call that writes, spends or publishes only when it cites an open step (its `step` argument) whose `commands` include the call's command. Reads stay free. The check (`policy::decide_step`) comes after `policy::decide` and before the ask cards and the net for writes that change what is already there, which work as before for a call that passes it. A call with no step, a step not open now (the facts it was decided from changed) or a step that runs another command is refused with `needs: "step"`, `open_steps`, and a sentence like this one:
 
 ```text
-gp corpus import writes, lands or publishes, so gp_run runs it only as a step the loop gave: call again with step set to the id of an open step whose commands include corpus import. Open steps that run it: s3f9a2c1d0b4e (agent, mygame): Your agent can add 2 new clips to the game's tests (jump 1 and jump 2). Then the tools can score them, runs corpus import. All open steps: ...
+gp corpus import writes, spends or publishes, so gp_run runs it only as a step the loop gave: call again with step set to the id of an open step whose commands include corpus import. Open steps that run it: s3f9a2c1d0b4e (agent, mygame): Your agent can add 2 new clips to the game's tests (jump 1 and jump 2). Then the tools can score them, runs corpus import. All open steps: ...
 ```
 
 A worker the runner starts has `GP_STEP` set to its step: its calls cite that step unasked and may cite no other, with the setting on or off.
@@ -63,7 +63,7 @@ An objection is `$GP_HOME/work/loop/wrong/ID.json`: its id (`w` and 12 hex digit
 
 - `next` emits no steps: `open` and `also` are empty, `halted` is `{id, step, why, at_ms, says}`, and `next` is the person's, saying the loop is halted, by which step and why.
 - `gp loop steps` lists none, with the same `halted`.
-- gp_run runs no write as a step (with `steps_required` on). A worker that holds a step may still write to finish it, but nothing it makes lands or publishes.
+- gp_run runs no write as a step (with `steps_required` on). A worker that holds a step may still write to finish it, but it spends and publishes nothing.
 - The runner starts no worker.
 
 The rule that clears it: a commit on the tool's main branch that adds a line naming the objection's id. That line is the test or fixture that pins the rule change, so a halt ends only with a change to the rules that comes with its test. `gp loop resume ID` (run in the gameprinter checkout, `--onto` for another branch) clears one by that rule: it looks for a commit on the branch that adds the id (`git log -S ID`) and refuses when there is none. gp_run refuses `gp loop wrong` and `gp loop resume`: only the person marks a step wrong or resumes the loop.
@@ -174,7 +174,7 @@ One gp serve a home: each has a runner, and two start workers on the same steps 
 
 A live worker's step stays citable by its gp_run calls though the facts it was decided from change as it works (`gp_mcp::steps::held`). Its results go back through the gates, and the engine recomputes the steps from the files on the runner's next look, so a landing shows as new steps. STEPS on the screen page lists the workers under the open steps: each with its state, its step, why and its last line, and STOP (`POST /api/loop/workers/ID/stop`), which ends it and everything it started (its own process group). The runner's line says whether it is on, how many are at work of how many, and the spending note.
 
-A halt stops new starts; workers already running finish their step, but with `steps_required` on nothing they make lands or publishes until the halt clears.
+A halt stops new starts; workers already running finish their step, but with `steps_required` on they spend and publish nothing until the halt clears.
 
 ### Build folders and the disk
 
@@ -395,7 +395,7 @@ Each gp serve's runner writes a heartbeat of its own every look (`$GP_HOME/work/
 
 ## A worker writes through gp_run
 
-A worker's shell runs gp's reads, but a gp command that writes, lands or publishes from it (`GP_STEP` set and the parent process not a gp) is refused with exit 3: the worker runs it through gp_run, where its step and the person's yes hold. A publish run from a shell asks no one, so this is what keeps a worker's publish on the person's card. When a quest-log item's worker ends, the runner puts its report in the item's log (`gp mechanic log`), so the page says what it did and what is left. If the row still says agent working then, no agent is on it any more: the runner sets it to next, with what the report says is left and any questions the report asks, for the next worker to decide. No row is closed on the wording of its note or its worker's report: a row with a target closes when its measure gets there, and one without closes only when its worker sets it done (`gp mechanic queue --status done`), so two runs of the same item end the same way. `gp game new` writes the game's `scoreboard.toml` and `triage.toml` (no lines and no items until the first clips), and each row it seeds says what would measure it (`measure_needed`) until a line of the scoreboard gives it a target. Only a look asks the owner: a row is asking you only with a clip and frames for them to watch, or a card for their YES. Under a step, `gp mechanic queue --status "asking you"` with neither is refused, and a card's NO or one that ran out sends its row to next.
+A worker's shell runs every gp command as the person's does: nothing refuses a write from it (`steps::worker_shell_write`, which did, has had no caller since 56e05c6e). The worker's brief tells it to run a command that writes, spends or publishes through gp_run, where its step holds and a paid call or a publish asks the person first. A publish run from a shell asks no one. When a quest-log item's worker ends, the runner puts its report in the item's log (`gp mechanic log`), so the page says what it did and what is left. If the row still says agent working then, no agent is on it any more: the runner sets it to next, with what the report says is left and any questions the report asks, for the next worker to decide. No row is closed on the wording of its note or its worker's report: a row with a target closes when its measure gets there, and one without closes only when its worker sets it done (`gp mechanic queue --status done`), so two runs of the same item end the same way. `gp game new` writes the game's `scoreboard.toml` and `triage.toml` (no lines and no items until the first clips), and each row it seeds says what would measure it (`measure_needed`) until a line of the scoreboard gives it a target. Only a look asks the owner: a row is asking you only with a clip and frames for them to watch, or a card for their YES. Under a step, `gp mechanic queue --status "asking you"` with neither is refused, and a card's NO or one that ran out sends its row to next.
 
 ## The scoreboard
 

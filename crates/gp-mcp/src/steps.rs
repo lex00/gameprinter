@@ -308,9 +308,10 @@ fn actions_job(github_actions: Option<&str>, up: &[String]) -> bool {
             .any(|c| c.rsplit(['/', '\\']).next() == Some("Runner.Worker"))
 }
 
-/// A worker's own write from its shell, not through gp_run: refused, so
-/// the step and the person's yes hold for it (a publish run from a shell
-/// asks no one). None when this gp may go on.
+/// A worker's own write from its shell, not through gp_run: the refusal's
+/// words, so the step and the person's yes would hold for it (a publish
+/// run from a shell asks no one). None when this gp may go on. Nothing
+/// calls it since 56e05c6e: a worker's shell runs every gp command.
 pub fn worker_shell_write() -> Option<String> {
     let step = std::env::var(STEP_ENV)
         .ok()
@@ -329,7 +330,7 @@ pub fn worker_shell_write() -> Option<String> {
     // A stage tool a bench runs on its own home ([`in_bench_home`]) is the
     // bench's machinery too (bench-scratch-fails-on-refused-tools).
     (!by_gp && !in_bench_home()).then(|| format!(
-        "this is a loop worker's shell (step {step}): a gp command that writes, lands or publishes runs only through the gp_run tool, where the step and the person's yes hold. Run it with gp_run."
+        "this is a loop worker's shell (step {step}): a gp command that writes, spends or publishes runs only through the gp_run tool, where the step and the person's yes hold. Run it with gp_run."
     ))
 }
 
