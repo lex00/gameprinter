@@ -2827,9 +2827,16 @@ impl Painter {
             // each turned with the body about the body's own picture.
             let anchored = live.at.get(i).and_then(Option::as_ref);
             let found = live.found.get(i).map_or(&[][..], Vec::as_slice);
+            // A part's own frames run on the look's clock (`frame every`)
+            // or the anchor's age (`frame age`).
+            let time = sprite::Time {
+                clock: self.clock,
+                age: self.age(i, d.pic),
+            };
             let parts = |under: bool| {
                 anchored.map_or_else(Vec::new, |(k, values)| {
-                    art.sprites.parts(sprites, *k, values, found, under, flip_x)
+                    art.sprites
+                        .parts(sprites, *k, values, found, time, under, flip_x)
                 })
             };
             let bw = own(d.pic)[0];

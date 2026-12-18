@@ -178,7 +178,8 @@ pub struct Slot {
     pub at: Option<[i64; 2]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on: Vec<String>,
-    /// A frame number or an input's name.
+    /// A frame number, an input's name, `board`, `every N` or `age`
+    /// (`age N`): the words after `frame` on its line.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub frame: String,
 }
@@ -648,6 +649,12 @@ pub fn figures_from_art(art: &str) -> Result<Vec<Figure>, String> {
                             s.on = ins.split('|').map(str::to_owned).collect();
                             more
                         }
+                        ("frame", [k @ ("every" | "age"), n, more @ ..])
+                            if n.parse::<u64>().is_ok() =>
+                        {
+                            s.frame = format!("{k} {n}");
+                            more
+                        }
                         ("frame", [f, more @ ..]) => {
                             s.frame = (*f).to_owned();
                             more
@@ -716,6 +723,8 @@ gp-art 1
 #+ sprite_depth frog-sip 3 on sipping
 #+ sprite_slot frog-sip mug glass at 16 0 on cup
 #+ sprite_slot frog-sip/mug drink fizz under at -16 0 frame level
+#+ sprite_slot frog-sip bubbles fizz on sipping frame every 4
+#+ sprite_slot frog-sip/mug foam fizz frame age
 pic sprite-frog-1f@0 art/frog-1f.png 16 16 0 0
 ";
 

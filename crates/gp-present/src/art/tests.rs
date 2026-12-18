@@ -1649,3 +1649,51 @@ fn a_slot_framed_by_the_board_is_drawn_as_the_body_it_claimed() {
     let fr = Painter::new().frame(&a, &p, &f, 224);
     assert_eq!(arts(&fr), [(file("a/ball-own.png"), 60, 92)]);
 }
+
+/// Frames of a sprite's own (issue 169, step 5): `frame every N` runs its
+/// frames 1 to its last on the look's clock, each held N frames, over and
+/// over; `frame age N` runs them once from the frame the anchor took its
+/// picture, then holds the last. Both clocks are the painter's, so the
+/// page and every native render draw the same frame.
+#[test]
+fn a_parts_own_frames_run_on_the_clock_and_on_the_anchors_age() {
+    let p = present();
+    let text = "gp-art 1\n\
+        #+ sprite spin\n#+ sprite_frame spin 1 a/s1.png 8 8 0 0\n\
+        #+ sprite_frame spin 2 a/s2.png 8 8 0 0\n#+ sprite_frame spin 3 a/s3.png 8 8 0 0\n\
+        #+ sprite hero\n#+ sprite_anchor hero hero.png\n\
+        #+ sprite_slot hero wheel spin frame every 2\n\
+        #+ sprite_slot hero puff spin at 0 -8 frame age 3\n";
+    let rules = ArtRules::read(text).unwrap();
+    assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+    let a = Art::new(rules, &p).unwrap();
+    let file = |n: &str| a.files.iter().position(|f| f == n).unwrap() as u32;
+    let s = Scene {
+        bodies: vec![draw(1, 10, 100)],
+        ..Scene::default()
+    };
+    let f = framed(s.clone());
+    let mut painter = Painter::new();
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        painter.step(&a, &s);
+        let d = arts(&painter.frame(&a, &p, &f, 224));
+        seen.push((d[0].0, d[1].0));
+    }
+    let k = |n: u32| file(&format!("a/s{n}.png"));
+    // The clock is 1 on the first frame stepped; the hero's age 0.
+    assert_eq!(
+        seen,
+        [
+            (k(1), k(1)),
+            (k(2), k(1)),
+            (k(2), k(1)),
+            (k(3), k(2)),
+            (k(3), k(2)),
+            (k(1), k(2)),
+            (k(1), k(3)),
+            (k(2), k(3)),
+        ]
+    );
+    assert_eq!(sprite::run_frame(7, 3, 0, true), 0, "no frames, nothing");
+}

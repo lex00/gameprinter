@@ -37,7 +37,7 @@
 //!   mirrored would be, so a figure whose left side isn't its right side
 //!   mirrored draws true. Without one, frame K is mirrored.
 //! - `#+ sprite_slot PATH SLOT CHILD [under] [at DX DY] [on IN|IN...]
-//!   [frame IN|K|board]`: a slot named SLOT on PATH holding the sprite
+//!   [frame IN|K|board|every N|age [N]]`: a slot named SLOT on PATH holding the sprite
 //!   CHILD.
 //!   PATH is a sprite, or a slot of one (`guest/mug`, `guest/mug/beer`):
 //!   a slot added on a slot is that slot's alone, so one guest's mug can
@@ -48,7 +48,10 @@
 //!   With `frame board` the slot is drawn as the body the first of its
 //!   `on` inputs that finds bodies found: where the board draws that body,
 //!   turned as it is, by CHILD's frame 1 (or with no frames, the theme's
-//!   own picture for that body), in its parent's order.
+//!   own picture for that body), in its parent's order. With `frame
+//!   every N` its frames run 1 to its last on the look's clock, each held
+//!   N frames, over and over; with `frame age [N]` once from the frame
+//!   the anchor took its picture, then the last held ([`Time`]).
 //!
 //! Inside a sprite the order is its `under` slots, then its own picture,
 //! then its other slots, each in the order of its lines and each drawn
@@ -143,6 +146,13 @@ pub enum FrameBy {
     /// picture the theme's own rules draw for that body (a pose the
     /// original shows).
     Board,
+    /// `frame every N`: its frames 1 to its last in turn, each held N
+    /// frames of the look's clock, over and over.
+    Every(u64),
+    /// `frame age [N]`: its frames 1 to its last in turn from the frame
+    /// its anchor took its picture, each held N frames (1 without N), then
+    /// the last held.
+    Age(u64),
 }
 
 impl InputKind {
@@ -351,6 +361,26 @@ pub(crate) fn line(sprites: &mut Vec<SpriteRule>, w: &[&str], line: usize) -> Re
                         }
                         more
                     }
+                    ("frame", ["every", n, more @ ..]) => {
+                        let n: u64 = n.parse().map_err(|_| ())?;
+                        if n == 0 {
+                            return Err(());
+                        }
+                        slot.frame = FrameBy::Every(n);
+                        more
+                    }
+                    ("frame", ["age", n, more @ ..]) if n.parse::<u64>().is_ok() => {
+                        let n: u64 = n.parse().map_err(|_| ())?;
+                        if n == 0 {
+                            return Err(());
+                        }
+                        slot.frame = FrameBy::Age(n);
+                        more
+                    }
+                    ("frame", ["age", more @ ..]) => {
+                        slot.frame = FrameBy::Age(1);
+                        more
+                    }
                     ("frame", [f, more @ ..]) => {
                         slot.frame = match f.parse::<u32>() {
                             Ok(k) => FrameBy::Fixed(k),
@@ -472,6 +502,13 @@ pub fn problems(rules: &[SpriteRule]) -> Vec<(usize, String)> {
                         slot.name, child.name
                     ),
                 )),
+                FrameBy::Every(_) | FrameBy::Age(_) if child.frames.is_empty() => out.push((
+                    slot.line,
+                    format!(
+                        "slot {}'s frames run by themselves, and sprite {} has none, so it draws nothing",
+                        slot.name, child.name
+                    ),
+                )),
                 FrameBy::Input(i) if !has_frame(1) && !child.frames.is_empty() => out.push((
                     slot.line,
                     format!(
@@ -572,6 +609,41 @@ pub(super) struct Live {
     pub(super) at: Vec<Option<(usize, Vec<i64>)>>,
     pub(super) claimed: Vec<bool>,
     pub(super) found: Vec<Vec<Option<usize>>>,
+}
+
+/// The two clocks a part's own frames run by (`frame every`, `frame
+/// age`): the look's clock, the frames the painter has stepped, and the
+/// anchor's age, the frames its body has shown its picture. Both come
+/// from the one painter the page and every native render draw with
+/// ([`super::Painter`]), so a clip replays the same frames everywhere.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Time {
+    pub clock: u64,
+    pub age: u64,
+}
+
+/// What a slot's `on` and `frame` read, for one anchored sprite.
+struct By<'a> {
+    value: &'a dyn Fn(&str) -> i64,
+    body: &'a dyn Fn(&[String]) -> Option<usize>,
+    time: Time,
+}
+
+/// The frame a part that runs by itself shows at `t` on its clock, its
+/// frames 1 to `last` each held `n`: over and over (`cycle`), or once and
+/// then the last held. 0 (nothing) for a sprite with no frames.
+#[must_use]
+pub fn run_frame(t: u64, n: u64, last: u64, cycle: bool) -> i64 {
+    if last == 0 {
+        return 0;
+    }
+    let step = t / n.max(1);
+    let k = if cycle {
+        step % last + 1
+    } else {
+        (step + 1).min(last)
+    };
+    i64::try_from(k).unwrap_or(0)
 }
 
 /// One picture of a sprite's parts: its point from the anchor's, its
@@ -762,6 +834,7 @@ impl SpritesAt {
         k: usize,
         values: &[i64],
         found: &[Option<usize>],
+        time: Time,
         under: bool,
         left: bool,
     ) -> Vec<Part> {
@@ -775,7 +848,12 @@ impl SpritesAt {
         };
         let mut shown = Vec::new();
         for slot in rules[k].slots.iter().filter(|s| s.under == under) {
-            self.slot_parts(rules, slot, [0, 0], &value, &body, 1, &mut shown);
+            let by = By {
+                value: &value,
+                body: &body,
+                time,
+            };
+            self.slot_parts(rules, slot, [0, 0], &by, 1, &mut shown);
         }
         // Each sprite in its frame: facing left, the frame's own left
         // picture if it has one, else the frame's.
@@ -807,40 +885,47 @@ impl SpritesAt {
     /// One slot drawn whole from its parent's point `at`: its sprite's
     /// `under` slots and the slot's own, its sprite in its frame, its other
     /// slots.
-    #[allow(clippy::too_many_arguments)]
     fn slot_parts(
         &self,
         rules: &[SpriteRule],
         slot: &Slot,
         at: [i64; 2],
-        value: &dyn Fn(&str) -> i64,
-        body: &dyn Fn(&[String]) -> Option<usize>,
+        by: &By,
         depth: usize,
         out: &mut Vec<([i64; 2], usize, i64, Option<usize>)>,
     ) {
+        let value = by.value;
         if depth > MAX_DEPTH || (!slot.on.is_empty() && slot.on.iter().all(|i| value(i) == 0)) {
             return;
         }
         let Some(child) = rules.iter().position(|s| s.name == slot.child) else {
             return;
         };
+        let last = rules[child]
+            .frames
+            .iter()
+            .map(|(k, _)| u64::from(*k))
+            .max()
+            .unwrap_or(0);
         let (frame, board) = match &slot.frame {
             FrameBy::Fixed(k) => (i64::from(*k), None),
             FrameBy::Input(i) => (value(i), None),
-            FrameBy::Board => match body(&slot.on) {
+            FrameBy::Board => match (by.body)(&slot.on) {
                 Some(b) => (1, Some(b)),
                 // Found nothing to be drawn as: nothing of it.
                 None => return,
             },
+            FrameBy::Every(n) => (run_frame(by.time.clock, *n, last, true), None),
+            FrameBy::Age(n) => (run_frame(by.time.age, *n, last, false), None),
         };
         let here = [at[0] + slot.at[0], at[1] + slot.at[1]];
         let inner = || rules[child].slots.iter().chain(&slot.slots);
         for s in inner().filter(|s| s.under) {
-            self.slot_parts(rules, s, here, value, body, depth + 1, out);
+            self.slot_parts(rules, s, here, by, depth + 1, out);
         }
         out.push((here, child, frame, board));
         for s in inner().filter(|s| !s.under) {
-            self.slot_parts(rules, s, here, value, body, depth + 1, out);
+            self.slot_parts(rules, s, here, by, depth + 1, out);
         }
     }
 }
