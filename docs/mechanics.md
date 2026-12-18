@@ -24,7 +24,7 @@ Records are generated from code, never written beside it:
 |---|---|
 | Platformer components (`run`, `jump`, `walk`, `patrol`, `fall`, `fly`, `hop`, `path`, `contact`) and the level's pit and goal | `gp_sim::mechanic::COMPONENTS`, beside the systems that run them, named `platformer.<component>` |
 | Core mechanics: tile collision, entity modes, the game's rules, counters, the camera, spawning by view, exits | The same list, named `core.<name>` |
-| `ext` hooks | `Ext::describe` in the game's hook crate, usually in its `records.rs`, read back across the module boundary (`gp_interp::describe`) |
+| `ext` hooks | `Ext::describe` in the game's hook crate, usually in its `records` module, read back across the module boundary (`gp_interp::describe`) |
 
 A record has these parts (`gp_sim::mechanic::Record`):
 

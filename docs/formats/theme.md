@@ -594,7 +594,7 @@ The thresholds are first guesses, set so Moss Hop's two themes pass and a theme 
 | `gp theme video` and the editor's preview | The same pictures, composed on the CPU (`gp_theme::compose`) from the interpreter's world each frame |
 | `gp video` | A recording's picture through `*` rules, screen particles and the overlay, after the frame is checked against the recording |
 
-The proofs that a theme can't change the simulation: `gp theme video` prints the digest of the per-frame state hashes, which `crates/gp-cli/tests/themes.rs` holds equal to `gp interp run`'s with each Moss Hop theme; the same test holds the generated sim crate byte for byte equal with and without a theme. game-printer's `just check-cycle` also ran `gen conform --themes` (the themed Bevy build against the interpreter, every frame) and `just web-mosshop themes` (both web builds with the theme, every frame's hash in the browser).
+The proofs that a theme can't change the simulation: `gp theme video` prints the digest of the per-frame state hashes, the same with any theme. game-printer's `crates/gp-cli/tests/themes.rs`, not carried here, held it equal to `gp interp run`'s with each Moss Hop theme, and the generated sim crate byte for byte equal with and without a theme. game-printer's `just check-cycle` also ran `gen conform --themes` (the themed Bevy build against the interpreter, every frame) and `just web-mosshop themes` (both web builds with the theme, every frame's hash in the browser).
 
 ## Moss Hop's themes
 

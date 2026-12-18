@@ -15,7 +15,14 @@ CLI.md leaves out from the list of what reaches each command
 (crates/gp-cli/src/cli_reach.rs), and flags aren't held.
 
 It also holds every format word a doc names (`gp-art 1`, `gp-element 1`)
-to one the code reads: the same words in a source file under crates/.
+to one the code reads: the same words in a source file under crates/. And
+every file of gp's code a doc names (`crates/gp-cli/src/gate.rs`,
+`serve/runner.rs`, a bare `gate.rs`) to one the repo has: a name no file
+of the repo ends with is a deleted file, refused even as history (GitHub
+issue 291). Not held: a sentence that names game-printer, whose files are
+the old repo's; a game's hook crate (`ext/...`, `games/...`), which is in
+the games checkout; and the dated reads of game-printer's tree
+([`FILE_RECORDS`]).
 
 Planned work lives in GitHub issues: a doc names no command gp lacks, and
 links the issue instead.
@@ -68,9 +75,20 @@ SCAN = ["docs", "skills", "plugin", "site/src/content", "AGENTS.md"]
 # Left out: docs/research/, the dated reports of what was found or
 # proposed then, which name commands as they were (game-printer's, or
 # planned); they are records, not how gp works now. docs/shape.md too:
-# issue 116's landings as read on one day, its commands as they were then.
+# issue 116's landings as read on one day, its commands as they were then
+# (its names of files are held, as below).
 SKIP = ["docs/research/", "docs/shape.md"]
 SUFFIXES = {".md", ".mdx", ".json", ".txt"}
+
+# Docs whose file names are game-printer's tree as read on one day: the
+# research reports, the step 3.1 inventory and the extraction plan kept as
+# it was written. Their names of files are not held.
+FILE_RECORDS = ["docs/research/", "docs/inventory.md", "docs/plan-extraction-process.md"]
+# A file of Rust code a doc names: `crates/gp-cli/src/x.rs`, `serve/x.rs`,
+# `../crates/gp-host/src/lib.rs` or a bare `x.rs`.
+RUST_FILE = re.compile(r"(?<![\w./-])((?:\.\.?/)*(?:[\w-][\w.-]*/)*[\w-]+\.rs)\b")
+# A path into a game's hook crate, which lives in the games checkout.
+GAME_CODE = ("ext/", "games/")
 
 # The format words a doc may name: `gp-NAME N`.
 FORMAT = re.compile(r"`(gp-[a-z][a-z0-9-]*) (\d+)`")
@@ -199,7 +217,7 @@ def files(root, named):
         elif p.is_dir():
             for f in sorted(p.rglob("*")):
                 rel = f.relative_to(root).as_posix()
-                if any(rel.startswith(k) for k in SKIP):
+                if any(rel.startswith(k) for k in SKIP) and any(rel.startswith(k) for k in FILE_RECORDS):
                     continue
                 if f.is_file() and f.suffix in SUFFIXES and "node_modules" not in f.parts:
                     out.append(f)
@@ -215,25 +233,67 @@ def code_text(root):
     return "\n".join(parts)
 
 
+def rust_files(root):
+    """Every .rs file of the repo, as a path from its root."""
+    out = set()
+    for d, dirs, fs in os.walk(root):
+        dirs[:] = [x for x in dirs if x not in ("target", "node_modules", ".git", ".claude")]
+        for f in fs:
+            if f.endswith(".rs"):
+                out.add((Path(d) / f).relative_to(root).as_posix())
+    return out
+
+
+def missing_files(text, doc, root, code):
+    """Each (line, name) of a Rust file `text` names that the repo hasn't:
+    `doc` is the text's path from the root, `code` [`rust_files`]."""
+    names = {c.rsplit("/", 1)[-1] for c in code}
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        for sentence in re.split(r"(?<=[.!?])\s+", line):
+            if "game-printer" in sentence:
+                continue
+            for m in RUST_FILE.finditer(sentence):
+                w = m.group(1)
+                if w.startswith(GAME_CODE):
+                    continue
+                if w.startswith("."):
+                    ok = (root / Path(doc).parent / w).resolve().is_file()
+                elif "/" in w:
+                    ok = w in code or any(c.endswith("/" + w) for c in code)
+                else:
+                    ok = w in names
+                if not ok:
+                    out.append((n, w))
+    return out
+
+
 def check(root, tree, named=()):
     bad = []
     code = None
+    rs = None
     for f in files(root, named):
         try:
             text = f.read_text(errors="replace")
         except OSError:
             continue
         rel = f.relative_to(root) if f.is_absolute() else f
-        for n, words in spans(text):
+        record = any(rel.as_posix().startswith(k) for k in SKIP)
+        for n, words in [] if record else spans(text):
             for why in faults(words, tree):
                 bad.append(f"{rel}:{n}: `gp {words}`: {why}")
-        for n, line in enumerate(text.splitlines(), 1):
+        for n, line in enumerate([] if record else text.splitlines(), 1):
             for m in FORMAT.finditer(line):
                 if code is None:
                     code = code_text(root)
                 word = f"{m.group(1)} {m.group(2)}"
                 if word not in code:
                     bad.append(f"{rel}:{n}: `{word}`: no source file under crates/ reads this format word")
+        if not any(rel.as_posix().startswith(k) for k in FILE_RECORDS):
+            if rs is None:
+                rs = rust_files(root)
+            for n, w in missing_files(text, rel.as_posix(), root, rs):
+                bad.append(f"{rel}:{n}: `{w}`: no file of the repo is this; say what the code does now")
     return bad
 
 
@@ -278,6 +338,17 @@ def self_test(root):
     assert spans("`gp scene find` is planned (#39).\n") == [], "an issue's link"
     for name in TO_REMOVE_LATER:
         assert name not in DELETED
+    code = {"crates/gp-cli/src/serve/runner.rs", "crates/gp-host/src/lib.rs"}
+    assert missing_files("`crates/gp-cli/src/serve/runner.rs`, `serve/runner.rs`, `runner.rs:40`.\n", "docs/a.md", root, code) == [], "files the repo has"
+    assert missing_files("`crates/gp-cli/src/gate.rs`\nthe gate (`gate.rs`, removed in #195)\n`cli/serve/runner.rs`\n", "docs/a.md", root, code) == [
+        (1, "crates/gp-cli/src/gate.rs"),
+        (2, "gate.rs"),
+        (3, "cli/serve/runner.rs"),
+    ], "a deleted file, even named as history"
+    assert missing_files("game-printer's `gate.rs` held it. The `gate.rs` did not.\n", "docs/a.md", root, code) == [(1, "gate.rs")], "game-printer's sentence alone"
+    assert missing_files("The hook (`ext/src/sound.rs`, `games/g/ext/src/play.rs`).\n", "docs/a.md", root, code) == [], "a game's hook crate"
+    assert missing_files("[it](../crates/gp-host/src/lib.rs) and [gone](../crates/gp-host/src/gone.rs)\n", "docs/a.md", root, rust_files(root)) == [(1, "../crates/gp-host/src/gone.rs")], "a link from the doc"
+    assert missing_files("https://docs.rs/serde and `serde_json`\n", "docs/a.md", root, code) == [], "no file named"
     print("gp-commands: self-test passed")
 
 

@@ -185,7 +185,7 @@ Only separators may sit between two tokens of a run: whitespace, the characters 
 A refusal looks like this, with the matched bytes' SHA-256 at the end:
 
 ```
-pre-commit: refusing crates/x/src/lib.rs:3 (16 bytes of donkey-kong-ju at ROM offset 0x1000, written as numbers; sha256 ...)
+pre-commit: refusing crates/gp-cli/src/main.rs:3 (16 bytes of donkey-kong-ju at ROM offset 0x1000, written as numbers; sha256 ...)
 ```
 
 The fix is to lift the data through the game's asset map ([Asset lifting](assets.md)) and read the lifted files from `$GP_HOME/work` at build or run time. Tests use made-up tables.
