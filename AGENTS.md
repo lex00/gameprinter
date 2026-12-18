@@ -1,6 +1,6 @@
 # Agents in Game Printer
 
-Work through gp's MCP server, not by reading the code or the CLI. Connect it with `gp mcp setup` (in Claude Code: `/plugin marketplace add lex00/gameprinter`, then `/plugin install gp@gameprinter`). Its instructions are the rules; docs/mcp.md lists its tools.
+Work through gp's MCP server, not by reading the code or the CLI. The owner's own sessions too. This checkout's `.mcp.json` starts it for a session here; elsewhere connect it with `gp mcp setup` (in Claude Code: `/plugin marketplace add lex00/gameprinter`, then `/plugin install gp@gameprinter`), which reads the account `CLAUDE_CONFIG_DIR` names. `gp loop health` says PROBLEM while this session's agent has no gp. Its instructions are the rules; docs/mcp.md lists its tools.
 
 ## What a port is
 

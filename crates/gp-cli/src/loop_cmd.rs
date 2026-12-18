@@ -652,6 +652,23 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
                     l.push(json!(line));
                 }
             }
+            // Read by hand only: whether this session's agent has gp mcp
+            // (GitHub issue 186), from Claude Code's account and the
+            // checkout, or the call itself coming through gp_run.
+            if let Some(user) = crate::mcp_setup::user_home() {
+                let claude = crate::mcp_setup::Account::here(&user);
+                let via_mcp = std::env::var(gp_mcp::CALLER_ENV).is_ok_and(|c| c == "mcp");
+                let line = match crate::mcp_setup::session_line(&user, &claude, via_mcp) {
+                    Ok(l) => format!("OK       {l}"),
+                    Err(p) => {
+                        v["problems"] = json!(v["problems"].as_u64().unwrap_or(0) + 1);
+                        format!("PROBLEM  {p}")
+                    }
+                };
+                if let Some(l) = v["lines"].as_array_mut() {
+                    l.push(json!(line));
+                }
+            }
             let text = v["lines"]
                 .as_array()
                 .into_iter()

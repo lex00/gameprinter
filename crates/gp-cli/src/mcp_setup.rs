@@ -2,7 +2,15 @@
 //! Code, Codex, Cursor, Gemini CLI, VS Code), and with `--write` the
 //! connection made after showing what it writes. `gp self check`'s Agent
 //! line reads the same [`harnesses`] (docs/mcp.md, "Registering it with an
-//! agent").
+//! agent"), and `gp loop health` says whether this session's agent has gp
+//! ([`session_line`], GitHub issue 186).
+//!
+//! Claude Code keeps an account's settings in `$CLAUDE_CONFIG_DIR` when it
+//! is set (one folder an account), else in `~/.claude` and `~/.claude.json`
+//! ([`Account`]). A server in the checkout's `.mcp.json`, or one added for
+//! the checkout alone, counts as connected too: the gameprinter checkout
+//! has a `.mcp.json` naming gp, so a session there has gp's tools once
+//! Claude Code is allowed to start it.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -60,10 +68,11 @@ impl Harness {
         }
     }
 
-    /// Its own folder in the user's home (VS Code's user settings folder).
-    fn dir(self, user: &Path) -> PathBuf {
+    /// Its own folder in the user's home (VS Code's user settings folder;
+    /// Claude Code's account's).
+    fn dir(self, user: &Path, claude: &Account) -> PathBuf {
         match self {
-            Harness::Claude => user.join(".claude"),
+            Harness::Claude => claude.dir.clone(),
             Harness::Codex => user.join(".codex"),
             Harness::Cursor => user.join(".cursor"),
             Harness::Gemini => user.join(".gemini"),
@@ -77,13 +86,13 @@ impl Harness {
 
     /// The config file `--write` writes (Claude Code's is written by its
     /// own `claude mcp add`).
-    fn config(self, user: &Path) -> PathBuf {
+    fn config(self, user: &Path, claude: &Account) -> PathBuf {
         match self {
-            Harness::Claude => user.join(".claude.json"),
+            Harness::Claude => claude.config.clone(),
             Harness::Codex => user.join(".codex").join("config.toml"),
             Harness::Cursor => user.join(".cursor").join("mcp.json"),
             Harness::Gemini => user.join(".gemini").join("settings.json"),
-            Harness::Vscode => self.dir(user).join("mcp.json"),
+            Harness::Vscode => self.dir(user, claude).join("mcp.json"),
         }
     }
 
@@ -118,6 +127,67 @@ pub struct SetupArgs {
     write: bool,
 }
 
+/// Where Claude Code keeps the account a session runs as, and the
+/// checkout it works in.
+#[derive(Clone, Debug)]
+pub(crate) struct Account {
+    /// `$CLAUDE_CONFIG_DIR`, else `~/.claude`: its plugins are here.
+    pub dir: PathBuf,
+    /// `$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`: its
+    /// servers, the user's and each project's.
+    pub config: PathBuf,
+    /// The git checkout the session works in, whose `.mcp.json` counts.
+    pub checkout: Option<PathBuf>,
+}
+
+impl Account {
+    /// The account of `config_dir` (CLAUDE_CONFIG_DIR), else the user's
+    /// own, working in `checkout`.
+    pub(crate) fn of(user: &Path, config_dir: Option<PathBuf>, checkout: Option<PathBuf>) -> Self {
+        match config_dir.filter(|d| !d.as_os_str().is_empty()) {
+            Some(d) => Account {
+                config: d.join(".claude.json"),
+                dir: d,
+                checkout,
+            },
+            None => Account {
+                dir: user.join(".claude"),
+                config: user.join(".claude.json"),
+                checkout,
+            },
+        }
+    }
+
+    /// This process's: its CLAUDE_CONFIG_DIR and the checkout around the
+    /// folder it runs in.
+    pub(crate) fn here(user: &Path) -> Self {
+        let checkout = std::env::current_dir().ok().and_then(|d| {
+            d.ancestors()
+                .find(|a| a.join(".git").exists())
+                .map(Path::to_path_buf)
+        });
+        Self::of(
+            user,
+            std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
+            checkout,
+        )
+    }
+
+    /// Whether the checkout has gp for Claude Code: its `.mcp.json`, or
+    /// the account's servers for that project alone.
+    fn checkout_has_gp(&self) -> bool {
+        let Some(c) = &self.checkout else {
+            return false;
+        };
+        if read_json(&c.join(".mcp.json"))["mcpServers"]["gp"].is_object() {
+            return true;
+        }
+        let projects = read_json(&self.config);
+        let key = c.display().to_string();
+        projects["projects"][key.as_str()]["mcpServers"]["gp"].is_object()
+    }
+}
+
 /// What this machine has of one harness.
 pub(crate) struct Found {
     pub harness: Harness,
@@ -144,19 +214,23 @@ fn read_json(p: &Path) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// Whether the gp plugin is installed in Claude Code (its
+/// Whether the gp plugin is installed in Claude Code's account (its
 /// plugins/installed_plugins.json names gp@ a marketplace).
-fn plugin_installed(user: &Path) -> bool {
-    let v = read_json(&user.join(".claude/plugins/installed_plugins.json"));
+fn plugin_installed(claude: &Account) -> bool {
+    let v = read_json(&claude.dir.join("plugins/installed_plugins.json"));
     let Some(plugins) = v["plugins"].as_object() else {
         return false;
     };
     plugins.keys().any(|k| k.starts_with("gp@"))
 }
 
-/// Whether `h`'s config names a server gp.
-fn in_config(h: Harness, user: &Path) -> bool {
-    let p = h.config(user);
+/// Whether `h`'s config names a server gp (for Claude Code, the
+/// account's user servers, or the checkout's own).
+fn in_config(h: Harness, user: &Path, claude: &Account) -> bool {
+    let p = h.config(user, claude);
+    if h == Harness::Claude && claude.checkout_has_gp() {
+        return true;
+    }
     if h != Harness::Codex {
         return read_json(&p)[h.servers_key()]["gp"].is_object();
     }
@@ -171,34 +245,46 @@ fn in_config(h: Harness, user: &Path) -> bool {
 }
 
 /// What one harness has here, in words.
-fn found_words(h: Harness, user: &Path, program: bool, plugin: bool, config: bool) -> String {
+fn found_words(
+    h: Harness,
+    (user, claude): (&Path, &Account),
+    program: bool,
+    plugin: bool,
+    config: bool,
+) -> String {
     let mut parts = vec![if program {
         format!("{} on PATH", h.program())
     } else {
-        format!("{} is here", h.dir(user).display())
+        format!("{} is here", h.dir(user, claude).display())
     }];
     if h == Harness::Claude {
         let p = if plugin { "installed" } else { "not installed" };
         parts.push(format!("the gp plugin {p}"));
     }
     if config {
-        parts.push(format!("gp in {}", h.config(user).display()));
+        parts.push(format!("gp in {}", h.config(user, claude).display()));
     } else if h != Harness::Claude {
         parts.push("gp not in its MCP servers".into());
     }
     parts.join(", ")
 }
 
-/// The harnesses this machine has, with `on_path` finding a program.
+/// The harnesses this machine has, with `on_path` finding a program, and
+/// Claude Code's as this process's account has it.
 pub(crate) fn harnesses(user: &Path, on_path: &dyn Fn(&str) -> bool) -> Vec<Found> {
+    harnesses_in(user, &Account::here(user), on_path)
+}
+
+/// [`harnesses`] with Claude Code's account given.
+fn harnesses_in(user: &Path, claude: &Account, on_path: &dyn Fn(&str) -> bool) -> Vec<Found> {
     let mut out = Vec::new();
     for h in Harness::ALL {
         let program = on_path(h.program());
-        let here = program || h.dir(user).is_dir();
-        let plugin = h == Harness::Claude && plugin_installed(user);
-        let config = in_config(h, user);
+        let here = program || h.dir(user, claude).is_dir();
+        let plugin = h == Harness::Claude && plugin_installed(claude);
+        let config = in_config(h, user, claude);
         let found = if here {
-            found_words(h, user, program, plugin, config)
+            found_words(h, (user, claude), program, plugin, config)
         } else {
             "not found".to_owned()
         };
@@ -326,9 +412,9 @@ fn write_json(h: Harness, p: &Path, gp: &str) -> Result<String> {
 }
 
 /// Writes `h`'s connection under `user`, returning what changed.
-fn write(h: Harness, user: &Path, gp: &str) -> Result<String> {
-    let p = h.config(user);
-    if in_config(h, user) {
+fn write(h: Harness, user: &Path, claude: &Account, gp: &str) -> Result<String> {
+    let p = h.config(user, claude);
+    if in_config(h, user, claude) {
         let had = p.display();
         return Ok(format!("{had} already names a server gp; nothing written"));
     }
@@ -343,11 +429,11 @@ fn write(h: Harness, user: &Path, gp: &str) -> Result<String> {
 /// program.
 fn setup_in(
     args: &SetupArgs,
-    user: &Path,
+    (user, claude): (&Path, &Account),
     gp: &str,
     on_path: &dyn Fn(&str) -> bool,
 ) -> Result<Outcome> {
-    let found = harnesses(user, on_path);
+    let found = harnesses_in(user, claude, on_path);
     let any_here = found.iter().any(|f| f.here);
     let picked: Vec<&Found> = found
         .iter()
@@ -369,21 +455,24 @@ fn setup_in(
         }
         if args.write && !f.connected {
             let into = match h {
-                Harness::Claude => "Claude Code (it runs claude mcp add)".to_owned(),
-                _ => h.config(user).display().to_string(),
+                Harness::Claude => format!(
+                    "Claude Code's account at {} (it runs claude mcp add)",
+                    claude.dir.display()
+                ),
+                _ => h.config(user, claude).display().to_string(),
             };
             let _ = writeln!(text, "  writes into {into}:");
             for l in snippet(h, gp).lines() {
                 let _ = writeln!(text, "    {l}");
             }
-            let w = write(h, user, gp)?;
+            let w = write(h, user, claude, gp)?;
             let again = h.words();
             let _ = writeln!(text, "  {w}; a new {again} session has the gp tools");
             wrote = Some(w);
         }
         list.push(json!({
             "harness": h.key(), "here": f.here, "connected": f.connected, "found": f.found,
-            "line": line(h, gp), "writes": snippet(h, gp), "config": h.config(user),
+            "line": line(h, gp), "writes": snippet(h, gp), "config": h.config(user, claude),
             "wrote": wrote,
         }));
     }
@@ -401,7 +490,34 @@ pub(crate) fn run(args: &SetupArgs) -> Result<Outcome> {
         bail!("no HOME: gp mcp setup reads the agents' configs there");
     };
     let on_path = |p: &str| crate::self_check::on_path(p).is_some();
-    setup_in(args, &user, &gp_command(), &on_path)
+    let claude = Account::here(&user);
+    setup_in(args, (&user, &claude), &gp_command(), &on_path)
+}
+
+/// `gp loop health`'s line on this session's agent (GitHub issue 186): OK
+/// when the command came through gp mcp (`via_mcp`, gp_run's GP_CALLER),
+/// or when Claude Code's account (or the checkout) has gp, which the
+/// session gets at its next start; else a PROBLEM with the line that
+/// connects it.
+pub(crate) fn session_line(user: &Path, claude: &Account, via_mcp: bool) -> Result<String, String> {
+    if via_mcp {
+        return Ok("This session reaches gp through gp mcp".into());
+    }
+    let account = claude.dir.display();
+    if plugin_installed(claude) {
+        return Ok(format!(
+            "Claude Code's account at {account} has the gp plugin; this ran from a shell, not gp_run"
+        ));
+    }
+    if in_config(Harness::Claude, user, claude) {
+        return Ok(format!(
+            "Claude Code's account at {account} (or this checkout's .mcp.json) has gp mcp; this ran from a shell, not gp_run"
+        ));
+    }
+    Err(format!(
+        "Claude Code's account at {account} has no gp mcp and no gp plugin, so this session works gp from the shell: run gp mcp setup --harness claude --write (or {}), then start a new session",
+        line(Harness::Claude, &gp_command())
+    ))
 }
 
 #[cfg(test)]
@@ -410,6 +526,11 @@ mod tests {
 
     fn args(h: Option<Harness>, write: bool) -> SetupArgs {
         SetupArgs { harness: h, write }
+    }
+
+    /// The user's own Claude Code account under `user`, in no checkout.
+    fn acct(user: &Path) -> Account {
+        Account::of(user, None, None)
     }
 
     fn names(o: &Outcome) -> Vec<String> {
@@ -423,7 +544,7 @@ mod tests {
         let user = t.path();
         let none = |_: &str| false;
         // Nothing here: every one, each with its line.
-        let o = setup_in(&args(None, false), user, "/bin/gp", &none).unwrap();
+        let o = setup_in(&args(None, false), (user, &acct(user)), "/bin/gp", &none).unwrap();
         assert_eq!(names(&o).len(), 5);
         let plugin = "/plugin install gp@gameprinter";
         assert!(o.text.contains(plugin), "{}", o.text);
@@ -433,12 +554,12 @@ mod tests {
         std::fs::create_dir_all(user.join(".cursor")).unwrap();
         let other = r#"{"mcpServers": {"other": {}}}"#;
         std::fs::write(user.join(".cursor/mcp.json"), other).unwrap();
-        let o = setup_in(&args(None, false), user, "/bin/gp", &none).unwrap();
+        let o = setup_in(&args(None, false), (user, &acct(user)), "/bin/gp", &none).unwrap();
         assert_eq!(names(&o), ["\"codex\"", "\"cursor\""]);
         for h in [Harness::Codex, Harness::Cursor] {
-            let o = setup_in(&args(Some(h), true), user, "/bin/gp", &none).unwrap();
+            let o = setup_in(&args(Some(h), true), (user, &acct(user)), "/bin/gp", &none).unwrap();
             assert!(o.text.contains("writes into"), "{}", o.text);
-            assert!(in_config(h, user), "{h:?}");
+            assert!(in_config(h, user, &acct(user)), "{h:?}");
         }
         let codex = std::fs::read_to_string(user.join(".codex/config.toml")).unwrap();
         let codex: toml::Table = codex.parse().unwrap();
@@ -450,7 +571,7 @@ mod tests {
         assert_eq!(cursor["mcpServers"]["gp"]["args"][0], "mcp");
         // Connected now: said so, and nothing written again.
         let codex = Some(Harness::Codex);
-        let o = setup_in(&args(codex, true), user, "/bin/gp", &none).unwrap();
+        let o = setup_in(&args(codex, true), (user, &acct(user)), "/bin/gp", &none).unwrap();
         assert!(o.text.contains("connected here already"), "{}", o.text);
         assert!(o.json["harnesses"][0]["wrote"].is_null());
     }
@@ -466,24 +587,25 @@ mod tests {
         std::fs::create_dir_all(user.join(".gemini")).unwrap();
         let theme = r#"{"theme": "x"}"#;
         std::fs::write(user.join(".gemini/settings.json"), theme).unwrap();
-        std::fs::create_dir_all(Harness::Vscode.dir(user)).unwrap();
-        let o = setup_in(&args(None, false), user, "/bin/gp", &none).unwrap();
+        std::fs::create_dir_all(Harness::Vscode.dir(user, &acct(user))).unwrap();
+        let o = setup_in(&args(None, false), (user, &acct(user)), "/bin/gp", &none).unwrap();
         assert_eq!(names(&o), ["\"gemini\"", "\"vscode\""]);
         assert!(o.text.contains("Gemini CLI"), "{}", o.text);
         assert!(o.text.contains("--harness vscode --write"), "{}", o.text);
         for h in [Harness::Gemini, Harness::Vscode] {
-            setup_in(&args(Some(h), true), user, "/bin/gp", &none).unwrap();
-            assert!(in_config(h, user), "{h:?}");
+            setup_in(&args(Some(h), true), (user, &acct(user)), "/bin/gp", &none).unwrap();
+            assert!(in_config(h, user, &acct(user)), "{h:?}");
         }
         let gemini = read_json(&user.join(".gemini/settings.json"));
         assert_eq!(gemini["theme"], "x");
         assert_eq!(gemini["mcpServers"]["gp"]["command"], "/bin/gp");
-        let code = read_json(&Harness::Vscode.config(user));
+        let code = read_json(&Harness::Vscode.config(user, &acct(user)));
         assert_eq!(code["servers"]["gp"]["type"], "stdio");
         assert_eq!(code["servers"]["gp"]["args"][0], "mcp");
         // VS Code on PATH as `code` counts as here.
         let code_on_path = |p: &str| p == "code";
-        let f = &harnesses(tempfile::tempdir().unwrap().path(), &code_on_path)[4];
+        let elsewhere = tempfile::tempdir().unwrap();
+        let f = &harnesses_in(elsewhere.path(), &acct(elsewhere.path()), &code_on_path)[4];
         assert!(f.here && f.found.contains("code on PATH"), "{}", f.found);
     }
 
@@ -492,16 +614,78 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let user = t.path();
         let claude = |p: &str| p == "claude";
-        let f = &harnesses(user, &claude)[0];
+        let f = &harnesses_in(user, &acct(user), &claude)[0];
         assert!(f.here && !f.connected, "{}", f.found);
         assert!(f.found.contains("the gp plugin not installed"));
         std::fs::create_dir_all(user.join(".claude/plugins")).unwrap();
         let installed = r#"{"version": 2, "plugins": {"gp@gameprinter": [{"scope": "user"}]}}"#;
         let file = user.join(".claude/plugins/installed_plugins.json");
         std::fs::write(file, installed).unwrap();
-        let f = &harnesses(user, &claude)[0];
+        let f = &harnesses_in(user, &acct(user), &claude)[0];
         assert!(f.connected, "{}", f.found);
         assert!(f.found.contains("the gp plugin installed"));
+    }
+
+    /// GitHub issue 186: an account of CLAUDE_CONFIG_DIR is read where it
+    /// is, not in ~/.claude, and a checkout's .mcp.json naming gp counts;
+    /// gp loop health's line is a PROBLEM only when neither has gp and the
+    /// command didn't come through gp mcp.
+    #[test]
+    fn claude_codes_account_and_the_checkout_are_read_where_they_are() {
+        let t = tempfile::tempdir().unwrap();
+        let user = t.path().join("user");
+        let account = t.path().join("accounts/one");
+        let checkout = t.path().join("checkout");
+        std::fs::create_dir_all(&account).unwrap();
+        std::fs::create_dir_all(&checkout).unwrap();
+        // The user's own ~/.claude has the plugin; the account doesn't.
+        std::fs::create_dir_all(user.join(".claude/plugins")).unwrap();
+        let installed = r#"{"plugins": {"gp@gameprinter": []}}"#;
+        std::fs::write(
+            user.join(".claude/plugins/installed_plugins.json"),
+            installed,
+        )
+        .unwrap();
+        let claude = Account::of(&user, Some(account.clone()), Some(checkout.clone()));
+        assert_eq!(claude.config, account.join(".claude.json"));
+        let on = |p: &str| p == "claude";
+        let f = &harnesses_in(&user, &claude, &on)[0];
+        assert!(!f.connected, "{}", f.found);
+        let line = session_line(&user, &claude, false).unwrap_err();
+        assert!(
+            line.contains("gp mcp setup --harness claude --write"),
+            "{line}"
+        );
+        assert!(session_line(&user, &claude, true).is_ok());
+        // The checkout's .mcp.json names gp: connected.
+        let mcp = r#"{"mcpServers": {"gp": {"command": "sh", "args": ["plugin/bin/gp", "mcp"]}}}"#;
+        std::fs::write(checkout.join(".mcp.json"), mcp).unwrap();
+        assert!(harnesses_in(&user, &claude, &on)[0].connected);
+        assert!(session_line(&user, &claude, false).is_ok());
+        std::fs::remove_file(checkout.join(".mcp.json")).unwrap();
+        // The account's own servers for the checkout: connected.
+        let local =
+            json!({"projects": {checkout.display().to_string(): {"mcpServers": {"gp": {}}}}});
+        std::fs::write(account.join(".claude.json"), local.to_string()).unwrap();
+        assert!(harnesses_in(&user, &claude, &on)[0].connected);
+        // The account's user servers.
+        let users = json!({"mcpServers": {"gp": {"command": "gp", "args": ["mcp"]}}});
+        std::fs::write(account.join(".claude.json"), users.to_string()).unwrap();
+        let plain = Account::of(&user, Some(account.clone()), None);
+        assert!(session_line(&user, &plain, false).is_ok());
+    }
+
+    /// The gameprinter checkout's own .mcp.json starts gp mcp through the
+    /// plugin's way to gp, so a session there has gp's tools.
+    #[test]
+    fn the_checkouts_mcp_json_starts_gp_mcp() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let v = read_json(&root.join(".mcp.json"));
+        assert_eq!(
+            v["mcpServers"]["gp"]["args"],
+            json!(["plugin/bin/gp", "mcp"])
+        );
+        assert!(root.join("plugin/bin/gp").is_file());
     }
 
     #[test]
