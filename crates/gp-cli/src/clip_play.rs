@@ -20,7 +20,8 @@
 //! moves are no buttons and each of the platform's play buttons alone for 8
 //! frames. The input from power-on is written as a log; `--write ID` saves
 //! it as a corpus clip (as `gp clip presses` does), its `why` saying how it
-//! was made: the player, the settings' hash and where it started.
+//! was made: the player, the settings' hash and where it started. A play
+//! that didn't reach its `--until` goal saves no clip: only its log.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -497,6 +498,16 @@ fn settings_hash(text: &str) -> String {
     gp_evidence::Hash::of(text.as_bytes()).to_string()[..16].to_owned()
 }
 
+/// Why `--write ID` saves no clip: the play had a goal (`--until`) and
+/// didn't reach it, so it is no clip of the goal. None when it saves. The
+/// log is written all the same (`--out`).
+fn write_refused(id: &str, until: Option<&str>, reached: bool) -> Option<String> {
+    let goal = until.filter(|_| !reached)?;
+    Some(format!(
+        "not saved as clip {id}: the goal {goal} was not reached, so the play is no clip of it; the log above is kept"
+    ))
+}
+
 /// `gp clip play`'s arguments.
 pub(crate) struct Args<'a> {
     pub game: &'a Path,
@@ -626,7 +637,13 @@ pub(crate) fn run(paths: &Paths, a: &Args) -> Result<Outcome> {
         ),
         format!("wrote {}", out.display()),
     ];
-    if let Some(id) = a.write {
+    if let Some(why) = a
+        .write
+        .and_then(|id| write_refused(id, a.until, played.reached))
+    {
+        lines.push(why);
+        j["saved"] = serde_json::Value::Null;
+    } else if let Some(id) = a.write {
         let name = a.name.unwrap_or(id);
         let saved = crate::clip_presses::run(
             paths,
@@ -758,6 +775,17 @@ mod tests {
             ..Track::default()
         };
         assert_eq!(play(&mut t2, Track::default, &s, 60, &mut |_, _| {}), p);
+    }
+
+    /// GitHub issue 289: a play that didn't reach its goal saves no clip,
+    /// and says so; one that did, or had none, saves.
+    #[test]
+    fn a_play_short_of_its_goal_saves_no_clip() {
+        let why = write_refused("c9", Some("level=2"), false).unwrap();
+        assert!(why.contains("not saved as clip c9"), "{why}");
+        assert!(why.contains("level=2 was not reached"), "{why}");
+        assert_eq!(write_refused("c9", Some("level=2"), true), None);
+        assert_eq!(write_refused("c9", None, false), None);
     }
 
     #[test]
