@@ -561,6 +561,9 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
                     now,
                 );
                 archive_finished(&ctx.paths.home, gp_mcp::asks::now_ms());
+                // Rows of gp's own work move from a game's quest log into
+                // the tools log (GitHub issue 197).
+                move_tools_rows(&ctx.paths);
             }
             // The person's yeses run even while gp serve moves onto a newly
             // published gp (serve/reload.rs): the move waits for the
@@ -2153,6 +2156,40 @@ fn archive_finished(home: &Path, now: u64) {
             }
         };
         let _ = sweep(home, &game, now, beside);
+    }
+}
+
+/// Moves each game's rows of gp's own work into the tools log
+/// (crate::trouble::move_out): a row a live worker holds, one marked agent
+/// working, and one whose card is in play stay for a later pass, since
+/// their step and card name the row in the game's log.
+fn move_tools_rows(paths: &gp_evidence::Paths) {
+    let home = &paths.home;
+    let held: BTreeSet<String> = loop_state::workers(home)
+        .iter()
+        .filter(|w| loop_state::holds(w))
+        .flat_map(|w| w["step"]["touches"].as_array().cloned().unwrap_or_default())
+        .filter_map(|t| t.as_str().map(str::to_owned))
+        .collect();
+    let Ok(dir) = fs::read_dir(home.join("mechanics")) else {
+        return;
+    };
+    for e in dir.flatten() {
+        let game = e.file_name().to_string_lossy().into_owned();
+        if game == crate::trouble::TOOLS_LOG || !crate::mechanic::session::name_ok(&game) {
+            continue;
+        }
+        let busy = |row: &str, r: &Value| -> Option<String> {
+            if r["status"] == json!("agent working") || held.contains(&format!("row:{game}/{row}"))
+            {
+                Some("a worker is on it".to_owned())
+            } else if crate::mechanic::session::card_in_play(home, &game, row) {
+                Some("its card is in play".to_owned())
+            } else {
+                None
+            }
+        };
+        let _ = crate::trouble::move_out(paths, &game, true, &busy);
     }
 }
 

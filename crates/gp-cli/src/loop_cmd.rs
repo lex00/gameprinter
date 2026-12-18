@@ -1174,14 +1174,15 @@ pub(crate) fn health_in(paths: &gp_evidence::Paths, games_dir: Option<&std::path
             exe.display()
         )));
     }
-    if let Ok(f) = crate::mechanic::session::queue_file(paths, &game) {
+    let _ = game;
+    if let Ok(f) = crate::trouble::tools_log_file(paths) {
         let q = crate::mechanic::session::read_queue(&f);
         let open = crate::trouble::open(&q);
         let line = if open.is_empty() {
             "OK       No row of the loop's own trouble is open".to_owned()
         } else {
             format!(
-                "TROUBLE  {} row(s) of the loop's own trouble open in {game}'s quest log: {}",
+                "TROUBLE  {} row(s) of the loop's own trouble open in the tools log: {}",
                 open.len(),
                 open.iter()
                     .filter_map(|r| r["mechanic"].as_str())
@@ -1424,11 +1425,13 @@ fn trouble_parked_problems(game: &str, q: &[Value], now: u64) -> Vec<String> {
 }
 
 /// The rows of game `game`'s quest log `q` parked behind a row of the
-/// loop's own trouble not done yet, as `GAME/ROW (waits on W)`.
-fn behind_trouble(game: &str, q: &[Value]) -> Vec<String> {
+/// loop's own trouble not done yet, as `GAME/ROW (waits on W)`: one of
+/// `q`'s own, or of `open` (the tools log's open trouble rows).
+fn behind_trouble(game: &str, q: &[Value], open: &[String]) -> Vec<String> {
     let open: Vec<&str> = crate::trouble::open(q)
         .iter()
         .filter_map(|r| r["mechanic"].as_str())
+        .chain(open.iter().map(String::as_str))
         .collect();
     q.iter()
         .filter(|r| r["status"] != json!("done"))
@@ -1443,6 +1446,70 @@ fn behind_trouble(game: &str, q: &[Value]) -> Vec<String> {
             })
         })
         .collect()
+}
+
+/// The rows about gp against the rows about the games, in all (quest
+/// logs and archives): the tools log's against each game's of `games_dir`,
+/// with how many of each are open (GitHub issue 197). Rows of gp's work
+/// still in a game's quest log count as gp's and are named: gp serve's
+/// runner moves them into the tools log, so a count that stays is said
+/// (Err, a NOTE line, not a problem).
+fn tools_share_line(
+    paths: &gp_evidence::Paths,
+    games_dir: Option<&std::path::Path>,
+) -> Result<String, String> {
+    use crate::mechanic::archive::read_archive;
+    use crate::mechanic::session::{queue_file, read_queue};
+    let tools = crate::trouble::TOOLS_LOG;
+    let read = |g: &str| -> (Vec<Value>, Vec<Value>) {
+        let q = queue_file(paths, g)
+            .map(|f| read_queue(&f))
+            .unwrap_or_default();
+        (q, read_archive(&paths.home, g))
+    };
+    let open = |r: &&Value| r["status"] != json!("done");
+    let (tq, ta) = read(tools);
+    let (mut gp_all, mut gp_open) = (tq.len() + ta.len(), tq.iter().filter(open).count());
+    let (mut game_all, mut game_open) = (0usize, 0usize);
+    let mut left: Vec<String> = Vec::new();
+    for g in crate::roms_cmd::games_dir(games_dir)
+        .as_deref()
+        .map(crate::next::games_in)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|g| g != tools)
+    {
+        let (q, a) = read(&g);
+        for r in &q {
+            if crate::trouble::is_tools_row(r) {
+                gp_all += 1;
+                gp_open += usize::from(open(&r));
+                left.push(format!("{g}/{}", r["mechanic"].as_str().unwrap_or("?")));
+            } else {
+                game_all += 1;
+                game_open += usize::from(open(&r));
+            }
+        }
+        let gp_archived = a.iter().filter(|r| crate::trouble::is_tools_row(r)).count();
+        gp_all += gp_archived;
+        game_all += a.len() - gp_archived;
+    }
+    let all = gp_all + game_all;
+    if all == 0 {
+        return Ok("Rows: none yet, about gp or the games".to_owned());
+    }
+    let says = format!(
+        "Rows: {gp_all} about gp ({gp_open} open), {game_all} about the games ({game_open} open): {}% of all rows are gp's",
+        gp_all * 100 / all
+    );
+    if left.is_empty() {
+        return Ok(format!("{says}; every row of gp's is in the tools log"));
+    }
+    Err(format!(
+        "NOTE     {says}; {} of gp's are still in a game's quest log, which gp serve's runner moves into the tools log: {}",
+        left.len(),
+        crate::next::cut(&left.join(", "), 400)
+    ))
 }
 
 /// How many published builds a port run may be behind before gp loop
@@ -2008,6 +2075,28 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     // is (issue 176).
     let mut behind = Vec::new();
     let (mut no_target, mut no_measure) = (0usize, Vec::<String>::new());
+    // The tools log's rows (crate::trouble::TOOLS_LOG): its trouble rows
+    // parked too long, and the names of those open, which game rows may
+    // wait on.
+    let tools_q = crate::trouble::tools_log_file(paths)
+        .map(|f| crate::mechanic::session::read_queue(&f))
+        .unwrap_or_default();
+    for p in trouble_parked_problems(crate::trouble::TOOLS_LOG, &tools_q, now) {
+        bad(&mut lines, &mut problems, p);
+    }
+    let open_trouble: Vec<String> = crate::trouble::open(&tools_q)
+        .iter()
+        .filter_map(|r| r["mechanic"].as_str().map(str::to_owned))
+        .collect();
+    behind.extend(behind_trouble(
+        crate::trouble::TOOLS_LOG,
+        &tools_q,
+        &open_trouble,
+    ));
+    match tools_share_line(paths, games_dir) {
+        Ok(l) => ok(&mut lines, l),
+        Err(l) => lines.push(l),
+    }
     for g in games
         .as_deref()
         .map(crate::next::games_in)
@@ -2023,7 +2112,7 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
         for p in trouble_parked_problems(&g, &q, now) {
             bad(&mut lines, &mut problems, p);
         }
-        behind.extend(behind_trouble(&g, &q));
+        behind.extend(behind_trouble(&g, &q, &open_trouble));
         for r in q {
             let row = r["mechanic"].as_str().unwrap_or("");
             // A held game's game row waits for the owner, not a worker.
@@ -2775,7 +2864,7 @@ mod tests {
             p[1]
         );
         assert_eq!(
-            behind_trouble("hilltop", &q),
+            behind_trouble("hilltop", &q, &[]),
             [
                 "hilltop/trouble-workers-failed-bbbbbb (waits on hilltop/trouble-workers-failed-aaaaaa)",
                 "hilltop/jump (waits on hilltop/trouble-workers-failed-aaaaaa)"
@@ -2784,12 +2873,21 @@ mod tests {
         // A row waiting on a trouble row that is done is behind nothing.
         let mut done = q.clone();
         done[0]["status"] = json!("done");
-        assert!(behind_trouble("hilltop", &done[4..]).is_empty());
+        assert!(behind_trouble("hilltop", &done[4..], &[]).is_empty());
         assert!(
-            !behind_trouble("hilltop", &done)
+            !behind_trouble("hilltop", &done, &[])
                 .iter()
                 .any(|l| l.contains("jump"))
         );
+        // A game's row waiting on an open trouble row of the tools log.
+        let game = [json!({"mechanic": "jump", "status": "in line",
+                           "waits_on": "tools/trouble-workers-failed-aaaaaa"})];
+        let open = ["trouble-workers-failed-aaaaaa".to_owned()];
+        assert_eq!(
+            behind_trouble("hilltop", &game, &open),
+            ["hilltop/jump (waits on tools/trouble-workers-failed-aaaaaa)"]
+        );
+        assert!(behind_trouble("hilltop", &game, &[]).is_empty());
     }
 
     /// Issue 176: a port run pinned more than three builds back is a

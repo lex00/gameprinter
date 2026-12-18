@@ -17,7 +17,9 @@
 //!   filed by gp serve's runner with the tries' endings
 //!   (serve/runner_limits.rs).
 //!
-//! Each cause is one tools row, named `trouble-WORDS-HASH` from its message
+//! Each cause is one row of the tools log ([`TOOLS_LOG`], GitHub issue
+//! 197: a game's quest log holds only rows about the game), named
+//! `trouble-WORDS-HASH` from its message
 //! with the numbers and ids taken out, so the same trouble again adds to its
 //! count (`trouble.count`, `trouble.last_ms`) and leaves the note as it is
 //! (the note is in the row's step key: crate::steps). A row the trouble
@@ -30,7 +32,10 @@
 //! trouble names change (a newer push failing the same way), and a health
 //! row whose problem two checks a minute apart no longer print is set done.
 //! Trouble whose words name a trouble row is no new row: it counts on the
-//! row it names (issue 176).
+//! row it names (issue 176). Rows of gp's own work filed in a game's quest
+//! log before the tools log, or by a command that files there still, move
+//! into it ([`move_out`]); trouble of the cause of such an old row moves it
+//! as it counts.
 //! docs/loop.md, "The loop files its own trouble".
 
 use std::collections::HashMap;
@@ -193,17 +198,203 @@ pub(crate) fn commits(what: &str) -> Vec<String> {
     out
 }
 
-/// Files the trouble: a new tools row, or one more on its cause's row.
-/// Says the row, whether it was added, its count, whether it came back and
-/// whether it moved (a parked row whose commits changed, set next).
+/// The name the tools log goes by where a game's name goes: its rows are
+/// in `$GP_HOME/mechanics/tools/queue.json` and its archive beside them,
+/// and the gp mechanic commands take it as GAME (`gp mechanic show tools
+/// ROW`). It holds the rows about gp itself, the loop's own trouble among
+/// them, so a game's quest log holds only rows about the game (GitHub
+/// issue 197). No game may be named so.
+pub(crate) const TOOLS_LOG: &str = "tools";
+
+/// The tools log's file.
+pub(crate) fn tools_log_file(paths: &Paths) -> Result<std::path::PathBuf> {
+    queue_file(paths, TOOLS_LOG)
+}
+
+/// Whether row `r` is about gp itself and not the game: a row of the
+/// tools (`repo` tools) or of the loop's own trouble. Such a row belongs
+/// in the tools log.
+pub(crate) fn is_tools_row(r: &Value) -> bool {
+    r["repo"] == json!("tools") || r["trouble"].is_object()
+}
+
+/// Files the trouble in the tools log: a new row, or one more on its
+/// cause's row. An old row of the cause still in the game's quest log, or
+/// in its archive, moves into the tools log as it counts. Says the row,
+/// whether it was added, its count, whether it came back and whether it
+/// moved (a parked row whose commits changed, set next).
 pub(crate) fn file(paths: &Paths, t: &Trouble, now: u64) -> Result<Value> {
     let what = crate::next::cut(t.what, 400);
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let f = queue_file(paths, t.game)?;
+    let f = tools_log_file(paths)?;
     update_queue(&f, |q| file_rows(paths, t, &what, now, q))
 }
 
-/// [`file`]'s change to the quest log's rows `q`, under its lock.
+/// The game's own rows of `game` as read beside the tools log: its quest
+/// log and archive, or none for the tools log itself.
+fn game_rows(paths: &Paths, game: &str) -> (Vec<Value>, Vec<Value>) {
+    if game == TOOLS_LOG {
+        return (Vec::new(), Vec::new());
+    }
+    let q = queue_file(paths, game)
+        .map(|f| crate::mechanic::session::read_queue(&f))
+        .unwrap_or_default();
+    (q, crate::mechanic::archive::read_archive(&paths.home, game))
+}
+
+/// Takes the first row of game `game`'s quest log that `pick` chooses out
+/// of it, for the tools log; None when it has none (or `game` is the tools
+/// log). A row of the game that waits on it then waits on it in the tools
+/// log.
+fn take_from_game(
+    paths: &Paths,
+    game: &str,
+    pick: impl Fn(&Value) -> bool,
+) -> Result<Option<Value>> {
+    if game == TOOLS_LOG || !crate::mechanic::name_ok(game) {
+        return Ok(None);
+    }
+    let f = queue_file(paths, game)?;
+    if !f.is_file() {
+        return Ok(None);
+    }
+    update_queue(&f, |gq| {
+        let Some(i) = gq.iter().position(&pick) else {
+            return Ok(None);
+        };
+        let r = gq.remove(i);
+        if let Some(name) = r["mechanic"].as_str() {
+            point_waits(game, gq, &[name.to_owned()]);
+        }
+        Ok(Some(r))
+    })
+}
+
+/// The rows of game `game`'s quest log `q` that wait on one of `moved`
+/// (ROW or GAME/ROW), set to wait on it in the tools log.
+fn point_waits(game: &str, q: &mut [Value], moved: &[String]) {
+    for r in q.iter_mut() {
+        let Some(w) = r["waits_on"].as_str() else {
+            continue;
+        };
+        let row = match w.split_once('/') {
+            Some((g, row)) if g == game => row,
+            Some(_) => continue,
+            None => w,
+        };
+        if moved.iter().any(|m| m == row) {
+            r["waits_on"] = json!(format!("{TOOLS_LOG}/{row}"));
+        }
+    }
+}
+
+/// One row [`move_out`] looked at in a game's quest log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Moved {
+    pub game: String,
+    pub row: String,
+    /// Why it stays in the game's quest log, or None when it moves.
+    pub kept: Option<String>,
+}
+
+/// Moves the rows of gp's own work ([`is_tools_row`]) of game `game`'s
+/// quest log into the tools log, each with the game it came from
+/// (`game`), and the game's rows that wait on one to wait on it there.
+/// A row `busy` names (a worker on it, its card in play: its step and
+/// card name it in the game's log) stays until the next pass, and so does
+/// one whose name the tools log has already (a trouble row of the same
+/// cause counts on that row and goes). With `write` false nothing
+/// changes: it says what would move. The tools log is locked first, then
+/// the game's, as [`file`] does.
+pub(crate) fn move_out(
+    paths: &Paths,
+    game: &str,
+    write: bool,
+    busy: &dyn Fn(&str, &Value) -> Option<String>,
+) -> Result<Vec<Moved>> {
+    if game == TOOLS_LOG || !crate::mechanic::name_ok(game) {
+        return Ok(Vec::new());
+    }
+    let gf = queue_file(paths, game)?;
+    if !gf.is_file() {
+        return Ok(Vec::new());
+    }
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let tf = tools_log_file(paths)?;
+    let plan = |tq: &[Value], gq: &[Value]| -> Vec<Moved> {
+        gq.iter()
+            .filter(|r| is_tools_row(r))
+            .filter_map(|r| {
+                let row = r["mechanic"].as_str()?.to_owned();
+                let same = tq.iter().find(|t| t["mechanic"] == json!(row));
+                let kept = busy(&row, r).or_else(|| match same {
+                    Some(t) if !(r["trouble"].is_object() && t["trouble"].is_object()) => {
+                        Some(format!("the tools log has a row named {row} already"))
+                    }
+                    _ => None,
+                });
+                Some(Moved {
+                    game: game.to_owned(),
+                    row,
+                    kept,
+                })
+            })
+            .collect()
+    };
+    if !write {
+        let tq = crate::mechanic::session::read_queue(&tf);
+        let gq = crate::mechanic::session::read_queue(&gf);
+        return Ok(plan(&tq, &gq));
+    }
+    update_queue(&tf, |tq| {
+        update_queue(&gf, |gq| {
+            let said = plan(tq, gq);
+            let going: Vec<String> = said
+                .iter()
+                .filter(|m| m.kept.is_none())
+                .map(|m| m.row.clone())
+                .collect();
+            if going.is_empty() {
+                return Ok(said);
+            }
+            let mut stay = Vec::new();
+            for mut r in std::mem::take(gq) {
+                let name = r["mechanic"].as_str().unwrap_or("").to_owned();
+                if !(is_tools_row(&r) && going.contains(&name)) {
+                    stay.push(r);
+                    continue;
+                }
+                if r["game"].is_null() {
+                    r["game"] = json!(game);
+                }
+                r["repo"] = json!("tools");
+                match tq.iter_mut().find(|t| t["mechanic"] == json!(name)) {
+                    // The same trouble filed under two games: one row, its
+                    // counts added.
+                    Some(t) => {
+                        let count = t["trouble"]["count"].as_u64().unwrap_or(1)
+                            + r["trouble"]["count"].as_u64().unwrap_or(1);
+                        t["trouble"]["count"] = json!(count);
+                        let last = t["trouble"]["last_ms"]
+                            .as_u64()
+                            .unwrap_or(0)
+                            .max(r["trouble"]["last_ms"].as_u64().unwrap_or(0));
+                        t["trouble"]["last_ms"] = json!(last);
+                        if t["status"] == json!("done") && r["status"] != json!("done") {
+                            t["status"] = r["status"].clone();
+                        }
+                    }
+                    None => tq.push(r),
+                }
+            }
+            point_waits(game, &mut stay, &going);
+            *gq = stay;
+            Ok(said)
+        })
+    })
+}
+
+/// [`file`]'s change to the tools log's rows `q`, under its lock.
 fn file_rows(
     paths: &Paths,
     t: &Trouble,
@@ -211,14 +402,20 @@ fn file_rows(
     now: u64,
     q: &mut Vec<Value>,
 ) -> Result<Value> {
-    let names = row_names(
-        q,
-        &crate::mechanic::archive::read_archive(&paths.home, t.game),
-    );
+    let tools_archive = crate::mechanic::archive::read_archive(&paths.home, TOOLS_LOG);
+    let (game_q, game_archive) = game_rows(paths, t.game);
+    let mut names = row_names(q, &tools_archive);
+    names.extend(row_names(&game_q, &game_archive));
     // Trouble about a trouble row is no new row: it counts on the row it
     // names, whose own fix it waits on (issue 176: four rows of one cause
     // parked, one waiting on another, and the loop stuck for two weeks).
-    if let Some(about) = about_trouble(what, q, t.game, &paths.home) {
+    let known: Vec<&Value> = q
+        .iter()
+        .chain(&tools_archive)
+        .chain(&game_q)
+        .chain(&game_archive)
+        .collect();
+    if let Some(about) = about_trouble(what, &known) {
         let mut v = json!({"row": about, "added": false, "count": 0, "came_back": false, "about_trouble": true});
         if let Some(r) = q.iter_mut().find(|r| r["mechanic"] == json!(about)) {
             let count = r["trouble"]["count"].as_u64().unwrap_or(1) + 1;
@@ -232,12 +429,28 @@ fn file_rows(
     let k = key_named(what, &names);
     let at = commits(what);
     let card = failed_card(what);
-    // Trouble that comes back to an archived row brings the row back.
-    if !q.iter().any(|r| of_cause(r, &k, &names))
-        && let Some(r) =
-            crate::mechanic::archive::bring_back(&paths.home, t.game, |r| of_cause(r, &k, &names))?
-    {
-        q.push(r);
+    // Trouble that comes back to an archived row brings the row back; an
+    // old row of the cause in the game's quest log or its archive (filed
+    // there before the tools log) moves into the tools log.
+    if !q.iter().any(|r| of_cause(r, &k, &names)) {
+        let pick = |r: &Value| of_cause(r, &k, &names);
+        let found = match crate::mechanic::archive::bring_back(&paths.home, TOOLS_LOG, pick)? {
+            Some(r) => Some(r),
+            None => match take_from_game(paths, t.game, pick)? {
+                Some(r) => Some(r),
+                None if t.game != TOOLS_LOG => {
+                    crate::mechanic::archive::bring_back(&paths.home, t.game, pick)?
+                }
+                None => None,
+            },
+        };
+        if let Some(mut r) = found {
+            if r["game"].is_null() && t.game != TOOLS_LOG {
+                r["game"] = json!(t.game);
+            }
+            r["repo"] = json!("tools");
+            q.push(r);
+        }
     }
     if let Some(r) = q.iter_mut().find(|r| of_cause(r, &k, &names)) {
         let count = r["trouble"]["count"].as_u64().unwrap_or(1) + 1;
@@ -289,6 +502,9 @@ fn file_rows(
             "commits": at,
         },
     });
+    if t.game != TOOLS_LOG {
+        r["game"] = json!(t.game);
+    }
     if let Some(c) = &card {
         add_card(&mut r, c);
     }
@@ -297,9 +513,10 @@ fn file_rows(
 }
 
 /// The trouble row a trouble's message `what` is about: a word of it that
-/// is the name of a row of the loop's own trouble, in the quest log `q` or
-/// the archive of `game`, alone or as `GAME/ROW`. None when it names none.
-fn about_trouble(what: &str, q: &[Value], game: &str, home: &Path) -> Option<String> {
+/// is the name of a row of the loop's own trouble among `rows` (the tools
+/// log's, its archive's, and the game's still kept there), alone or as
+/// `GAME/ROW`. None when it names none.
+fn about_trouble(what: &str, rows: &[&Value]) -> Option<String> {
     let named: Vec<&str> = what
         .split(|c: char| c.is_whitespace() || matches!(c, '/' | ',' | ';' | ':' | '(' | ')'))
         .map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-'))
@@ -308,22 +525,14 @@ fn about_trouble(what: &str, q: &[Value], game: &str, home: &Path) -> Option<Str
     if named.is_empty() {
         return None;
     }
-    let is_trouble = |r: &Value| r["trouble"].is_object();
-    let name_of = |r: &Value| r["mechanic"].as_str().map(str::to_owned);
-    let rows: Vec<String> = q
+    let rows: Vec<&str> = rows
         .iter()
-        .filter(|r| is_trouble(r))
-        .filter_map(name_of)
-        .chain(
-            crate::mechanic::archive::read_archive(home, game)
-                .iter()
-                .filter(|r| is_trouble(r))
-                .filter_map(name_of),
-        )
+        .filter(|r| r["trouble"].is_object())
+        .filter_map(|r| r["mechanic"].as_str())
         .collect();
     named
         .into_iter()
-        .find(|w| rows.iter().any(|r| r == w))
+        .find(|w| rows.contains(w))
         .map(str::to_owned)
 }
 
@@ -618,7 +827,7 @@ pub(crate) fn health_seen(
     filed
 }
 
-/// Settles the open health rows of the game that no problem of this check
+/// Settles the open health rows of the tools log that no problem of this check
 /// is of, printed or held back: one missed by two checks a minute or more
 /// apart is set done, its problem gone (2026-11-26: trouble rows stayed
 /// open after their checks said OK). A row a worker is on waits for it to
@@ -635,14 +844,16 @@ fn settle_gone(
 ) -> serde_json::Map<String, Value> {
     let mut missing = serde_json::Map::new();
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let Ok(f) = queue_file(paths, game) else {
+    let Ok(f) = tools_log_file(paths) else {
         return missing;
     };
+    let (game_q, game_archive) = game_rows(paths, game);
     let _ = update_queue(&f, |q| {
-        let names = row_names(
+        let mut names = row_names(
             q,
-            &crate::mechanic::archive::read_archive(&paths.home, game),
+            &crate::mechanic::archive::read_archive(&paths.home, TOOLS_LOG),
         );
+        names.extend(row_names(&game_q, &game_archive));
         let keys: Vec<String> = problems
             .iter()
             .chain(held.unwrap_or_default())
@@ -807,7 +1018,7 @@ mod tests {
         };
         let v = file(&p, &t, 1000).unwrap();
         assert_eq!(v["added"], json!(true));
-        let f = queue_file(&p, "made-up").unwrap();
+        let f = tools_log_file(&p).unwrap();
         let q = read_queue(&f);
         assert_eq!(q.len(), 1);
         let r = &q[0];
@@ -866,6 +1077,131 @@ mod tests {
         assert!(read_queue(&a).is_empty());
     }
 
+    /// GitHub issue 197: trouble goes to the tools log with the game it
+    /// was seen in, and the game's quest log gets no row. An old trouble
+    /// row of the cause still in the game's quest log moves into the tools
+    /// log as it counts, and the game's row that waited on it waits on it
+    /// there.
+    #[test]
+    fn trouble_goes_to_the_tools_log_and_takes_its_old_row_along() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let game = queue_file(&p, "made-up").unwrap();
+        let tools = tools_log_file(&p).unwrap();
+        assert!(tools.ends_with("mechanics/tools/queue.json"));
+        let t = |what: &'static str| Trouble {
+            game: "made-up",
+            kind: Kind::Page,
+            what,
+            from: "the screen page",
+        };
+        let v = file(&p, &t("The page showed the person an error: no clip"), 1000).unwrap();
+        assert_eq!(v["added"], json!(true));
+        assert!(read_queue(&game).is_empty());
+        let q = read_queue(&tools);
+        assert_eq!((q.len(), q[0]["game"].clone()), (1, json!("made-up")));
+
+        let old = "The page showed the person an error: the board won't start";
+        write_queue(
+            &game,
+            &[
+                json!({"mechanic": "trouble-old", "status": "next", "repo": "tools",
+                       "trouble": {"key": key(old), "count": 4}}),
+                json!({"mechanic": "jump", "status": "in line", "waits_on": "trouble-old"}),
+            ],
+        )
+        .unwrap();
+        let v = file(&p, &t(old), 2000).unwrap();
+        assert_eq!(
+            (v["row"].clone(), v["count"].clone()),
+            (json!("trouble-old"), json!(5))
+        );
+        let g = read_queue(&game);
+        assert_eq!(g.len(), 1, "{g:?}");
+        assert_eq!(g[0]["waits_on"], "tools/trouble-old");
+        let r = read_queue(&tools)
+            .into_iter()
+            .find(|r| r["mechanic"] == "trouble-old")
+            .unwrap();
+        assert_eq!(r["game"], "made-up");
+    }
+
+    /// GitHub issue 197: move_out's dry run says what would move and moves
+    /// nothing; with write, the tools and trouble rows of the game's quest
+    /// log move into the tools log, a busy row and one whose name the tools
+    /// log has for another row stay, the same trouble in both is one row
+    /// with its counts added, and the game's rows stay where they are.
+    #[test]
+    fn move_out_takes_the_tools_rows_out_of_a_games_quest_log() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let game = queue_file(&p, "made-up").unwrap();
+        let tools = tools_log_file(&p).unwrap();
+        write_queue(
+            &tools,
+            &[
+                json!({"mechanic": "trouble-both", "status": "done", "repo": "tools",
+                       "trouble": {"key": "both", "count": 2, "last_ms": 10}}),
+                json!({"mechanic": "fix-clash", "status": "next", "repo": "tools"}),
+            ],
+        )
+        .unwrap();
+        write_queue(
+            &game,
+            &[
+                json!({"mechanic": "jump", "status": "next"}),
+                json!({"mechanic": "fix-tool", "status": "next", "repo": "tools"}),
+                json!({"mechanic": "fix-busy", "status": "agent working", "repo": "tools"}),
+                json!({"mechanic": "fix-clash", "status": "next", "repo": "tools"}),
+                json!({"mechanic": "trouble-both", "status": "next",
+                       "trouble": {"key": "both", "count": 3, "last_ms": 20}}),
+                json!({"mechanic": "run", "status": "in line", "waits_on": "made-up/fix-tool"}),
+            ],
+        )
+        .unwrap();
+        let busy = |_: &str, r: &Value| {
+            (r["status"] == json!("agent working")).then(|| "a worker is on it".to_owned())
+        };
+        let said = move_out(&p, "made-up", false, &busy).unwrap();
+        let kept = |row: &str| {
+            said.iter()
+                .find(|m| m.row == row)
+                .map(|m| m.kept.clone())
+                .unwrap()
+        };
+        assert_eq!(said.len(), 4, "{said:?}");
+        assert_eq!(kept("fix-tool"), None);
+        assert_eq!(kept("trouble-both"), None);
+        assert_eq!(kept("fix-busy").as_deref(), Some("a worker is on it"));
+        assert!(
+            kept("fix-clash")
+                .unwrap()
+                .contains("has a row named fix-clash")
+        );
+        assert_eq!(read_queue(&game).len(), 6, "a dry run moves nothing");
+
+        assert_eq!(move_out(&p, "made-up", true, &busy).unwrap(), said);
+        let g: Vec<String> = read_queue(&game)
+            .iter()
+            .map(|r| r["mechanic"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(g, ["jump", "fix-busy", "fix-clash", "run"]);
+        assert_eq!(read_queue(&game)[3]["waits_on"], "tools/fix-tool");
+        let t = read_queue(&tools);
+        assert_eq!(t.len(), 3);
+        let both = t.iter().find(|r| r["mechanic"] == "trouble-both").unwrap();
+        assert_eq!(both["trouble"]["count"], 5);
+        assert_eq!(both["trouble"]["last_ms"], 20);
+        assert_eq!(both["status"], "next");
+        let moved = t.iter().find(|r| r["mechanic"] == "fix-tool").unwrap();
+        assert_eq!(
+            (moved["game"].clone(), moved["repo"].clone()),
+            (json!("made-up"), json!("tools"))
+        );
+        // The tools log moves nowhere.
+        assert!(move_out(&p, TOOLS_LOG, true, &busy).unwrap().is_empty());
+    }
+
     /// Issue 176: trouble whose words name a row of the loop's own trouble
     /// files no new row: it counts on the row it names. Words that name no
     /// trouble row file as before.
@@ -883,7 +1219,7 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned();
-        let f = queue_file(&p, "made-up").unwrap();
+        let f = tools_log_file(&p).unwrap();
         for what in [
             format!("The workers on row {row} failed 3 tries at step s1: try 1 of run 1: an error"),
             format!(
@@ -940,7 +1276,7 @@ mod tests {
     fn two_faults_naming_two_rows_are_one_trouble() {
         let d = tempfile::tempdir().unwrap();
         let p = paths(d.path());
-        let f = queue_file(&p, "made-up").unwrap();
+        let f = tools_log_file(&p).unwrap();
         let row = |m: &str| json!({"mechanic": m, "status": "next"});
         write_queue(
             &f,
@@ -1020,7 +1356,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(w["filed"], json!(false));
-        let q = read_queue(&queue_file(&p, "made-up").unwrap());
+        let q = read_queue(&tools_log_file(&p).unwrap());
         assert_eq!(q.len(), 1);
         assert!(q[0]["note"].as_str().unwrap().starts_with(
             "Proposed by the loop: The page showed the person an error: Couldn't open clip 3"
@@ -1042,7 +1378,7 @@ mod tests {
         let filed = health_seen(&p, "made-up", &both, None, 61_000);
         assert_eq!(filed.len(), 1, "the row's problem started over");
         assert_eq!(filed[0]["added"], json!(true));
-        let q = read_queue(&queue_file(&p, "made-up").unwrap());
+        let q = read_queue(&tools_log_file(&p).unwrap());
         assert_eq!(q.len(), 1);
         assert_eq!(q[0]["trouble"]["kind"], "health");
         let again = health_seen(&p, "made-up", &[card], None, 200_000);
@@ -1071,7 +1407,7 @@ mod tests {
             .unwrap()
         };
         assert_eq!(t(&red("aa015082"))["added"], json!(true));
-        let f = queue_file(&p, "made-up").unwrap();
+        let f = tools_log_file(&p).unwrap();
         let mut q = read_queue(&f);
         assert_eq!(q[0]["trouble"]["commits"], json!(["aa015082"]));
         crate::mechanic::park_row(&mut q[0], "a person's look", Some("later"));
@@ -1115,7 +1451,7 @@ mod tests {
         let both = [lock, red.clone()];
         health_seen(&p, g, &both, Some(none), 0);
         assert_eq!(health_seen(&p, g, &both, Some(none), 61_000).len(), 2);
-        let f = queue_file(&p, g).unwrap();
+        let f = tools_log_file(&p).unwrap();
         assert_eq!(open(&read_queue(&f)).len(), 2);
         // A newer push's run going: its failure is held back, and the
         // lock's problem is gone from this check and the next.
@@ -1146,7 +1482,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = paths(d.path());
         let g = "rooftop";
-        let f = queue_file(&p, g).unwrap();
+        let f = tools_log_file(&p).unwrap();
         let v = file(
             &p,
             &Trouble {
@@ -1178,7 +1514,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = paths(d.path());
         let g = "hilltop";
-        let f = queue_file(&p, g).unwrap();
+        let f = tools_log_file(&p).unwrap();
         let failed = |card: &str| {
             format!("Card {card} failed in the last hour: FAIL (patch): a conflict in art.txt")
         };
@@ -1267,7 +1603,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = paths(d.path());
         let g = "rooftop";
-        let f = queue_file(&p, g).unwrap();
+        let f = tools_log_file(&p).unwrap();
         let failed = |card: &str| {
             format!("Card {card} failed in the last hour: FAIL (hook): the commit hook refused it")
         };
@@ -1318,7 +1654,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = paths(d.path());
         let g = "rooftop";
-        let f = queue_file(&p, g).unwrap();
+        let f = tools_log_file(&p).unwrap();
         let red = |sha: &str| {
             format!(
                 "GitHub's check of gameprinter fails on main at tests: its last 1 finished run(s) failed, the newest on {sha}. Fix it; `gh run view 47544163112 --log-failed` in the gameprinter checkout prints the whole failure."

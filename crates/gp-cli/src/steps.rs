@@ -452,7 +452,8 @@ pub(crate) fn row_open(
     last: impl FnOnce() -> Option<Value>,
     card_in_play: impl FnOnce() -> bool,
 ) -> Result<bool, String> {
-    if !(s.games.is_empty() || s.games.iter().any(|x| x == g)) {
+    // The tools log is every game's (crate::trouble::TOOLS_LOG).
+    if !(s.games.is_empty() || s.games.iter().any(|x| x == g) || g == crate::trouble::TOOLS_LOG) {
         return Err(format!(
             "the loop works only {} (gp loop set --games)",
             s.games.join(", ")
@@ -541,12 +542,20 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
         .unwrap_or_default();
     let s = gp_mcp::steps::settings(&paths.home);
     let mut out = Vec::new();
+    // The tools log's rows, each a tools row (crate::trouble::TOOLS_LOG),
+    // with every game's.
+    let tools_log = crate::trouble::TOOLS_LOG.to_owned();
     let queues: Vec<(&String, Vec<Value>)> = all
         .iter()
         .filter(|g| s.games.is_empty() || s.games.contains(g))
+        .chain(std::iter::once(&tools_log))
         .filter_map(|g| {
             let f = crate::mechanic::session::queue_file(paths, g).ok()?;
-            Some((g, crate::mechanic::session::read_queue(&f)))
+            let mut q = crate::mechanic::session::read_queue(&f);
+            if *g == tools_log {
+                q.iter_mut().for_each(|r| r["repo"] = json!("tools"));
+            }
+            Some((g, q))
         })
         .collect();
     // Every game's open tools rows, the near rows a tools row's file claim

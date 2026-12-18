@@ -233,14 +233,20 @@ fn park_on(home: &Path, game: &str, row: &str, trouble: &str) -> Result<()> {
         // A trouble row's own failures count on it (crate::trouble files no
         // row about a trouble row): parked, waiting on nothing, which gp
         // loop health names after an hour (issue 176).
-        if row == trouble {
+        let tools = crate::trouble::TOOLS_LOG;
+        if game == tools && row == trouble {
             crate::mechanic::park_row(r, "its workers failed too many tries", None);
             return Ok(());
         }
         let why =
             format!("its workers failed too many tries; trouble row {trouble} has their endings");
         crate::mechanic::park_row(r, &why, None);
-        r["waits_on"] = json!(trouble);
+        // The trouble row is in the tools log (crate::trouble::TOOLS_LOG).
+        r["waits_on"] = json!(if game == tools {
+            trouble.to_owned()
+        } else {
+            format!("{tools}/{trouble}")
+        });
         r["waits_since"] = json!(gp_mcp::asks::now_ms());
         Ok(())
     })
@@ -476,9 +482,14 @@ mod tests {
             .unwrap()
             .expect("a trouble row");
         assert_eq!(rec["trouble_row"], json!(trouble));
+        // The trouble row is in the tools log, the game's row waits on it
+        // there, and the game's quest log has no trouble row.
+        let tools =
+            crate::mechanic::session::read_queue(&home.path().join("mechanics/tools/queue.json"));
         let q =
             crate::mechanic::session::read_queue(&home.path().join("mechanics/rooftop/queue.json"));
-        let t: Vec<&Value> = q.iter().filter(|r| r["trouble"].is_object()).collect();
+        assert!(!q.iter().any(|r| r["trouble"].is_object()));
+        let t: Vec<&Value> = tools.iter().filter(|r| r["trouble"].is_object()).collect();
         assert_eq!(t.len(), 1);
         assert_eq!(t[0]["mechanic"], json!(trouble));
         assert_eq!(t[0]["trouble"]["kind"], "worker");
@@ -491,7 +502,7 @@ mod tests {
         );
         let row = q.iter().find(|r| r["mechanic"] == "jump-height").unwrap();
         assert_eq!(row["status"], "in line");
-        assert_eq!(row["waits_on"], json!(trouble));
+        assert_eq!(row["waits_on"], json!(format!("tools/{trouble}")));
         // The count starts again from the give-up: set next again, the step
         // starts, and one more failure files nothing.
         let lines = crate::worker_runs::lines_of(&ledger);
@@ -500,7 +511,7 @@ mod tests {
         let mut rec = json!({"step": step(), "state": "stopped", "why": "exit 2"});
         assert_eq!(give_up(home.path(), &mut rec, 4_000).unwrap(), None);
         let q =
-            crate::mechanic::session::read_queue(&home.path().join("mechanics/rooftop/queue.json"));
+            crate::mechanic::session::read_queue(&home.path().join("mechanics/tools/queue.json"));
         assert_eq!(q.iter().filter(|r| r["trouble"].is_object()).count(), 1);
         // 0 is no limit.
         assert_eq!(not_given_up(vec![step()], &lines, 0).len(), 1);
