@@ -179,6 +179,9 @@ mod tests {
         ("gp-mcp/src/pose.rs", 2),
         ("gp-theme-cli/src/theme_generate.rs", 1),
         ("gp-theme-cli/src/theme_pose_refs.rs", 1),
+        // A video's pieces as the page sends them, raw bytes each at the
+        // offset the file has reached, not lines (#257).
+        ("gp-cli/src/mechanic/play_video.rs", 1),
     ];
 
     /// No file in the workspace's crates opens a file to append by hand,
