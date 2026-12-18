@@ -237,6 +237,43 @@ pub enum ElementCmd {
         #[arg(long, value_name = "DIR")]
         theme_dir: Option<PathBuf>,
     },
+    /// Adopt a whole theme as it ships, with one keep verdict (decision 16
+    /// of GitHub issue 170, issue 214): an adopted record for every
+    /// picture art.txt draws that has no record, a pose's picture too
+    /// when the source folder keeps no pose run (pose-run/poses), each
+    /// named by its file as `adopt` names one, with the file's sha256,
+    /// size and art.txt lines, and each with the same `[kept]` table
+    /// (by, at, why). `check --records` then passes. Refused, with
+    /// nothing written: an empty --why, a day that is not YYYY-MM-DD, and
+    /// a theme where nothing lacks a record. Without --write it writes
+    /// nothing: it lists the records it would write and their count.
+    /// With it, it writes them to GAME/themes/THEME-src/elements and
+    /// changes no file that is there.
+    AdoptShipped {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its folder's name in GAME/themes.
+        theme: String,
+        /// Why it is kept as shipped, in words: each record's `kept.why`.
+        #[arg(long, value_name = "TEXT")]
+        why: String,
+        /// Who decided, a word (default: owner).
+        #[arg(long, value_name = "WHO")]
+        by: Option<String>,
+        /// The day of the decision, as YYYY-MM-DD (default: today, UTC).
+        #[arg(long, value_name = "DATE")]
+        at: Option<String>,
+        /// Write the records. Without it, a list only.
+        #[arg(long)]
+        write: bool,
+        /// The theme's source folder, in place of GAME/themes/THEME-src.
+        #[arg(long, value_name = "DIR")]
+        src: Option<PathBuf>,
+        /// The theme's theme/ folder (art.txt and the pictures), in place
+        /// of GAME/themes/THEME/theme.
+        #[arg(long, value_name = "DIR")]
+        theme_dir: Option<PathBuf>,
+    },
     /// Record the decision that adopted pictures are kept as the theme
     /// ships them and counted, not made again: write a `[kept]` table
     /// (`by`, who decided; `at`, the day; `why`, in words) at the end of
@@ -934,6 +971,10 @@ struct Inventory {
     records: Vec<Record>,
     /// art.txt's lines, each as its words.
     lines: Vec<Vec<String>>,
+    /// Whether the source folder keeps a pose run (`pose-run/poses`), the
+    /// records of the theme's poses. A theme adopted whole has none, and
+    /// its poses' pictures have an adopted record each (GitHub issue 214).
+    pose_run: bool,
 }
 
 /// The picture files a pose's fit drew: each a `pic` rule draws for a game
@@ -1502,6 +1543,7 @@ fn inventory(f: &Folders, run: Run) -> Result<Inventory> {
     let made = crate::theme_build::side_text(&f.theme, MADE_FROM).unwrap_or_default();
     let mut poses = pose_files(&rules, &made);
     poses.extend(older_copies(&f.theme, &rules, &made, &poses));
+    let pose_run = f.src.join("pose-run").join("poses").is_dir();
     let (records, mut problems) = element::read_all(&f.src);
     for r in &records {
         problems.extend(
@@ -1571,8 +1613,11 @@ fn inventory(f: &Folders, run: Run) -> Result<Inventory> {
                 .map(|b| element::sha_of(&b));
             let of = by_file.get(file.as_str());
             let (mut diff, mut sizes, mut stale_now) = (None, None, Vec::new());
+            // A pose's picture is the pose's, but in a theme with no pose
+            // run, where an adopted record names it.
+            let adopted_here = of.is_some_and(|(r, _)| matches!(r.source, Source::Adopted(_)));
             let class = match of {
-                _ if poses.contains(file) => POSE,
+                _ if poses.contains(file) && (pose_run || !adopted_here) => POSE,
                 None => NONE,
                 Some((r, o)) => {
                     let same = sha256.as_deref() == Some(o.sha256.as_str());
@@ -1656,6 +1701,7 @@ fn inventory(f: &Folders, run: Run) -> Result<Inventory> {
         script_runs,
         records,
         lines,
+        pose_run,
     })
 }
 
@@ -1830,6 +1876,9 @@ fn classes(build: bool) -> &'static [&'static str] {
 }
 
 /// A difference in words: `3 pixels differ (7.5%), mean 1.25 a channel`.
+#[path = "theme_element_shipped.rs"]
+mod shipped;
+
 /// What `check --records` says of the pictures with no record: that
 /// each has one, or each that has none and that the check refuses them.
 fn unrecorded_words(files: &[&str]) -> String {
@@ -3388,9 +3437,10 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
             };
             let failing = entries.iter().any(|e| STRICT.contains(&e.class))
                 || inv.problems.iter().any(|l| mine(&l));
+            // A pose's picture has no record in a theme with no pose run.
             let unrecorded: Vec<&str> = entries
                 .iter()
-                .filter(|e| e.class == NONE)
+                .filter(|e| e.class == NONE || (e.class == POSE && !inv.pose_run))
                 .map(|e| e.file.as_str())
                 .collect();
             if *records {
@@ -3493,6 +3543,27 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
                     all_unrecorded: *all_unrecorded,
                     write: *write,
                 },
+            )
+        }
+        ElementCmd::AdoptShipped {
+            game,
+            theme,
+            why,
+            by,
+            at,
+            write,
+            src,
+            theme_dir,
+        } => {
+            let f = folders(game, theme, theme_dir.as_ref(), src.as_ref())?;
+            shipped::adopt_shipped(
+                &f,
+                &element::Kept {
+                    by: by.clone().unwrap_or_else(|| "owner".to_owned()),
+                    at: at.clone().unwrap_or_else(today),
+                    why: why.trim().to_owned(),
+                },
+                *write,
             )
         }
         ElementCmd::Keep {

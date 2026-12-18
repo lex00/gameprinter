@@ -484,6 +484,11 @@ pub const TABLE: &[Row] = &[
     // GAME/themes/NAME-src/elements, under gp_run's net like theme fit and
     // theme look cut; without it, a list only.
     r("theme element adopt", J, Write),
+    // With --write writes an adopted record with one [kept] verdict for
+    // every picture of a theme with none (GitHub issue 214), new files in
+    // GAME/themes/NAME-src/elements of the games checkout, changing none
+    // that is there; without it, a list only.
+    r("theme element adopt-shipped", J, Write),
     // With --write writes one candidate's built outputs into the theme
     // (GAME/themes/NAME/theme) and the candidate's call into the record
     // (GAME/themes/NAME-src/elements), in the games checkout: the write
