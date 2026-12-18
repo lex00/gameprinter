@@ -3,7 +3,6 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -496,11 +495,7 @@ impl Session {
         if !p.is_file() {
             return Ok(Vec::new());
         }
-        fs::read_to_string(p)?
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| serde_json::from_str(l).context("a line of talk.ndjson"))
-            .collect()
+        turns_of(&fs::read_to_string(p)?)
     }
 
     /// The agent's status line as written (`busy.json`), if any.
@@ -608,7 +603,7 @@ impl Session {
             .create(true)
             .append(true)
             .open(self.dir.join("talk.ndjson"))?;
-        writeln!(f, "{v}")?;
+        write_line(&mut f, &v)?;
         Ok(n)
     }
 
@@ -809,6 +804,32 @@ impl Session {
         )?;
         Ok(n)
     }
+}
+
+/// The turns in a talk's text. A last line with no newline that doesn't
+/// parse is one another process is still writing: it is left for the next
+/// read. GitHub's page check failed on one, `gp mechanic show` exiting 2
+/// while gp serve wrote a turn
+/// (trouble-github-s-check-web-of-gameprinter-fails-620fb4).
+fn turns_of(text: &str) -> Result<Vec<Value>> {
+    let mut turns = Vec::new();
+    for l in text.split_inclusive('\n') {
+        if l.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str(l) {
+            Ok(v) => turns.push(v),
+            Err(_) if !l.ends_with('\n') => {}
+            Err(e) => return Err(e).context("a line of talk.ndjson"),
+        }
+    }
+    Ok(turns)
+}
+
+/// Writes `v` and its newline in one write: `writeln!` of a JSON value
+/// writes it a token at a time, and a reader sees the line half there.
+fn write_line(f: &mut impl std::io::Write, v: &Value) -> std::io::Result<()> {
+    f.write_all(format!("{v}\n").as_bytes())
 }
 
 /// A session as `gp mechanic show` prints it.
@@ -1082,6 +1103,40 @@ mod tests {
         let text = show_text(&v);
         assert!(text.contains("a held jump"), "{text}");
         assert!(text.contains("[choices: ok | not now]"), "{text}");
+    }
+
+    /// A turn another process is still writing is left out of the talk, and
+    /// a whole line that doesn't parse is still an error.
+    #[test]
+    fn a_turn_half_written_is_left_for_the_next_read() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Session::create(&paths(d.path()), "test-hop", "jump", None, "ab").unwrap();
+        s.turn(json!({"by": "player", "text": "a jump"})).unwrap();
+        let f = s.dir.join("talk.ndjson");
+        let whole = fs::read_to_string(&f).unwrap();
+        fs::write(&f, format!("{whole}{{\"at_ms\":")).unwrap();
+        assert_eq!(s.turns().unwrap().len(), 1);
+        assert_eq!(s.state().unwrap()["talk"][0]["text"], "a jump");
+        fs::write(&f, format!("{{\"at_ms\":\n{whole}")).unwrap();
+        assert!(s.turns().is_err());
+    }
+
+    /// A turn goes to the talk in one write, its newline with it.
+    #[test]
+    fn a_turn_is_written_in_one_write() {
+        struct Writes(Vec<Vec<u8>>);
+        impl std::io::Write for Writes {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.push(b.to_vec());
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut w = Writes(Vec::new());
+        write_line(&mut w, &json!({"by": "player", "n": 1})).unwrap();
+        assert_eq!(w.0, [b"{\"by\":\"player\",\"n\":1}\n".to_vec()]);
     }
 
     /// A session whose clips folder is gone (one made from a row, or
