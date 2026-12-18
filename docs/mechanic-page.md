@@ -968,7 +968,9 @@ it. A question asks only what the person can see (GitHub issue 199): it
 names the clip (and its frames) or the picture that shows it, and one
 about the work (a gate, a lock, a worktree, a patch, how a clip starts,
 RAM) is refused, so it stays the agent's or a check's to decide; such a
-turn in the talk doesn't set the row asking. LATER puts a question off: it
+turn in the talk doesn't set the row asking. One of these raised before
+the check, and one whose row lost its clip, is closed when `api/asks`
+brings the quest logs in step. LATER puts a question off: it
 leaves the list for the folded LATER (N) at its foot, with ASK ME NOW to
 bring it back, and stays its row's until the row moves on (`POST
 api/asks/ID` with `later` or `now`; `gp mechanic queue GAME ROW --later`

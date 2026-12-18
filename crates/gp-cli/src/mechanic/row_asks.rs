@@ -125,8 +125,11 @@ pub(crate) fn after_turn(home: &Path, game: &str, r: &Value, by_player: bool, wo
 }
 
 /// Keeps one row's question in step with the row: a row asking with a
-/// clip and words has its question; a row no longer asking has none
-/// waiting. Returns the question waiting, if any.
+/// clip and words has its question; a row no longer asking, or with
+/// nothing left to look at, has none waiting; and a question about the
+/// work (one raised before such questions were refused, GitHub issue 199:
+/// how a clip starts, a gate, a lock) is closed, for the agent or a check
+/// to decide. Returns the question waiting, if any.
 pub(crate) fn sync_row(home: &Path, game: &str, r: &Value) -> Option<Value> {
     let row = r["mechanic"].as_str()?;
     if r["status"] != json!("asking you") {
@@ -134,9 +137,19 @@ pub(crate) fn sync_row(home: &Path, game: &str, r: &Value) -> Option<Value> {
         return None;
     }
     if !asks_with_look(r) {
+        question::close_row(home, game, row, "the row has nothing to look at");
         return None;
     }
     match question::of_row(home, game, row) {
+        Some(a) if a["says"].as_str().and_then(question::invisible).is_some() => {
+            question::close_row(
+                home,
+                game,
+                row,
+                "it asks about the work, which the person can't see: the agent or a check decides it",
+            );
+            None
+        }
         Some(a) => Some(a),
         None => raise(home, game, r, None).ok().filter(question::waits),
     }
@@ -265,5 +278,35 @@ mod tests {
         after_turn(home, "moss-hop", &r, true, "it lands short");
         assert!(question::waiting(home).is_empty());
         assert_eq!(question::all(home)[0]["words"], "it lands short");
+    }
+
+    /// GitHub issue 199: a question about the work already on file (how a
+    /// clip starts) is closed and not raised again, and a row whose clip
+    /// was taken off has no question waiting.
+    #[test]
+    fn questions_about_the_work_are_gone() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        // As a gp before the check wrote it.
+        let dir = gp_mcp::asks::dir(home);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("1-q-old.json"),
+            json!({"format": "gp-card 1", "id": "1-q-old", "of": "question", "game": "moss-hop",
+                "row": "moss-hop/hop", "says": "Should the clip start at frame 40?",
+                "look": {"clip": {"n": 1}}, "made_ms": 1, "state": "open"})
+            .to_string(),
+        )
+        .unwrap();
+        write_rows(
+            home,
+            "moss-hop",
+            json!([{"mechanic": "hop", "status": "asking you",
+                "plain": "Should the clip start at frame 40?", "clip": {"n": 1}},
+                {"mechanic": "fall", "status": "asking you", "plain": "Does it fall?"}]),
+        );
+        sync(home, "moss-hop");
+        assert!(question::waiting(home).is_empty());
+        assert_eq!(question::all(home)[0]["state"], "closed");
     }
 }
