@@ -36,7 +36,8 @@ pub enum SceneCmd {
     /// counter and the load that set its length), the object slots it
     /// writes by the state mapping's `[slots]`, and where each value comes
     /// from, by address. Prints the draft as `scenes.NAME` for model.toml
-    /// and writes nothing. An arcade romset only for now
+    /// and writes nothing. An arcade romset's main CPU or an iNES ROM's
+    /// 6502
     Find(FindArgs),
     /// Hold a model's scene to a clip of the original: each step's frame
     /// in the original (the first run of the instruction its `pc` names,
@@ -49,7 +50,7 @@ pub enum SceneCmd {
 
 #[derive(Args, Debug)]
 pub struct FindArgs {
-    /// The arcade romset (a MAME zip).
+    /// The ROM: an arcade romset (a MAME zip) or an iNES image.
     pub rom: PathBuf,
     /// The clip set (clips.toml, or a game's corpus.toml) holding the clip.
     #[arg(long = "clips", visible_alias = "clip", value_name = "SET")]
@@ -948,20 +949,28 @@ pub(crate) fn z80_runs(
     out
 }
 
+/// A reader of the memory as the frame before a scene's window left it.
+pub(crate) type Peek = Box<dyn Fn(u16) -> u8>;
+
 /// The window `first..=last` of one clip's input as a [`Trace`] of the
 /// program the ROM runs, from `before` frames before the window: an
-/// arcade romset's main CPU.
+/// arcade romset's main CPU (a MAME zip) or an iNES ROM's 6502
+/// ([`crate::scene_nes`]). With it, the memory as the window starts.
 pub(crate) fn trace_of(
     rom: &[u8],
-    inputs: &[gp_evidence::input_log::InputFrame],
+    clip: &crate::reach::ClipInput,
     window: (u64, u64),
     before: u64,
-) -> Result<Trace> {
+) -> Result<(Trace, Peek)> {
     if gp_arcade::romset::looks_like_zip(rom) {
         let set = gp_arcade::Romset::from_zip(rom)?;
-        return Ok(z80_trace(&set, inputs, window, before)?.0);
+        let (trace, board) = z80_trace(&set, &clip.inputs, window, before)?;
+        return Ok((trace, Box::new(move |a| board.peek(a))));
     }
-    bail!("an iNES ROM's scenes aren't read yet; give an arcade romset (a MAME zip)")
+    if gp_nes::harvest::ines_prg(rom).is_some() {
+        return crate::scene_nes::nes_trace(rom, clip.power_on, &clip.inputs, window, before);
+    }
+    bail!("the ROM is neither an arcade romset (a MAME zip) nor an iNES image")
 }
 
 /// The window `first..=last` of one clip's input on an arcade board, as a
@@ -1052,12 +1061,6 @@ fn z80_trace(
 
 fn find_cmd(a: &FindArgs, paths: &Paths) -> Result<Outcome> {
     let rom = std::fs::read(&a.rom).with_context(|| format!("reading {}", a.rom.display()))?;
-    if !gp_arcade::romset::looks_like_zip(&rom) {
-        bail!(
-            "gp scene find reads an arcade romset (a MAME zip) for now; an iNES ROM's scenes aren't read yet"
-        );
-    }
-    let set = gp_arcade::Romset::from_zip(&rom)?;
     if a.clips.is_empty() {
         bail!("give --clips SET, the clip set holding the clip");
     }
@@ -1098,11 +1101,11 @@ fn find_cmd(a: &FindArgs, paths: &Paths) -> Result<Outcome> {
                 .with_context(|| format!("--routine {r} isn't an address"))
         })
         .transpose()?;
-    let (trace, start) = z80_trace(&set, &clip.inputs, (w.first, last), a.before)?;
+    let (trace, start) = trace_of(&rom, &clip, (w.first, last), a.before)?;
     let found = find(&trace, routine, &fields)?;
     let entities: BTreeMap<u16, String> = ids
         .iter()
-        .filter_map(|(slot, at, kinds)| kinds.get(&start.peek(*at)).map(|e| (*slot, e.clone())))
+        .filter_map(|(slot, at, kinds)| kinds.get(&start(*at)).map(|e| (*slot, e.clone())))
         .collect();
     let frames = format!("{}..={last}", w.first);
     let while_state = a.while_state.as_deref().unwrap_or("MACHINE.STATE");

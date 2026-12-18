@@ -242,7 +242,7 @@ pub(crate) fn check_cmd(a: &CheckArgs, paths: &Paths) -> Result<Outcome> {
             a.frames
         );
     }
-    let trace = crate::scene_find::trace_of(&rom, &clip.inputs, (w.first, last), 0)?;
+    let (trace, _) = crate::scene_find::trace_of(&rom, &clip, (w.first, last), 0)?;
     let pcs: Vec<u16> = steps.iter().map(|s| s.0).collect();
     let original = original_frames(&trace, &pcs);
 

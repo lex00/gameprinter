@@ -174,6 +174,7 @@ mod scenario_refine;
 mod scenarios_cmd;
 mod scene_check;
 mod scene_find;
+mod scene_nes;
 mod schemas;
 mod scoreboard;
 mod scorecard;
