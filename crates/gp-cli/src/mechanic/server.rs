@@ -2659,6 +2659,12 @@ fn poses_route(
                 None => Response::error(404, &format!("{cell} has no picture to cut a hint from")),
             }
         }
+        // A later part of the address that reaches a path is held to a rule
+        // of what it may be (GitHub issue 284): a tag is a cell's name, and
+        // `pose_CELL`'s CELL one too.
+        ("GET" | "HEAD", [_, "ref", tag]) if !ref_tag_ok(tag) => {
+            Response::error(400, &format!("{tag:?} is no reference's tag"))
+        }
         ("GET" | "HEAD", [cell, "ref", tag]) => match pose_ref(&run, cell, tag) {
             Some(b) => Response::bytes("image/png", b),
             None => Response::error(404, &format!("{cell} sends no picture @{tag}")),
@@ -2691,7 +2697,7 @@ fn poses_route(
         // (GitHub issue 181), by the sha256 its `raw` setting names.
         ("GET" | "HEAD", [cell, "raw", file]) if file.ends_with(".png") => {
             let sha = file.trim_end_matches(".png");
-            if sha.is_empty() || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if !hex_name(sha) {
                 return Response::error(400, "a raw picture is named by its sha256");
             }
             match fs::read(crate::theme_snap::raw_path(&run, cell, sha)) {
@@ -2701,6 +2707,9 @@ fn poses_route(
         }
         ("GET" | "HEAD", [cell, file]) if file.ends_with(".png") => {
             let sha = file.trim_end_matches(".png");
+            if !hex_name(sha) {
+                return Response::error(400, "a candidate is named by its sha256");
+            }
             match fs::read(pose::picture(&run, cell, sha)) {
                 Ok(b) => Response::bytes("image/png", b),
                 Err(_) => Response::error(404, &format!("{cell} has no candidate {sha}")),
@@ -2708,6 +2717,19 @@ fn poses_route(
         }
         _ => Response::error(404, "no such pose route"),
     }
+}
+
+/// Whether a pose address's reference tag may reach a path: a cell's name
+/// (letters, digits, `.`, `-`, `_`), and for `pose_CELL` a cell's name
+/// after `pose_` too, so `pose_..` reads nothing above `poses/`.
+fn ref_tag_ok(tag: &str) -> bool {
+    gp_mcp::pose::cell_ok(tag) && tag.strip_prefix("pose_").is_none_or(gp_mcp::pose::cell_ok)
+}
+
+/// Whether a candidate's or a raw picture's name in a pose address is a
+/// sha256 or the start of one: hex digits only.
+fn hex_name(sha: &str) -> bool {
+    !sha.is_empty() && sha.len() <= 64 && sha.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// One of the pose editor's hand changes (GitHub issue 142), as the `gp
@@ -10315,7 +10337,29 @@ pub(crate) mod tests {
             assert!(b.contains("is no cell's name"), "{rest}: {b}");
         }
         assert_eq!(ask("/R01").0, 200);
-        assert_ne!(ask("/R01/X.png").0, 400);
+        assert_ne!(ask(&format!("/R01/{}.png", "a".repeat(64))).0, 400);
+        // Each later part that reaches a path, held to its rule.
+        fs::create_dir_all(run.join("pieces")).unwrap();
+        fs::write(run.join("original.png"), b"above poses").unwrap();
+        for (rest, says) in [
+            ("/R01/ref/pose_..", "is no reference's tag"),
+            ("/R01/ref/pose_.", "is no reference's tag"),
+            ("/R01/ref/..", "is no reference's tag"),
+            ("/R01/ref/.x", "is no reference's tag"),
+            ("/R01/X.png", "named by its sha256"),
+            ("/R01/...png", "named by its sha256"),
+            ("/R01/raw/...png", "named by its sha256"),
+        ] {
+            let (st, b) = ask(rest);
+            assert_eq!(st, 400, "{rest}: {b}");
+            assert!(b.contains(says), "{rest}: {b}");
+        }
+        assert_eq!(
+            ask("/R01/ref/pose_R02").0,
+            404,
+            "a cell's tag is looked for"
+        );
+        assert_eq!(ask("/R01/ref/orig").0, 404);
         assert!(gp_mcp::pose::cell_ok("FL01") && gp_mcp::pose::cell_ok("r-1.b_2"));
         assert!(!gp_mcp::pose::cell_ok("") && !gp_mcp::pose::cell_ok(".."));
     }
