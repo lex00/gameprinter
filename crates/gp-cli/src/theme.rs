@@ -537,6 +537,15 @@ pub enum ThemeCmd {
         #[command(subcommand)]
         cmd: crate::theme_verdict::VerdictCmd,
     },
+    /// The graded checks of a model-made candidate (GitHub issue 123):
+    /// pixel size against the approved picture and the theme, parts added
+    /// outside the approved picture's and the original's silhouettes, and
+    /// the distance from the approved colours; and each check's agreement
+    /// with the person's verdicts. Reads pictures only, no call.
+    Grade {
+        #[command(subcommand)]
+        cmd: crate::theme_grade::GradeCmd,
+    },
     /// The records of a theme's pictures that are not a pose's
     /// (docs/theme-kit.md, "Elements"): which pictures have one, one
     /// record, a record for a picture kept as it ships, and the decision
@@ -1058,6 +1067,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
         ThemeCmd::Migrate(args) => crate::theme_migrate::migrate(args, paths),
         ThemeCmd::Formats(args) => crate::theme_migrate::formats(args, paths),
         ThemeCmd::Verdict { cmd } => crate::theme_verdict::run(cmd, paths),
+        ThemeCmd::Grade { cmd } => crate::theme_grade::run(cmd, paths),
         ThemeCmd::Element { cmd } => crate::theme_element::run(cmd, paths),
         ThemeCmd::Actor { cmd } => crate::theme_actor::run(cmd, paths),
         ThemeCmd::Build(args) => crate::theme_build::run(args, paths),

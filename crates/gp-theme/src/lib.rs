@@ -14,6 +14,7 @@
 pub mod color;
 pub mod compose;
 pub mod format;
+pub mod grade;
 pub mod paint;
 pub mod particles;
 pub mod pix;

@@ -1446,6 +1446,16 @@ The pending list then shows the pose as `taken_off` ("ITS APPROVAL WAS TAKEN OFF
 
 A pose approved again after its approval was taken off, by the pose editor's APPROVE or `gp theme pose approve`, which keep no verdict line, is not waiting any more, and the strip and `--verdicts` list it as approved again, with the taking off it undid: "W02 R15 approved again, after its approval was taken off in chat 2026-12-09 01:41 UTC: "WHY" 2026-12-09 01:42 UTC, entered and landed in the games checkout" (`taken_off_before` in the JSON). Last Call's W02 and W03 on 2026-12-08 were taken off at 18:41 and approved again in the pose editor a minute later; the list showed them nowhere, so the owner's why was out of sight. It is listed until it is landed, and a day after. The tests are in `theme_pose_unapprove::tests`, `theme_pending::tests::an_approval_taken_off_is_sent_back_with_no_approve` and mechanic/pending.test.mjs.
 
+### Graded checks of a candidate
+
+An outline's overlap passed two remakes the owner refused (GitHub issue 123): one drawn in coarser pixels, rated better than the approved picture, and one with a large hook added in his hand. `gp theme grade` grades a model-made candidate on what the overlap hides (`gp_theme::grade`):
+
+- pixel size: the block size its colour edges keep to, as a share of the figure's height, against the approved picture's and the theme's pixel (`pixel_scale` of theme.toml);
+- added parts: its solid pixels outside the approved picture's and the original's silhouettes, grown by 2% of the figure, as connected parts; the largest part's share of the figure;
+- palette: how far its colours are from the approved picture's.
+
+`gp theme grade pose GAME THEME CELL [SHA...]` grades a pose's candidates against its approved picture and its original, before they go on the owner's sheet; `--write` keeps each refusal as a verdict of the check (`by: "check:pixel-size"`, docs/formats/verdict.md). `gp theme grade files CANDIDATE --approved FILE --original FILE` grades pictures named. `gp theme grade report GAME THEME` reads the person's verdicts on poses' candidates and prints each check's agreement with them, at its default threshold and at the one the verdicts set. By the owner's rule, an exact recipe is always accepted, a model-made picture only on graded checks, and never as a look anchor.
+
 ### Prompts in layers
 
 A theme's poses share most of their words: the style, the character's description, the sentence about each reference. Kept whole in every pose's record, those words drift apart one edit at a time. In layers each shared part is kept once, and a pose's prompt is composed from them when its call is made (`gp_mcp::layers`, GitHub issue 95).

@@ -585,6 +585,12 @@ pub const TABLE: &[Row] = &[
     // and writes nothing.
     r("theme formats", J, Read),
     r("theme generate", J, Rule::Ask(Ask::Spend, DRY_RUN)),
+    // Reads pictures and a theme's records and grades candidates (GitHub
+    // issue 123); no call, no picture written. `pose --write` adds the
+    // checks' refusals as verdict lines to THEME-src/verdicts.jsonl.
+    r("theme grade files", J, Read),
+    r("theme grade pose", J, Write),
+    r("theme grade report", J, Read),
     r("theme kit", J, Write),
     r("theme list", O, Read),
     r("theme look check", J, Read),
