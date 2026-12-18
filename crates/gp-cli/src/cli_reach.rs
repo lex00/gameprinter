@@ -582,6 +582,11 @@ pub(crate) const REACH: &[Reach] = &[
     ),
     r("package passed", Games, "games:justfile"),
     r("package scan", Gp, "crates/gp-cli/src/attest.rs"),
+    r(
+        "package check-sources",
+        Gp,
+        "crates/gp-cli/src/package/sources.rs",
+    ),
     r("template extract", Gp, "crates/gp-cli/src/level_edit.rs"),
     r("template pack", Doc, "docs/formats/theme.md"),
     r("template font", Doc, "docs/formats/board-art.md"),

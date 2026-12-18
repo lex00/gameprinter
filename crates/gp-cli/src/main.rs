@@ -1507,6 +1507,21 @@ enum PackageCmd {
         #[arg(long)]
         game_roms: bool,
     },
+    /// Name every copied fact of a package folder that disagrees with its
+    /// source (docs/formats/sources.md): the file, the key, both values
+    /// and which one is the source. A ROM set's hash comes from roms.toml,
+    /// an asset map's hash from the map itself, the corpus's version from
+    /// corpus.toml, and a package's name and title from package.toml. gp
+    /// package scan fails on them too. Exits 1 when one disagrees. Without
+    /// --write it writes nothing and says what it would rewrite.
+    /// Example: gp package check-sources rooftop --write
+    CheckSources {
+        dir: PathBuf,
+        /// Rewrite each copy from its source, its value on its own line
+        /// and nothing else of the file. Example: --write
+        #[arg(long)]
+        write: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2094,8 +2109,10 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
                 if *need_roms {
                     package::scan::need_roms(&mut o);
                 }
+                package::sources::add_to_scan(dir, &mut o)?;
                 Ok(o)
             }
+            PackageCmd::CheckSources { dir, write } => package::sources::check_cmd(dir, *write),
         },
         Cmd::Registry { cmd } => registry::run(cmd),
         Cmd::Search(a) => index_cmd::search_cmd(a, &gp_evidence::Paths::from_env()?),

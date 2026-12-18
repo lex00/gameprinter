@@ -21,6 +21,7 @@ crates/gp-cli/src/loop_hook.rs
 crates/gp-cli/src/mcp_keeps_up.rs
 crates/gp-cli/src/mechanic/server.rs
 crates/gp-cli/src/package/changed.rs
+crates/gp-cli/src/package/sources.rs
 crates/gp-cli/src/registry_submit.rs
 crates/gp-cli/src/replay.rs
 crates/gp-cli/src/repo_checks.rs

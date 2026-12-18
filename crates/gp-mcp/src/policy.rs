@@ -318,6 +318,8 @@ pub const WRITES_WITH: &[(&str, &[&str])] = &[
     ("theme picture mark", &["write"]),
     ("theme picture nudge", &["write"]),
     ("theme picture upload", &["write"]),
+    // Without --write it names the copies that disagree and writes nothing.
+    ("package check-sources", &["write"]),
 ];
 
 /// Whether a call of `path` writes nothing by its flags: it gives a flag
@@ -430,6 +432,9 @@ pub const TABLE: &[Row] = &[
     // repo's just check-all, which runs outside the loop.
     r("package passed", D, Read),
     r("package scan", J, Read),
+    // Rewrites a package folder's copies from their sources with --write
+    // (WRITES_WITH); without it a read.
+    r("package check-sources", J, Write),
     // A page of one's own (crates/gp-cli/src/page_cmd.rs): build writes
     // the folder it is given; deploy uploads it to the person's Cloudflare
     // account, public at once.

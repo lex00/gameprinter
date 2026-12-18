@@ -12,6 +12,7 @@ use crate::Outcome;
 
 pub mod changed;
 pub mod scan;
+pub mod sources;
 
 /// One `[[rom.entry]]` of package.toml.
 pub struct RomEntry {
