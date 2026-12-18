@@ -692,72 +692,68 @@ pub(crate) struct JourneyStep {
     pub state: &'static str,
 }
 
-pub(crate) const THEME_STEPS: [(&str, Who); 6] = [
-    ("Pick the game and a style", Who::Person),
-    ("Make the pictures", Who::Agent),
-    ("The look check", Who::Tools),
-    ("See it in the game", Who::Person),
-    ("Change pictures", Who::Person),
-    ("Share it", Who::Person),
-];
-
-pub(crate) const NEW_STEPS: [(&str, Who); 6] = [
-    ("Start from nothing or a template", Who::Person),
-    ("Name it", Who::Person),
-    ("See it play", Who::Tools),
-    ("Change a stage", Who::Person),
-    ("Give it a look", Who::Person),
-    ("Play and share", Who::Person),
-];
-
-/// The step a theme is at, 1 to 6.
-pub(crate) fn theme_stage(f: &ThemeFacts) -> u8 {
+/// The step a theme is at, by its key in gp_mcp::ladders::THEME_COPY.
+pub(crate) fn theme_stage(f: &ThemeFacts) -> &'static str {
     if f.from.is_none() || f.style.is_none() {
-        return 1;
+        return "style";
     }
     if f.pictures == 0 {
-        return 2;
+        return "pictures";
     }
     let checked = f.check.as_ref().filter(|c| c.at_ms >= f.changed_ms);
     match checked {
-        None => 3,
-        Some(c) if c.problems > 0 => 3,
+        None => "check",
+        Some(c) if c.problems > 0 => "check",
         Some(c) => {
             if f.played_ms.is_none_or(|p| p < c.at_ms) {
-                4
+                "see"
             } else if !f.done.iter().any(|d| d == "pictures") {
-                5
+                "change"
             } else {
-                6
+                "share"
             }
         }
     }
 }
 
-/// The step a new game is at, 3 to 6 (a copy has passed 1 and 2).
-pub(crate) fn new_stage(f: &NewFacts) -> u8 {
+/// The step a new game is at, by its key in gp_mcp::ladders::NEW: a copy
+/// has passed the first two.
+pub(crate) fn new_stage(f: &NewFacts) -> &'static str {
     if !f.assets || f.built_ms.is_none() {
-        return 3;
+        return "see_play";
     }
     if !f.done.iter().any(|d| d == "stage") {
-        return 4;
+        return "change_stage";
     }
     if !f.done.iter().any(|d| d == "look") {
-        return 5;
+        return "give_look";
     }
-    6
+    "share"
 }
 
-fn steps_of(list: &[(&'static str, Who); 6], prefix: char, at: u8) -> Vec<JourneyStep> {
-    list.iter()
+/// A ladder's turn as a step's.
+pub(crate) fn who_of(t: gp_mcp::ladders::Turn) -> Who {
+    match t {
+        gp_mcp::ladders::Turn::Tools => Who::Tools,
+        gp_mcp::ladders::Turn::Agent => Who::Agent,
+        gp_mcp::ladders::Turn::Person => Who::Person,
+    }
+}
+
+/// A copy's ladder (gp_mcp::ladders) as the page lists its steps, with
+/// the step of key `at` now.
+fn steps_of(l: &gp_mcp::ladders::Ladder, at: &str) -> Vec<JourneyStep> {
+    let at = l.place(at) as u8;
+    l.rungs
+        .iter()
         .enumerate()
-        .map(|(i, (name, who))| {
+        .map(|(i, r)| {
             let n = i as u8 + 1;
             JourneyStep {
                 n,
-                id: format!("{prefix}{n}"),
-                name,
-                who: *who,
+                id: r.key.to_owned(),
+                name: r.name,
+                who: who_of(r.who),
                 state: match n.cmp(&at) {
                     std::cmp::Ordering::Less => "done",
                     std::cmp::Ordering::Equal => "now",
@@ -782,7 +778,7 @@ fn make_pictures_cli(dir: &impl std::fmt::Display, g: &str) -> String {
     )
 }
 
-fn theme_answer(f: &ThemeFacts) -> (u8, String, Vec<Step>) {
+fn theme_answer(f: &ThemeFacts) -> (&'static str, String, Vec<Step>) {
     let n = theme_stage(f);
     let t = &f.title;
     let game = f.from.as_ref().map_or("its game", |g| g.title.as_str());
@@ -794,16 +790,18 @@ fn theme_answer(f: &ThemeFacts) -> (u8, String, Vec<Step>) {
         .unwrap_or_else(|| "GAME".into());
     let mut steps = Vec::new();
     let stands = match n {
-        1 if f.from.is_none() => format!("Your theme {t} doesn't say which game it is for yet."),
-        1 => format!("Your theme {t} is for {game}. It needs a style in a few words."),
-        2 => format!(
+        "style" if f.from.is_none() => {
+            format!("Your theme {t} doesn't say which game it is for yet.")
+        }
+        "style" => format!("Your theme {t} is for {game}. It needs a style in a few words."),
+        "pictures" => format!(
             "Your theme {t} for {game} has no pictures yet{}.",
             f.style
                 .as_ref()
                 .map(|s| format!(" (the style: {s})"))
                 .unwrap_or_default()
         ),
-        3 => match &f.check {
+        "check" => match &f.check {
             Some(c) if c.at_ms >= f.changed_ms && c.problems > 0 => format!(
                 "The look check found {} in {t}, and {}.",
                 n_of(c.problems, "problem", "problems"),
@@ -815,23 +813,23 @@ fn theme_answer(f: &ThemeFacts) -> (u8, String, Vec<Step>) {
                 n_of(f.pictures, "picture", "pictures")
             ),
         },
-        4 => format!("{t} passes the look check. You haven't seen it in the game since."),
-        5 => format!("{t} plays in {game} on this computer."),
+        "see" => format!("{t} passes the look check. You haven't seen it in the game since."),
+        "change" => format!("{t} plays in {game} on this computer."),
         _ => format!("{t} is ready to share."),
     };
     match n {
-        1 if f.from.is_none() => steps.push(
+        "style" if f.from.is_none() => steps.push(
             step(Who::Person, "Tell your agent which game this theme is for.")
                 .page("the theme's first step"),
         ),
-        1 => steps.push(
+        "style" => steps.push(
             step(
                 Who::Person,
                 "Say the style in a few words, like \"paper cutouts\" or \"night time, neon\". Type it on this page or tell your agent.",
             )
             .page("the style box on the theme's first step"),
         ),
-        2 => {
+        "pictures" => {
             steps.push(
                 step(
                     Who::Agent,
@@ -842,7 +840,7 @@ fn theme_answer(f: &ThemeFacts) -> (u8, String, Vec<Step>) {
                 .cli(make_pictures_cli(&dir, &g)),
             );
         }
-        3 => match f.check.as_ref().filter(|c| c.at_ms >= f.changed_ms) {
+        "check" => match f.check.as_ref().filter(|c| c.at_ms >= f.changed_ms) {
             Some(c) if c.all_to_draw => steps.push(
                 step(
                     Who::Agent,
@@ -873,7 +871,7 @@ fn theme_answer(f: &ThemeFacts) -> (u8, String, Vec<Step>) {
                 .act(start("look-check")),
             ),
         },
-        4 => steps.push(
+        "see" => steps.push(
             step(
                 Who::Person,
                 "Press SEE IT IN THE GAME. It opens the game's screen with your theme picked: the model alone, in your theme, for you to play, or beside the original. Play every stage.",
@@ -882,7 +880,7 @@ fn theme_answer(f: &ThemeFacts) -> (u8, String, Vec<Step>) {
             .cli(format!("gp theme look play {dir} --game {g} --background"))
             .act(start("look-play")),
         ),
-        5 => {
+        "change" => {
             steps.push(
                 step(
                     Who::Person,
@@ -911,7 +909,7 @@ fn theme_answer(f: &ThemeFacts) -> (u8, String, Vec<Step>) {
     (n, stands, steps)
 }
 
-fn new_answer(f: &NewFacts) -> (u8, String, Vec<Step>) {
+fn new_answer(f: &NewFacts) -> (&'static str, String, Vec<Step>) {
     let n = new_stage(f);
     let name = &f.name;
     let from = f.from.as_ref().map_or("a template", |t| t.title.as_str());
@@ -924,13 +922,13 @@ fn new_answer(f: &NewFacts) -> (u8, String, Vec<Step>) {
     };
     let mut steps = Vec::new();
     let stands = match n {
-        3 if !f.assets => {
+        "see_play" if !f.assets => {
             format!("{is}. Its pictures and levels aren't ready yet.")
         }
-        3 => {
+        "see_play" => {
             format!("{is}. It hasn't been built to play in a browser yet.")
         }
-        4 => match &f.verify {
+        "change_stage" => match &f.verify {
             Some((at, false, _)) if *at >= f.edited_ms => {
                 format!(
                     "{name} plays in your browser. The stage check found a problem after your last change."
@@ -945,10 +943,10 @@ fn new_answer(f: &NewFacts) -> (u8, String, Vec<Step>) {
             ),
             _ => format!("{name} plays in your browser, the same as {from}."),
         },
-        5 if f.themes.is_empty() => {
+        "give_look" if f.themes.is_empty() => {
             format!("{name}'s stage is how you want it. It has no look of its own yet.")
         }
-        5 => format!("{name} has a theme on the way: {}.", f.themes.join(", ")),
+        "give_look" => format!("{name} has a theme on the way: {}.", f.themes.join(", ")),
         _ => format!(
             "{name} is made: a stage of yours{}.",
             if f.themes.is_empty() {
@@ -960,14 +958,14 @@ fn new_answer(f: &NewFacts) -> (u8, String, Vec<Step>) {
     };
     let built_old = f.built_ms.is_some_and(|b| b < f.changed_ms);
     match n {
-        3 if !f.assets => steps.push(
+        "see_play" if !f.assets => steps.push(
             step(
                 Who::Agent,
                 format!("Your agent can get {name}'s pictures and levels ready: they are made from your own copy of the original game, or built for a game made here."),
             )
             .cli(format!("gp template build {} (a game made here), or gp assets lift ROM", f.dir.display())),
         ),
-        3 => steps.push(
+        "see_play" => steps.push(
             step(
                 Who::Tools,
                 "Press BUILD IT TO PLAY. The tools build your game to play in this browser. It takes a few minutes the first time.",
@@ -975,7 +973,7 @@ fn new_answer(f: &NewFacts) -> (u8, String, Vec<Step>) {
             .page("BUILD IT TO PLAY")
             .act(start("build")),
         ),
-        4 => {
+        "change_stage" => {
             match &f.verify {
                 Some((at, false, said)) if *at >= f.edited_ms && f.edits > 0 => steps.push(
                     step(
@@ -1012,7 +1010,7 @@ fn new_answer(f: &NewFacts) -> (u8, String, Vec<Step>) {
                 .cli(format!("gp level show {name}; gp level edit {name} --op ...; gp level undo {name}")),
             );
         }
-        5 => steps.push(
+        "give_look" => steps.push(
             step(
                 Who::Person,
                 if f.themes.is_empty() && empty {
@@ -1035,7 +1033,7 @@ fn new_answer(f: &NewFacts) -> (u8, String, Vec<Step>) {
             .act(start("share")),
         ),
     }
-    if built_old && n > 3 {
+    if built_old && n != "see_play" {
         steps.push(
             step(
                 Who::Tools,
@@ -1054,10 +1052,13 @@ fn n_of(n: u64, one: &str, many: &str) -> String {
 
 /// The answer for a copy, from its facts alone.
 pub(crate) fn answer(facts: &Facts, ar: &Around) -> Answer {
-    let (journey, subject, (n, stands, mut steps), list, prefix) = match facts {
-        Facts::Theme(f) => ("theme", f.name.clone(), theme_answer(f), &THEME_STEPS, 'T'),
-        Facts::New(f) => ("new", f.name.clone(), new_answer(f), &NEW_STEPS, 'N'),
+    use gp_mcp::ladders::{NEW, THEME_COPY};
+    let (subject, (key, stands, mut steps), list) = match facts {
+        Facts::Theme(f) => (f.name.clone(), theme_answer(f), &THEME_COPY),
+        Facts::New(f) => (f.name.clone(), new_answer(f), &NEW),
     };
+    let journey = list.kind;
+    let (n, rung) = list.at(key).expect("a copy's step is a rung of its ladder");
     let mut waits = Vec::new();
     let mut first: Vec<Step> = Vec::new();
     for a in &ar.asks {
@@ -1134,10 +1135,10 @@ pub(crate) fn answer(facts: &Facts, ar: &Around) -> Answer {
         journey,
         subject: Some(subject),
         stage: StageId {
-            id: format!("{prefix}{n}"),
-            n,
-            of: 6,
-            name: list[n as usize - 1].0,
+            id: rung.key.to_owned(),
+            n: n as u8,
+            of: list.rungs.len() as u8,
+            name: rung.name,
         },
         stands,
         next,
@@ -1150,7 +1151,7 @@ pub(crate) fn answer(facts: &Facts, ar: &Around) -> Answer {
         changes: 0,
         page_changes: 0,
         facts: facts_v,
-        steps: steps_of(list, prefix, n),
+        steps: steps_of(list, key),
         copies: Vec::new(),
     }
 }

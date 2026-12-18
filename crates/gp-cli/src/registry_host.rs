@@ -149,6 +149,12 @@ fn gather(a: &HostArgs) -> Result<Facts> {
     Ok(f)
 }
 
+/// A step's name, by its key: the host ladder's
+/// (gp_mcp::ladders::HOST), which holds the road's steps and their order.
+fn host_step(key: &str) -> &'static str {
+    gp_mcp::ladders::HOST.rung(key).name
+}
+
 /// One step of the road.
 struct Step {
     name: &'static str,
@@ -214,7 +220,7 @@ pub fn host(a: &HostArgs) -> Result<Outcome> {
 
     let steps = [
         Step {
-            name: "Make a repo for your registry",
+            name: host_step("repo"),
             who: "person",
             done: Some(f.git && f.github.is_some()),
             says: match (&f.dir, f.git, &f.origin) {
@@ -228,7 +234,7 @@ pub fn host(a: &HostArgs) -> Result<Outcome> {
             asks_first: true,
         },
         Step {
-            name: "Make it a registry",
+            name: host_step("registry"),
             who: "agent",
             done: Some(f.registry),
             says: if f.registry {
@@ -240,7 +246,7 @@ pub fn host(a: &HostArgs) -> Result<Outcome> {
             asks_first: true,
         },
         Step {
-            name: "Grant your namespace",
+            name: host_step("namespace"),
             who: "agent",
             done: Some(match &ns {
                 Some(n) => f.granted.contains(n),
@@ -255,7 +261,7 @@ pub fn host(a: &HostArgs) -> Result<Outcome> {
             asks_first: true,
         },
         Step {
-            name: "Publish your theme",
+            name: host_step("publish"),
             who: "agent",
             done: Some(theme_listed),
             says: if theme_listed {
@@ -270,7 +276,7 @@ pub fn host(a: &HostArgs) -> Result<Outcome> {
             asks_first: true,
         },
         Step {
-            name: "Check it from outside",
+            name: host_step("check"),
             who: "agent",
             done: None,
             says: if f.head.is_some() && !pushed && f.remote_asked {
@@ -282,7 +288,7 @@ pub fn host(a: &HostArgs) -> Result<Outcome> {
             asks_first: false,
         },
         Step {
-            name: "Share the link",
+            name: host_step("share"),
             who: "person",
             done: None,
             says: format!(
@@ -292,7 +298,7 @@ pub fn host(a: &HostArgs) -> Result<Outcome> {
             asks_first: false,
         },
         Step {
-            name: "A page of your own (if you want one)",
+            name: host_step("page"),
             who: "person",
             done: None,
             says: format!(
@@ -307,6 +313,13 @@ pub fn host(a: &HostArgs) -> Result<Outcome> {
             asks_first: true,
         },
     ];
+    // The road is the host ladder's, in its order.
+    debug_assert!(
+        steps
+            .iter()
+            .map(|s| s.name)
+            .eq(gp_mcp::ladders::HOST.rungs.iter().map(|r| r.name))
+    );
     let now = steps
         .iter()
         .position(|s| s.done == Some(false))

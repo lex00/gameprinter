@@ -20,31 +20,14 @@ use serde::Deserialize;
 use crate::ladder::{Ladder, Next, Stage, Who};
 
 /// The ladder's kind, and its steps' journey in the loop.
-pub const KIND: &str = "rom theme";
+pub const KIND: &str = gp_mcp::ladders::ROM_THEME.kind;
 
-/// The stages, in order: key and name.
-const STAGES: [(&str, &str); 12] = [
-    ("catalogue", "Catalogue"),
-    ("look", "Look"),
-    // Actors (GitHub issue 169): the key stays `characters` until the
-    // stage counts actors in place of characters.
-    ("characters", "Actors"),
-    ("recipes", "Recipes"),
-    ("items", "Items"),
-    ("blocks", "Building blocks"),
-    ("stale", "Stale"),
-    ("rebuilds", "Rebuilds"),
-    ("sound", "Sound"),
-    ("in_game", "In the game"),
-    ("played", "Played"),
-    ("published", "Published"),
-];
-
+/// A stage's name, by its key: the ROM theme ladder's
+/// (gp_mcp::ladders::ROM_THEME), which holds the stages and their order.
 pub fn name_of(key: &str) -> &'static str {
-    STAGES
-        .iter()
-        .find(|(k, _)| *k == key)
-        .map_or("", |(_, n)| n)
+    gp_mcp::ladders::ROM_THEME
+        .at(key)
+        .map_or("", |(_, r)| r.name)
 }
 
 /// A catalogue row's source, as far as a stage asks.
@@ -928,36 +911,42 @@ fn rebuilds(g: &str, t: &str, cat: &Cat) -> Stage {
 /// The ladder of theme `t` of game `g`, from its catalogue.
 pub(crate) fn ladder(g: &str, t: &str, cat: &Cat) -> Ladder {
     let nm = |key: &str, q: &str, why: &str| Stage::not_measured(key, name_of(key), q, why);
-    let stages = vec![
-        catalogue(g, t, cat),
-        look(g, t, cat),
-        characters(g, t, cat),
-        recipes(g, t, cat),
-        items(g, t, cat),
-        blocks(g, t, cat),
-        stale(g, t, cat),
-        rebuilds(g, t, cat),
-        nm(
-            "sound",
-            "does every sound role have a file with a recipe?",
-            "nothing records what made a theme's sound files: no sound has a record or a recipe. A record with a recipe for each sound role would measure it (GitHub issue 116, section 2.2, T5).",
-        ),
-        nm(
-            "in_game",
-            "do the theme's checks in the game all pass, on checks that were graded?",
-            "the frame checks and gp theme look check exist, and nothing says which of them agree with the owner's own picks, so their pass or fail decides nothing yet. Checks graded against the approved poses' candidates would measure it (GitHub issue 116, section 3.5).",
-        ),
-        nm(
-            "played",
-            "did the owner play the theme and accept this version, with no report open?",
-            "nothing records the owner's acceptance of a theme as played: no report is kept as data and no accept names a theme version. Reports as records and an ACCEPT on a version, the hash of art.txt and its files, would measure it (GitHub issue 116, section 2.4).",
-        ),
-        nm(
-            "published",
-            "does the page offer this version of the theme?",
-            "this ladder does not read the game's theme index, so it cannot say whether the version that is here is the one published. A read of the index against the theme's files would measure it.",
-        ),
-    ];
+    // In the ROM theme ladder's order (gp_mcp::ladders::ROM_THEME).
+    let stages = gp_mcp::ladders::ROM_THEME
+        .rungs
+        .iter()
+        .map(|r| match r.key {
+            "catalogue" => catalogue(g, t, cat),
+            "look" => look(g, t, cat),
+            "characters" => characters(g, t, cat),
+            "recipes" => recipes(g, t, cat),
+            "items" => items(g, t, cat),
+            "blocks" => blocks(g, t, cat),
+            "stale" => stale(g, t, cat),
+            "rebuilds" => rebuilds(g, t, cat),
+            "sound" => nm(
+                "sound",
+                "does every sound role have a file with a recipe?",
+                "nothing records what made a theme's sound files: no sound has a record or a recipe. A record with a recipe for each sound role would measure it (GitHub issue 116, section 2.2, T5).",
+            ),
+            "in_game" => nm(
+                "in_game",
+                "do the theme's checks in the game all pass, on checks that were graded?",
+                "the frame checks and gp theme look check exist, and nothing says which of them agree with the owner's own picks, so their pass or fail decides nothing yet. Checks graded against the approved poses' candidates would measure it (GitHub issue 116, section 3.5).",
+            ),
+            "played" => nm(
+                "played",
+                "did the owner play the theme and accept this version, with no report open?",
+                "nothing records the owner's acceptance of a theme as played: no report is kept as data and no accept names a theme version. Reports as records and an ACCEPT on a version, the hash of art.txt and its files, would measure it (GitHub issue 116, section 2.4).",
+            ),
+            "published" => nm(
+                "published",
+                "does the page offer this version of the theme?",
+                "this ladder does not read the game's theme index, so it cannot say whether the version that is here is the one published. A read of the index against the theme's files would measure it.",
+            ),
+            k => unreachable!("the ROM theme ladder has a stage {k} theme_ladder.rs doesn't ask"),
+        })
+        .collect();
     let mut read = vec![format!("the catalogue of {}", cat.theme.display())];
     read.push(match &cat.run {
         // The home is read only for a theme no pose of which has landed.

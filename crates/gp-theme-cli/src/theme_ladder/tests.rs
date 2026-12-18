@@ -307,7 +307,11 @@ fn a_theme_at_each_point_up_the_ladder_gives_its_first_unfinished_stage_count_an
     assert_eq!(l.kind, "rom theme");
     assert_eq!(
         l.stages.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(),
-        STAGES.map(|(k, _)| k)
+        gp_mcp::ladders::ROM_THEME
+            .rungs
+            .iter()
+            .map(|r| r.key)
+            .collect::<Vec<_>>()
     );
     assert_eq!(first(&l), "catalogue");
     assert_eq!(at(&l, "catalogue"), (7, 8, false));

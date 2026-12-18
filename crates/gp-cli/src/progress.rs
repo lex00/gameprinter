@@ -166,16 +166,20 @@ pub(crate) struct Row {
 }
 
 impl Stage {
-    fn new(n: u8, key: &'static str, name: &'static str, done_when: &'static str) -> Self {
+    /// The stage of `key`: its place, name and when it is done are the
+    /// port's ladder's (gp_mcp::ladders::PORT).
+    fn new(key: &'static str) -> Self {
+        let l = &gp_mcp::ladders::PORT;
+        let rung = l.rung(key);
         Self {
-            n,
-            key,
-            name,
+            n: l.place(key) as u8,
+            key: rung.key,
+            name: rung.name,
             percent: None,
             with: None,
             of: None,
             done: false,
-            done_when,
+            done_when: rung.asks,
             says: "not measured".into(),
             also: Vec::new(),
             table: Vec::new(),
@@ -338,12 +342,7 @@ fn few(names: &[String]) -> String {
 
 fn stage_source(f: &Facts) -> Stage {
     let s = &f.source;
-    let st = Stage::new(
-        1,
-        "source",
-        "Source",
-        "The ROM is registered, its hash verified, and its labels are there",
-    );
+    let st = Stage::new("source");
     let checks = [
         (s.registered, "registered"),
         (s.verified, "verified"),
@@ -404,12 +403,7 @@ fn proposal_bytes(f: &Facts, m: &Measured, all: bool) -> BTreeSet<u16> {
 }
 
 fn stage_memory(f: &Facts) -> Stage {
-    let st = Stage::new(
-        2,
-        "memory",
-        "Memory map",
-        "Every game-state RAM byte the game changes in a full playthrough is named by the state mapping, and every other one is in its ignore list with a reason",
-    );
+    let st = Stage::new("memory");
     let Some(m) = &f.measured else {
         return st.unmeasured(
             "not measured: needs a full playthrough played on the original",
@@ -524,12 +518,7 @@ fn stage_memory(f: &Facts) -> Stage {
 }
 
 fn stage_objects(f: &Facts) -> Stage {
-    let st = Stage::new(
-        3,
-        "objects",
-        "Objects",
-        "Every kind of object seen in a full playthrough is modelled, and a scored clip measures it",
-    );
+    let st = Stage::new("objects");
     let measured = f.scores.as_ref().map(|s| &s.measured_kinds);
     if !f.slots {
         // Without slots the ROM's kinds aren't known: count the model's.
@@ -610,12 +599,7 @@ fn stage_objects(f: &Facts) -> Stage {
 }
 
 fn stage_levels(f: &Facts) -> Stage {
-    let st = Stage::new(
-        4,
-        "levels",
-        "Levels",
-        "Every level of the game is in the model, and the rebuilt game can begin at every start",
-    );
+    let st = Stage::new("levels");
     let game = &f.game_levels;
     if game.is_empty() {
         return st.unmeasured(
@@ -656,12 +640,7 @@ fn stage_levels(f: &Facts) -> Stage {
 }
 
 fn stage_mechanics(f: &Facts) -> Stage {
-    let st = Stage::new(
-        5,
-        "mechanics",
-        "Mechanics",
-        "No missing-mechanic finding is open",
-    );
+    let st = Stage::new("mechanics");
     let (code, all) = f.code_facts;
     let mut st = st.count(
         code,
@@ -688,12 +667,7 @@ fn stage_mechanics(f: &Facts) -> Stage {
 }
 
 fn stage_clips(f: &Facts) -> Stage {
-    let st = Stage::new(
-        6,
-        "clips",
-        "Clips",
-        "The clips run all the code a full playthrough runs, and a kept clip catches every fix's mutant",
-    );
+    let st = Stage::new("clips");
     let corpus = f.measured.as_ref().and_then(|m| m.clips.as_ref());
     let mut st = match (corpus, &f.measured) {
         (Some(c), Some(m)) => st.count(
@@ -729,12 +703,7 @@ fn stage_clips(f: &Facts) -> Stage {
 }
 
 fn stage_behaviour(f: &Facts) -> Stage {
-    let st = Stage::new(
-        7,
-        "behaviour",
-        "Behaviour",
-        "Every scored clip plays exactly as the original",
-    );
+    let st = Stage::new("behaviour");
     let Some(s) = &f.scores else {
         return st.unmeasured("not measured: no run's clips are scored", f.with_run());
     };
@@ -763,12 +732,7 @@ fn stage_behaviour(f: &Facts) -> Stage {
 }
 
 fn stage_picture(f: &Facts) -> Stage {
-    let st = Stage::new(
-        8,
-        "picture",
-        "Picture and sound",
-        "The pictures match on every clip and no picture-gap group is open",
-    );
+    let st = Stage::new("picture");
     let picture = f.scores.as_ref().and_then(|s| s.picture);
     let mut st = match picture {
         Some(p) => {
@@ -792,12 +756,7 @@ fn stage_picture(f: &Facts) -> Stage {
 }
 
 fn stage_whole(f: &Facts) -> Stage {
-    let st = Stage::new(
-        9,
-        "whole",
-        "Whole game",
-        "The whole playthrough plays identically on the rebuilt game, started from the original's state",
-    );
+    let st = Stage::new("whole");
     let Some(w) = f.measured.as_ref().and_then(|m| m.whole.as_ref()) else {
         return st.unmeasured(
             "not measured: the playthrough isn't replayed on the rebuilt game yet",
@@ -922,19 +881,25 @@ fn split_words(paths: &[String]) -> String {
     few(&w)
 }
 
-/// The ladder, stage by stage.
+/// The ladder, stage by stage, in the port ladder's order
+/// (gp_mcp::ladders::PORT).
 pub(crate) fn ladder(f: &Facts) -> Vec<Stage> {
-    vec![
-        stage_source(f),
-        stage_memory(f),
-        stage_objects(f),
-        stage_levels(f),
-        stage_mechanics(f),
-        stage_clips(f),
-        stage_behaviour(f),
-        stage_picture(f),
-        stage_whole(f),
-    ]
+    gp_mcp::ladders::PORT
+        .rungs
+        .iter()
+        .map(|r| match r.key {
+            "source" => stage_source(f),
+            "memory" => stage_memory(f),
+            "objects" => stage_objects(f),
+            "levels" => stage_levels(f),
+            "mechanics" => stage_mechanics(f),
+            "clips" => stage_clips(f),
+            "behaviour" => stage_behaviour(f),
+            "picture" => stage_picture(f),
+            "whole" => stage_whole(f),
+            k => unreachable!("the port's ladder has a rung {k} progress.rs doesn't count"),
+        })
+        .collect()
 }
 
 /// The effort lines from `gp agent bench`'s JSON: how automatic the

@@ -65,20 +65,20 @@ fn a_theme_walks_its_six_steps_with_whose_turn_each_is() {
     let mut f = theme();
     f.style = None;
     let a = of(Facts::Theme(f));
-    assert_eq!((a.journey, a.stage.id.as_str()), ("theme", "T1"));
+    assert_eq!((a.journey, a.stage.id.as_str()), ("theme", "style"));
     assert_eq!(a.next.who, Who::Person);
     assert!(a.next.says.contains("style"), "{}", a.next.says);
     // 2. No pictures: the agent's, which asks before it spends.
     let mut f = theme();
     f.pictures = 0;
     let a = of(Facts::Theme(f));
-    assert_eq!(a.stage.id, "T2");
+    assert_eq!(a.stage.id, "pictures");
     assert_eq!(a.next.who, Who::Agent);
     assert!(a.next.says.contains("costs money"), "{}", a.next.says);
     assert!(a.stands.contains("night time, neon"), "{}", a.stands);
     // 3. Not checked: the tools', behind the page's button.
     let a = of(Facts::Theme(theme()));
-    assert_eq!(a.stage.id, "T3");
+    assert_eq!(a.stage.id, "check");
     assert_eq!(a.next.who, Who::Tools);
     assert_eq!(
         a.next.act,
@@ -98,7 +98,7 @@ fn a_theme_walks_its_six_steps_with_whose_turn_each_is() {
     let mut f = theme();
     f.check = checked(3, 1500);
     let a = of(Facts::Theme(f));
-    assert_eq!((a.stage.id.as_str(), a.next.who), ("T3", Who::Agent));
+    assert_eq!((a.stage.id.as_str(), a.next.who), ("check", Who::Agent));
     assert!(a.next.says.contains("art.txt line 7"), "{}", a.next.says);
     assert!(
         a.stands.contains("3 problems") && a.stands.contains("2 warnings"),
@@ -113,7 +113,7 @@ fn a_theme_walks_its_six_steps_with_whose_turn_each_is() {
     let mut f = theme();
     f.check = checked(0, 1500);
     let a = of(Facts::Theme(f.clone()));
-    assert_eq!((a.stage.id.as_str(), a.next.who), ("T4", Who::Person));
+    assert_eq!((a.stage.id.as_str(), a.next.who), ("see", Who::Person));
     assert_eq!(
         a.next.act,
         Some(Act::Start {
@@ -123,12 +123,12 @@ fn a_theme_walks_its_six_steps_with_whose_turn_each_is() {
     // 5. Seen: change pictures until the person says it's ready.
     f.played_ms = Some(1600);
     let a = of(Facts::Theme(f.clone()));
-    assert_eq!((a.stage.id.as_str(), a.next.who), ("T5", Who::Person));
+    assert_eq!((a.stage.id.as_str(), a.next.who), ("change", Who::Person));
     assert!(a.next.says.contains("READY TO SHARE"));
     // 6. Ready: share, and the link and request are words, never sent.
     f.done = vec!["pictures".into()];
     let a = of(Facts::Theme(f));
-    assert_eq!(a.stage.id, "T6");
+    assert_eq!(a.stage.id, "share");
     assert!(
         a.next.says.contains("Nothing is published"),
         "{}",
@@ -155,17 +155,20 @@ fn a_new_game_walks_its_steps() {
     let a = of(Facts::New(f));
     assert_eq!(
         (a.journey, a.stage.id.as_str(), a.next.who),
-        ("new", "N3", Who::Agent)
+        ("new", "see_play", Who::Agent)
     );
     // Not built: the tools build it behind BUILD IT TO PLAY.
     let mut f = new_game();
     f.built_ms = None;
     let a = of(Facts::New(f));
-    assert_eq!((a.stage.id.as_str(), a.next.who), ("N3", Who::Tools));
+    assert_eq!((a.stage.id.as_str(), a.next.who), ("see_play", Who::Tools));
     assert_eq!(a.next.act, Some(Act::Start { action: "build" }));
     // Built: the stage is the person's to change, with the agent.
     let a = of(Facts::New(new_game()));
-    assert_eq!((a.stage.id.as_str(), a.next.who), ("N4", Who::Person));
+    assert_eq!(
+        (a.stage.id.as_str(), a.next.who),
+        ("change_stage", Who::Person)
+    );
     let states: Vec<&str> = a.steps.iter().map(|s| s.state).collect();
     assert_eq!(states, ["done", "done", "done", "now", "later", "later"]);
     // An edit not checked: the tools check it, and the person's own step
@@ -205,11 +208,11 @@ fn a_new_game_walks_its_steps() {
     let mut f = new_game();
     f.done = vec!["stage".into()];
     let a = of(Facts::New(f.clone()));
-    assert_eq!(a.stage.id, "N5");
+    assert_eq!(a.stage.id, "give_look");
     assert!(a.next.says.contains("MAKE A THEME FOR IT"));
     f.done.push("look".into());
     let a = of(Facts::New(f));
-    assert_eq!(a.stage.id, "N6");
+    assert_eq!(a.stage.id, "share");
     assert!(
         a.next.says.contains("MAKE A SHARE LINK")
             && a.next.says.contains("have to be put online")
@@ -267,22 +270,22 @@ fn each_journeys_agent_steps_name_the_commands_their_writes_run() {
     failed.built_ms = Some(4000);
     failed.verify = Some((3500, false, "it could NOT be finished".into()));
     let cases: Vec<(Facts, &str, Vec<&str>)> = vec![
-        (Facts::Theme(no_pictures), "T2", make.to_vec()),
-        (Facts::Theme(problems), "T3", make.to_vec()),
-        (Facts::Theme(to_draw), "T3", make.to_vec()),
+        (Facts::Theme(no_pictures), "pictures", make.to_vec()),
+        (Facts::Theme(problems), "check", make.to_vec()),
+        (Facts::Theme(to_draw), "check", make.to_vec()),
         (
             Facts::Theme(seen),
-            "T5",
+            "change",
             vec!["theme generate", "theme look cut", "theme fit"],
         ),
         (
             Facts::New(no_assets),
-            "N3",
+            "see_play",
             vec!["template build", "assets lift"],
         ),
         (
             Facts::New(failed),
-            "N4",
+            "change_stage",
             vec!["level show", "level edit", "level undo", "level verify"],
         ),
     ];
@@ -404,7 +407,7 @@ fn copies_are_found_where_the_tools_make_them() {
     // No style: step 1, the person's. The style words come from the
     // journey record the page writes.
     let a = answer(&gather(&paths, &all, &neon), &Around::default());
-    assert_eq!(a.stage.id, "T1");
+    assert_eq!(a.stage.id, "style");
     write(
         &home,
         Kind::Theme,
@@ -416,7 +419,7 @@ fn copies_are_found_where_the_tools_make_them() {
     let neon = find(&home, Some(&games), "neon").unwrap();
     let f = gather(&paths, &all, &neon);
     let a = answer(&f, &Around::default());
-    assert_eq!(a.stage.id, "T2", "{}", a.stands);
+    assert_eq!(a.stage.id, "pictures", "{}", a.stands);
     // A picture (a room's piece, in a folder of its own), then a check
     // left by gp theme look check.
     put(&t.join("theme/pieces/room/floor.png"), "not really a png");
@@ -431,7 +434,7 @@ fn copies_are_found_where_the_tools_make_them() {
     let a = answer(&gather(&paths, &all, &neon), &Around::default());
     assert_eq!(
         (a.stage.id.as_str(), a.next.who),
-        ("T3", Who::Agent),
+        ("check", Who::Agent),
         "{}",
         a.next.says
     );
@@ -443,7 +446,7 @@ fn copies_are_found_where_the_tools_make_them() {
 
     // The new game: its assets aren't lifted here, so the agent's.
     let a = answer(&gather(&paths, &all, &hop), &Around::default());
-    assert_eq!((a.stage.id.as_str(), a.next.who), ("N3", Who::Agent));
+    assert_eq!((a.stage.id.as_str(), a.next.who), ("see_play", Who::Agent));
 
     // The copy opened last answers when it was opened after the last game.
     assert_eq!(last_copy(&home), None);
@@ -520,7 +523,7 @@ fn a_game_from_nothing_is_a_new_game_at_see_it_play() {
     // Its pictures and levels are built, so the next step is the tools'
     // BUILD IT TO PLAY, and it reads as the person's own game.
     let a = answer(&gather(&paths, &all, &c), &Around::default());
-    assert_eq!((a.stage.id.as_str(), a.next.who), ("N3", Who::Tools));
+    assert_eq!((a.stage.id.as_str(), a.next.who), ("see_play", Who::Tools));
     assert_eq!(a.next.act, Some(Act::Start { action: "build" }));
     assert!(
         a.stands
