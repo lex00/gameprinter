@@ -4595,11 +4595,9 @@ fn post_report(s: &Server, v: &Value) -> Result<Response> {
     // play has a row to go to.
     let f = s.queue_file()?;
     let name = update_queue(&f, |q| {
-        let taken: Vec<String> = q
-            .iter()
-            .filter_map(|r| r["mechanic"].as_str().map(str::to_owned))
-            .collect();
-        let name = pr::row_name(&report["asset"], &taken);
+        // Free in the archive too: a done row there of the name would close
+        // this report at once.
+        let name = pr::new_row_name(&s.paths.home, &s.game, &report["asset"], q);
         q.push(
             json!({"mechanic": name, "status": "in line", "by": "person",
             "note": "A report from play, being filed."}),

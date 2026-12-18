@@ -385,6 +385,19 @@ pub(crate) fn close_with_rows(
     close_done(game_dir, &done, gp_mcp::asks::now_ms())
 }
 
+/// A new report's row name ([`row_name`]) free in game `game`'s quest log
+/// `q` and in its archive: a report closes when a row of its name is done
+/// in either ([`close_with_rows`]), so a name the archive holds would
+/// close the new report at once.
+pub(crate) fn new_row_name(home: &Path, game: &str, asset: &Value, q: &[Value]) -> String {
+    let taken: Vec<String> = q
+        .iter()
+        .chain(super::archive::read_archive(home, game).iter())
+        .filter_map(|r| r["mechanic"].as_str().map(str::to_owned))
+        .collect();
+    row_name(asset, &taken)
+}
+
 /// The row's `frames` for a clip starting at `start` whose pointed frame
 /// is `frame`: the last two seconds up to it.
 pub(crate) fn frames_to(start: u64, frame: u64) -> String {
@@ -511,6 +524,45 @@ mod tests {
             vec![c.clone()]
         );
         assert_eq!(state(&c)["closed_ms"], 7);
+    }
+
+    /// A report of a thing reported before, whose row is done and archived,
+    /// gets a row of a new name, and stays open while that row is open.
+    #[test]
+    fn a_new_report_doesnt_take_an_archived_rows_name() {
+        let d = game();
+        let home = tempfile::tempdir().unwrap();
+        let paths = crate::test_paths(home.path());
+        let archive = crate::mechanic::archive::archive_file(home.path(), "mosshop");
+        fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        crate::mechanic::session::write_queue(
+            &archive,
+            &[json!({"mechanic": "report-frog", "status": "done"})],
+        )
+        .unwrap();
+        let q = crate::mechanic::session::queue_file(&paths, "mosshop").unwrap();
+        crate::mechanic::session::write_queue(&q, &[]).unwrap();
+        let asset = json!({"kind": "frog"});
+        let name = new_row_name(home.path(), "mosshop", &asset, &[]);
+        assert_eq!(name, "report-frog-2");
+        crate::mechanic::session::write_queue(
+            &q,
+            &[json!({"mechanic": name, "status": "in line"})],
+        )
+        .unwrap();
+        let dir = reports_dir(d.path(), None);
+        let (_, f) = write(
+            &dir,
+            &json!({"words": "again", "state": "open", "row": name, "asset": asset}),
+        )
+        .unwrap();
+        assert!(
+            close_with_rows(&paths, "mosshop", d.path())
+                .unwrap()
+                .is_empty()
+        );
+        let t = fs::read_to_string(&f).unwrap();
+        assert!(t.contains("state = \"open\""), "{t}");
     }
 
     /// Reports are numbered in their folder and written as TOML under the
