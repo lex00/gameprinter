@@ -2020,6 +2020,13 @@ function drawClips() {
       const li = el("li", [`${g.mechanic}/${c.n}` === shown ? "on" : "", just ? "saved" : ""].join(" ").trim());
       if (just) li.append(el("span", "csaved", "JUST SAVED"));
       li.append(el("span", "cn", `CLIP ${c.n}`), `${((c.frames ?? 0) / fps).toFixed(1)} s `, el("span", "cby", `by ${c.by ?? "?"}${c.note ? `: ${c.note}` : ""}`));
+      // A handed-off clip checked against its row's goal (its triage test,
+      // GitHub issue 155): one that misses it is marked, and filed as trouble.
+      if (c.goal === "missed") {
+        const miss = el("span", "clip-missed", "MISSED ITS GOAL");
+        miss.title = `This clip doesn't show what ${g.mechanic} is after: ${c.goal_test ?? "its goal"} never came to hold in its frames. Play it again from its start point`;
+        li.append(" ", miss);
+      }
       li.append(commentBox(li, g.mechanic, [c.n], `A comment on clip ${c.n} of ${g.mechanic}`));
       const said = (g.talk ?? []).filter((t) => (t.clips ?? []).includes(c.n) && !/^Here is clip \d+\.$/.test(t.text ?? ""));
       if (said.length) li.append(talkLines(said, c.n));

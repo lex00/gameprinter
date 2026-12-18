@@ -200,6 +200,63 @@ pub(crate) fn check_test(game_dir: &Path, home: &Path, row: &str, goal: &str) ->
     Ok(plan.item.iter().any(|i| i.row == row))
 }
 
+/// What a clip handed off to row `row` of `game` shows of the row's goal
+/// (its triage item's test, GitHub issue 155): None when the row has no
+/// item with a goal, else whether the goal came to hold inside the clip's
+/// own frames (`frames` from power-on, the clip's from `start`) as the
+/// triage reads one (false at the clip's start, then true `hold` frames),
+/// and the goal in words. Played on `rom`, the set the page recorded on.
+pub(crate) fn clip_goal(
+    paths: &Paths,
+    game_dir: &Path,
+    game: &str,
+    row: &str,
+    rom: &[u8],
+    frames: &[InputFrame],
+    start: usize,
+) -> Result<Option<(bool, String)>> {
+    let mut plan = plan_of(game_dir, &home_file(paths, game)?)?;
+    let Some(item) = plan
+        .item
+        .iter()
+        .find(|i| i.row == row && !i.goal.trim().is_empty())
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    let board = Board::of_rom(rom)?;
+    let mut watch = probe::load(game_dir, None)
+        .map(|(_, f)| f.watch)
+        .unwrap_or_default();
+    watch.extend(std::mem::take(&mut plan.watch));
+    let names = Names {
+        watch,
+        space: if board.arcade.is_some() {
+            0x1_0000
+        } else {
+            0x800
+        },
+    };
+    let goal = Goal {
+        test: Some(Test::parse(&names, &item.goal, item.slots)?),
+        changes: Vec::new(),
+        routines: BTreeSet::new(),
+        hold: item.hold.max(1),
+        near: None,
+    };
+    let (w, _) = scan(
+        rom,
+        frames,
+        &[(row.to_owned(), start, frames.len())],
+        &[&goal],
+    )?;
+    let met = w
+        .first()
+        .and_then(|g| g.first())
+        .is_some_and(|x| x.hit.is_some());
+    Ok(Some((met, item.goal)))
+}
+
 fn one() -> usize {
     1
 }
@@ -1419,6 +1476,31 @@ mod tests {
             "{arcade}"
         );
         assert!(demo_said(Platform::Arcade, false, "http://x").contains("isn't answering"));
+    }
+
+    /// A handed-off clip is checked only against a row's goal: a row with
+    /// no item, or an item with no goal (a lead's), gives None, before any
+    /// ROM is read (GitHub issue 155).
+    #[test]
+    fn a_handed_clip_is_checked_only_against_a_goal() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let paths = Paths {
+            store: home.join("store"),
+            roms: home.join("roms"),
+            home,
+        };
+        let game_dir = d.path().join("moss-hop");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::write(
+            game_dir.join("triage.toml"),
+            "[[item]]\nrow = \"hop\"\nchanges = [\"0x10\"]\n",
+        )
+        .unwrap();
+        for row in ["hop", "swim"] {
+            let seen = clip_goal(&paths, &game_dir, "moss-hop", row, &[], &[], 0).unwrap();
+            assert!(seen.is_none(), "{row}");
+        }
     }
 
     fn names() -> Names {

@@ -823,6 +823,15 @@ says how the model took them (`draws`: taken, of, and the first desync).
 Only an arcade board's player records draws so far; on the NES the model
 rolls its own.
 
+A clip handed off to a row (`POST api/clips`) whose row has a goal in the
+triage plan (`triage.toml`'s `goal`, the game's or the home's) is played
+on the server once it is saved, from power-on on the set it was recorded
+on, and the goal is looked for in the clip's own frames as the triage
+looks for it (false at the clip's start, then true `hold` frames). The
+clip keeps the outcome (`goal` `met` or `missed`, with `goal_test`); one
+that misses it shows MISSED ITS GOAL on CLIPS and is filed as trouble
+(crate::trouble, GitHub issue 155). A row with no goal is not checked.
+
 The agent drives it with the MCP tool `screen_show` (`gp mechanic screen
 GAME` from the command line): `clip` and `frame`, or `live`; `pictures`;
 `view`; `opacity`. Each part it leaves out stays as the page has it. The

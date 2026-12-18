@@ -57,7 +57,7 @@ The clues, at most one at a time, never while recording or reviewing, and each a
 | `paused` | The page's server | The background paused (it pauses at every server start) with clips to score |
 | `words` | The files | A note typed on the page that expects a download, an install, an emulator or a new ROM: the answer is what Game Printer makes |
 
-Not yet: a handed-off clip that fails its row's goal (needs the triage's test on the server), times on turns and clips (an unanswered question's age), the person's words in the conversation (the agent sees those), and a LATER button. gp serve keeps whether its background is on in the state file's `live` (with its process), so the terminal and the agent see it too.
+A clip the person hands off to a row with a triage goal is played on the server against that goal once it is saved: one that misses it is marked MISSED ITS GOAL on CLIPS (the clip's `goal` and `goal_test`) and filed as trouble (GitHub issue 155). A row's question has LATER in YOUR TURN: it waits folded under LATER with ASK ME NOW, `later` being a state of the row's one ask ([mechanic-page.md](mechanic-page.md)). Not yet: times on turns and clips (an unanswered question's age), and the person's words in the conversation (the agent sees those). gp serve keeps whether its background is on in the state file's `live` (with its process), so the terminal and the agent see it too.
 
 ## Copies and the other journeys
 

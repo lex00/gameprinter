@@ -5389,9 +5389,63 @@ fn post_clip(s: &Server, v: &Value) -> Result<Response> {
             &json!({"n": n, "again": again, "sealed": kept}),
         ));
     }
+    // Whether the clip shows what its row is after (its triage goal), once
+    // it is saved, on the set it was recorded on: one that doesn't is
+    // trouble (GitHub issue 155).
+    if !again && let Some(rb) = &s.rebuild {
+        let (session, paths, game, rom, dir) = (
+            session.clone(),
+            s.paths.clone(),
+            s.game.clone(),
+            s.rom.clone(),
+            rb.game.clone(),
+        );
+        crate::deep_thread::spawn(move || {
+            if let Err(e) = goal_of_handed_clip(&paths, &dir, &game, &session, &rom, n) {
+                eprintln!("clip {n}: its row's goal wasn't checked: {e:#}");
+            }
+        });
+    }
     Ok(Response::json(
         &json!({"n": n, "again": again, "mechanic": session.mechanic()}),
     ))
+}
+
+/// Checks clip `n` the person handed off to `session`'s row against the
+/// row's goal (super::triage::clip_goal) and keeps the outcome on the clip
+/// (`goal` met or missed, `goal_test`). A clip that misses it is trouble:
+/// filed as the page's (crate::trouble::from_page), and the page marks the
+/// clip MISSED ITS GOAL. A row with no goal is left as it is.
+fn goal_of_handed_clip(
+    paths: &Paths,
+    game_dir: &std::path::Path,
+    game: &str,
+    session: &Session,
+    rom: &[u8],
+    n: u64,
+) -> Result<()> {
+    let row = session.mechanic().to_owned();
+    let (log, start) = clip_paths::full_log(&paths.home, &session.dir, n)?;
+    let log = gp_evidence::input_log::InputLog::parse(&log)
+        .map_err(|e| anyhow::anyhow!("clip {n}: {e}"))?;
+    let Some((met, test)) =
+        super::triage::clip_goal(paths, game_dir, game, &row, rom, &log.frames, start)?
+    else {
+        return Ok(());
+    };
+    session.set_clip_field(n, "goal", if met { "met" } else { "missed" }.into())?;
+    session.set_clip_field(n, "goal_test", test.clone().into())?;
+    if !met {
+        crate::trouble::from_page(
+            paths,
+            game,
+            &format!(
+                "Clip {n} handed off to {row} doesn't show what the row is after: its goal ({test}) never came to hold in the clip's frames"
+            ),
+            "on a clip the person handed off",
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

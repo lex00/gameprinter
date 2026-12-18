@@ -697,3 +697,5 @@ body.pending-page main > :not(#pending) { display: none; }
 .pend-judged-row { display: flex; gap: 10px; align-items: flex-start; margin: 6px 0; }
 .pend-judged-row img.on-key { width: 96px; height: 96px; object-fit: contain; }
 .pend-judged-words p { margin: 0; }
+/* A handed-off clip that doesn't show its row's goal (GitHub issue 155). */
+.clip-missed { font: bold 11px var(--mono); color: var(--bad, #e05050); }
