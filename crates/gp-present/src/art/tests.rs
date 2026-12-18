@@ -1529,3 +1529,72 @@ fn a_sprite_nests_three_deep_and_takes_its_frame_from_a_counter() {
     assert_eq!(all.draws[own - 1].src, Src::Art(file("a/shadow.png")));
     assert_eq!(all.draws[own + 1].src, Src::Art(file("a/head.png")));
 }
+
+/// `#+ mask_sprite ... edge=art`: the room's top piece over a box (made-up
+/// pieces on a stage drawn 4 stage pixels to a game pixel: a wall over the
+/// whole of it, a bar twice over the wall and a backdrop in a corner) is
+/// the piece of the last draw that paints in the box, each draw of it
+/// there cut to the box; a box whose last draw is the backdrop or a shaded
+/// piece takes the whole room (`None`), and a box nothing paints in takes
+/// nothing. The rule's word names its pictures in `mask_edge` as well as
+/// in `mask_sprite`; the word alone, or twice, is refused.
+#[test]
+fn a_mask_sprites_edge_by_art_is_the_rooms_top_piece() {
+    use stage::StageDraw;
+    let u = ART_SUB;
+    let piece = |p, x, y, w, h| StageDraw::piece(p, x, y, w, h);
+    let mut backdrop = piece(0, 0, 56, 8, 8);
+    backdrop.src = StageSrc::Backdrop;
+    let st = Stage {
+        scale: 4,
+        draws: vec![
+            piece(0, 0, 0, 64, 64),
+            piece(1, 16, 16, 32, 16),
+            piece(1, 16, 48, 32, 16),
+            backdrop,
+        ],
+        ..Stage::default()
+    };
+    let g = |b: [i64; 4]| b.map(|v| v * u);
+    let cut = |d: &ArtDraw| (d.src, [d.x, d.y, d.w, d.h], d.clip);
+    // In the first bar: that bar, cut to the box.
+    let top = top_piece(&st, [0, 0], g([6, 5, 2, 2])).unwrap();
+    assert_eq!(
+        top.iter().map(cut).collect::<Vec<_>>(),
+        [(Src::Art(1), g([4, 4, 8, 4]), Some(g([6, 5, 2, 2])))]
+    );
+    // Down through both bars: the second is last, and both are the piece.
+    let top = top_piece(&st, [0, 0], g([4, 7, 1, 6])).unwrap();
+    assert_eq!(
+        top.iter().map(cut).collect::<Vec<_>>(),
+        [
+            (Src::Art(1), g([4, 4, 8, 4]), Some(g([4, 7, 1, 1]))),
+            (Src::Art(1), g([4, 12, 8, 4]), Some(g([4, 12, 1, 1])))
+        ]
+    );
+    // Only the wall there: the wall, moved with the screen's origin.
+    let top = top_piece(&st, [10, 0], g([10, 0, 2, 2])).unwrap();
+    assert_eq!(
+        top.iter().map(cut).collect::<Vec<_>>(),
+        [(Src::Art(0), g([10, 0, 16, 16]), Some(g([10, 0, 2, 2])))]
+    );
+    assert!(top.iter().all(|d| d.of == Of::Level));
+    // The backdrop last: the whole room. Outside the stage: nothing.
+    assert_eq!(top_piece(&st, [0, 0], g([0, 14, 1, 1])), None);
+    assert_eq!(top_piece(&st, [0, 0], g([20, 20, 1, 1])), Some(Vec::new()));
+    let mut shaded = st.clone();
+    shaded.draws[2].shade = 500;
+    assert_eq!(top_piece(&shaded, [0, 0], g([5, 13, 1, 1])), None);
+
+    let r =
+        ArtRules::read("gp-art 1\n#+ mask_sprite door-1 edge=art door-2\n#+ mask_sprite gate-1\n")
+            .unwrap();
+    assert!(r.skipped.is_empty());
+    assert_eq!(r.mask_sprite, ["door-1", "door-2", "gate-1"]);
+    assert_eq!(r.mask_edge, ["door-1", "door-2"]);
+    for bad in ["edge=art", "door-1 edge=art edge=art"] {
+        let r = ArtRules::read(&format!("gp-art 1\n#+ mask_sprite {bad}\n")).unwrap();
+        assert_eq!(r.skipped.len(), 1, "{bad}");
+        assert!(r.mask_sprite.is_empty() && r.mask_edge.is_empty(), "{bad}");
+    }
+}

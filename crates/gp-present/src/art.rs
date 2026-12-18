@@ -139,7 +139,10 @@
 //!   and keep the sprites of earlier entries out): where the board draws
 //!   one, the theme's screen is drawn again over the bodies of earlier
 //!   entries, cut to those pixels, at the sprite's place in the board's
-//!   order ([`ArtRules::mask_sprite`]).
+//!   order ([`ArtRules::mask_sprite`]). With `edge=art` on the line,
+//!   within a game pixel of the mask's edge (either side) only the
+//!   room's top piece there is drawn again, so its own clear pixels make
+//!   the edge at the art's scale ([`top_piece`]).
 //! - `#+ room SCREEN...`, `#+ room_cells`, `#+ room_fill`, `#+ room_run`,
 //!   `#+ room_box`, `#+ room_at`, `#+ room_react` and `#+ room_scroll`: an
 //!   arcade game's screens built from the stage's pieces on the cells of the screen the player's lift gives
@@ -345,6 +348,11 @@ pub struct ArtRules {
     /// the frames the board draws it (a door's leaf that a figure walks
     /// behind, and nothing while no sprite stands in the doorway).
     pub mask_sprite: Vec<String>,
+    /// The `mask_sprite` pictures named on a line with `edge=art`: within
+    /// a game pixel of the mask's edge the room's top piece is drawn
+    /// again rather than the whole room, so its own clear pixels cut the
+    /// figures under it at the art's scale ([`top_piece`]).
+    pub mask_edge: Vec<String>,
     /// `#+ room SCREEN...` and the lines after it: screens built from the
     /// stage's pieces ([`room`]).
     pub rooms: Vec<RoomRules>,
@@ -388,6 +396,7 @@ impl Default for ArtRules {
             under: Vec::new(),
             show_through: Vec::new(),
             mask_sprite: Vec::new(),
+            mask_edge: Vec::new(),
             rooms: Vec::new(),
             sprites: Vec::new(),
             skipped: Vec::new(),
@@ -823,10 +832,16 @@ impl ArtRules {
                 });
             }
             ["mask_sprite", rest @ ..] => {
-                if rest.is_empty() {
+                let named: Vec<&str> = rest.iter().copied().filter(|n| *n != "edge=art").collect();
+                let edge = named.len() < rest.len();
+                if named.is_empty() || rest.len() - named.len() > 1 {
                     return Err(());
                 }
-                self.mask_sprite.extend(names(rest));
+                let rest = named;
+                if edge {
+                    self.mask_edge.extend(names(&rest));
+                }
+                self.mask_sprite.extend(names(&rest));
             }
             // The plain rule, on a line a reader from before its ranges
             // passes over where it would refuse the whole file.
@@ -2242,6 +2257,20 @@ impl Art {
             .collect()
     }
 
+    /// `#+ mask_sprite ... edge=art`: the room over screen picture `pic`'s
+    /// top piece over box `within` (window pixels, as an [`ArtDraw`]'s
+    /// clip), its top left at the screen's `origin` (game pixels), cut to
+    /// the box: [`top_piece`].
+    #[must_use]
+    pub fn top_piece_draws(
+        &self,
+        pic: u32,
+        origin: [i64; 2],
+        within: [i64; 4],
+    ) -> Option<Vec<ArtDraw>> {
+        top_piece(self.stage(pic)?, origin, within)
+    }
+
     /// The stage built over level picture `pic`, if any.
     #[must_use]
     pub fn stage(&self, pic: u32) -> Option<&Stage> {
@@ -2256,6 +2285,62 @@ impl Art {
         self.pics.get(i).is_some_and(Option::is_some)
             || self.timed.get(i).is_some_and(|t| !t.is_empty())
     }
+}
+
+/// The draws of stage `st`'s top piece over box `within` (window pixels,
+/// as an [`ArtDraw`]'s clip), the stage's top left at `origin` (game
+/// pixels): the piece of the last of the stage's draws that paints in the
+/// box, and each draw of that piece that paints there, cut to the box. A
+/// piece clear outside its shape (a bar's end laid over the finished
+/// room) so draws its edge in the box at the art's scale, where the whole
+/// room drawn again would cut in steps of a game pixel. `None` where the
+/// last draw in the box is no whole piece (the backdrop, a part of a
+/// piece or a shaded one): the box then takes the whole room. No draw in
+/// the box: no draws.
+#[must_use]
+pub fn top_piece(st: &Stage, origin: [i64; 2], within: [i64; 4]) -> Option<Vec<ArtDraw>> {
+    let (u, s) = (ART_SUB, st.scale.max(1));
+    let (ox, oy) = (origin[0] * u, origin[1] * u);
+    let place = |d: &stage::StageDraw| {
+        let own = [ox + d.x * u / s, oy + d.y * u / s, d.w * u / s, d.h * u / s];
+        let clip = d.clip.map_or(own, |c| {
+            [
+                ox + c[0] * u / s,
+                oy + c[1] * u / s,
+                c[2] * u / s,
+                c[3] * u / s,
+            ]
+        });
+        // Where it paints: its place, cut to its clip, cut to the box.
+        let painted = cut_within(Some(clip), Some(own)).flatten()?;
+        cut_within(Some(painted), Some(within))
+            .flatten()
+            .map(|c| (own, c))
+    };
+    let Some(top) = st.draws.iter().rev().find(|d| place(d).is_some()) else {
+        return Some(Vec::new());
+    };
+    let StageSrc::Piece(p) = top.src else {
+        return None;
+    };
+    let whole = |d: &stage::StageDraw| d.part == [0, 1000] && d.shade == 1000;
+    if !whole(top) {
+        return None;
+    }
+    let out = st
+        .draws
+        .iter()
+        .filter(|d| d.src == StageSrc::Piece(p) && whole(d))
+        .filter_map(|d| {
+            let ([x, y, w, h], clip) = place(d)?;
+            let mut a = ArtDraw::new(Src::Art(p), x, y, w, h);
+            a.flip_x = d.flip_x;
+            a.clip = Some(clip);
+            a.of = Of::Level;
+            Some(a)
+        })
+        .collect();
+    Some(out)
 }
 
 /// A draw's clip cut to box `within` (both in window pixels, as an

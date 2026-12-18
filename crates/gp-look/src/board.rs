@@ -2194,28 +2194,46 @@ impl BoardArt {
     /// The screen pixels a sprite's mask pixels cover (colour number 8:
     /// they draw nothing and keep the sprites of earlier entries out, as
     /// `gp_arcade::video::draw` has it), on the screen, as boxes `[x, y,
-    /// w, h]` merged as [`BoardArt::see_through`]'s are.
-    fn mask_boxes(&self, d: &Drawn) -> Vec<[i64; 4]> {
+    /// w, h]` merged as [`BoardArt::see_through`]'s are, with no ring.
+    /// For a `#+ mask_sprite ... edge=art` sprite (`edge`): the mask's
+    /// pixels more than a game pixel from its edge (all of whose eight
+    /// neighbours are mask pixels too), then the ring of screen pixels
+    /// within a game pixel of the edge, inside the mask or out (a mask
+    /// pixel among its neighbours, itself included).
+    fn mask_edge_boxes(&self, d: &Drawn, edge: bool) -> (Vec<[i64; 4]>, Vec<[i64; 4]>) {
         let Some(sprite) = self.gfx.sprites.get(usize::from(d.code)) else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         let hides = |x: i64, y: i64| {
             let (sx, sy) = (x - d.rect[0], y - d.rect[1]);
+            if !(0..32).contains(&sx) || !(0..32).contains(&sy) {
+                return false;
+            }
             let tx = if d.flags & 0x10 != 0 { 31 - sx } else { sx };
             let ty = if d.flags & 0x20 != 0 { 31 - sy } else { sy };
             sprite
                 .get((ty * 32 + tx) as usize)
                 .is_some_and(|v| v & 0x0f == 8)
         };
+        let round =
+            |x: i64, y: i64| (-1..=1).flat_map(move |j| (-1..=1).map(move |i| (x + i, y + j)));
+        let inner = |x: i64, y: i64| round(x, y).all(|(a, b)| hides(a, b));
+        let near = |x: i64, y: i64| round(x, y).any(|(a, b)| hides(a, b));
         let [x, y] = [d.rect[0], d.rect[1]];
-        pixel_boxes(
+        let within = |g: i64| {
             [
-                x.max(0),
-                y.max(0),
-                (x + 32).min(WIDTH as i64),
-                (y + 32).min(HEIGHT as i64),
-            ],
-            hides,
+                (x - g).max(0),
+                (y - g).max(0),
+                (x + 32 + g).min(WIDTH as i64),
+                (y + 32 + g).min(HEIGHT as i64),
+            ]
+        };
+        if !edge {
+            return (pixel_boxes(within(0), hides), Vec::new());
+        }
+        (
+            pixel_boxes(within(0), inner),
+            pixel_boxes(within(1), |x, y| near(x, y) && !inner(x, y)),
         )
     }
 
@@ -2303,15 +2321,37 @@ impl BoardArt {
                     at
                 });
             let mut cuts = Vec::new();
-            for [x, y, w, h] in self.mask_boxes(m) {
-                let clip = [x * u, y * u, w * u, h * u];
+            let edge = art
+                .rules
+                .mask_edge
+                .iter()
+                .any(|n| *n == banked || *n == plain);
+            let (boxes, ring) = self.mask_edge_boxes(m, edge);
+            let origin = [level.x / u, level.y / u];
+            let whole = |clip: [i64; 4], cuts: &mut Vec<gp_present::art::ArtDraw>| {
                 let mut d = level.clone();
                 d.clip = Some(clip);
                 cuts.push(d);
                 if let Src::Stage(l) = level.src {
-                    let origin = [level.x / u, level.y / u];
                     cuts.extend(art.moving_draws(l, frame, origin, Some(clip)));
                     cuts.extend(art.live_draws(l, frame, origin, Some(clip), holds));
+                }
+            };
+            for [x, y, w, h] in boxes {
+                whole([x * u, y * u, w * u, h * u], &mut cuts);
+            }
+            // Near the edge, the room's top piece there alone, its own
+            // clear pixels cutting at the art's scale; the whole room where
+            // the top draw is no whole piece.
+            for [x, y, w, h] in ring {
+                let clip = [x * u, y * u, w * u, h * u];
+                let top = match level.src {
+                    Src::Stage(l) => art.top_piece_draws(l, origin, clip),
+                    _ => None,
+                };
+                match top {
+                    Some(top) => cuts.extend(top),
+                    None => whole(clip, &mut cuts),
                 }
             }
             if !cuts.is_empty() {
@@ -6038,6 +6078,24 @@ asset = "stage2"
                 (s("lamp.png"), None)
             ],
         );
+        // With `edge=art`: the whole room only more than a game pixel in
+        // from the mask's edge, and within a game pixel of it either side
+        // the room's top piece (the brick) alone, cut to that ring.
+        let edged = drawn(&w, "#+ mask_sprite sprite-player-01 edge=art\n", &order);
+        assert_eq!(edged[..2], [(s("room"), None), (s("can.png"), None)]);
+        assert_eq!(
+            edged[2],
+            (s("room"), Some([101 * u, 101 * u, 14 * u, 30 * u]))
+        );
+        assert_eq!(edged.last(), Some(&(s("lamp.png"), None)));
+        let ring = &edged[3..edged.len() - 1];
+        assert!(!ring.is_empty());
+        for (f, clip) in ring {
+            let [x, y, cw, ch] = clip.expect("cut to the ring");
+            assert_eq!(f, "brick.png");
+            assert!(x >= 99 * u && y >= 99 * u, "{clip:?}");
+            assert!(x + cw <= 117 * u && y + ch <= 133 * u, "{clip:?}");
+        }
     }
 
     /// Two bodies each drawing their own sprite (2 or 3) beside a sprite
