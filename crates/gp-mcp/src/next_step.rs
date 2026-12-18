@@ -15,11 +15,16 @@ use crate::{Config, Reply, run_gp, steps};
 pub const WORKER_SAYS: &str =
     "This step is yours: do it and nothing else, then stop with a report.";
 
-/// `next`'s step as the reply carries it: its id, who and says.
+/// `next`'s step as the reply carries it: its id, who and says, and the
+/// MCP call that does it when it has one (`how.mcp`, GitHub issue 184).
 fn of_answer(v: &Value) -> Option<Value> {
     let n = &v["next"];
     let id = n["id"].as_str().filter(|s| !s.is_empty())?;
-    Some(json!({"id": id, "who": n["who"], "says": n["says"]}))
+    let mut out = json!({"id": id, "who": n["who"], "says": n["says"]});
+    if n["how"]["mcp"].is_object() {
+        out["mcp"] = n["how"]["mcp"].clone();
+    }
+    Some(out)
 }
 
 fn no_step() -> Value {
@@ -100,7 +105,12 @@ pub fn line(reply: &Value) -> Option<String> {
     let id = s["id"].as_str()?;
     let who = s["who"].as_str().unwrap_or("?");
     let says = s["says"].as_str().unwrap_or("");
-    Some(format!("NEXT STEP {id} ({who}): {says}"))
+    let call = if s["mcp"].is_object() {
+        format!(" Call: {}", s["mcp"])
+    } else {
+        String::new()
+    };
+    Some(format!("NEXT STEP {id} ({who}): {says}{call}"))
 }
 
 #[cfg(test)]
@@ -196,5 +206,21 @@ mod tests {
         assert_eq!(line(&json!({"next_step": s})), None);
         let r = json!({"next_step": {"id": "s1", "who": "agent", "says": "Fix it."}});
         assert_eq!(line(&r).unwrap(), "NEXT STEP s1 (agent): Fix it.");
+    }
+
+    /// GitHub issue 184: the step carries the call that does it, and the
+    /// reply's last line gives it to make unchanged.
+    #[test]
+    fn the_step_carries_its_mcp_call() {
+        let call = json!({"tool": "gp_run", "arguments": {"command": "corpus score", "args": {"game": "g", "run": "g"}, "step": "s1"}});
+        let r = json!({"next": {"id": "s1", "who": "tools", "says": "Score it.", "how": {"cli": "gp corpus score g --run g", "mcp": call}}});
+        let s = decide("next", &json!({}), &r, None, |_| panic!("asked next"));
+        assert_eq!(s["mcp"], call);
+        let l = line(&json!({"next_step": s})).unwrap();
+        assert!(
+            l.starts_with("NEXT STEP s1 (tools): Score it. Call: {"),
+            "{l}"
+        );
+        assert!(l.contains("\"command\":\"corpus score\""), "{l}");
     }
 }

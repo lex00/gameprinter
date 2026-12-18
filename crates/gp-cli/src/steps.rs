@@ -146,6 +146,7 @@ pub(crate) fn settle(
         }
         s.commands = s.how.cli.as_deref().map(commands_of).unwrap_or_default();
         s.id = id_of(journey, subject, s, facts);
+        crate::next::for_agent(s);
         if s.touches.iter().all(|t| !clashes(&taken, t)) {
             taken.extend(s.touches.iter().cloned());
             open.push(s.clone());
@@ -674,15 +675,17 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
             // step, which the runner starts again.
             let key = json!({"journey": "quest log", "game": g, "row": row, "status": status, "note": note, "turns": turns});
             let h = blake3::hash(key.to_string().as_bytes()).to_hex();
+            let id = format!("s{}", &h[..12]);
+            let mcp = crate::next::mcp_call(&cli, &id);
             out.push(json!({
-                "id": format!("s{}", &h[..12]),
+                "id": id,
                 "journey": "quest log",
                 "subject": g,
                 "who": "agent",
                 "says": says,
                 "commands": commands,
                 "touches": touches,
-                "how": {"cli": cli},
+                "how": {"cli": cli, "mcp": mcp},
                 "repo": if tools { "tools" } else { "games" },
                 // The row's measure, for the runner (issue 55): a row with
                 // neither a target nor words for what would measure it
@@ -741,7 +744,7 @@ pub(crate) fn answers(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec<A
     }
     use crate::journeys as j;
     let copies = j::list(&paths.home, games);
-    for c in &copies {
+    for c in copies.iter().filter(|c| !j::ladder_answers(c)) {
         out.push(j::answer(
             &j::gather(paths, &copies, c),
             &j::around(&paths.home, c),

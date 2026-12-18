@@ -65,7 +65,11 @@ impl Who {
 pub(crate) struct How {
     pub page: Option<String>,
     pub cli: Option<String>,
-    pub mcp: Option<String>,
+    /// The MCP call that does it, to make unchanged: `{"tool": "gp_run",
+    /// "arguments": {"command", "args", "step"}}` for the first command of
+    /// [`How::cli`] gp_run runs, or `{"tool": "next", ...}` for `gp
+    /// progress --next` ([`mcp_call`], GitHub issue 184).
+    pub mcp: Option<Value>,
 }
 
 /// What the page's button does for a step.
@@ -102,6 +106,10 @@ pub(crate) struct Step {
     /// read from its `how.cli`: the writes a call citing it may make.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<String>,
+    /// The step in one sentence to the agent ([`for_agent`]): `says` is
+    /// written to the person.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub agent: String,
 }
 
 pub(crate) fn step(who: Who, says: impl Into<String>) -> Step {
@@ -113,7 +121,210 @@ pub(crate) fn step(who: Who, says: impl Into<String>) -> Step {
         id: String::new(),
         touches: Vec::new(),
         commands: Vec::new(),
+        agent: String::new(),
     }
+}
+
+/// gp's commands as gp_run reads them (`gp self commands`, crate::cli_tree),
+/// built once on a deep thread (building the tree takes most of a test
+/// thread's stack: crate::steps::root).
+fn command_defs() -> &'static [gp_mcp::run::CommandDef] {
+    static DEFS: std::sync::OnceLock<Vec<gp_mcp::run::CommandDef>> = std::sync::OnceLock::new();
+    DEFS.get_or_init(|| {
+        let tree = crate::deep_thread::spawn(|| crate::cli_tree::tree(crate::steps::root()))
+            .join()
+            .expect("building gp's command tree");
+        serde_json::from_value(tree["commands"].clone()).unwrap_or_default()
+    })
+}
+
+/// A command line's words, a quoted run of words as one.
+fn cli_words(cli: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut any = false;
+    for c in cli.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    out.push(std::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        out.push(cur);
+    }
+    out
+}
+
+/// One `gp PATH ARGS` of a command line (`words` after its `gp`, up to
+/// the end of its phrase) as gp_run's arguments, or None when its words
+/// aren't one call gp_run would make unchanged: a flag the command hasn't,
+/// more words than it takes, a required argument not given, or a command
+/// the policy refuses from a tool.
+fn gp_run_args(words: &[String]) -> Option<(String, serde_json::Map<String, Value>)> {
+    let defs = command_defs();
+    let def = (1..=words.len().min(4)).rev().find_map(|n| {
+        let path = words[..n].join(" ");
+        defs.iter().find(|d| d.path == path).map(|d| (n, d))
+    });
+    let (n, def) = def?;
+    if gp_mcp::policy::row(&def.path)
+        .is_some_and(|r| matches!(r.rule, gp_mcp::policy::Rule::Refuse(_)))
+    {
+        return None;
+    }
+    let mut args = serde_json::Map::new();
+    let mut positionals: Vec<&gp_mcp::run::ArgDef> =
+        def.args.iter().filter(|a| a.position.is_some()).collect();
+    positionals.sort_by_key(|a| a.position);
+    let mut next_positional = 0;
+    let put = |args: &mut serde_json::Map<String, Value>, a: &gp_mcp::run::ArgDef, v: Value| {
+        if a.repeat {
+            let list = args.entry(a.name.clone()).or_insert_with(|| json!([]));
+            if let Some(l) = list.as_array_mut() {
+                l.push(v);
+            }
+        } else {
+            args.insert(a.name.clone(), v);
+        }
+    };
+    let mut rest = words[n..].iter();
+    while let Some(w) = rest.next() {
+        let flag = w
+            .strip_prefix("--")
+            .map(|l| (l.split_once('=').map_or(l, |(k, _)| k), true))
+            .or_else(|| {
+                w.strip_prefix('-')
+                    .filter(|s| s.len() == 1 && !s.starts_with(|c: char| c.is_ascii_digit()))
+                    .map(|s| (s, false))
+            });
+        if let Some((name, long)) = flag {
+            let a = def.args.iter().find(|a| {
+                if long {
+                    a.long.as_deref() == Some(name)
+                } else {
+                    a.short.as_deref() == Some(name)
+                }
+            })?;
+            if a.kind == "switch" || a.kind == "count" {
+                args.insert(a.name.clone(), json!(true));
+                continue;
+            }
+            let v = match w.split_once('=').filter(|_| long) {
+                Some((_, v)) => v.to_owned(),
+                None => rest.next()?.clone(),
+            };
+            put(&mut args, a, json!(v));
+            continue;
+        }
+        let a = *positionals.get(next_positional)?;
+        put(&mut args, a, json!(w));
+        if !a.repeat {
+            next_positional += 1;
+        }
+    }
+    if def
+        .args
+        .iter()
+        .any(|a| a.required && !args.contains_key(&a.name))
+    {
+        return None;
+    }
+    Some((def.path.clone(), args))
+}
+
+/// The words that end a command in a step's command line and start its
+/// prose ("gp theme fit g for the new picture", "gp self publish and push
+/// it to main").
+const PROSE_ENDS: &[&str] = &[
+    "and", "then", "or", "for", "with", "to", "in", "as", "if", "from", "into", "until", "when",
+];
+
+/// The MCP call that does a step whose command line is `cli` (GitHub
+/// issue 184): the first `gp ...` in it that gp_run runs unchanged, as
+/// `{"tool": "gp_run", "arguments": {"command", "args", "step"}}` citing
+/// step `id`, or for `gp progress --next` the tool `next`. A command's
+/// words end at a comma, a semicolon, a full stop, a bracket, the next
+/// `gp` or a word of [`PROSE_ENDS`]. None when no command in it is one
+/// call gp_run makes (`gp mechanic start`, which it refuses).
+pub(crate) fn mcp_call(cli: &str, id: &str) -> Option<Value> {
+    let words = cli_words(cli);
+    let mut at = 0;
+    while at < words.len() {
+        if words[at] != "gp" {
+            at += 1;
+            continue;
+        }
+        let mut phrase: Vec<String> = Vec::new();
+        let mut end = at + 1;
+        while let Some(w) = words.get(end) {
+            if w == "gp" || w.starts_with('(') || PROSE_ENDS.contains(&w.as_str()) {
+                break;
+            }
+            end += 1;
+            let cut = w.trim_end_matches([',', ';', '.', ')']);
+            if !cut.is_empty() {
+                phrase.push(cut.to_owned());
+            }
+            if cut.len() < w.len() {
+                break;
+            }
+        }
+        at = end;
+        let Some((command, args)) = gp_run_args(&phrase) else {
+            continue;
+        };
+        if command == "progress" && args.get("next") == Some(&json!(true)) {
+            let mut a = serde_json::Map::new();
+            if let Some(g) = args.get("template") {
+                a.insert("game".into(), g.clone());
+            }
+            if let Some(c) = args.get("copy") {
+                a.insert("copy".into(), c.clone());
+            }
+            return Some(json!({"tool": "next", "arguments": a}));
+        }
+        let mut call = json!({"command": command, "args": args});
+        if !id.is_empty() {
+            call["step"] = json!(id);
+        }
+        return Some(json!({"tool": "gp_run", "arguments": call}));
+    }
+    None
+}
+
+/// Fills a step's MCP call from its command line and its sentence to the
+/// agent (GitHub issue 184), once its id is known (crate::steps::settle).
+pub(crate) fn for_agent(s: &mut Step) {
+    s.how.mcp = s.how.cli.as_deref().and_then(|c| mcp_call(c, &s.id));
+    let call = s.how.mcp.as_ref().map(|m| {
+        let tool = m["tool"].as_str().unwrap_or("gp_run");
+        match m["arguments"]["command"].as_str() {
+            Some(c) => format!("{tool} with gp {c} (how.mcp, unchanged)"),
+            None => format!("{tool} (how.mcp, unchanged)"),
+        }
+    });
+    s.agent = match (s.who, call) {
+        (Who::Person, _) => format!(
+            "Tell the person in one line, and leave it to them: {}",
+            s.says
+        ),
+        (Who::Tools, Some(c)) => format!("Start it yourself, unasked: call {c}."),
+        (Who::Agent, Some(c)) => format!("Do it now: call {c}, then call next again."),
+        (_, None) => format!("Do it now, then call next again: {}", s.says),
+    };
 }
 
 impl Step {
@@ -1715,9 +1926,10 @@ fn alive(pid: u64) -> bool {
     gp_mcp::proc::alive(pid)
 }
 
-/// The last turn of a session's talk: who and the words. A tell about a
-/// clip echoed there (serve/tell.rs) is skipped: its own step says it.
-fn last_turn(dir: &Path) -> Option<(String, String)> {
+/// The last turn of a session's talk: who, the words and when it was
+/// said (ms since 1970, 0 when the turn doesn't say). A tell about a clip
+/// echoed there (serve/tell.rs) is skipped: its own step says it.
+fn last_turn_at(dir: &Path) -> Option<(String, String, u64)> {
     let t = std::fs::read_to_string(dir.join("talk.ndjson")).ok()?;
     let v: Value = t
         .lines()
@@ -1728,7 +1940,27 @@ fn last_turn(dir: &Path) -> Option<(String, String)> {
     Some((
         v["by"].as_str()?.to_owned(),
         v["text"].as_str().unwrap_or("").to_owned(),
+        v["at_ms"].as_u64().unwrap_or(0),
     ))
+}
+
+/// How long after the person's turn a change to its row still counts as
+/// the page's own answer to it (the page sets an answered row next when
+/// the person writes): a later change was the agent taking it up.
+const TAKEN_UP_MS: u64 = 5 * 60 * 1000;
+
+/// Whether the person's last turn on a row, said at `said_ms`, is a
+/// hand-off still open: nothing changed the row since, beyond the page's
+/// own answer within [`TAKEN_UP_MS`]. A row changed later (its status set,
+/// its note written, its card raised again) was taken up by the agent,
+/// whose work then is the row's, not an answer to the hand-off (GitHub
+/// issue 184: a hand-off of 2026-11-30 led `next` a week after its work
+/// landed).
+pub(crate) fn hand_off_open(said_ms: u64, row_changed_ms: Option<u64>) -> bool {
+    match row_changed_ms {
+        Some(c) if said_ms > 0 => c <= said_ms.saturating_add(TAKEN_UP_MS),
+        _ => true,
+    }
 }
 
 /// What the person typed (not the page's own words for a hand-off).
@@ -1999,12 +2231,16 @@ pub(crate) fn gather(
             continue;
         }
         let waits = r["status"] == json!("asking you");
-        match last_turn(&mdirs.join(m)) {
-            Some((by, _)) if by == "player" => f.handoffs.push(m.to_owned()),
+        match last_turn_at(&mdirs.join(m)) {
+            Some((by, _, at)) if by == "player" => {
+                if hand_off_open(at, r["changed_ms"].as_u64()) {
+                    f.handoffs.push(m.to_owned());
+                }
+            }
             // The agent's last turn asks the person only when the row waits
             // on them or the turn is a question: a report has nothing to
             // answer.
-            Some((by, text)) if by == "agent" && (waits || text.trim_end().ends_with('?')) => {
+            Some((by, text, _)) if by == "agent" && (waits || text.trim_end().ends_with('?')) => {
                 f.asked.push((m.to_owned(), text))
             }
             _ => {}

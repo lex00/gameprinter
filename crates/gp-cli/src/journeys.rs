@@ -353,6 +353,25 @@ pub(crate) fn list(home: &Path, games_dir: Option<&Path>) -> Vec<Copy> {
     out
 }
 
+/// Whether a theme's ladder answers for copy `c` (GitHub issue 136,
+/// merged into 184): a theme copy of a game in the games checkout whose
+/// folder there (`GAME/themes/NAME`, with its source folder) the ladder
+/// derives (crate::theme_ladder::themes_in). Its journey's step then
+/// stands down, so `next` gives one answer for one theme, not the
+/// ladder's and the journey's first step ("say the style") besides.
+pub(crate) fn ladder_answers(c: &Copy) -> bool {
+    c.kind == Kind::Theme
+        && c.from.as_ref().is_some_and(|o| {
+            o.kind == "game"
+                && o.dir
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .is_some_and(|games| {
+                        crate::theme_ladder::themes_in(games, &o.name).contains(&c.name)
+                    })
+        })
+}
+
 /// A copy by its name, or `theme/NAME` or `new/NAME` where both kinds
 /// have one of that name.
 pub(crate) fn find(home: &Path, games_dir: Option<&Path>, name: &str) -> Result<Copy> {
@@ -1357,6 +1376,7 @@ pub(crate) struct Line {
 /// Every copy as a line, for the first screen and every answer.
 pub(crate) fn lines(paths: &gp_evidence::Paths, all: &[Copy]) -> Vec<Line> {
     all.iter()
+        .filter(|c| !ladder_answers(c))
         .map(|c| {
             let a = answer(&gather_with(paths, all, c, false), &Around::default());
             Line {

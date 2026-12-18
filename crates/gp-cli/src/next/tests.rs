@@ -895,3 +895,169 @@ fn what_waits_for_a_verdict_on_the_pending_page_is_a_step_with_the_pages_address
     fs::remove_dir_all(&run).unwrap();
     assert!(fx.facts(Some("t")).verdicts.is_empty());
 }
+
+/// GitHub issue 184: a hand-off the agent took up (the row changed after
+/// the person's turn, beyond the page's own answer to it) is no step any
+/// more; one the row hasn't moved on from, or moved on from only within
+/// the page's few minutes, still is.
+#[test]
+fn a_hand_off_the_agent_took_up_is_no_step() {
+    assert!(hand_off_open(1_000, None));
+    assert!(hand_off_open(0, Some(9_000_000)));
+    assert!(hand_off_open(1_000, Some(1_000 + 60_000)));
+    assert!(!hand_off_open(1_000, Some(1_000 + 3_600_000)));
+    let fx = Fx::new();
+    fx.game("t", &["t.walk.001"]);
+    fx.gate("t", &["t.walk.001"], 0, false);
+    let said = 1_700_000_000_000u64;
+    write(
+        &fx.home().join("mechanics/t/walk/talk.ndjson"),
+        &format!("{{\"by\":\"player\",\"text\":\"the rim\",\"at_ms\":{said}}}\n"),
+    );
+    fx.queue(
+        "t",
+        json!([{"mechanic": "walk", "status": "agent working", "changed_ms": said + 30_000}]),
+    );
+    assert_eq!(fx.facts(Some("t")).handoffs, ["walk"]);
+    let week = 7 * 24 * 3_600_000;
+    fx.queue(
+        "t",
+        json!([{"mechanic": "walk", "status": "asking you", "changed_ms": said + week}]),
+    );
+    let f = fx.facts(Some("t"));
+    assert!(f.handoffs.is_empty(), "{:?}", f.handoffs);
+    let a = answer(&f);
+    let hand_off = |s: &Step| s.says.contains("hand-off");
+    assert!(!hand_off(&a.next) && !a.also.iter().any(hand_off));
+}
+
+/// GitHub issue 184: every command line a step gives (a port's, a copy's
+/// journey, a theme's ladder, a quest-log row's, a fault of the tool's
+/// own) has an MCP call to make unchanged: gp_run with a command gp has,
+/// arguments its own build takes (gp_mcp::run::build, what gp_run runs)
+/// and a rule that doesn't refuse it, citing the step; or `next` for `gp
+/// progress --next`.
+#[test]
+fn every_steps_command_line_has_an_mcp_call_gp_run_takes_unchanged() {
+    let row = crate::steps::ROW_CLI
+        .replace("GAME", "g")
+        .replace("ROW", "jump");
+    let tool_fix = tool_fix_cli();
+    let clis: Vec<&str> = vec![
+        // The port's (crate::next).
+        "gp theme sound list",
+        "gp roms scan, then gp game new GAME --rom ROM --genre other",
+        tool_fix.as_str(),
+        "gp mechanic triage g",
+        "gp mechanic triage g walk jump",
+        "gp theme picture list",
+        "gp theme pending g chalk",
+        "gp mechanic show g jump, then gp mechanic say g jump WORDS",
+        "gp agent tells --run g --open, then gp agent note --run g --clip g.walk.001 --reply-to 3 WORDS",
+        "gp corpus score g --run g",
+        "gp progress --template g --run g --measure",
+        "gp model blind DIR --rom ROM, then the player's fields into games/g/mapping.toml",
+        "gp corpus import g --write",
+        "gp agent brief --run g --clip g.walk.001, then the fix made in a worktree of the games repo and scored with gp model gate g --patch FILE --dry-run; a commit there lands it, pushed to main",
+        "the fix made in a worktree of the games repo and scored with gp model gate g --patch FILE --dry-run; a commit there lands it, pushed to main",
+        "gp progress --next --template GAME",
+        // A copy's journey (crate::journeys).
+        "the theme-generation skill: gp theme kit g, gp theme look sheet g, gp theme look where g, gp theme sheet g, gp theme generate, gp theme look cut, gp theme fit g, then gp theme look check DIR --game g",
+        "gp theme look check DIR --game g",
+        "gp theme look play DIR --game g --background",
+        "gp theme generate, gp theme look cut or gp theme fit g for the new picture, then gp theme picture propose DIR --game g --picture ART --png FILE --why WORDS",
+        "gp template build DIR (a game made here), or gp assets lift ROM",
+        "gp level show g, then gp level edit g --op ... (or gp level undo g), then gp level verify g",
+        "gp level verify g",
+        "gp level show g; gp level edit g --op ...; gp level undo g",
+        "gp game share DIR",
+        // A theme's ladder (crate::theme_ladder).
+        "gp theme element new g chalk ID --kind derived --out FILE --write, or gp theme element adopt g chalk FILE --write",
+        "gp theme catalogue g chalk --class pose --state none",
+        "gp theme pose recipe-fill g chalk --write",
+        "gp theme element generate g chalk door, then gp theme element candidates g chalk door, then gp theme element approve g chalk door --write",
+        "gp theme element check g chalk --only door --run-scripts",
+        "gp theme element build g chalk door",
+        "gp theme catalogue g chalk --stale",
+        // A quest-log row's (crate::steps).
+        row.as_str(),
+    ];
+    let id = "s0123456789ab";
+    for cli in clis {
+        let m = mcp_call(cli, id).unwrap_or_else(|| panic!("no MCP call for {cli:?}"));
+        if m["tool"] == "next" {
+            continue;
+        }
+        assert_eq!(m["tool"], "gp_run", "{cli}: {m}");
+        let a = &m["arguments"];
+        assert_eq!(a["step"], id, "{cli}: {m}");
+        let path = a["command"].as_str().unwrap();
+        let def = command_defs()
+            .iter()
+            .find(|d| d.path == path)
+            .unwrap_or_else(|| panic!("{cli}: gp has no {path}"));
+        if let Err(e) = gp_mcp::run::build(def, a["args"].as_object().unwrap()) {
+            panic!("{cli}: gp_run wouldn't take {m}: {e}");
+        }
+        let refused = gp_mcp::policy::row(path)
+            .is_some_and(|r| matches!(r.rule, gp_mcp::policy::Rule::Refuse(_)));
+        assert!(!refused, "{cli}: gp_run refuses gp {path}");
+    }
+    assert_eq!(
+        mcp_call("gp corpus score g --run g", ""),
+        Some(
+            json!({"tool": "gp_run", "arguments": {"command": "corpus score", "args": {"game": "g", "run": "g"}}})
+        )
+    );
+    assert_eq!(
+        mcp_call("gp progress --next --template g", "s0123456789ab"),
+        Some(json!({"tool": "next", "arguments": {"game": "g"}}))
+    );
+    let triage = mcp_call("gp mechanic triage g walk jump", "").unwrap();
+    assert_eq!(triage["arguments"]["args"]["rows"], json!(["walk", "jump"]));
+    // The first command gp_run refuses gives way to the next; none, none.
+    let row_call = mcp_call(&row, "").unwrap();
+    assert_eq!(row_call["arguments"]["command"], "mechanic show");
+    assert!(mcp_call("gp mechanic start g jump", "").is_none());
+    assert!(mcp_call("LET THE TOOLS TRY", "").is_none());
+    assert_eq!(
+        mcp_call("gp level show g, then gp level edit g --op ...", "").unwrap()["arguments"]["command"],
+        "level show"
+    );
+}
+
+/// GitHub issue 184: a settled step has its MCP call citing its own id,
+/// and one sentence to the agent: the person's step says to tell them,
+/// the tools' to start it unasked, the agent's to do it now.
+#[test]
+fn a_settled_step_has_its_call_and_a_sentence_to_the_agent() {
+    let mut steps = vec![
+        step(Who::Tools, "Score them.").cli("gp corpus score g --run g"),
+        step(Who::Person, "Play the jump."),
+        step(Who::Agent, "Read the code.").cli("gp agent brief --run g --clip g.walk.001"),
+    ];
+    crate::steps::settle("port", Some("g"), &json!({}), &mut steps);
+    let tools = &steps[0];
+    let call = tools.how.mcp.as_ref().unwrap();
+    assert_eq!(call["arguments"]["step"], json!(tools.id));
+    assert!(
+        tools.agent.starts_with("Start it yourself"),
+        "{}",
+        tools.agent
+    );
+    assert!(steps[1].how.mcp.is_none());
+    assert!(
+        steps[1].agent.contains("Tell the person"),
+        "{}",
+        steps[1].agent
+    );
+    assert!(steps[1].agent.ends_with("Play the jump."));
+    assert!(
+        steps[2].agent.starts_with("Do it now"),
+        "{}",
+        steps[2].agent
+    );
+    let v = serde_json::to_value(&steps[2]).unwrap();
+    assert_eq!(v["how"]["mcp"]["arguments"]["command"], "agent brief");
+    assert!(v["agent"].is_string());
+}
