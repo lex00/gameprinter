@@ -964,7 +964,7 @@ fn every_steps_command_line_has_an_mcp_call_gp_run_takes_unchanged() {
         "the theme-generation skill: gp theme kit g, gp theme look sheet g, gp theme look where g, gp theme sheet g, gp theme generate, gp theme look cut, gp theme fit g, then gp theme look check DIR --game g",
         "gp theme look check DIR --game g",
         "gp theme look play DIR --game g --background",
-        "gp theme generate, gp theme look cut or gp theme fit g for the new picture",
+        "gp theme generate, gp theme look cut or gp theme fit g for the new picture, then gp theme look check DIR --game g",
         "gp template build DIR (a game made here), or gp assets lift ROM",
         "gp level show g, then gp level edit g --op ... (or gp level undo g), then gp level verify g",
         "gp level verify g",

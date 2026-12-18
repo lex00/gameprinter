@@ -896,7 +896,7 @@ fn theme_answer(f: &ThemeFacts) -> (u8, String, Vec<Step>) {
                     "Your agent can make a new picture for anything the person wants changed.",
                 )
                 .cli(format!(
-                    "gp theme generate, gp theme look cut or gp theme fit {g} for the new picture"
+                    "gp theme generate, gp theme look cut or gp theme fit {g} for the new picture, then gp theme look check {dir} --game {g}"
                 )),
             );
         }
