@@ -40,8 +40,8 @@
 //! for approved poses and their decisions; the run folder in the home is
 //! working space. `recipe-check` reads the source's, and the home's only
 //! for a theme with none there. `keep` and `recipe-fill` write the
-//! source's record and the home's alike, and print the patch and the
-//! commands that land the change. `figure-box`, `prune` and `show` work
+//! source's record and the home's alike, and commit the source's records
+//! in the games checkout. `figure-box`, `prune` and `show` work
 //! in the home, on candidates and poses that are not approved.
 
 use std::path::PathBuf;
@@ -281,9 +281,9 @@ pub enum PoseCmd {
     /// folder in the home record. What the home's record of the same
     /// approved picture knows is taken first, and no known field of
     /// either is written over with unknown. The home's records of the
-    /// same approved pictures are written the same, and the output names
-    /// the patch and the commands that land the change; the run's whole
-    /// files the games repo has that differ come in the same patch. A
+    /// same approved pictures are written the same, and the records the
+    /// games checkout tracks are committed there by path; the run's whole
+    /// files the games repo has that differ come in the same commit. A
     /// theme with no pose run in its source is filled in the home alone,
     /// and the output says so. A home with no run folder of the theme is
     /// made from the source's first.
@@ -328,14 +328,15 @@ pub enum PoseCmd {
     /// decision out of each pose's record instead, in both places, and
     /// out of the home's alone when the source keeps none for the same
     /// picked picture. A decision reaches the source only through this
-    /// command's patch: no approval carries a [kept] table the source's
+    /// command's commit: no approval carries a [kept] table the source's
     /// record lacks. Without --write it
     /// writes nothing: it lists what it would write. The decision is the
     /// owner's, so from a tool --write needs the person's yes. No call is
-    /// made and no picture is touched. After --write the output names the
-    /// patch of the records changed in the games checkout and the commands
-    /// that land it; the run's whole files the games repo has that differ
-    /// from the home's come in the same patch. --write is refused when no
+    /// made and no picture is touched. After --write the records changed
+    /// in the games checkout are committed there by path and the output
+    /// names the commit (nothing is pushed); the run's whole files the
+    /// games repo has that differ from the home's come in the same commit.
+    /// --write is refused when no
     /// games checkout is found, unless the theme has no pose run in its
     /// source. A home with no run folder of the theme is made from the
     /// source's first, and the output says so.
@@ -1130,28 +1131,6 @@ fn with_seed(mut o: Outcome, seeded: Option<pose::Seeded>) -> Outcome {
     o
 }
 
-/// The folder below the home where the patches of pose decisions and
-/// landings are written.
-pub(crate) fn decisions_dir(paths: &Paths, game: &str, theme: &str) -> PathBuf {
-    paths
-        .home
-        .join("work")
-        .join("theme-decisions")
-        .join(pose::safe(game))
-        .join(pose::safe(theme))
-}
-
-/// A new patch file in `dir`, named for `what` and the time.
-pub(crate) fn new_patch(dir: &std::path::Path, what: &str) -> PathBuf {
-    let mut ms = gp_mcp::asks::now_ms();
-    let mut patch = dir.join(format!("{what}-{ms}.patch"));
-    while patch.exists() {
-        ms += 1;
-        patch = dir.join(format!("{what}-{ms}.patch"));
-    }
-    patch
-}
-
 /// The command that lands the change to `files` (paths from the top of
 /// the games checkout `root`) as a commit there (a commit lands it;
 /// GitHub issue 195).
@@ -1242,9 +1221,9 @@ struct Landed {
     files: Vec<String>,
     /// What differs and was not carried, each in a sentence.
     left: Vec<String>,
-    /// The patch of the records changed in the games checkout.
-    patch: Option<PathBuf>,
-    /// The commands that land it, in order.
+    /// The commit that landed the records in the games checkout.
+    commit: Option<String>,
+    /// The commands that land it when the commit was refused.
     next: Vec<String>,
 }
 
@@ -1274,15 +1253,14 @@ fn bytes_of(run: &std::path::Path, cells: &[String]) -> Vec<(PathBuf, Option<Vec
 }
 
 /// Keeps the home's records of `cells` the same as the source's in what
-/// `set` copies, and says how the records written in the theme's source
-/// land: the patch of them against the checkout's HEAD, written below the
-/// home, and the commands. For a write in the home alone it says only
+/// `set` copies, and lands the records written in the theme's source: a
+/// commit of them by path in the games checkout, or the command that
+/// commits them when git refuses. For a write in the home alone it says only
 /// that.
 /// `before` is the source's records as they were, which are put back when
 /// the home's record cannot be written.
 #[allow(clippy::too_many_arguments)]
 fn landed(
-    paths: &Paths,
     p: &Place,
     game: &str,
     theme: &str,
@@ -1384,11 +1362,11 @@ fn landed(
     let diff = gp_cli_kit::git::git_bytes(&root, &args).unwrap_or_default();
     if diff.iter().all(u8::is_ascii_whitespace) {
         l.text.push_str(
-            "git shows no change to these records against the checkout's HEAD, so there is no patch to land: a record git does not track yet comes in with its pose's approval\n",
+            "git shows no change to these records against the checkout's HEAD, so there is nothing to commit: a record git does not track yet comes in with its pose's approval\n",
         );
         return Ok(l);
     }
-    // The files the patch changes, which are the ones to take back out.
+    // The files that differ from HEAD, which are the ones to commit.
     let mut names = vec!["diff", "--name-only", "--no-ext-diff", "HEAD", "--"];
     names.extend(rels.iter().map(String::as_str));
     let changed: Vec<String> = crate::git::git(&root, &names)
@@ -1397,13 +1375,10 @@ fn landed(
         .map(|n| n.trim().to_owned())
         .filter(|n| !n.is_empty())
         .collect();
-    let dir = decisions_dir(paths, game, theme);
-    std::fs::create_dir_all(&dir)?;
-    let patch = new_patch(&dir, what);
-    // git's own bytes: a patch trimmed of its last blank line is corrupt.
-    std::fs::write(&patch, &diff)?;
+    // A commit lands it, as an approval's landing does (GitHub issue 276):
+    // by path, so nothing else staged in the checkout goes with it.
     let message = format!(
-        "{game}: {theme}'s pose records, {what} of {}: {} in themes/{theme}-src/pose-run/poses changed by gp theme pose{}, and no file the game draws changes. Expect: {theme} in play draws what it drew before. Checked: the patch is git's diff of those files in the games checkout",
+        "{game}: {theme}'s pose records, {what} of {}\n\n{} in themes/{theme}-src/pose-run/poses changed by gp theme pose {what}{}, and no file the game draws changes. Expect: {theme} in play draws what it drew before.",
         cells.join(", "),
         if cells.len() == 1 {
             "1 record"
@@ -1419,13 +1394,27 @@ fn landed(
             )
         }
     );
-    l.next = vec![commit_line(&root, &changed, &message)];
-    l.text.push_str(&format!(
-        "the patch of it, against the checkout's HEAD: {}\nnext, to land it in the games repo, commit it:\n  {}\nThen gp clip check GAME --since HEAD~ there holds the game's screens to its scoreboard; these records change no picture the game draws.\n",
-        patch.display(),
-        l.next[0],
-    ));
-    l.patch = Some(patch);
+    let mut args = vec!["commit", "-q", "-m", &message, "--"];
+    args.extend(changed.iter().map(String::as_str));
+    match crate::git::git(&root, &args) {
+        Ok(_) => {
+            let sha = crate::git::git(&root, &["rev-parse", "--short", "HEAD"])?;
+            let sha = sha.trim().to_owned();
+            l.text.push_str(&format!(
+                "committed {sha} in {}: {}. Nothing was pushed.\nThen gp clip check GAME --since HEAD~ there holds the game's screens to its scoreboard; these records change no picture the game draws.\n",
+                root.display(),
+                changed.join(", ")
+            ));
+            l.commit = Some(sha);
+        }
+        Err(e) => {
+            l.next = vec![commit_line(&root, &changed, &message)];
+            l.text.push_str(&format!(
+                "the records are written, and the commit was refused ({e:#}); once what refused it is fixed, commit them:\n  {}\n",
+                l.next[0]
+            ));
+        }
+    }
     Ok(l)
 }
 
@@ -2219,7 +2208,6 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                             .filter(|c| !home_alone.contains(c))
                             .collect();
                         l = landed(
-                            paths,
                             &at_place,
                             game,
                             theme,
@@ -2240,7 +2228,7 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                                 "home_alone": home_alone,
                                 "files": l.files,
                                 "left": l.left,
-                                "patch": l.patch,
+                                "commit": l.commit,
                                 "next": l.next,
                                 "poses": all,
                                 "refused": [],
@@ -2346,7 +2334,6 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                 .collect();
             if *write && !cells.is_empty() {
                 l = landed(
-                    paths,
                     &at_place,
                     game,
                     theme,
@@ -2374,7 +2361,7 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                         "same_in_home": l.same_in_home,
                         "files": l.files,
                         "left": l.left,
-                        "patch": l.patch,
+                        "commit": l.commit,
                         "next": l.next,
                         "poses": all,
                         "written": write,
@@ -2982,6 +2969,59 @@ mod tests {
         );
     }
 
+    /// Makes `games` a git checkout with its own author, its files
+    /// committed as the tip, as gp's own commits need one.
+    fn repo(games: &std::path::Path) {
+        git(games, &["init", "-q"]);
+        git(games, &["config", "user.email", "t@t"]);
+        git(games, &["config", "user.name", "t"]);
+        git(games, &["config", "commit.gpgsign", "false"]);
+        git(games, &["add", "-A"]);
+        git(games, &["commit", "-q", "-m", "tip"]);
+    }
+
+    /// The commits of `games`, newest first, and whether its files are as
+    /// HEAD has them.
+    fn log(games: &std::path::Path) -> (Vec<String>, bool) {
+        let o = std::process::Command::new("git")
+            .arg("-C")
+            .arg(games)
+            .args(["log", "--format=%s"])
+            .output()
+            .unwrap();
+        let st = std::process::Command::new("git")
+            .arg("-C")
+            .arg(games)
+            .args(["status", "--porcelain"])
+            .output()
+            .unwrap();
+        (
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(str::to_owned)
+                .collect(),
+            st.stdout.is_empty(),
+        )
+    }
+
+    /// No patch file is written below the home.
+    fn no_patch(paths: &Paths) {
+        let mut stack = vec![paths.home.clone()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = e.path();
+                assert!(
+                    p.extension().is_none_or(|x| x != "patch"),
+                    "{} is a patch",
+                    p.display()
+                );
+                if p.is_dir() {
+                    stack.push(p);
+                }
+            }
+        }
+    }
+
     fn check_in(paths: &Paths, src: &std::path::Path) -> Outcome {
         super::run(
             &PoseCmd::RecipeCheck {
@@ -3133,9 +3173,9 @@ mod tests {
     }
 
     /// GitHub issue 129: `keep --write` and `keep --remove --write` write
-    /// the record in the theme's source and the home's alike, and say how
-    /// the change lands: the patch of the records against the checkout's
-    /// HEAD and the two commands. A home record of another picture is
+    /// the record in the theme's source and the home's alike, and commit
+    /// the source's record in the games checkout, with no patch (GitHub
+    /// issue 276). A home record of another picture is
     /// left as it is and named. With no pose run in the source the home
     /// alone is written, and the output says so.
     #[test]
@@ -3161,16 +3201,14 @@ mod tests {
 
         // The source keeps the run, in a git checkout.
         copy_dir(&home, &src_run);
-        git(&games, &["init", "-q"]);
-        git(&games, &["add", "-A"]);
-        git(&games, &["commit", "-q", "-m", "tip"]);
+        repo(&games);
 
         // Without --write nothing is written in either place.
         let o = keep_in(&paths, &src, &["R02"], false, false);
         assert_eq!(o.json["written"], false);
         assert_eq!(pose::read(&src_run, "R02").unwrap().kept, None);
         assert_eq!(pose::read(&home, "R02").unwrap().kept, None);
-        assert!(!o.text.contains("next, to land it"), "{}", o.text);
+        assert_eq!(log(&games).0.len(), 1);
 
         let o = keep_in(&paths, &src, &["R02"], false, true);
         assert_eq!(o.json["place"], "source");
@@ -3183,65 +3221,41 @@ mod tests {
             std::fs::read(pose::record_path(&src_run, "R02")).unwrap(),
             std::fs::read(pose::record_path(&home, "R02")).unwrap()
         );
-        // The patch and the next step.
-        let patch = PathBuf::from(o.json["patch"].as_str().unwrap());
-        assert!(patch.starts_with(paths.home.join("work/theme-decisions/agame/alook")));
-        let text = std::fs::read_to_string(&patch).unwrap();
-        assert!(
-            text.contains("+++ b/agame/themes/alook-src/pose-run/poses/R02.toml")
-                && text.contains("+[kept]"),
-            "{text}"
+        // GitHub issue 276: a commit in the games checkout, and no patch.
+        let (commits, clean) = log(&games);
+        assert_eq!(
+            commits,
+            ["agame: alook's pose records, keep of R02", "tip"],
+            "{}",
+            o.text
         );
-        let next: Vec<&str> = o.json["next"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|n| n.as_str().unwrap())
-            .collect();
-        assert_eq!(next.len(), 1, "{next:?}");
-        assert!(
-            next[0].starts_with("git -C ")
-                && next[0].contains(" commit -m ")
-                && next[0].ends_with(" -- agame/themes/alook-src/pose-run/poses/R02.toml"),
-            "{next:?}"
-        );
+        assert!(clean, "{}", o.text);
+        no_patch(&paths);
+        assert!(o.json.get("patch").is_none());
+        assert_eq!(o.json["next"], json!([]));
+        let sha = o.json["commit"].as_str().unwrap();
         assert!(
             o.text.contains(&format!(
-                "1 pose's decision written\nwritten in the theme's source, {}\nand the same in the home's run folder, {}: R02\nthe patch of it, against the checkout's HEAD: {}\nnext, to land it in the games repo, commit it:\n  {}\n",
+                "1 pose's decision written\nwritten in the theme's source, {}\nand the same in the home's run folder, {}: R02\ncommitted {sha} in {}: agame/themes/alook-src/pose-run/poses/R02.toml. Nothing was pushed.\n",
                 src_run.join("poses").display(),
                 home.display(),
-                patch.display(),
-                next[0],
+                games.canonicalize().unwrap().display(),
             )),
             "{}",
             o.text
         );
-        // The patch is the change: it applies to the tip with the
-        // checkout's own change taken out.
-        git(
-            &games,
-            &[
-                "checkout",
-                "--",
-                "agame/themes/alook-src/pose-run/poses/R02.toml",
-            ],
-        );
-        git(&games, &["apply", "--check", &patch.to_string_lossy()]);
-        git(&games, &["apply", &patch.to_string_lossy()]);
-        assert_eq!(pose::read(&src_run, "R02").unwrap().kept, k);
 
         // --remove: out of both, and the source is as the tip has it.
         let o = keep_in(&paths, &src, &["R02"], true, true);
         assert_eq!(o.json["same_in_home"], json!(["R02"]));
         assert_eq!(pose::read(&src_run, "R02").unwrap().kept, None);
         assert_eq!(pose::read(&home, "R02").unwrap().kept, None);
-        assert!(o.json["patch"].is_null());
-        assert!(
-            o.text
-                .contains("git shows no change to these records against the checkout's HEAD"),
-            "{}",
-            o.text
+        assert_eq!(
+            log(&games).0[0],
+            "agame: alook's pose records, keep-removed of R02"
         );
+        assert!(log(&games).1);
+        no_patch(&paths);
 
         // The home has the pose with another picture: work the source
         // does not have. The source is written and the home is left.
@@ -3321,33 +3335,24 @@ mod tests {
     }
 
     /// GitHub issue 129: a decision taken back does not return. A
-    /// decision reaches the source only through the patch `keep --write`
+    /// decision reaches the source only through the commit `keep --write`
     /// makes: taken out of the checkout before it landed, `keep --remove`
     /// clears the home's too, and no landing carries a `[kept]` table the
     /// source's record lacks. When HEAD has the decision, `--remove`
-    /// takes it out of both and the patch removes it.
+    /// takes it out of both and its commit removes it.
     #[test]
     fn a_decision_taken_back_does_not_return_and_remove_clears_the_home() {
         let d = tempfile::tempdir().unwrap();
         let (paths, games, src, home) = laid_out(d.path());
         let src_run = pose::source_run(&src);
         copy_dir(&home, &src_run);
-        git(&games, &["init", "-q"]);
-        git(&games, &["add", "-A"]);
-        git(&games, &["commit", "-q", "-m", "tip"]);
+        repo(&games);
 
-        // Written in both, then taken out of the checkout before it is
-        // committed (the next step printed is the commit).
+        // Written in both and committed, then taken out of the checkout
+        // again (the commit undone).
         let o = keep_in(&paths, &src, &["R02"], false, true);
-        assert!(o.json["next"][0].as_str().unwrap().contains(" commit -m "));
-        git(
-            &games,
-            &[
-                "checkout",
-                "--",
-                "agame/themes/alook-src/pose-run/poses/R02.toml",
-            ],
-        );
+        assert!(o.json["commit"].is_string(), "{}", o.text);
+        git(&games, &["reset", "-q", "--hard", "HEAD~"]);
         assert_eq!(pose::read(&src_run, "R02").unwrap().kept, None);
         assert!(pose::read(&home, "R02").unwrap().kept.is_some());
         // --remove clears the home's, though the source keeps none.
@@ -3359,34 +3364,30 @@ mod tests {
             o.text
         );
         assert_eq!(pose::read(&home, "R02").unwrap().kept, None);
-        assert_eq!(o.json["patch"], serde_json::Value::Null);
+        assert_eq!(o.json["commit"], serde_json::Value::Null);
         // A pose with a decision in neither place is still refused.
         let o = keep_in(&paths, &src, &["R02"], true, true);
         assert_eq!(o.exit, 1);
 
-        // HEAD has the decision: --remove takes it out of both, and the
-        // patch removes it from the repo.
+        // HEAD has the decision: --remove takes it out of both, and its
+        // commit removes it from the repo.
         keep_in(&paths, &src, &["R02"], false, true);
-        git(&games, &["add", "-A"]);
-        git(&games, &["commit", "-q", "-m", "the decision"]);
         let o = keep_in(&paths, &src, &["R02"], true, true);
         assert_eq!(pose::read(&src_run, "R02").unwrap().kept, None);
         assert_eq!(pose::read(&home, "R02").unwrap().kept, None);
-        let text = std::fs::read_to_string(o.json["patch"].as_str().unwrap()).unwrap();
-        assert!(text.contains("-[kept]"), "{text}");
-        let next = o.json["next"][0].as_str().unwrap();
-        assert!(
-            next.starts_with("git -C ")
-                && next.contains(" commit -m ")
-                && next.ends_with(" -- agame/themes/alook-src/pose-run/poses/R02.toml"),
-            "{next}"
+        assert!(o.json["commit"].is_string(), "{}", o.text);
+        let (commits, clean) = log(&games);
+        assert!(clean);
+        assert_eq!(
+            commits[0],
+            "agame: alook's pose records, keep-removed of R02"
         );
     }
 
     /// GitHub issue 129: recipe-fill takes what the home's record of the
     /// same picture knows before anything else, so a fuller recipe in the
-    /// home is not lost to the source's `unknown`, and the patch it makes
-    /// in a real checkout applies to the tip.
+    /// home is not lost to the source's `unknown`, and in a real checkout
+    /// it commits the change.
     #[test]
     fn recipe_fill_takes_the_homes_known_fields_and_loses_none() {
         let d = tempfile::tempdir().unwrap();
@@ -3416,9 +3417,7 @@ mod tests {
         pose::write(&home, &h2).unwrap();
         let known = h2.approved_recipe.clone().unwrap();
         assert!(!known.settings.is_unknown() && known.gp == pose::UNKNOWN);
-        git(&games, &["init", "-q"]);
-        git(&games, &["add", "-A"]);
-        git(&games, &["commit", "-q", "-m", "tip"]);
+        repo(&games);
 
         let o = super::run(
             &PoseCmd::RecipeFill {
@@ -3440,19 +3439,21 @@ mod tests {
         assert_eq!(s.gp, "0.1.2");
         // The home's record: what it knew, and what the source knew.
         assert_eq!(h, s);
-        // The patch, in a real checkout: taken out and applied to the tip.
-        let patch = PathBuf::from(o.json["patch"].as_str().unwrap());
-        assert!(o.json["next"][0].as_str().unwrap().contains(" commit -m "));
-        git(
-            &games,
-            &[
-                "checkout",
-                "--",
-                "agame/themes/alook-src/pose-run/poses/R02.toml",
-            ],
+        // GitHub issue 276: committed in the real checkout, no patch. The
+        // commit is the change: undone, the source is as it was.
+        let (commits, clean) = log(&games);
+        assert_eq!(
+            commits,
+            ["agame: alook's pose records, recipe-fill of R02", "tip"],
+            "{}",
+            o.text
         );
+        assert!(clean, "{}", o.text);
+        no_patch(&paths);
+        assert!(o.json.get("patch").is_none() && o.json["commit"].is_string());
+        git(&games, &["checkout", "-q", "HEAD~", "--", "agame"]);
         assert_eq!(pose::read(&src_run, "R02"), Some(s2));
-        git(&games, &["apply", "--binary", &patch.to_string_lossy()]);
+        git(&games, &["checkout", "-q", "HEAD", "--", "agame"]);
         assert_eq!(
             pose::read(&src_run, "R02")
                 .unwrap()
