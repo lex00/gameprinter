@@ -455,6 +455,14 @@ pub enum PoseCmd {
     /// the record's is refused, and so is a home run inside a repository
     /// or under a theme's -src folder. Exits 1 when a picture is different
     /// or cannot be made. No call is made.
+    /// Richer guides for a pose's call than its flat outline (GitHub issue
+    /// 203), from its original frame: @lines, where its colour regions
+    /// meet, and @parts, each part in a flat colour of its own. Without
+    /// --write a dry run: it prints the call the pose's next GENERATE
+    /// would make with them and writes the guide pictures to look at
+    /// (-o DIR). With --write the guides go on the pose's references and
+    /// its words. No call is made.
+    Guide(crate::theme_pose_guide::GuideArgs),
     Refs {
         /// The game, by its folder's name in the games checkout.
         game: String,
@@ -2231,6 +2239,7 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                 }
             }
         }
+        PoseCmd::Guide(a) => crate::theme_pose_guide::run(a, paths),
         PoseCmd::Refs {
             game,
             theme,

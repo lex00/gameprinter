@@ -742,6 +742,11 @@ pub const TABLE: &[Row] = &[
     // made again from the person's ROM and equal by sha256, in the kept
     // folder of the home's theme run, outside any repo; without it, a list
     // only (WRITES_WITH). No call.
+    // Reads a pose's original in the home's run and writes its two guide
+    // pictures (GitHub issue 203): a dry run to the pose's folder there or
+    // -o; with --write into the run's refs folder, onto the pose's
+    // references and words. Outside any repo; no call.
+    r("theme pose guide", J, Write),
     r("theme pose refs", J, Write),
     // Reads the home's theme run and writes the one picture named (-o),
     // outside any repo, and in the run folder a pose's original or its

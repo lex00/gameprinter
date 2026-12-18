@@ -1456,6 +1456,16 @@ An outline's overlap passed two remakes the owner refused (GitHub issue 123): on
 
 `gp theme grade pose GAME THEME CELL [SHA...]` grades a pose's candidates against its approved picture and its original, before they go on the owner's sheet; `--write` keeps each refusal as a verdict of the check (`by: "check:pixel-size"`, docs/formats/verdict.md). `gp theme grade files CANDIDATE --approved FILE --original FILE` grades pictures named. `gp theme grade report GAME THEME` reads the person's verdicts on poses' candidates and prints each check's agreement with them, at its default threshold and at the one the verdicts set. By the owner's rule, an exact recipe is always accepted, a model-made picture only on graded checks, and never as a look anchor.
 
+### Guides richer than the outline
+
+A silhouette says nothing about what is inside it: where an arm crosses the body, where a hat ends, which part is which (GitHub issue 203). Two guides are computed from the original frame itself (`gp_theme::guide`): `@lines`, the figure in light grey with black lines where its colour regions meet, and `@parts`, each part (a colour of the sprite; its darkest pen is no part) in a flat colour of its own on white.
+
+`gp theme pose guide GAME THEME CELL` is a dry run: it prints the call the pose's next GENERATE would make with them (its references and its prompt with the guides' sentence) and writes the two pictures to look at (`-o DIR`, else `poses/CELL/guide-lines.png` and `guide-parts.png` in the run). With `--write` the pictures go into the run's `refs` folder, onto the pose's references as extra pictures (`lines=`, `parts=`), and the sentence onto the pose's own words, so the pose editor's GENERATE sends them. No call is made by the command. The guides are the original's art redrawn, so they stay in the home's run, never in a repo.
+
+`gp theme grade` gives every candidate a part-region score beside its checks: each part of the original, scaled to the candidate, takes the colour most of the candidate's pixels there have, and the score is the share of each such colour that lands in its own region. It is a number, not a check, until verdicts set a threshold for it.
+
+The reference rule is unchanged: more references than the rule's are no breach of it, and `gp theme pose make` sends no guide. If a trial shows the guides help (the outline score and the owner's verdicts with and without them, on the same poses), pose make sends them by default and the rule's one sentence says so.
+
 ### Prompts in layers
 
 A theme's poses share most of their words: the style, the character's description, the sentence about each reference. Kept whole in every pose's record, those words drift apart one edit at a time. In layers each shared part is kept once, and a pose's prompt is composed from them when its call is made (`gp_mcp::layers`, GitHub issue 95).

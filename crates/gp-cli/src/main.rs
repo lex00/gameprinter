@@ -252,6 +252,7 @@ mod theme_pose_calls;
 mod theme_pose_codes;
 mod theme_pose_edit;
 mod theme_pose_facts;
+mod theme_pose_guide;
 mod theme_pose_make;
 mod theme_pose_part;
 mod theme_pose_refs;

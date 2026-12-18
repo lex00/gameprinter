@@ -123,6 +123,15 @@ fn grade_json(g: &Grade) -> Value {
     })
 }
 
+/// The part-region score in a line (GitHub issue 203): how well the
+/// candidate's parts land in the original's parts' regions. A number, not
+/// a check yet: no verdict has set a threshold for it.
+fn part_words(part: Option<f64>) -> String {
+    part.map_or(String::new(), |p| {
+        format!("  parts: {p:.3} of each part's colour in its own region\n")
+    })
+}
+
 fn grade_words(g: &Grade) -> String {
     let mut t = format!(
         "  pixel size: blocks of {} ({:.4} of the figure, grid strength {:.2}); the approved picture's {} ({:.4}){}: {:.2} times\n  added parts: the largest {:.2}% of the figure, {:.2}% outside in all, {} parts\n  palette: {:.3} from the approved colours\n",
@@ -169,11 +178,19 @@ pub fn run(cmd: &GradeCmd, paths: &gp_evidence::Paths) -> Result<Outcome> {
                 theme_share(o.as_ref(), *pixel_scale),
                 &Thresholds::default(),
             );
+            let part = o.as_ref().and_then(|o| gp_theme::guide::part_score(&c, o));
+            let mut j = grade_json(&g);
+            j["part_score"] = json!(part);
             Ok(Outcome::ok(
-                grade_json(&g),
-                format!("{}\n{}", candidate.display(), grade_words(&g))
-                    .trim_end()
-                    .to_owned(),
+                j,
+                format!(
+                    "{}\n{}{}",
+                    candidate.display(),
+                    grade_words(&g),
+                    part_words(part)
+                )
+                .trim_end()
+                .to_owned(),
             ))
         }
         GradeCmd::Pose {
@@ -317,12 +334,17 @@ fn pose_grades(
             a.share,
             &Thresholds::default(),
         );
+        let part = a
+            .original
+            .as_ref()
+            .and_then(|o| gp_theme::guide::part_score(&c, o));
         let _ = writeln!(
             text,
-            "{}{}:\n{}",
+            "{}{}:\n{}{}",
             &sha[..12],
             round.map_or(String::new(), |r| format!(" R{r}")),
-            grade_words(&g).trim_end()
+            grade_words(&g),
+            part_words(part).trim_end()
         );
         for (check, why) in &g.refused {
             let mut v = Verdict::new(
@@ -337,7 +359,9 @@ fn pose_grades(
             v.round = *round;
             kept.push(v);
         }
-        out.push(json!({"sha256": sha, "round": round, "grade": grade_json(&g)}));
+        out.push(
+            json!({"sha256": sha, "round": round, "grade": grade_json(&g), "part_score": part}),
+        );
     }
     if write && !kept.is_empty() {
         verdict::append(src, &kept).map_err(anyhow::Error::msg)?;
