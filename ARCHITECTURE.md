@@ -126,6 +126,7 @@ On an arcade romset, `gp reach`, `gp code listing` and `gp code tables`, `gp cov
 | `gp-present` | What a runtime draws each frame, compiled once from the model's presentation; theme art rules (`gp_present::art`) | gp-package, gp-sim |
 | `gp-interp` | The model interpreter: a model and its lifted assets compiled to a `gp_sim::Spec` and run as a `gp_runtime::Runtime`; state mappings, translation, the lockstep and comparison with the original | gp-assets, gp-evidence, gp-model, gp-present, gp-runtime, gp-sim |
 | `gp-theme` | Themes by role: formats, stacking, readability and Style checks, a compositor, a placeholder painter | gp-sound, gp-model |
+| `gp-theme-records` | A theme's records in its source folder (`GAME/themes/THEME-src`), read, written and checked with no command and no paid call (GitHub issue 206): the one picture record a pose and an element are both written as, the actor, behaviour, room, sound and verdict records, the theme's own settings, the sheets' cells derived from the pictures, and the built files cut onto the records and made from them again. gp-mcp, gp-theme-cli and gp-cli run them | gp-evidence, gp-theme |
 | `gp-look` | What every player draws and plays from a model and its assets: pictures, looks, the sound bundle. A look drawn at build time and one drawn in the browser are the same bytes | gp-assets, gp-interp, gp-model, gp-present, gp-sim, gp-sound, gp-sound-bank, gp-theme |
 | `gp-sprites` | Full sprite capture: every frame a game's sprite tables define and its recordings show, by entity and model state | gp-assets, gp-interp, gp-model, gp-runtime |
 | `gp-validate` | The contract compiled into checks and run on recordings of the original through the state mapping ([docs/validation.md](docs/validation.md)) | gp-contract, gp-evidence, gp-model, gp-interp, gp-runtime, gp-sim |
@@ -175,7 +176,7 @@ The page holds no game data. A game's module runs in a Worker (`page/module-host
 
 | Crate | What it is | Depends on |
 |---|---|---|
-| `gp-mcp` | The agent tools over MCP on stdio: fork a template, read its surface, edit model and contract by path, preview, validate ([docs/mcp.md](docs/mcp.md)) | gp-assets, gp-capture, gp-contract, gp-events, gp-evidence, gp-look, gp-imagefmt, gp-interp, gp-model, gp-present, gp-runtime, gp-sim, gp-sound, gp-sound-bank, gp-theme |
+| `gp-mcp` | The agent tools over MCP on stdio: fork a template, read its surface, edit model and contract by path, preview, validate ([docs/mcp.md](docs/mcp.md)) | gp-assets, gp-capture, gp-contract, gp-events, gp-evidence, gp-look, gp-imagefmt, gp-interp, gp-model, gp-present, gp-runtime, gp-sim, gp-sound, gp-sound-bank, gp-theme, gp-theme-records |
 | `gp-host` | The local host: interpreter sessions per working copy, scenario runs, background builds, playable links on localhost ([docs/host.md](docs/host.md)) | gp-evidence, gp-interp, gp-mcp, gp-model, gp-runtime |
 
 ### The command
