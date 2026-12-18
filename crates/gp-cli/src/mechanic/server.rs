@@ -3044,7 +3044,8 @@ pub(crate) fn pose_bank_for(
         return Ok(line);
     }
     // The theme's record of its fits: the game pictures each cell gave.
-    let made = fs::read_to_string(dir.join(crate::theme_fit_large::MADE_FROM)).unwrap_or_default();
+    let made =
+        crate::theme_build::side_text(dir, crate::theme_fit_large::MADE_FROM).unwrap_or_default();
     let gave = |c: &str| -> Vec<&str> {
         made.lines()
             .map(|l| l.split_whitespace().collect::<Vec<_>>())
@@ -3259,7 +3260,7 @@ pub(crate) fn drop_stale_banks(
         }
     }
     let rec = dir.join(crate::theme_fit_large::MADE_FROM);
-    if let Ok(t) = fs::read_to_string(&rec) {
+    if let Ok(t) = crate::theme_build::side_text(dir, crate::theme_fit_large::MADE_FROM) {
         let mut out = String::new();
         for l in t.lines() {
             let w: Vec<&str> = l.split_whitespace().collect();
@@ -5009,7 +5010,7 @@ fn pose_approve(
             };
             let larger_sheets = larger.as_ref().map(|d| d.path().join("sheets"));
             let sheets_line = larger.as_ref().and_then(|_| {
-                fs::read_to_string(art_dir(out).join(crate::theme_fit_large::MADE_FROM))
+                crate::theme_build::side_text(art_dir(out), crate::theme_fit_large::MADE_FROM)
                     .ok()?
                     .lines()
                     .find(|l| l.starts_with("sheets "))

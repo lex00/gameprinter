@@ -152,7 +152,11 @@ pub(crate) fn check(root: &Path, theme: &Path, game_dir: &Path, name: Option<&st
     let made_from = theme.join(crate::theme_fit_large::MADE_FROM);
     let made_rel = rel(&root_real, &real(&made_from));
     let own_readme = fs::read_to_string(root.join("README.md")).unwrap_or_default();
-    match fs::read_to_string(&made_from).ok().as_deref().and_then(made_with) {
+    match crate::theme_build::side_text(theme, crate::theme_fit_large::MADE_FROM)
+        .ok()
+        .as_deref()
+        .and_then(made_with)
+    {
         None => out.push(problem(
             Some(&made_rel),
             format!(

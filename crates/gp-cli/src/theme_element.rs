@@ -1493,7 +1493,7 @@ fn inventory(f: &Folders, run: Run) -> Result<Inventory> {
         .lines()
         .map(|l| l.split_whitespace().map(str::to_owned).collect())
         .collect();
-    let made = fs::read_to_string(f.theme.join(MADE_FROM)).unwrap_or_default();
+    let made = crate::theme_build::side_text(&f.theme, MADE_FROM).unwrap_or_default();
     let mut poses = pose_files(&rules, &made);
     poses.extend(older_copies(&f.theme, &rules, &made, &poses));
     let (records, mut problems) = element::read_all(&f.src);
@@ -3220,7 +3220,7 @@ pub(crate) fn classified(
         },
     )?;
     // The cell of each file a `cell` line's game picture is drawn with.
-    let made = fs::read_to_string(f.theme.join(MADE_FROM)).unwrap_or_default();
+    let made = crate::theme_build::side_text(&f.theme, MADE_FROM).unwrap_or_default();
     let mut cells: BTreeMap<String, String> = BTreeMap::new();
     if let Ok(rules) = ArtRules::read(&fs::read_to_string(f.theme.join("art.txt"))?) {
         let mut of: BTreeMap<String, String> = BTreeMap::new();

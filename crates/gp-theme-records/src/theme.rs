@@ -6,7 +6,12 @@
 //! - `pixel_scale`: how many of a picture's pixels make one of the art's
 //!   pixels (the grid a picture is snapped to). Left out, none.
 //!
-//! Nothing snaps to them yet: issue 181's step after a call reads them.
+//! - `[build]`: how `gp theme build` puts the records' lines of art.txt
+//!   and of the side facts in order, and the theme's own lines no record
+//!   makes yet (crate::build; GitHub issue 208).
+//!
+//! Nothing snaps to the palette or the scale yet: issue 181's step after
+//! a call reads them.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,6 +31,10 @@ pub struct Settings {
     pub palette: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixel_scale: Option<u32>,
+    /// How `gp theme build` puts the records' lines in order, and the
+    /// lines no record makes yet (crate::build).
+    #[serde(default, skip_serializing_if = "crate::build::Plan::is_empty")]
+    pub build: crate::build::Plan,
 }
 
 impl Settings {
@@ -82,6 +91,7 @@ mod tests {
         let s = Settings {
             palette: vec!["112233".into(), "ffeedd".into()],
             pixel_scale: Some(4),
+            ..Settings::default()
         };
         write(d.path(), &s).unwrap();
         let t = fs::read_to_string(path(d.path())).unwrap();
@@ -90,6 +100,7 @@ mod tests {
         let bad = Settings {
             palette: vec!["red".into()],
             pixel_scale: Some(0),
+            ..Settings::default()
         };
         assert_eq!(bad.problems().len(), 2);
         assert!(write(d.path(), &bad).is_err());

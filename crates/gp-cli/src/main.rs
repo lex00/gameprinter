@@ -208,6 +208,7 @@ mod theme_apng;
 mod theme_approve;
 mod theme_board;
 mod theme_board_kit;
+mod theme_build;
 mod theme_cast;
 mod theme_catalogue;
 mod theme_character;

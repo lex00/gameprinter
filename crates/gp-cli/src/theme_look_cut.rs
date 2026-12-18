@@ -540,7 +540,7 @@ fn add_placed(theme: &Path, names: &[String]) -> Result<()> {
     let path = theme.join(MADE_FROM);
     let new: BTreeSet<&str> = names.iter().map(String::as_str).collect();
     let mut text = format!("{MADE_FROM_FORMAT}\n");
-    if let Ok(t) = fs::read_to_string(&path) {
+    if let Ok(t) = crate::theme_build::side_text(theme, MADE_FROM) {
         let mut lines = t.lines();
         if lines.next().map(str::trim) != Some(MADE_FROM_FORMAT) {
             bail!(

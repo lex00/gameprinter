@@ -70,6 +70,17 @@ pub struct Actor {
     /// Its own sprites with nested parts.
     #[serde(default, rename = "figure", skip_serializing_if = "Vec::is_empty")]
     pub figures: Vec<Figure>,
+    /// Its lines of art.txt no field above makes (its sprites' `pic`,
+    /// `timed`, `also` and `#+` lines, with their notes), in chunks the
+    /// theme's build plan places (crate::build).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub art: Vec<crate::build::Chunk>,
+    /// Its lines of the made-from facts: where its pictures came from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made_from: Vec<crate::build::Chunk>,
+    /// Its lines of the frame checks the fit ran on its pictures.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_checks: Vec<crate::build::Chunk>,
 }
 
 /// A sprite of an actor's own: drawn in place of its anchors (or as a part

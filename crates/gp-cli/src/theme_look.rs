@@ -3057,7 +3057,7 @@ fn body_check(
 fn frame_checks(folder: &Folder, rules: &ArtRules, art_rel: &str, r: &mut Report) {
     use crate::theme_frame_checks::{CHECKS_FILE, hash, read_line};
     let path = folder.theme.join(CHECKS_FILE);
-    let Ok(t) = fs::read_to_string(&path) else {
+    let Ok(t) = crate::theme_build::side_text(&folder.theme, CHECKS_FILE) else {
         return;
     };
     let rel = folder.rel(&path);
@@ -3141,7 +3141,7 @@ fn made_from(
     }
     let path = folder.theme.join(MADE_FROM);
     let rel = folder.rel(&path);
-    let Ok(t) = fs::read_to_string(&path) else {
+    let Ok(t) = crate::theme_build::side_text(&folder.theme, MADE_FROM) else {
         r.add(
             Group::Kit,
             Level::Problem,

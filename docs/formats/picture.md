@@ -28,4 +28,4 @@ Once a theme's poses are picture records, each cell of the sheets is its picture
 
 ## The theme's settings
 
-`GAME/themes/NAME-src/theme.toml`, `format = "gp-theme 1"`: `palette` (each colour `RRGGBB`) and `pixel_scale` (a picture's pixels to one of the art's pixels). Both may be left out. Nothing snaps to them yet (GitHub issue 181).
+`GAME/themes/NAME-src/theme.toml`, `format = "gp-theme 1"`: `palette` (each colour `RRGGBB`) and `pixel_scale` (a picture's pixels to one of the art's pixels), and `[build]`, the order `gp theme build` puts the records' lines in and the theme's own lines ([theme-build.md](theme-build.md)). Each may be left out. Nothing snaps to them yet (GitHub issue 181).

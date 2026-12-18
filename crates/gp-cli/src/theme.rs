@@ -546,6 +546,16 @@ pub enum ThemeCmd {
         #[command(subcommand)]
         cmd: crate::theme_actor::ActorCmd,
     },
+    /// A theme's built files made from its records (GitHub issues 208
+    /// and 207): art.txt from the actors, the rooms and the theme's own
+    /// lines, and look.txt from the package. Without a flag it says what
+    /// would change; --write writes them. --check compares them with the
+    /// theme's and exits 1 when one differs (the games repo's commit hook
+    /// runs it). --take cuts the theme's art.txt, made-from.txt and
+    /// frame-checks.txt onto its records, refused unless they make the
+    /// same bytes again; with --write it writes the records and takes the
+    /// side files away.
+    Build(crate::theme_build::BuildArgs),
     /// The image models gp calls and what each takes (GitHub issue 265):
     /// whether it changes a region by a mask, how many results a call
     /// gives, how many references and how long a prompt it takes, its
@@ -1041,6 +1051,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
         ThemeCmd::Formats(args) => crate::theme_migrate::formats(args, paths),
         ThemeCmd::Element { cmd } => crate::theme_element::run(cmd, paths),
         ThemeCmd::Actor { cmd } => crate::theme_actor::run(cmd, paths),
+        ThemeCmd::Build(args) => crate::theme_build::run(args, paths),
         ThemeCmd::Models => Ok(crate::theme_models::run()),
         ThemeCmd::Pose { cmd } => crate::theme_pose::run(cmd, paths),
         ThemeCmd::Pending {

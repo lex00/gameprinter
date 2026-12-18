@@ -911,7 +911,7 @@ pub(crate) fn copies_cells(text: &str) -> BTreeMap<String, String> {
 /// line and no record, is a copy. With no record at all every `pic` line
 /// is the theme's own.
 fn own_pictures(theme: &Path, rules: &gp_present::art::ArtRules) -> BTreeSet<String> {
-    let Ok(t) = fs::read_to_string(theme.join(MADE_FROM)) else {
+    let Ok(t) = crate::theme_build::side_text(theme, MADE_FROM) else {
         return rules.pics.iter().map(|p| p.build.clone()).collect();
     };
     made_lines(&t)
@@ -2181,7 +2181,7 @@ fn fit_large_locked(
     // lines): fitted again, not kept as the theme's own (owner 2026-11-29:
     // a refit over its own output silently changed nothing).
     let fitted_before: std::collections::BTreeSet<String> =
-        fs::read_to_string(theme.join(MADE_FROM))
+        crate::theme_build::side_text(&theme, MADE_FROM)
             .unwrap_or_default()
             .lines()
             .filter(|l| l.starts_with("cell "))
@@ -2195,7 +2195,7 @@ fn fit_large_locked(
     // The names an earlier fit copied a part to under no figure's hold
     // (made-from.txt's `placed NAME...` lines, less a `placed NAME with ...`
     // one): a later fit of the part makes each again (GitHub issue 105).
-    let placed_before: BTreeSet<String> = fs::read_to_string(theme.join(MADE_FROM))
+    let placed_before: BTreeSet<String> = crate::theme_build::side_text(&theme, MADE_FROM)
         .unwrap_or_default()
         .lines()
         .filter(|l| l.starts_with("placed "))
@@ -2247,7 +2247,7 @@ fn fit_large_locked(
     let mut pieces: BTreeMap<String, Rgba> = BTreeMap::new();
     let drawn_files = rules.files();
     // The record as it was: what it says of each name.
-    let made_before = fs::read_to_string(theme.join(MADE_FROM)).unwrap_or_default();
+    let made_before = crate::theme_build::side_text(&theme, MADE_FROM).unwrap_or_default();
     // The cells this fit reads (--only's): an earlier record line naming
     // one of them is written again by this fit, or goes.
     let mut cells_now: BTreeSet<String> = BTreeSet::new();
@@ -3488,7 +3488,7 @@ fn write_checks(
     use crate::theme_frame_checks::{CHECKS_FILE, CHECKS_FORMAT, line, read_line};
     let path = theme.join(CHECKS_FILE);
     let mut lines: BTreeMap<String, String> = BTreeMap::new();
-    if let Ok(t) = fs::read_to_string(&path) {
+    if let Ok(t) = crate::theme_build::side_text(theme, CHECKS_FILE) {
         for l in t.lines().skip(1).filter(|l| !l.starts_with('#')) {
             if let Some((name, ..)) = read_line(l) {
                 lines.insert(name, l.to_owned());

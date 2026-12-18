@@ -727,6 +727,8 @@ pub(crate) fn raise(a: &Approval) -> Result<Value> {
         }
         drop_old_picks(&wt, &src_rel, &base, a.cell, a.sha)?;
         let changed = bring(a, &wt.join(&theme_rel), &wt.join(&src_rel))?;
+        // A theme built from its records takes what was brought onto them.
+        crate::theme_build::take_written(&wt.join(&theme_rel))?;
         git(&wt, &["add", "-A", "--", &theme_rel, &src_rel])?;
         let top = git(&wt, &["write-tree"])?;
         let mut args: Vec<&str> = DIFF.to_vec();
@@ -1134,7 +1136,10 @@ fn bring(a: &Approval, theme: &Path, src: &Path) -> Result<Vec<String>> {
             fs::create_dir_all(d)?;
         }
         if BY_LINE.contains(&f.as_str()) {
-            let repo = fs::read_to_string(&to).unwrap_or_default();
+            let repo = match crate::theme_build::side_text(theme.join("theme"), f) {
+                Ok(t) if f != "art.txt" => t,
+                _ => fs::read_to_string(&to).unwrap_or_default(),
+            };
             let was = a.before.texts.get(f).map_or("", String::as_str);
             fs::write(
                 &to,

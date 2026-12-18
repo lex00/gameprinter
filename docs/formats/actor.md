@@ -12,6 +12,7 @@ An actor is anything a theme draws from the board's sprites and gives pictures t
 | `pictures` | Its picture records by id: the poses' cells, the elements |
 | `depth` | One number for the actor. A figure's `depth` (a behaviour, such as drinking) adds to it; ties fall to the board's order |
 | `[[figure]]` | A sprite of its own with nested parts: `name`, `depth`, `anchors` (the board's sprites it is drawn in place of; none for a part another figure's slot holds), `[[figure.input]]`, `[[figure.depth_on]]`, `[[figure.frame]]` (its own frames, `left` for facing left) and `[[figure.slot]]` |
+| `[[art]]`, `[[made_from]]`, `[[frame_checks]]` | Its lines of art.txt no field above makes (its sprites' `pic`, `timed`, `also` and `#+` lines with their notes), and of the made-from and frame-check facts, in chunks the theme's build plan places ([theme-build.md](theme-build.md)). `gp theme actor import --write` keeps them |
 
 art.txt's `#+ sprite` lines ([the theme format](theme.md)) are made from the actors by `gp_theme_records::actor::art_lines`: every part first, then every anchored figure, each figure's depths with its actor's added. `gp theme actor lines GAME THEME --check` holds the lines made to art.txt's, sprite by sprite.
 

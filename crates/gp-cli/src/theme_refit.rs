@@ -452,7 +452,7 @@ pub(crate) fn sheets_at_scale(
 /// the run's own), and the run keeps the make-again list the fit wrote.
 pub(crate) fn after_fit_at_scale(run: &Path, sheets: &Path, theme: &Path, was: Option<&str>) {
     let rec = theme.join(MADE_FROM);
-    if let Ok(now) = fs::read_to_string(&rec) {
+    if let Ok(now) = crate::theme_build::side_text(theme, MADE_FROM) {
         let line = was.map_or_else(
             || {
                 format!(
@@ -875,7 +875,7 @@ struct Stays {
 impl Stays {
     fn read(theme: &Path, run: &Path) -> Self {
         let art = fs::read_to_string(theme.join("art.txt")).unwrap_or_default();
-        let made = fs::read_to_string(theme.join(MADE_FROM)).unwrap_or_default();
+        let made = crate::theme_build::side_text(theme, MADE_FROM).unwrap_or_default();
         let mut kinds: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for l in art.lines() {
@@ -1129,7 +1129,7 @@ fn checked(dir: &Path, game: &Path, paths: &Paths) -> Result<(u64, u64, Vec<Stri
 /// A theme's frame-checks.txt: each picture it checked, and whether it
 /// fails a check.
 fn frame_checks(theme: &Path) -> BTreeMap<String, bool> {
-    fs::read_to_string(theme.join(crate::theme_frame_checks::CHECKS_FILE))
+    crate::theme_build::side_text(theme, crate::theme_frame_checks::CHECKS_FILE)
         .unwrap_or_default()
         .lines()
         .skip(1)
@@ -1186,7 +1186,7 @@ pub(crate) fn run(paths: &Paths, a: &Refit) -> Result<Outcome> {
     // and lines are the theme's. A pose the record says nothing of takes
     // the bank APPROVE would give it (a pose approved before with no bank
     // said is fitted plain); the flag says the bank is the record's.
-    let made_was = fs::read_to_string(src_theme.join(MADE_FROM)).unwrap_or_default();
+    let made_was = crate::theme_build::side_text(&src_theme, MADE_FROM).unwrap_or_default();
     let bank_in = |theme: &Path, t: &Pose| -> (Option<u8>, bool) {
         match recorded_bank(&made_was, &t.cell, &t.first) {
             Some(b) => (b, true),
@@ -1377,8 +1377,8 @@ pub(crate) fn run(paths: &Paths, a: &Refit) -> Result<Outcome> {
     // The record names the run's sheets, as the theme's does: the
     // temporary folder is gone after this.
     let rec = out_theme.join(MADE_FROM);
-    if let Ok(now) = fs::read_to_string(&rec) {
-        let was = fs::read_to_string(src_theme.join(MADE_FROM)).unwrap_or_default();
+    if let Ok(now) = crate::theme_build::side_text(&out_theme, MADE_FROM) {
+        let was = crate::theme_build::side_text(&src_theme, MADE_FROM).unwrap_or_default();
         let line = was
             .lines()
             .find(|l| l.starts_with("sheets "))

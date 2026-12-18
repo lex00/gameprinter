@@ -18,6 +18,7 @@
 //! compared, and the only items it can find are ones that need no ROM.
 
 mod fields;
+mod held;
 pub(crate) mod lfs;
 mod rom_match;
 mod transcribe;
@@ -1580,6 +1581,10 @@ fn scan_part(
         let spans = match &lexed {
             Some(l) => l.groups.clone(),
             None => bracket_spans(text),
+        };
+        let (nums, spans) = match &lexed {
+            Some(l) if held::is_held_record(rel) => held::held(text, l, nums, spans),
+            _ => (nums, spans),
         };
         let groups = groups_of(&nums, &spans);
         (nums, groups, lexed)

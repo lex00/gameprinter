@@ -388,6 +388,7 @@ pub(super) fn stage_then(
     }
     fs::create_dir_all(tmp.join("theme"))?;
     let files = copy_tree(&src.theme, &tmp.join("theme"))?;
+    crate::theme_build::put_side_files(&src.theme, &tmp.join("theme"))?;
     let look_txt = fs::read_to_string(src.theme.join(LOOK_FILE))?;
     fs::write(tmp.join("theme").join(LOOK_FILE), reid(&look_txt, &id))?;
     fs::write(

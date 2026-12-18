@@ -1,0 +1,963 @@
+//! A theme's built files made from its records (GitHub issue 208):
+//! art.txt, and the made-from and frame-check facts that were side files
+//! beside it (made-from.txt, frame-checks.txt).
+//!
+//! Each line of a built file is one record's:
+//!
+//! - an actor's figure's `#+ sprite*` lines are made from the figure
+//!   ([`crate::actor::figure_lines`]);
+//! - a room's lines (crate::room): a screen's `#+ room` section, the
+//!   stage's `stage` and `stage_piece` lines, and the letters' and digits'
+//!   lines in the room `text`;
+//! - an actor's lines: the `pic`, `timed`, `also` and `#+` lines of the
+//!   sprites it draws, and its lines of the side facts;
+//! - the theme's own (its settings' `[build]`): the lines no record can
+//!   make yet, the exceptions, such as the file's head (`scale`, `#+
+//!   draw_scale`) and a `#+ scene`.
+//!
+//! A note (`#` or a blank line) is the record's whose line follows it. A
+//! record holds its lines in chunks ([`Chunk`]); the plan ([`Plan`]) keeps
+//! the order: one entry a chunk, `KIND NAME`, the record's next chunk (or
+//! for `figure NAME`, the figure's lines). A chunk a record has past its
+//! entries goes after its last one, and a figure no entry names after the
+//! last figure, so a line added to a record lands beside its others.
+//!
+//! [`cut`] reads a built file into its records' chunks and the order;
+//! [`assemble`] makes it again. A cut that does not assemble to the same
+//! bytes is refused by its caller (`gp theme build --take`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::actor::{self, Actor, Figure};
+use crate::room::{self, Room};
+
+/// A built file of a theme made from its records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stream {
+    /// `theme/art.txt`.
+    Art,
+    /// The made-from facts, once `theme/made-from.txt`.
+    MadeFrom,
+    /// The frame checks, once `theme/frame-checks.txt`.
+    FrameChecks,
+}
+
+impl Stream {
+    pub const ALL: [Stream; 3] = [Stream::Art, Stream::MadeFrom, Stream::FrameChecks];
+
+    /// The file's name in the theme's `theme/` folder.
+    pub fn file(self) -> &'static str {
+        match self {
+            Stream::Art => "art.txt",
+            Stream::MadeFrom => "made-from.txt",
+            Stream::FrameChecks => "frame-checks.txt",
+        }
+    }
+
+    /// The side files: their facts are on the records, and no file of
+    /// theirs is kept.
+    pub fn is_side(self) -> bool {
+        self != Stream::Art
+    }
+}
+
+/// Lines a record holds of a built file, one after another.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Chunk {
+    /// The lines, joined by line ends (no line end after the last).
+    pub lines: String,
+}
+
+/// The theme's build plan, its settings' `[build]` (theme.toml).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    /// art.txt's order: one entry a line.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub art_order: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub made_from_order: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub frame_checks_order: String,
+    /// The theme's own lines of art.txt: those no record makes yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub art: Vec<Chunk>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made_from: Vec<Chunk>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_checks: Vec<Chunk>,
+}
+
+impl Plan {
+    pub fn is_empty(&self) -> bool {
+        self == &Plan::default()
+    }
+
+    /// A stream's order, its entries.
+    pub fn order(&self, s: Stream) -> Vec<&str> {
+        let o = match s {
+            Stream::Art => &self.art_order,
+            Stream::MadeFrom => &self.made_from_order,
+            Stream::FrameChecks => &self.frame_checks_order,
+        };
+        o.lines().filter(|l| !l.trim().is_empty()).collect()
+    }
+
+    fn order_mut(&mut self, s: Stream) -> &mut String {
+        match s {
+            Stream::Art => &mut self.art_order,
+            Stream::MadeFrom => &mut self.made_from_order,
+            Stream::FrameChecks => &mut self.frame_checks_order,
+        }
+    }
+
+    /// Whether the plan builds the stream.
+    pub fn has(&self, s: Stream) -> bool {
+        !self.order(s).is_empty()
+    }
+
+    /// The exceptions: the theme's own art.txt lines that are rules (not
+    /// notes), which no record makes yet.
+    pub fn exceptions(&self) -> Vec<&str> {
+        self.art
+            .iter()
+            .flat_map(|c| c.lines.split('\n'))
+            .filter(|l| !is_note(l))
+            .collect()
+    }
+}
+
+/// A record's chunks of a stream.
+pub fn held(s: Stream, art: &[Chunk], made_from: &[Chunk], frame_checks: &[Chunk]) -> Vec<Chunk> {
+    match s {
+        Stream::Art => art.to_vec(),
+        Stream::MadeFrom => made_from.to_vec(),
+        Stream::FrameChecks => frame_checks.to_vec(),
+    }
+}
+
+fn slot<'a>(
+    s: Stream,
+    art: &'a mut Vec<Chunk>,
+    made_from: &'a mut Vec<Chunk>,
+    frame_checks: &'a mut Vec<Chunk>,
+) -> &'a mut Vec<Chunk> {
+    match s {
+        Stream::Art => art,
+        Stream::MadeFrom => made_from,
+        Stream::FrameChecks => frame_checks,
+    }
+}
+
+/// Whether a line is a note: blank, or `#` but not `#+`.
+pub fn is_note(l: &str) -> bool {
+    let t = l.trim_start();
+    t.is_empty() || (t.starts_with('#') && !t.starts_with("#+"))
+}
+
+/// The theme's records a build reads.
+pub struct Records<'a> {
+    pub plan: &'a Plan,
+    pub actors: &'a [Actor],
+    pub rooms: &'a [Room],
+}
+
+const THEME: &str = "theme";
+
+impl Records<'_> {
+    /// The chunks of a stream the entry's record holds; None for a record
+    /// that is not there.
+    fn chunks(&self, s: Stream, key: &str) -> Option<Vec<Chunk>> {
+        if key == THEME {
+            let p = self.plan;
+            return Some(held(s, &p.art, &p.made_from, &p.frame_checks));
+        }
+        let (kind, name) = key.split_once(' ')?;
+        match kind {
+            "actor" => self
+                .actors
+                .iter()
+                .find(|a| a.name == name)
+                .map(|a| held(s, &a.art, &a.made_from, &a.frame_checks)),
+            "room" => self
+                .rooms
+                .iter()
+                .find(|r| r.name == name)
+                .map(|r| held(s, &r.art, &r.made_from, &r.frame_checks)),
+            _ => None,
+        }
+    }
+
+    /// Every record's key, in a fixed order: the theme, the actors, the
+    /// rooms.
+    fn keys(&self) -> Vec<String> {
+        let mut out = vec![THEME.to_owned()];
+        out.extend(self.actors.iter().map(|a| format!("actor {}", a.name)));
+        out.extend(self.rooms.iter().map(|r| format!("room {}", r.name)));
+        out
+    }
+
+    fn figure(&self, name: &str) -> Option<(&Actor, &Figure)> {
+        self.actors
+            .iter()
+            .find_map(|a| a.figures.iter().find(|f| f.name == name).map(|f| (a, f)))
+    }
+}
+
+/// A stream made from the records, as the plan orders it; None when the
+/// plan doesn't build it. The error names each entry that can't be made.
+pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
+    let order = r.plan.order(s);
+    if order.is_empty() {
+        return Ok(None);
+    }
+    let mut problems = Vec::new();
+    let mut segments: Vec<Vec<String>> = Vec::new();
+    let mut used: BTreeMap<String, usize> = BTreeMap::new();
+    let mut last: BTreeMap<String, usize> = BTreeMap::new();
+    let mut placed: BTreeSet<&str> = BTreeSet::new();
+    let mut last_figure: Option<usize> = None;
+    for (i, e) in order.iter().enumerate() {
+        let e = e.trim();
+        if let Some(name) = e.strip_prefix("figure ") {
+            match r.figure(name) {
+                Some((a, f)) if s == Stream::Art => {
+                    if !placed.insert(f.name.as_str()) {
+                        problems.push(format!("entry {}: figure {name} is placed twice", i + 1));
+                    }
+                    segments.push(actor::figure_lines(f, a.depth));
+                    last_figure = Some(i);
+                }
+                _ => {
+                    problems.push(format!("entry {}: no actor has a figure {name}", i + 1));
+                    segments.push(Vec::new());
+                }
+            }
+            continue;
+        }
+        let Some(chunks) = r.chunks(s, e) else {
+            problems.push(format!("entry {}: no record {e}", i + 1));
+            segments.push(Vec::new());
+            continue;
+        };
+        let n = used.entry(e.to_owned()).or_default();
+        match chunks.get(*n) {
+            Some(c) => segments.push(c.lines.split('\n').map(str::to_owned).collect()),
+            None => {
+                problems.push(format!(
+                    "entry {}: {e} holds {} chunk{} of {}, and this is its {}",
+                    i + 1,
+                    chunks.len(),
+                    if chunks.len() == 1 { "" } else { "s" },
+                    s.file(),
+                    *n + 1
+                ));
+                segments.push(Vec::new());
+            }
+        }
+        *n += 1;
+        last.insert(e.to_owned(), i);
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    // What the plan doesn't place yet: a record's chunks past its entries
+    // after its last one, and figures after the last figure.
+    let mut after: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    let mut tail: Vec<String> = Vec::new();
+    for key in r.keys() {
+        let chunks = r.chunks(s, &key).unwrap_or_default();
+        let n = used.get(&key).copied().unwrap_or(0);
+        for c in chunks.iter().skip(n) {
+            let lines = c.lines.split('\n').map(str::to_owned);
+            match last.get(&key) {
+                Some(&i) => after.entry(i).or_default().extend(lines),
+                None => tail.extend(lines),
+            }
+        }
+    }
+    if s == Stream::Art {
+        for a in r.actors {
+            for f in &a.figures {
+                if placed.contains(f.name.as_str()) {
+                    continue;
+                }
+                let lines = actor::figure_lines(f, a.depth);
+                match last_figure {
+                    Some(i) => after.entry(i).or_default().extend(lines),
+                    None => tail.extend(lines),
+                }
+            }
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for (i, seg) in segments.into_iter().enumerate() {
+        out.extend(seg);
+        if let Some(more) = after.remove(&i) {
+            out.extend(more);
+        }
+    }
+    out.extend(tail);
+    let mut text = out.join("\n");
+    text.push('\n');
+    Ok(Some(text))
+}
+
+/// Who a line of a built file is: a figure's (made), an actor's, a
+/// room's or the theme's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Owner {
+    Figure(String),
+    Actor(String),
+    Room(String),
+    Theme,
+}
+
+impl Owner {
+    /// The owner a record's key names (not the theme's).
+    fn of_key(k: &str) -> Option<Owner> {
+        match k.split_once(' ')? {
+            ("actor", n) => Some(Owner::Actor(n.to_owned())),
+            ("room", n) => Some(Owner::Room(n.to_owned())),
+            _ => None,
+        }
+    }
+
+    fn key(&self) -> String {
+        match self {
+            Owner::Figure(n) => format!("figure {n}"),
+            Owner::Actor(n) => format!("actor {n}"),
+            Owner::Room(n) => format!("room {n}"),
+            Owner::Theme => THEME.to_owned(),
+        }
+    }
+}
+
+/// The board's sprite code (and bank) of a kit sprite's name:
+/// `sprite-customer-1f@0` is `1f@0`.
+fn code_of(n: &str) -> Option<&str> {
+    n.strip_prefix("sprite-")?.rsplit_once('-').map(|(_, c)| c)
+}
+
+/// Whose a sprite or picture name is.
+struct Who<'a> {
+    exact: BTreeMap<&'a str, &'a str>,
+    base: BTreeMap<&'a str, &'a str>,
+    figure: BTreeMap<&'a str, &'a str>,
+    /// By the board's sprite code and bank (`1f@0`, and `1f`), the last
+    /// part of a kit name: another entity's sprite of the same code draws
+    /// the same picture of the board's.
+    code: BTreeMap<&'a str, &'a str>,
+    rooms: BTreeSet<String>,
+    /// Whose a name is by the lines of art.txt that draw it (a cut's
+    /// [`Cut::named`]).
+    hints: &'a BTreeMap<String, String>,
+}
+
+impl<'a> Who<'a> {
+    /// From the actors with their sprites made whole (actor::resolve) and
+    /// the rooms' names.
+    fn of(
+        actors: &'a [Actor],
+        rooms: BTreeSet<String>,
+        hints: &'a BTreeMap<String, String>,
+    ) -> Self {
+        let mut w = Who {
+            exact: BTreeMap::new(),
+            base: BTreeMap::new(),
+            figure: BTreeMap::new(),
+            code: BTreeMap::new(),
+            rooms,
+            hints,
+        };
+        for a in actors {
+            for s in a.sprites.iter().chain(&a.shares) {
+                w.exact.entry(s.as_str()).or_insert(a.name.as_str());
+                w.base.entry(actor::bank_of(s).0).or_insert(a.name.as_str());
+                if let Some(c) = code_of(s) {
+                    w.code.entry(c).or_insert(a.name.as_str());
+                    w.code.entry(actor::bank_of(c).0).or_insert(a.name.as_str());
+                }
+            }
+            for f in &a.figures {
+                w.figure.insert(f.name.as_str(), a.name.as_str());
+                w.exact.entry(f.name.as_str()).or_insert(a.name.as_str());
+            }
+        }
+        w
+    }
+
+    /// The owner of a name, when it has one.
+    fn name(&self, n: &str) -> Option<Owner> {
+        if n.starts_with("letter-") || n.starts_with("counter-") {
+            return Some(Owner::Room(room::TEXT.to_owned()));
+        }
+        if let Some(a) = self
+            .exact
+            .get(n)
+            .or_else(|| self.base.get(actor::bank_of(n).0))
+        {
+            return Some(Owner::Actor((*a).to_owned()));
+        }
+        let bare = n.split('@').next().unwrap_or(n);
+        if self.rooms.contains(bare) {
+            return Some(Owner::Room(bare.to_owned()));
+        }
+        self.hints
+            .get(n)
+            .and_then(|k| Owner::of_key(k))
+            .or_else(|| {
+                let a = self.code.get(code_of(n)?)?;
+                Some(Owner::Actor((*a).to_owned()))
+            })
+    }
+
+    /// The owner of the first of `words` that has one.
+    fn first(&self, words: &[&str]) -> Option<Owner> {
+        words.iter().find_map(|w| self.name(w))
+    }
+}
+
+/// The picture files a rule line draws.
+fn files_of(l: &str) -> impl Iterator<Item = &str> {
+    l.split_whitespace()
+        .map(|x| x.split_once('=').map_or(x, |(_, v)| v))
+        .filter(|x| x.ends_with(".png"))
+}
+
+/// The owner of each rule line of art.txt (None for a note), and the name
+/// each line is about (the sprite or picture it draws).
+fn art_owners<'t>(lines: &[&'t str], who: &Who) -> (Vec<Option<Owner>>, Vec<Option<&'t str>>) {
+    let mut room: Option<String> = None;
+    let mut out = Vec::with_capacity(lines.len());
+    let mut about = Vec::with_capacity(lines.len());
+    for l in lines {
+        if is_note(l) {
+            out.push(None);
+            about.push(None);
+            continue;
+        }
+        let w: Vec<&'t str> = l.split_whitespace().collect();
+        let hash = w[0] == "#+";
+        let kind = if hash {
+            w.get(1).copied().unwrap_or("")
+        } else {
+            w[0]
+        };
+        let rest: &[&'t str] = if hash {
+            w.get(2..).unwrap_or(&[])
+        } else {
+            &w[1..]
+        };
+        // What a `with`, `on` or `when` rule draws: the name after its
+        // `pic` or `also`.
+        let drawn = w
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, x)| **x == "pic" || **x == "also")
+            .and_then(|(i, _)| w.get(i + 1).copied());
+        about.push(drawn.or_else(|| rest.first().copied()));
+        let roomish =
+            kind.starts_with("room_") || kind == "stage_piece" || (kind == "on" && drawn.is_none());
+        let owner = if hash && kind == "room" {
+            room = rest.first().map(|n| (*n).to_owned());
+            room.clone().map_or(Owner::Theme, Owner::Room)
+        } else if let (true, Some(r)) = (roomish, room.as_ref()) {
+            Owner::Room(r.clone())
+        } else {
+            room = None;
+            if kind == "stage" || kind == "stage_piece" {
+                Owner::Room(room::STAGE.to_owned())
+            } else if hash && kind.starts_with("sprite") {
+                let fig = rest
+                    .first()
+                    .map(|n| n.split('/').next().unwrap_or(n))
+                    .unwrap_or("");
+                if who.figure.contains_key(fig) {
+                    Owner::Figure(fig.to_owned())
+                } else {
+                    Owner::Theme
+                }
+            } else if hash && (kind.starts_with("text_") || kind.starts_with("counter_")) {
+                Owner::Room(room::TEXT.to_owned())
+            } else if kind.starts_with("room") || kind == "gp-art" {
+                Owner::Theme
+            } else {
+                let mut words: Vec<&str> = drawn.into_iter().collect();
+                words.extend(rest.iter().copied());
+                who.first(&words).unwrap_or(Owner::Theme)
+            }
+        };
+        out.push(Some(owner));
+    }
+    // A line of a sprite no actor names is the record's whose lines draw
+    // the same picture file, or the same sprite: the attract scene's guest
+    // drawn with his own pictures is his actor's.
+    let mut by_file: BTreeMap<&str, Owner> = BTreeMap::new();
+    let mut by_name: BTreeMap<&str, Owner> = BTreeMap::new();
+    for (i, o) in out.iter().enumerate() {
+        if let Some(o @ (Owner::Actor(_) | Owner::Room(_))) = o {
+            for f in files_of(lines[i]) {
+                by_file.entry(f).or_insert_with(|| o.clone());
+            }
+            if let (Owner::Actor(_), Some(n)) = (o, about[i]) {
+                by_name.entry(n).or_insert_with(|| o.clone());
+            }
+        }
+    }
+    for i in 0..out.len() {
+        if out[i] != Some(Owner::Theme) {
+            continue;
+        }
+        let found = about[i]
+            .filter(|n| n.contains('-'))
+            .and_then(|n| by_name.get(n))
+            .or_else(|| files_of(lines[i]).find_map(|f| by_file.get(f)));
+        if let Some(o) = found {
+            out[i] = Some(o.clone());
+        }
+    }
+    (out, about)
+}
+
+/// The owner of each rule line of a side file; None for a note.
+fn side_owners(s: Stream, lines: &[&str], who: &Who) -> Vec<Option<Owner>> {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            if is_note(l) {
+                return None;
+            }
+            let w: Vec<&str> = l.split_whitespace().collect();
+            if i == 0 || matches!(w[0], "sheets" | "made-with") {
+                return Some(Owner::Theme);
+            }
+            let words: &[&str] = match s {
+                // PICTURE CELL SHA256 ...
+                Stream::FrameChecks => &w[..1],
+                _ => &w[1..],
+            };
+            Some(who.first(words).unwrap_or(Owner::Theme))
+        })
+        .collect()
+}
+
+/// A built file read into its records' chunks and the order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Cut {
+    /// One entry a chunk or figure.
+    pub order: Vec<String>,
+    /// Each record's chunks, by its key (`theme`, `actor NAME`, `room
+    /// NAME`).
+    pub held: BTreeMap<String, Vec<Chunk>>,
+    /// Of art.txt: whose each sprite or picture a line draws is, by the
+    /// record that holds the line; a side file's cut finds the owner of a
+    /// name no actor lists by it.
+    pub named: BTreeMap<String, String>,
+}
+
+/// Reads a built file's text into its records: `actors` with their
+/// sprites made whole (actor::resolve), `rooms` the names of the theme's
+/// rooms (those art.txt opens are found in it too), `named` art.txt's cut's
+/// [`Cut::named`] for a side file. The error names a figure whose lines in
+/// the file are not the ones its actor makes, or not together.
+pub fn cut(
+    s: Stream,
+    text: &str,
+    actors: &[Actor],
+    rooms: BTreeSet<String>,
+    named: &BTreeMap<String, String>,
+) -> Result<Cut, String> {
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    if body.is_empty() {
+        return Ok(Cut::default());
+    }
+    let lines: Vec<&str> = body.split('\n').collect();
+    let who = Who::of(actors, rooms, named);
+    let mut c = Cut::default();
+    let rule = match s {
+        Stream::Art => {
+            let (owners, about) = art_owners(&lines, &who);
+            for (o, n) in owners.iter().zip(&about) {
+                if let (Some(o @ (Owner::Actor(_) | Owner::Room(_))), Some(n)) = (o, n) {
+                    c.named.entry((*n).to_owned()).or_insert_with(|| o.key());
+                }
+            }
+            owners
+        }
+        _ => side_owners(s, &lines, &who),
+    };
+    // A note is the record's whose line follows it (a figure's notes are
+    // its actor's); the notes at the end are the last line's.
+    let held_by = |o: &Owner| match o {
+        Owner::Figure(f) => {
+            Owner::Actor(who.figure.get(f.as_str()).copied().unwrap_or("").to_owned())
+        }
+        o => o.clone(),
+    };
+    let mut owners: Vec<Owner> = vec![Owner::Theme; lines.len()];
+    let mut next: Option<Owner> = None;
+    for i in (0..lines.len()).rev() {
+        if let Some(o) = &rule[i] {
+            owners[i] = o.clone();
+            next = Some(held_by(o));
+        } else {
+            owners[i] = next.clone().unwrap_or_else(|| {
+                rule[..i]
+                    .iter()
+                    .rev()
+                    .flatten()
+                    .next()
+                    .map_or(Owner::Theme, held_by)
+            });
+        }
+    }
+    // The runs of lines of one owner.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let mut j = i + 1;
+        while j < lines.len() && owners[j] == owners[i] {
+            j += 1;
+        }
+        runs.push((i, j));
+        i = j;
+    }
+    let mut seen_figures = BTreeSet::new();
+    for &(i, _) in &runs {
+        if let Owner::Figure(name) = &owners[i]
+            && !seen_figures.insert(name.clone())
+        {
+            return Err(format!(
+                "figure {name}: its lines are in two places of {} (again at line {}); a figure's lines are made together",
+                s.file(),
+                i + 1
+            ));
+        }
+    }
+    for (i, j) in runs {
+        let o = &owners[i];
+        let key = o.key();
+        if let Owner::Figure(name) = o {
+            let Some((a, f)) = actors
+                .iter()
+                .find_map(|a| a.figures.iter().find(|f| &f.name == name).map(|f| (a, f)))
+            else {
+                return Err(format!("figure {name}: no actor has it"));
+            };
+            let made = actor::figure_lines(f, a.depth);
+            let have: Vec<String> = lines[i..j].iter().map(|l| (*l).to_owned()).collect();
+            if made != have {
+                let at = made
+                    .iter()
+                    .zip(&have)
+                    .position(|(m, h)| m != h)
+                    .unwrap_or_else(|| made.len().min(have.len()));
+                return Err(format!(
+                    "figure {name}: line {} of {} is {:?}, its actor {} makes {:?}",
+                    i + at + 1,
+                    s.file(),
+                    have.get(at).map_or("", String::as_str),
+                    a.name,
+                    made.get(at).map_or("", String::as_str)
+                ));
+            }
+        } else {
+            c.held.entry(key.clone()).or_default().push(Chunk {
+                lines: lines[i..j].join("\n"),
+            });
+        }
+        c.order.push(key);
+    }
+    Ok(c)
+}
+
+/// The rooms a cut of art.txt names that `have` (the theme's rooms by
+/// name) does not.
+pub fn new_rooms(c: &Cut, have: &BTreeSet<String>) -> Vec<String> {
+    c.held
+        .keys()
+        .filter_map(|k| k.strip_prefix("room "))
+        .filter(|n| !have.contains(*n))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Puts the cuts on the records: each stream cut replaces every record's
+/// chunks of it and its order; a room a cut names and `rooms` lacks is
+/// made. Streams not cut are left as they are.
+pub fn apply(cuts: &[(Stream, Cut)], plan: &mut Plan, actors: &mut [Actor], rooms: &mut Vec<Room>) {
+    for (s, c) in cuts {
+        let s = *s;
+        for n in c.held.keys().filter_map(|k| k.strip_prefix("room ")) {
+            if !rooms.iter().any(|r| r.name == n) {
+                rooms.push(Room {
+                    name: n.to_owned(),
+                    ..Room::default()
+                });
+            }
+        }
+        let take = |key: &str| c.held.get(key).cloned().unwrap_or_default();
+        *slot(
+            s,
+            &mut plan.art,
+            &mut plan.made_from,
+            &mut plan.frame_checks,
+        ) = take(THEME);
+        for a in actors.iter_mut() {
+            *slot(s, &mut a.art, &mut a.made_from, &mut a.frame_checks) =
+                take(&format!("actor {}", a.name));
+        }
+        for r in rooms.iter_mut() {
+            *slot(s, &mut r.art, &mut r.made_from, &mut r.frame_checks) =
+                take(&format!("room {}", r.name));
+        }
+        let mut o = c.order.join("\n");
+        if !o.is_empty() {
+            o.push('\n');
+        }
+        *plan.order_mut(s) = o;
+    }
+    rooms.sort_by(|a, b| a.name.cmp(&b.name));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actor::Figure;
+
+    fn actors() -> Vec<Actor> {
+        vec![
+            Actor {
+                name: "hero".into(),
+                sprites: vec!["sprite-hero-01@0".into(), "sprite-hero-02@0".into()],
+                depth: 2,
+                figures: vec![Figure {
+                    name: "hero-whole".into(),
+                    anchors: vec!["sprite-hero-01@0".into()],
+                    ..Figure::default()
+                }],
+                ..Actor::default()
+            },
+            Actor {
+                name: "mug".into(),
+                sprites: vec!["sprite-mug-0e".into()],
+                ..Actor::default()
+            },
+        ]
+    }
+
+    const ART: &str = "\
+gp-art 1
+scale 8
+# the mug
+pic sprite-mug-0e art/mug.png 32 32 0 0
+
+pic letter-A art/a.png 16 16 0 0
+#+ text_say win YOU WIN
+# The hall, as its screen draws it.
+#+ room screen_hall sets=moss
+#+ room_cells t01 tile=0x01
+#+ room_react lamp pieces/hall/lamp.png when lit
+pic sprite-hero-02@0 art/hero-02.png 32 32 0 0
+# the hero whole
+#+ sprite hero-whole depth 2
+#+ sprite_anchor hero-whole sprite-hero-01@0
+stage 8 40 30
+stage_piece door pieces/door.png 64 64
+#+ scene credits scenes/credits.txt
+# the end
+";
+
+    fn build(plan: &Plan, a: &[Actor], r: &[Room], s: Stream) -> String {
+        assemble(
+            s,
+            &Records {
+                plan,
+                actors: a,
+                rooms: r,
+            },
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_cut_of_art_txt_puts_each_line_on_its_record_and_assembles_to_the_same_bytes() {
+        let mut a = actors();
+        let c = cut(Stream::Art, ART, &a, BTreeSet::new(), &BTreeMap::new()).unwrap();
+        assert_eq!(
+            c.order,
+            vec![
+                "theme",
+                "actor mug",
+                "room text",
+                "room screen_hall",
+                "actor hero",
+                "figure hero-whole",
+                "room stage",
+                "theme"
+            ]
+        );
+        assert_eq!(
+            c.held["room text"][0].lines,
+            "\npic letter-A art/a.png 16 16 0 0\n#+ text_say win YOU WIN"
+        );
+        assert_eq!(
+            c.held["actor hero"][0].lines,
+            "pic sprite-hero-02@0 art/hero-02.png 32 32 0 0\n# the hero whole"
+        );
+        assert_eq!(
+            c.held["theme"][1].lines,
+            "#+ scene credits scenes/credits.txt\n# the end"
+        );
+        let (mut plan, mut rooms) = (Plan::default(), Vec::new());
+        apply(&[(Stream::Art, c)], &mut plan, &mut a, &mut rooms);
+        let names: Vec<&str> = rooms.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["screen_hall", "stage", "text"]);
+        assert_eq!(rooms[0].behaviours().len(), 1);
+        assert_eq!(
+            plan.exceptions(),
+            vec!["gp-art 1", "scale 8", "#+ scene credits scenes/credits.txt"]
+        );
+        assert_eq!(build(&plan, &a, &rooms, Stream::Art), ART);
+        // A hand edit of the built file is not what the records make.
+        assert_ne!(
+            build(&plan, &a, &rooms, Stream::Art),
+            ART.replace("32 32 0 0", "32 32 1 0")
+        );
+        // A figure's lines are made from its actor: its depth moves them.
+        a[0].depth = 3;
+        assert!(build(&plan, &a, &rooms, Stream::Art).contains("#+ sprite hero-whole depth 3\n"));
+    }
+
+    #[test]
+    fn a_line_added_to_a_record_lands_after_its_last_chunk_and_a_new_figure_after_the_last() {
+        let mut a = actors();
+        let c = cut(Stream::Art, ART, &a, BTreeSet::new(), &BTreeMap::new()).unwrap();
+        let (mut plan, mut rooms) = (Plan::default(), Vec::new());
+        apply(&[(Stream::Art, c)], &mut plan, &mut a, &mut rooms);
+        a[1].art.push(Chunk {
+            lines: "pic sprite-mug-0f art/mug-0f.png 32 32 0 0".into(),
+        });
+        a[1].figures.push(Figure {
+            name: "mug-whole".into(),
+            ..Figure::default()
+        });
+        let text = build(&plan, &a, &rooms, Stream::Art);
+        assert!(
+            text.contains("pic sprite-mug-0e art/mug.png 32 32 0 0\npic sprite-mug-0f art/mug-0f.png 32 32 0 0\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "#+ sprite_anchor hero-whole sprite-hero-01@0\n#+ sprite mug-whole\nstage 8 40 30\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_figure_whose_lines_differ_from_its_actors_or_are_apart_is_refused() {
+        let a = actors();
+        let edited = ART.replace("hero-whole depth 2", "hero-whole depth 9");
+        let e = cut(Stream::Art, &edited, &a, BTreeSet::new(), &BTreeMap::new()).unwrap_err();
+        assert!(e.contains("its actor hero makes"), "{e}");
+        let apart = ART.replace(
+            "#+ sprite_anchor hero-whole sprite-hero-01@0\n",
+            "# between\n#+ sprite_anchor hero-whole sprite-hero-01@0\n",
+        );
+        let e = cut(Stream::Art, &apart, &a, BTreeSet::new(), &BTreeMap::new()).unwrap_err();
+        assert!(e.contains("two places"), "{e}");
+    }
+
+    #[test]
+    fn the_side_facts_go_on_the_records_of_the_pictures_they_name() {
+        let mut a = actors();
+        let made = "\
+gp-made-from 1
+# where each picture came from
+sheets sheets.json
+cell sheet-01 R01 sprite-hero-01@0 sprite-hero-02@0
+placed sprite-mug-0e
+placed letter-A letter-B
+placed screen_hall
+fit model nothing-known
+";
+        let checks = "gp-frame-checks 1\nsprite-hero-02@0 R01 abc ok\nsprite-mug-0e M01 def empty: nothing drawn\n";
+        let rooms_named: BTreeSet<String> = ["screen_hall".to_owned()].into();
+        let m = cut(
+            Stream::MadeFrom,
+            made,
+            &a,
+            rooms_named.clone(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            m.order,
+            vec![
+                "theme",
+                "actor hero",
+                "actor mug",
+                "room text",
+                "room screen_hall",
+                "theme"
+            ]
+        );
+        let f = cut(
+            Stream::FrameChecks,
+            checks,
+            &a,
+            rooms_named,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(f.order, vec!["theme", "actor hero", "actor mug"]);
+        let (mut plan, mut rooms) = (Plan::default(), Vec::new());
+        apply(
+            &[(Stream::MadeFrom, m), (Stream::FrameChecks, f)],
+            &mut plan,
+            &mut a,
+            &mut rooms,
+        );
+        assert_eq!(build(&plan, &a, &rooms, Stream::MadeFrom), made);
+        assert_eq!(build(&plan, &a, &rooms, Stream::FrameChecks), checks);
+        assert_eq!(a[0].frame_checks[0].lines, "sprite-hero-02@0 R01 abc ok");
+        // No art.txt was cut: the plan doesn't build it.
+        let r = Records {
+            plan: &plan,
+            actors: &a,
+            rooms: &rooms,
+        };
+        assert_eq!(assemble(Stream::Art, &r), Ok(None));
+    }
+
+    #[test]
+    fn an_entry_naming_no_record_or_a_chunk_past_the_records_is_a_problem() {
+        let plan = Plan {
+            art_order: "actor ghost\ntheme\ntheme\n".into(),
+            art: vec![Chunk {
+                lines: "gp-art 1".into(),
+            }],
+            ..Plan::default()
+        };
+        let e = assemble(
+            Stream::Art,
+            &Records {
+                plan: &plan,
+                actors: &[],
+                rooms: &[],
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].contains("no record actor ghost"), "{e:?}");
+        assert!(e[1].contains("holds 1 chunk of art.txt"), "{e:?}");
+    }
+}

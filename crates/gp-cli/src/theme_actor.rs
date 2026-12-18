@@ -322,6 +322,16 @@ pub fn run(cmd: &ActorCmd, _paths: &gp_evidence::Paths) -> Result<Outcome> {
                         .filter(|s| !one[0].sprites.contains(s))
                         .cloned()
                         .collect();
+                    // The lines of the built files it holds stay (gp theme
+                    // build; GitHub issue 208).
+                    if let Ok(old) = fs::read_to_string(actor::path(&p.src, &bare.name))
+                        .map_err(|e| e.to_string())
+                        .and_then(|t| actor::from_text(&t))
+                    {
+                        bare.art = old.art;
+                        bare.made_from = old.made_from;
+                        bare.frame_checks = old.frame_checks;
+                    }
                     actor::write(&p.src, &bare).map_err(anyhow::Error::msg)?;
                 }
             }

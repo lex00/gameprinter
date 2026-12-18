@@ -208,7 +208,7 @@ pub(crate) fn drawn(place: &str, art: &Path, cell: &str, names: &[String]) -> Dr
         }
     };
     // The pictures this pose's fit wrote: name and the sha256 of the file.
-    let checks = std::fs::read_to_string(art.join(crate::theme_frame_checks::CHECKS_FILE))
+    let checks = crate::theme_build::side_text(art, crate::theme_frame_checks::CHECKS_FILE)
         .unwrap_or_default();
     let fitted: Vec<(String, String)> = checks
         .lines()

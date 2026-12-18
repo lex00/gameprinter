@@ -12,10 +12,16 @@
 //! - [`theme`]: the theme's own settings (`palette`, `pixel_scale`).
 //! - [`actor`]: an actor, a thing of its own the theme draws from sprites
 //!   (GitHub issue 169), and the art.txt lines made from it.
+//! - [`room`]: a room, the background layer (GitHub issue 207).
+//! - [`build`]: the theme's built files (art.txt, the made-from and
+//!   frame-check facts) cut onto the records and made from them again
+//!   (GitHub issue 208).
 
 pub mod actor;
+pub mod build;
 pub mod element;
 pub mod picture;
 pub mod pose;
+pub mod room;
 pub mod sheets;
 pub mod theme;

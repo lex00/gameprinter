@@ -1,0 +1,38 @@
+# A theme built from its records (`gp theme build`)
+
+A theme's art.txt is built from its records, and the built file is committed, so a reviewer sees what a change of a record does (GitHub issue 208; decision 3 of issue 170). The facts that were side files beside it, `theme/made-from.txt` (where each picture came from) and `theme/frame-checks.txt` (what the fit's frame checks saw), are on the records too, and the files are gone. The code is `crates/gp-theme-records/src/build.rs` and `crates/gp-cli/src/theme_build.rs`.
+
+## Whose each line is
+
+| Lines | Record |
+|---|---|
+| A figure's `#+ sprite`, `#+ sprite_anchor`, `#+ sprite_input`, `#+ sprite_depth`, `#+ sprite_frame` and `#+ sprite_slot` lines | Made from the figure on its [actor](actor.md) (`actor::figure_lines`) |
+| A screen's `#+ room` line and every `#+ room_*`, `stage_piece` and `#+ on` line after it; `stage` and `stage_piece` lines before any room; the letters' and digits' `pic letter-*` and `pic counter-*` lines and the `#+ text_*` and `#+ counter_*` lines | Held by a [room](room.md): the screen's, `stage`, `text` |
+| A sprite's `pic`, `timed`, `also`, `#+ with`, `#+ recolor`, `#+ also`, `#+ on`, `#+ when` and `#+ mask_sprite` lines | Held by the actor that draws the sprite: by name, by the name less its bank, by the board's sprite code and bank (`1f@0`, the same picture under another entity), else by the actor whose lines draw the same sprite or picture file |
+| Every other line | The theme's own, in its settings' `[build]` (`THEME-src/theme.toml`): the exceptions, lines no record makes yet (on Last Call, 7: the file's head `gp-art 1`, `scale 8`, `#+ draw_scale 4`, `limit off`, and the credits scene's three lines) |
+| A made-from line (`cell`, `fit`, `kept`, `placed`, `not placed`, `hand`, `picture`) | The record of the first picture it names, found as above; `sheets` and `made-with` are the theme's |
+| A frame-checks line | The record of the picture it is about |
+
+A note (a `#` line or a blank one) is the record's whose line comes after it; the notes at the end of a file are the last line's.
+
+## Chunks and the order
+
+A record holds its lines of each file in chunks, one after another: `[[art]]`, `[[made_from]]` and `[[frame_checks]]`, each with `lines`, a multi-line string. The theme's settings' `[build]` keeps the order of each file, `art_order`, `made_from_order` and `frame_checks_order`, one entry a line: `theme`, `actor NAME` or `room NAME` (the record's next chunk), or `figure NAME` (the figure's lines). The theme's own chunks are `[[build.art]]`, `[[build.made_from]]` and `[[build.frame_checks]]`.
+
+A chunk a record has past its entries goes after its last one, and a figure no entry names goes after the last figure, so a line added to a record lands beside its others with no edit of the order.
+
+## The commands
+
+`gp theme build GAME THEME` makes art.txt and look.txt (its id, the package's title and `art art.txt`) and says what would change; `--write` writes them. The art folders are not made: each file art.txt draws must be in the theme, and the build names one that is not.
+
+`gp theme build GAME THEME --check` makes them and compares: it exits 1 when art.txt or look.txt is not what the records make (naming the first line that differs), a file art.txt draws is missing, or made-from.txt or frame-checks.txt is in the theme. A theme with no build plan passes. The games repo's commit hook runs it on each theme a commit touches, as staged, with the gp the package scan uses; a gp without the command skips it and says so.
+
+`gp theme build GAME THEME --take` cuts the theme's art.txt, made-from.txt and frame-checks.txt (the files, or the lines the records hold where a file is gone) onto the records, with a dry run first: without `--write` it says how many lines go in how many places, the actors that hold lines, the rooms and each exception. It is refused, writing nothing, unless the records it cut make every file again byte for byte, and when a figure's lines in art.txt are not the ones its actor makes or are not together. With `--write` it writes the theme's settings, each actor and room that changed, and takes the side files away.
+
+A tool that writes art.txt or a side file in a theme built from its records (a fit, a cut) writes the file as before; the check then fails until `--take --write` takes the change onto the records. An approval the pose editor brings into the games repo is taken in the same commit.
+
+## The side facts
+
+Every reader of made-from.txt and frame-checks.txt in gp reads them through `theme_build::side_text`: the file where the theme has it, else the lines its records hold, in the order the plan keeps. A copy of the theme staged on the page (`gp theme look stage`) gets the two files written from the records, so the page's tools read and write them as files, and an approval brought back from the copy is taken onto the records.
+
+The package scan compares a record's held lines as the files' text was compared ([package-scan.md](../package-scan.md)).

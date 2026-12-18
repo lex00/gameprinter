@@ -256,7 +256,8 @@ fn with_json_format(kind: Kind, line: &str) -> String {
 /// The kind of a record file by where it is in a game's or a theme's
 /// folder (`path` relative to it, or whole): a pose's record or
 /// candidates in a `poses` folder, an element's record or candidates in an
-/// `elements` folder, an actor's record in an `actors` folder, a theme's
+/// `elements` folder, an actor's record in an `actors` folder, a room's
+/// in a `rooms` folder, a theme's
 /// settings (`theme.toml` in a `-src` folder), and a ledger
 /// (`ledger.jsonl`, `ledger-*.jsonl`).
 /// None for any other file.
@@ -278,6 +279,7 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
         "elements" if cand => Some(Kind::ElementCandidate),
         "elements" if record => Some(Kind::Element),
         "actors" if record => Some(Kind::Actor),
+        "rooms" if record => Some(Kind::Room),
         p if name == "theme.toml" && p.ends_with("-src") => Some(Kind::Theme),
         _ => None,
     }
