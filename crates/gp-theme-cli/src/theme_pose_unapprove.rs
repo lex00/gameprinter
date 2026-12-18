@@ -1369,7 +1369,7 @@ mod tests {
 
         // The source's record has a word of its own the home lacks.
         let mut own = pose::read(&source, "Y01").unwrap();
-        own.pose_line = "the source's own words".into();
+        own.copied_from = "the source's own words".into();
         pose::write(&source, &own).unwrap();
         git(&["commit", "-q", "-am", "source words"]);
         let o = run_on(&p, &u, false, NOW);
@@ -1377,7 +1377,7 @@ mod tests {
         let s = pose::read(&source, "Y01").unwrap();
         assert!(!s.approved);
         assert_eq!(s.unapproved, pose::read(&m.run, "Y01").unwrap().unapproved);
-        assert_eq!(s.pose_line, "the source's own words");
+        assert_eq!(s.copied_from, "the source's own words");
         assert_eq!(s.picked, m.shas[1]);
         assert_eq!(git(&["status", "--porcelain"]), "");
         assert_eq!(

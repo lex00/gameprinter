@@ -23,7 +23,6 @@ thread_local! {
     static SETTINGS: RefCell<Option<gp_present::settings::Screen>> = const { RefCell::new(None) };
     static OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static HASH: RefCell<[u8; 32]> = const { RefCell::new([0; 32]) };
-    static REMOVED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The slots handed over for the Saves line, until gp_settings_saves.
     static SLOTS: RefCell<Vec<Handed>> = const { RefCell::new(Vec::new()) };
     /// The shell's settings the last screen closed with.
@@ -701,9 +700,7 @@ pub extern "C" fn gp_settings_scenes(list: *mut u8, list_len: usize) -> i32 {
 
 /// Gives the open screen its Theme line: the looks found, a line each as
 /// `id<TAB>title`, the build's own first, and the one shown by id, each
-/// from `gp_alloc`. One look or none shows no line. A published theme's
-/// line goes on as `<TAB>author<TAB>state<TAB>size`, the state
-/// `downloaded` or `download` (docs/theme-publishing.md, "In the game").
+/// from `gp_alloc`. One look or none shows no line.
 #[unsafe(no_mangle)]
 pub extern "C" fn gp_settings_themes(
     list: *mut u8,
@@ -715,28 +712,15 @@ pub extern "C" fn gp_settings_themes(
     result((|| {
         let l = std::str::from_utf8(&l).map_err(|e| e.to_string())?;
         let c = std::str::from_utf8(&c).map_err(|e| e.to_string())?;
-        use gp_present::settings::{Kept, ThemeMark};
         let mut themes: Vec<(String, String)> = Vec::new();
-        let mut marks = std::collections::BTreeMap::new();
         for x in l.lines().filter(|x| !x.is_empty()) {
             let f: Vec<&str> = x.split('\t').collect();
-            let id = f[0].to_owned();
-            themes.push((id.clone(), f.get(1).unwrap_or(&f[0]).to_string()));
-            let kept = match f.get(3) {
-                Some(&"downloaded") => Some(Kept::Downloaded),
-                Some(&"download") => Some(Kept::Download),
-                _ => None,
-            };
-            if let Some(kept) = kept {
-                let size = f.get(4).and_then(|n| n.parse().ok()).unwrap_or(0);
-                let author = f.get(2).unwrap_or(&"").to_string();
-                marks.insert(id, ThemeMark { author, kept, size });
-            }
+            themes.push((f[0].to_owned(), f.get(1).unwrap_or(&f[0]).to_string()));
         }
         SETTINGS.with(|s| {
             let mut s = s.borrow_mut();
             let screen = s.take().ok_or("no settings screen is open")?;
-            *s = Some(screen.with_themes(themes, c).with_marks(marks));
+            *s = Some(screen.with_themes(themes, c));
             Ok::<_, String>(())
         })?;
         Ok(String::new())
@@ -949,13 +933,7 @@ pub extern "C" fn gp_settings_key(code: u32) -> i32 {
     let Some(key) = crate::settings_key(code) else {
         return -1;
     };
-    let out = SETTINGS.with(|s| {
-        s.borrow_mut().as_mut().map(|screen| {
-            let o = screen.key(key);
-            REMOVED.with(|r| r.borrow_mut().append(&mut screen.removed));
-            o
-        })
-    });
+    let out = SETTINGS.with(|s| s.borrow_mut().as_mut().map(|screen| screen.key(key)));
     closed(out)
 }
 
@@ -1030,16 +1008,6 @@ pub extern "C" fn gp_settings_draw(w: u32, h: u32) -> i32 {
             1
         }
     }
-}
-
-/// The themes the player removed from the cache on the settings screen
-/// since the last call, by id, a line each in the output buffer; returns
-/// how many. The page deletes their files.
-#[unsafe(no_mangle)]
-pub extern "C" fn gp_settings_removed() -> i32 {
-    let ids = REMOVED.with(|r| std::mem::take(&mut *r.borrow_mut()));
-    set_out(ids.join("\n").as_bytes());
-    ids.len() as i32
 }
 
 /// The BLAKE3 hash of some bytes from `gp_alloc`, as 64 hex digits in the

@@ -68,10 +68,6 @@ pub struct Record {
     /// reader falls back on this name only.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub character: String,
-    /// The pose's own words, the one part of a character's pose edited
-    /// per pose.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub pose_line: String,
     /// The approved pose of the same character whose prompt this pose's was
     /// copied from, with only the pose sentence changed (GitHub issue 91:
     /// prompts written afresh for a character's later poses dropped and

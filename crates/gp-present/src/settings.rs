@@ -10,7 +10,7 @@
 //! before it runs. Its pictures are whole pixels in a built-in 5 by 7 font
 //! at the game's own resolution, so the screen needs no font file.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::shell::{self, SlotLine};
 
@@ -198,11 +198,6 @@ pub enum Row {
     Mode,
     /// The look (theme) the game draws in, when there is more than one.
     Theme,
-    /// Under the Theme line, for a published theme: its author and
-    /// whether it is downloaded. The cursor passes over it.
-    ThemeAbout,
-    /// Removes the downloaded theme at the Theme line from the cache.
-    ThemeRemove,
     /// How many screen pixels the look shown draws to each of the game's,
     /// when the host says it has more than one scale.
     Scale,
@@ -294,9 +289,6 @@ pub struct Screen {
     /// of `themes`.
     pub theme: usize,
     pub running_theme: usize,
-    /// The published themes among `themes`, by id: who made each and
-    /// whether it is downloaded (docs/theme-publishing.md, "In the game").
-    pub marks: BTreeMap<String, ThemeMark>,
     /// The scales the look shown can be drawn at (screen pixels to a game
     /// pixel), the one its pictures were made at first, and the one
     /// chosen and the one drawn as the screen opened, as indexes of
@@ -308,9 +300,6 @@ pub struct Screen {
     /// their line, and the one chosen as the screen closed.
     pub scenes: Vec<(String, String)>,
     pub play: Option<String>,
-    /// The themes the player removed from the cache while the screen was
-    /// open, by id, for the host to delete and take.
-    pub removed: Vec<String>,
     /// The Saves line, when the host lists its slots.
     pub saves: Option<Saves>,
     /// The shell's settings chosen and the ones the game runs in, when the
@@ -326,33 +315,6 @@ pub struct Screen {
     /// What the host said of the last thing done, shown under the list
     /// until the cursor moves.
     pub said: Option<String>,
-}
-
-/// Where a published theme's files are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kept {
-    /// In the cache: it works offline.
-    Downloaded,
-    /// On a mirror only: choosing it downloads it.
-    Download,
-}
-
-/// A published theme on the Theme line.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThemeMark {
-    pub author: String,
-    pub kept: Kept,
-    /// Its package's size in bytes.
-    pub size: u64,
-}
-
-/// A size in bytes as people read it.
-pub fn size_text(n: u64) -> String {
-    if n >= 1 << 20 {
-        format!("{:.1} MB", n as f64 / f64::from(1u32 << 20))
-    } else {
-        format!("{} KB", n.div_ceil(1024))
-    }
 }
 
 impl Screen {
@@ -372,13 +334,11 @@ impl Screen {
             themes: Vec::new(),
             theme: 0,
             running_theme: 0,
-            marks: BTreeMap::new(),
             scales: Vec::new(),
             scale: 0,
             running_scale: 0,
             scenes: Vec::new(),
             play: None,
-            removed: Vec::new(),
             saves: None,
             shell: None,
             running_shell: None,
@@ -438,18 +398,6 @@ impl Screen {
         if let Some(i) = self.rows().iter().position(|r| *r == row) {
             self.cursor = i;
         }
-    }
-
-    /// The screen with the published themes of its Theme line marked:
-    /// each one's author and whether it is downloaded.
-    pub fn with_marks(mut self, marks: BTreeMap<String, ThemeMark>) -> Screen {
-        self.marks = marks;
-        self
-    }
-
-    /// The mark of the theme at the Theme line, when it is a published one.
-    pub fn mark(&self) -> Option<&ThemeMark> {
-        self.theme_id().and_then(|id| self.marks.get(id))
     }
 
     /// The screen with a Theme line listing `themes` (id, title), at the
@@ -555,12 +503,6 @@ impl Screen {
         let mut out = vec![Row::Mode];
         if self.themes.len() > 1 {
             out.push(Row::Theme);
-            if let Some(m) = self.mark() {
-                out.push(Row::ThemeAbout);
-                if m.kept == Kept::Downloaded {
-                    out.push(Row::ThemeRemove);
-                }
-            }
         }
         if self.scale_listed() {
             out.push(Row::Scale);
@@ -626,19 +568,6 @@ impl Screen {
                 self.scales.get(self.scale).copied().unwrap_or(1)
             ),
             Row::Scene(i) => self.scenes.get(i).map_or(String::new(), |(_, t)| t.clone()),
-            Row::ThemeAbout => {
-                let m = self.mark();
-                let by = m
-                    .filter(|m| !m.author.is_empty())
-                    .map(|m| format!("by {}, ", m.author))
-                    .unwrap_or_default();
-                match m {
-                    Some(m) if m.kept == Kept::Downloaded => format!("  {by}downloaded"),
-                    Some(m) => format!("  {by}download {}", size_text(m.size)),
-                    None => String::new(),
-                }
-            }
-            Row::ThemeRemove => "  Remove it from the cache".to_owned(),
             Row::ConsoleOnly => format!("{} Console only", mark(self.console_only())),
             Row::QuickButtons => format!(
                 "{} Quick save buttons",
@@ -699,32 +628,6 @@ impl Screen {
                     self.on.len()
                 ),
             },
-            Row::Theme | Row::ThemeAbout | Row::ThemeRemove if self.mark().is_some() => {
-                let title = self.themes.get(self.theme).map_or("", |(_, t)| t.as_str());
-                let m = self.mark().cloned().unwrap_or(ThemeMark {
-                    author: String::new(),
-                    kept: Kept::Download,
-                    size: 0,
-                });
-                let by = if m.author.is_empty() {
-                    String::new()
-                } else {
-                    format!(" by {}", m.author)
-                };
-                match (row, m.kept) {
-                    (Row::ThemeRemove, _) => format!(
-                        "Removes {title} from this game's cache. It can be downloaded again"
-                    ),
-                    (_, Kept::Downloaded) => format!(
-                        "{title}{by}: downloaded, so it works offline. A theme changes at once, with no restart"
-                    ),
-                    (_, Kept::Download) => format!(
-                        "{title}{by}: not downloaded yet. Done downloads it ({}), checks every file and draws it at once, with no restart",
-                        size_text(m.size)
-                    ),
-                }
-            }
-            Row::ThemeAbout | Row::ThemeRemove => String::new(),
             Row::ConsoleOnly => "Console only: no saves, loads or rewind, as on the console. The game doesn't start again".to_owned(),
             Row::QuickButtons => "Quick save buttons: on a controller, the right bumper saves and the left bumper loads, to the last slot used (slot 1 at first). Off at first, so a stray press can't replace a save".to_owned(),
             Row::KeepScores => "Keep high scores: the high scores stay in this browser from one play to the next. Off, nothing is kept or read".to_owned(),
@@ -771,7 +674,7 @@ impl Screen {
     fn selectable(row: Row) -> bool {
         !matches!(
             row,
-            Row::Heading(_) | Row::ThemeAbout | Row::Saves | Row::SavesOff | Row::AskTitle(_)
+            Row::Heading(_) | Row::Saves | Row::SavesOff | Row::AskTitle(_)
         )
     }
 
@@ -987,14 +890,6 @@ impl Screen {
                         self.cursor_to(Row::Slot(n));
                         return Outcome::Redraw;
                     }
-                    Row::ThemeRemove if k == Key::Choose => {
-                        if let Some(id) = self.theme_id().map(str::to_owned)
-                            && let Some(m) = self.marks.get_mut(&id)
-                        {
-                            m.kept = Kept::Download;
-                            self.removed.push(id);
-                        }
-                    }
                     Row::Scene(i) if k == Key::Choose => {
                         self.play = self.scenes.get(i).map(|(n, _)| n.clone());
                         return self.close(true);
@@ -1086,7 +981,6 @@ impl Screen {
                     c.text(8, y, &clip(&text, cols), GOLD)
                 }
                 Row::SavesOff => c.text(16, y, &clip(&text, cols.saturating_sub(2)), DIM),
-                Row::ThemeAbout => c.text(16, y, &clip(&text, cols.saturating_sub(2)), DIM),
                 _ => {
                     let here = k == cursor;
                     if here {
@@ -1643,58 +1537,6 @@ mod tests {
             Outcome::Closed { restart: false, .. }
         ));
         assert_eq!(s.scale_chosen(), Some(4));
-    }
-
-    #[test]
-    fn published_themes_are_marked_and_one_can_be_removed_from_the_cache() {
-        let themes = vec![
-            ("paper".to_owned(), "Paper".to_owned()),
-            ("night".to_owned(), "Night Shift".to_owned()),
-            ("dawn".to_owned(), "Dawn".to_owned()),
-        ];
-        let mut marks = BTreeMap::new();
-        marks.insert(
-            "night".to_owned(),
-            ThemeMark {
-                author: "Ann".into(),
-                kept: Kept::Download,
-                size: 2_229_863,
-            },
-        );
-        marks.insert(
-            "dawn".to_owned(),
-            ThemeMark {
-                author: String::new(),
-                kept: Kept::Downloaded,
-                size: 4000,
-            },
-        );
-        let mut s = Screen::open(catalog(), RETRO)
-            .with_themes(themes, "paper")
-            .with_marks(marks);
-        // The build's own look has no mark: no line under it.
-        assert_eq!(s.rows()[2], Row::Heading(0));
-        s.key(Key::Down);
-        s.key(Key::Right);
-        assert_eq!(s.text(Row::Theme), "Theme     < Night Shift >");
-        assert_eq!(&s.rows()[1..3], &[Row::Theme, Row::ThemeAbout]);
-        assert_eq!(s.text(Row::ThemeAbout), "  by Ann, download 2.1 MB");
-        assert!(s.detail(Row::Theme).contains("not downloaded yet"));
-        // Down passes over the line under it, to the next one.
-        s.key(Key::Right);
-        assert_eq!(s.text(Row::ThemeAbout), "  downloaded");
-        assert_eq!(s.rows()[3], Row::ThemeRemove);
-        s.key(Key::Down);
-        assert_eq!(s.rows()[s.cursor], Row::ThemeRemove);
-        assert_eq!(s.key(Key::Choose), Outcome::Redraw);
-        assert_eq!(s.removed, ["dawn"]);
-        assert_eq!(s.text(Row::ThemeAbout), "  download 4 KB");
-        assert!(!s.rows().contains(&Row::ThemeRemove));
-        let Outcome::Closed { theme, restart, .. } = s.key(Key::Open) else {
-            panic!("not closed");
-        };
-        assert_eq!((theme.as_deref(), restart), (Some("dawn"), false));
-        assert_eq!(s.draw(256, 224).len(), 256 * 224 * 4);
     }
 
     fn saves(kept: &[usize]) -> Saves {

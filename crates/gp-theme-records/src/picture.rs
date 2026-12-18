@@ -194,8 +194,6 @@ pub struct Next {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub character: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub pose_line: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub copied_from: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub copied_sha256: String,
@@ -458,7 +456,6 @@ impl Picture {
                     r.picked.clone()
                 },
                 character: r.character.clone(),
-                pose_line: r.pose_line.clone(),
                 copied_from: r.copied_from.clone(),
                 copied_sha256: r.copied_sha256.clone(),
                 person_sha256: r.person_sha256.clone(),
@@ -572,7 +569,6 @@ impl Picture {
             picked,
             approved,
             character: n.character.clone(),
-            pose_line: n.pose_line.clone(),
             copied_from: n.copied_from.clone(),
             copied_sha256: n.copied_sha256.clone(),
             person_sha256: n.person_sha256.clone(),
