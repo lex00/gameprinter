@@ -105,8 +105,12 @@ pub fn install(cli: &'static dyn Cli) {
 }
 
 /// The installed [`Cli`]. gp-cli installs it as it starts (and its tests
-/// as they make a home).
+/// as they make a home); this crate's own tests have the stand-in
+/// (crate::test_host), installed here so a test that makes its paths by
+/// hand has it too.
 pub(crate) fn cli() -> &'static dyn Cli {
+    #[cfg(test)]
+    crate::test_host::install();
     *CLI.get().expect(
         "gp-cli installs the theme commands' host before any runs (gp_theme_cli::cli::install)",
     )

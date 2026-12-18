@@ -88,4 +88,13 @@ use gp_cli_kit::{chrome, files, git};
 #[cfg(test)]
 mod steps;
 #[cfg(test)]
-pub(crate) use gp_cli_kit::test_paths;
+mod test_host;
+
+/// A home's paths for tests (gp_cli_kit::test_paths), with the stand-in
+/// for gp-cli's hosts installed: a test that makes a home may reach what
+/// this crate calls of gp-cli.
+#[cfg(test)]
+pub(crate) fn test_paths(home: &std::path::Path) -> gp_evidence::Paths {
+    test_host::install();
+    gp_cli_kit::test_paths(home)
+}
