@@ -1847,12 +1847,21 @@ pub(crate) fn gather(
         .filter(|g| all.contains(g));
     let subject = match game {
         Some(g) if all.iter().any(|x| x == g) => Some(g.to_owned()),
-        Some(g) => bail!(
-            "no game {g} in {}",
-            games_dir
-                .as_deref()
-                .map_or_else(|| "the games checkout".into(), |d| d.display().to_string())
-        ),
+        Some(g) => match games_dir.as_deref() {
+            Some(d) => bail!(
+                "no game {g} in the games checkout {} (its games: {})",
+                d.display(),
+                if all.is_empty() {
+                    "none".to_owned()
+                } else {
+                    all.join(", ")
+                }
+            ),
+            None => bail!(
+                "no game {g}: no games checkout was found. Looked in: {}",
+                crate::roms_cmd::games_looked(games)
+            ),
+        },
         None => last.or_else(|| (all.len() == 1).then(|| all[0].clone())),
     };
     // A call a button on the page started (serve/jobs.rs) is the

@@ -187,8 +187,10 @@ pub(crate) fn run(opts: &ServeOpts, paths: &Paths) -> Result<Outcome> {
     // the loop files as its own trouble (crate::trouble). Before this
     // server's first heartbeat.
     crate::trouble::serve_started(&ctx.paths, Some(&ctx.games), ctx.port);
-    // The page answers the agent's asks for this home (gp_mcp::asks).
-    let _ = gp_mcp::asks::mark_page_served(&ctx.paths.home, ctx.port);
+    // The page answers the agent's asks for this home (gp_mcp::asks), and
+    // its record (serve.json: pid, port, games) is how gp_run, gp mcp and
+    // the plugin's hooks find this server and its games checkout.
+    let _ = gp_mcp::asks::mark_served(&ctx.paths.home, ctx.port, Some(&ctx.games));
     background::start_dispatcher(ctx.clone());
     // Onto a newly published gp by itself, once nothing is at work.
     reload::start(ctx.clone());

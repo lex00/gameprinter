@@ -806,15 +806,48 @@ pub fn run_limited(mut cmd: Command, limit: Duration) -> Result<Ran, String> {
 /// The port of the address in $`var` when it is on 127.0.0.1 (as gp
 /// serve reads $GP_LAYA_URL and a tool $GP_SERVE_URL), else `default`.
 fn local_port(var: &str, default: u16) -> u16 {
-    std::env::var(var)
-        .ok()
-        .and_then(|u| {
-            u.trim_end_matches('/')
-                .strip_prefix("http://127.0.0.1:")?
-                .parse()
-                .ok()
-        })
-        .unwrap_or(default)
+    env_port(var).unwrap_or(default)
+}
+
+/// The port of the address in $`var`, when it is on 127.0.0.1.
+fn env_port(var: &str) -> Option<u16> {
+    std::env::var(var).ok().and_then(|u| {
+        u.trim_end_matches('/')
+            .strip_prefix("http://127.0.0.1:")?
+            .parse()
+            .ok()
+    })
+}
+
+/// gp serve's usual port, when nothing says another.
+const SERVE_PORT: u16 = 7710;
+
+/// Where gp_run looks for gp serve, and where that came from in words:
+/// $GP_SERVE_URL when it is on 127.0.0.1 (`env`), else the port the gp
+/// serve running for the home records (`recorded`, serve.json, as gp theme
+/// pose make finds it by its own record), else 7710 (#175: serve ran on
+/// 7796 while gp_run looked only at 7710).
+fn serve_port_from(env: Option<u16>, recorded: Option<u16>, record: &Path) -> (u16, String) {
+    match (env, recorded) {
+        (Some(p), _) => (p, "from $GP_SERVE_URL".to_owned()),
+        (None, Some(p)) => (p, format!("from its record, {}", record.display())),
+        (None, None) => (
+            SERVE_PORT,
+            format!(
+                "its usual port: {} (or the older page.json beside it) records no running gp serve",
+                record.display()
+            ),
+        ),
+    }
+}
+
+/// [`serve_port_from`] for this home.
+fn serve_at(home: &Path) -> (u16, String) {
+    serve_port_from(
+        env_port("GP_SERVE_URL"),
+        asks::served_port(home),
+        &asks::serve_file(home),
+    )
 }
 
 /// Whether something answers on 127.0.0.1:`port`.
@@ -1628,15 +1661,23 @@ pub fn run_in(
         },
         _ => {}
     }
-    let (laya, serve) = (
-        local_port("GP_LAYA_URL", 7720),
-        local_port("GP_SERVE_URL", 7710),
-    );
+    let laya = local_port("GP_LAYA_URL", 7720);
+    let (serve, serve_from) = serve_at(&config.home);
     if policy::may_start_laya(&row, &given) && !answers(laya) && !answers(serve) {
-        return Ok(Reply::refused(json!({
-            "refused": format!(
-                "gp {path} asks Laya, the decision server, for moves, and with neither Laya (127.0.0.1:{laya}) nor gp serve (127.0.0.1:{serve}) answering it would start a server on port {laya}, which a tool never does. Ask the person to start gp serve, then call again."
+        let looked = format!(
+            "gp {path} asks Laya, the decision server, for moves, and with neither Laya (127.0.0.1:{laya}, from $GP_LAYA_URL or its usual port) nor gp serve (127.0.0.1:{serve}, {serve_from}) answering it would start a server on port {laya}, which a tool never does."
+        );
+        // A gp serve that runs but doesn't answer is a fault to fix, not
+        // one more to start: there is one gp serve a home.
+        let then = match asks::served(&config.home) {
+            Some(v) => format!(
+                " A gp serve runs for this home (pid {}), so don't start another: run gp loop health (gp_run) and fix what it names, then call again.",
+                v["pid"].as_u64().unwrap_or(0)
             ),
+            None => " No gp serve runs for this home: ask the person to start gp serve, then call again.".to_owned(),
+        };
+        return Ok(Reply::refused(json!({
+            "refused": format!("{looked}{then}"),
             "needs": "laya",
             "rule": row.rule.name(),
         })));
@@ -1977,6 +2018,65 @@ mod tests {
         run_in(c, &tree(), a, &|_| false).unwrap()
     }
 
+    /// #175: gp_run finds gp serve where its record says, not only on
+    /// 7710: $GP_SERVE_URL first, then serve.json's port, then 7710, and
+    /// says which.
+    #[test]
+    fn gp_run_finds_gp_serve_by_its_record() {
+        let rec = Path::new("/h/work/serve/serve.json");
+        assert_eq!(serve_port_from(Some(7800), Some(7796), rec).0, 7800);
+        let (p, from) = serve_port_from(None, Some(7796), rec);
+        assert_eq!(p, 7796);
+        assert!(from.contains("serve.json"), "{from}");
+        let (p, from) = serve_port_from(None, None, rec);
+        assert_eq!(p, 7710);
+        assert!(from.contains("records no running gp serve"), "{from}");
+    }
+
+    /// #175: a mechanic step that asks Laya runs against a gp serve on a
+    /// port other than 7710 and 7720, found by its record, and the command
+    /// gets that address. With the record's gp serve not answering, the
+    /// refusal names where it looked and never says to start another.
+    #[test]
+    fn a_mechanic_step_runs_against_a_serve_on_another_port() {
+        if std::env::var_os("GP_SERVE_URL").is_some() || std::env::var_os("GP_LAYA_URL").is_some() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let gp = fake_gp(dir.path(), r#"echo "{\"serve\": \"$GP_SERVE_URL\"}""#);
+        let c = config(dir.path(), &gp);
+        crate::asks::mark_served(&c.home, 7796, None).unwrap();
+        let mut t = tree();
+        t.commands.push(CommandDef {
+            path: "mechanic demo".into(),
+            about: String::new(),
+            help: String::new(),
+            args: vec![],
+            json: true,
+        });
+        let a = || RunArgs {
+            command: "mechanic demo".into(),
+            args: Map::new(),
+            confirmed_by_person: false,
+            ask_id: None,
+            step: None,
+            timeout_s: None,
+        };
+        let r = run_in(&c, &t, a(), &|p| p == 7796).unwrap();
+        assert!(!r.is_error, "{}", r.json);
+        assert_eq!(r.json["json"]["serve"], "http://127.0.0.1:7796");
+        // It runs but doesn't answer: fix it, don't start a second one.
+        let r = run_in(&c, &t, a(), &|_| false).unwrap();
+        assert!(r.is_error);
+        let why = r.json["refused"].as_str().unwrap();
+        assert!(
+            why.contains("127.0.0.1:7796") && why.contains("serve.json"),
+            "{why}"
+        );
+        assert!(why.contains("don't start another"), "{why}");
+        assert!(!why.contains("ask the person to start gp serve"), "{why}");
+    }
+
     /// With the home's steps_required on, a write runs only citing an open
     /// step that runs it; a read runs without one (docs/loop.md).
     #[test]
@@ -2033,7 +2133,11 @@ mod tests {
         let c = config(dir.path(), &gp);
         let r = call(&c, json!({"command": "serve"}));
         assert!(r.is_error);
-        assert!(r.json["refused"].as_str().unwrap().contains("7710"));
+        let why = r.json["refused"].as_str().unwrap();
+        assert!(
+            why.contains("serve.json") && why.contains("never start a second"),
+            "{why}"
+        );
         let r = call(&c, json!({"command": "modle gate"}));
         assert!(r.is_error);
         assert_eq!(r.json["nearest"][0], "model gate");

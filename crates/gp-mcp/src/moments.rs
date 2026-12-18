@@ -108,13 +108,8 @@ fn game_moments(config: &Config, game: &str, recording: Option<&str>) -> Result<
 /// The moments from gp serve's route, when gp serve runs for the home.
 fn from_page(config: &Config, game: &str, recording: &str) -> Option<Result<Value, String>> {
     use std::io::{Read as _, Write as _};
-    if !crate::asks::page_served(&config.home) {
-        return None;
-    }
-    let page: Value =
-        serde_json::from_slice(&std::fs::read(crate::asks::page_file(&config.home)).ok()?).ok()?;
-    let port = page["port"].as_u64().filter(|p| *p > 0)?;
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], u16::try_from(port).ok()?));
+    let port = crate::asks::served_port(&config.home)?;
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let mut c =
         std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(2)).ok()?;
     let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(300)));

@@ -91,8 +91,10 @@ pub struct Config {
     /// Lifted assets, instead of `$GP_HOME/work/assets/<model.source>`.
     pub assets: Option<PathBuf>,
     /// The games checkout, whose game folders are templates too (`gp`
-    /// finds it as its other commands do: $GP_GAMES_DIR, else a `games`
-    /// folder at, above or beside the current folder). None without one.
+    /// finds it as its other commands do, gp_cli's roms_cmd::games_dir:
+    /// $GP_GAMES_DIR, the running gp serve's (serve.json), the current
+    /// folder or one above it, else a `games` folder beside the current
+    /// checkout). None without one.
     pub games: Option<PathBuf>,
     /// A loop worker's own worktree of the games checkout (`gp mcp
     /// --worker-games`): gp_run runs its commands there, so what they write

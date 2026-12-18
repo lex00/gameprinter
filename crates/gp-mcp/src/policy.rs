@@ -349,7 +349,7 @@ const PERSON_SETS_LOOP: &str = "only the person changes the loop's settings (gp 
 const REPLAY: &str = "it starts paid workers to score them (docs/worker-evals.md), so only the person runs it, in their own terminal: gp loop replay ROW --label NAME, and gp loop replay --report for the scores.";
 /// gp worker confined runs a program, which gp_run never does.
 const CONFINED: &str = "it runs a program it is given (python3 or cp). Run it from your shell, in your worktree: gp worker confined -- python3 SCRIPT ARGS.";
-const SERVE: &str = "it serves a page until stopped. The person starts `gp serve` themselves and opens http://127.0.0.1:7710/; for a local preview use build_publish.";
+const SERVE: &str = "it serves a page until stopped, and a home has one gp serve: the one running records its port and games checkout in $GP_HOME/work/serve/serve.json (next and the session-start hook name its address), so never start a second. When none runs, the person starts `gp serve` themselves; for a local preview use build_publish.";
 
 /// Every gp command, with its road and rule. Sorted by path.
 pub const TABLE: &[Row] = &[

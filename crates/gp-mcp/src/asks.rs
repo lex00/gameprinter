@@ -9,7 +9,7 @@
 //! |---|---|
 //! | `$GP_HOME/work/asks/ID.json` | One ask: `{id, command, argv, key, game, needs, says, line?, cost?, plan?, held?, made_ms, state, answered_ms?, words?, used_ms?}`; `line` is the card's first line where the command's words alone wouldn't tell its cards apart ([`line`]); state is `open`, `yes`, `no`, `running` (the runner runs it; `ran` says how far) or `used`. `patch` is the card's own copy of the file its `--patch` named ([`patch_copy`]); `came_back` {at_ms, said_ms, why} is on a card whose yes nothing ran, open again ([`reopen_unrun_yeses`]). `plan` is what a call that replaces data would change, from its plan; `held` is a change gp_run's net put back ([`crate::held`]); `words` is what the person wrote beside their answer. `short` is the card's short id, shown on it and taken wherever a card's id is ([`short_of`], [`resolve`]). A `no` has two marks of its own, set in the same write as the answer ([`answer_marked`]): `keep_going` (KEEP IT AND FIX THIS: nothing lands, the change is kept, and with the person's words the row goes back to a worker to fix them on top of it) and `not_needed` (NOT NEEDED ANY MORE: the card and its row are closed and no worker starts) |
 //! | `$GP_HOME/work/asks/ID.patch` | The card's own copy of its patch, made with the ask, which its yes's run reads ([`run_argv`]): the worker's tree that wrote the patch can go and the card still lands |
-//! | `$GP_HOME/work/serve/page.json` | `{pid, port}`: the gp serve that answers the cards for this home, written when it starts |
+//! | `$GP_HOME/work/serve/serve.json` | `{pid, port, games}`: the gp serve that answers the cards for this home and the games checkout it serves, written when it starts ([`served`]); a gp serve on a build before 2026-12-17 wrote `{pid, port}` as `page.json` in the same folder, read when there is no serve.json |
 //!
 //! The yes guards against a careless agent, not a hostile one: a program
 //! that can write the home can write a yes (PRODUCT-REVIEW.md, "the yes").
@@ -47,9 +47,51 @@ pub fn dir(home: &Path) -> PathBuf {
     home.join("work").join("asks")
 }
 
-/// The record of the gp serve that answers this home's cards.
-pub fn page_file(home: &Path) -> PathBuf {
+/// The record gp serve keeps of itself for this home: its pid, its port
+/// and the games checkout it serves. Named serve.json since 2026-12-17, so
+/// it is not taken for the web page's page.json (#175).
+pub fn serve_file(home: &Path) -> PathBuf {
+    home.join("work").join("serve").join("serve.json")
+}
+
+/// The name the record had before (`{pid, port}`), which a gp serve on an
+/// older build still writes and runs with: read when there is no
+/// serve.json, so that serve is still found until it restarts on a newer
+/// build, which writes serve.json.
+pub fn old_serve_file(home: &Path) -> PathBuf {
     home.join("work").join("serve").join("page.json")
+}
+
+/// The files [`served`] reads, in order: serve.json, else the older
+/// page.json.
+pub fn serve_files(home: &Path) -> [PathBuf; 2] {
+    [serve_file(home), old_serve_file(home)]
+}
+
+/// The record of the gp serve running for this home (`{pid, port, games?}`),
+/// when its process is alive: serve.json, or with none the older page.json
+/// a gp serve on an older build writes.
+pub fn served(home: &Path) -> Option<Value> {
+    let f = serve_files(home).into_iter().find(|f| f.is_file())?;
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok()?;
+    v["pid"].as_u64().is_some_and(alive).then_some(v)
+}
+
+/// The port of the gp serve running for this home, from its record.
+pub fn served_port(home: &Path) -> Option<u16> {
+    served(home)?["port"]
+        .as_u64()
+        .filter(|p| *p > 0)
+        .and_then(|p| u16::try_from(p).ok())
+}
+
+/// The games checkout the gp serve running for this home serves, from its
+/// record (a gp serve on an older build records none).
+pub fn served_games(home: &Path) -> Option<PathBuf> {
+    served(home)?["games"]
+        .as_str()
+        .filter(|g| !g.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Whether a process is running.
@@ -60,23 +102,30 @@ pub fn alive(pid: u64) -> bool {
 /// Whether a gp serve is running for this home, so the person has a page
 /// to answer on.
 pub fn page_served(home: &Path) -> bool {
-    std::fs::read_to_string(page_file(home))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v["pid"].as_u64())
-        .is_some_and(alive)
+    served(home).is_some()
 }
 
-/// Written by gp serve when it starts.
-pub fn mark_page_served(home: &Path, port: u16) -> std::io::Result<()> {
-    let f = page_file(home);
+/// Written by gp serve when it starts: this process, its port and the games
+/// checkout it serves, in serve.json ([`served`]).
+pub fn mark_served(home: &Path, port: u16, games: Option<&Path>) -> std::io::Result<()> {
+    let f = serve_file(home);
     if let Some(d) = f.parent() {
         std::fs::create_dir_all(d)?;
     }
     std::fs::write(
         f,
-        json!({"pid": std::process::id(), "port": port}).to_string(),
+        json!({
+            "pid": std::process::id(),
+            "port": port,
+            "games": games.map(|g| g.to_string_lossy().into_owned()),
+        })
+        .to_string(),
     )
+}
+
+/// [`mark_served`] with no games checkout: a page that answers cards only.
+pub fn mark_page_served(home: &Path, port: u16) -> std::io::Result<()> {
+    mark_served(home, port, None)
 }
 
 /// The key of one exact call: the command and its arguments as gp gets
@@ -3128,5 +3177,41 @@ mod tests {
         let other = key("registry publish", &["--target".into(), "/tmp/s".into()]);
         assert!(matches!(find(home, Some(id), &other), Found::Other(_)));
         assert_eq!(find(home, None, &other), Found::None);
+    }
+
+    /// #175: gp serve's record is serve.json, with its pid, port and games
+    /// checkout; a gp serve on an older build wrote page.json, which is
+    /// read only when there is no serve.json. A dead pid is no gp serve.
+    #[test]
+    fn gp_serve_s_record_is_serve_json_and_page_json_still_reads() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        assert_eq!(served(home), None);
+        assert!(!page_served(home));
+        // An older gp serve's page.json: found, with no games.
+        let serve_dir = home.join("work/serve");
+        std::fs::create_dir_all(&serve_dir).unwrap();
+        std::fs::write(
+            old_serve_file(home),
+            json!({"pid": std::process::id(), "port": 7796}).to_string(),
+        )
+        .unwrap();
+        assert!(page_served(home));
+        assert_eq!(served_port(home), Some(7796));
+        assert_eq!(served_games(home), None);
+        // A gp serve on this build: serve.json, read first, with its games.
+        let games = home.join("games");
+        mark_served(home, 7801, Some(&games)).unwrap();
+        assert!(serve_file(home).ends_with("work/serve/serve.json"));
+        assert_eq!(served_port(home), Some(7801));
+        assert_eq!(served_games(home), Some(games));
+        // A record whose process is gone is no gp serve.
+        std::fs::write(
+            serve_file(home),
+            json!({"pid": u32::MAX, "port": 7801}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(served(home), None);
+        assert_eq!(served_port(home), None);
     }
 }

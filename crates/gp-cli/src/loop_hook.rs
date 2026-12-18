@@ -57,8 +57,11 @@ impl HookEvent {
 pub struct Facts {
     /// The step of a worker the runner started (`GP_STEP`).
     pub step: Option<String>,
-    /// `$GP_GAMES_DIR`.
+    /// The games checkout: `$GP_GAMES_DIR`, else the running gp serve's
+    /// (its serve.json), else as gp finds one (crate::roms_cmd::games_dir).
     pub games: Option<PathBuf>,
+    /// The record of the gp serve running for the home (gp_mcp::asks::served).
+    pub serve: Option<Value>,
     /// The asks on the person's page that are no runner worker's, newest
     /// first (gp_mcp::asks).
     pub asks: Vec<Value>,
@@ -90,9 +93,8 @@ impl Facts {
             step: std::env::var(gp_mcp::steps::STEP_ENV)
                 .ok()
                 .filter(|s| !s.trim().is_empty()),
-            games: std::env::var_os("GP_GAMES_DIR")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from),
+            games: crate::roms_cmd::games_dir(None),
+            serve: gp_mcp::asks::served(home),
             asks,
             now_ms: gp_mcp::asks::now_ms(),
             mcp_wont_start,
@@ -233,6 +235,42 @@ pub fn mcp_line(why: &str) -> String {
     )
 }
 
+/// The line on gp serve: the one running for the home, from its record,
+/// with its port and games checkout, so the session finds it and never
+/// starts a second; or that none runs, and where that was read.
+pub fn serve_line(home: &Path, serve: Option<&Value>, games: Option<&Path>) -> String {
+    let games = games.map_or_else(
+        || {
+            format!(
+                "no games checkout was found (looked in: {})",
+                crate::roms_cmd::games_looked(None)
+            )
+        },
+        |g| format!("the games checkout is {}", g.display()),
+    );
+    match serve {
+        Some(v) => format!(
+            "gp serve runs for this home at http://127.0.0.1:{}/ (pid {}, recorded in {}); never start a second one. {}.",
+            v["port"].as_u64().unwrap_or(0),
+            v["pid"].as_u64().unwrap_or(0),
+            gp_mcp::asks::serve_file(home).display(),
+            sentence_case(&games)
+        ),
+        None => format!(
+            "No gp serve runs for this home ({} records none). {}.",
+            gp_mcp::asks::serve_file(home).display(),
+            sentence_case(&games)
+        ),
+    }
+}
+
+fn sentence_case(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
 /// SessionStart: the loop's state, as context for the session.
 fn session_start(home: &Path, f: &Facts) -> Value {
     let mut lines = vec![versions_line(
@@ -249,6 +287,7 @@ fn session_start(home: &Path, f: &Facts) -> Value {
             "You are a worker of the loop on step {s}: do that step and nothing else, then stop with a report."
         ));
     } else {
+        lines.push(serve_line(home, f.serve.as_ref(), f.games.as_deref()));
         let st = gp_mcp::steps::settings(home);
         if st.runner.on && gp_mcp::steps::why_no_runner(home).is_none() {
             lines.push("The loop's runner is on: its workers do the quest log's rows. Your job is the setup: run gp loop health (gp_run) now and after anything changes, fix each PROBLEM it lists, and put what the person reports into the quest log as a row.".into());
@@ -335,6 +374,7 @@ mod tests {
         Facts {
             step: None,
             games: None,
+            serve: None,
             asks,
             now_ms: 10 * CARD_HOLDS_STOP_MS,
             mcp_wont_start: None,
@@ -499,6 +539,29 @@ mod tests {
                 assert!(!text.contains(gone), "{f} says {gone:?}");
             }
         }
+    }
+
+    /// #175: the session starts knowing the gp serve that runs for the
+    /// home, on whatever port its record says, and its games checkout, so
+    /// it never starts a second; with none it says so and where it read.
+    #[test]
+    fn session_start_names_the_running_serve_and_its_games() {
+        let t = tempfile::tempdir().unwrap();
+        let games = t.path().join("games");
+        let rec = json!({"pid": 4242, "port": 7796, "games": games.display().to_string()});
+        let line = serve_line(t.path(), Some(&rec), Some(&games));
+        assert!(line.contains("http://127.0.0.1:7796/"), "{line}");
+        assert!(line.contains("never start a second"), "{line}");
+        assert!(line.contains(&games.display().to_string()), "{line}");
+        assert!(line.contains("serve.json"), "{line}");
+        let none = serve_line(t.path(), None, Some(&games));
+        assert!(none.starts_with("No gp serve runs"), "{none}");
+        assert!(!none.contains("never start"), "{none}");
+        // The record gp serve writes is the one read, with its games.
+        gp_mcp::asks::mark_served(t.path(), 7796, Some(&games)).unwrap();
+        let v = gp_mcp::asks::served(t.path()).unwrap();
+        assert_eq!(v["port"], 7796);
+        assert_eq!(gp_mcp::asks::served_games(t.path()), Some(games));
     }
 
     #[test]

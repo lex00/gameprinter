@@ -199,28 +199,150 @@ pub fn serve_games(games: &Path) {
     let _ = SERVED_GAMES.set(games.to_path_buf());
 }
 
-/// The games checkout, if there is one: `--games`, $GP_GAMES_DIR, gp
-/// serve's, else the current folder or the nearest one above it that holds
-/// a game (`GAME/roms.toml`). A game's folder has any name, so each folder
-/// on the way up is listed; from inside the machine's temp folder the way
-/// up ends below that folder ([`games_above`]).
+/// The games checkout, if there is one: `--games`, $GP_GAMES_DIR, the one
+/// this gp serve was started with, the one the gp serve running for the
+/// home records (serve.json, gp_mcp::asks::served_games), else the current
+/// folder or the nearest one above it that holds a game (`GAME/roms.toml`),
+/// else a `games` folder beside the current checkout (the gameprinter
+/// checkout, or the main checkout of a worktree of it) that holds one
+/// (#175). A game's folder has any name, so each folder on the way up is
+/// listed; from inside the machine's temp folder the way up ends below
+/// that folder ([`games_above`]). [`games_looked`] says where it looked
+/// when it finds none.
 pub fn games_dir(given: Option<&Path>) -> Option<PathBuf> {
-    if let Some(g) = given {
-        return Some(g.to_path_buf());
+    find_games(&Places::here(given), holds_a_game).ok()
+}
+
+/// Where [`games_dir`] looked, in words, when it found no games checkout:
+/// for a "not found" error to name. Empty when it finds one.
+pub fn games_looked(given: Option<&Path>) -> String {
+    match find_games(&Places::here(given), holds_a_game) {
+        Ok(_) => String::new(),
+        Err(looked) => looked.join("; "),
     }
-    if let Some(g) = std::env::var_os("GP_GAMES_DIR").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(g));
+}
+
+/// The places [`games_dir`] looks, gathered once, so [`find_games`] tests
+/// with made-up ones.
+#[derive(Debug, Default)]
+pub(crate) struct Places {
+    pub given: Option<PathBuf>,
+    pub env: Option<PathBuf>,
+    /// The games checkout this process serves, when it is gp serve.
+    pub serving: Option<PathBuf>,
+    /// The games checkout the gp serve running for the home records.
+    pub record: Option<PathBuf>,
+    /// The record's file, named when there is none.
+    pub record_file: Option<PathBuf>,
+    pub cwd: Option<PathBuf>,
+    pub temps: Vec<PathBuf>,
+    /// Whether to look beside the current checkout: not in a unit test,
+    /// and not for a home in the machine's temp folder, which is a test's
+    /// (a test's gp, run from inside this repo, would else find the games
+    /// checkout of the machine it runs on).
+    pub beside: bool,
+}
+
+impl Places {
+    fn here(given: Option<&Path>) -> Places {
+        // A unit test reads no record of the machine's own gp serve and
+        // looks beside no checkout of it: the search is tested on made-up
+        // places (find_games).
+        let machine = !cfg!(test);
+        let home = Paths::from_env().ok().map(|p| p.home);
+        let temp = std::env::temp_dir();
+        let temps = vec![temp.canonicalize().unwrap_or_else(|_| temp.clone()), temp];
+        let test_home = home.as_deref().is_some_and(|h| {
+            let h = h.canonicalize().unwrap_or_else(|_| h.to_path_buf());
+            temps.iter().any(|t| h.starts_with(t))
+        });
+        Places {
+            given: given.map(Path::to_path_buf),
+            env: std::env::var_os("GP_GAMES_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            serving: SERVED_GAMES.get().cloned(),
+            record: home
+                .as_deref()
+                .filter(|_| machine)
+                .and_then(gp_mcp::asks::served_games),
+            record_file: home.as_deref().map(gp_mcp::asks::serve_file),
+            cwd: std::env::current_dir().ok(),
+            temps,
+            beside: machine && !test_home,
+        }
     }
-    if let Some(g) = SERVED_GAMES.get() {
-        return Some(g.clone());
+}
+
+/// The games checkout from `p`, in [`games_dir`]'s order, or every place
+/// looked, in words.
+pub(crate) fn find_games(
+    p: &Places,
+    holds: impl Fn(&Path) -> bool,
+) -> Result<PathBuf, Vec<String>> {
+    if let Some(g) = &p.given {
+        return Ok(g.clone());
     }
-    let cwd = std::env::current_dir().ok()?;
-    // Run from inside a games checkout, that checkout. A `games` folder
-    // beside some other folder is never looked for: a command finds games
-    // only where it was pointed.
-    let temp = std::env::temp_dir();
-    let temps = [temp.canonicalize().unwrap_or_else(|_| temp.clone()), temp];
-    games_above(&cwd, &temps, holds_a_game)
+    if let Some(g) = p.env.as_ref().or(p.serving.as_ref()) {
+        return Ok(g.clone());
+    }
+    let mut looked = vec!["$GP_GAMES_DIR (not set)".to_owned()];
+    if let Some(g) = &p.record {
+        return Ok(g.clone());
+    }
+    looked.push(match &p.record_file {
+        Some(f) => format!(
+            "the record of the gp serve running for this home ({}, or the older page.json beside it): none runs, or it names no games checkout",
+            f.display()
+        ),
+        None => "the record of a running gp serve: no home to read it in".to_owned(),
+    });
+    let Some(cwd) = &p.cwd else {
+        looked.push("the current folder, which couldn't be read".to_owned());
+        return Err(looked);
+    };
+    if let Some(g) = games_above(cwd, &p.temps, &holds) {
+        return Ok(g);
+    }
+    looked.push(format!(
+        "{} and each folder above it, for one holding a game's folder (GAME/roms.toml)",
+        cwd.display()
+    ));
+    if p.beside {
+        for b in beside_checkout(cwd) {
+            if holds(&b) {
+                return Ok(b);
+            }
+            looked.push(format!("{}, beside the checkout", b.display()));
+        }
+    }
+    Err(looked)
+}
+
+/// The `games` folders beside the checkout `cwd` is in: beside its root,
+/// and for a worktree beside its main checkout too (a worktree's `.git` is
+/// a file naming `MAIN/.git/worktrees/NAME`).
+fn beside_checkout(cwd: &Path) -> Vec<PathBuf> {
+    let Some(root) = cwd.ancestors().find(|d| d.join(".git").exists()) else {
+        return Vec::new();
+    };
+    let mut roots = vec![root.to_path_buf()];
+    if let Ok(t) = fs::read_to_string(root.join(".git"))
+        && let Some(dir) = t.trim().strip_prefix("gitdir:")
+        && let Some((main, _)) = dir.trim().split_once("/.git/worktrees/")
+    {
+        roots.push(PathBuf::from(main));
+    }
+    let mut out: Vec<PathBuf> = Vec::new();
+    for r in roots {
+        if let Some(b) = r.parent().map(|p| p.join("games"))
+            && b != r
+            && !out.contains(&b)
+        {
+            out.push(b);
+        }
+    }
+    out
 }
 
 /// Whether a folder in `d` has a roms.toml. It lists `d` and looks into
@@ -260,7 +382,10 @@ pub fn sources(given: Option<&Path>) -> Result<(Registry, String)> {
         }
         None => Ok((
             Registry::default(),
-            "no games checkout (pass --games or set GP_GAMES_DIR), so no ROM is named".into(),
+            format!(
+                "no games checkout (pass --games or set GP_GAMES_DIR; looked in: {}), so no ROM is named",
+                games_looked(given)
+            ),
         )),
     }
 }
@@ -767,6 +892,65 @@ mod tests {
         assert_eq!(asked.borrow().last(), Some(&shared));
         let elsewhere = [d.path().join("another-temp")];
         assert_eq!(games_above(&work, &elsewhere, holds), Some(shared));
+    }
+
+    /// #175: from the gameprinter checkout, or a worktree of it, the games
+    /// checkout beside it is found; the running gp serve's record comes
+    /// before the way up; and with none found the error names every place
+    /// looked.
+    #[test]
+    fn the_games_checkout_is_found_beside_the_checkout_and_by_serve_s_record() {
+        let d = tempfile::tempdir().unwrap();
+        let top = d.path();
+        let tools = top.join("tools");
+        let games = top.join("games");
+        fs::create_dir_all(tools.join(".git/worktrees/w1")).unwrap();
+        fs::create_dir_all(tools.join("crates/x")).unwrap();
+        games_with(&games, "hop", &image(3));
+        let wt = tools.join(".claude/worktrees/w1");
+        fs::create_dir_all(wt.join("crates")).unwrap();
+        fs::write(
+            wt.join(".git"),
+            format!("gitdir: {}\n", tools.join(".git/worktrees/w1").display()),
+        )
+        .unwrap();
+        let at = |cwd: &Path| Places {
+            cwd: Some(cwd.to_path_buf()),
+            // The way up stops at the test's own folder.
+            temps: vec![top.to_path_buf()],
+            beside: true,
+            ..Places::default()
+        };
+        // From the checkout and from a worktree of it.
+        assert_eq!(
+            find_games(&at(&tools.join("crates/x")), holds_a_game),
+            Ok(games.clone())
+        );
+        assert_eq!(
+            find_games(&at(&wt.join("crates")), holds_a_game),
+            Ok(games.clone())
+        );
+        // The record of the running gp serve comes first.
+        let served = top.join("elsewhere");
+        let p = Places {
+            record: Some(served.clone()),
+            ..at(&tools)
+        };
+        assert_eq!(find_games(&p, holds_a_game), Ok(served));
+        // None found: every place looked is named.
+        fs::remove_dir_all(&games).unwrap();
+        let p = Places {
+            record_file: Some(top.join("home/work/serve/serve.json")),
+            ..at(&tools.join("crates/x"))
+        };
+        let looked = find_games(&p, holds_a_game).unwrap_err().join("; ");
+        assert!(looked.contains("GP_GAMES_DIR"), "{looked}");
+        assert!(looked.contains("serve.json"), "{looked}");
+        assert!(
+            looked.contains(&tools.join("crates/x").display().to_string()),
+            "{looked}"
+        );
+        assert!(looked.contains(&games.display().to_string()), "{looked}");
     }
 
     #[test]
