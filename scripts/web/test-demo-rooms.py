@@ -2,6 +2,7 @@
 """Tests of demo-rooms.py's own arithmetic (no ffmpeg, no recording): python3 scripts/web/test-demo-rooms.py"""
 import importlib.util
 import os
+import tempfile
 import unittest
 
 spec = importlib.util.spec_from_file_location("rooms", os.path.join(os.path.dirname(os.path.abspath(__file__)), "demo-rooms.py"))
@@ -37,6 +38,33 @@ class Strip(unittest.TestCase):
         self.assertIn("enable='not(between(t,55.10,", f)
         # With no thin stretch the narrow strip is never shown.
         self.assertIn("enable='0'", rooms.strip_filter(2048, 0.0, 48, []))
+
+
+class ScenePart(unittest.TestCase):
+    def plan(self, body):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "plan.toml")
+        open(path, "w").write('url = "http://127.0.0.1:7796/mechanic/GAME/screen.html"\ntheme = "THEME"\nout = "v.mp4"\nwork = "work"\n' + body)
+        return rooms.Plan(path)
+
+    def test_a_scene_part_is_recorded_by_its_name_with_the_scene_recorder(self):
+        # Issue 256: a theme's scene, by name, placed among the clips.
+        p = self.plan('[[part]]\nclip = "GAME.CLIP.001"\nframes = 100\n\n[[part]]\nscene = "credits"\n')
+        clip, scene = p.parts
+        self.assertEqual(scene["kind"], "scene")
+        self.assertEqual(p.recorded(), [clip, scene])
+        self.assertEqual(p.key(scene), "scene-credits")
+        self.assertTrue(p.rec(scene).endswith("/work/scene-credits.webm"))
+        self.assertEqual(rooms.record_command(p, scene, "OUT.webm"),
+                         ["node", "scripts/web/demo-record-scene.mjs", p.url, "credits", "THEME", "OUT.webm"])
+        self.assertEqual(rooms.record_command(p, clip, "OUT.webm")[1:4], ["scripts/web/demo-record.mjs", p.url, "GAME.CLIP.001"])
+        # Its sound is moved by the lead its recording logged, as a clip's is.
+        open(os.path.join(p.work, "scene-credits.leads"), "w").write("0 0.050\n1 0.060\n2 0.070\n")
+        self.assertAlmostEqual(p.lead(scene), 0.06 + rooms.RECORDER_LATE)
+
+    def test_a_part_is_one_kind(self):
+        with self.assertRaises(SystemExit):
+            self.plan('[[part]]\nclip = "GAME.CLIP.001"\nscene = "credits"\n')
 
 
 if __name__ == "__main__":

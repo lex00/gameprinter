@@ -43,6 +43,20 @@ The script opens the page and puts two of its game frames side by side in contro
 
 A run's stages are best recorded one file each, `FROM` a few frames before the stage is set up: a contact sheet of a first recording of the whole run (`ffmpeg -i RUN.webm -vf fps=1,scale=480:-1,tile=8x8 -frames:v 1 SHEET.png`) shows where each begins.
 
+## Recording a theme's scene
+
+```
+node scripts/web/demo-record-scene.mjs http://127.0.0.1:7796/mechanic/GAME/screen.html SCENE THEME OUT.webm
+```
+
+A theme's scene, such as its ending credits (`#+ scene NAME FILE`, started by a `#+ scene_when` rule or from the settings screen), plays only where a person plays the model, never in a clip shown or while the screen page records ([A theme's scene](mechanic-page.md#a-themes-scene)), so a recording of clips can't show it (issue 256). This script records one by its name, with its tune, from its first frame to its end. `SCENE` is the name its `#+ scene` line gives, `THEME` the theme's id. `gp serve` must be running, with the person's ROM chosen on its page and the model built (the screen page builds it as it opens).
+
+The script serves itself a page of the game's folder (`demo-scene.html`) that holds the person's ROM for the model's frame, as the screen page does, so the game's sound board plays the scene's `tune` line, and puts the model's play page in the theme in it (`rebuild/index.html?files=here&theme=THEME`, keyboard play, where scenes play). Once the game is up it starts the scene by its name (`__gp.playScene`, as the settings screen's line does), lets its pictures be read and ends it with a key, then starts it again and records it until it ends by itself. Each picture the scene paints is copied to the recording's canvas, so neither the game's picture before it nor after it is in the file; the sound is the model's frame's.
+
+The file is one screen, the theme's, at the theme's size (Last Call's credits: 2048 by 1920). It is written again with its length and checked as a clip's is, and the scene's run is checked too: started, ended by itself (not after `GP_SCENE_MAX_S`, 600), some pictures drawn, and its tune's frames (one a frame of the scene) the length of the recording, within a second or a twentieth: a browser too slow for the theme plays a scene slower. A good one prints `the scene NAME from its first frame to its end by itself: ...` and `whole: ...`; a fault is `NOT WHOLE: ...` and exit 1. `GP_LEADS`, `GP_MBIT`, `GP_BROWSER` and `GP_SETTLE_MS` are as for a clip.
+
+Last Call's credits (2026-12-17): 82.3 s, 2470 frames, the tune 2470 frames of the board, sound from the first frame to the last, its first and last pictures the scene's.
+
 ## Cutting the video
 
 ```
@@ -64,10 +78,12 @@ lines = ["A TITLE", "A LINE UNDER IT.", { plain = "example.org/address" }]
 [[part]]
 kind = "shot"
 file = "saloon.webm"     # a recording, beside the plan
-show = "theme"           # theme, original, both, fade or wipe
+show = "theme"           # theme, original, both, fade, wipe or whole
 start = 0
 length = 8
 ```
+
+`show = "whole"` is for a recording of one screen, a theme's scene: the whole picture, not its right half.
 
 A card's first line is large and the rest small, in the theme's own letters. A line written `{ plain = "..." }` is drawn as typed in a font file (`plain_font`, Menlo unless the plan names one): an address needs its small letters and its slash, which a theme's lettering may not have. With no `ground` in the plan, the frame takes the colour of the letters' own tile.
 
@@ -105,17 +121,21 @@ thin = [[1674]]            # clip frames the strip is thin over: [from] to the e
 board = "work/board.wav"   # optional: the game's own sound over the clip's frames
 
 [[part]]
-recording = "credits.webm" # a span of any other recording, shown whole, with no strip
+scene = "credits"          # a scene of the theme by its name, recorded with its tune, shown whole
+end = 80                   # optional: start and end, seconds of its recording
+
+[[part]]
+recording = "other.webm"   # a span of any other recording, shown whole, with no strip
 end = 82.2
 ```
 
-`record` records each clip part that has no recording in `work` yet, two at a time (more at once has given empty recordings). A clip made again under the id it had is served as it was (issue 260): give it a new id. `browser` names the Chrome to record with (`GP_BROWSER`), and `mbit` the recording's megabits a second (80).
+`record` records each clip part and each scene part that has no recording in `work` yet (a scene's is `work/scene-NAME.webm`, by `demo-record-scene.mjs`, again up to three times until it says it is whole), two at a time (more at once has given empty recordings). A clip made again under the id it had is served as it was (issue 260): give it a new id. `browser` names the Chrome to record with (`GP_BROWSER`), and `mbit` the recording's megabits a second (80).
 
 `sound` is for a clip part with a `board` file. The page has played some levels without their tune or with a wrong one (issue 258), and nobody watching the picture can tell. The stage compares the recording's sound with the board's in 3 second windows and names the clips that match under 0.75 as a whole, or have 6 seconds with no match at all; `cut` takes those clips' sound from the board's file, at the recording's loudness and at the place the recording's own sound has. How the board's sound is made is the game's own affair: Tapper's auto-player writes it (`AUTOPLAY_AUDIO=FILE` with `--trace LOG FROM TO`, tapper/autoplay in the games repo).
 
-`cut` starts each clip a fifth of a second after its room is first drawn, takes its sound the recorder's logged lead plus 0.04 s later, and writes the video and `WORK/plan.txt`. Run the sync test on that plan before showing the video.
+`cut` starts each clip a fifth of a second after its room is first drawn, takes its sound the recorder's logged lead plus 0.04 s later, and writes the video and `WORK/plan.txt`. A scene part starts at its recording's first picture (or its `start`) and its sound is moved by its own logged lead the same way. Run the sync test on that plan before showing the video.
 
-The Last Call video of 2026-12-11 is made this way: four clips, each a room's last level and its bonus round, then the credits. Its plan is not in a repo: the video shows the person's ROM's pictures.
+The Last Call video of 2026-12-11 is made this way: four clips, each a room's last level and its bonus round, then the credits (recorded by hand then; a `scene` part since issue 256). Its plan is not in a repo: the video shows the person's ROM's pictures.
 
 ## Text
 

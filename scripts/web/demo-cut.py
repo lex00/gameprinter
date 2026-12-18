@@ -6,7 +6,9 @@ A recording holds the original on its left half and the model in a theme on
 its right, frame for frame. The plan (docs/demo-video.md) lists the video's
 parts in order: a `card` (lines of text on a plain picture) or a `shot` (a
 span of a recording, shown as the theme alone, the original alone, both side
-by side, a fade from the one to the other and back, or a wipe). A shot can
+by side, a fade from the one to the other and back, or a wipe; or `whole`, a
+recording of one screen, such as a theme's scene from
+scripts/web/demo-record-scene.mjs). A shot can
 carry bubbles: a few words that pop up over the picture for some seconds,
 with a tail to the thing they are about and a short blip as they come.
 
@@ -206,6 +208,8 @@ SHOWS = {
     "theme": "[0:v]fps={fps},crop=iw/2:ih:iw/2:0[g]",
     "original": "[0:v]fps={fps},crop=iw/2:ih:0:0[g]",
     "both": "[0:v]fps={fps},scale={bw}:{bh}:flags=lanczos[g]",
+    # A recording of one screen (a theme's scene, demo-record-scene.mjs).
+    "whole": "[0:v]fps={fps}[g]",
     # A is the theme, B the original: the theme's share swings from all to
     # none and back every `swing` seconds, starting on the theme.
     "fade": "[0:v]fps={fps},split[l][r];[r]crop=iw/2:ih:iw/2:0,format=gbrp[a];[l]crop=iw/2:ih:0:0,format=gbrp[b];"
@@ -266,6 +270,8 @@ def main():
             if show == "both":
                 k = min((W - 64) / rw, (H - 64) / rh)
                 gw, gh = int(rw * k) // 2 * 2, int(rh * k) // 2 * 2
+            elif show == "whole":
+                gw, gh = rw, rh
             else:
                 gw, gh = rw // 2, rh
             gx, gy = (W - gw) // 2, (H - gh) // 2

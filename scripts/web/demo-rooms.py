@@ -8,11 +8,14 @@ recordings whole: each `clip` part is a corpus clip recorded on its first
 pass (scripts/web/demo-record.mjs), shown as the theme's picture with a strip
 of the original game, a quarter of the picture wide and full height, gliding
 from side to side the whole time (half as wide over the clip frames a part
-lists as `thin`, a bonus round). A `card` part is a still picture and a
-`recording` part a span of any other recording, shown whole. The plan is
-docs/demo-video.md, "A video of whole clips".
+lists as `thin`, a bonus round). A `scene` part is a scene of the theme (a
+credits roll) by its name, recorded with its tune from its first frame to its
+end (scripts/web/demo-record-scene.mjs) and shown whole. A `card` part is a
+still picture and a `recording` part a span of any other recording, shown
+whole. The plan is docs/demo-video.md, "A video of whole clips".
 
-record  records each clip part whose recording is not there yet, two at a time.
+record  records each clip and scene part whose recording is not there yet, two
+        at a time.
 sound   for a clip part with a `board` sound file (the game's own sound over
         the clip's frames, made outside this script), says how well the page's
         recording matches it and writes the parts under 0.75, or with
@@ -136,9 +139,9 @@ class Plan:
         if not self.parts:
             die("the plan has no [[part]]")
         for n, part in enumerate(self.parts):
-            kinds = [k for k in ("card", "clip", "recording") if k in part]
+            kinds = [k for k in ("card", "clip", "scene", "recording") if k in part]
             if len(kinds) != 1:
-                die(f"part {n + 1} must be one of card, clip or recording")
+                die(f"part {n + 1} must be one of card, clip, scene or recording")
             part["kind"], part["name"] = kinds[0], f"part-{n + 1:02d}"
         os.makedirs(self.work, exist_ok=True)
 
@@ -148,37 +151,54 @@ class Plan:
     def clips(self):
         return [p for p in self.parts if p["kind"] == "clip"]
 
+    def recorded(self):
+        """The parts this script records: clips and scenes."""
+        return [p for p in self.parts if p["kind"] in ("clip", "scene")]
+
+    def key(self, part):
+        """A recorded part's name in the work folder: its clip's id, or scene-NAME."""
+        return part["clip"] if part["kind"] == "clip" else f"scene-{part['scene']}"
+
     def rec(self, part):
-        return f"{self.work}/{part['clip']}.webm"
+        return f"{self.work}/{self.key(part)}.webm"
 
     def lead(self, part):
-        vals = sorted(float(line.split()[1]) for line in open(f"{self.work}/{part['clip']}.leads"))
+        vals = sorted(float(line.split()[1]) for line in open(f"{self.work}/{self.key(part)}.leads"))
         return vals[len(vals) // 2] + RECORDER_LATE
 
 
+def record_command(plan, part, out):
+    """The recorder's command for a clip part (demo-record.mjs, the clip whole) or a scene part (demo-record-scene.mjs)."""
+    if part["kind"] == "scene":
+        return ["node", "scripts/web/demo-record-scene.mjs", plan.url, part["scene"], plan.theme, out]
+    return ["node", "scripts/web/demo-record.mjs", plan.url, part["clip"], "0", str(part["frames"] - 1), plan.theme, out]
+
+
 def record(plan, part):
-    out = plan.rec(part)
-    env = dict(os.environ, GP_LEADS=f"{plan.work}/{part['clip']}.leads", GP_MBIT=plan.mbit, GP_FIRST_PASS="1")
+    out, key = plan.rec(part), plan.key(part)
+    env = dict(os.environ, GP_LEADS=f"{plan.work}/{key}.leads", GP_MBIT=plan.mbit, GP_FIRST_PASS="1")
     if plan.browser:
         env["GP_BROWSER"] = os.path.expanduser(plan.browser)
     for _ in range(3):
-        r = subprocess.run(["node", "scripts/web/demo-record.mjs", plan.url, part["clip"], "0", str(part["frames"] - 1), plan.theme, out],
-                           cwd=REPO, env=env, capture_output=True, text=True)
-        # A page not set up when the recording starts gives a small file of the page's bar alone.
-        if "recording " in r.stdout and os.path.exists(out) and os.path.getsize(out) > 5_000_000:
+        r = subprocess.run(record_command(plan, part, out), cwd=REPO, env=env, capture_output=True, text=True)
+        # A page not set up when the recording starts gives a small file of the page's bar alone;
+        # a scene's recorder says NOT WHOLE and exits 1 for a scene it didn't record start to end.
+        if part["kind"] == "scene" and r.returncode == 0:
             break
-    open(f"{plan.work}/{part['clip']}.log", "w").write(r.stdout + r.stderr)
-    return part["clip"], ((r.stdout + r.stderr).strip().splitlines() or ["no output"])[-1][:110]
+        if part["kind"] == "clip" and "recording " in r.stdout and os.path.exists(out) and os.path.getsize(out) > 5_000_000:
+            break
+    open(f"{plan.work}/{key}.log", "w").write(r.stdout + r.stderr)
+    return key, ((r.stdout + r.stderr).strip().splitlines() or ["no output"])[-1][:110]
 
 
 def stage_record(plan):
-    todo = [p for p in plan.clips() if not os.path.exists(plan.rec(p))]
-    for p in plan.clips():
+    todo = [p for p in plan.recorded() if not os.path.exists(plan.rec(p))]
+    for p in plan.recorded():
         if p not in todo:
-            print(p["clip"], "is recorded already:", plan.rec(p))
+            print(plan.key(p), "is recorded already:", plan.rec(p))
     with ThreadPoolExecutor(2) as ex:
-        for clip, last in ex.map(lambda p: record(plan, p), todo):
-            print(clip, last, flush=True)
+        for key, last in ex.map(lambda p: record(plan, p), todo):
+            print(key, last, flush=True)
 
 
 def match(plan, part):
@@ -260,6 +280,13 @@ def stage_cut(plan):
             board = plan.at(part["board"]) if part["clip"] in patched else None
             jobs[name] = (name, src, (t, thin), s0, e0, plan.lead(part), board)
             t += e0 - s0
+        elif part["kind"] == "scene":
+            # The scene's recording is its first frame to its last: shown
+            # whole, its sound taken the recorder's lead later.
+            src = plan.rec(part)
+            s0, e0 = part.get("start", 0.0), part.get("end") or duration(src)
+            jobs[name] = (name, src, None, s0, e0, plan.lead(part), None)
+            t += e0 - s0
         else:
             src = plan.at(part["recording"])
             s0, e0 = part.get("start", 0.0), part.get("end") or duration(src)
@@ -279,7 +306,7 @@ def stage_cut(plan):
             if name in jobs:
                 _, src, strip, s, e, late, _ = jobs[name]
                 lines.append(f"{t:.3f} {src} {1 if strip else 0} {s:.3f} {done[name]:.3f} {late:.3f}")
-            print(f"{int(t // 60)}:{t % 60:05.2f} {name} {part.get('clip') or part.get('card') or part.get('recording')} {done[name]:.2f} s")
+            print(f"{int(t // 60)}:{t % 60:05.2f} {name} {part.get('clip') or part.get('scene') or part.get('card') or part.get('recording')} {done[name]:.2f} s")
             t += done[name]
     open(f"{plan.work}/plan.txt", "w").write("\n".join(lines) + "\n")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", f"{plan.work}/list.txt", "-c", "copy", "-movflags", "+faststart", plan.out], check=True)

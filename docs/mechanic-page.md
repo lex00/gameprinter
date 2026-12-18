@@ -549,7 +549,9 @@ and the two sides of the screen page's scenes (`controlScenes`,
 under Node. A build of the
 game made before the file, or a module built before the exports, plays no
 scene and shows no line for one. For the checks, `__gp.scene` is the name
-of the scene playing and `__gp.playScene(NAME)` starts one.
+of the scene playing and `__gp.playScene(NAME)` starts one. A demo
+records a scene that way, with its tune, on the play page
+(`scripts/web/demo-record-scene.mjs`, [docs/demo-video.md](demo-video.md#recording-a-themes-scene)).
 
 For an NES game with widescreen on, a scene is drawn on the game's own
 visible screen, so the canvas narrows for it and widens again after.
