@@ -988,6 +988,7 @@ pub const TABLE: &[Row] = &[
     r("run-until", S, Read),
     r("runs list", D, Read),
     r("scene find", S, Read),
+    r("scene check", S, Read),
     r("scorecard", D, Read),
     r("sealed leaks", J, Read),
     r("sealed score", J, Write),

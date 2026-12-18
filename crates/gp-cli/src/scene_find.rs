@@ -38,6 +38,13 @@ pub enum SceneCmd {
     /// from, by address. Prints the draft as `scenes.NAME` for model.toml
     /// and writes nothing. An arcade romset only for now
     Find(FindArgs),
+    /// Hold a model's scene to a clip of the original: each step's frame
+    /// in the original (the first run of the instruction its `pc` names,
+    /// after the step before it) beside the frame the scene player ran it
+    /// on, both from the scene's first step. Names the first step that
+    /// differs by its `pc`, so a wait a frame long or short shows as the
+    /// step after it. Writes nothing
+    Check(crate::scene_check::CheckArgs),
 }
 
 #[derive(Args, Debug)]
@@ -76,6 +83,7 @@ pub struct FindArgs {
 pub fn run(cmd: &SceneCmd, paths: &Paths) -> Result<Outcome> {
     match cmd {
         SceneCmd::Find(a) => find_cmd(a, paths),
+        SceneCmd::Check(a) => crate::scene_check::check_cmd(a, paths),
     }
 }
 
@@ -538,7 +546,7 @@ pub(crate) fn find(
 }
 
 /// `$C40B`.
-fn hex(a: u16) -> String {
+pub(crate) fn hex(a: u16) -> String {
     format!("${a:04X}")
 }
 
@@ -938,6 +946,22 @@ pub(crate) fn z80_runs(
         });
     }
     out
+}
+
+/// The window `first..=last` of one clip's input as a [`Trace`] of the
+/// program the ROM runs, from `before` frames before the window: an
+/// arcade romset's main CPU.
+pub(crate) fn trace_of(
+    rom: &[u8],
+    inputs: &[gp_evidence::input_log::InputFrame],
+    window: (u64, u64),
+    before: u64,
+) -> Result<Trace> {
+    if gp_arcade::romset::looks_like_zip(rom) {
+        let set = gp_arcade::Romset::from_zip(rom)?;
+        return Ok(z80_trace(&set, inputs, window, before)?.0);
+    }
+    bail!("an iNES ROM's scenes aren't read yet; give an arcade romset (a MAME zip)")
 }
 
 /// The window `first..=last` of one clip's input on an arcade board, as a

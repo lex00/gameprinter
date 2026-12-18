@@ -172,6 +172,7 @@ mod runrec;
 mod scenario;
 mod scenario_refine;
 mod scenarios_cmd;
+mod scene_check;
 mod scene_find;
 mod schemas;
 mod scoreboard;

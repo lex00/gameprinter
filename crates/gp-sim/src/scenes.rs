@@ -303,3 +303,38 @@ fn test(w: &World, s: &Scene, t: &Test) -> bool {
         Cmp::Equals => a == b,
     }
 }
+
+/// Plays scene `i` alone from `w`, for `gp scene check`: the scene's
+/// machine is put in its state, and the world is stepped with no input
+/// until the scene has run its last step or `limit` frames have passed.
+/// Gives, for each step, the frame it first ran on, counted from 0 for the
+/// scene's first frame: a set on the frame it wrote, a wait on the frame
+/// it was reached. A step never reached is None.
+pub fn timeline(spec: &Spec, w: &mut World, i: usize, limit: u32) -> Vec<Option<u32>> {
+    let s = &spec.scenes[i];
+    let mut out = vec![None; s.steps.len()];
+    if let Some(m) = w.machines.get_mut(s.machine) {
+        m.state = s.state;
+        m.time = 0;
+    }
+    if w.scenes.len() != spec.scenes.len() {
+        w.scenes.resize(spec.scenes.len(), SceneRun::default());
+    }
+    w.scenes[i] = SceneRun::default();
+    for frame in 0..limit {
+        let from = w.scenes[i].step as usize;
+        crate::systems::step(spec, w, 0);
+        let run = w.scenes[i];
+        if run.phase == 0 {
+            continue;
+        }
+        let to = (run.step as usize).min(s.steps.len().saturating_sub(1));
+        for slot in out.iter_mut().take(to + 1).skip(from) {
+            slot.get_or_insert(frame);
+        }
+        if run.phase == 2 {
+            break;
+        }
+    }
+    out
+}

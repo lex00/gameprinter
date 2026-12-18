@@ -620,6 +620,18 @@ column = [{ name = "y", region = "prg", offset = 0x5000 }]
         assert_eq!(again.scenes, w.scenes);
     }
 
+    /// `gp scene check`'s side of the model: the frame each step first
+    /// ran on, from the scene's first, played alone.
+    #[test]
+    fn a_scene_played_alone_gives_each_steps_frame() {
+        let m = gp_model::Model::parse(MODEL).unwrap();
+        let spec = crate::compile::compile(&m, &lifted()).unwrap();
+        let mut w = World::power_on(&spec);
+        let got = gp_sim::scenes::timeline(&spec, &mut w, 0, 100);
+        let want: Vec<Option<u32>> = [0, 0, 0, 4, 9, 9].into_iter().map(Some).collect();
+        assert_eq!(got, want);
+    }
+
     #[test]
     fn an_imm_outside_the_code_is_refused_by_path() {
         let m = gp_model::Model::parse(&MODEL.replace("$C44D", "$D44D")).unwrap();
