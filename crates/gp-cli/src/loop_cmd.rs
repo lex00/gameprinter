@@ -998,9 +998,10 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
                 });
             }
             let runs = crate::port_run::all(home);
+            let workers = gp_mcp::steps::workers(home);
             for r in &runs {
                 text.push('\n');
-                text.push_str(&crate::port_run::says(home, r));
+                text.push_str(&crate::port_run::says(home, r, &workers));
             }
             Ok(Outcome::ok(
                 json!({"settings": s, "file": gp_mcp::steps::settings_file(home), "changed": changed, "moved_on": moved, "port_runs": runs}),
@@ -1650,15 +1651,6 @@ fn worker_count_problem(workers: &[Value], alive: impl Fn(u64) -> bool) -> Optio
         gone.len(),
         gone.join(", ")
     ))
-}
-
-/// The workers at work on game `game`'s own rows (crate::port_run).
-fn port_workers(workers: &[Value], game: &str) -> usize {
-    workers
-        .iter()
-        .filter(|w| gp_mcp::steps::holds(w))
-        .filter(|w| crate::port_run::game_of(&w["step"]).as_deref() == Some(game))
-        .count()
 }
 
 /// How far `of` is from `base` in `repo`: commits it has that `base`
@@ -2327,14 +2319,7 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     // with its workers at work now, and a problem when its gp is too many
     // builds behind the published one.
     for r in crate::port_run::all(home) {
-        let at = port_workers(&workers, r["game"].as_str().unwrap_or(""));
-        ok(
-            &mut lines,
-            format!(
-                "{}, {at} at work now",
-                crate::port_run::says(home, &r).replace(" worker(s))", " worker(s) started)")
-            ),
-        );
+        ok(&mut lines, crate::port_run::says(home, &r, &workers));
         let newer = r["gp"]
             .as_str()
             .and_then(|gp| crate::publish::builds_after(home, std::path::Path::new(gp)));

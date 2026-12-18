@@ -181,9 +181,21 @@ pub(crate) fn builds(home: &Path) -> BTreeSet<std::ffi::OsString> {
         .collect()
 }
 
-/// A run in words: the game, its gp and, when newer is published, that
-/// its workers take it once the run ends.
-pub(crate) fn says(home: &Path, r: &Value) -> String {
+/// How many workers on game `game`'s port are at work now: live workers
+/// whose step is the game's own ([`game_of`]).
+pub(crate) fn running(workers: &[Value], game: &str) -> usize {
+    workers
+        .iter()
+        .filter(|w| gp_mcp::steps::holds(w))
+        .filter(|w| game_of(&w["step"]).as_deref() == Some(game))
+        .count()
+}
+
+/// A run in words: the game, its gp, how many workers run on it now and
+/// how many were started over the run (two numbers: a run whose one worker
+/// ended has none at work), and, when newer is published, that its workers
+/// take it once the run ends.
+pub(crate) fn says(home: &Path, r: &Value, workers: &[Value]) -> String {
     let g = r["game"].as_str().unwrap_or("?");
     let gp = r["gp"].as_str().unwrap_or("");
     let name = |p: &str| {
@@ -192,6 +204,11 @@ pub(crate) fn says(home: &Path, r: &Value) -> String {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| p.to_owned())
     };
+    let counts = format!(
+        "{} worker(s) at work now, {} started over the run",
+        running(workers, g),
+        r["workers"].as_u64().unwrap_or(0)
+    );
     let published = fs::canonicalize(home.join("bin").join("gp")).ok();
     let newer = published
         .as_ref()
@@ -199,14 +216,12 @@ pub(crate) fn says(home: &Path, r: &Value) -> String {
         .map(|p| name(&p.to_string_lossy()));
     match newer {
         Some(n) => format!(
-            "{g}'s port run stays on {} ({} worker(s)); {n} is published and its workers take it once the game's rows are done, or now with gp loop set --move-on {g}",
+            "{g}'s port run stays on {} ({counts}); {n} is published and its workers take it once the game's rows are done, or now with gp loop set --move-on {g}",
             name(gp),
-            r["workers"].as_u64().unwrap_or(0)
         ),
         None => format!(
-            "{g}'s port run is on {}, the published gp ({} worker(s))",
+            "{g}'s port run is on {}, the published gp ({counts})",
             name(gp),
-            r["workers"].as_u64().unwrap_or(0)
         ),
     }
 }
@@ -299,5 +314,26 @@ mod tests {
                 .unwrap()
                 .contains("gone")
         );
+    }
+
+    #[test]
+    fn a_run_says_its_workers_now_apart_from_those_started_over_it() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let gp = bin.join("gp-aaaaaaaaaaaa");
+        fs::write(&gp, "gp").unwrap();
+        gp_for(home, "moss-hop", &gp, 1);
+        let r = read(home, "moss-hop").unwrap();
+        // One worker started and none runs now: not "1 worker".
+        let s = says(home, &r, &[]);
+        assert!(
+            s.contains("(0 worker(s) at work now, 1 started over the run)"),
+            "{s}"
+        );
+        let working = json!({"state": "working", "pid": std::process::id(), "step": {"touches": ["row:moss-hop/a", "game:moss-hop"]}});
+        let s = says(home, &r, std::slice::from_ref(&working));
+        assert!(s.contains("(1 worker(s) at work now, 1 started"), "{s}");
     }
 }
