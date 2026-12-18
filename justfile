@@ -467,7 +467,8 @@ mechanic-page: build mosshop
 # scripts/web/build-page.sh for Own Hop, a Moss Hop copy that plays from its
 # own pictures, from a registry folder of its own, and the sections of
 # scripts/web/public/check-page.mjs that need no ROM run on it in a headless
-# browser (scripts/web/check-page-no-roms.sh), with an empty games folder
+# browser, and again on the page gp page build makes from it with the
+# registry beside it (scripts/web/check-page-no-roms.sh), with an empty games folder
 # and an empty ROM folder in a GP_HOME made for the run. The sections that
 # play a ROM are the games repo's release check's.
 page-no-roms: build mosshop
