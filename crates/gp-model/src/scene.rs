@@ -152,6 +152,53 @@ pub struct Value {
     pub value: Option<i64>,
 }
 
+/// The system that plays the scenes, which `model.systems` lists in a
+/// model with a scene, where the original runs its scene routines among
+/// the frame's other work.
+pub const SYSTEM: &str = "scenes";
+
+/// The asset slots a model's scenes read: each scene's `code` and the
+/// slot of each `table` value. The simulation reads them, so a stub keeps
+/// them.
+pub fn slots(model: &Model) -> Vec<&str> {
+    fn of<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+        if let Some(t) = &v.table {
+            out.push(t.split_once('.').map_or(t.as_str(), |(s, _)| s));
+        }
+        if let Some(r) = &v.row_from {
+            of(r, out);
+        }
+    }
+    let mut out: Vec<&str> = Vec::new();
+    for s in model.scenes.values() {
+        out.extend(s.code.iter().map(String::as_str));
+        let mut sets: Vec<&Set> = Vec::new();
+        for step in &s.steps {
+            if let Some(set) = &step.set {
+                sets.push(set);
+            }
+            if let Some(w) = &step.wait {
+                sets.extend(&w.each);
+                for v in [&w.frames].into_iter().flatten().chain(
+                    w.until
+                        .iter()
+                        .flat_map(|t| [&t.at_least, &t.below, &t.equals].into_iter().flatten()),
+                ) {
+                    of(v, &mut out);
+                }
+            }
+        }
+        for set in sets {
+            for v in [&set.from, &set.add].into_iter().flatten() {
+                of(v, &mut out);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// The fields a step writes.
 pub const FIELDS: &[&str] = &[
     "x", "y", "vx", "vy", "facing", "shown", "word0", "word1", "word2", "word3",
@@ -392,8 +439,9 @@ mod tests {
 
     /// The small model with a scene: the hero walks in while a blob waits.
     fn with_scene(scene: &str) -> String {
-        let small =
-            crate::tests::SMALL.replace("systems = [", "events = [\"demo.over\"]\nsystems = [");
+        let small = crate::tests::SMALL
+            .replace("systems = [", "events = [\"demo.over\"]\nsystems = [")
+            .replace("\"camera\"]", "\"camera\", \"scenes\"]");
         format!("{small}\n{scene}")
     }
 
@@ -444,9 +492,12 @@ refs = [{ at = "title.003" }]
         assert_eq!(again, m);
         let problems = crate::validate::validate(&m);
         assert!(
-            problems.iter().all(|p| !p.path.starts_with("scenes")),
+            problems
+                .iter()
+                .all(|p| !p.path.starts_with("scenes") && p.path != "model.systems"),
             "{problems:?}"
         );
+        assert_eq!(super::slots(&m), Vec::<&str>::new());
         let used = m.features_used();
         for f in [
             "scene",

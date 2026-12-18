@@ -37,6 +37,9 @@ pub enum System {
     /// Top-down 0.1: each player with `move8` moves across, then down,
     /// against solid tiles.
     TopdownPlayer,
+    /// Feature `scene`: the model's scripted scenes play
+    /// ([`crate::scenes`]). A model lists it when it has a scene.
+    Scenes,
 }
 
 impl System {
@@ -54,7 +57,7 @@ impl System {
     /// The top-down extension's systems.
     pub const TOPDOWN: [System; 1] = [System::TopdownPlayer];
 
-    pub const ALL: [System; 10] = [
+    pub const ALL: [System; 11] = [
         System::Rules,
         System::EntityStates,
         System::Counters,
@@ -65,6 +68,7 @@ impl System {
         System::Contact,
         System::Exits,
         System::TopdownPlayer,
+        System::Scenes,
     ];
 
     /// The name `model.systems` uses.
@@ -80,6 +84,7 @@ impl System {
             Self::Contact => "platformer.contact",
             Self::Exits => "exits",
             Self::TopdownPlayer => "topdown.player",
+            Self::Scenes => "scenes",
         }
     }
 
@@ -259,6 +264,9 @@ pub struct Spec {
     /// Core `cost.frame`: the original's CPU cycles for a frame's work
     /// ([`Cost`]).
     pub cost: Option<Cost>,
+    /// Feature `scene`: the model's scripted scenes, which the `scenes`
+    /// system plays ([`crate::scenes`]).
+    pub scenes: Vec<crate::scenes::Scene>,
 }
 
 /// Core `cost.frame`: `base` plus each term whose tests hold, summed at

@@ -22,6 +22,8 @@ use gp_sim::spec::{
 
 use crate::lifted::Lifted;
 
+mod scene;
+
 /// The core schema and extension versions this interpreter runs, as
 /// `major.minor`.
 pub const CORE: &str = "0.4";
@@ -96,7 +98,16 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
     if model.model.extensions.contains_key("topdown") {
         required.extend(System::TOPDOWN);
     }
+    // Feature `scene`: a model with a scene orders its player.
+    if !model.scenes.is_empty() {
+        required.push(System::Scenes);
+    }
     if let Some(s) = order.iter().find(|s| !required.contains(s)) {
+        if *s == System::Scenes {
+            return Err(
+                "model.systems: `scenes` plays a model's scenes, and this model has none".into(),
+            );
+        }
         return Err(format!(
             "model.systems: `{}` belongs to an extension the model doesn't declare",
             s.name()
@@ -550,6 +561,17 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
             l.0
         ));
     }
+    // Feature `scene`: each actor's kind goes after the entities'.
+    let scenes = scene::compile(
+        &scene::Names {
+            model,
+            assets,
+            machines: &machines,
+            events: &events,
+        },
+        &mut kinds,
+        &|at, name, e| entity_kind(at, name, e, &refs),
+    )?;
     Ok(Spec {
         name: model.model.name.clone(),
         actions,
@@ -568,6 +590,7 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
         turn,
         stages,
         cost,
+        scenes,
     })
 }
 

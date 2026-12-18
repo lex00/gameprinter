@@ -399,11 +399,12 @@ pub fn validate(model: &Model) -> Vec<Problem> {
         .collect();
 
     // System order: every system of the core and the declared extensions,
-    // once each.
+    // once each, and `scenes` in a model with a scene (feature `scene`).
     let known: Vec<&str> = CORE_SYSTEMS
         .iter()
         .copied()
         .chain(declared.iter().flat_map(|e| e.systems.iter().copied()))
+        .chain((!model.scenes.is_empty()).then_some(crate::scene::SYSTEM))
         .collect();
     let mut seen = BTreeSet::new();
     for s in &header.systems {

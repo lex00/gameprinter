@@ -107,6 +107,7 @@ fn spec() -> Spec {
         turn: None,
         stages: None,
         cost: None,
+        scenes: Vec::new(),
     }
 }
 

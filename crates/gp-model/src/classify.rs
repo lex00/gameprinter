@@ -78,6 +78,8 @@ pub fn simulation_slots(model: &Model) -> BTreeSet<String> {
         }
         slots.extend(e.core.ext_rows.values().cloned());
     }
+    // The code and tables a scene reads (feature `scene`).
+    slots.extend(crate::scene::slots(model).into_iter().map(str::to_owned));
     slots
 }
 
@@ -198,6 +200,8 @@ fn classify_in(model: Option<&Model>, path: &Concrete, sim: &BTreeSet<String>) -
         // simulation.
         "present" => mk(Presentation, None, None),
         "rules" => machine(path, 2, "core.flow"),
+        // A scripted scene's steps are what plays (feature `scene`).
+        "scenes" => mk(Mechanic, m("core.scene"), None),
         // Which level plays each of the original's stages (feature `stages`).
         "stages" => mk(Content, None, None),
         "counters" => match at(2) {

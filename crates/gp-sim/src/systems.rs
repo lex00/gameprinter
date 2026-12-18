@@ -393,6 +393,7 @@ pub fn run_system_ext(system: System, spec: &Spec, w: &mut World, f: &mut Frame,
         System::Contact => contact_ext(spec, w, f, exts),
         System::Exits => exits(spec, w, f),
         System::TopdownPlayer => topdown_player(spec, w, f),
+        System::Scenes => crate::scenes::scenes(spec, w, f),
     }
 }
 
@@ -3420,6 +3421,11 @@ fn appear(spec: &Spec, w: &mut World, f: &mut Frame) {
     };
     let mut shown = Vec::new();
     for (i, b) in w.bodies.iter_mut().enumerate() {
+        // A scene's actor that isn't shown waits for the scene, not the
+        // view.
+        if spec.scene_actor(b.kind) {
+            continue;
+        }
         let at = if axis == 0 { b.x } else { b.y };
         if b.waiting && b.away {
             if at >= edge || at < back {
@@ -3942,6 +3948,7 @@ fn despawn(spec: &Spec, w: &mut World) {
             || spec.kinds[b.kind].role == Role::Player
             || b.carrier > 0
             || spec.kind(&b).launcher.is_some()
+            || spec.scene_actor(b.kind)
         {
             continue;
         }
@@ -6545,6 +6552,7 @@ mod tests {
             turn: None,
             stages: None,
             cost: None,
+            scenes: Vec::new(),
         }
     }
 

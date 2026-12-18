@@ -303,6 +303,9 @@ pub fn catalog(model: &Model, exts: &Exts) -> Catalog {
     for name in model.counters.keys() {
         add(comp("core.counters"), None, format!("counters.{name}"));
     }
+    for name in model.scenes.keys() {
+        add(comp("core.scene"), None, format!("scenes.{name}"));
+    }
 
     let systems = &model.model.systems;
     let mechanics: Vec<Mechanic> = order

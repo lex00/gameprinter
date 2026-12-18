@@ -230,6 +230,9 @@ pub struct World {
     /// The pairs of bodies that `walk.bump` found touching and turned, by
     /// index, the earlier first, until a test finds them apart.
     pub bumps: Vec<(u32, u32)>,
+    /// Feature `scene`: each scene's place, in [`Spec::scenes`]' order;
+    /// empty for a spec with none ([`crate::scenes`]).
+    pub scenes: Vec<crate::scenes::SceneRun>,
     /// The spec's profile, from [`Spec::profile`]: not in the canonical
     /// state, which is the same in every profile, but in the hash.
     pub profile: Option<String>,
@@ -389,6 +392,7 @@ impl World {
                 .collect(),
             counters: spec.counters.iter().map(|c| c.start).collect(),
             ticks: vec![0; tick_count(spec)],
+            scenes: vec![crate::scenes::SceneRun::default(); spec.scenes.len()],
             profile: spec.profile.clone(),
             ..World::default()
         };
@@ -620,6 +624,12 @@ impl World {
         for (a, b) in &self.bumps {
             out.extend_from_slice(&a.to_le_bytes());
             out.extend_from_slice(&b.to_le_bytes());
+        }
+        out.extend_from_slice(&(self.scenes.len() as u32).to_le_bytes());
+        for s in &self.scenes {
+            out.push(s.phase);
+            out.extend_from_slice(&s.step.to_le_bytes());
+            out.extend_from_slice(&s.wait.to_le_bytes());
         }
         out
     }
@@ -874,6 +884,20 @@ impl World {
                 ));
             }
             w.bumps.push((a, b));
+        }
+        let n = r.count(9)?;
+        if n != 0 && n != spec.scenes.len() {
+            return Err(format!(
+                "{n} scenes in the model state; the model has {}",
+                spec.scenes.len()
+            ));
+        }
+        for _ in 0..n {
+            w.scenes.push(crate::scenes::SceneRun {
+                phase: r.u8()?,
+                step: r.u32()?,
+                wait: r.u32()?,
+            });
         }
         if r.at != bytes.len() {
             return Err(format!(

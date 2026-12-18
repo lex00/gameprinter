@@ -16,6 +16,7 @@
 //! - [`ext`]: the `ext` boundary, hand-written hooks as an [`ext::Ext`] trait.
 //! - [`mechanic`]: mechanic records, what each component and hook is, as data.
 //! - [`save`]: the save record a player's save slot holds.
+//! - [`scenes`]: the scene player, which plays a model's scripted scenes.
 //! - [`reads`]: what a run reads of its spec, noted for the scorer.
 //!
 //! Determinism: a fixed timestep (one call to [`step`] per frame), the
@@ -37,6 +38,7 @@ pub mod mechanic;
 pub mod reads;
 pub mod rng;
 pub mod save;
+pub mod scenes;
 pub mod spec;
 pub mod springboard;
 pub mod systems;

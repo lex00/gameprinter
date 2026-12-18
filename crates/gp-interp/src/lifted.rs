@@ -197,6 +197,10 @@ pub fn simulation_slots(model: &Model) -> Vec<&String> {
             }
         }
     }
+    // The code and tables a scene reads (feature `scene`).
+    for slot in gp_model::scene::slots(model) {
+        slots.extend(model.assets.get_key_value(slot).map(|(k, _)| k));
+    }
     slots
 }
 

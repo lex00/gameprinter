@@ -1275,6 +1275,31 @@ pub const COMPONENTS: &[Record] = &[
         ..Record::EMPTY
     },
     Record {
+        name: "core.scene",
+        version: CORE_VERSION,
+        carrier: Carrier::Game,
+        system: "scenes",
+        class: "flow",
+        implementation: "gp_sim::scenes::scenes",
+        about: "A scripted scene: while a game state holds, its actors' fields are set and waited on step by step, each step citing the original's instruction, and an event fires at its end",
+        params: &[
+            Param::new("routine", "address", ""),
+            Param::new("while", "choice", "a rule state"),
+            Param::new("then", "choice", "an event").optional(),
+            Param::new("code", "list", "table slots").optional(),
+            Param::new("actors", "list", "entities"),
+            Param::new("steps", "list", "sets and waits"),
+        ],
+        state: &["step", "wait"],
+        reads: &["counters", "tables"],
+        writes: &["actor.x", "actor.y", "actor.vx", "actor.vy", "actor.facing", "actor.shown", "actor.words"],
+        emits: &["then"],
+        spawns: &["actors"],
+        built_from: &[P::Mode, P::Timer, P::Quantity, P::Condition, P::Event, P::SpawnRemove],
+        measures: &[("step", "frame each step runs on")],
+        ..Record::EMPTY
+    },
+    Record {
         name: "core.counters",
         version: CORE_VERSION,
         carrier: Carrier::Game,
