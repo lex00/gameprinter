@@ -1147,7 +1147,52 @@ async function touchSection(S, r) {
   const pressed = await S.gp(() => window.__pressed);
   check(pressed.length >= 2 && pressed[0][1] === true && pressed.at(-1)[1] === false, `a tap on ${await buttons.first().innerText()} presses its key and lets it go (${JSON.stringify(pressed)})`);
   await S.shot("touch-playing.png");
+  await touchFullScreen(S, buttons);
   check(errors.length === 0, `no page errors (${errors.join("; ")})`);
+}
+
+// Full screen on the phone (GitHub issue 276, from 189): Full screen is
+// pressed and each part of the pad and each of the game's buttons is on
+// top at its centre (document.elementFromPoint), in sight, and a button
+// still presses its key. A browser that won't enter full screen gets the
+// page's full-screen mark set by hand (body data-full), which is what the
+// page lays out by.
+async function touchFullScreen(S, buttons) {
+  const { p, check } = S;
+  await p.locator("#fullscreen").tap();
+  await p.waitForFunction(() => document.fullscreenElement !== null, null, { timeout: 3000 }).catch(() => {});
+  const entered = await p.evaluate(() => document.fullscreenElement?.id || document.fullscreenElement?.tagName || null);
+  if (!entered) {
+    S.lines.push("note  touch: the browser didn't enter full screen, so the page's full-screen mark is set by hand");
+    await p.evaluate(() => { document.body.dataset.full = "on"; });
+  }
+  await p.waitForTimeout(300);
+  const parts = await p.evaluate(() => [...document.querySelectorAll("#pad, #pad span, #touch-buttons button")].map((b) => {
+    const r = b.getBoundingClientRect();
+    const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+    const at = document.elementFromPoint(x, y);
+    return {
+      part: b.id || b.className || b.textContent,
+      top: !!at && (at === b || b.contains(at)),
+      seen: r.width > 0 && r.height > 0 && x >= 0 && y >= 0 && x < innerWidth && y < innerHeight,
+      at: at ? at.id || at.tagName : null,
+    };
+  }));
+  const bad = parts.filter((c) => !c.top || !c.seen);
+  check(parts.length >= 7 && !bad.length, `in full screen (${entered ?? "the page's mark"}) each part of the pad and each button is on top at its centre and in sight (${parts.length} parts; not: ${JSON.stringify(bad)})`);
+  const frameBox = await p.locator("#game").boundingBox();
+  check(frameBox && frameBox.height > 200, `and the game's frame fills the rest (${JSON.stringify(frameBox)})`);
+  await S.gp(() => (window.__pressed = []));
+  const first = await buttons.first().boundingBox();
+  await p.touchscreen.tap(first.x + first.width / 2, first.y + first.height / 2);
+  await p.waitForTimeout(400);
+  const pressed = await S.gp(() => window.__pressed);
+  check(pressed.length >= 2 && pressed[0][1] === true && pressed.at(-1)[1] === false, `in full screen a tap on ${await buttons.first().innerText()} presses its key and lets it go (${JSON.stringify(pressed)})`);
+  await S.shot("touch-full-screen.png");
+  await p.evaluate(async () => {
+    if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+    document.body.dataset.full = "off";
+  });
 }
 
 // Whether the page's own game plays from its own files (no ROM).

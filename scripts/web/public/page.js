@@ -486,7 +486,10 @@ $("fullscreen").addEventListener("click", () => {
     say("Full screen is for a game that is playing. Load one first.", "warn");
     return;
   }
-  frame.contentWindow?.postMessage({ gp: "fullscreen" }, location.origin);
+  // On a touch screen the page fills the screen, the frame and the pad
+  // together: the frame alone in full screen would cover the pad.
+  if (TOUCH) touchFull();
+  else frame.contentWindow?.postMessage({ gp: "fullscreen" }, location.origin);
   focusGame();
 });
 
@@ -595,6 +598,17 @@ if (TOUCH) {
   $("touch-notice").textContent = TOUCH_NOTICE;
   $("touch-notice").hidden = false;
 }
+// Full screen on a touch screen: the page's own, laid out as the frame
+// over the pad and the game's buttons (page.css, body[data-full="on"]).
+function touchFull() {
+  if (document.fullscreenElement) { void document.exitFullscreen?.(); return; }
+  const root = document.documentElement;
+  if (typeof root.requestFullscreen !== "function") { say("This browser has no full screen for a page.", "warn"); return; }
+  Promise.resolve(root.requestFullscreen({ navigationUI: "hide" })).catch((e) => say(`Full screen was refused: ${e?.message ?? e}`, "warn"));
+}
+addEventListener("fullscreenchange", () => {
+  document.body.dataset.full = document.fullscreenElement === document.documentElement ? "on" : "off";
+});
 let padKeys = {};
 function drawTouch(layout) {
   if (!TOUCH) return;

@@ -71,6 +71,15 @@ body[data-state="norom"] .stage { border-style: dashed; border-color: var(--yell
 #pad span.on { filter: drop-shadow(0 0 8px var(--cyan)); }
 #touch-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; touch-action: none; }
 #touch-buttons .tube { min-width: 72px; min-height: 56px; padding: 4px 12px; touch-action: none; }
+/* Full screen on a touch screen (page.js touchFull): the page fills the
+   screen with the frame over the pad and the buttons, and nothing else,
+   so the frame never covers the pad. */
+body[data-full="on"] { overflow: hidden; }
+body[data-full="on"] .floor { position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column; gap: 0; padding: 0; background: #04050a; }
+body[data-full="on"] .floor > .wing, body[data-full="on"] #legend, body[data-full="on"] footer { display: none; }
+body[data-full="on"] .stage { flex: 1 1 0; min-height: 0; margin: 0; border: 0; box-shadow: none; }
+body[data-full="on"] #game { height: 100%; }
+body[data-full="on"] #touch { flex: none; padding: 8px 12px max(8px, env(safe-area-inset-bottom)); }
 
 /* The game's keys: a row for each, its key caps at its right. A row that
    presses the game is a button; the row of arrows is only a legend. */
