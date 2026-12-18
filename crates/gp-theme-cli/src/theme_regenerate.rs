@@ -6,8 +6,10 @@
 //! theme is written.
 //!
 //! - An element made by a prompt: one new call from the recorded prompt,
-//!   references, model, ratio and quality, with the recorded seed on a
-//!   model that takes one ([`crate::theme_element_item::generate`], the
+//!   references, model, ratio and quality, its words composed from the
+//!   shared layers at the versions the record names (from the layers'
+//!   history when they changed since; a version no longer there stops it,
+//!   named), with the recorded seed on a model that takes one ([`crate::theme_element_item::generate`], the
 //!   same call `gp theme element generate` makes). The record's steps run
 //!   on the new picture as they ran on the approved one, and it is kept as
 //!   a candidate. Each derived picture that takes from the element
@@ -43,7 +45,7 @@ use serde_json::{Value, json};
 
 use crate::Outcome;
 use crate::theme_element::{Build, Folders};
-use crate::theme_element_item::{Generate, generate, model_version};
+use crate::theme_element_item::{Generate, generate_pinned, model_version};
 use crate::theme_generate::{Person, dollars, spend_gate};
 use crate::theme_runway::{self as rw, Client};
 
@@ -206,6 +208,16 @@ fn element_again(
         },
         version_words(&p.model_version, &p.model)
     );
+    if !p.layers.is_empty() {
+        head.push_str(&format!(
+            "its words: the shared layers at the versions its record names ({}), not today's\n",
+            p.layers
+                .iter()
+                .map(|v| format!("{} {}", v.layer, crate::theme_element::short(&v.sha256)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     let derived = derived_from(&r.id, records);
     head.push_str(&match derived.len() {
         0 => "derived pictures: none takes from it\n".to_owned(),
@@ -219,7 +231,7 @@ fn element_again(
         ),
     });
     let models = [p.model.clone()];
-    let o = generate(
+    let o = generate_pinned(
         f,
         &Generate {
             game: g.game,
@@ -237,6 +249,7 @@ fn element_again(
         },
         paths,
         service,
+        Some(&p.layers),
     )?;
     let mut json = o.json;
     json["regenerate"] = json!({

@@ -768,6 +768,60 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+/// `l` with each layer `want` names holding the words of that version:
+/// today's when they are the same, else the words the layers' history in
+/// `from` kept under that sha256. Err names each version that is no
+/// longer there.
+fn at_versions(
+    mut l: layers::Layers,
+    from: Option<&Path>,
+    want: &[layers::LayerVersion],
+) -> Result<layers::Layers, String> {
+    let mut gone: Vec<String> = Vec::new();
+    for v in want {
+        let now = layers::text_of(&l, &v.layer);
+        if now
+            .as_deref()
+            .is_some_and(|t| gp_mcp::pose::sha_of(t.trim()) == v.sha256)
+        {
+            continue;
+        }
+        let kept = from.and_then(|run| {
+            layers::history(run, Some(&v.layer))
+                .into_iter()
+                .rev()
+                .find(|h| h.sha256 == v.sha256 || gp_mcp::pose::sha_of(h.text.trim()) == v.sha256)
+        });
+        match kept {
+            Some(h) => l = layers::with_text(&l, &v.layer, &h.text)?,
+            None => gone.push(format!("{} at {}", v.layer, short(&v.sha256))),
+        }
+    }
+    if gone.is_empty() {
+        return Ok(l);
+    }
+    Err(format!(
+        "its record was made with layer {} {}, and {} no longer there: neither the layers nor their history ({}) {} those words, so nothing was sent. Restore {} in the prompt editor, or make a first again with gp theme element generate",
+        if gone.len() == 1 {
+            "version"
+        } else {
+            "versions"
+        },
+        gone.join(", "),
+        if gone.len() == 1 { "it is" } else { "they are" },
+        from.map_or_else(
+            || "the run keeps no layers".to_owned(),
+            |r| r
+                .join("prompts")
+                .join("history.jsonl")
+                .display()
+                .to_string()
+        ),
+        if gone.len() == 1 { "holds" } else { "hold" },
+        if gone.len() == 1 { "it" } else { "them" },
+    ))
+}
+
 /// The ratio to ask `model` for: the record's when the model has it, the
 /// model's nearest to it when it is `W:H`, else the model's square.
 fn ratio_for(model: &str, want: &str) -> String {
@@ -794,6 +848,20 @@ pub fn generate(
     paths: &Paths,
     service: Option<&Client>,
 ) -> Result<Outcome> {
+    generate_pinned(f, g, paths, service, None)
+}
+
+/// [`generate`], with the shared layers' words taken at the versions
+/// `pinned` names (a regenerate's: the record's own, GitHub issue 276)
+/// in place of today's. A version the run's layers neither hold nor keep
+/// in their history stops it, named.
+pub(crate) fn generate_pinned(
+    f: &Folders,
+    g: &Generate,
+    paths: &Paths,
+    service: Option<&Client>,
+    pinned: Option<&[layers::LayerVersion]>,
+) -> Result<Outcome> {
     let id = g.id;
     let (r, p) = prompt_record(f, id)?;
     let run = g.run.map_or_else(
@@ -806,6 +874,11 @@ pub fn generate(
         (Some(l), _) => (l, Some(run.clone())),
         (None, Some(l)) => (l, Some(repo_run.clone())),
         (None, None) => (layers::Layers::default(), None),
+    };
+    let l = match pinned {
+        Some(want) => at_versions(l, layers_from.as_deref(), want)
+            .map_err(|gone| anyhow!("element {id}: {gone}"))?,
+        None => l,
     };
     // The references, each from where its `from` says.
     let mut problems: Vec<String> = Vec::new();
@@ -2260,7 +2333,7 @@ pub mod tests {
 
     pub(crate) const BROWN: [u8; 4] = [120, 70, 30, 255];
     const MAGENTA: [u8; 4] = [255, 0, 255, 255];
-    const LOOK: &str = "Chalk on slate, flat colours.";
+    pub(crate) const LOOK: &str = "Chalk on slate, flat colours.";
     const SETTING: &str = "A yard at noon.";
     const STYLE: &str = "Match @style's planks.";
     const WORDS: &str = "A water barrel, whole and alone, on a flat pure magenta background.";

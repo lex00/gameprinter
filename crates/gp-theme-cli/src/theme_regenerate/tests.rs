@@ -283,7 +283,7 @@ fn a_seed_is_picked_sent_kept_and_sent_again_by_a_regenerate() {
     let (client, said, bodies) = service_heard(vec![result(200, 200, [20, 30, 60, 90], BROWN)]);
     let paths = paths(d.path());
     let models = vec!["gen4_image".to_owned()];
-    let o = generate(
+    let o = crate::theme_element_item::generate(
         &f,
         &Generate {
             game: "mosshop",
@@ -372,4 +372,100 @@ fn a_pose_regenerate_sends_the_recorded_seed() {
             assert!(o.text.contains(", seed 4242\n"), "{}", o.text);
         }
     }
+}
+
+/// The barrel's record naming the shared layers at today's versions, as
+/// an approval writes them.
+fn with_recorded_layers(f: &Folders, run: &Path) -> Vec<gp_mcp::layers::LayerVersion> {
+    let l = gp_mcp::layers::read(run).unwrap();
+    let mut r = element::read(&f.src, "barrel").unwrap();
+    let Source::Prompt(p) = &mut r.source else {
+        panic!("a prompt record")
+    };
+    p.layers = ["look", "scene:yard:setting", "ref:style"]
+        .iter()
+        .map(|k| gp_mcp::layers::LayerVersion {
+            layer: (*k).to_owned(),
+            sha256: gp_mcp::pose::sha_of(gp_mcp::layers::text_of(&l, k).unwrap().trim()),
+        })
+        .collect();
+    let v = p.layers.clone();
+    element::write(&f.src, &r).unwrap();
+    v
+}
+
+/// GitHub issue 276: a layer changed since the record was made: the
+/// regenerate sends the recorded version's words, from the layers'
+/// history, not today's; `generate` itself sends today's.
+#[test]
+fn an_element_regenerates_with_the_layer_versions_its_record_names() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, run) = made_up(d.path());
+    let recorded = with_recorded_layers(&f, &run);
+    let today = "Crayon on butcher paper, loud colours.";
+    gp_mcp::layers::save(&run, "look", today, "person").unwrap();
+    let p = paths(d.path());
+    let o = regenerate(&f, &regen(&run, "barrel", true), &p, None, None).unwrap();
+    let prompt = o.json["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains(crate::theme_element_item::tests::LOOK) && !prompt.contains(today),
+        "{prompt}"
+    );
+    assert_eq!(o.json["layers"], json!(recorded));
+    assert!(
+        o.text
+            .contains("its words: the shared layers at the versions its record names (look "),
+        "{}",
+        o.text
+    );
+    // A first make takes today's words.
+    let models = ["seedream5.5".to_owned()];
+    let o = crate::theme_element_item::generate(
+        &f,
+        &Generate {
+            game: "mosshop",
+            theme: "hilltop",
+            id: "barrel",
+            models: &models,
+            count: 1,
+            dry_run: true,
+            yes: true,
+            budget: None,
+            run: Some(&run),
+            api: "http://127.0.0.1:9",
+            poll_ms: 1,
+            seed: None,
+        },
+        &p,
+        None,
+    )
+    .unwrap();
+    assert!(o.json["prompt"].as_str().unwrap().contains(today));
+}
+
+/// GitHub issue 276: a recorded version the layers' history no longer
+/// holds stops the regenerate before any call, and says which.
+#[test]
+fn a_recorded_layer_version_no_longer_there_stops_the_regenerate() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, run) = made_up(d.path());
+    with_recorded_layers(&f, &run);
+    let mut r = element::read(&f.src, "barrel").unwrap();
+    let Source::Prompt(pr) = &mut r.source else {
+        panic!("a prompt record")
+    };
+    pr.layers[0].sha256 = "a".repeat(64);
+    element::write(&f.src, &r).unwrap();
+    let (client, said, _) = service_heard(vec![result(200, 200, [20, 30, 60, 90], BROWN)]);
+    let p = paths(d.path());
+    let Err(e) = regenerate(&f, &regen(&run, "barrel", false), &p, Some(&client), None) else {
+        panic!("the regenerate went on")
+    };
+    let e = e.to_string();
+    assert!(
+        e.contains("element barrel: its record was made with layer version look at aaaaaaaaaaaa, and it is no longer there"),
+        "{e}"
+    );
+    assert!(said.try_iter().all(|l| !l.starts_with("POST")));
+    assert!(element::candidates(&f.src, "barrel").is_empty());
 }
