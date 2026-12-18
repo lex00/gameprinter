@@ -2555,8 +2555,12 @@ const MADE_UP_LOOK = "test/made-up-look";
 const madeUpHere = !!registryFolder && existsSync(join(registryFolder, "index", MADE_UP));
 // The made-up game's manifest id and a blob of its, from the folder.
 function madeUpFiles() {
+  return packageFiles(MADE_UP);
+}
+// A package's manifest id and its files' hashes by path, from the folder.
+function packageFiles(name) {
   const cat = readFileSync(join(registryFolder, "catalog.toml"), "utf8");
-  const id = new RegExp(`name = "${MADE_UP}"[^\\[]*?id = "([0-9a-f]{64})"`).exec(cat)[1];
+  const id = new RegExp(`name = "${name}"[^\\[]*?id = "([0-9a-f]{64})"`).exec(cat)[1];
   const hashes = new Map();
   for (const l of readFileSync(join(registryFolder, "packages", id), "utf8").split("\n")) {
     const m = /^file ([0-9a-f]{64}) \d+ (.+)$/.exec(l);
@@ -3102,6 +3106,7 @@ async function ownGame(S) {
   try {
     fresh.on("request", (r) => S.requests.push({ method: r.method(), url: r.url(), body: r.postDataBuffer()?.length ?? 0 }));
     if (registryFolder && page.source.url !== ".") await fresh.route((u) => isSourceUrl(S.origin, u), (r) => fromFolder(r));
+    const freshFrom = S.requests.length;
     const q2 = await fresh.newPage();
     await q2.goto(link ?? `${S.origin}/p?g=${OWN}`);
     await q2.waitForFunction(() => window.__page !== undefined, null, { timeout: 60000 });
@@ -3114,17 +3119,34 @@ async function ownGame(S) {
       await q2.waitForTimeout(200);
     }
     check(n >= 30 && !(await q2.locator("#load-label").isVisible()), `the shared link in a fresh browser plays it with no ROM asked for (${n} frames)`);
+    // Its own themes' pictures are fetched as the frame draws them, not
+    // with the game (GitHub issue 276): none while it plays in its own
+    // pictures, then Hop Glow's alone once it is drawn in Hop Glow.
+    const { hashes } = packageFiles(OWN);
+    // A theme picture whose bytes another play file has too (the game's
+    // own picture, unchanged in a theme) is that file's as well.
+    const isThemePic = (path) => /^play\/themes\/[^/]+\/.+\.png$/.test(path);
+    const shared = new Set([...hashes].filter(([path]) => path.startsWith("play/") && !isThemePic(path)).map(([, h]) => h));
+    const themePics = new Map([...hashes].filter(([path, h]) => isThemePic(path) && !shared.has(h)).map(([path, h]) => [h, path]));
+    const picsAsked = (from) => S.requests.slice(from).map((r) => themePics.get(r.url.match(/\/blobs\/([0-9a-f]{64})/)?.[1])).filter(Boolean);
+    const before = picsAsked(freshFrom);
+    check(themePics.size > 0 && before.length === 0, `playing in its own pictures, none of its themes' ${themePics.size} pictures is fetched (${before.join(", ")})`);
+    const atLook = S.requests.length;
     // A link that names its theme (gp game share's names the look the
     // person chose) opens in it.
     await q2.goto(`${S.origin}/p?g=${OWN}&look=hopglow`);
     await q2.waitForFunction(() => document.getElementById("game").getAttribute("src"), null, { timeout: 30000 }).catch(() => {});
     let drawn = null;
     const t1 = Date.now();
-    while (Date.now() - t1 < 30000 && !drawn) {
+    // Its pictures come as it is drawn, so the look may take a moment.
+    while (Date.now() - t1 < 30000 && drawn !== "hopglow") {
       drawn = (await fr()?.evaluate(() => (window.__gp?.hashes?.length > 30 ? window.__gp.theme : null)).catch(() => null)) ?? null;
-      if (!drawn) await q2.waitForTimeout(200);
+      if (drawn !== "hopglow") await q2.waitForTimeout(200);
     }
     check(drawn === "hopglow", `and ?g=${OWN}&look=hopglow opens it in its own theme, Hop Glow (${drawn})`);
+    const asked = picsAsked(atLook);
+    const others = asked.filter((x) => !x.startsWith("play/themes/hopglow/"));
+    check(asked.length > 0 && !others.length && asked.length === new Set(asked).size, `drawn in Hop Glow, only Hop Glow's pictures are fetched, each once (${asked.length} of the themes' ${themePics.size}; others: ${others.join(", ")})`);
   } finally {
     await fresh.close();
   }

@@ -16,7 +16,10 @@
 // look.txt) name. The rest of a package (its evidence, its model and
 // source) is `gp game fetch`'s. A record keeps every file its manifest
 // names, and in `plays` the paths downloaded; `more` gets others of it on
-// demand (What is this? reads a game's model and mapping).
+// demand (What is this? reads a game's model and mapping). A game's own
+// themes' pictures (play/themes/THEME/..., `themePicture`) are not
+// downloaded with it: the frame asks for each as it draws it (playFiles,
+// lazyPlay), so a theme never shown is never fetched (GitHub issue 276).
 
 const DB = "gp-installs";
 const FETCHES_AT_ONCE = 12;
@@ -132,9 +135,16 @@ export function keptFiles(rec) {
 
 const PICTURE = /\.(png|jpe?g|webp|gif|avif)$/i;
 
+// A picture of one of a game's own themes, under play/themes/THEME/.
+export function themePicture(path) {
+  return /^play\/themes\/[^/]+\/./.test(path) && PICTURE.test(path);
+}
+
 // Whether a file of a package plays, before a theme's pictures are known:
-// a game's play files, and a theme's files under theme/ but its pictures.
+// a game's play files but its own themes' pictures, and a theme's files
+// under theme/ but its pictures.
 export function playsFirst(rec, f) {
+  if (rec.kind === "game" && themePicture(f.path)) return false;
   if (typeof f.role === "string") return f.role === "play";
   if (rec.kind === "game") return f.path.startsWith("play/");
   return f.path.startsWith("theme/") && !PICTURE.test(f.path);
@@ -247,7 +257,10 @@ async function download(source, r, progress) {
     for (const [h, b] of await fetchMissing(source, pics, progress, got.size, got.size + pics.length)) got.set(h, b);
     wanted = [...first, ...pics];
   }
-  const rec = { ...r, plays: wanted.map((f) => f.path), from: source, at: Date.now() };
+  // The source by its whole address: the frame, a page in a folder of
+  // its own, fetches a theme's pictures from it as it draws them.
+  const from = { ...source, url: new URL(`${source.url.replace(/\/$/, "")}/`, location.href).href.replace(/\/$/, "") };
+  const rec = { ...r, plays: wanted.map((f) => f.path), from, at: Date.now() };
   await keep(rec, got);
   return rec;
 }
@@ -377,11 +390,60 @@ export async function filesOf(rec, folder) {
   return out;
 }
 
-// The current game's play files, or null when nothing is installed.
+// The current game's play files as the frame reads them (`get(name)`, a
+// name under play/), or null when nothing is installed: those kept, and
+// a picture of one of its own themes fetched as the frame draws it
+// (lazyPlay).
 export async function playFiles() {
   const key = await withStore(["games"], "readonly", async (tx) => request(tx.objectStore("games").get("current")));
   if (!key) return null;
   const at = key.lastIndexOf("@");
   const rec = await installed(key.slice(0, at), key.slice(at + 1));
-  return rec ? filesOf(rec, "play") : null;
+  return rec ? lazyPlay(await filesOf(rec, "play"), rec, (f) => fetchKept(rec, f)) : null;
+}
+
+// One file of a record, from this browser's store or else fetched from
+// the source the record came from, checked against its hash and kept.
+async function fetchKept(rec, f) {
+  if (!rec.from) throw new Error(`${rec.name}@${rec.version} doesn't say where it came from`);
+  const got = await fetchMissing(rec.from, [f]);
+  if (got.size) {
+    await withStore(["blobs"], "readwrite", async (tx) => {
+      const blobs = tx.objectStore("blobs");
+      for (const [h, b] of got) blobs.put(b.buffer.slice(b.byteOffset, b.byteOffset + b.length), h);
+    });
+  }
+  const b = got.get(f.hash) ?? (await withStore(["blobs"], "readonly", async (tx) => request(tx.objectStore("blobs").get(f.hash))));
+  if (!b) throw new Error(`${f.path} couldn't be got`);
+  return b;
+}
+
+// The play files `kept` (a Map of name under play/ to bytes) as the frame
+// reads them: `get(name)` gives a kept file, and a picture of one of the
+// game's own themes that the record names but this browser hasn't got
+// (themePicture) is fetched with `fetch(file)` the first time it is asked
+// for, once however often it is asked; any other name not kept is
+// undefined. A theme never drawn is never fetched.
+export function lazyPlay(kept, rec, fetch) {
+  const asked = new Map();
+  return {
+    has: (name) => kept.has(name) || rec.files.some((f) => f.path === `play/${name}`),
+    get(name) {
+      if (kept.has(name)) return kept.get(name);
+      const path = `play/${name}`;
+      if (!themePicture(path)) return undefined;
+      const f = rec.files.find((x) => x.path === path);
+      if (!f) return undefined;
+      if (!asked.has(name)) {
+        const got = Promise.resolve(fetch(f)).then((b) => {
+          kept.set(name, b);
+          return b;
+        });
+        // A fetch that fails is asked again the next time.
+        got.catch(() => asked.delete(name));
+        asked.set(name, got);
+      }
+      return asked.get(name);
+    },
+  };
 }

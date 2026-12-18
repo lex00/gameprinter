@@ -304,6 +304,10 @@ async function installGame(resolved) {
   const x = await install();
   const progress = (n, of) => say(`Getting the game: ${n} of ${of} files. It stays in this browser so it plays offline.`);
   const g = await x.ensure(source, { name: link.game.name, version: link.game.version }, progress, resolved);
+  // A game's own themes' pictures come as the frame draws them
+  // (install.js lazyPlay). A ROM game's reach the frame through the lift,
+  // which takes its play/ files all at once, so they are got first.
+  if (!KINDS[facts.rom.kind].own) g.record = await x.more(g.record, (f) => x.themePicture(f.path));
   const files = await x.filesOf(g.record, "play");
   // A game that plays from its own files has no lift, so its package's
   // own play/ files are the frame's (preview.js reads the installed game's
