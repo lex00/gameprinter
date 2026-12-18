@@ -76,7 +76,7 @@ fn indexed_versions(reader: &Reader, from: &str, name: &str, now: &str) -> Resul
 /// The id to fetch: `--id` as given, or the one the registry's index lists
 /// for the version (the newest not yanked when no version is given), with a
 /// line saying where it came from.
-fn resolve_id(
+pub(crate) fn resolve_id(
     reader: &Reader,
     from: &str,
     spec: &str,

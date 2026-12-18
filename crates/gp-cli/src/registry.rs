@@ -408,6 +408,41 @@ pub enum RegistryCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Send a change made in a folder gp game fetch wrote, with no fork: an
+    /// issue on --to (the package's own repo) whose text is the change as a
+    /// patch, which its owner applies with git apply.
+    ///
+    /// Fetches the version DIR's package.toml names again from --from and
+    /// compares the two. Only files the published version holds are sent,
+    /// and only as text: files the fetch added (the art lifted from your
+    /// ROM) and files that aren't text are left out and named, so nothing
+    /// made from a ROM is sent. A change too big for an issue is refused:
+    /// send it from a fork. Needs gh logged in to GitHub; --dry-run prints
+    /// the issue and sends nothing.
+    ///
+    /// Example: gp registry send ~/my-hop --from
+    /// https://raw.githubusercontent.com/acme/harbor-registry/main --to
+    /// acme/hop --dry-run
+    Send {
+        /// The fetched folder, changed. Example: ~/my-hop
+        dir: PathBuf,
+        /// The registry it was fetched from: an https address or a folder.
+        /// Example: --from https://raw.githubusercontent.com/acme/harbor-registry/main
+        #[arg(long)]
+        from: String,
+        /// The GitHub repo the change goes to, OWNER/REPO. Example: --to
+        /// acme/hop
+        #[arg(long)]
+        to: String,
+        /// The package id of the version, when the registry's index
+        /// doesn't list it (as for gp game fetch). Example: --id sha256-...
+        #[arg(long)]
+        id: Option<String>,
+        /// Print the issue it would open, and send nothing. Example:
+        /// --dry-run
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 /// How a command that writes to a registry writes.
@@ -595,6 +630,23 @@ pub fn run(cmd: &RegistryCmd) -> Result<Outcome> {
                     work: &work,
                 },
             )
+        }
+        RegistryCmd::Send {
+            dir,
+            from,
+            to,
+            id,
+            dry_run,
+        } => {
+            let gh = std::env::var("GP_GH").unwrap_or_else(|_| "gh".into());
+            crate::registry_send::run(&crate::registry_send::Send {
+                dir,
+                from,
+                to,
+                id: id.as_deref(),
+                dry_run: *dry_run,
+                gh: &gh,
+            })
         }
     }
 }
@@ -1441,6 +1493,9 @@ fn publish_inner(
             }
         }
     }
+    // Credit (GitHub issue 163): the commits' authors and the verdicts'
+    // `by` in package.toml's contributors.
+    let credited = crate::registry_send::credit(dir, &mut files, (name, version), (kind, title))?;
     let published = utc(0)?;
     let p = Publish {
         name,
@@ -1458,12 +1513,15 @@ fn publish_inner(
         Vec::new()
     };
     let mut text = format!("published {name}@{version}: {id} ({} files)", files.len());
+    if !credited.is_empty() {
+        text.push_str(&format!("\ncredits {}", credited.join(", ")));
+    }
     for l in yanks_note.iter().chain(&page) {
         text.push('\n');
         text.push_str(l);
     }
     Ok(Outcome {
-        json: json!({ "name": name, "version": version, "id": id, "files": files.len(), "page": page }),
+        json: json!({ "name": name, "version": version, "id": id, "files": files.len(), "page": page, "contributors": credited }),
         text,
         exit: 0,
     })

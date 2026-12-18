@@ -63,6 +63,7 @@ For making and playing games: what a person installing gp uses.
 | `gp registry init` | Make a registry in a folder or s3://BUCKET |
 | `gp registry publish` | Publish a folder of files as one exact version |
 | `gp registry reindex` | Rewrite the list files from these name@version entries, signed if --key is given |
+| `gp registry send` | Send a change made in a folder gp game fetch wrote, with no fork: an issue on --to (the package's own repo) whose text is the change as a patch, which its owner applies with git apply |
 | `gp registry serve` | Serve a folder registry and a built page on this machine only |
 | `gp registry submit` | Offer a game or theme to a registry you can't write to that takes submissions, as a pull request its owner merges or not. Name its repo with --to; lex00/gp-registry takes no one else's themes (host your own: docs/host-your-own.md) |
 | `gp registry yank` | Withdraw a published version: add it to yanks.toml with a reason and a severity, or take it back out with --undo |

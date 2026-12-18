@@ -404,6 +404,11 @@ pub const TABLE: &[Row] = &[
     r("game score", J, Write),
     r("game share", J, Write),
     r("game test", J, Read),
+    // The search index (crates/gp-cli/src/index_cmd.rs) is derived and
+    // kept in the home's work area; --issues reads GitHub with gh and
+    // writes nothing there.
+    r("index rebuild", J, Read),
+    r("index status", J, Read),
     r("model blind", S, Write),
     r("model check", J, Read),
     r("model derive", S, Write),
@@ -422,6 +427,12 @@ pub const TABLE: &[Row] = &[
     // repo's just check-all, which runs outside the loop.
     r("package passed", D, Read),
     r("package scan", J, Read),
+    // A page of one's own (crates/gp-cli/src/page_cmd.rs): build writes
+    // the folder it is given; deploy uploads it to the person's Cloudflare
+    // account, public at once.
+    r("page build", J, Write),
+    r("page check", J, Read),
+    r("page deploy", J, Rule::Ask(Ask::Publish, DRY_RUN)),
     r("registry check", J, Read),
     r("registry grant", J, Rule::Ask(Ask::Publish, DRY_RUN)),
     r("registry grants", J, Read),
@@ -430,6 +441,9 @@ pub const TABLE: &[Row] = &[
     r("registry init", J, Write),
     r("registry publish", J, Rule::Ask(Ask::Publish, DRY_RUN)),
     r("registry reindex", J, Rule::Ask(Ask::Publish, DRY_RUN)),
+    // Opens an issue with the change on the package's repo: others see
+    // it. --dry-run prints the issue and sends nothing.
+    r("registry send", J, Rule::Ask(Ask::Publish, DRY_RUN)),
     r("registry serve", J, Rule::Refuse(SERVE)),
     // Pushes to the person's fork on GitHub and opens a pull request on
     // the registry's repo: others see it. --dry-run makes the commits in a
@@ -437,22 +451,13 @@ pub const TABLE: &[Row] = &[
     r("registry submit", J, Rule::Ask(Ask::Publish, DRY_RUN)),
     r("registry yank", J, Rule::Ask(Ask::Publish, DRY_RUN)),
     r("roms add", J, Write),
-    // The search index (crates/gp-cli/src/index_cmd.rs) is derived and
-    // kept in the home's work area; --issues reads GitHub with gh and
-    // writes nothing there.
-    r("search", J, Read),
-    r("index rebuild", J, Read),
-    r("index status", J, Read),
-    // A page of one's own (crates/gp-cli/src/page_cmd.rs): build writes
-    // the folder it is given; deploy uploads it to the person's Cloudflare
-    // account, public at once.
-    r("page build", J, Write),
-    r("page check", J, Read),
-    r("page deploy", J, Rule::Ask(Ask::Publish, DRY_RUN)),
     r("roms clean", J, Write),
     r("roms diff", J, Read),
     r("roms scan", J, Read),
     r("roms sets", J, Read),
+    // Reads the search index, rebuilding it in the home's work area when
+    // stale.
+    r("search", J, Read),
     r("serve", J, Rule::Refuse(SERVE)),
     r("template build", J, Write),
     r("template check", J, Read),
@@ -1530,6 +1535,8 @@ mod tests {
         for p in [
             "registry publish",
             "registry submit",
+            "registry send",
+            "page deploy",
             "registry grant",
             "registry yank",
             "game attest",

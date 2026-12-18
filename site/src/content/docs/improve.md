@@ -102,7 +102,17 @@ gp game fetch lex00/donkey-kong@1.0.9 \
 
 Without `--id`, it uses the id the registry's index lists for that version and prints it, saying where it came from. Without `@VERSION` too, it takes the newest version that isn't yanked (from a registry folder on your machine) or the catalog's latest (over https). A version yanked for security only comes with `--id`. It checks every file against its hash and lifts the art from your ROM into the folder, which stays on your machine.
 
-Then make your edits in that folder and try them with `gp game build`. To send the work back, make the same change in a fork as above.
+Then make your edits in that folder and try them with `gp game build`. To send the work back with no fork:
+
+```sh
+gp registry send ~/my-donkey-kong \
+  --from https://raw.githubusercontent.com/lex00/gp-registry/main \
+  --to lex00/games --dry-run
+```
+
+It fetches the same version again, compares it with your folder, and opens an issue on the repo `--to` names with your change as a patch, which its owner applies or not. Only text files the published version has are sent: the art lifted from your ROM, and anything that isn't text, stays on your machine, and the issue names what was left out. `--dry-run` shows the issue first; leave it out to send it. A change too big for an issue goes through a fork as above.
+
+Each published version also credits its makers: `gp registry publish` puts the authors of the folder's commits, and the people its verdicts name, in its package.toml's `contributors`.
 
 ## How far each game has come
 
@@ -113,7 +123,3 @@ Every `gp` command writes a run manifest under `~/.gameprinter/runs/` and a row 
 `gp corpus show DIR` prints a corpus's name, version, hash and changelog, and for a game its `[scored_against]` and score records. `gp corpus diff A B` lists the clips added, removed and changed between two corpora, and the version step that makes. Either one may be `REV:DIR`, the folder as a git revision has it. `gp corpus verify GAME --run RUN --module M` makes every clip again from the ROM through the game's module and checks it. A plan's curves are derived, so for a plan each clip is only made. `gp model diff A B` lists the facts that differ between two models, `gp model mutants DIR` writes the model's mutants (each number nudged, each flag flipped, each transition dropped), and `gp model schema WHICH` prints a format's JSON Schema. `gp input-log generate --frames N --hold start@120-124` writes a scripted input log (`--arcade tapper --columns CSRLDUT` for an arcade one), `gp input-log check FILE` counts its frames, `gp env` shows the paths gp uses, and `gp noop` records a run and nothing else. `gp bench baselines/gp-testrom` times a scripted baseline's recording and replay in a temporary store and keeps the numbers as metrics; an arcade baseline runs on gp-arcade (`docs/benchmarks.md`).
 
 `gp progress --template GAME [--run GAME]` places the game on a ladder of nine stages, from the bare ROM to the whole game played identically. Each stage gets a number from 0 to 100 and a line saying what finishes it. `--measure` plays the game on the original and on the rebuilt game and keeps the result (add `--module` for a model with hooks). `--write-ignore MAPPING` adds the RAM bytes a trace says aren't game state to the mapping's ignore list (NES only). It works on an arcade romset too, through the game's own mapping on gp-arcade ([the progress ladder](https://github.com/lex00/gameprinter/blob/main/docs/progress.md)).
-
-## Not built yet
-
-A way to send a change from a fetched folder directly, without a fork, and a credit for contributors in the published version.

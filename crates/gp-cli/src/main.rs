@@ -152,6 +152,7 @@ mod refine;
 mod registry;
 mod registry_host;
 mod registry_recheck;
+mod registry_send;
 mod registry_submit;
 mod replay;
 mod repo;
