@@ -571,8 +571,11 @@ pub enum ThemeCmd {
     /// qualities, and what paid calls have shown of it. Reads nothing and
     /// makes no call.
     Models,
-    /// A pose's own settings in a theme's run folder (docs/theme-kit.md, "A
-    /// pose's figure box"): where its figure is in its original.
+    /// A theme's poses, in its run (docs/theme-kit.md): make a character's
+    /// poses and their sheet, edit a region of one, approve or keep one,
+    /// show and check its recipe and references, set its figure box, banks
+    /// and parts, prune old candidates, and move the run into the theme's
+    /// source and count and fill its paid calls.
     Pose {
         #[command(subcommand)]
         cmd: crate::theme_pose::PoseCmd,

@@ -1,6 +1,5 @@
-//! `gp theme pose`: a pose's own settings in a theme's run folder
-//! (docs/theme-kit.md, "A pose's figure box"; GitHub issue 109;
-//! gp_mcp::pose).
+//! `gp theme pose`: a theme's poses, in its run (docs/theme-kit.md;
+//! GitHub issue 109; gp_mcp::pose). Among its commands:
 //!
 //! - `figure-box` says where a pose's figure is in its original, leaving
 //!   out what the game draws itself, or clears it. It writes the pose's
