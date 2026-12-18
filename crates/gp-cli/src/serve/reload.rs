@@ -428,7 +428,9 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
             let args: Vec<OsString> = std::env::args_os().skip(1).collect();
             let mut c = std::process::Command::new(&bin);
             c.args(again_args(&args, ctx.port))
-                .env("GP_SERVE_RELOADED", "1");
+                .env("GP_SERVE_RELOADED", "1")
+                // Its record's watcher goes on: the new image starts none.
+                .env(super::stop::WATCHED_ENV, std::process::id().to_string());
             eprintln!("gp serve: moving onto {}", bin.display());
             let e = crate::mechanic::server::exec(c);
             drop(held);
