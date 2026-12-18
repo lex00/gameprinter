@@ -1343,33 +1343,31 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
             refits: Vec::new(),
         });
         match &r.verdict {
-            Some(v) if v.kind == "approved" => {
-                if now.saturating_sub(v.at_ms) < LANDED_SHOWN_MS {
-                    g.judged.push(Judged {
-                        of: r.line.cell.clone(),
-                        what: "refit",
-                        label: format!("{} REFIT {}", r.line.cell, r.number),
-                        round: r.number,
-                        sha256: r
-                            .line
-                            .files
-                            .first()
-                            .map(|c| c.new.clone())
-                            .unwrap_or_default(),
-                        at_ms: v.at_ms,
-                        by: v.by.clone(),
-                        words: v.words.clone(),
-                        entered: true,
-                        landed: None,
-                        not_written: Vec::new(),
-                        patch: String::new(),
-                        taken_off: false,
-                        kept: false,
-                        turned_down: Vec::new(),
-                        taken_off_before: None,
-                        unshipped: Vec::new(),
-                    });
-                }
+            Some(v) if v.kind == "approved" && now.saturating_sub(v.at_ms) < LANDED_SHOWN_MS => {
+                g.judged.push(Judged {
+                    of: r.line.cell.clone(),
+                    what: "refit",
+                    label: format!("{} REFIT {}", r.line.cell, r.number),
+                    round: r.number,
+                    sha256: r
+                        .line
+                        .files
+                        .first()
+                        .map(|c| c.new.clone())
+                        .unwrap_or_default(),
+                    at_ms: v.at_ms,
+                    by: v.by.clone(),
+                    words: v.words.clone(),
+                    entered: true,
+                    landed: None,
+                    not_written: Vec::new(),
+                    patch: String::new(),
+                    taken_off: false,
+                    kept: false,
+                    turned_down: Vec::new(),
+                    taken_off_before: None,
+                    unshipped: Vec::new(),
+                });
             }
             _ => {}
         }
