@@ -1212,6 +1212,7 @@ fn a_script_record_counts_while_its_proof_holds_and_each_change_makes_it_stale()
             theme: T.into(),
             only: None,
             strict: false,
+            records: false,
             no_build: false,
             run_scripts,
             src: Some(m.src.clone()),

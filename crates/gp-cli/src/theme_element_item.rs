@@ -1994,6 +1994,7 @@ pub(crate) fn approve(
     });
     new.approved = Some(element::Approved {
         at_ms: now_ms(),
+        gp: gp_mcp::pose::GP_VERSION.to_owned(),
         outputs: approved_outputs,
     });
     let wrong = element::problems(&new);
@@ -2678,6 +2679,7 @@ pub(crate) mod tests {
                     theme: "hilltop".into(),
                     only: Some("barrel".into()),
                     strict,
+                    records: false,
                     no_build: false,
                     run_scripts: false,
                     src: Some(f.src.clone()),
@@ -3844,6 +3846,7 @@ pub(crate) mod tests {
                 theme: "hilltop".into(),
                 only: Some("barrel".into()),
                 strict: true,
+                records: false,
                 no_build: false,
                 run_scripts: false,
                 src: Some(f.src.clone()),

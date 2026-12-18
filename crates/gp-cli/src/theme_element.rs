@@ -125,6 +125,12 @@ pub enum ElementCmd {
         /// be read, has a fault or can't be built.
         #[arg(long)]
         strict: bool,
+        /// Exit 1 when a picture art.txt draws has no record, a pose's or
+        /// an element's (class none), whatever else is so: every picture
+        /// of a theme has a record (GitHub issue 178). The pictures with
+        /// none are listed after the counts.
+        #[arg(long)]
+        records: bool,
         /// Run no record: class by the records' hashes alone (recorded,
         /// changed), which is fast.
         #[arg(long, conflicts_with = "run_scripts")]
@@ -1824,6 +1830,33 @@ fn classes(build: bool) -> &'static [&'static str] {
 }
 
 /// A difference in words: `3 pixels differ (7.5%), mean 1.25 a channel`.
+/// What `check --records` says of the pictures with no record: that
+/// each has one, or each that has none and that the check refuses them.
+fn unrecorded_words(files: &[&str]) -> String {
+    if files.is_empty() {
+        return "every picture has a record\n".to_owned();
+    }
+    let mut t = format!(
+        "refused: {} no record (every picture of a theme has one: gp theme element adopt writes one for a picture kept as it ships)\n",
+        plural(files.len(), "picture has", "pictures have")
+    );
+    files.iter().for_each(|f| t.push_str(&format!("  {f}\n")));
+    t
+}
+
+#[cfg(test)]
+mod records_tests {
+    /// GitHub issue 178: `check --records` names each picture with no
+    /// record and says when every picture has one.
+    #[test]
+    fn the_pictures_with_no_record_are_named_and_refused() {
+        assert_eq!(super::unrecorded_words(&[]), "every picture has a record\n");
+        let t = super::unrecorded_words(&["art/cup.png", "art/rug.png"]);
+        assert!(t.starts_with("refused: 2 pictures have no record"), "{t}");
+        assert!(t.ends_with("  art/cup.png\n  art/rug.png\n"), "{t}");
+    }
+}
+
 pub(crate) fn diff_words(d: &Diff) -> String {
     format!(
         "{} ({}%), mean {} a channel",
@@ -3295,6 +3328,7 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
             theme,
             only,
             strict,
+            records,
             no_build,
             run_scripts,
             src,
@@ -3354,6 +3388,14 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
             };
             let failing = entries.iter().any(|e| STRICT.contains(&e.class))
                 || inv.problems.iter().any(|l| mine(&l));
+            let unrecorded: Vec<&str> = entries
+                .iter()
+                .filter(|e| e.class == NONE)
+                .map(|e| e.file.as_str())
+                .collect();
+            if *records {
+                text.push_str(&unrecorded_words(&unrecorded));
+            }
             let mut o = Outcome::ok(
                 json!({
                     "theme": f.theme,
@@ -3369,10 +3411,12 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
                     "scripts": inv.scripts.iter().filter(|s| only.as_deref().is_none_or(|id| s.element == id)).collect::<Vec<_>>(),
                     "proofs": proofs,
                     "strict": strict,
+                    "records": records,
+                    "unrecorded": unrecorded,
                 }),
                 text,
             );
-            o.exit = u8::from(*strict && failing);
+            o.exit = u8::from((*strict && failing) || (*records && !unrecorded.is_empty()));
             Ok(o)
         }
         ElementCmd::Show {
@@ -3947,6 +3991,7 @@ mod tests {
             theme: "hilltop".into(),
             only: only.map(str::to_owned),
             strict,
+            records: false,
             no_build: true,
             run_scripts: false,
             src: Some(src.to_owned()),
@@ -5313,6 +5358,7 @@ mod tests {
             theme: "hilltop".into(),
             only: only.map(str::to_owned),
             strict,
+            records: false,
             no_build: false,
             run_scripts,
             src: Some(src.to_owned()),
@@ -6401,7 +6447,7 @@ mod tests {
         )
         .unwrap();
 
-        // A drawing with a shape gp does not draw yet.
+        // A drawing with a rounded_rect is drawn (GitHub issue 178).
         let mut swatch = element::read(&src, "swatch").unwrap();
         if let Source::Drawn(dr) = &mut swatch.source {
             dr.draw.push(element::Shape::RoundedRect {
@@ -6412,11 +6458,9 @@ mod tests {
         }
         element::write(&src, &swatch).unwrap();
         let b = run(&build_cmd(&theme, &src, &["swatch"], false), &p).unwrap();
-        assert_eq!(b.exit, 1);
+        assert_eq!(b.exit, 0, "{}", b.text);
         assert!(
-            b.text.starts_with(
-                "swatch: not built: source.draw 2 (rounded_rect): of a drawing's shapes fill, rect, ellipse, line, polygon and point are drawn, and rounded_rect and arc are not yet\n"
-            ),
+            b.text.starts_with("swatch: art/swatch.png ") && !b.text.contains("not built"),
             "{}",
             b.text
         );
@@ -6535,6 +6579,7 @@ mod tests {
         let mut swatch = element::read(&src, "swatch").unwrap();
         swatch.approved = Some(element::Approved {
             at_ms: 1,
+            gp: String::new(),
             outputs: vec![element::ApprovedOutput {
                 file: "art/gone.png".into(),
                 sha256: ZEROS.into(),

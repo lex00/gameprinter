@@ -1523,6 +1523,7 @@ pub(crate) mod tests {
         lamp.scene = "bar".into();
         lamp.approved = Some(Approved {
             at_ms: 1_796_169_600_000,
+            gp: String::new(),
             outputs: vec![ApprovedOutput {
                 file: "art/lamp.png".into(),
                 sha256: sha["lamp"].clone(),
@@ -2660,6 +2661,7 @@ pub(crate) mod tests {
                 theme: "hilltop".into(),
                 only: None,
                 strict: false,
+                records: false,
                 no_build,
                 run_scripts: false,
                 src: Some(src.clone()),

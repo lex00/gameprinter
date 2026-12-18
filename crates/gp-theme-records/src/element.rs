@@ -344,8 +344,7 @@ pub const DRAW_COORD_MAX: i32 = 16384;
 
 /// One shape of a drawn source. Coordinates are whole pixels, a box is
 /// `[x, y, w, h]`, a colour `RRGGBB` or `RRGGBBAA`. gp-cli's
-/// `theme_ops::draw` draws them, in order; `rounded_rect` and `arc` are
-/// read and written and not drawn yet.
+/// `theme_ops::draw` draws them, in order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "shape", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Shape {
@@ -848,6 +847,63 @@ pub enum Step {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         mirror: bool,
     },
+    /// The picture's pixels kept only where picture `by` (its top left at
+    /// `at` on the picture) is solid, alpha 128 or more; with `clear`, the
+    /// pixels cleared there instead: a hole where another picture, a
+    /// pose's figure say, draws (GitHub issue 178).
+    Mask {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        on: String,
+        #[serde(default, rename = "as", skip_serializing_if = "String::is_empty")]
+        name: String,
+        by: String,
+        #[serde(default, skip_serializing_if = "is_origin")]
+        at: [i32; 2],
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clear: bool,
+    },
+    /// A colour that runs from `from` to `to` across the box `at` (left
+    /// out: the whole picture), left to right (`across = "x"`) or top to
+    /// bottom (`y`), laid over the picture's pixels in that box by gp's
+    /// alpha rule. The k-th of n columns or rows takes
+    /// `from + (to - from) * k / (n - 1)` in each channel, rounded with
+    /// halves up (GitHub issue 178).
+    Gradient {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        on: String,
+        #[serde(default, rename = "as", skip_serializing_if = "String::is_empty")]
+        name: String,
+        from: String,
+        to: String,
+        across: Across,
+        #[serde(default, rename = "box", skip_serializing_if = "Option::is_none")]
+        rect: Option<[i32; 4]>,
+    },
+    /// Each solid pixel's red, green and blue moved by a number from
+    /// `-amount` to `amount` drawn from `seed` and the pixel's place (one
+    /// number for the three with `mono`), kept from 0 to 255: the same
+    /// grain on every machine (GitHub issue 178).
+    Noise {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        on: String,
+        #[serde(default, rename = "as", skip_serializing_if = "String::is_empty")]
+        name: String,
+        seed: u64,
+        amount: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mono: bool,
+    },
+    /// Each pixel that is not wholly clear drawn in the nearest colour of
+    /// `colors` (by the distance in RGB, the first of two as near), its
+    /// alpha kept: a picture brought to a theme's palette (GitHub issue
+    /// 178).
+    Palette {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        on: String,
+        #[serde(default, rename = "as", skip_serializing_if = "String::is_empty")]
+        name: String,
+        colors: Vec<String>,
+    },
     /// A kept script gp runs in a folder of its own: `run` is its argv
     /// (the first word found on PATH, the script by its path from the
     /// theme's source folder), `inputs` the pictures it is given and
@@ -870,9 +926,15 @@ pub enum Step {
 }
 
 /// Every step's name, the closed set.
-pub const OPS: [&str; 11] = [
-    "key", "cut", "scale", "flip", "lean", "pad", "fit_box", "recolor", "compose", "tile", "script",
+pub const OPS: [&str; 15] = [
+    "key", "cut", "scale", "flip", "lean", "pad", "fit_box", "recolor", "compose", "tile", "mask",
+    "gradient", "noise", "palette", "script",
 ];
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_origin(at: &[i32; 2]) -> bool {
+    *at == [0, 0]
+}
 
 impl Step {
     pub fn op(&self) -> &'static str {
@@ -887,6 +949,10 @@ impl Step {
             Step::Recolor { .. } => "recolor",
             Step::Compose { .. } => "compose",
             Step::Tile { .. } => "tile",
+            Step::Mask { .. } => "mask",
+            Step::Gradient { .. } => "gradient",
+            Step::Noise { .. } => "noise",
+            Step::Palette { .. } => "palette",
             Step::Script { .. } => "script",
         }
     }
@@ -903,7 +969,11 @@ impl Step {
             | Step::Pad { on, .. }
             | Step::FitBox { on, .. }
             | Step::Recolor { on, .. }
-            | Step::Tile { on, .. } => on,
+            | Step::Tile { on, .. }
+            | Step::Mask { on, .. }
+            | Step::Gradient { on, .. }
+            | Step::Noise { on, .. }
+            | Step::Palette { on, .. } => on,
             Step::Compose { .. } | Step::Script { .. } => "",
         }
     }
@@ -921,7 +991,11 @@ impl Step {
             | Step::FitBox { name, .. }
             | Step::Recolor { name, .. }
             | Step::Compose { name, .. }
-            | Step::Tile { name, .. } => name,
+            | Step::Tile { name, .. }
+            | Step::Mask { name, .. }
+            | Step::Gradient { name, .. }
+            | Step::Noise { name, .. }
+            | Step::Palette { name, .. } => name,
             Step::Script { .. } => "",
         }
     }
@@ -949,6 +1023,10 @@ pub struct Output {
 #[serde(deny_unknown_fields)]
 pub struct Approved {
     pub at_ms: u64,
+    /// gp's version that wrote the approval (GitHub issues 133 and 178);
+    /// left out of an approval written before it was kept.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub gp: String,
     #[serde(default, rename = "output", skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<ApprovedOutput>,
 }
@@ -1312,6 +1390,32 @@ fn step_problems(
                 }
                 if tint_amount.is_some_and(|v| v > 1000) {
                     out.push(format!("{here}: tint_amount is 0 to 1000 thousandths"));
+                }
+            }
+            Step::Mask { by, .. } => out.extend(takes(by, "its `by`")),
+            Step::Gradient { from, to, rect, .. } => {
+                for c in [from, to] {
+                    if !color_ok(c) {
+                        out.push(format!(
+                            "{here}: {c:?} is not a colour (RRGGBB or RRGGBBAA)"
+                        ));
+                    }
+                }
+                if rect.is_some_and(|[_, _, w, h]| w <= 0 || h <= 0) {
+                    out.push(format!("{here}: its box has no width or height"));
+                }
+            }
+            Step::Noise { amount, .. } if *amount == 0 || *amount > 255 => {
+                out.push(format!("{here}: its amount is {amount}, not from 1 to 255"));
+            }
+            Step::Palette { colors, .. } => {
+                if colors.is_empty() {
+                    out.push(format!("{here}: it names no colour"));
+                }
+                for c in colors {
+                    if c.len() != 6 || !color_ok(c) {
+                        out.push(format!("{here}: {c:?} is not a colour (RRGGBB)"));
+                    }
                 }
             }
             Step::Script {
@@ -1986,6 +2090,7 @@ fn samples() -> Vec<Record> {
             }),
             approved: Some(Approved {
                 at_ms: 1_800_000_000_000,
+                gp: String::new(),
                 outputs: vec![ApprovedOutput {
                     file: "pieces/lamp.png".into(),
                     sha256: sha('4'),
@@ -2048,15 +2153,44 @@ fn samples() -> Vec<Record> {
                     },
                 ],
             }),
-            steps: vec![Step::Recolor {
-                on: String::new(),
-                name: "night".into(),
-                colors: vec![["102030".into(), "000010".into()]],
-                saturation: Some(800),
-                lightness: None,
-                tint: "3a2a5a".into(),
-                tint_amount: Some(250),
-            }],
+            steps: vec![
+                Step::Recolor {
+                    on: String::new(),
+                    name: "night".into(),
+                    colors: vec![["102030".into(), "000010".into()]],
+                    saturation: Some(800),
+                    lightness: None,
+                    tint: "3a2a5a".into(),
+                    tint_amount: Some(250),
+                },
+                Step::Gradient {
+                    on: String::new(),
+                    name: String::new(),
+                    from: "00000000".into(),
+                    to: "00000080".into(),
+                    across: Across::Y,
+                    rect: Some([0, 16, 64, 16]),
+                },
+                Step::Noise {
+                    on: String::new(),
+                    name: String::new(),
+                    seed: 41,
+                    amount: 6,
+                    mono: true,
+                },
+                Step::Palette {
+                    on: String::new(),
+                    name: String::new(),
+                    colors: vec!["000010".into(), "3a2a5a".into(), "c0c0c0".into()],
+                },
+                Step::Mask {
+                    on: String::new(),
+                    name: "night-cut".into(),
+                    by: SOURCE.into(),
+                    at: [0, 0],
+                    clear: false,
+                },
+            ],
             outputs: vec![
                 out("pieces/sign.png", SOURCE, '6'),
                 out("pieces/sign-night.png", "night", '7'),
@@ -2498,6 +2632,7 @@ color = \"ffffff\"
         let mut approved = lamp.clone();
         approved.approved = Some(Approved {
             at_ms: 5,
+            gp: String::new(),
             outputs: Vec::new(),
         });
         let plain = to_text(&approved).unwrap();

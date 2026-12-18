@@ -201,6 +201,10 @@ pub struct Next {
 #[serde(deny_unknown_fields)]
 pub struct Approval {
     pub at_ms: u64,
+    /// gp's version that wrote an element's approval; a pose's is its
+    /// source's `gp`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub gp: String,
     /// A pose's approved picture, by its sha256.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub picture: String,
@@ -451,6 +455,7 @@ impl Picture {
             source,
             approved: r.approved.then(|| Approval {
                 at_ms: r.approved_ms,
+                gp: String::new(),
                 picture: r.picked.clone(),
                 outputs: Vec::new(),
             }),
@@ -587,6 +592,7 @@ impl Picture {
             fit: r.fit.clone(),
             approved: r.approved.as_ref().map(|a| Approval {
                 at_ms: a.at_ms,
+                gp: a.gp.clone(),
                 picture: String::new(),
                 outputs: a.outputs.clone(),
             }),
@@ -650,6 +656,7 @@ impl Picture {
             fit: self.fit.clone(),
             approved: self.approved.as_ref().map(|a| element::Approved {
                 at_ms: a.at_ms,
+                gp: a.gp.clone(),
                 outputs: a.outputs.clone(),
             }),
             kept: self.kept.as_ref().map(|k| element::Kept {

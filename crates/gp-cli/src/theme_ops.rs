@@ -756,7 +756,7 @@ pub(crate) fn over(d: [u8; 4], s: [u8; 4]) -> [u8; 4] {
 /// the box `[x, y, w, h]` holds, in whole numbers: with every length
 /// doubled the centre is `(2(px - x) + 1, 2(py - y) + 1)`, the ellipse's
 /// middle `(w, h)` and its half widths `w` and `h`.
-fn in_ellipse([x, y, w, h]: [i64; 4], px: i64, py: i64) -> bool {
+pub(crate) fn in_ellipse([x, y, w, h]: [i64; 4], px: i64, py: i64) -> bool {
     if w <= 0 || h <= 0 {
         return false;
     }
@@ -849,9 +849,13 @@ fn line(from: [i64; 2], to: [i64; 2], width: i64, put: &mut dyn FnMut(i64, i64))
 ///   Bresenham's line along each edge, of the outline's width, takes the
 ///   outline's colour and the other pixels take `color`.
 ///
+/// - `rounded_rect` is the pixels of its box less its corners'
+///   outside its radius, and `arc` the ring of the ellipse its box holds,
+///   `width` deep, from `start` to `end` degrees clockwise from three
+///   o'clock (`theme_paint`).
+///
 /// An error names the shape by its place: one whose numbers are wrong
-/// ([`Shape::problems`]), and a `rounded_rect` or an `arc`, which are not
-/// drawn yet.
+/// ([`Shape::problems`]).
 pub(crate) fn draw(canvas: [u32; 2], shapes: &[Shape]) -> Result<Rgba, String> {
     let mut out = Rgba::new(canvas[0], canvas[1]);
     let (w, h) = (i64::from(canvas[0]), i64::from(canvas[1]));
@@ -957,12 +961,27 @@ pub(crate) fn draw(canvas: [u32; 2], shapes: &[Shape]) -> Result<Rgba, String> {
                 }
                 (color, outline)
             }
-            Shape::RoundedRect { .. } | Shape::Arc { .. } => {
-                return Err(format!(
-                    "source.draw {} ({}): of a drawing's shapes fill, rect, ellipse, line, polygon and point are drawn, and rounded_rect and arc are not yet",
-                    i + 1,
-                    s.word()
-                ));
+            Shape::RoundedRect { at, radius, color } => {
+                let b = wide(*at);
+                let r = i64::from(*radius);
+                boxed(b, &|px, py| {
+                    u8::from(crate::theme_paint::in_rounded_rect(b, r, px, py))
+                });
+                (color, &none)
+            }
+            Shape::Arc {
+                at,
+                start,
+                end,
+                width,
+                color,
+            } => {
+                let b = wide(*at);
+                let (s0, s1, wd) = (i64::from(*start), i64::from(*end), i64::from(*width));
+                boxed(b, &|px, py| {
+                    u8::from(crate::theme_paint::on_arc(b, s0, s1, wd, px, py))
+                });
+                (color, &none)
             }
         };
         let fill = color(c)?;
@@ -1009,7 +1028,7 @@ pub(crate) fn tile(img: &Rgba, size: [u32; 2], mirror: bool) -> Rgba {
 /// The sine of `x` half turns (`sin(pi x)`), by folding `x` into a
 /// quarter turn and a fixed polynomial: the same bits on every machine,
 /// which the platform's `sin` does not promise. Within 1e-11.
-fn sin_pi(x: f64) -> f64 {
+pub(crate) fn sin_pi(x: f64) -> f64 {
     // Into [-1, 1), then onto [-1/2, 1/2] by the sine's own symmetry.
     let mut r = x - 2.0 * ((x + 1.0) / 2.0).floor();
     if r > 0.5 {
@@ -1356,6 +1375,24 @@ pub(crate) fn run_with(
                 compose(*size, &laid)
             }
             Step::Tile { size, mirror, .. } => tile(taken().map_err(here)?, *size, *mirror),
+            Step::Mask { by, at, clear, .. } => {
+                let img = taken().map_err(here)?;
+                crate::theme_paint::mask(img, pick(by).map_err(here)?, *at, *clear)
+            }
+            Step::Gradient {
+                from,
+                to,
+                across,
+                rect,
+                ..
+            } => crate::theme_paint::gradient(taken().map_err(here)?, from, to, *across, *rect)
+                .map_err(here)?,
+            Step::Noise {
+                seed, amount, mono, ..
+            } => crate::theme_paint::noise(taken().map_err(here)?, *seed, *amount, *mono),
+            Step::Palette { colors, .. } => {
+                crate::theme_paint::palette(taken().map_err(here)?, colors).map_err(here)?
+            }
             Step::Script { .. } => {
                 let wrote = script(step, &named).map_err(here)?;
                 let Some((_, first)) = wrote.first() else {
@@ -2633,38 +2670,32 @@ mod tests {
         assert_eq!(fill([2, 1], [200, 0, 0, 0]), img);
         // No shape: a clear canvas.
         assert_eq!(draw([2, 1], &[]).unwrap(), Rgba::new(2, 1));
-        // Refusals, each by the shape's place.
-        let e = draw(
+        // A rounded_rect and an arc are drawn (GitHub issue 178).
+        let img = draw(
             [4, 4],
-            &[
-                fill_of("ffffff"),
-                Shape::RoundedRect {
-                    at: [0, 0, 4, 4],
-                    radius: 1,
-                    color: RED.into(),
-                },
-            ],
+            &[Shape::RoundedRect {
+                at: [0, 0, 4, 4],
+                radius: 1,
+                color: RED.into(),
+            }],
         )
-        .unwrap_err();
-        assert_eq!(
-            e,
-            "source.draw 2 (rounded_rect): of a drawing's shapes fill, rect, ellipse, line, polygon and point are drawn, and rounded_rect and arc are not yet"
-        );
-        let e = draw(
+        .unwrap();
+        assert_eq!(img.get(0, 0)[3], 0);
+        assert_eq!(img.get(1, 0)[3], 255);
+        let img = draw(
             [4, 4],
             &[Shape::Arc {
                 at: [0, 0, 4, 4],
                 start: 0,
-                end: 90,
+                end: 360,
                 width: 1,
                 color: RED.into(),
             }],
         )
-        .unwrap_err();
-        assert!(
-            e.starts_with("source.draw 1 (arc): of a drawing's shapes"),
-            "{e}"
-        );
+        .unwrap();
+        assert_eq!(img.get(0, 1)[3], 255);
+        assert_eq!(img.get(1, 1)[3], 0);
+        // Refusals, each by the shape's place.
         for (shape, want) in [
             (
                 rect([0, 0, 0, 4], None),

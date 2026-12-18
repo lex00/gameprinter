@@ -721,7 +721,11 @@ fn scaled(r: &Record, from: u32, to: u32) -> Result<Record, String> {
                     "step {n} cuts a box counted in pixels after a step set a size"
                 ));
             }
-            Step::Key { .. } | Step::Cut { .. } | Step::Flip { .. } | Step::Recolor { .. } => {}
+            Step::Key { .. }
+            | Step::Cut { .. }
+            | Step::Flip { .. }
+            | Step::Recolor { .. }
+            | Step::Palette { .. } => {}
             other => {
                 return Err(format!(
                     "step {n} ({}) counts in pixels of its own",
