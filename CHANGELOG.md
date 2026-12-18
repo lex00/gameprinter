@@ -2,6 +2,12 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.21
+
+One fix from the page walk, so this release holds the whole of the two epics (issues 170 and 275).
+
+The toggle on a picture gp snapped to the theme's palette and grid is a button like the page's others: SHOW RAW and SHOW SNAPPED on one line, with the snap step as its title. It was the browser's own grey button on two lines. The page check now opens a snapped candidate and presses it.
+
 ## gp 0.1.20
 
 Two fixes found walking the pages of 0.1.19, so this release holds the whole of the two epics (issues 170 and 275) with them.
