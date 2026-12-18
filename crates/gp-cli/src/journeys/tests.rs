@@ -459,7 +459,7 @@ fn copies_are_found_where_the_tools_make_them() {
     assert_eq!(a.copies.len(), 2);
     let text = crate::next::text_of(&a);
     assert!(
-        text.starts_with("your new game my_hop, step 3 of 6: See it play"),
+        text.lines().nth(1) == Some("your new game my_hop, step 3 of 6: See it play"),
         "{text}"
     );
     assert!(

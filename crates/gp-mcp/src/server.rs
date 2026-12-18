@@ -62,13 +62,31 @@ pub const START: &str = agents_start!();
 
 /// The most words [`INSTRUCTIONS`] may have (GitHub issue 183): what gp
 /// is, the start, the tools by name and the rules. The rest is in the
-/// tools' descriptions, the prompts and the skills.
-pub const INSTRUCTIONS_WORDS: usize = 300;
+/// tools' descriptions, the prompts and the skills. 330 since issue 253
+/// added [`PICTURE_ASK`].
+pub const INSTRUCTIONS_WORDS: usize = 330;
+
+/// Where an ask about a picture goes (GitHub issue 253): the person asks
+/// in chat mid-session for a pose or sprite changed, and it goes on the
+/// pending page before any other work. The instructions and the first
+/// line `next` prints say it word for word, read again after a context
+/// summary.
+#[macro_export]
+macro_rules! picture_ask {
+    () => {
+        "An ask about a picture that arrives in chat goes to the pending page first: name the cells, put a round on the pending page, and say the cost."
+    };
+}
+
+/// [`picture_ask`] as a constant.
+pub const PICTURE_ASK: &str = picture_ask!();
 
 /// What the server tells a client when it connects.
 pub const INSTRUCTIONS: &str = concat!(
     "Game Printer (gp) ports a ROM the person owns and makes their games and themes from templates. gp reads the ROM on their machine the way an emulator does; the model (model.toml) is the game's rules and numbers as text, checked against clips of that ROM. No ROM bytes, art lifted from the ROM or built game go in any repo, commit or release, and the port plays only for someone who has the ROM: porting it is what gp is for, not recreating someone else's game. ",
     agents_start!(),
+    " ",
+    picture_ask!(),
     " gp_commands lists every gp command, search finds one, gp_run runs one; a refusal says what to run instead. A copy: registry_search, template_fork, surface_describe, model_edit, contract_edit, validate, run_preview, build_publish, host_your_own, model_refine, model_questions. Art, sound: assets_generate, assets_place, assets_edit, assets_history, assets_export, sound_banks, sound_describe, sound_edit, sound_preview, actor_make, actor_sheet, picture_show, picture_edit, picture_approve, candidate_show, candidate_propose, candidate_review, pose_show, pose_approve. Showing: screen_show, moments, view_now. Code: watch_start, watch_events, watch_watch, watch_hook, watch_detail, watch_explore, watch_point, scene_find, scene_check. Only a paid call and a publish ask the person first, with the cost or public address: wait with next (wait_s) and call again with the ask_id. Ask the person only what they judge by watching, with the clip that shows it. ",
     how_a_change_lands!(),
     " Prompts: port, porter; skills element-extraction, level-design, theme-generation, character-poses (gp://skills/NAME)."
@@ -585,6 +603,22 @@ mod form_tests {
             assert!(START.contains(step), "the start lacks {step:?}");
         }
         assert!(INSTRUCTIONS.contains(START));
+    }
+
+    /// GitHub issue 253: the instructions say where an ask about a
+    /// picture goes, word for word (gp-cli's next holds its first line
+    /// to the same words).
+    #[test]
+    fn the_instructions_send_a_picture_ask_to_the_pending_page() {
+        assert!(INSTRUCTIONS.contains(PICTURE_ASK));
+        for w in [
+            "pending page first",
+            "name the cells",
+            "a round",
+            "the cost",
+        ] {
+            assert!(PICTURE_ASK.contains(w), "{PICTURE_ASK}");
+        }
     }
 
     /// GitHub issue 276: the instructions name the scene tools, which the

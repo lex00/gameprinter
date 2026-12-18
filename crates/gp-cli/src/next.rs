@@ -1680,7 +1680,10 @@ pub(crate) fn text_of(a: &Answer) -> String {
         "new" => "your new game ",
         _ => "",
     };
+    // The first line, whatever the answer (GitHub issue 253): where an
+    // ask about a picture goes, read again after a context summary.
     let mut out = vec![
+        gp_mcp::server::PICTURE_ASK.to_owned(),
         format!(
             "{lead}{}{} {} of {}: {}",
             a.subject

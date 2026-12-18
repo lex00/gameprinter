@@ -1188,3 +1188,18 @@ fn next_names_the_step_and_its_call_for_each_kind_of_work() {
     assert_eq!(a.stage.id, "change_stage");
     assert_eq!(call(&a, &a.next), "level show");
 }
+
+/// GitHub issue 253: the first line `next` prints says where an ask
+/// about a picture goes, in the instructions' words, for a port and for
+/// a copy.
+#[test]
+fn the_first_line_sends_a_picture_ask_to_the_pending_page() {
+    let a = answer(&Facts::default());
+    let text = text_of(&a);
+    assert_eq!(text.lines().next(), Some(gp_mcp::server::PICTURE_ASK));
+    assert!(gp_mcp::server::INSTRUCTIONS.contains(gp_mcp::server::PICTURE_ASK));
+    assert_eq!(
+        json_of(&a)["text"].as_str().unwrap().lines().next(),
+        Some(gp_mcp::server::PICTURE_ASK)
+    );
+}
