@@ -299,32 +299,56 @@ pub(crate) fn runner_log(home: &Path) -> PathBuf {
 }
 
 /// Whether a listener of the runner in `dir` is running: the runner's
-/// run.sh, and its service, run `DIR/bin/Runner.Listener`.
-fn runner_running(dir: &Path) -> bool {
-    Command::new("pgrep")
+/// run.sh, and its service, run `DIR/bin/Runner.Listener`. `pgrep` is the
+/// pgrep to look with. It exits 0 for a match and 1 for none; one that
+/// couldn't run, or ended any other way, looked at nothing, and Err says why
+/// (games-runner-test-reads-its-listener-gone-too-soon: it was read as no
+/// listener, which starts a second runner).
+fn runner_running(pgrep: &Path, dir: &Path) -> Result<bool, String> {
+    let ended = Command::new(pgrep)
         .arg("-f")
         .arg(format!("{}/bin/Runner.Listener", dir.display()))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .is_ok_and(|s| s.success())
+        .map_err(|e| format!("pgrep couldn't run: {e}"))?;
+    match ended.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!("pgrep failed: {ended}")),
+    }
 }
 
 /// gp serve's start of the games repo's self-hosted runner, for a job that
 /// has waited over an hour for it: its run.sh in `dir`, in a process group
 /// of its own so it outlives gp serve, its output appended to
 /// [`runner_log`]. Started at most once an hour, and not while a listener
-/// of it runs. Until this, health only said to start it, and the runner
+/// of it runs or when gp can't tell whether one does (the next read looks
+/// again). Until this, health only said to start it, and the runner
 /// stayed off until the person read that (trouble-github-s-check-of-games-has-a-run-on-e236a8;
 /// before it, 2026-11-19 to 2026-11-28). The line under the PROBLEM's words
 /// saying what gp did, so the words, and the trouble row, stay the same.
 pub(crate) fn start_runner(home: &Path, dir: &Path, now: u64) -> String {
-    if runner_running(dir) {
-        return format!(
-            "           a listener of the runner in {} is running, so it is on: it may be busy with a long job or not reach GitHub; its _diag folder says which",
-            dir.display()
-        );
+    start_runner_with(Path::new("pgrep"), home, dir, now)
+}
+
+/// [`start_runner`], looking for the listener with `pgrep`.
+fn start_runner_with(pgrep: &Path, home: &Path, dir: &Path, now: u64) -> String {
+    match runner_running(pgrep, dir) {
+        Ok(false) => {}
+        Ok(true) => {
+            return format!(
+                "           a listener of the runner in {} is running, so it is on: it may be busy with a long job or not reach GitHub; its _diag folder says which",
+                dir.display()
+            );
+        }
+        Err(why) => {
+            return format!(
+                "           gp couldn't tell whether the runner in {} is on, so it didn't start it ({why}); it looks again at its next read",
+                dir.display()
+            );
+        }
     }
     let kept = runner_started_file(home);
     let last = std::fs::read(&kept)
@@ -1868,14 +1892,15 @@ mod tests {
             std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
         // A runner's run.sh: counts its starts and runs its listener, which
-        // stays up for two seconds.
+        // stays up until the test writes `stop` (or its folder is gone), and
+        // writes `ended` last.
         exe(
             &dir.join("run.sh"),
             "#!/bin/sh\necho start >> \"$(dirname \"$0\")/starts\"\nexec \"$(dirname \"$0\")/bin/Runner.Listener\" run\n",
         );
         exe(
             &dir.join("bin").join("Runner.Listener"),
-            "#!/bin/sh\necho listening\nsleep 2\n",
+            "#!/bin/sh\nd=\"$(dirname \"$0\")/..\"\necho listening\nwhile [ -e \"$0\" ] && [ ! -e \"$d/stop\" ]; do sleep 0.1; done\n[ -e \"$0\" ] && echo ended >> \"$d/ended\"\n",
         );
         let starts = || {
             std::fs::read_to_string(dir.join("starts"))
@@ -1883,36 +1908,90 @@ mod tests {
                 .lines()
                 .count()
         };
-        let until = |what: &dyn Fn() -> bool| {
+        let until = |what: &str, is: &dyn Fn() -> bool| {
             let t = Instant::now();
-            while !what() && t.elapsed() < Duration::from_secs(10) {
+            while !is() {
+                assert!(t.elapsed() < Duration::from_secs(60), "no {what} in 60 s");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let listener = || runner_running(Path::new("pgrep"), &dir);
+        // A look that failed starts nothing, so it is asked again.
+        let start = |now: u64| {
+            let t = Instant::now();
+            loop {
+                let said = start_runner(home.path(), &dir, now);
+                if !said.contains("couldn't tell") || t.elapsed() > Duration::from_secs(60) {
+                    return said;
+                }
                 std::thread::sleep(Duration::from_millis(50));
             }
         };
         let now = 10 * RUNNER_AGAIN_MS;
 
-        let first = start_runner(home.path(), &dir, now);
+        let first = start(now);
         assert!(first.contains("gp started it: ./run.sh in"), "{first}");
-        until(&|| runner_running(&dir));
+        until("listener", &|| listener() == Ok(true));
         assert_eq!(starts(), 1);
 
         // Its listener running: on, and no second start.
-        let on = start_runner(home.path(), &dir, now + 1000);
+        let on = start(now + 1000);
         assert!(on.contains("is running, so it is on"), "{on}");
 
         // The listener ended, under an hour later: not started again.
-        until(&|| !runner_running(&dir));
-        let soon = start_runner(home.path(), &dir, now + 5 * 60_000);
+        let ended = |n: usize| {
+            std::fs::read_to_string(dir.join("ended")).is_ok_and(|t| t.lines().count() == n)
+                && listener() == Ok(false)
+        };
+        std::fs::write(dir.join("stop"), "").unwrap();
+        until("end of the listener", &|| ended(1));
+        let soon = start(now + 5 * 60_000);
         assert!(soon.contains("gp started it 5 min ago"), "{soon}");
         assert_eq!(starts(), 1);
         let log = std::fs::read_to_string(runner_log(home.path())).unwrap();
         assert!(log.contains("listening"), "{log}");
 
         // An hour on and still waiting: started again.
-        let again = start_runner(home.path(), &dir, now + RUNNER_AGAIN_MS);
+        let again = start(now + RUNNER_AGAIN_MS);
         assert!(again.contains("gp started it: "), "{again}");
-        until(&|| starts() == 2);
+        until("second end of the listener", &|| ended(2));
         assert_eq!(starts(), 2);
-        until(&|| !runner_running(&dir));
+    }
+
+    /// games-runner-test-reads-its-listener-gone-too-soon: a pgrep that
+    /// couldn't run, or failed, says nothing of the listener, so gp serve
+    /// starts no runner on its word.
+    #[test]
+    fn a_look_for_the_games_runners_listener_that_fails_is_not_read_as_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let dir = runner_dir(home.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = |name: &str, text: &str| {
+            let p = home.path().join(name);
+            std::fs::write(&p, text).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        // A run.sh there to start, were the look read as none.
+        let run = exe("runner-games/run.sh", "#!/bin/sh\n");
+        assert!(run.is_file());
+
+        // pgrep's two answers: a match, and none.
+        assert_eq!(runner_running(Path::new("true"), &dir), Ok(true));
+        assert_eq!(runner_running(Path::new("false"), &dir), Ok(false));
+
+        for pgrep in [
+            home.path().join("no-pgrep"),
+            exe("pgrep-2", "#!/bin/sh\nexit 2\n"),
+            exe("pgrep-3", "#!/bin/sh\nexit 3\n"),
+            exe("pgrep-killed", "#!/bin/sh\nkill -9 $$\n"),
+        ] {
+            let looked = runner_running(&pgrep, &dir);
+            assert!(looked.is_err(), "{}: {looked:?}", pgrep.display());
+            let said = start_runner_with(&pgrep, home.path(), &dir, 10 * RUNNER_AGAIN_MS);
+            assert!(said.contains("gp couldn't tell whether"), "{said}");
+            assert!(!runner_started_file(home.path()).exists(), "{said}");
+        }
     }
 }
