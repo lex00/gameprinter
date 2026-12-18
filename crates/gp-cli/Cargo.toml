@@ -62,6 +62,7 @@ gp-sound-bank = { version = "0.1.0", path = "../gp-sound-bank" }
 gp-sprites = { version = "0.1.0", path = "../gp-sprites" }
 gp-search = { version = "0.1.0", path = "../gp-search" }
 schemars = "1.2.2"
+gp-cli-kit = { version = "0.1.0", path = "../gp-cli-kit" }
 gp-chunks = { version = "0.1.0", path = "../gp-chunks" }
 gp-metrics = { version = "0.1.0", path = "../gp-metrics" }
 gp-oracle = { version = "0.1.0", path = "../gp-oracle" }
@@ -89,6 +90,10 @@ quote = "1.0.47"
 syn = { version = "2.0.119", default-features = false, features = ["full", "parsing", "printing", "clone-impls"] }
 toml = "1.1.8"
 wit-parser = "0.262.0"
+
+[dev-dependencies]
+# test_paths, which gp-cli's tests share with the crates beside it.
+gp-cli-kit = { version = "0.1.0", path = "../gp-cli-kit", features = ["test-support"] }
 
 [build-dependencies]
 blake3 = "1.8.7"

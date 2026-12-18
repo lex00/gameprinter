@@ -8,7 +8,7 @@ use std::process::Command;
 use anyhow::{Context as _, Result, bail};
 
 /// `git -C DIR ARGS`, its output trimmed; `Err` with git's own words.
-pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
+pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let o = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -26,7 +26,7 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 /// The worktree of `repo` where branch `onto` is checked out, if any.
-pub(crate) fn checked_out_at(repo: &Path, onto: &str) -> Result<Option<PathBuf>> {
+pub fn checked_out_at(repo: &Path, onto: &str) -> Result<Option<PathBuf>> {
     let porcelain = git(repo, &["worktree", "list", "--porcelain"])?;
     let mut at: Option<PathBuf> = None;
     let mut cur: Option<PathBuf> = None;
@@ -44,7 +44,7 @@ pub(crate) fn checked_out_at(repo: &Path, onto: &str) -> Result<Option<PathBuf>>
 /// `tip`: a fast-forward where the branch is checked out, so that checkout
 /// follows (refused by git when its uncommitted changes are in the way),
 /// else the ref itself, if it is still at `tip`.
-pub(crate) fn land(repo: &Path, onto: &str, tip: &str, commit: &str) -> Result<()> {
+pub fn land(repo: &Path, onto: &str, tip: &str, commit: &str) -> Result<()> {
     match checked_out_at(repo, onto)? {
         Some(w) => git(&w, &["merge", "--ff-only", "-q", commit]).map(|_| ()),
         None => git(

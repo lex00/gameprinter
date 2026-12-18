@@ -46,19 +46,19 @@ thread_local! {
 }
 
 /// Sets how many helper threads score clips, for `--jobs`.
-pub(crate) fn set_jobs(n: usize) {
+pub fn set_jobs(n: usize) {
     let n = n.clamp(1, 256);
     SET.store(n, Ordering::Relaxed);
 }
 
 /// How many helper threads score clips: `--jobs`, else `GP_JOBS`, else
 /// every core less two, at least one.
-pub(crate) fn jobs() -> usize {
+pub fn jobs() -> usize {
     explicit().unwrap_or_else(default_jobs)
 }
 
 /// The number `--jobs` or `GP_JOBS` gave, if either did.
-pub(crate) fn explicit() -> Option<usize> {
+pub fn explicit() -> Option<usize> {
     match SET.load(Ordering::Relaxed) {
         0 => std::env::var("GP_JOBS")
             .ok()
@@ -146,7 +146,7 @@ impl Drop for Turn {
 /// order. `started` hears each item's index as it starts, on the calling
 /// thread (a little after, when helpers run it). With one item, no helper
 /// free, or called on a helper, it all runs on the calling thread in order.
-pub(crate) fn map<T, S, R>(
+pub fn map<T, S, R>(
     items: &[T],
     init: impl Fn() -> S + Sync,
     f: impl Fn(&mut S, usize, &T) -> R + Sync,

@@ -28,12 +28,12 @@ use serde_json::{Value, json};
 use sha2::Digest as _;
 
 /// The pinned build: the one playwright-core 1.64.0 is made for.
-pub(crate) const VERSION: &str = "156.0.8078.4";
+pub const VERSION: &str = "156.0.8078.4";
 const CDN: &str = "https://cdn.playwright.dev/builds/cft";
 
 /// This machine's pinned download: (platform, SHA-256 of the zip, the
 /// executable inside it).
-pub(crate) fn pin() -> Option<(&'static str, &'static str, &'static str)> {
+pub fn pin() -> Option<(&'static str, &'static str, &'static str)> {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some((
             "mac-arm64",
@@ -52,7 +52,7 @@ pub(crate) fn pin() -> Option<(&'static str, &'static str, &'static str)> {
 }
 
 /// The browser in the home, when one was unpacked there.
-pub(crate) fn installed(home: &Path) -> Option<PathBuf> {
+pub fn installed(home: &Path) -> Option<PathBuf> {
     let base = home.join("work").join("chrome-headless-shell");
     let mut found: Vec<PathBuf> = Vec::new();
     for v in fs::read_dir(&base).into_iter().flatten().flatten() {
@@ -70,7 +70,7 @@ pub(crate) fn installed(home: &Path) -> Option<PathBuf> {
 /// The browser to drive: given, else the one in the home, else the pinned
 /// build downloaded now (about 100 MB, once) and checked against its pin
 /// before anything is unpacked.
-pub(crate) fn browser(given: Option<&Path>, home: &Path) -> Result<PathBuf> {
+pub fn browser(given: Option<&Path>, home: &Path) -> Result<PathBuf> {
     if let Some(b) = given {
         return Ok(b.to_owned());
     }
@@ -242,15 +242,15 @@ impl Socket {
 
 /// A page in a headless browser this process started, and what the page
 /// said on its console.
-pub(crate) struct Page {
+pub struct Page {
     child: Child,
     ws: Socket,
     session: String,
     next: u64,
     /// The page's console lines, its uncaught errors and its failed loads.
-    pub(crate) console: Vec<String>,
+    pub console: Vec<String>,
     /// How many of those count as errors.
-    pub(crate) errors: u64,
+    pub errors: u64,
     urls: BTreeMap<String, String>,
     loaded: bool,
     _profile: tempfile::TempDir,
@@ -279,7 +279,7 @@ fn arg_text(a: &Value) -> String {
 impl Page {
     /// Start the browser with a profile in `work` and open a page of
     /// `width` by `height`.
-    pub(crate) fn launch(browser: &Path, work: &Path, width: u32, height: u32) -> Result<Page> {
+    pub fn launch(browser: &Path, work: &Path, width: u32, height: u32) -> Result<Page> {
         let profile = tempfile::Builder::new()
             .prefix("chrome-profile-")
             .tempdir_in(work)?;
@@ -489,7 +489,7 @@ impl Page {
     }
 
     /// Go to `url` and wait for its load event (two minutes at most).
-    pub(crate) fn goto(&mut self, url: &str) -> Result<()> {
+    pub fn goto(&mut self, url: &str) -> Result<()> {
         self.loaded = false;
         let r = self.call("Page.navigate", json!({ "url": url }))?;
         if let Some(e) = r["errorText"].as_str() {
@@ -510,7 +510,7 @@ impl Page {
 
     /// The value of a JavaScript expression in the page, its promise
     /// awaited.
-    pub(crate) fn eval(&mut self, expr: &str) -> Result<Value> {
+    pub fn eval(&mut self, expr: &str) -> Result<Value> {
         let r = self.call(
             "Runtime.evaluate",
             json!({ "expression": expr, "returnByValue": true, "awaitPromise": true }),
@@ -529,7 +529,7 @@ impl Page {
 
     /// Poll `expr` every 100 ms until it gives something other than null,
     /// false or an error, for `secs` at most: None when it never does.
-    pub(crate) fn wait_for(&mut self, expr: &str, secs: u64) -> Option<Value> {
+    pub fn wait_for(&mut self, expr: &str, secs: u64) -> Option<Value> {
         let t0 = Instant::now();
         loop {
             match self.eval(expr) {
@@ -545,12 +545,12 @@ impl Page {
 
     /// Wait `ms` milliseconds (what the page says meanwhile is read with
     /// the next command's answer).
-    pub(crate) fn pause(&mut self, ms: u64) {
+    pub fn pause(&mut self, ms: u64) {
         std::thread::sleep(Duration::from_millis(ms));
     }
 
     /// Choose `file` in the page's file input that `selector` names.
-    pub(crate) fn set_file(&mut self, selector: &str, file: &Path) -> Result<()> {
+    pub fn set_file(&mut self, selector: &str, file: &Path) -> Result<()> {
         let r = self.call(
             "Runtime.evaluate",
             json!({ "expression": format!("document.querySelector({})", json!(selector)) }),
@@ -568,7 +568,7 @@ impl Page {
     }
 
     /// Close the browser.
-    pub(crate) fn close(mut self) {
+    pub fn close(mut self) {
         let _ = self.browser_call("Browser.close", json!({}));
         let t0 = Instant::now();
         while t0.elapsed() < Duration::from_secs(5) {

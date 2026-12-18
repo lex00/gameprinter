@@ -26,7 +26,7 @@ mod builds;
 mod bundle;
 mod capture;
 mod catalog;
-mod chrome;
+use gp_cli_kit::chrome;
 mod chunks;
 mod claims;
 mod cli_doc;
@@ -64,7 +64,7 @@ mod explore;
 mod explore_z80;
 mod farm;
 mod feasible;
-mod files;
+use gp_cli_kit::files;
 mod findings;
 mod findings_clip;
 mod from_trace;
@@ -74,7 +74,7 @@ mod game_new;
 mod game_share;
 mod gaps;
 mod gaps_arcade;
-mod git;
+use gp_cli_kit::git;
 mod github_checks;
 mod harvest;
 mod hints;
@@ -136,7 +136,7 @@ mod page_cmd;
 mod picture;
 mod pinned;
 mod plan;
-mod pool;
+use gp_cli_kit::pool;
 mod port_run;
 mod progress;
 mod progress_measure;
@@ -300,25 +300,8 @@ use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use serde_json::Value;
 
-/// What a command says: its text, its JSON, and its exit code (0 ok, 1 a
-/// check failed).
-pub struct Outcome {
-    pub json: Value,
-    pub text: String,
-    pub exit: u8,
-}
-
-impl Outcome {
-    pub fn ok(json: Value, text: String) -> Self {
-        Self {
-            json,
-            text,
-            exit: 0,
-        }
-    }
-}
+pub use gp_cli_kit::Outcome;
 
 #[derive(Parser)]
 #[command(name = "gp", version = env!("GP_VERSION_LINE"), about = "Game Printer")]
@@ -2327,12 +2310,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// A home's paths for tests: its store and ROMs inside it.
+/// A home's paths for tests: its store and ROMs inside it
+/// (gp_cli_kit::test_paths).
 #[cfg(test)]
 pub(crate) fn test_paths(home: &std::path::Path) -> gp_evidence::Paths {
-    gp_evidence::Paths {
-        home: home.to_path_buf(),
-        store: home.join("store"),
-        roms: home.join("roms"),
-    }
+    gp_cli_kit::test_paths(home)
 }

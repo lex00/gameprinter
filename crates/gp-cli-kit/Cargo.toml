@@ -1,0 +1,26 @@
+[package]
+name = "gp-cli-kit"
+description = "The gp command's shared helpers: what gp-cli and the command crates beside it both use"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# Helpers for other crates' tests (test_paths).
+test-support = []
+
+[dependencies]
+anyhow = "1.0.104"
+# zip's deflate backend, as gp-arcade picks it.
+flate2 = "1.1.10"
+gp-evidence = { version = "0.1.0", path = "../gp-evidence" }
+hex = "0.4.3"
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+tempfile = "3.27.0"
+zip = { version = "=9.1.2", default-features = false, features = ["deflate-flate2"] }
+
+[lints]
+workspace = true

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 /// Every file under `dir`.
-pub(crate) fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+pub fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let path = entry?.path();
         if path.is_dir() {
@@ -22,7 +22,7 @@ pub(crate) fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 
 /// Every file under `dir`, never opening a folder named `sealed` (in any
 /// case): the ROM folder's sealed runs stay unread (roms.rs).
-pub(crate) fn walk_unsealed(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+pub fn walk_unsealed(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     for e in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let e = e?;
         let path = e.path();
@@ -39,7 +39,7 @@ pub(crate) fn walk_unsealed(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 
 /// Every entry under `dir` that isn't a folder, passing over any folder or
 /// entry that can't be read.
-pub(crate) fn walk_lenient(dir: &Path, out: &mut Vec<PathBuf>) {
+pub fn walk_lenient(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
         if p.is_dir() {
