@@ -256,6 +256,12 @@ pub(crate) fn again_args(args: &[OsString], port: u16) -> Vec<OsString> {
 
 /// What is still at work, in words; None when nothing is.
 fn still_at_work() -> Option<String> {
+    still_at_work_with(crate::mechanic::server::making_count())
+}
+
+/// [`still_at_work`] with `making` poses' GENERATEs at work: the marks of
+/// every run this server makes, so a test says its own count.
+fn still_at_work_with(making: usize) -> Option<String> {
     let (workers, yeses, keeping) = super::runner::at_work();
     let jobs = super::background::jobs_in_flight();
     let building = crate::mechanic::live::building();
@@ -297,7 +303,6 @@ fn still_at_work() -> Option<String> {
     if building {
         parts.push("the preview's build ends".into());
     }
-    let making = crate::mechanic::server::making_count();
     if making > 0 {
         parts.push(format!(
             "{} {}",
@@ -556,14 +561,29 @@ mod tests {
     /// published gp: the move would end its thread with the task paid for
     /// and its picture never downloaded (GitHub issue 85: a pose's call
     /// was cut off this way on 2026-12-01).
+    ///
+    /// The marks are shared by every test of the process, and other tests
+    /// mark poses of their own runs at any moment (GitHub issue 280): this
+    /// one holds only what its own mark decides. While it is on, at least
+    /// one GENERATE holds the move whatever else is marked; the words for
+    /// a count are said from that count alone.
     #[test]
     fn a_generate_in_flight_holds_the_move() {
+        use crate::mechanic::server::{making_count, making_set};
+        use crate::theme_pose_editor::making_now;
         let run = std::path::Path::new("/made/up/run-held-move");
-        crate::mechanic::server::making_set(run, "P1", true);
+        making_set(run, "P1", true);
+        assert!(making_now(run, "P1"));
+        assert!(making_count() >= 1);
         let w = still_at_work().unwrap_or_default();
         assert!(w.contains("GENERATE"), "{w}");
-        crate::mechanic::server::making_set(run, "P1", false);
-        let w = still_at_work().unwrap_or_default();
-        assert!(!w.contains("1 pose's GENERATE"), "{w}");
+        making_set(run, "P1", false);
+        assert!(!making_now(run, "P1"));
+        let w = still_at_work_with(1).unwrap_or_default();
+        assert!(w.contains("1 pose's GENERATE ends"), "{w}");
+        let w = still_at_work_with(2).unwrap_or_default();
+        assert!(w.contains("2 poses' GENERATEs end"), "{w}");
+        let w = still_at_work_with(0).unwrap_or_default();
+        assert!(!w.contains("GENERATE"), "{w}");
     }
 }
