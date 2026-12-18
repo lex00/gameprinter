@@ -1390,6 +1390,10 @@ mod tests {
         fs::write(gdir.join("model.toml"), "").unwrap();
         fs::write(theme.join("theme/art.txt"), "gp-art 1\n").unwrap();
         sh(&games, &["init", "-q"]);
+        // The approval's own commit has no -c: the checkout names who commits.
+        sh(&games, &["config", "user.email", "t@t"]);
+        sh(&games, &["config", "user.name", "t"]);
+        sh(&games, &["config", "commit.gpgsign", "false"]);
         sh(&games, &["add", "-A"]);
         sh(&games, &["commit", "-q", "-m", "tip"]);
         let before = Before::of(&theme);
@@ -1524,6 +1528,10 @@ mod tests {
         fs::write(repo_theme.join("made-from.txt"), "made-with seedream5.5\n").unwrap();
         fs::write(repo_theme.join("art/old.png"), b"old").unwrap();
         sh(&games, &["init", "-q"]);
+        // The approval's own commit has no -c: the checkout names who commits.
+        sh(&games, &["config", "user.email", "t@t"]);
+        sh(&games, &["config", "user.name", "t"]);
+        sh(&games, &["config", "commit.gpgsign", "false"]);
         sh(&games, &["add", "-A"]);
         sh(&games, &["commit", "-q", "-m", "tip"]);
 
@@ -1811,6 +1819,10 @@ mod tests {
         )
         .unwrap();
         sh(&games, &["init", "-q"]);
+        // The approval's own commit has no -c: the checkout names who commits.
+        sh(&games, &["config", "user.email", "t@t"]);
+        sh(&games, &["config", "user.name", "t"]);
+        sh(&games, &["config", "commit.gpgsign", "false"]);
         sh(&games, &["add", "-A"]);
         sh(&games, &["commit", "-q", "-m", "tip"]);
 
@@ -1901,6 +1913,10 @@ mod tests {
         fs::create_dir_all(&repo_theme).unwrap();
         fs::write(repo_theme.join("art.txt"), "gp-art 1\n").unwrap();
         sh(&games, &["init", "-q"]);
+        // The approval's own commit has no -c: the checkout names who commits.
+        sh(&games, &["config", "user.email", "t@t"]);
+        sh(&games, &["config", "user.name", "t"]);
+        sh(&games, &["config", "commit.gpgsign", "false"]);
         sh(&games, &["add", "-A"]);
         sh(&games, &["commit", "-q", "-m", "tip"]);
         let copy = home.join("work/themes/neon");
@@ -2086,6 +2102,10 @@ mod tests {
         fs::write(repo_theme.join("art/obj/sign-top.png"), b"the sign's top").unwrap();
         fs::write(repo_theme.join("art/sprite-sign-6a.png"), b"old 6a").unwrap();
         sh(&games, &["init", "-q"]);
+        // The approval's own commit has no -c: the checkout names who commits.
+        sh(&games, &["config", "user.email", "t@t"]);
+        sh(&games, &["config", "user.name", "t"]);
+        sh(&games, &["config", "commit.gpgsign", "false"]);
         sh(&games, &["add", "-A"]);
         sh(&games, &["commit", "-q", "-m", "tip"]);
 
@@ -2206,6 +2226,10 @@ mod tests {
         fs::create_dir_all(repo_theme.join("art")).unwrap();
         fs::write(repo_theme.join("art.txt"), "gp-art 1\n").unwrap();
         sh(&games, &["init", "-q"]);
+        // The approval's own commit has no -c: the checkout names who commits.
+        sh(&games, &["config", "user.email", "t@t"]);
+        sh(&games, &["config", "user.name", "t"]);
+        sh(&games, &["config", "commit.gpgsign", "false"]);
         sh(&games, &["add", "-A"]);
         sh(&games, &["commit", "-q", "-m", "tip"]);
         let copy = home.join("work/themes/moss");
@@ -2346,6 +2370,10 @@ mod tests {
         fs::create_dir_all(&repo_theme).unwrap();
         fs::write(repo_theme.join("art.txt"), "gp-art 1\n").unwrap();
         sh(&games, &["init", "-q"]);
+        // The approval's own commit has no -c: the checkout names who commits.
+        sh(&games, &["config", "user.email", "t@t"]);
+        sh(&games, &["config", "user.name", "t"]);
+        sh(&games, &["config", "commit.gpgsign", "false"]);
         sh(&games, &["add", "-A"]);
         sh(&games, &["commit", "-q", "-m", "tip"]);
         let copy = home.join("work/themes/neon");
