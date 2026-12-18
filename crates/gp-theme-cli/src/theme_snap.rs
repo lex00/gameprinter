@@ -53,7 +53,7 @@ pub(crate) const RAW: &str = "raw";
 pub(crate) const STEP: &str = "snap";
 /// The origin of a candidate snapped again from its raw output, with no
 /// call (`gp theme picture snap`).
-pub(crate) const ORIGIN: &str = "snapped";
+pub(crate) const ORIGIN: &str = gp_mcp::pose_hand::ORIGIN_SNAPPED;
 /// The switch that turns the snap off for one call.
 pub(crate) const OFF_VAR: &str = "GP_SNAP";
 
@@ -862,5 +862,40 @@ mod tests {
         .unwrap()
         .to_string();
         assert!(e.contains("keeps no raw output"), "{e}");
+    }
+
+    /// GitHub issue 276: a snap is by hand, so it doesn't answer the
+    /// owner's open "request changes": the next call still carries their
+    /// words.
+    #[test]
+    fn a_snap_leaves_the_owners_request_open() {
+        let run = tempfile::tempdir().unwrap();
+        let run = run.path();
+        fs::create_dir_all(run.join("poses")).unwrap();
+        let raw_png = pic(4, 4, |_, _| [200, 10, 10, 255]).png();
+        let raw = keep_raw(run, "Y01", &raw_png).unwrap();
+        let first = run.join("first.png");
+        fs::write(&first, &raw_png).unwrap();
+        let made = gp_mcp::pose::Made {
+            model: "seedream5.5",
+            credits: 4,
+            outline: None,
+            prompt: "a frog",
+            refs: vec![],
+        };
+        let mut sent = gp_mcp::pose::Sent::default();
+        sent.settings.insert(RAW.into(), raw);
+        let c = gp_mcp::pose::add_candidate_sent(run, "Y01", &first, &made, Some(&sent)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let r = gp_mcp::pose_hand::request("Y01", &c, Some([4, 4]), Vec::new(), "Greener.", "page");
+        gp_mcp::pose_hand::add_request(run, &r).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        again_pose(run, "Y01", None, &snap_of(&[[0, 0, 255]], 1), true).unwrap();
+        let all = gp_mcp::pose::candidates(run, "Y01");
+        assert_eq!(all.len(), 2);
+        assert!(gp_mcp::pose_hand::by_hand(&all[1]), "{:?}", all[1].origin);
+        assert!(all[1].made_ms > r.at_ms);
+        let w = gp_mcp::pose_hand::open_words(run, "Y01").expect("the request is open");
+        assert!(w.contains("Greener."), "{w}");
     }
 }

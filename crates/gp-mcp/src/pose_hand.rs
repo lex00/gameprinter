@@ -10,6 +10,9 @@
 //! - `uploaded`: a PNG a person gave, `file` its name as given.
 //! - `edited`: a candidate brought back from a pixel editor, `from` the
 //!   candidate it was opened from and `file` the editor.
+//! - `snapped`: a candidate snapped again from its kept raw output (`gp
+//!   theme picture snap`), `from` the candidate. Its call's fields are
+//!   `from`'s.
 //!
 //! Marks: numbered points and boxes on a candidate, each with a note, kept
 //! as a "request changes" note of the pose (`poses/CELL.marks.jsonl`, one
@@ -33,12 +36,14 @@ pub const ORIGIN_NUDGE: &str = "nudge";
 pub const ORIGIN_UPLOADED: &str = "uploaded";
 /// The origin of a picture brought back from a pixel editor.
 pub const ORIGIN_EDITED: &str = "edited";
+/// The origin of a candidate snapped again from its kept raw output.
+pub const ORIGIN_SNAPPED: &str = "snapped";
 
 /// Whether a candidate was made by hand, with no call.
 pub fn by_hand(c: &Candidate) -> bool {
     matches!(
         c.origin.as_str(),
-        ORIGIN_NUDGE | ORIGIN_UPLOADED | ORIGIN_EDITED
+        ORIGIN_NUDGE | ORIGIN_UPLOADED | ORIGIN_EDITED | ORIGIN_SNAPPED
     )
 }
 
