@@ -7,7 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { reviewRoute, reviewAddress, levelsOf, clipsOfLevel, stripOf, differing, jumpTo, frameAt, stripWords, clipWords } from "./clip-review.js";
+import { reviewRoute, reviewAddress, levelsOf, levelOf, clipsOfLevel, stripOf, differing, jumpTo, frameAt, stripWords, clipWords } from "./clip-review.js";
 
 const read = (name) => readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
 
@@ -39,6 +39,30 @@ test("the levels and a level's clips come from the scoreboard", () => {
   assert.equal(clipWords(one[0]), "level 1: mosshop.clear-1.001 (330 of 336 frames agree on sprites)");
   assert.equal(clipWords(one[1]), "level 1 hop: mosshop.hop.001 (not measured yet)");
   assert.match(clipWords(one[0], [{ from: 3, to: 4 }], 10), /; 2 frames differ now\)$/);
+});
+
+test("a review finds a level by its scoreboard name or by its number in order", () => {
+  // Levels named as words and numbers with a leading zero, as a game's
+  // scoreboard may name them (GitHub issue 276: ?review=1 found none).
+  const named = [
+    { name: "bar one", clip: "mosshop.bar-1.001", level: "bar1" },
+    { name: "second", clip: "mosshop.two.001", level: "02" },
+    { name: "fifth", clip: "mosshop.five.001", level: "05" },
+    { name: "street", clip: "mosshop.street.001", level: "street" },
+  ];
+  assert.deepEqual(levelsOf(named), ["02", "05", "bar1", "street"]);
+  assert.equal(levelOf(named, "bar1"), "bar1", "by its name");
+  assert.equal(levelOf(named, "street"), "street");
+  assert.equal(levelOf(named, "05"), "05");
+  assert.equal(levelOf(named, "1"), "02", "by its number in order");
+  assert.equal(levelOf(named, "3"), "bar1");
+  assert.equal(levelOf(named, "4"), "street");
+  assert.deepEqual(clipsOfLevel(named, levelOf(named, "3")).map((c) => c.clip), ["mosshop.bar-1.001"]);
+  for (const none of ["0", "5", "bar2", "-1", "1.5", null]) assert.equal(levelOf(named, none), null, String(none));
+  // A name that is a number is found by name first.
+  assert.equal(levelOf(lines, "10"), "10");
+  assert.equal(levelOf(lines, "2"), "2");
+  assert.equal(levelOf(lines, "4"), "title");
 });
 
 test("the strip is green where they agree and red on the runs", () => {

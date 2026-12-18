@@ -53,7 +53,7 @@ import { answerBody, answeredNote, argOf, boxHint, boxKey, canSend, cardAge, car
 import { watch as themeWatch, changed as themeChanged, reset as themeReset } from "./theme-change.js";
 // One level's clips side by side, and a corpus clip's strip of where the
 // original and the model differ (GitHub issues 199 and 156).
-import { reviewRoute, reviewAddress, levelsOf, clipsOfLevel, stripOf, jumpTo, frameAt, stripWords, clipWords } from "./clip-review.js";
+import { reviewRoute, reviewAddress, levelsOf, levelOf, clipsOfLevel, stripOf, jumpTo, frameAt, stripWords, clipWords } from "./clip-review.js";
 // The controls are read as the public page reads them: controls.js hands
 // the keys and gamepads to gp_controls.wasm (crates/gp-controls), which
 // decides the buttons each game frame reads (docs/controls.md). The server
@@ -1531,14 +1531,17 @@ function jumpDiff(dir) {
   markSpriteRun();
 }
 
-const review = { level: reviewRoute(location.search), lines: [], opened: false, key: "" };
+// `asked`, the level the address names; `level`, the scoreboard's name of
+// it (levelOf), or null while the scoreboard has none of that name or number.
+const review = { asked: reviewRoute(location.search), level: null, lines: [], opened: false, key: "" };
 
 /** The REVIEW LEVEL links under the scoreboard and, at ?review=LEVEL, the
  *  level's clips. The first clip opens by itself once. */
 function drawReview(lines) {
   review.lines = lines ?? [];
   const levels = levelsOf(review.lines);
-  const key = JSON.stringify([levels, review.level, review.lines.map((l) => [l.clip, l.level, l.sprites])]);
+  review.level = levelOf(review.lines, review.asked);
+  const key = JSON.stringify([levels, review.asked, review.level, review.lines.map((l) => [l.clip, l.level, l.sprites])]);
   if (key === review.key) return;
   review.key = key;
   $("review-links").replaceChildren(...levels.map((lv) => {
@@ -1547,9 +1550,11 @@ function drawReview(lines) {
     a.title = "Opens this level's clips one by one, the original beside the model, with a strip of where they differ";
     return a;
   }));
-  $("review").hidden = review.level === null;
-  if (review.level === null) return;
-  $("review-head").textContent = `LEVEL ${review.level}: EACH CLIP SIDE BY SIDE, THE ORIGINAL BESIDE THE MODEL`;
+  $("review").hidden = review.asked === null;
+  if (review.asked === null) return;
+  $("review-head").textContent = review.level === null
+    ? `LEVEL ${review.asked}: NOT ON THE SCOREBOARD`
+    : `LEVEL ${review.level}: EACH CLIP SIDE BY SIDE, THE ORIGINAL BESIDE THE MODEL`;
   $("review-levels").replaceChildren(...levels.map((lv) => {
     const a = el("a", `btn s${lv === review.level ? " on" : ""}`, `LEVEL ${lv}`);
     a.href = reviewAddress(location.search, lv);
@@ -1571,16 +1576,23 @@ function drawReview(lines) {
 
 /** At ?review=LEVEL with no scoreboard to read: the review says why. */
 function reviewCannot(why) {
-  if (review.level === null) return;
+  if (review.asked === null) return;
   $("review").hidden = false;
-  $("review-head").textContent = `LEVEL ${review.level}: NO REVIEW`;
+  $("review-head").textContent = `LEVEL ${review.asked}: NO REVIEW`;
   $("review-clips").replaceChildren(el("li", "", `The level's clips come from the scoreboard, and ${why}.`));
   review.key = "";
 }
 
 /** The level's clips, the one shown marked, each with what differs. */
 function drawReviewClips() {
-  if (review.level === null) return;
+  if (review.asked === null) return;
+  if (review.level === null) {
+    const levels = levelsOf(review.lines);
+    $("review-clips").replaceChildren(el("li", "", levels.length
+      ? `The scoreboard has no level named ${review.asked}, and ${review.asked} is not a number from 1 to ${levels.length}: its levels are ${levels.join(", ")}.`
+      : `The scoreboard has no clip of any level yet, so there is no level ${review.asked} to review.`));
+    return;
+  }
   const clips = clipsOfLevel(review.lines, review.level);
   if (!clips.length) {
     $("review-clips").replaceChildren(el("li", "", `The scoreboard has no clip of level ${review.level}.`));

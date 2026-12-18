@@ -35,6 +35,19 @@ export function levelsOf(lines) {
   });
 }
 
+/** The scoreboard's name of the level a review asks for (`?review=`): the
+ *  level of that name, else, for a number N, the Nth level in order
+ *  (levelsOf), so ?review=1 opens the first level when the levels are
+ *  named 02, 05, bar1 and so on; null when it names neither. */
+export function levelOf(lines, asked) {
+  if (asked === null || asked === undefined) return null;
+  const a = String(asked).trim();
+  const levels = levelsOf(lines);
+  if (levels.includes(a)) return a;
+  const n = /^[0-9]+$/.test(a) ? Number(a) : NaN;
+  return n >= 1 && n <= levels.length ? levels[n - 1] : null;
+}
+
 /** A level's clips, one each, in the scoreboard's order; an own-draws
  *  line's clip is the same clip as its plain line's. */
 export function clipsOfLevel(lines, level) {
