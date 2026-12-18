@@ -426,6 +426,12 @@ pub(crate) fn propose(paths: &Paths, game_dir: Option<&Path>, p: &Proposal) -> R
     if let Some(t) = p.target {
         crate::scoreboard::parse_target(t).map_err(anyhow::Error::msg)?;
     }
+    // A row by the name open in the tools log is that row: no second one
+    // in the game's log (trouble::no_open_row). One open in the game's own
+    // log is the row this proposal adds to (settle), not a new one.
+    if p.game != crate::trouble::TOOLS_LOG {
+        crate::trouble::no_open_row(paths, &[crate::trouble::TOOLS_LOG], p.row)?;
+    }
     let f = queue_file(paths, p.game)?;
     // The log's read, change and write under its lock; a proposal sent on
     // to a row of its own (the line case) and the reopened row's log come
@@ -952,6 +958,33 @@ mod tests {
         propose(&p, Some(&game), &prop).unwrap();
         let q = read_queue(&queue_file(&p, "made-up").unwrap());
         assert_eq!((q.len(), q[0]["status"].as_str()), (1, Some("done")));
+    }
+
+    /// Issue 276 (from 215): gp mechanic propose files no row whose name is
+    /// open in the tools log, and names it; one done there doesn't stop it.
+    #[test]
+    fn a_row_open_in_the_tools_log_is_not_filed_again() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(&d.path().join("home"));
+        let tl = crate::trouble::tools_log_file(&p).unwrap();
+        write_queue(
+            &tl,
+            &[json!({"mechanic": "hop-height", "status": "agent working"})],
+        )
+        .unwrap();
+        let prop = Proposal {
+            game: "moss-hop",
+            row: "hop-height",
+            from: "a worker on jump",
+            what: "the hop is two pixels short",
+            measure_needed: Some("a clip whose hop peaks at 24"),
+            ..Proposal::default()
+        };
+        let err = format!("{:#}", propose(&p, None, &prop).unwrap_err());
+        assert!(err.contains("tools/hop-height (agent working)"), "{err}");
+        assert!(read_queue(&queue_file(&p, "moss-hop").unwrap()).is_empty());
+        write_queue(&tl, &[json!({"mechanic": "hop-height", "status": "done"})]).unwrap();
+        assert_eq!(propose(&p, None, &prop).unwrap()["added"], json!(true));
     }
 
     /// A gap proposed from another clip is added to the row's `seen_in`,

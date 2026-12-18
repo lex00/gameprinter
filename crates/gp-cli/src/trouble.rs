@@ -211,6 +211,38 @@ pub(crate) fn tools_log_file(paths: &Paths) -> Result<std::path::PathBuf> {
     queue_file(paths, TOOLS_LOG)
 }
 
+/// The open row named `row` in log `log`'s rows `q` (any status but
+/// done), as `LOG/ROW (STATUS)`.
+fn open_named(log: &str, q: &[Value], row: &str) -> Option<String> {
+    q.iter()
+        .find(|r| r["mechanic"] == json!(row) && r["status"] != json!("done"))
+        .map(|r| {
+            format!(
+                "{log}/{row} ({})",
+                r["status"].as_str().unwrap_or("no status")
+            )
+        })
+}
+
+/// The check before a new row is filed (GitHub issue 215's follow-up, in
+/// 276): a row by its name open in one of `logs` (a game's quest log or
+/// the tools log) refuses it, naming the open row, so two writers don't
+/// file one piece of work twice. `gp mechanic propose` and the trouble
+/// filer go through it. Reads the logs as they are on disk.
+pub(crate) fn no_open_row(paths: &Paths, logs: &[&str], row: &str) -> Result<()> {
+    for log in logs {
+        let Ok(f) = queue_file(paths, log) else {
+            continue;
+        };
+        if let Some(open) = open_named(log, &crate::mechanic::session::read_queue(&f), row) {
+            anyhow::bail!(
+                "a row named {row} is open already: {open}. Add to that row (gp mechanic show {log} {row}) or file this under another name"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Whether row `r` is about gp itself and not the game: a row of the
 /// tools (`repo` tools) or of the loop's own trouble. Such a row belongs
 /// in the tools log.
@@ -485,6 +517,16 @@ fn file_rows(
         return Ok(v);
     }
     let row = row_name(&k);
+    // A row by the name open but not of this cause (filed by hand, say):
+    // no second row of one name (no_open_row).
+    if let Some(open) = open_named(TOOLS_LOG, q, &row) {
+        anyhow::bail!(
+            "a row named {row} is open already: {open}. Add to that row (gp mechanic show {TOOLS_LOG} {row}) or file this under another name"
+        );
+    }
+    if t.game != TOOLS_LOG {
+        no_open_row(paths, &[t.game], &row)?;
+    }
     let mut r = json!({
         "mechanic": row,
         "status": "next",
@@ -990,6 +1032,38 @@ mod tests {
         let r = row_name(&a);
         assert!(r.starts_with("trouble-card-failed-in-the-last-hour"), "{r}");
         assert!(crate::mechanic::session::name_ok(&r), "{r}");
+    }
+
+    /// Issue 276 (from 215): the trouble filer files no new row whose
+    /// name is open already, in the tools log or the game's quest log
+    /// (here a row filed by hand under the name, not of the cause), and
+    /// names the open row. Done, the name files again.
+    #[test]
+    fn trouble_files_no_row_whose_name_is_open() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let what = "the page check timed out at the rail";
+        let row = row_name(&key(what));
+        let t = Trouble {
+            game: "moss-hop",
+            kind: Kind::Page,
+            what,
+            from: "the screen page",
+        };
+        let g = queue_file(&p, "moss-hop").unwrap();
+        write_queue(&g, &[json!({"mechanic": row, "status": "next"})]).unwrap();
+        let err = format!("{:#}", file(&p, &t, 1000).unwrap_err());
+        assert!(err.contains(&format!("moss-hop/{row} (next)")), "{err}");
+        assert!(read_queue(&tools_log_file(&p).unwrap()).is_empty());
+        write_queue(&g, &[]).unwrap();
+        let tl = tools_log_file(&p).unwrap();
+        write_queue(&tl, &[json!({"mechanic": row, "status": "in line"})]).unwrap();
+        let err = format!("{:#}", file(&p, &t, 1000).unwrap_err());
+        assert!(err.contains(&format!("tools/{row} (in line)")), "{err}");
+        write_queue(&tl, &[json!({"mechanic": row, "status": "done"})]).unwrap();
+        // A done row by the name: the trouble is filed (here as a second
+        // row, the done one not of its cause).
+        assert_eq!(file(&p, &t, 1000).unwrap()["added"], json!(true));
     }
 
     /// The same trouble twice is one row with a count of 2, its note as it
