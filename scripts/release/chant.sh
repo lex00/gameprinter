@@ -5,7 +5,8 @@
 # `just release-workflow` to render it again with the same one.
 #
 # `release cut --yes` and `release publish` publish, so they are the
-# person's: refused in an agent's shell (scripts/release/person-only.sh).
+# person's. Nothing refuses them in an agent's shell
+# (scripts/release/person-only.sh always passes); the rule is the agent's.
 # The rest (stamp, workflow, cut --dry-run) run for anyone.
 if [ "${1-}" = release ]; then
   case "${2-}" in
