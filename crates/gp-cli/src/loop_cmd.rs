@@ -1606,6 +1606,117 @@ fn port_workers(workers: &[Value], game: &str) -> usize {
         .count()
 }
 
+/// How far `of` is from `base` in `repo`: commits it has that `base`
+/// lacks, and commits `base` has that it lacks. None when git can't say.
+fn ahead_behind(repo: &std::path::Path, of: &str, base: &str) -> Option<(usize, usize)> {
+    let out = crate::gate::git(
+        repo,
+        &[
+            "rev-list",
+            "--left-right",
+            "--count",
+            &format!("{of}...{base}"),
+        ],
+    )
+    .ok()?;
+    let mut it = out.split_whitespace().map(str::parse::<usize>);
+    Some((it.next()?.ok()?, it.next()?.ok()?))
+}
+
+/// Whether every file that differs between `a` and `b` in `repo` is
+/// words (a .md file, or under docs/): a build behind by those alone is
+/// the same gp.
+fn words_only(repo: &std::path::Path, a: &str, b: &str) -> bool {
+    crate::gate::git(repo, &["diff", "--name-only", a, b]).is_ok_and(|files| {
+        files
+            .lines()
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .all(|f| f.ends_with(".md") || f.starts_with("docs/"))
+    })
+}
+
+/// Repo `name` at `repo` against origin/main, one line: its local main, its
+/// `work` branch (the owner's line, pushed to main) and, for gameprinter,
+/// the published gp (`published`, its commit), each ahead of or behind
+/// origin/main as it was last fetched. A PROBLEM on any drift: local main
+/// ahead or behind, work holding commits origin/main lacks (nothing lands
+/// on a side branch), or the published gp ahead, or behind by more than
+/// words (issue 171: on 2026-12-05 local main was 2 ahead and 8 behind,
+/// and health compared with local main only). None when the repo has no
+/// origin/main.
+fn drift_line(
+    name: &str,
+    repo: &std::path::Path,
+    published: Option<&str>,
+) -> Option<Result<String, String>> {
+    let git = |args: &[&str]| crate::gate::git(repo, args).ok();
+    let origin = git(&["rev-parse", "--verify", "-q", "refs/remotes/origin/main"])?;
+    let at = &origin[..origin.len().min(12)];
+    let mut said: Vec<String> = Vec::new();
+    let mut drift = false;
+    if git(&["rev-parse", "--verify", "-q", "refs/heads/main"]).is_some()
+        && let Some((a, b)) = ahead_behind(repo, "refs/heads/main", &origin)
+    {
+        drift |= a > 0 || b > 0;
+        said.push(match (a, b) {
+            (0, 0) => "local main is origin/main".to_owned(),
+            (a, 0) => format!("local main is {a} ahead"),
+            (0, b) => format!("local main is {b} behind"),
+            (a, b) => format!("local main is {a} ahead and {b} behind"),
+        });
+    }
+    if git(&["rev-parse", "--verify", "-q", "refs/heads/work"]).is_some()
+        && let Some((a, _)) = ahead_behind(repo, "refs/heads/work", &origin)
+    {
+        drift |= a > 0;
+        said.push(if a > 0 {
+            format!("work has {a} commit(s) origin/main lacks")
+        } else {
+            "work holds nothing origin/main lacks".to_owned()
+        });
+    }
+    if let Some(p) = published {
+        let p = &p[..p.len().min(12)];
+        match ahead_behind(repo, p, &origin) {
+            Some((0, 0)) => said.push(format!("the published gp {p} is origin/main")),
+            Some((0, b)) if words_only(repo, p, &origin) => {
+                said.push(format!("the published gp {p} is {b} behind by words alone"));
+            }
+            Some((a, b)) => {
+                drift = true;
+                said.push(match (a, b) {
+                    (a, 0) => format!("the published gp {p} is {a} ahead"),
+                    (0, b) => format!("the published gp {p} is {b} behind"),
+                    (a, b) => format!("the published gp {p} is {a} ahead and {b} behind"),
+                });
+            }
+            None => {
+                drift = true;
+                said.push(format!(
+                    "the published gp {p} is of a commit this checkout doesn't have"
+                ));
+            }
+        }
+    }
+    if said.is_empty() {
+        return None;
+    }
+    let words = format!("{name} against origin/main ({at}): {}", said.join("; "));
+    Some(if drift {
+        Err(format!(
+            "{words}. One line lands work: the work branch, pushed to main. Push what is ahead and bring in what is behind{}.",
+            if published.is_some() {
+                ", then publish gp from it (gp self publish)"
+            } else {
+                ""
+            }
+        ))
+    } else {
+        Ok(words)
+    })
+}
+
 /// Two or more gp serve on one home (one-serve-per-home), as a problem's
 /// words: each has a runner, and two start workers on the same steps and
 /// run a YES twice. `servers` is each live one's pid and port.
@@ -1861,6 +1972,30 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     // from (the tool gate's tree, which shares the repo's branches).
     if let Some(repo) = crate::repo::built().filter(|r| r.join(".git").exists()) {
         match published_against(&home.join("bin").join("gp"), &repo, "main") {
+            Some(Ok(l)) => ok(&mut lines, l),
+            Some(Err(p)) => bad(&mut lines, &mut problems, p),
+            None => {}
+        }
+    }
+    // One line a repo: the published gp (gameprinter's), local main and the
+    // work branch against origin/main, a PROBLEM on drift (issue 171).
+    if let Some(repo) = crate::repo::built().filter(|r| r.join(".git").exists()) {
+        let published = fs::canonicalize(home.join("bin").join("gp"))
+            .ok()
+            .and_then(|p| {
+                p.file_name()?
+                    .to_str()?
+                    .strip_prefix("gp-")
+                    .map(str::to_owned)
+            });
+        match drift_line("gameprinter", &repo, published.as_deref()) {
+            Some(Ok(l)) => ok(&mut lines, l),
+            Some(Err(p)) => bad(&mut lines, &mut problems, p),
+            None => {}
+        }
+    }
+    if let Some(g) = crate::roms_cmd::games_dir(games_dir).filter(|g| g.join(".git").exists()) {
+        match drift_line("games", &g, None) {
             Some(Ok(l)) => ok(&mut lines, l),
             Some(Err(p)) => bad(&mut lines, &mut problems, p),
             None => {}
@@ -2804,6 +2939,81 @@ mod tests {
             ),
             "{p}"
         );
+    }
+
+    /// Issue 171: a repo's line against origin/main is OK when local main,
+    /// work and the published gp are on it, and a PROBLEM naming each that
+    /// drifts: main ahead and behind, work with commits origin/main lacks,
+    /// the published gp ahead. A published gp behind by words alone is no
+    /// drift; one behind by code is.
+    #[test]
+    fn health_says_drift_from_origin_main_per_repo() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path();
+        let git = |args: &[&str]| crate::gate::git(repo, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "user.name", "drift test"]);
+        let commit = |file: &str| {
+            std::fs::create_dir_all(repo.join(file).parent().unwrap()).unwrap();
+            std::fs::write(repo.join(file), file).unwrap();
+            git(&["add", file]);
+            git(&["commit", "-q", "-m", file]);
+            git(&["rev-parse", "HEAD"])
+        };
+        assert_eq!(
+            drift_line("gameprinter", repo, None),
+            None,
+            "no origin/main"
+        );
+        let one = commit("src/one.rs");
+        git(&["update-ref", "refs/remotes/origin/main", &one]);
+        git(&["branch", "work"]);
+        let l = drift_line("gameprinter", repo, Some(&one))
+            .unwrap()
+            .unwrap();
+        assert!(l.starts_with("gameprinter against origin/main"), "{l}");
+        assert!(l.contains("local main is origin/main"), "{l}");
+        assert!(l.contains("work holds nothing origin/main lacks"), "{l}");
+        // Words on origin/main past the published build: no drift.
+        let words = commit("docs/a.md");
+        git(&["update-ref", "refs/remotes/origin/main", &words]);
+        let l = drift_line("gameprinter", repo, Some(&one))
+            .unwrap()
+            .unwrap();
+        assert!(l.contains("behind by words alone"), "{l}");
+        // Code on origin/main the published build lacks is drift.
+        let code = commit("src/two.rs");
+        git(&["update-ref", "refs/remotes/origin/main", &code]);
+        let p = drift_line("gameprinter", repo, Some(&one))
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            p.contains(&format!("the published gp {} is 2 behind", &one[..12])),
+            "{p}"
+        );
+        // Local main and work ahead of origin/main, origin/main past them.
+        git(&["update-ref", "refs/remotes/origin/main", &words]);
+        let p = drift_line("gameprinter", repo, Some(&code))
+            .unwrap()
+            .unwrap_err();
+        assert!(p.contains("local main is 1 ahead"), "{p}");
+        assert!(
+            p.contains(&format!("the published gp {} is 1 ahead", &code[..12])),
+            "{p}"
+        );
+        git(&["checkout", "-q", "work"]);
+        commit("src/work.rs");
+        git(&["checkout", "-q", "main"]);
+        let p = drift_line("games", repo, None).unwrap().unwrap_err();
+        assert!(p.contains("work has 1 commit(s) origin/main lacks"), "{p}");
+        assert!(!p.contains("publish gp"), "{p}");
+        let other = commit("src/other.rs");
+        git(&["update-ref", "refs/remotes/origin/main", &other]);
+        git(&["reset", "-q", "--hard", &words]);
+        commit("src/diverged.rs");
+        let p = drift_line("games", repo, None).unwrap().unwrap_err();
+        assert!(p.contains("local main is 1 ahead and 2 behind"), "{p}");
     }
 
     /// one-serve-per-home: two servers on a home are a problem naming each

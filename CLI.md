@@ -334,7 +334,7 @@ For research, tests and the workflow's own tools: what an agent or a contributor
 | `gp self docs` | Write the command list, CLI.md, from the commands gp has. With --check, fail if the file differs |
 | `gp self features` | Print the named features this build knows as Markdown (the source of docs/features.md, which `just docs` writes) |
 | `gp self path` | Print the newest published build: the file $GP_HOME/bin/gp points at, which the tool gate keeps at the newest commit it built gp for. A worker that isn't changing Rust runs this build instead of building gp. Exits 1 when none is published yet |
-| `gp self publish` | Publish this binary as the build of the commit checked out here, as the tool gate does after a landing. For a first setup, before any gate has run: `just publish`. Refuses a tree with uncommitted changes |
+| `gp self publish` | Publish this binary as the build of the commit checked out here, as the tool gate does after a landing. For a first setup, before any gate has run: `just publish`. Refuses a tree with uncommitted changes, and a commit that doesn't contain the published one |
 | `gp self schemas` | Write every format's JSON Schema into DIR, one file per format with no version in its name, as schema/README.md says. `just docs` runs it on the schema/ folder |
 | `gp self shell` | Write the runtime shell's generated files (docs/shell.md): the storage interface's bindings from wit/shell/storage.wit (a Rust trait in gp-present and the JavaScript host's check) and the web preview's copy of the key table (scripts/web/page/shell-keys.js). Run in the repo; `just docs` runs it |
 | `gp solve` | Each non-exact clip of a scored run, its detector class and its proposals for the model's numbers. Never writes the model |

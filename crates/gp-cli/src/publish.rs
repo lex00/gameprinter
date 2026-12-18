@@ -1,6 +1,9 @@
 //! The published gp: `$GP_HOME/bin/gp`, a link to `$GP_HOME/bin/gp-<commit>`,
 //! which the tool gate moves as it lands patches (docs/gate.md, "Published
 //! builds"), and `gp self path`, which names the file behind the link.
+//! A publish never goes backwards, and each one that takes the link is a
+//! line of `$GP_HOME/bin/published.jsonl` (docs/loop.md, "One line
+//! publishes gp").
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,7 +28,8 @@ pub enum SelfCmd {
     Path,
     /// Publish this binary as the build of the commit checked out here, as
     /// the tool gate does after a landing. For a first setup, before any
-    /// gate has run: `just publish`. Refuses a tree with uncommitted changes.
+    /// gate has run: `just publish`. Refuses a tree with uncommitted changes,
+    /// and a commit that doesn't contain the published one.
     Publish,
     /// Write the command list, CLI.md, from the commands gp has. With
     /// --check, fail if the file differs.
@@ -215,16 +219,17 @@ fn self_publish(paths: &Paths) -> Result<Outcome> {
 }
 
 /// Copies `binary` to `home/bin/gp-<commit>`, and the page's files from
-/// `tree` (the checkout it was built in, at `commit`) beside it, and
-/// points the link at it, unless the link's commit already holds
-/// `commit`: the link only moves forward, so a slow gate finishing late
-/// can't undo a newer landing. `repo` answers which commit is newer.
-/// A linked commit that isn't on `onto` (the branch `commit` landed on)
-/// holds nothing back: a history rebased under the link (a release's
-/// version commit on origin/main, local main's landings put after it)
-/// leaves it on a commit main no longer has, and the link moves off it.
-/// While the home has an in-progress branch, a build landed on another
-/// branch never takes the link (crate::in_progress::holds_link).
+/// `tree` (the checkout it was built in, at `commit`) beside it, points the
+/// link at it and adds its line to the publish log ([`log_file`]). A
+/// publish never goes backwards: a `commit` that doesn't contain the one
+/// published (the link's, else the log's last) is refused before anything
+/// is written, naming both, whether it is older (a slow gate finishing
+/// late) or of another line (a history rebased under the link, or a
+/// branch the published one isn't on). `repo` answers which commit holds
+/// which (issue 171: on 2026-12-05 two lines published gp in turn, five
+/// builds in 21 minutes, none holding the one before). While the home has
+/// an in-progress branch, a build landed on another branch is published
+/// beside it and never takes the link (crate::in_progress::holds_link).
 pub(crate) fn publish(
     home: &Path,
     binary: &Path,
@@ -237,6 +242,20 @@ pub(crate) fn publish(
     let bin = home.join("bin");
     fs::create_dir_all(&bin)?;
     let short = &commit[..12];
+    let link = bin.join("gp");
+    // While a branch is in progress its builds hold the link: a build
+    // landed on main (or any other branch) is published beside it only
+    // (crate::in_progress).
+    let beside = crate::in_progress::holds_link(home, onto);
+    let held = fs::read_link(&link)
+        .ok()
+        .and_then(|p| commit_of(&p))
+        .or_else(|| last_published(home));
+    if beside.is_none()
+        && let Some(old) = &held
+    {
+        refuse_backwards(repo, old, commit)?;
+    }
     // The page's files first: a tree missing one publishes nothing, so no
     // build is ever published without them, and a gp serve that moves onto
     // the build finds them there.
@@ -249,62 +268,126 @@ pub(crate) fn publish(
     let tmp = bin.join(format!("gp-{short}.tmp{}", std::process::id()));
     fs::copy(binary, &tmp).with_context(|| format!("copying {}", binary.display()))?;
     fs::rename(&tmp, &dest)?;
-
-    let link = bin.join("gp");
-    // While a branch is in progress its builds hold the link: a build
-    // landed on main (or any other branch) is published beside it only
-    // (crate::in_progress).
-    if let Some(why) = crate::in_progress::holds_link(home, onto) {
+    if let Some(why) = beside {
         let line = format!("published {short} at {}; {why}", dest.display());
         lines.push(line.clone());
         prune(&bin, &link);
         return Ok(line);
     }
-    let held = fs::read_link(&link).ok().and_then(|p| commit_of(&p));
-    // A linked commit the repo doesn't know, or one `onto` doesn't hold (a
-    // rebased history), doesn't block.
-    let off = held.as_deref().filter(|old| {
-        git(repo, &["cat-file", "-e", &format!("{old}^{{commit}}")]).is_err()
-            || onto.is_some_and(|b| {
-                let tip = format!("refs/heads/{b}");
-                git(repo, &["merge-base", "--is-ancestor", old, &tip]).is_err()
-            })
-    });
-    let ahead = match &held {
-        None => true,
-        Some(old) => {
-            off.is_some() || git(repo, &["merge-base", "--is-ancestor", old, commit]).is_ok()
-        }
-    };
-    let line = if ahead {
-        point_at(&bin, &link, short)?;
-        match off {
-            Some(old) => format!(
-                "published {short} as {}; the link was on {old}, which {} doesn't hold (a rebased history)",
-                link.display(),
-                onto.unwrap_or("the repo")
-            ),
-            None => format!("published {short} as {}", link.display()),
-        }
-    } else {
-        format!(
-            "published {short} at {}; the link stays on the newer {}",
-            dest.display(),
-            held.unwrap_or_default()
-        )
-    };
+    point_at(&bin, &link, short)?;
+    let replaced = held
+        .as_deref()
+        .map(|old| git(repo, &["rev-parse", old]).unwrap_or_else(|_| old.to_owned()));
+    if replaced.as_deref() != Some(commit) {
+        append_log(home, commit, replaced.as_deref(), onto);
+    }
+    let line = format!("published {short} as {}", link.display());
     lines.push(line.clone());
     prune(&bin, &link);
     Ok(line)
 }
 
+/// Refuses `commit` unless it contains `published` (the build published
+/// now, a commit or its first 12 digits): the same commit, or one after it
+/// on its line. Its error names both.
+fn refuse_backwards(repo: &Path, published: &str, commit: &str) -> Result<()> {
+    let short = &commit[..commit.len().min(12)];
+    let old = &published[..published.len().min(12)];
+    if git(
+        repo,
+        &["cat-file", "-e", &format!("{published}^{{commit}}")],
+    )
+    .is_err()
+    {
+        bail!(
+            "refused: the published gp is of {old}, a commit {} doesn't have, so it can't say that {short} contains it. Fetch it (git fetch origin), or publish from the checkout that has it.",
+            repo.display()
+        );
+    }
+    if git(repo, &["merge-base", "--is-ancestor", published, commit]).is_err() {
+        bail!(
+            "refused: {short} doesn't contain the published {old}, so publishing it would take gp backwards or onto another line. Publish a commit that holds {old}: merge or rebase onto it (one line publishes gp: the owner's work branch, pushed to main)."
+        );
+    }
+    Ok(())
+}
+
+/// The publish log, `$GP_HOME/bin/published.jsonl`: a line per build that
+/// took the link, `{"commit", "replaced", "at_ms", "branch"}` (issue 171).
+/// "Never backwards" is a check over it ([`log_goes_forward`]), and gp
+/// serve's move, a port run's pin and gp loop health read it.
+pub(crate) fn log_file(home: &Path) -> PathBuf {
+    home.join("bin").join("published.jsonl")
+}
+
+/// The publish log's lines, oldest first; empty when there is none.
+pub(crate) fn published_log(home: &Path) -> Vec<serde_json::Value> {
+    fs::read_to_string(log_file(home))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// The commit the publish log names last.
+pub(crate) fn last_published(home: &Path) -> Option<String> {
+    published_log(home)
+        .last()
+        .and_then(|l| l["commit"].as_str().map(str::to_owned))
+}
+
+fn append_log(home: &Path, commit: &str, replaced: Option<&str>, branch: Option<&str>) {
+    use std::io::Write as _;
+    let line = json!({
+        "commit": commit,
+        "replaced": replaced,
+        "at_ms": gp_mcp::asks::now_ms(),
+        "branch": branch,
+    });
+    if let Ok(mut f) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_file(home))
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// Whether the publish log goes forward: each line's `replaced` is the
+/// line before's `commit`. The first line that doesn't, as words; Ok when
+/// every one does.
+pub(crate) fn log_goes_forward(log: &[serde_json::Value]) -> std::result::Result<(), String> {
+    for w in log.windows(2) {
+        let (before, after) = (&w[0]["commit"], &w[1]["replaced"]);
+        if before != after {
+            return Err(format!(
+                "the publish log's line for {} replaced {}, not the {} published before it",
+                w[1]["commit"].as_str().unwrap_or("?"),
+                after.as_str().unwrap_or("nothing"),
+                before.as_str().unwrap_or("?")
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// How many builds were published after `build` (a `bin/gp-COMMIT` file of
-/// `home`): the builds in bin/ written after it. None when `build` is gone
-/// or isn't in bin/. Pruning keeps [`KEEP`] builds beside the linked one,
-/// so a count past that reads as at least that many.
+/// `home`): the publish log's lines after its commit's last one, else (a
+/// build from before the log) the builds in bin/ written after it. None
+/// when it can't be told. Pruning keeps [`KEEP`] builds beside the linked
+/// one, so a count by the files past that reads as at least that many.
 pub(crate) fn builds_after(home: &Path, build: &Path) -> Option<usize> {
     let bin = home.join("bin");
     let name = build.file_name()?.to_str()?;
+    if let Some(short) = name.strip_prefix("gp-").filter(|s| !s.is_empty()) {
+        let log = published_log(home);
+        if let Some(i) = log
+            .iter()
+            .rposition(|l| l["commit"].as_str().is_some_and(|c| c.starts_with(short)))
+        {
+            return Some(log.len() - 1 - i);
+        }
+    }
     let at = fs::metadata(bin.join(name)).ok()?.modified().ok()?;
     let n = fs::read_dir(&bin)
         .ok()?
@@ -733,26 +816,39 @@ mod tests {
             fs::canonicalize(home.join("bin/gp")).unwrap(),
             fs::canonicalize(&published).unwrap()
         );
-        let said = publish(&home, &exe, &older, &repo, &repo, None, &mut lines).unwrap();
-        assert!(said.contains("stays"), "{said}");
+        // Issue 171: an older commit is refused, naming both, and nothing
+        // of it is written.
+        let e = publish(&home, &exe, &older, &repo, &repo, None, &mut lines)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(&older[..12]) && e.contains(&newer[..12]), "{e}");
+        assert!(e.contains("doesn't contain the published"), "{e}");
         assert_eq!(
             fs::canonicalize(home.join("bin/gp")).unwrap(),
             fs::canonicalize(&published).unwrap(),
             "an older commit doesn't take the link"
         );
         assert!(
-            home.join("bin")
+            !home
+                .join("bin")
                 .join(format!("gp-{}", &older[..12]))
-                .is_file()
+                .exists()
         );
         assert_eq!(self_path(&paths).unwrap().exit, 0);
+        // The log has the one publish, which replaced nothing.
+        let log = published_log(&home);
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert_eq!(log[0]["commit"], json!(newer));
+        assert!(log[0]["replaced"].is_null());
     }
 
-    /// After a rebase the link's commit is still in the object store but
-    /// no longer on the branch landed onto: the next landing on that branch
-    /// takes the link, while a late gate's older commit on it still doesn't.
+    /// Issue 171: after a rebase the published commit is still in the
+    /// object store but no longer on the branch: a landing of the rebased
+    /// line is refused, naming both, and the link stays. A commit after the
+    /// published one takes the link and its log line names the one it
+    /// replaced.
     #[test]
-    fn a_link_on_a_commit_the_branch_lost_in_a_rebase_moves() {
+    fn a_commit_of_another_line_is_refused_and_one_after_is_logged() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
         fs::create_dir(&repo).unwrap();
@@ -772,29 +868,30 @@ mod tests {
         let landed = run(&["rev-parse", "HEAD"]);
         let linked = || fs::canonicalize(home.join("bin/gp")).unwrap();
         let build = |c: &str| fs::canonicalize(home.join(format!("bin/gp-{}", &c[..12]))).unwrap();
-
-        // With no branch named, a known commit that isn't an ancestor holds.
-        let said = publish(&home, &exe, &landed, &repo, &repo, None, &mut lines).unwrap();
-        assert!(said.contains("stays"), "{said}");
-        assert_eq!(linked(), build(&lost));
-
-        let said = publish(
-            &home,
-            &exe,
-            &landed,
-            &repo,
-            &repo,
-            Some(&branch),
-            &mut lines,
-        )
-        .unwrap();
-        assert!(said.contains("doesn't hold"), "{said}");
-        assert_eq!(linked(), build(&landed), "the landing takes the link");
-
-        // A slow gate's older commit, on the branch, still can't take it.
-        let said = publish(&home, &exe, &first, &repo, &repo, Some(&branch), &mut lines).unwrap();
-        assert!(said.contains("stays"), "{said}");
-        assert_eq!(linked(), build(&landed));
+        for onto in [None, Some(branch.as_str())] {
+            let e = publish(&home, &exe, &landed, &repo, &repo, onto, &mut lines)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains(&landed[..12]) && e.contains(&lost[..12]), "{e}");
+            assert_eq!(linked(), build(&lost));
+        }
+        // Back on the published line, the next commit takes the link.
+        run(&["reset", "-q", "--hard", &lost]);
+        run(&["commit", "-q", "--allow-empty", "-m", "three"]);
+        let next = run(&["rev-parse", "HEAD"]);
+        let said = publish(&home, &exe, &next, &repo, &repo, Some(&branch), &mut lines).unwrap();
+        assert!(said.contains("as "), "{said}");
+        assert_eq!(linked(), build(&next));
+        let log = published_log(&home);
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert_eq!(log[1]["replaced"], json!(lost));
+        assert_eq!(log[1]["commit"], json!(next));
+        assert_eq!(log_goes_forward(&log), Ok(()));
+        assert_eq!(builds_after(&home, &build(&lost)), Some(1));
+        // A log whose line replaced another than the one before goes back.
+        let mut bent = log.clone();
+        bent[1]["replaced"] = json!(first);
+        assert!(log_goes_forward(&bent).unwrap_err().contains(&first));
     }
 
     /// Issue 176: the builds published after one are counted by when each

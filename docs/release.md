@@ -72,6 +72,12 @@ The job doesn't run `gp model gate` itself: the gate scores a game's clips on it
 
 The cut and the build jobs stamp the version into the files `release.version` names: `crates/gp-cli/Cargo.toml` (gp-cli's own `version` line), gp-cli's entry in `Cargo.lock`, and the plugin's `plugin/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` once they are in the tree, so the plugin is always gp's version. No commit bumps a version before a release, and the run itself commits nothing.
 
+## Which line publishes gp
+
+One line publishes gp: the owner's `work` branch, pushed to `main`. A change is committed on `work`, its tests run, `gp self publish` publishes the build from that checkout, and `work` is pushed to `main`. The checkout in `$GP_HOME/work/release-main` is only for `just release` (the version stamp on main, below); nothing else lands or publishes there (issue 171: on 2026-12-05 the owner's `work` and the gate's landings in release-main published gp in turn, five builds in 21 minutes, none holding the one before).
+
+`gp self publish` refuses a commit that doesn't contain the published one, naming both, and so does every publish (`crates/gp-cli/src/publish.rs`). Each publish adds a line to `$GP_HOME/bin/published.jsonl` (the commit, the commit it replaced, when, and the branch), so "never backwards" is a check over that file. gp serve moves onto a new build only when it contains the commit the server runs, and `gp loop health` compares the published build, local main and `work` with origin/main, one line for gameprinter and one for the games repo, a PROBLEM on drift ([docs/loop.md](loop.md), "One line publishes gp").
+
 ## Main carries the released version
 
 Claude Code's plugin marketplace reads `plugin/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` from main, not from the release. If main kept the old version, `/plugin install gp@gameprinter` would install the previous release's plugin next to the new gp (this happened with 0.1.2, and 7e3f490c stamped it by hand). So after a run passes, `just release` runs `scripts/release/version-on-main.sh latest` (`just release-on-main LABEL` runs the same thing alone). The script works in a fresh worktree of origin/main. It runs `chant release stamp VERSION`, checks that only the four version files changed, commits "main carries VERSION", and pushes to main, trying a second time if main moved in between. A version with no GitHub release is refused, and if main already has the version nothing happens.

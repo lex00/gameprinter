@@ -185,6 +185,59 @@ pub(crate) fn move_failed_problem(rec: &Value, published: Option<&Path>) -> Opti
     ))
 }
 
+/// The commit of a published build's file (`gp-COMMIT`), None for a
+/// build that isn't one (a checkout's own).
+fn build_commit(build: &Path) -> Option<String> {
+    let real = fs::canonicalize(build).unwrap_or_else(|_| build.to_path_buf());
+    real.file_name()?
+        .to_str()?
+        .strip_prefix("gp-")
+        .filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_owned)
+}
+
+/// Why the server on build `own` doesn't move onto build `to`: `to`'s
+/// commit doesn't contain `own`'s, as `holds(own, to)` says (None when it
+/// can't tell, and then the move goes on). None when it may move, or
+/// either build is no published `gp-COMMIT` file.
+pub(crate) fn lacks_own_commit(
+    own: Option<&Path>,
+    to: &Path,
+    holds: impl Fn(&str, &str) -> Option<bool>,
+) -> Option<String> {
+    let old = build_commit(own?)?;
+    let new = build_commit(to)?;
+    if old == new || holds(&old, &new) != Some(false) {
+        return None;
+    }
+    Some(format!(
+        "the published {} is of {new}, which doesn't contain {old}, the commit this server runs: a publish of another line is no move forward",
+        to.display()
+    ))
+}
+
+/// Whether commit `new` contains `old`: by git in the checkout gp was
+/// built from, else by the publish log (crate::publish::log_file), where
+/// a later line holds an earlier one. None when neither can tell.
+fn commit_holds(home: &Path, old: &str, new: &str) -> Option<bool> {
+    if let Some(repo) = crate::repo::built().filter(|r| r.join(".git").exists()) {
+        let known = |c: &str| {
+            crate::gate::git(&repo, &["cat-file", "-e", &format!("{c}^{{commit}}")]).is_ok()
+        };
+        if known(old) && known(new) {
+            return Some(
+                crate::gate::git(&repo, &["merge-base", "--is-ancestor", old, new]).is_ok(),
+            );
+        }
+    }
+    let log = crate::publish::published_log(home);
+    let at = |c: &str| {
+        log.iter()
+            .rposition(|l| l["commit"].as_str().is_some_and(|x| x.starts_with(c)))
+    };
+    Some(at(old)? < at(new)? && crate::publish::log_goes_forward(&log).is_ok())
+}
+
 /// The arguments the new build is started with: this one's, without
 /// `--rom` (the set the page chose last is kept in the home) and with the
 /// port it listens on (a `--port 0` picked one).
@@ -265,8 +318,11 @@ fn still_at_work() -> Option<String> {
 pub(crate) fn start(ctx: Arc<Ctx>) {
     let home = ctx.paths.home.clone();
     let exe = std::env::current_exe().ok();
-    // The build this server runs, for a failed move's record.
-    let running = exe.clone();
+    // The build this server runs, its link followed now: one started as
+    // bin/gp would read as the newest build once the link moved.
+    let running = exe
+        .as_ref()
+        .map(|e| fs::canonicalize(e).unwrap_or_else(|_| e.clone()));
     let started_ms = gp_mcp::asks::now_ms();
     // The editor it serves, null when it isn't built (its start line says
     // so), which gp loop health calls a problem.
@@ -300,6 +356,16 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
             let Some((bin, _)) = now.clone().filter(|_| now != seen) else {
                 continue;
             };
+            // Never onto a build that lacks the commit this one runs: a
+            // publish of another line is no move forward (issue 171).
+            if let Some(why) = lacks_own_commit(running.as_deref(), &bin, |old, new| {
+                commit_holds(&home, old, new)
+            }) {
+                eprintln!("gp serve: staying on this build: {why}");
+                move_failed(&home, running.as_deref(), &bin, &why);
+                seen = now;
+                continue;
+            }
             if !DRAINING.swap(true, Ordering::SeqCst) {
                 eprintln!(
                     "gp serve: {} is published; moving onto it once nothing is at work",
@@ -454,6 +520,30 @@ mod tests {
         );
         moved_onto(home, Some(&new));
         assert!(!move_failed_file(home).is_file());
+    }
+
+    /// Issue 171: gp serve never moves onto a build that lacks the commit
+    /// it runs; one that holds it, the same commit, a checkout's build, or
+    /// one git can't place, it moves onto.
+    #[test]
+    fn serve_never_moves_onto_a_build_that_lacks_its_commit() {
+        let own = Path::new("/h/bin/gp-aaaaaaaaaaaa");
+        let to = Path::new("/h/bin/gp-bbbbbbbbbbbb");
+        let why = lacks_own_commit(Some(own), to, |_, _| Some(false)).expect("refused");
+        assert!(
+            why.contains("bbbbbbbbbbbb, which doesn't contain aaaaaaaaaaaa"),
+            "{why}"
+        );
+        assert_eq!(lacks_own_commit(Some(own), to, |_, _| Some(true)), None);
+        assert_eq!(lacks_own_commit(Some(own), to, |_, _| None), None);
+        assert_eq!(lacks_own_commit(Some(own), own, |_, _| Some(false)), None);
+        assert_eq!(
+            lacks_own_commit(Some(Path::new("/c/target/fastdev/gp")), to, |_, _| Some(
+                false
+            )),
+            None
+        );
+        assert_eq!(lacks_own_commit(None, to, |_, _| Some(false)), None);
     }
 
     #[test]
