@@ -2372,6 +2372,23 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     // The in-progress branch of gameprinter, and a landing on main while
     // it is set (crate::in_progress).
     let tool_repo = crate::repo::built().filter(|r| r.join(".git").exists());
+    // Each tools worker's branch holding commits main lacks: nothing
+    // merges one by itself since the tool gate went (issue 276), so the
+    // person's agent merges or drops it. A test's home has no checkout.
+    if crate::trouble::live_home(home)
+        && let Some(r) = tool_repo.as_deref()
+    {
+        let tools = crate::serve::runner::tools_checkout(r);
+        let at_work = |id: &str| {
+            workers
+                .iter()
+                .any(|w| w["step"]["id"] == json!(id) && gp_mcp::steps::holds(w))
+        };
+        let left = crate::trees::unmerged(&tools, at_work);
+        for l in crate::trees::unmerged_lines(&tools, &left) {
+            bad(&mut lines, &mut problems, l);
+        }
+    }
     match crate::in_progress::health_line(home, tool_repo.as_deref()) {
         Some(Ok(l)) => ok(&mut lines, l),
         Some(Err(l)) => bad(&mut lines, &mut problems, l),

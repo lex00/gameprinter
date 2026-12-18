@@ -121,6 +121,40 @@ pub(crate) fn words(gone: &[Value], dry_run: bool) -> Option<String> {
     })
 }
 
+/// The workers' branches in checkout `repo` that hold commits `main`
+/// lacks, with how many, by step id; a branch whose worker `at_work` says
+/// is still at work is left out. A commit main holds by another hash (a
+/// cherry-pick, a rebase) counts as merged (git cherry). Nothing merges a
+/// tools worker's branch into main by itself since the tool gate went
+/// (issue 202): the person's session does, so health names each.
+pub(crate) fn unmerged(repo: &Path, at_work: impl Fn(&str) -> bool) -> Vec<(String, usize)> {
+    branches(repo)
+        .into_iter()
+        .filter(|id| !at_work(id))
+        .filter_map(|id| {
+            let out = git(repo, &["cherry", "main", &branch_of(&id)]).ok()?;
+            let n = out.lines().filter(|l| l.starts_with('+')).count();
+            (n > 0).then_some((id, n))
+        })
+        .collect()
+}
+
+/// [`unmerged`] as gp loop health's lines, one a branch, each telling the
+/// person's agent to merge it into main or drop it.
+pub(crate) fn unmerged_lines(repo: &Path, branches: &[(String, usize)]) -> Vec<String> {
+    branches
+        .iter()
+        .map(|(id, n)| {
+            format!(
+                "{} in {} holds {n} commit(s) main lacks, and nothing merges it by itself: merge it into main (land it, with its tests) or drop it (git branch -D {})",
+                branch_of(id),
+                repo.display(),
+                branch_of(id)
+            )
+        })
+        .collect()
+}
+
 /// Past this many trees or branches that the cleaning should have removed
 /// already, gp loop health says PROBLEM. All the trees and branches left
 /// are no measure: a tree is kept some hours after its worker ended, so
@@ -299,5 +333,56 @@ mod tests {
             health_line(home, &[]).unwrap(),
             "3 worker tree(s) and 0 loop/ branch(es) left, 2 tree(s) and 0 branch(es) of them due to be cleaned"
         );
+    }
+
+    /// Issue 276: health names each worker branch holding commits main
+    /// lacks, with how many; a merged one, a cherry-picked one and one
+    /// whose worker is at work are not named.
+    #[test]
+    fn a_worker_branch_main_lacks_is_named_with_its_count() {
+        let t = tempfile::tempdir().unwrap();
+        let repo = t.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git_t(&repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("a.txt"), "a\n").unwrap();
+        git_t(&repo, &["add", "."]);
+        git_t(&repo, &["commit", "-qm", "a"]);
+        let ids = [
+            "saaaaaaaaaaaa",
+            "sbbbbbbbbbbbb",
+            "scccccccccccc",
+            "sdddddddddddd",
+        ];
+        for (i, id) in ids.iter().enumerate() {
+            assert!(step_id_ok(id), "{id}");
+            git_t(&repo, &["checkout", "-q", "-b", &branch_of(id), "main"]);
+            for k in 0..=i {
+                fs::write(repo.join(format!("{id}-{k}.txt")), "x\n").unwrap();
+                git_t(&repo, &["add", "."]);
+                git_t(&repo, &["commit", "-qm", &format!("{id} {k}")]);
+            }
+        }
+        git_t(&repo, &["checkout", "-q", "main"]);
+        // aaaaaa is merged, bbbbbb's two commits are cherry-picked.
+        git_t(&repo, &["merge", "-q", "--no-edit", &branch_of(ids[0])]);
+        git_t(&repo, &["cherry-pick", "main..loop/sbbbbbbbbbbbb"]);
+        let got = unmerged(&repo, |id| id == ids[3]);
+        assert_eq!(got, vec![(ids[2].to_owned(), 3)]);
+        let lines = unmerged_lines(&repo, &got);
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].starts_with("loop/scccccccccccc in "),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains("holds 3 commit(s) main lacks"),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].contains("merge it into main"), "{}", lines[0]);
+        assert!(lines[0].contains("or drop it"), "{}", lines[0]);
+        // At rest, the fourth is named too.
+        assert_eq!(unmerged(&repo, |_| false).len(), 2);
     }
 }
