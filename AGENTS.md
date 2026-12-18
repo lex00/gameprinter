@@ -8,9 +8,9 @@ gp reads a ROM the person owns, on their own machine, the way an emulator does. 
 
 ## Start of every session
 
-1. Call `next`: where the work stands and the next step.
-2. Run `gp loop health` through `gp_run` and fix each PROBLEM it names (gp serve running on the published build, the runner, disk, GitHub's checks).
-3. Read the skill for the work before you start it.
+Start every session: 1. call next for where the work stands and its next step; 2. run gp loop health through gp_run and fix each PROBLEM it names; 3. read the skill or guide for the work before you start it.
+
+The server's instructions, `/gp:port` and the porter's brief give the same three steps (`gp_mcp::server::START`). Health's problems are gp serve running on the published build, the runner, disk, GitHub's checks, and this session's gp mcp.
 
 ## Skills
 
