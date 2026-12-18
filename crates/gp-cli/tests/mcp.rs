@@ -119,7 +119,7 @@ fn connect_caps(cmd: Command, work: &Path, capabilities: Value) -> Client {
     assert!(
         init["result"]["instructions"]
             .as_str()
-            .is_some_and(|i| i.contains("call next at the start of every conversation")),
+            .is_some_and(|i| i.contains(gp_mcp::server::START)),
         "{init}"
     );
     c.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
@@ -288,7 +288,7 @@ fn an_agent_edits_previews_and_validates_moss_hop() {
     assert!(
         init["result"]["instructions"]
             .as_str()
-            .is_some_and(|i| i.contains("call next at the start of every conversation")),
+            .is_some_and(|i| i.contains(gp_mcp::server::START)),
         "{init}"
     );
     assert!(
@@ -925,7 +925,7 @@ fn connect(home: &Path, work: &Path, rom: &Path, lifted: &Path) -> Client {
     assert!(
         init["result"]["instructions"]
             .as_str()
-            .is_some_and(|i| i.contains("call next at the start of every conversation")),
+            .is_some_and(|i| i.contains(gp_mcp::server::START)),
         "{init}"
     );
     c.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
