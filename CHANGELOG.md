@@ -2,6 +2,22 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.22
+
+This release clears the ground before a port and its theme are rebuilt: the faults an audit found in paying, writing and publishing, the words that were no longer true, and one file for every ladder.
+
+Paying. `gp theme picture regenerate` and `gp theme picture edit` ask before they spend, as `gp theme pose make` does, and an agent's call waits for the person's yes. Two GENERATE presses on one pose pay once. Every image call picks a seed, sends it and keeps it on the candidate and the record, and a regenerate sends it again; a call taken up from the ledger after a cut-off keeps the seed it was sent with. Every call that returns a theme picture is snapped to the theme's palette and grid with its raw output kept: an element's call, a sub-cell, a sheet, a picture and a free call. `gp theme picture snap` snaps an earlier candidate from its kept raw output with no call. A yes that gp serve ran is never run again because a publish landed while it ran.
+
+Writing. A claim that could not be written is not reported as taken. The worktree sweep keeps a branch when git cannot answer. `gp theme migrate --write` no longer stops at version 2, and it rewrites a theme source's `enhance.json` to name the home as `$GP_HOME`. The home's shared files are written whole (a temp file, then a rename). A one-shot gp of a build older than the published one makes no new row, claim or card; gp serve, a gp mcp server and a worker are never refused. `gp theme pose keep` and the recipe fill make a commit in the games checkout and refuse a record the person has edited. A worker never commits or publishes in the release worktree. `gp clip play --write` saves no clip when its goal was not reached.
+
+The page. The page server refuses an address that reaches outside a run's folders. A report from play opens its workspace and closes with its own row. WHAT IS THIS? is on the screen page under gp serve. The page's own server answers its asks, steps and scoreboard, and `?review=LEVEL` reads a level by its name and says so when there is none. In full screen the touch pad stays on top. A theme's files are fetched as the game draws them, and the page says which themes play offline. The pending page keeps what the owner was shown with a verdict, shows the agent's note, folds a cell's earlier rounds, shows a fit and its faults and the other colour banks beside a candidate, and holds a refit of an approved pose as a round to approve or send back.
+
+Publishing. `gp page build` never clears its source folder, and each publish stages in a folder of its own. A reindex of a scratch registry (a plain folder) writes no published record in the home. The page check that needs no ROM runs on a page from `gp page build` too.
+
+The agent's path. Every ladder's steps are data in one file (`gp_mcp::ladders`), and `gp progress --next`, the hints, the host steps and the page read it. The first line of `next` and the server's instructions send an ask about a picture to the pending page. Scenes are a step of the port ladder's Mechanics stage. `gp capture` reads gp serve's address from `serve.json`. Mechanic approve cards have a kind of their own and do not hold the stop hook.
+
+Truth. The scoreboard, `next`, a worker's done and `gp loop health` read clip scores from gp serve's background store; nothing reads the old gate's `status.json`. `gp loop health` reads the release worktree and names each worker branch main lacks. Six more readers refuse a record of a newer format. The old tool gate's and train's card kinds, `RunHeld`, the lock-wait record and other code with no caller are gone. A check holds that gp's code, tests and scripts name no ported game or theme (`scripts/check/no-game-names.py`), and another that every template's model is in canonical form. The docs and the site say what the code does.
+
 ## gp 0.1.21
 
 One fix from the page walk, so this release holds the whole of the two epics (issues 170 and 275).
