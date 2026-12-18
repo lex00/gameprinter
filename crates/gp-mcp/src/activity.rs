@@ -187,6 +187,7 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("publish", "Published", "publishing"),
     ("put", "Put", "putting"),
     ("read", "Read", "reading"),
+    ("recheck", "Rechecked", "rechecking"),
     ("refine", "Refined", "refining"),
     ("run", "Ran", "running"),
     ("save", "Saved", "saving"),
