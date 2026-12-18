@@ -69,6 +69,9 @@ const PROSE: &[&str] = &[
     "a", "an", "and", "as", "at", "binary", "by", "command", "commands", "does", "for", "from",
     "has", "in", "is", "it", "its", "needs", "reads", "takes", "writes", "itself", "of", "on",
     "or", "runs", "serving", "that", "the", "this", "to", "with", "server", "plugin",
+    // "the page this gp carries", "how gp snapped it", "gp pastes the
+    // result back" (#182).
+    "carries", "snapped", "pastes",
 ];
 
 /// A word as a command's: without the quotes and brackets around it, the
