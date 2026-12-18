@@ -1,0 +1,29 @@
+#!/bin/bash
+# Refuses a loop worker's commit in the release worktree,
+# $GP_HOME/work/release-main (GitHub issue 270): that worktree is kept for
+# `just release` alone, and a worker commits in its own worktree, on its
+# own branch. A loop worker is told by GP_WORKER or GP_STEP, set and not
+# empty or 0; a person's commit there goes on. .githooks/pre-commit runs
+# this first; gp self publish refuses a worker's publish there the same way
+# (crates/gp-cli/src/release_tree.rs).
+#   .githooks/release-tree-guard
+# Exit codes: 0 the commit may go on, 1 refused.
+set -uo pipefail
+
+worker=""
+for v in "${GP_WORKER:-}" "${GP_STEP:-}"; do
+  if [ -n "$v" ] && [ "$v" != 0 ]; then
+    worker="$v"
+    break
+  fi
+done
+[ -n "$worker" ] || exit 0
+
+release="$(CDPATH='' cd -- "${GP_HOME:-$HOME/.gameprinter}/work/release-main" 2>/dev/null && pwd -P)" || exit 0
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+here="$(CDPATH='' cd -- "$root" 2>/dev/null && pwd -P)" || exit 0
+if [ "$here" = "$release" ]; then
+  echo "release-tree-guard: refused: $worker is a loop worker, and $here is the release worktree, kept for \`just release\` alone. Commit in your own worktree, on your own branch (GitHub issue 270)." >&2
+  exit 1
+fi
+exit 0

@@ -1126,9 +1126,11 @@ pub(crate) fn approved_json(home: &Path) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// The agent repo: `GP_AGENT_REPO`, else the gameprinter checkout.
+/// The agent repo: `GP_AGENT_REPO`, else the gameprinter checkout; never
+/// the release worktree (crate::release_tree).
 pub(crate) fn agent_repo(ctx: &Ctx) -> PathBuf {
-    std::env::var_os("GP_AGENT_REPO").map_or_else(|| ctx.repo.clone(), PathBuf::from)
+    let repo = std::env::var_os("GP_AGENT_REPO").map_or_else(|| ctx.repo.clone(), PathBuf::from);
+    crate::release_tree::away(&ctx.paths.home, &repo)
 }
 
 /// Whether a commit or ref is on main in `repo`: an ancestor of main, or

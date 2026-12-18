@@ -23,6 +23,9 @@
 max_bytes=1048576
 root="$(git rev-parse --show-toplevel)"
 hooks="$(CDPATH='' cd -- "$(dirname -- "$0")" >/dev/null && pwd)"
+
+# A loop worker never commits in the release worktree (GitHub issue 270).
+"$hooks/release-tree-guard" || exit 1
 allowlist="$root/.githooks/binary-allowlist"
 
 allowed_binary() {

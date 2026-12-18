@@ -3009,8 +3009,9 @@ fn setup_of(ctx: &Ctx) -> Option<Setup> {
     Some(Setup {
         home: ctx.paths.home.clone(),
         games: ctx.games.clone(),
-        repo: cs.repo.clone(),
-        tools: ctx.repo.clone(),
+        // Never the release worktree (crate::release_tree).
+        repo: crate::release_tree::away(&ctx.paths.home, &cs.repo),
+        tools: crate::release_tree::away(&ctx.paths.home, &ctx.repo),
         gp: loop_gp(&ctx.paths.home),
         argv,
         program,
@@ -4437,6 +4438,28 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
         }
         None => setup,
     };
+    // The release worktree is never a worker's checkout, whatever gp
+    // serve's own checkout is (crate::release_tree, GitHub issue 270).
+    let away;
+    let setup = if [&setup.repo, &setup.tools]
+        .iter()
+        .any(|r| crate::release_tree::holds(&setup.home, r))
+    {
+        away = Setup {
+            repo: crate::release_tree::away(&setup.home, &setup.repo),
+            tools: crate::release_tree::away(&setup.home, &setup.tools),
+            ..setup.clone()
+        };
+        &away
+    } else {
+        setup
+    };
+    if crate::release_tree::holds(&setup.home, &setup.repo) {
+        bail!(
+            "{} is the release worktree, kept for `just release` alone, and git names no other checkout to make a worktree of",
+            setup.repo.display()
+        );
+    }
     let in_games = in_games(&step);
     let (wt, branch, fresh) = worktree(setup, &id, in_games)?;
     rec["worktree"] = json!(wt);
@@ -6346,6 +6369,17 @@ mod tests {
 
     /// A temp home, games folder and repo with main, and a stand-in agent
     /// command: `sh SCRIPT`. Never Claude.
+    fn git_in_out(dir: &Path, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}: {o:?}");
+        String::from_utf8_lossy(&o.stdout).trim().to_owned()
+    }
+
     fn rig(t: &Path, script: &str) -> Setup {
         let repo = t.join("repo");
         fs::create_dir_all(&repo).unwrap();
@@ -7330,6 +7364,62 @@ mod tests {
         assert_eq!(r["last"], "all done");
         assert!(r["pid"].is_null());
         assert!(!loop_state::holds(&r));
+    }
+
+    /// A worker started while the release worktree exists, with gp
+    /// serve's checkout that worktree, works in its own tree on its own
+    /// branch: its tree is made from the person's checkout, its gp mcp
+    /// reads that, and the release worktree's main doesn't move (GitHub
+    /// issue 270).
+    #[test]
+    fn a_worker_never_takes_the_release_worktree_as_its_checkout() {
+        let t = tempfile::tempdir().unwrap();
+        let out = t.path().join("seen");
+        let mut setup = rig(
+            t.path(),
+            &format!(
+                "echo \"$(pwd -P) $(git rev-parse --abbrev-ref HEAD)\" > {o}\necho x > c.txt\ngit add c.txt\ngit -c user.name=t -c user.email=t@t commit -qm c\n",
+                o = out.display()
+            ),
+        );
+        let person = setup.repo.clone();
+        git_in(&person, &["checkout", "-q", "-b", "work"]);
+        let release = crate::release_tree::dir(&setup.home);
+        fs::create_dir_all(release.parent().unwrap()).unwrap();
+        git_in(
+            &person,
+            &["worktree", "add", "-q", &release.to_string_lossy(), "main"],
+        );
+        let main_before = git_in_out(&release, &["rev-parse", "HEAD"]);
+        setup.repo = release.clone();
+        setup.tools = release.clone();
+        let id = "s0000000000e3";
+        let mut step = s(id, "agent", &[]);
+        step["repo"] = json!("tools");
+        spawn(setup.clone(), step).join().unwrap();
+        let wt = loop_state::loop_dir(&setup.home).join("trees").join(id);
+        let seen = fs::read_to_string(&out).unwrap();
+        assert_eq!(
+            seen,
+            format!("{} loop/{id}\n", wt.canonicalize().unwrap().display()),
+            "it works in its own tree, on its own branch"
+        );
+        assert_eq!(git_in_out(&release, &["rev-parse", "HEAD"]), main_before);
+        assert_eq!(git_in_out(&release, &["status", "--porcelain"]), "");
+        let mcp = fs::read_to_string(files_dir(&setup.home, id).join("mcp.json")).unwrap();
+        let mcp: Value = serde_json::from_str(&mcp).unwrap();
+        let args = mcp["mcpServers"]["gp"]["args"].as_array().unwrap().clone();
+        let repo_arg = args
+            .iter()
+            .position(|a| a == "--repo")
+            .map(|i| PathBuf::from(args[i + 1].as_str().unwrap()))
+            .unwrap();
+        assert_eq!(
+            repo_arg.canonicalize().unwrap(),
+            person.canonicalize().unwrap(),
+            "its gp mcp reads the person's checkout"
+        );
+        assert_eq!(git_in_out(&wt, &["log", "-1", "--format=%s"]), "c");
     }
 
     #[test]

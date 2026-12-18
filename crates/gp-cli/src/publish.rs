@@ -167,6 +167,9 @@ fn commit_of(real: &Path) -> Option<String> {
 fn self_publish(paths: &Paths) -> Result<Outcome> {
     let cwd = std::env::current_dir()?;
     let top = PathBuf::from(git(&cwd, &["rev-parse", "--show-toplevel"])?);
+    // A loop worker never publishes from the release worktree (GitHub
+    // issue 270).
+    crate::release_tree::refuse_worker(&paths.home, &top, "publish")?;
     if !git(&top, &["status", "--porcelain"])?.is_empty() {
         bail!(
             "{} has uncommitted changes, so a build of it has no commit to be named by",

@@ -155,6 +155,7 @@ mod registry_host;
 mod registry_recheck;
 mod registry_send;
 mod registry_submit;
+mod release_tree;
 mod replay;
 mod repo;
 #[cfg(test)]
