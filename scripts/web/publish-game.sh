@@ -49,8 +49,10 @@
 #
 # The checks and their results go in the game's published record,
 # $GP_HOME/work/published/GAME.json (which the reindex writes), under
-# "checks". When a check fails the last lines name the gp registry yank
-# command that withdraws the version.
+# "checks". A plain folder TARGET is a scratch registry: neither the
+# reindex nor this script writes a record for it, so the home's records
+# stay as they were. When a check fails the last lines name the gp
+# registry yank command that withdraws the version.
 #
 # Exit codes: 0 published and every check passed; 1 published and a check
 # failed (the yank line is printed); 2 nothing published, or the publish or
@@ -246,9 +248,14 @@ else
   record "live page check" skipped "" "$target isn't the page's registry ($address)"
 fi
 
-# The published record carries the checks and their results.
+# The published record carries the checks and their results; a scratch
+# registry (a plain folder) has none.
 game_id="${name##*/}"
 published="$home/work/published/$game_id.json"
+case "$target" in
+  git:*|s3://*|https://*) ;;
+  *) published="$logs/checks.json"; say "no published record: $target is a folder on this computer, a scratch registry" ;;
+esac
 mkdir -p "$(dirname "$published")"
 python3 -I - "$published" "$checks" "$name" "$version" "$target" <<'PY'
 import datetime, json, os, sys
@@ -275,5 +282,9 @@ if [ "$failed" = 1 ]; then
   say "the version is live; to withdraw it: $gp registry yank $target $name@$version --severity security --reason \"a check after its publish failed\"" >&2
   exit 1
 fi
+if [ "$published" = "$logs/checks.json" ]; then
+  say "checked $name $version: every check passed"
+else
+  say "checked $name $version: every check passed (the published record $published lists them)"
+fi
 rm -rf "$logs"
-say "checked $name $version: every check passed (the published record $published lists them)"

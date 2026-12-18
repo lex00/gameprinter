@@ -1669,8 +1669,9 @@ pub fn reindex_cmd(
 
 /// `gp registry reindex`: [`reindex_cmd`], then the published record of
 /// each game version it newly listed (`added_games`), unless it was a dry
-/// run: `home`/work/published/GAME.json with the version, the registry and
-/// the link that plays it on `page` ([`write_published`]). This is the one
+/// run or the registry is a scratch one ([`online`]):
+/// `home`/work/published/GAME.json with the version, the registry and the
+/// link that plays it on `page` ([`write_published`]). This is the one
 /// place that knows both that the publish happened (the version is in the
 /// registry, or the reindex couldn't list it) and that the page now offers
 /// it (the list files name it).
@@ -1684,6 +1685,18 @@ pub fn reindex_recording(
 ) -> Result<Outcome> {
     let mut o = reindex_cmd(target, list, key, how)?;
     if how.dry_run {
+        return Ok(o);
+    }
+    if !online(target) {
+        if o.json["added_games"]
+            .as_array()
+            .is_some_and(|g| !g.is_empty())
+        {
+            o.text.push_str(&format!(
+                "\nno published record: {target} is a folder on this computer, a scratch registry; a record is written for a registry others read (git:PATH, s3:// or https://)"
+            ));
+        }
+        o.json["published_records"] = json!([]);
         return Ok(o);
     }
     let games: Vec<(String, String)> = o.json["added_games"]
@@ -1715,6 +1728,14 @@ pub fn reindex_recording(
     }
     o.json["published_records"] = json!(records);
     Ok(o)
+}
+
+/// Whether a registry target is one others read: a git checkout that is
+/// pushed (git:PATH), a bucket or an https address. A plain folder is a
+/// scratch registry (a test's, a page check's copy), whose reindex leaves
+/// the home's published records alone.
+pub(crate) fn online(target: &str) -> bool {
+    Repo::at(target).is_some() || target.starts_with("s3://") || target.starts_with("https://")
 }
 
 /// Writes a game's published record, `home`/work/published/GAME.json (GAME
@@ -3392,6 +3413,31 @@ mod command_tests {
         let (d, spec) = scratch();
         let home = d.path().join("home");
         put(&spec, &["own/game@1.0.0", "own/night@0.9.0"]);
+        // A registry others read: a git checkout (git:PATH).
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .arg("-C")
+                .arg(&spec)
+                .args([
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                ])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        let commit_all = || {
+            git(&["add", "-A"]);
+            git(&["commit", "-qm", "made up"]);
+        };
+        commit_all();
+        let target = format!("git:{spec}");
         let given = ["own/game@1.0.0", "own/night@0.9.0"].map(String::from);
         // A dry run writes nothing.
         let dry = Writing {
@@ -3399,7 +3445,7 @@ mod command_tests {
             no_push: false,
         };
         reindex_recording(
-            &spec,
+            &target,
             (&given, true, &[]),
             None,
             dry,
@@ -3409,7 +3455,7 @@ mod command_tests {
         .unwrap();
         assert!(!home.join("work/published").exists());
         let o = reindex_recording(
-            &spec,
+            &target,
             (&given, true, &[]),
             None,
             Writing::default(),
@@ -3422,7 +3468,7 @@ mod command_tests {
         let r: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(r["name"], "own/game");
         assert_eq!(r["version"], "1.0.0");
-        assert_eq!(r["registry"], json!(spec));
+        assert_eq!(r["registry"], json!(target));
         assert_eq!(r["link"], "https://page.example.org/p?g=own/game");
         assert!(!home.join("work/published/night.json").exists());
         assert!(
@@ -3440,7 +3486,7 @@ mod command_tests {
         // no page writes a record without a link and says so.
         fs::remove_file(&file).unwrap();
         reindex_recording(
-            &spec,
+            &target,
             (&[], true, &[]),
             None,
             Writing::default(),
@@ -3450,8 +3496,9 @@ mod command_tests {
         .unwrap();
         assert!(!file.exists());
         put(&spec, &["own/game@1.0.1"]);
+        commit_all();
         let o = reindex_recording(
-            &spec,
+            &target,
             (&["own/game@1.0.1".to_owned()], true, &[]),
             None,
             Writing::default(),
@@ -3461,6 +3508,38 @@ mod command_tests {
         .unwrap();
         assert!(o.text.contains("has no link"), "{}", o.text);
         assert_eq!(crate::next::published_link(&home, "game"), None);
+    }
+
+    /// #276: a reindex of a scratch registry (a plain folder, as the page
+    /// check's test-registry.sh makes) writes nothing under the home's
+    /// work/published, so the home's records stay as they were.
+    #[test]
+    fn a_scratch_registrys_reindex_leaves_the_homes_records_alone() {
+        let (d, spec) = scratch();
+        let home = d.path().join("home");
+        let records = home.join("work/published");
+        fs::create_dir_all(&records).unwrap();
+        let real =
+            "{\"name\": \"own/game\", \"version\": \"0.9.0\", \"registry\": \"git:/elsewhere\"}\n";
+        fs::write(records.join("game.json"), real).unwrap();
+        put(&spec, &["own/game@1.0.0", "own/night@0.9.0"]);
+        let given = ["own/game@1.0.0"].map(String::from);
+        let o = reindex_recording(
+            &spec,
+            (&given, true, &[]),
+            None,
+            Writing::default(),
+            Some("https://page.example.org/"),
+            &home,
+        )
+        .unwrap();
+        assert!(o.text.contains("no published record"), "{}", o.text);
+        assert_eq!(o.json["published_records"], json!([]));
+        assert_eq!(fs::read_to_string(records.join("game.json")).unwrap(), real);
+        assert_eq!(fs::read_dir(&records).unwrap().count(), 1);
+        assert!(listed_now(&spec).contains(&"own/game@1.0.0".to_owned()));
+        assert!(online("git:/x") && online("s3://b") && online("https://r.example.org"));
+        assert!(!online(&spec) && !online("http://127.0.0.1:1/r"));
     }
 
     fn listed_now(spec: &str) -> Vec<String> {
