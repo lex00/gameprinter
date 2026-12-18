@@ -427,6 +427,9 @@ pub(crate) fn run_on(
     let mut failed = false;
     // The pictures of the poses approved now that their fits did not write.
     let mut not_written = 0usize;
+    // The approvals entered whose verdict line was not written: the call
+    // exits non-zero for them, the approvals standing.
+    let mut verdicts_lost = 0usize;
     for p in &picks {
         let mut row = json!({"cell": p.cell, "sha256": p.sha256, "round": p.round});
         let sha = pose::sha12(&p.sha256);
@@ -439,6 +442,18 @@ pub(crate) fn run_on(
                 "  {}  {sha}  approved with this picture already, left as it is\n",
                 p.cell
             ));
+            // A verdict given for it is not kept again: said, so the
+            // owner's word is not taken as written (GitHub issue 247).
+            if shown
+                .as_ref()
+                .is_some_and(|s| s.iter().any(|s| s.cell == p.cell))
+            {
+                row["verdict"] = json!("not written: approved already");
+                text.push_str(&format!(
+                    "  {}  {sha}  no verdict line was written: the approval it would keep was entered before\n",
+                    p.cell
+                ));
+            }
         } else {
             match approver.approve(&p.cell, &p.sha256) {
                 Err(e) => {
@@ -478,9 +493,10 @@ pub(crate) fn run_on(
                         match crate::theme_verdicts::append_shown(run, &line, &seen) {
                             Ok(()) => row["shown"] = json!(seen),
                             Err(e) => {
+                                verdicts_lost += 1;
                                 row["verdict_error"] = json!(format!("{e:#}"));
                                 text.push_str(&format!(
-                                    "  {}  {sha}  its verdict line was not kept: {e:#}\n",
+                                    "  {}  {sha}  the approval stands, but its verdict line was not written: {e:#}\n",
                                     p.cell
                                 ));
                             }
@@ -566,6 +582,19 @@ pub(crate) fn run_on(
             if not_written == 1 { "it" } else { "them" },
         ));
     }
+    if verdicts_lost > 0 {
+        json["verdicts_not_written"] = json!(verdicts_lost);
+        text.push_str(&format!(
+            "error: {verdicts_lost} approval{} above stand{}, but {} verdict line{} not written: write {} again with gp theme pending say --approved\n",
+            if verdicts_lost == 1 { "" } else { "s" },
+            if verdicts_lost == 1 { "s" } else { "" },
+            if verdicts_lost == 1 { "its" } else { "their" },
+            if verdicts_lost == 1 { " was" } else { "s were" },
+            if verdicts_lost == 1 { "it" } else { "them" },
+        ));
+    }
+    // Exit 1 when a verdict line was lost, whatever else went well.
+    let done = u8::from(verdicts_lost > 0);
     match patches.as_slice() {
         [] => text.push_str("No patch for the games checkout came back.\n"),
         [one] => text.push_str(&format!(
@@ -595,7 +624,7 @@ pub(crate) fn run_on(
         return Outcome {
             json,
             text,
-            exit: 0,
+            exit: done,
         };
     };
     let at = root.display().to_string();
@@ -614,7 +643,7 @@ pub(crate) fn run_on(
         return Outcome {
             json,
             text,
-            exit: 0,
+            exit: done,
         };
     }
     match land(root, &patches, a.commit) {
@@ -627,7 +656,7 @@ pub(crate) fn run_on(
             Outcome {
                 json,
                 text,
-                exit: 0,
+                exit: done,
             }
         }
         Err(e) => {
@@ -1201,6 +1230,48 @@ mod tests {
         // A reader that knows no `shown` reads the line all the same.
         assert_eq!(crate::theme_verdicts::read(&run), vec![v.clone()]);
         assert_eq!(o.json["approved"][0]["shown"]["round"], 3);
+    }
+
+    /// GitHub issue 247: a verdict for a pose approved with that picture
+    /// already writes no line, and says so; a verdict line that can't be
+    /// written leaves the approval standing, says so, and exits non-zero.
+    #[test]
+    fn a_verdict_not_written_is_said_and_a_lost_one_exits_non_zero() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, shas) = made_up(d.path());
+        let serve = StandIn::new(&run);
+        let t = targets(&["Y01"]);
+        let now = targets(&[&format!("Y01={}", &shas[2][..8])]);
+        let a = Approve {
+            verdicts: &now,
+            ..ask(&t)
+        };
+        // The verdicts file can't be written: a folder in its place.
+        let file = crate::theme_verdicts::path(&run);
+        std::fs::create_dir_all(&file).unwrap();
+        let o = run_on(&run, &a, Some(&serve), None);
+        assert_eq!(o.exit, 1, "{}", o.text);
+        assert!(
+            o.text
+                .contains("the approval stands, but its verdict line was not written"),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.json["approved"][0]["state"], "approved");
+        assert_eq!(o.json["verdicts_not_written"], 1);
+        assert_eq!(serve.asked.borrow().len(), 1, "approved all the same");
+        // Approved already: no line, said.
+        std::fs::remove_dir_all(&file).unwrap();
+        let o = run_on(&run, &a, Some(&serve), None);
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert!(
+            o.text.contains(
+                "no verdict line was written: the approval it would keep was entered before"
+            ),
+            "{}",
+            o.text
+        );
+        assert!(!file.exists());
     }
 
     #[test]
