@@ -1022,9 +1022,17 @@ pub fn enhance_args(run: &Path) -> Result<crate::theme_generate::GenerateArgs, S
             run.display()
         )
     })?;
-    serde_json::from_str(&t)
-        .map(|a| crate::theme_generate::in_linked_folders(run, a))
-        .map_err(|e| format!("{}: {e}", f.display()))
+    let a: crate::theme_generate::GenerateArgs =
+        serde_json::from_str(&t).map_err(|e| format!("{}: {e}", f.display()))?;
+    // A theme source's options name their paths from the source (GitHub
+    // issue 276); one written before names them whole, and is read as is.
+    let a = match crate::theme_generate::args_source(&f) {
+        Some(src) => {
+            crate::theme_generate::args_paths(a, &|p| crate::theme_generate::from_base(&src, p))
+        }
+        None => a,
+    };
+    Ok(crate::theme_generate::in_linked_folders(run, a))
 }
 
 /// Every record of the run folder `run`, by its file's name.

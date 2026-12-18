@@ -474,8 +474,111 @@ fn keep_enhance_args(a: &GenerateArgs, tdir: &Path, run: &Path, sheets: &Path) -
     if let Some(d) = f.parent() {
         fs::create_dir_all(d)?;
     }
+    // In a theme's source the paths are written from the source, so the
+    // file holds no one machine's folders (GitHub issue 276).
+    if let Some(src) = args_source(&f) {
+        let src = whole(&src);
+        k = args_paths(k, &|p| relative_to(&src, &whole(p)));
+    }
     fs::write(&f, serde_json::to_string_pretty(&k)?)?;
     Ok(())
+}
+
+/// The theme's source folder an enhance run's kept options are in
+/// (THEME-src of THEME-src/pose-run/poses/enhance.json), or None for a
+/// run folder in the home, whose options stay whole paths.
+pub(crate) fn args_source(f: &Path) -> Option<PathBuf> {
+    let run = f.parent()?.parent()?;
+    let src = run.parent()?;
+    (run.file_name()? == "pose-run" && src.file_name()?.to_str()?.ends_with("-src"))
+        .then(|| src.to_path_buf())
+}
+
+/// `a` with each path it names (and each FILE of a TAG=FILE) put through
+/// `to`.
+pub(crate) fn args_paths(mut a: GenerateArgs, to: &dyn Fn(&Path) -> PathBuf) -> GenerateArgs {
+    let one = |p: &mut PathBuf| *p = to(p);
+    let opt = |p: &mut Option<PathBuf>| {
+        if let Some(p) = p.as_mut() {
+            *p = to(p);
+        }
+    };
+    one(&mut a.game);
+    for p in [
+        &mut a.prompt,
+        &mut a.pieces,
+        &mut a.sheet,
+        &mut a.theme,
+        &mut a.sheets,
+        &mut a.run,
+        &mut a.rom,
+    ] {
+        opt(p);
+    }
+    // Only a FILE that is a path: `piece:ID` and `SCREEN@X,Y,W,H` stay.
+    for list in [
+        &mut a.with,
+        &mut a.shape,
+        &mut a.character,
+        &mut a.face,
+        &mut a.swap,
+    ] {
+        for kv in list.iter_mut() {
+            if let Some((tag, file)) = kv.split_once('=')
+                && (file.contains('/') || file.contains('\\'))
+                && !file.starts_with("piece:")
+            {
+                *kv = format!("{tag}={}", to(Path::new(file)).display());
+            }
+        }
+    }
+    a
+}
+
+/// `p` from `base`, with `..` where it lies outside it; `p` itself when
+/// it is relative already or shares no root with `base`.
+pub(crate) fn relative_to(base: &Path, p: &Path) -> PathBuf {
+    use std::path::Component;
+    if !p.is_absolute() {
+        return p.to_owned();
+    }
+    let b: Vec<Component> = base.components().collect();
+    let q: Vec<Component> = p.components().collect();
+    let same = b.iter().zip(&q).take_while(|(x, y)| x == y).count();
+    // Only the root in common: another drive, nothing to walk from.
+    if same <= 1 {
+        return p.to_owned();
+    }
+    // `./` before a path inside `base`, so a TAG=FILE reads as a path.
+    let mut out = PathBuf::from(if same == b.len() { "." } else { "" });
+    for _ in same..b.len() {
+        out.push("..");
+    }
+    for c in &q[same..] {
+        out.push(c);
+    }
+    out
+}
+
+/// `p` read from `base`: a relative path joined to it and its `..` and `.`
+/// taken out by their words, an absolute one (a file written before the
+/// paths were relative) as it is.
+pub(crate) fn from_base(base: &Path, p: &Path) -> PathBuf {
+    use std::path::Component;
+    if p.is_absolute() {
+        return p.to_owned();
+    }
+    let mut out = PathBuf::new();
+    for c in base.join(p).components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// What the pose editor shows of a frame enhance_calls made: its piece at
@@ -8502,5 +8605,102 @@ mod tests {
             pixels(&big.outline),
             "e61cd4670a6c35acef22a0e75a7f42cfb4c5c040ef69dea36171474d2e355c77"
         );
+    }
+
+    /// A theme source laid out in a temp folder (GAME/themes/THEME-src
+    /// with its pose run, the game's folder and a home beside it), and
+    /// enhance options naming them whole, as a run keeps them.
+    fn source_args(d: &Path) -> (PathBuf, PathBuf, GenerateArgs) {
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            a: GenerateArgs,
+        }
+        let d = fs::canonicalize(d).unwrap();
+        let game = d.join("games/agame");
+        let src = game.join("themes/alook-src");
+        let run = src.join("pose-run");
+        let home = d.join("home/work/theme-runs/agame/alook");
+        for f in [
+            run.join("poses"),
+            game.join("themes/alook/theme"),
+            home.join("sheets"),
+        ] {
+            fs::create_dir_all(f).unwrap();
+        }
+        fs::write(src.join("face.png"), b"face").unwrap();
+        let mut a = <Cli as clap::Parser>::parse_from([
+            "gp",
+            game.to_str().unwrap(),
+            "--style",
+            "paper",
+            "--enhance",
+        ])
+        .a;
+        a.theme = Some(game.join("themes/alook"));
+        a.face = vec![
+            format!("face={}", src.join("face.png").display()),
+            "orig=piece:hero".to_owned(),
+        ];
+        (run, home, a)
+    }
+
+    /// GitHub issue 276: the options a theme's source keeps
+    /// (THEME-src/pose-run/poses/enhance.json) name their paths from the
+    /// source, with no machine's folders in them; a home's run keeps them
+    /// whole.
+    #[test]
+    fn a_sources_enhance_options_are_written_from_the_source() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, home, a) = source_args(d.path());
+        keep_enhance_args(&a, &a.game, &run, &home.join("sheets")).unwrap();
+        let f = run.join("poses/enhance.json");
+        let text = fs::read_to_string(&f).unwrap();
+        let top = fs::canonicalize(d.path()).unwrap();
+        assert!(!text.contains(&*top.to_string_lossy()), "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["game"], "../..");
+        assert_eq!(v["theme"], "../alook");
+        assert_eq!(v["run"], "./pose-run");
+        assert_eq!(
+            v["sheets"],
+            "../../../../home/work/theme-runs/agame/alook/sheets"
+        );
+        assert_eq!(v["face"], json!(["face=./face.png", "orig=piece:hero"]));
+        // Read back whole, from where the source is.
+        let back = crate::theme_pose_editor::enhance_args(&run).unwrap();
+        assert_eq!(back.game, a.game);
+        assert_eq!(back.theme, a.theme);
+        assert_eq!(back.run.as_deref(), Some(run.as_path()));
+        assert_eq!(back.sheets, Some(home.join("sheets")));
+        assert_eq!(back.face, a.face);
+
+        // A run in the home keeps them whole, as before.
+        keep_enhance_args(&a, &a.game, &home, &home.join("sheets")).unwrap();
+        let v: Value =
+            serde_json::from_str(&fs::read_to_string(home.join("poses/enhance.json")).unwrap())
+                .unwrap();
+        assert_eq!(v["game"], json!(a.game));
+    }
+
+    /// GitHub issue 276: a source's options written before, with whole
+    /// paths, are read as they are.
+    #[test]
+    fn a_sources_enhance_options_with_whole_paths_are_read_as_they_are() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, home, mut a) = source_args(d.path());
+        a.run = Some(home.clone());
+        a.sheets = Some(home.join("sheets"));
+        fs::write(
+            run.join("poses/enhance.json"),
+            serde_json::to_string_pretty(&a).unwrap(),
+        )
+        .unwrap();
+        let back = crate::theme_pose_editor::enhance_args(&run).unwrap();
+        assert_eq!(back.game, a.game);
+        assert_eq!(back.theme, a.theme);
+        assert_eq!(back.run, Some(home.clone()));
+        assert_eq!(back.sheets, Some(home.join("sheets")));
+        assert_eq!(back.face, a.face);
     }
 }
