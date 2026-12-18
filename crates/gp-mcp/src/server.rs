@@ -182,7 +182,10 @@ pub struct Server {
 }
 
 impl Server {
+    /// The server; this process is a gp mcp server from now on, whose
+    /// writes the build guard never refuses (crate::build_guard).
     pub fn new(config: Config, version: &str) -> Self {
+        crate::build_guard::long_lived();
         Self {
             config: Arc::new(config),
             version: version.into(),
@@ -517,6 +520,8 @@ mod form_tests {
             worker_games: None,
         };
         let caps = Server::new(config, "0").get_info();
+        // A gp mcp server is never refused by the build guard (issue 276).
+        assert!(crate::build_guard::is_long_lived());
         let caps = serde_json::to_value(caps).unwrap();
         assert!(caps["capabilities"]["prompts"].is_object(), "{caps}");
         assert!(caps["capabilities"]["resources"].is_object(), "{caps}");

@@ -80,16 +80,15 @@ pub(crate) fn update_queue<R>(
     f: &Path,
     change: impl FnOnce(&mut Vec<Value>) -> Result<R>,
 ) -> Result<R> {
-    // A gp older than the published one changes no home's quest log
-    // (gp_mcp::build_guard): the home is the folder over `mechanics/`.
-    if let Some(home) = f
+    // A one-shot gp older than the published one adds no row to a home's
+    // quest log (gp_mcp::build_guard); it changes the rows there. The home
+    // is the folder over `mechanics/`.
+    let home = f
         .parent()
         .and_then(Path::parent)
         .filter(|m| m.file_name().is_some_and(|n| n == "mechanics"))
         .and_then(Path::parent)
-    {
-        gp_mcp::build_guard::check(home).map_err(anyhow::Error::msg)?;
-    }
+        .map(Path::to_path_buf);
     if let Some(d) = f.parent() {
         fs::create_dir_all(d)?;
     }
@@ -113,6 +112,13 @@ pub(crate) fn update_queue<R>(
         let old = try_read_queue(f)?;
         let mut q = old.clone();
         let r = change(&mut q)?;
+        if let Some(home) = &home
+            && q.iter().any(|r| {
+                !r["mechanic"].is_null() && !old.iter().any(|o| o["mechanic"] == r["mechanic"])
+            })
+        {
+            gp_mcp::build_guard::check(home).map_err(anyhow::Error::msg)?;
+        }
         if q != old {
             write_rows(f, &old, &q)?;
         }

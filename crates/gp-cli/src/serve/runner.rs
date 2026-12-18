@@ -692,7 +692,11 @@ fn run_yeses(ctx: &Arc<Ctx>) {
             if let Some(how) = lands_as_commit(&a, &games) {
                 let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
                 let (state, lines) = land_ask(&home, &games, &gp, &id, how);
-                let _ = gp_mcp::asks::set_ran(&home, &id, state, &lines);
+                if gp_mcp::asks::set_ran(&home, &id, state, &lines).is_err() {
+                    // Kept for the next server, which ends the card as it
+                    // ended and doesn't land it again.
+                    keep_end(&home, &id, state, &lines);
+                }
                 return;
             }
             let mut call: Vec<String> = a["command"]
@@ -741,6 +745,9 @@ fn run_yeses(ctx: &Arc<Ctx>) {
                 Ok(mut c) => {
                     let _ = gp_mcp::asks::set_child(&home, &id, c.id());
                     let ok = c.wait().map(|s| s.success()).unwrap_or(false);
+                    // Seen to end: a run whose end the card can't take is
+                    // ended from this by the next server, not run again.
+                    let _ = gp_mcp::asks::note_exit(&home, &id, ok);
                     let out = fs::read(&out_f).unwrap_or_default();
                     let err = fs::read(&err_f).unwrap_or_default();
                     let (state, mut lines) = gp_mcp::asks::outcome(Some(ok), &out, &err);
@@ -763,8 +770,7 @@ fn run_yeses(ctx: &Arc<Ctx>) {
                 && let Some(why) = outside
             {
                 if gp_mcp::asks::keep_yes(&home, &id, &why) == Ok(true) {
-                    let _ = fs::remove_file(&out_f);
-                    let _ = fs::remove_file(&err_f);
+                    gp_mcp::asks::remove_run_files(&home, &id);
                     return;
                 }
                 lines.push(format!(
@@ -775,10 +781,31 @@ fn run_yeses(ctx: &Arc<Ctx>) {
             }
             // A gate whose patch is on the tip already closes its card as
             // landed by main: what the yes asked for is there.
-            let _ = gp_mcp::asks::end_run(&home, &id, state, &lines, &out);
-            let _ = fs::remove_file(&out_f);
-            let _ = fs::remove_file(&err_f);
+            finish_run(&home, &id, state, &lines, &out);
         });
+    }
+}
+
+/// Records the end of the runner's run of ask `id` on its card, and takes
+/// its files away only then: a card that couldn't take its end keeps its
+/// output, errors and exit for the next server (gp_mcp::asks::end_dead_runs),
+/// which ends it as it ended rather than running it again (issue 276).
+pub(crate) fn finish_run(home: &Path, id: &str, state: &'static str, lines: &[String], out: &[u8]) {
+    if gp_mcp::asks::end_run(home, id, state, lines, out).is_ok() {
+        gp_mcp::asks::remove_run_files(home, id);
+    }
+}
+
+/// A landing whose end the card couldn't take: its words in its output
+/// file and its exit noted, as a run's are, for the next server.
+fn keep_end(home: &Path, id: &str, state: &str, lines: &[String]) {
+    let (out_f, _) = gp_mcp::asks::run_files(home, id);
+    let mut said = serde_json::json!({"lines": lines});
+    if state == "landed" {
+        said["landed"] = serde_json::json!(id);
+    }
+    if fs::write(&out_f, said.to_string()).is_ok() {
+        let _ = gp_mcp::asks::note_exit(home, id, state != "failed");
     }
 }
 
@@ -8449,5 +8476,39 @@ deleted file mode 100644
         );
         // The landing the person looked at does.
         assert_eq!(row("mug-looked")["status"], "done", "{}", row("mug-looked"));
+    }
+
+    /// A run whose end the card can't take keeps its output, errors and
+    /// exit for the next server; one recorded takes them away (issue 276).
+    #[test]
+    fn a_run_whose_end_isnt_recorded_keeps_its_files() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        let files = |id: &str| {
+            let (o, e) = gp_mcp::asks::run_files(home, id);
+            [o, e, gp_mcp::asks::exit_file(home, id)]
+        };
+        std::fs::create_dir_all(gp_mcp::asks::dir(home)).unwrap();
+        // No card a-1 to write: its end isn't recorded.
+        for f in files("a-1") {
+            std::fs::write(f, "{}").unwrap();
+        }
+        super::finish_run(home, "a-1", "passed", &[], b"{}");
+        assert!(files("a-1").iter().all(|f| f.exists()));
+        let ran = json!({"by": "runner", "state": "running", "at_ms": 1});
+        std::fs::write(
+            gp_mcp::asks::dir(home).join("b-2.json"),
+            json!({"id": "b-2", "made_ms": 1, "state": "running", "ran": ran}).to_string(),
+        )
+        .unwrap();
+        for f in files("b-2") {
+            std::fs::write(f, "{}").unwrap();
+        }
+        super::finish_run(home, "b-2", "passed", &[], b"{}");
+        assert!(files("b-2").iter().all(|f| !f.exists()));
+        assert_eq!(
+            gp_mcp::asks::read(home, "b-2").unwrap()["ran"]["state"],
+            "passed"
+        );
     }
 }

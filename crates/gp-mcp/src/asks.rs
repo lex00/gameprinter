@@ -251,12 +251,15 @@ fn lined(id: &str, mut v: Value) -> Option<Value> {
     }
 }
 
-/// Writes card `v` whole, through a temp file and a rename. A gp older
-/// than the published one writes no card (crate::build_guard).
+/// Writes card `v` whole, through a temp file and a rename. A one-shot gp
+/// older than the published one makes no new card (crate::build_guard);
+/// a card that is there is always written, so a run's end is recorded.
 pub(crate) fn write(home: &Path, v: &Value) -> Result<(), String> {
-    crate::build_guard::check(home)?;
     let id = v["id"].as_str().unwrap_or_default();
     let f = file(home, id).ok_or_else(|| format!("{id:?} isn't an ask's id"))?;
+    if !f.is_file() {
+        crate::build_guard::check(home)?;
+    }
     std::fs::create_dir_all(dir(home)).map_err(|e| format!("making the asks' folder: {e}"))?;
     let tmp = f.with_extension("partial");
     let mut v = v.clone();
@@ -941,6 +944,30 @@ pub fn run_files(home: &Path, id: &str) -> (PathBuf, PathBuf) {
     (d.join(format!("{id}.out")), d.join(format!("{id}.err")))
 }
 
+/// The file the runner writes when it saw the command it ran for ask `id`
+/// end (`{"ok": bool}`), before it records the end on the card. When the
+/// card could not be written then, the file stays with the run's
+/// [`run_files`], and the next server ends the card as it ended
+/// ([`end_dead_runs`]): a run seen to end is never run again.
+pub fn exit_file(home: &Path, id: &str) -> PathBuf {
+    dir(home).join(format!("{id}.exit"))
+}
+
+/// Notes that the runner saw ask `id`'s command end, `ok` or not
+/// ([`exit_file`]).
+pub fn note_exit(home: &Path, id: &str, ok: bool) -> std::io::Result<()> {
+    crate::whole::write(&exit_file(home, id), json!({"ok": ok}).to_string())
+}
+
+/// Takes the files of ask `id`'s run away: its output, its errors and its
+/// exit ([`run_files`], [`exit_file`]). Only once its end is on the card.
+pub fn remove_run_files(home: &Path, id: &str) {
+    let (o, e) = run_files(home, id);
+    for f in [o, e, exit_file(home, id)] {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
 /// The pid of the command the runner started for a yes (`ran.child`), so
 /// a server that starts after this one stopped can wait for it.
 pub fn set_child(home: &Path, id: &str, pid: u32) -> Result<(), String> {
@@ -1051,11 +1078,17 @@ pub fn end_dead_runs(home: &Path, live: impl Fn(&str) -> bool) -> Vec<String> {
         }
         let (out_f, err_f) = run_files(home, &id);
         let said = std::fs::read(&out_f).unwrap_or_default();
-        let ended = serde_json::from_slice::<Value>(&said).is_ok_and(|j| j.is_object());
+        // The runner saw it end ([`exit_file`]): it ends as it did.
+        let exit = std::fs::read(exit_file(home, &id))
+            .ok()
+            .and_then(|t| serde_json::from_slice::<Value>(&t).ok())
+            .and_then(|j| j["ok"].as_bool());
+        let ended =
+            exit.is_some() || serde_json::from_slice::<Value>(&said).is_ok_and(|j| j.is_object());
         let n = v["cut_off"].as_u64().unwrap_or(0) + 1;
         let wrote = if ended {
             let err = std::fs::read(&err_f).unwrap_or_default();
-            let (state, mut lines) = outcome(None, &said, &err);
+            let (state, mut lines) = outcome(exit, &said, &err);
             lines.push("(it ended while gp serve was stopped)".into());
             end_run(home, &id, state, &lines, &said).map(|_| ())
         } else {
@@ -1084,8 +1117,7 @@ pub fn end_dead_runs(home: &Path, live: impl Fn(&str) -> bool) -> Vec<String> {
             })
         };
         if wrote.is_ok() {
-            let _ = std::fs::remove_file(&out_f);
-            let _ = std::fs::remove_file(&err_f);
+            remove_run_files(home, &id);
             out.push(id);
         }
     }
@@ -2294,6 +2326,39 @@ mod tests {
         assert_eq!(b["ran"]["state"], "failed");
         assert_eq!(b["ran"]["by"], "runner");
         assert!(!there_already(br#"{"verdict": "PASS", "commit": "abc"}"#));
+    }
+
+    /// A run the runner saw end whose end the card couldn't take (its
+    /// exit noted, its output no JSON) ends as it ended when the next
+    /// server finds it: it is never a yes again, and its files go then.
+    #[test]
+    fn a_run_seen_to_end_is_never_run_again() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        let now = now_ms();
+        for (id, ok) in [("a-1", true), ("b-2", false)] {
+            let ran = json!({"by": "runner", "state": "running", "at_ms": now - 1000});
+            write(
+                home,
+                &json!({"id": id, "made_ms": 1, "state": "running", "ran": ran}),
+            )
+            .unwrap();
+            let (o, e) = run_files(home, id);
+            std::fs::write(&o, "made the picture\n").unwrap();
+            std::fs::write(&e, "").unwrap();
+            note_exit(home, id, ok).unwrap();
+        }
+        let mut ended = end_dead_runs(home, |_| false);
+        ended.sort();
+        assert_eq!(ended, ["a-1", "b-2"]);
+        let a = read(home, "a-1").unwrap();
+        assert_eq!(a["state"], "used", "{a}");
+        assert_eq!(a["ran"]["state"], "passed");
+        assert!(a["cut_off"].is_null());
+        assert_eq!(read(home, "b-2").unwrap()["ran"]["state"], "failed");
+        for id in ["a-1", "b-2"] {
+            assert!(!run_files(home, id).0.exists() && !exit_file(home, id).exists());
+        }
     }
 
     /// A yes left running by a server that is gone (or by this one, after

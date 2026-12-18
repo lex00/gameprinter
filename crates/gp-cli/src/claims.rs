@@ -209,11 +209,9 @@ pub(crate) fn take(home: &Path, claim: &Claim) -> Result<(), NotTaken> {
 }
 
 /// Releases `holder`'s claim on `asset`; another holder's stays. Whether
-/// one was released.
+/// one was released. A gp of any build gives back its own claim
+/// (gp_mcp::build_guard refuses only new ones).
 pub(crate) fn release(home: &Path, asset: &str, holder: &str) -> bool {
-    if gp_mcp::build_guard::check(home).is_err() {
-        return false;
-    }
     let f = file_of(home, asset);
     match read_file(&f) {
         Some(c) if c.holder == holder => fs::remove_file(&f).is_ok(),
@@ -422,13 +420,56 @@ mod tests {
         assert!(rows[1].get("claimed_by").is_none());
     }
 
-    /// Issue 276 (from 215): a gp whose build is older than the home's
-    /// published one takes no claim and changes no quest log, saying both
-    /// builds and to update; reads still work. The older build is made up:
+    /// Issue 276: a port run's worker stays on the gp its run started on
+    /// while newer ones are published; pinned to the older build it still
+    /// takes a claim and adds and changes its row.
+    #[test]
+    fn a_worker_on_an_older_build_takes_a_claim_and_changes_its_row() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let old = bin.join("gp-aaaaaaaaaaaa");
+        fs::write(&old, "old").unwrap();
+        fs::write(bin.join("gp-bbbbbbbbbbbb"), "new").unwrap();
+        std::os::unix::fs::symlink("gp-bbbbbbbbbbbb", bin.join("gp")).unwrap();
+        fs::write(
+            bin.join("published.jsonl"),
+            "{\"commit\": \"aaaaaaaaaaaa\"}\n{\"commit\": \"bbbbbbbbbbbb\"}\n",
+        )
+        .unwrap();
+        let q = home.join("mechanics").join("moss-hop").join("queue.json");
+        gp_mcp::build_guard::pretend_running(Some(old));
+        gp_mcp::build_guard::pretend_worker(true);
+        let claim = take(home, &mine("row:moss-hop/jump", "loop-s1"));
+        let added = crate::mechanic::session::update_queue(&q, |rows| {
+            rows.push(serde_json::json!({"mechanic": "jump", "status": "next"}));
+            Ok(())
+        });
+        let changed = crate::mechanic::session::update_queue(&q, |rows| {
+            rows[0]["status"] = serde_json::json!("done");
+            Ok(())
+        });
+        let released = release(home, "row:moss-hop/jump", "loop-s1");
+        gp_mcp::build_guard::pretend_worker(false);
+        gp_mcp::build_guard::pretend_running(None);
+        assert!(claim.is_ok(), "{claim:?}");
+        assert!(added.is_ok() && changed.is_ok());
+        assert!(released);
+        assert_eq!(
+            crate::mechanic::session::read_queue(&q)[0]["status"],
+            "done"
+        );
+    }
+
+    /// Issue 276 (from 215): a one-shot gp whose build is older than the
+    /// home's published one takes no new claim and adds no row to a quest
+    /// log, saying both builds and to update; it still changes a row that
+    /// is there and gives back its own claim, and reads work. The older build is made up:
     /// two build files, a publish log naming them in order, bin/gp the
     /// newer.
     #[test]
-    fn an_older_build_takes_no_claim_and_changes_no_quest_log() {
+    fn an_older_build_takes_no_new_claim_and_adds_no_row() {
         let t = tempfile::tempdir().unwrap();
         let home = t.path();
         let bin = home.join("bin");
@@ -454,6 +495,10 @@ mod tests {
         let claim = take(home, &mine("row:moss-hop/run", "loop-s2"));
         let released = release(home, "row:moss-hop/jump", "loop-s1");
         let row = crate::mechanic::session::update_queue(&q, |rows| {
+            rows.push(serde_json::json!({"mechanic": "run", "status": "next"}));
+            Ok(())
+        });
+        let changed = crate::mechanic::session::update_queue(&q, |rows| {
             rows[0]["status"] = serde_json::json!("done");
             Ok(())
         });
@@ -473,9 +518,11 @@ mod tests {
             );
             assert!(w.contains("Update"), "{w}");
         }
-        assert!(!released);
-        // Reads still work, and nothing changed.
-        assert_eq!(rows[0]["status"], "next");
-        assert_eq!(held.unwrap().holder, "loop-s1");
+        assert!(released);
+        assert!(changed.is_ok());
+        // Reads still work; the new row isn't there, the old one changed.
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["status"], "done");
+        assert!(held.is_none());
     }
 }
