@@ -5,7 +5,7 @@
 //! covers. The page still offers a theme whose recheck failed and shows why
 //! (gp_web_registry::Offered::recheck); `gp registry check --for` lists it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
 use gp_package::registry::{Reader, Recheck, record_recheck};
@@ -13,7 +13,38 @@ use serde_json::{Value, json};
 
 use crate::Outcome;
 use crate::registry::{Writing, look_check_at, open, signing, utc, writing};
-use crate::theme_publish::RecheckArgs;
+
+/// `gp theme recheck`'s options.
+#[derive(clap::Args, Debug)]
+pub struct RecheckArgs {
+    /// The game, by its package name in the registry (acme/rooftop).
+    pub game: String,
+    /// The theme, by its package name in the registry (friend/night).
+    pub theme: String,
+    /// The ROM to read the theme over; the game's template must accept it
+    /// (default: the first file in $GP_ROM_DIR it accepts).
+    #[arg(long)]
+    pub rom: Option<PathBuf>,
+    /// Read the theme and say what would be recorded; write nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// The registry the theme is in (a folder, git:PATH or s3://BUCKET).
+    /// The version the game's list names is fetched by its id and read as
+    /// the page's lift reads it, and the result goes into that version's
+    /// line of by-game/ as `recheck` (the date, pass or fail, and why),
+    /// re-signed with --key. A failed recheck is recorded and exits 1; the
+    /// page still offers the theme and says why. A recheck that couldn't
+    /// run records nothing. Example: --registry git:$HOME/gp-registry
+    #[arg(long, value_name = "TARGET")]
+    pub registry: String,
+    /// The registry's signing private key file, for a registry whose list
+    /// files are signed. Example: --key ~/.ssh/gp-signing
+    #[arg(long)]
+    pub key: Option<PathBuf>,
+    /// On a git:PATH target: commit, and don't push.
+    #[arg(long)]
+    pub no_push: bool,
+}
 
 /// What a recheck's findings (`gp theme look check`'s "On the page" group,
 /// as [`crate::registry::look_check_at`] returns them) come to: `pass` or
@@ -55,12 +86,13 @@ pub(crate) fn said(r: Option<&Recheck>) -> String {
     }
 }
 
-pub(crate) fn run(a: &RecheckArgs, target: &str) -> Result<Outcome> {
+pub(crate) fn run(a: &RecheckArgs) -> Result<Outcome> {
+    let target = a.registry.as_str();
     let (game, name) = (a.game.as_str(), a.theme.as_str());
     for (what, n) in [("GAME", game), ("THEME", name)] {
         if !gp_package::registry::name_ok(n) {
             bail!(
-                "with --registry, {what} is a package name, NAMESPACE/NAME (acme/rooftop, friend/night), not {n:?}"
+                "{what} is a package name, NAMESPACE/NAME (acme/rooftop, friend/night), not {n:?}"
             );
         }
     }
@@ -245,6 +277,49 @@ mod tests {
         );
         assert!(verdict(&f(&[("note", "n")])).is_none());
         assert!(verdict(&json!({})).is_none());
+    }
+
+    /// GitHub issue 165: a recheck that passes shows in by-game, in the
+    /// version's own line of the game's list on a throwaway registry, and
+    /// the registry check's line adds nothing for it.
+    #[test]
+    fn a_passed_recheck_shows_in_by_game() {
+        let d = registry();
+        let target = d.path().to_string_lossy().into_owned();
+        let passed = Recheck {
+            date: "2026-11-15".into(),
+            result: "pass".into(),
+            reason: "the page's lift reads its files and draws it over a ROM of the game".into(),
+        };
+        let o = record(
+            &target,
+            "lex00/game",
+            ("friend/night", "0.1.0"),
+            &passed,
+            None,
+            Writing::default(),
+        )
+        .unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert!(
+            o.text.contains("passed its recheck on 2026-11-15"),
+            "{}",
+            o.text
+        );
+        assert!(o.text.contains("by-game/lex00/game.toml"), "{}", o.text);
+        assert_eq!(o.json["recheck"]["result"], "pass", "{}", o.json);
+        let t = Folder(d.path().to_owned());
+        let list = Reader::unsigned(&t)
+            .unwrap()
+            .by_game("lex00/game", "2026-11-15T00:00:00Z")
+            .unwrap();
+        let line = list
+            .line
+            .iter()
+            .find(|l| l.package == "friend/night" && l.version == "0.1.0")
+            .expect("the theme's line in by-game");
+        assert_eq!(line.recheck.as_ref(), Some(&passed));
+        assert_eq!(said(line.recheck.as_ref()), "");
     }
 
     /// A failed recheck lands in the version's by-game line, a dry run

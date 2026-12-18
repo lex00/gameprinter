@@ -18,7 +18,7 @@
 //! |---|---|
 //! | `GET /api/themes/all` | The kit, every theme (the game's, the player's, linked folders, made here, refinement rounds) with its last check, the registry's themes, the clips, the style cards, the jobs |
 //! | `POST /api/themes/link` | `{dir, art?, sheets?}`: lists a theme folder made elsewhere (the art or sheets it was fitted from, for a refit) |
-//! | `POST /api/themes/run` | `{what, theme?, style?, art?, sheets?}`: starts `gp theme kit, check, fit, sheet, generate --dry-run or publish --dry-run` as background work |
+//! | `POST /api/themes/run` | `{what, theme?, style?, art?, sheets?}`: starts `gp theme kit, check, fit, sheet or generate --dry-run` as background work |
 //! | `GET /api/themes/jobs/{n}` | A job: its commands, whether it is done, its exit and its output |
 //! | `POST /api/themes/preview` | `{layers, drafts, clip, frames}`: the clip drawn with that stack at those frames (PNG, base64), its state digest, and the readability and Style checks (the old route) |
 //! | `POST /api/themes/save` | `{theme}` or `{layers}`: a personal theme or the player's stack, under `$GP_HOME/themes/` (the old route) |
@@ -28,8 +28,7 @@
 //! | `POST /api/themes/round` | `{theme}`: a refinement round on the marks: a refit when the theme's art is known, then the checks, with what became of each mark |
 //!
 //! No route here makes a paid call: `generate` always runs with
-//! `--dry-run`, and `publish` with `--dry-run`, and the background work
-//! runs without RUNWAY_API_KEY.
+//! `--dry-run`, and the background work runs without RUNWAY_API_KEY.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -364,8 +363,7 @@ fn result_of(at: &At, key: &str) -> Value {
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
     };
-    let publish = fs::read_to_string(d.join("publish.txt")).ok();
-    json!({"check": read("check.json"), "publish": publish})
+    json!({"check": read("check.json")})
 }
 
 fn all(at: &At) -> Result<Value> {
@@ -389,10 +387,6 @@ fn all(at: &At) -> Result<Value> {
             v
         })
         .collect();
-    let games = at.dir.parent().unwrap_or(at.dir);
-    let index = games
-        .join(gp_package::index::REPO_DIR)
-        .join(format!("{}.toml", at.game));
     Ok(json!({
         "game": at.game,
         "dir": at.dir,
@@ -402,7 +396,6 @@ fn all(at: &At) -> Result<Value> {
         "kit": kit(at),
         "themes": themes,
         "registry": registry(at),
-        "index": index.is_file().then_some(index),
         "clips": clips(at).into_iter().map(|(n, f)| json!({"name": n, "frames": f})).collect::<Vec<_>>(),
         "styles": styles(at),
         "jobs": jobs(at),
@@ -738,30 +731,7 @@ fn start(at: &At, body: &[u8]) -> Result<Response> {
             steps.extend(check_steps(at, &out, &key_of(&out))?);
             (steps, false)
         }
-        // A dry run only: every check and the package scan, then what would
-        // be published. Nothing goes to a store, a mirror or an index.
-        "publish" => {
-            let e = need_theme()?;
-            let rd = w.join("results").join(&e.key);
-            fs::create_dir_all(&rd)?;
-            (
-                vec![Step {
-                    args: vec![
-                        "theme".into(),
-                        "publish".into(),
-                        s(&e.dir),
-                        "--game".into(),
-                        at.game.to_owned(),
-                        "--dry-run".into(),
-                    ],
-                    out: Some(rd.join("publish.txt")),
-                }],
-                false,
-            )
-        }
-        other => bail!(
-            "`{other}` isn't one of kit, check, sheet, generate (a dry run), fit, publish (a dry run)"
-        ),
+        other => bail!("`{other}` isn't one of kit, check, sheet, generate (a dry run), fit"),
     };
     let n = spawn_job(
         at,

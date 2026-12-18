@@ -1043,73 +1043,10 @@ pub extern "C" fn gp_settings_removed() -> i32 {
 }
 
 /// The BLAKE3 hash of some bytes from `gp_alloc`, as 64 hex digits in the
-/// output buffer: how the page checks each downloaded file.
+/// output buffer.
 #[unsafe(no_mangle)]
 pub extern "C" fn gp_blake3(ptr: *mut u8, len: usize) -> i32 {
     let b = input(ptr, len);
     set_out(gp_package::hash(&b).as_bytes());
     0
-}
-
-/// The themes of a game's index (its text) that this build can draw, by
-/// its picture file names (a line each, in order): a line a theme in the
-/// output buffer, `id<TAB>title<TAB>author<TAB>package<TAB>size<TAB>preview`,
-/// then a line for each theme it leaves out, `-<TAB>id<TAB>title<TAB>why`
-/// (`gp_present::catalogue::offer`). 1 with the reason when the index
-/// doesn't read.
-#[unsafe(no_mangle)]
-pub extern "C" fn gp_catalogue(
-    index: *mut u8,
-    index_len: usize,
-    pictures: *mut u8,
-    pictures_len: usize,
-) -> i32 {
-    let (ix, pics) = (input(index, index_len), input(pictures, pictures_len));
-    result((|| {
-        let ix = std::str::from_utf8(&ix).map_err(|e| e.to_string())?;
-        let pics = std::str::from_utf8(&pics).map_err(|e| e.to_string())?;
-        let names: Vec<&str> = pics.lines().collect();
-        let (themes, left) = gp_present::catalogue::offer(ix, &names)?;
-        let clean = |s: &str| s.replace(['\t', '\n'], " ");
-        Ok(themes
-            .iter()
-            .map(|t| {
-                format!(
-                    "{}\t{}\t{}\t{}\t{}\t{}",
-                    t.id,
-                    clean(&t.title),
-                    clean(&t.author),
-                    t.package,
-                    t.size,
-                    t.preview
-                )
-            })
-            .chain(left.iter().map(|(t, why)| {
-                format!("-\t{}\t{}\t{}", clean(&t.id), clean(&t.title), clean(why))
-            }))
-            .collect::<Vec<_>>()
-            .join("\n"))
-    })())
-}
-
-/// A package's look files, from its manifest's bytes checked against the
-/// package id (both from `gp_alloc`): a line each, `hash<TAB>size<TAB>path`,
-/// the path in the look's folder. 1 with the reason on a mismatch.
-#[unsafe(no_mangle)]
-pub extern "C" fn gp_package_look(
-    id: *mut u8,
-    id_len: usize,
-    manifest: *mut u8,
-    manifest_len: usize,
-) -> i32 {
-    let (id, m) = (input(id, id_len), input(manifest, manifest_len));
-    result((|| {
-        let id = std::str::from_utf8(&id).map_err(|e| e.to_string())?;
-        let files = gp_present::catalogue::look_files(id, &m)?;
-        Ok(files
-            .iter()
-            .map(|(rel, f)| format!("{}\t{}\t{rel}", f.hash, f.size))
-            .collect::<Vec<_>>()
-            .join("\n"))
-    })())
 }

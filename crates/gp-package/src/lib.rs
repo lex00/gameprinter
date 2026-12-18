@@ -4,15 +4,13 @@
 //! hash and size. The package id is the BLAKE3 hash of the manifest's
 //! bytes, so one id pins every byte of every file.
 //!
-//! A local store and every mirror hold the same tree of keys, so a mirror
-//! is a copy of the local store's files and any static host serves it:
+//! A registry holds this tree of keys, so any static host serves it:
 //!
 //! | Key | What |
 //! |---|---|
 //! | `blobs/<hash>` | A file's bytes, as they are |
 //! | `packages/<id>` | A manifest |
 //! | `packages/<id>.sig` | The manifest's SSH signature, when it was signed |
-//! | `index/themes/<game>.toml` | A copy of a game's themes index ([`index`]) |
 //!
 //! Keys are written once: a key that is there already holds the same
 //! bytes, since its name is their hash.
@@ -20,12 +18,8 @@
 //! This crate depends on blake3 alone, so the web preview (gp-web, through
 //! gp-present) reads packages with the code gp writes them with.
 
-pub mod index;
 pub mod registry;
 pub mod sig;
-mod store;
-
-pub use store::Store;
 
 /// The manifest's first line.
 pub const HEADER: &str = "gp-package 1";
@@ -33,6 +27,21 @@ pub const HEADER: &str = "gp-package 1";
 /// The BLAKE3 hash of some bytes, as 64 lowercase hex digits.
 pub fn hash(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
+}
+
+/// The fingerprint of a model's art slots and sound roles: the BLAKE3 hash
+/// of the lines (one a slot or role, from `gp theme kit`), sorted, each
+/// with a newline, after a first line naming the fingerprint's version.
+/// The order the lines come in doesn't matter.
+pub fn slots_digest(lines: &[impl AsRef<str>]) -> String {
+    let mut v: Vec<&str> = lines.iter().map(AsRef::as_ref).collect();
+    v.sort_unstable();
+    let mut s = String::from("gp-slots 1\n");
+    for l in v {
+        s.push_str(l);
+        s.push('\n');
+    }
+    hash(s.as_bytes())
 }
 
 /// A theme id as the theme format and the runtimes take it: lowercase
@@ -78,11 +87,6 @@ pub fn package_key(id: &str) -> String {
 /// A manifest's signature's key.
 pub fn signature_key(id: &str) -> String {
     format!("packages/{id}.sig")
-}
-
-/// A game's themes index's key on a mirror.
-pub fn themes_index_key(game: &str) -> String {
-    format!("index/themes/{game}.toml")
 }
 
 /// A file a manifest names.
@@ -281,6 +285,23 @@ pub fn checked_blob(f: &File, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A made-up fingerprint's hash, written out: the same on every
+    /// machine and run, since it hashes text only.
+    #[test]
+    fn the_slot_fingerprint_is_fixed_and_order_free() {
+        let lines = [
+            "sound jump sfx loops=false",
+            "art entity.a sprite 16x16 frames=2 colors=any",
+        ];
+        let d = slots_digest(&lines);
+        assert_eq!(d, slots_digest(&[lines[1], lines[0]]));
+        assert_eq!(
+            d,
+            hash(b"gp-slots 1\nart entity.a sprite 16x16 frames=2 colors=any\nsound jump sfx loops=false\n")
+        );
+        assert_ne!(d, slots_digest(&lines[..1]));
+    }
 
     #[test]
     fn a_manifest_round_trips_and_its_id_is_its_hash() {

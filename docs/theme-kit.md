@@ -5,8 +5,7 @@ games/GAME, templates/donkey-kong-oe as games/donkey-kong. A command
 names a game by its folder or by its template id. `gp theme kit` writes
 into the game's themes/kit/ unless given -o, and the THEMES tab of the
 mechanic page always gives -o, so nothing is written into the games
-checkout from there. The publishing index is themes/index/GAME.toml in
-the games checkout. The notes on Rivet Rodeo, retired and deleted on
+checkout from there. The notes on Rivet Rodeo, retired and deleted on
 2026-11-11, are kept as the record of how the checks came to be. -->
 
 # The theme kit
@@ -24,7 +23,7 @@ Every template ships a theme kit and a paper theme, so anyone (or any agent) wit
 | Sheets | `gp theme sheet GAME --style NAME -o DIR`, outside the repo | Starting grids for an image model, a prompt file per grid and model, the style board and turnaround prompts, and `sheets.json` ("Sheets", below) |
 | Fitting | `gp theme fit GAME [--art DIR] [--sheets DIR] -o THEME` | Art made elsewhere (any size, any colors), or the filled grids, fitted to the slots: sprite frames cleared, cropped, scaled and placed by the anchor, cut into the game's tiles by tone; pictures kept whole ("Fitting", below) |
 
-A finished theme is shared with `gp theme publish` ([theme publishing](theme-publishing.md)): every check runs again, the theme and the look drawn from it become a signed package, and the game's themes index lists it, so the game's settings screen offers it for download.
+A finished theme is shared as a content package in a registry ([theme publishing](theme-publishing.md)): `gp registry publish` and `gp registry reindex` put it in the game's by-game list, so the page's settings screen offers it.
 
 `gp template check` fails a template without `themes/kit/kit.toml`, a kit whose prompt-facing text holds a word its words file denies, or a `themes/paper/` theme that checks (a `same_as.toml` pointer there passes when its target checks and names the template's model in `for`), and `gp game new` writes both.
 
@@ -488,7 +487,7 @@ sound stage_music music loops=true
 | Sound role | Its role, kind (`music` or `sfx`) and whether it loops |
 | Left out | Every word: labels, descriptions, poses, frame names, timing, cues, anchors, the color limit's wording and a sound's usual length. A words file, or a gp that words the kit differently, gives the same fingerprint |
 
-The code is `theme_kit::slot_lines` and `gp_package::index::slots_digest`. `gp theme kit` writes it beside `model` and prints it. Each model has its own: Donkey Kong JU's and Original Edition's differ, since Original Edition has more slots. A theme's index line records the fingerprint of each model it was checked on ([theme publishing](theme-publishing.md#the-index)).
+The code is `theme_kit::slot_lines` and `gp_package::slots_digest`. `gp theme kit` writes it beside `model` and prints it. Each model has its own: Donkey Kong JU's and Original Edition's differ, since Original Edition has more slots. A theme's index line records the fingerprint of each model it was checked on ([theme publishing](theme-publishing.md#the-index)).
 
 | Test | What it checks |
 |---|---|

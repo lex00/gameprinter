@@ -277,9 +277,13 @@ fn checks(paths: &Paths) -> Vec<Item> {
     items.push(Item {
         what: "curl",
         ok: curl.is_some(),
-        found: curl.as_ref().map_or_else(|| "not on PATH".into(), |p| p.display().to_string()),
-        for_what: "reading the public registry over HTTPS: gp game fetch, gp theme look play, gp theme fetch",
-        fix: "install curl (it comes with macOS and Windows 10 and later; apt install curl on Linux)".into(),
+        found: curl
+            .as_ref()
+            .map_or_else(|| "not on PATH".into(), |p| p.display().to_string()),
+        for_what: "reading the public registry over HTTPS: gp game fetch, gp theme look play",
+        fix:
+            "install curl (it comes with macOS and Windows 10 and later; apt install curl on Linux)"
+                .into(),
         needed_by: vec![Theme, Game, Port],
     });
 
@@ -291,7 +295,7 @@ fn checks(paths: &Paths) -> Vec<Item> {
             .as_ref()
             .and_then(|p| first_line(p, &["--version"]))
             .unwrap_or_else(|| "not on PATH".into()),
-        for_what: "publishing a theme or a game (gp theme publish, gp registry publish) and recording which version of your files a run used",
+        for_what: "publishing a theme or a game (gp registry publish) and recording which version of your files a run used",
         fix: "install git (xcode-select --install on a Mac, apt install git on Linux)".into(),
         needed_by: vec![],
     });

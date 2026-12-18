@@ -43,7 +43,7 @@ Readers:
 | `gp registry check TARGET --for GAME` | Adds "its recheck on DATE failed: REASON" to the theme's line, and `recheck` to its JSON |
 | An older gp or page | Passes over it. serde reads a table with keys it has no field for, and no registry type sets `deny_unknown_fields`; `an_older_reader_passes_over_the_recheck` reads such a line with the four-key line type from before |
 
-The themes index of a ROM theme (`themes/index/GAME.toml`, [theme publishing](../theme-publishing.md#recheck)) is another file. `gp theme recheck` without `--registry` still writes only that index, and a failed recheck there still records nothing in it.
+The by-game line's `recheck` is the only place a recheck is recorded ([theme publishing](../theme-publishing.md#recheck)). The themes index that once held one was deleted with its commands (GitHub issue 165).
 
 ## Tests
 

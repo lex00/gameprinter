@@ -2,7 +2,7 @@
 //! and the credit a published version carries.
 //!
 //! `gp registry send DIR --from REGISTRY --to OWNER/REPO`: DIR is a folder
-//! `gp game fetch` (or `gp theme fetch`) wrote and the person changed. gp
+//! `gp game fetch` wrote and the person changed. gp
 //! fetches the version DIR's package.toml names again from REGISTRY into a
 //! temp folder, compares the two file by file, and opens an issue on
 //! OWNER/REPO (the game's own repo, say) with the change as a patch in its

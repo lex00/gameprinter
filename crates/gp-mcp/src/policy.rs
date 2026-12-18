@@ -575,7 +575,6 @@ pub const TABLE: &[Row] = &[
     r("theme element repoint", J, Write),
     // Reads one element's record.
     r("theme element show", J, Read),
-    r("theme fetch", O, Write),
     r("theme fit", J, Write),
     // Reads the record files of a game or a theme in the games checkout
     // and writes nothing.
@@ -588,7 +587,6 @@ pub const TABLE: &[Row] = &[
     r("theme grade pose", J, Write),
     r("theme grade report", J, Read),
     r("theme kit", J, Write),
-    r("theme list", O, Read),
     r("theme look check", J, Read),
     r("theme look cells", J, Read),
     // With --look it writes the board's frames beside the theme's, outside
@@ -758,7 +756,6 @@ pub const TABLE: &[Row] = &[
     r("theme prompts migrate", J, Write),
     r("theme prompts plan", J, Read),
     r("theme prompts show", J, Read),
-    r("theme publish", O, Rule::Ask(Ask::Publish, DRY_RUN)),
     r("theme recheck", O, Rule::Ask(Ask::Publish, DRY_RUN)),
     // Reads the run folder and the theme, and writes only the folder it
     // is given: a copy of the theme with its approved poses fitted at
@@ -1586,7 +1583,7 @@ mod tests {
             "registry grant",
             "registry yank",
             "game attest",
-            "theme publish",
+            "theme recheck",
         ] {
             assert_eq!(
                 decide(row(p).unwrap(), &given(&[]), &[]),
@@ -1634,7 +1631,6 @@ mod tests {
         for p in [
             "testroms fetch",
             "game fetch",
-            "theme fetch",
             "testroms run",
             "corpus import",
             "loop set-aside",

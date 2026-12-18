@@ -92,7 +92,6 @@ fn run() -> Result<(), String> {
             s.id, s.title, s.reason, s.detail
         );
     }
-    catalogue(model_dir, out, home.as_deref())?;
 
     let mut names = Vec::new();
     for b in baselines {
@@ -186,47 +185,4 @@ fn read(p: &Path) -> Result<String, String> {
 
 fn write(p: &Path, bytes: &[u8]) -> Result<(), String> {
     gp_web_lift::write(p, bytes)
-}
-
-/// Adds `catalogue` to preview.json: the game's id (its template's) and the
-/// read URLs of the package mirrors (mirrors.toml in $GP_HOME and in the
-/// repo, docs/packages.md), where the page looks for the game's themes
-/// index (docs/theme-publishing.md, "In the game").
-fn catalogue(model_dir: &Path, out: &Path, home: Option<&Path>) -> Result<(), String> {
-    let table = |p: &Path| -> Option<toml::Table> { std::fs::read_to_string(p).ok()?.parse().ok() };
-    let game = table(&model_dir.join("template.toml"))
-        .and_then(|t| Some(t.get("template")?.get("id")?.as_str()?.to_owned()))
-        .or_else(|| {
-            model_dir
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-        })
-        .unwrap_or_default();
-    let repo = gp_evidence::paths::enclosing_git_work_tree(model_dir);
-    let mut mirrors: Vec<String> = Vec::new();
-    for f in [
-        home.map(|h| h.join("mirrors.toml")),
-        repo.map(|r| r.join("mirrors.toml")),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        for m in table(&f)
-            .and_then(|t| t.get("mirror")?.as_array().cloned())
-            .unwrap_or_default()
-        {
-            if let Some(r) = m.get("read").and_then(|r| r.as_str())
-                && !mirrors.iter().any(|x| x == r)
-            {
-                mirrors.push(r.to_owned());
-            }
-        }
-    }
-    let path = out.join("preview.json");
-    let mut v: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?,
-    )
-    .map_err(|e| e.to_string())?;
-    v["catalogue"] = serde_json::json!({ "game": game, "mirrors": mirrors });
-    write(&path, v.to_string().as_bytes())
 }

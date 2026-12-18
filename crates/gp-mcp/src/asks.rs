@@ -1896,14 +1896,14 @@ pub fn says(n: &New) -> String {
                 .map(|d| format!(" {d}"))
                 .unwrap_or_default()
         ),
-        "theme publish" | "theme recheck" => format!(
-            "Publish the theme{} to the public list of themes{to}.",
+        "theme recheck" => format!(
+            "Record a recheck of the theme{} in its registry's list of themes{to}.",
             v(&["theme", "dir", "name"])
                 .map(|d| format!(" {d}"))
                 .unwrap_or_default()
         ),
         "game attest" => format!("Sign and publish a record that the game{of} plays as checked."),
-        "game fetch" | "theme fetch" | "testroms fetch" | "testroms run" => format!(
+        "game fetch" | "testroms fetch" | "testroms run" => format!(
             "Download files from the internet{}. It can be large.",
             v(&["name", "game", "theme", "url"])
                 .map(|d| format!(": {d}"))

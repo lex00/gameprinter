@@ -5,10 +5,8 @@
 //! gameprinter keeps a game's template.toml in the games checkout
 //! (`games/GAME/template.toml`) beside its package.toml, and has no
 //! `gp template` module of that shape, so this file brings over only what
-//! the theme commands call: the manifest's id, accepted hashes and asset
-//! map, finding the game's ROM under `$GP_ROM_DIR`, and the check that a
-//! folder holds none of a ROM's bytes, which in gameprinter is
-//! `gp template served` ([`crate::served::served`]) on the game's package.
+//! the theme commands call: the manifest's id and accepted hashes, and
+//! finding the game's ROM under `$GP_ROM_DIR`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,14 +16,11 @@ use gp_evidence::Paths;
 use gp_evidence::source::{file_looks_like_nes, identify_nes};
 use serde::Deserialize;
 
-use crate::Outcome;
-
 /// The parts of template.toml the theme commands read.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Manifest {
     pub(crate) template: Header,
     pub(crate) source: SourceDecl,
-    pub(crate) recipe: Recipe,
 }
 
 #[derive(Debug, Deserialize)]
@@ -41,14 +36,8 @@ pub(crate) struct SourceDecl {
     pub(crate) accepts: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct Recipe {
-    pub(crate) asset_map: String,
-}
-
 /// A template directory with its parsed manifest.
 pub(crate) struct Template {
-    pub(crate) dir: PathBuf,
     pub(crate) manifest: Manifest,
 }
 
@@ -66,16 +55,12 @@ pub(crate) fn load(dir: &Path) -> Result<Template> {
     })?;
     let manifest: Manifest =
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-    Ok(Template {
-        dir: dir.to_path_buf(),
-        manifest,
-    })
+    Ok(Template { manifest })
 }
 
-/// A source ROM: its path, file bytes and headerless SHA-256.
+/// A source ROM: its path and headerless SHA-256.
 pub(crate) struct Rom {
     pub(crate) path: PathBuf,
-    pub(crate) bytes: Vec<u8>,
     pub(crate) sha256: String,
 }
 
@@ -85,7 +70,6 @@ impl Rom {
         let img = identify_nes(&bytes).with_context(|| path.display().to_string())?;
         Ok(Self {
             path: path.to_path_buf(),
-            bytes,
             sha256: img.sha256,
         })
     }
@@ -115,45 +99,6 @@ pub(crate) fn find_rom(t: &Template, given: Option<&Path>, paths: &Paths) -> Res
         }
     }
     Ok(None)
-}
-
-/// Whether the folder `dir` holds any of the bytes of the ROMs of the
-/// templates (game folders) given, game-printer's `template::served`. Each
-/// game folder is checked with gameprinter's `gp template served` on its
-/// package, the folder given as `--folder`. Its lines are put the way
-/// game-printer's were: `<id>: N files, B bytes, against ROM (...)`, or
-/// `<id>: no accepted ROM to compare with`.
-pub(crate) fn served(
-    dir: &Path,
-    templates: &[PathBuf],
-    rom: Option<&Path>,
-    paths: &Paths,
-) -> Result<Outcome> {
-    let mut problems = Vec::new();
-    let mut text = String::new();
-    let mut exit = 0u8;
-    for t in templates {
-        let given: Vec<PathBuf> = rom.into_iter().map(Path::to_owned).collect();
-        let o = crate::served::served(t, &[dir.to_owned()], &given, paths)?;
-        problems.extend(o.json["problems"].as_array().cloned().unwrap_or_default());
-        for l in o.text.lines() {
-            if let Some(rest) = l.strip_prefix("NOT COMPARED with ") {
-                let ids = rest.split(':').next().unwrap_or("");
-                for id in ids.split(", ") {
-                    text.push_str(&format!("{id}: no accepted ROM to compare with\n"));
-                }
-            } else if l.contains(" against ") {
-                text.push_str(l);
-                text.push('\n');
-            }
-        }
-        exit = exit.max(o.exit);
-    }
-    Ok(Outcome {
-        json: serde_json::json!({ "ok": problems.is_empty(), "problems": problems }),
-        text,
-        exit,
-    })
 }
 
 /// The games checkout, which holds the games' folders where game-printer's

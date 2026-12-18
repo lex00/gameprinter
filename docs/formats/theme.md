@@ -279,7 +279,7 @@ The takes are in a folder of their own because of what a page from before them d
 | Bevy build | `assets/themes/<id>/` (the build's own), `themes/<id>/` beside the executable, and `themes/<id>/` in its data folder (docs/generator.md) | game-printer's `gen bevy` drew each theme in the template's `themes/` as a look, and `original` when the assets were lifted from a ROM (`[source] how = "rom"`) and the stack draws a theme |
 | Web preview | `themes/index.json` beside its bundle, which a static host serves: `{"themes": [{"id": ..., "title": ...}]}`, then each `themes/<id>/look.txt` | `gp-web-prep` the same as the generator; the public page's in-browser lift draws the template's themes on the visitor's lifted art |
 
-A runtime also lists the themes published for its game and downloads a chosen one's look into a cache: the same folder layout in the Bevy build's data folder, with `package.txt` naming its package, and the browser's Cache Storage in the web preview ([theme publishing](../theme-publishing.md#in-the-game)).
+The public page also lists the themes its registry offers for the game and installs the one chosen ([theme publishing](../theme-publishing.md)).
 
 The build's own look is the one its stack drew (its top layer's id, or `original` with none). The settings list it first, then each look found, `original` only where the assets were lifted. Pictures are swapped by number, so a runtime refuses a look that draws other pictures than the build's (by name and number) when it is drawn. The overlay and particles of a look aren't swapped yet. What a look changes is the pictures, the presentation and the sound.
 
@@ -299,7 +299,7 @@ The path is relative to the pointing folder and must name `TEMPLATE/themes/ID` i
 | `gp_look::looks::offered`, `gp-web-prep` | Offer it as a look like any theme, refused when `for` doesn't name the model |
 | gp-web-lift | The same, for the public page's in-browser lift. A pointer that doesn't resolve is listed in `looks_skipped` |
 | `scripts/web/build-lift.sh` | Ships the pointer, naming the target by its folder in the bundle, when the target's template is in the bundle; otherwise ships the target's files in its place |
-| `gp theme check`, `gp theme publish` | Read the target (`--theme` may name the pointer folder) |
+| `gp theme check` | Read the target (`--theme` may name the pointer folder) |
 | `gp template check` | Accepts a `themes/paper/` that is a pointer whose target checks and whose `for` names the template's model |
 | `gp template pack`, `gp package scan`, the asset-free scan | Read the target's files under the pointer's folder name, so a packed template stands alone |
 

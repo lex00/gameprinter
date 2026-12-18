@@ -650,61 +650,16 @@ pub enum ThemeCmd {
     /// Example: gp theme approve rooftop --character walker A07 --run
     /// ~/work/rooftop-chars/run --sheets ~/work/rooftop-chars/sheets
     Approve(crate::theme_approve::ApproveArgs),
-    /// Publish a theme version for a game (docs/theme-publishing.md). It
-    /// refuses an id a theme the game ships with already has, runs every check
-    /// (readability and Style, originality against the game's ROM when it is
-    /// here, geometry), and refuses on any failure. Then it makes the package,
-    /// scans it for game data and signs its manifest with a maintainer's SSH
-    /// key. It keeps the package in the local store, copies it to the mirrors
-    /// in mirrors.toml and adds it to the game's themes index,
-    /// `themes/index/GAME.toml`, as a commit (GAME is the template's
-    /// `game`, else its id). A game with no ROM art gets a look package (the
-    /// theme, the look gp drew, the check results); a game lifted from a ROM
-    /// gets a source package (the theme's own files and the check results,
-    /// nothing drawn from the ROM's art). --dry-run stops before the store and
-    /// prints what would be published.
-    Publish(crate::theme_publish::PublishArgs),
-    /// Check a published ROM theme (a source package) on a model of its
-    /// `for` with a ROM on this machine, and add the result to the game's
-    /// themes index: for a model the publisher had no ROM for, or to
-    /// confirm one. Reads the package by its id from the local store or a
-    /// mirror (every hash and the signature checked), runs the same checks
-    /// as publish for the model, compares the look drawn here with the one
-    /// recorded, and lands the index line with the model's result, slot
-    /// fingerprint and look digest as a commit. A look that differs
-    /// from the recorded one is reported and not added. The package and
-    /// its signature are left as they are. --dry-run writes nothing. With
-    /// --registry TARGET, GAME and THEME are package names and the theme
-    /// is one the registry offers for the game: it is read as the page's
-    /// lift reads it over your ROM, and the date, pass or fail and why go
-    /// into its line of the registry's by-game list (`recheck`), which the
-    /// page shows when it failed.
-    Recheck(crate::theme_publish::RecheckArgs),
-    /// Fetch a published theme by the game's index: the manifest by its
-    /// hash, its signature, and each file by its hash, from the local
-    /// store or the first mirror that has it, every hash checked, into
-    /// OUT (default $GP_HOME/themes/packages/GAME/THEME).
-    Fetch {
-        game: String,
-        theme: String,
-        /// The index file (default: the repo's themes/index/GAME.toml).
-        #[arg(long, value_name = "FILE")]
-        index: Option<PathBuf>,
-        #[arg(short, long, value_name = "DIR")]
-        out: Option<PathBuf>,
-    },
-    /// List the themes published for a game. Each entry gives a theme's title,
-    /// author and licence. Its size and package are given too, with the check
-    /// results and whether the local store has the theme.
-    List {
-        game: String,
-        /// The index file (default: the repo's themes/index/GAME.toml).
-        #[arg(long, value_name = "FILE")]
-        index: Option<PathBuf>,
-        /// Read the index copy on the first mirror that has one instead.
-        #[arg(long)]
-        mirror: bool,
-    },
+    /// Check a theme a registry offers for a game on a ROM on this
+    /// machine, and record the result in the game's by-game list
+    /// (docs/theme-publishing.md, "Recheck"). The theme is read as the
+    /// page's lift reads it over your ROM, and the date, pass or fail and
+    /// why go into its line of the registry's by-game list (`recheck`),
+    /// which the page shows when it failed. --dry-run writes nothing.
+    ///
+    /// Example: gp theme recheck acme/rooftop friend/night --registry
+    /// git:$HOME/gp-registry --dry-run
+    Recheck(crate::registry_recheck::RecheckArgs),
     /// Run a model on an input, through its game's module when it has hooks,
     /// and write its frames, drawn with a theme stack, as an animated PNG. An
     /// arcade model that names board art is drawn as the screen measure
@@ -1071,19 +1026,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
         ),
         ThemeCmd::Generate(a) => crate::theme_generate::run(a, paths),
         ThemeCmd::Approve(a) => crate::theme_approve::run(a, paths),
-        ThemeCmd::Publish(a) => crate::theme_publish::publish(a, paths, rec),
-        ThemeCmd::Recheck(a) => crate::theme_publish::recheck(a, paths, rec),
-        ThemeCmd::Fetch {
-            game,
-            theme,
-            index,
-            out,
-        } => crate::theme_publish::fetch(game, theme, index.as_deref(), out.as_deref(), paths),
-        ThemeCmd::List {
-            game,
-            index,
-            mirror,
-        } => crate::theme_publish::list(game, index.as_deref(), *mirror, paths),
+        ThemeCmd::Recheck(a) => crate::registry_recheck::run(a),
         ThemeCmd::Video {
             model,
             input,

@@ -42,7 +42,7 @@ pub struct Kit {
     pub screen: [u32; 2],
     pub pixel_aspect: String,
     /// The fingerprint of the model's art slots and sound roles
-    /// ([`slot_lines`], `gp_package::index::slots_digest`): their ids,
+    /// ([`slot_lines`], `gp_package::slots_digest`): their ids,
     /// kinds, sizes, frame counts, color limits and whether each sound
     /// loops, and none of the kit's words. A theme's index line records it
     /// for each model the theme was checked on (docs/theme-publishing.md).
@@ -963,7 +963,7 @@ fn kit_named(
             });
         }
     }
-    let slots = gp_package::index::slots_digest(&slot_lines(screen, &art, &sound, tiles_based));
+    let slots = gp_package::slots_digest(&slot_lines(screen, &art, &sound, tiles_based));
     Kit {
         format: KIT_FORMAT.into(),
         game: game.into(),
@@ -2149,7 +2149,7 @@ mod tests {
     }
 
     fn digest(art: &[ArtSlot], sound: &[SoundSlot]) -> String {
-        gp_package::index::slots_digest(&slot_lines([256, 240], art, sound, true))
+        gp_package::slots_digest(&slot_lines([256, 240], art, sound, true))
     }
 
     /// The fingerprint of a made-up kit, written out, so a run on any
@@ -2242,11 +2242,11 @@ mod tests {
         let (a, s) = made_up();
         changed.push((
             "art not cut into tiles",
-            gp_package::index::slots_digest(&slot_lines([256, 240], &a, &s, false)),
+            gp_package::slots_digest(&slot_lines([256, 240], &a, &s, false)),
         ));
         changed.push((
             "another screen",
-            gp_package::index::slots_digest(&slot_lines([256, 224], &a, &s, true)),
+            gp_package::slots_digest(&slot_lines([256, 224], &a, &s, true)),
         ));
         for (what, x) in &changed {
             assert_ne!(x, &d, "{what}");

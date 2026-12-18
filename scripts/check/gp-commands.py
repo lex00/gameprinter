@@ -54,6 +54,9 @@ DELETED = [
     "theme picture accept",
     "theme picture reject",
     "theme picture undo",
+    "theme publish",
+    "theme fetch",
+    "theme list",
 ]
 
 # Where the words are, from the repo's root.

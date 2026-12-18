@@ -362,9 +362,7 @@ class Preview {
     const [t, n] = [enc.encode(profiles), enc.encode(name)];
     this.check(this.run("gp_settings_open", t, n));
   }
-  // The open screen's Theme line: [id, title] pairs and the one shown. A
-  // published theme's pair goes on with its author, state ("downloaded"
-  // or "download") and size.
+  // The open screen's Theme line: [id, title] pairs and the one shown.
   settingsThemes(list, current) {
     if (!this.has("gp_settings_themes") || list.length < 2) return;
     const [l, c] = [enc.encode(list.map((x) => x.join("\t")).join("\n")), enc.encode(current)];
@@ -474,49 +472,6 @@ class Preview {
   }
   clearSoundRoles() {
     if (this.has("gp_sound_roles_clear")) this.run("gp_sound_roles_clear");
-  }
-  // The themes removed from the cache on the settings screen since the
-  // last call, by id.
-  settingsRemoved() {
-    if (!this.has("gp_settings_removed")) return [];
-    return this.run("gp_settings_removed") > 0 ? this.out().split("\n") : [];
-  }
-  // Whether the module reads packages (docs/theme-publishing.md).
-  hasCatalogue() {
-    return this.has("gp_catalogue");
-  }
-  blake3(bytes) {
-    this.check(this.run("gp_blake3", bytes));
-    return this.out();
-  }
-  // The themes of an index this build can draw, and those it leaves out
-  // with why (gp_present::catalogue::offer): { entries, leftOut }.
-  catalogue(index, pictures) {
-    const [a, b] = [enc.encode(index), enc.encode(pictures.join("\n"))];
-    const out = this.check(this.run("gp_catalogue", a, b));
-    const lines = out.split("\n").filter((l) => l);
-    const leftOut = lines
-      .filter((l) => l.startsWith("-\t"))
-      .map((l) => {
-        const [, id, title, reason] = l.split("\t");
-        return { id, title, reason };
-      });
-    const entries = lines
-      .filter((l) => !l.startsWith("-\t"))
-      .map((l) => {
-        const [id, title, author, pkg, size, preview] = l.split("\t");
-        return { id, title, author, package: pkg, size: Number(size), preview };
-      });
-    return { entries, leftOut };
-  }
-  // A package's look files from its manifest, checked against its id.
-  packageLook(id, manifest) {
-    const i = enc.encode(id);
-    const out = this.check(this.run("gp_package_look", i, manifest));
-    return out.split("\n").map((l) => {
-      const [hash, size, path] = l.split("\t");
-      return { hash, size: Number(size), path };
-    });
   }
   settingsPicture(w, h) {
     this.check(this.run("gp_settings_draw", w, h));
@@ -1108,183 +1063,6 @@ const fetchBundle = async (profile, p) => {
   return made ?? fetchBytes(`profiles/${encodeURIComponent(profile)}.json`, `${profile} profile`);
 };
 
-// The cache of downloaded themes (docs/theme-publishing.md, "In the
-// game"): Cache Storage where the page has it, else IndexedDB. Keys are
-// `index/<game>`, `pkg/<package id>`, `blob/<hash>` and `theme/<id>` (the
-// package id a theme was downloaded from).
-function themeCache() {
-  const base = `${location.origin}/__gp-themes/`;
-  if (typeof caches !== "undefined") {
-    const c = caches.open("gp-themes");
-    return {
-      kind: "Cache Storage",
-      async get(k) {
-        const r = await (await c).match(base + k);
-        return r ? new Uint8Array(await r.arrayBuffer()) : null;
-      },
-      async put(k, b) {
-        await (await c).put(base + k, new Response(b));
-      },
-      async del(k) {
-        await (await c).delete(base + k);
-      },
-      async keys() {
-        return (await (await c).keys()).map((r) => r.url.slice(base.length));
-      },
-    };
-  }
-  const db = new Promise((ok, no) => {
-    const r = indexedDB.open("gp-themes", 1);
-    r.onupgradeneeded = () => r.result.createObjectStore("files");
-    r.onsuccess = () => ok(r.result);
-    r.onerror = () => no(r.error);
-  });
-  const go = async (mode, f) => {
-    const tx = (await db).transaction("files", mode);
-    const req = f(tx.objectStore("files"));
-    return new Promise((ok, no) => {
-      tx.oncomplete = () => ok(req.result);
-      tx.onerror = () => no(tx.error);
-    });
-  };
-  return {
-    kind: "IndexedDB",
-    async get(k) {
-      const v = await go("readonly", (s) => s.get(k));
-      return v ? new Uint8Array(v) : null;
-    },
-    put: (k, b) => go("readwrite", (s) => s.put(b, k)),
-    del: (k) => go("readwrite", (s) => s.delete(k)),
-    keys: () => go("readonly", (s) => s.getAllKeys()),
-  };
-}
-
-// The themes published for this game: its index from the first mirror
-// that answers (preview.json's `catalogue`, or `mirror=URL` in the URL),
-// else the copy cached the last time, and the cache of the looks
-// downloaded. Every file is checked against its hash before it is kept
-// and again before it is drawn. Presentation only: the model never reads
-// a theme.
-async function themeCatalogue(cfg, p, q) {
-  const game = cfg.catalogue?.game;
-  const mirrors = q.getAll("mirror").length ? q.getAll("mirror") : cfg.catalogue?.mirrors ?? [];
-  const out = { entries: [], leftOut: [], source: "none", mirrors, downloaded: new Set(), cache: null };
-  if (!game || !p.hasCatalogue() || q.has("test") || q.has("run") || q.has("control")) return out;
-  let cache;
-  try {
-    cache = themeCache();
-    await cache.keys();
-  } catch {
-    return out;
-  }
-  out.cache = cache;
-  let index = null;
-  for (const m of mirrors) {
-    try {
-      const r = await fetch(`${m.replace(/\/$/, "")}/index/themes/${game}.toml`, { cache: "no-store" });
-      if (!r.ok) continue;
-      index = await r.text();
-      await cache.put(`index/${game}`, enc.encode(index));
-      out.source = "mirror";
-      out.mirror = m;
-      break;
-    } catch {
-      // Offline, or the mirror is down: the next, then the cached copy.
-    }
-  }
-  if (index === null) {
-    const b = await cache.get(`index/${game}`);
-    if (b) {
-      index = text.decode(b);
-      out.source = "cache";
-    }
-  }
-  if (index === null) return out;
-  try {
-    ({ entries: out.entries, leftOut: out.leftOut } = p.catalogue(index, cfg.pictures));
-    // A published theme this build doesn't offer is named, not dropped:
-    // in the log with why, and in the shell's line once the game runs.
-    for (const l of out.leftOut) console.info(`gp: theme ${l.title || l.id} (${l.id}) not offered: ${l.reason}`);
-  } catch (e) {
-    console.warn(`the themes index of ${game} doesn't read: ${e.message}`);
-    return out;
-  }
-  for (const e of out.entries) {
-    const kept = await cache.get(`theme/${e.id}`);
-    if (kept && text.decode(kept) === e.package && (await cache.get(`pkg/${e.package}`))) out.downloaded.add(e.id);
-  }
-  // A key from the first mirror that has it.
-  const fetchKey = async (k) => {
-    for (const m of mirrors) {
-      try {
-        const r = await fetch(`${m.replace(/\/$/, "")}/${k}`);
-        if (r.ok) return new Uint8Array(await r.arrayBuffer());
-      } catch {
-        // The next mirror.
-      }
-    }
-    throw new Error(`${k} is on no mirror (offline?)`);
-  };
-  // Downloads a theme's look into the cache: the manifest checked against
-  // the package id, each file against its hash.
-  out.download = async (e) => {
-    const manifest = await fetchKey(`packages/${e.package}`);
-    const files = p.packageLook(e.package, manifest);
-    for (const f of files) {
-      if (await cache.get(`blob/${f.hash}`)) continue;
-      const b = await fetchKey(`blobs/${f.hash}`);
-      if (b.length !== f.size || p.blake3(b) !== f.hash) throw new Error(`${f.path}: hash mismatch, not kept`);
-      await cache.put(`blob/${f.hash}`, b);
-    }
-    await cache.put(`pkg/${e.package}`, manifest);
-    await cache.put(`theme/${e.id}`, enc.encode(e.package));
-    out.downloaded.add(e.id);
-  };
-  // A downloaded theme as a look, its files from the cache, each checked
-  // again before use.
-  out.look = async (e) => {
-    const manifest = await cache.get(`pkg/${e.package}`);
-    if (!manifest) throw new Error(`${e.id} isn't downloaded`);
-    const files = p.packageLook(e.package, manifest);
-    const urls = new Map();
-    let lookText = "";
-    for (const f of files) {
-      const b = await cache.get(`blob/${f.hash}`);
-      if (!b || p.blake3(b) !== f.hash) throw new Error(`${f.path}: missing or changed in the cache`);
-      if (f.path === "look.txt") lookText = text.decode(b);
-      const type = f.path.endsWith(".png") ? "image/png" : f.path.endsWith(".wav") ? "audio/wav" : "text/plain";
-      const blob = new Blob([b], { type });
-      const url = URL.createObjectURL(blob);
-      // image() decodes a picture from its bytes, not its URL.
-      if (type === "image/png") blobs.set(url, blob);
-      urls.set(f.path, url);
-    }
-    const look = parseLook(e.id, lookText);
-    look.title = e.title;
-    look.src = (f) => urls.get(f);
-    look.published = true;
-    return look;
-  };
-  // Takes a theme out of the cache: its record, its manifest, and each of
-  // its files no other downloaded theme holds.
-  out.remove = async (id) => {
-    const e = out.entries.find((x) => x.id === id);
-    if (!e) return;
-    const manifest = await cache.get(`pkg/${e.package}`);
-    const keep = new Set();
-    for (const o of out.entries) {
-      if (o.id === id || !out.downloaded.has(o.id)) continue;
-      const m = await cache.get(`pkg/${o.package}`);
-      if (m) for (const f of p.packageLook(o.package, m)) keep.add(f.hash);
-    }
-    if (manifest) for (const f of p.packageLook(e.package, manifest)) if (!keep.has(f.hash)) await cache.del(`blob/${f.hash}`);
-    await cache.del(`pkg/${e.package}`);
-    await cache.del(`theme/${id}`);
-    out.downloaded.delete(id);
-  };
-  return out;
-}
-
 // A look's manifest (gp_present::looks).
 function parseLook(id, text) {
   const look = { id, title: id, original: false, own_sound: false, files: [] };
@@ -1302,7 +1080,7 @@ function parseLook(id, text) {
 // The looks a build offers: the one drawn into assets/ (preview.json's
 // `look`), and each one themes/index.json lists, with its look.txt read.
 // `original` is listed only where the assets were lifted.
-async function findLooks(cfg, catalogue) {
+async function findLooks(cfg) {
   const own = cfg.look ?? ["original", "Original"];
   const found = [];
   if (cfg.looks) {
@@ -1323,19 +1101,12 @@ async function findLooks(cfg, catalogue) {
     own,
     found,
     current: own[0],
-    catalogue,
-    // [id, title], then each published theme not built in as [id, title,
-    // author, "downloaded" or "download", size].
+    // [id, title] of each look.
     choices() {
       const out = [own];
       for (const l of found) {
-        if (l.published) continue;
         if ((l.original || l.id === "original") && !cfg.lifted) continue;
         if (!out.some(([id]) => id === l.id)) out.push([l.id, l.title]);
-      }
-      for (const e of catalogue?.entries ?? []) {
-        if (out.some(([id]) => id === e.id)) continue;
-        out.push([e.id, e.title, e.author, catalogue.downloaded.has(e.id) ? "downloaded" : "download", String(e.size)]);
       }
       return out;
     },
@@ -1728,15 +1499,8 @@ async function main() {
   // at run time"): themes/index.json lists looks, each a folder of the
   // files of assets/ it changes and look.txt. The settings screen lists
   // them; a change draws the next frame in it, with no restart.
-  const catalogue = await themeCatalogue(cfg, p, q);
-  const looks = await findLooks(cfg, catalogue);
+  const looks = await findLooks(cfg);
   mark("looks");
-  t.catalogue = () => ({
-    source: catalogue.source,
-    store: catalogue.cache?.kind ?? null,
-    themes: catalogue.entries.map((e) => ({ ...e, downloaded: catalogue.downloaded.has(e.id) })),
-    left_out: catalogue.leftOut,
-  });
   const lookStore = settingsStore(cfg.model ?? cfg.title, "theme");
   let lookPresent = presentText;
   // A large-art look's rules text and its art files (gp_present::art),
@@ -2253,16 +2017,6 @@ async function main() {
   const applyLook = async (id) => {
     const ask = ++lookAsked;
     if (id === looks.current) return true;
-    // A published theme: downloaded first when it isn't, then drawn from
-    // the cache.
-    const e = catalogue.entries.find((x) => x.id === id);
-    if (e && id !== looks.own[0] && !looks.found.some((l) => l.id === id && !l.published)) {
-      if (!catalogue.downloaded.has(id)) await catalogue.download(e);
-      const l = await catalogue.look(e);
-      const at = looks.found.findIndex((x) => x.id === id);
-      if (at >= 0) looks.found.splice(at, 1);
-      looks.found.push(l);
-    }
     const look = looks.found.find((l) => l.id === id && id !== looks.own[0]) ?? null;
     const next = [];
     for (let i = 0; i < pics.length; i++) {
@@ -2295,7 +2049,7 @@ async function main() {
     // name of the build's own pictures (theme-files.js readArt).
     const { got: art } = await readArt(
       [...named].filter((f) => !pieces.has(f)),
-      { again: HERE && !look?.published, own: new Set(cfg.pictures) },
+      { again: HERE, own: new Set(cfg.pictures) },
       (f) => image(look.src(f)),
       (ms) => new Promise((r) => setTimeout(r, ms)),
     );
@@ -2861,10 +2615,6 @@ async function main() {
     },
   };
   const sh = script ? null : shell(p, cfg, canvas, () => profile, shellHost);
-  if (catalogue.leftOut.length) {
-    const n = catalogue.leftOut.length;
-    sh?.say(`${n === 1 ? "A published theme isn't" : `${n} published themes aren't`} offered: ` + catalogue.leftOut.map((l) => `${l.title || l.id}, because ${l.reason}`).join("; "));
-  }
   if (st && sh) st.fill = () => sh.fillScreen();
   // Buttons held as the settings screen closed, kept from the game until
   // let go, so the Enter that closed it isn't Start.
@@ -2937,9 +2687,6 @@ async function main() {
     openAsked = false;
     for (const c of [...codes, ...pads]) {
       const r = st.key(c);
-      for (const id of p.settingsRemoved()) {
-        void catalogue.remove?.(id).then(() => sh?.say(`Theme removed from the cache: ${id}`));
-      }
       // A save slot asked for on the Saves line: done by the shell, the
       // screen staying open (a load closes it).
       if (r?.slot) {
@@ -2958,13 +2705,11 @@ async function main() {
     store.set(r.profile);
     if (r.theme && r.theme !== st.shown) {
       const title = looks.choices().find(([id]) => id === r.theme)?.[1] ?? r.theme;
-      const fetching = catalogue.entries.some((e) => e.id === r.theme) && !catalogue.downloaded.has(r.theme);
-      if (fetching) sh?.say(`Downloading ${title}...`);
       applyLook(r.theme).then(
         (drawn) => {
           if (!drawn) return;
           lookStore.set(r.theme);
-          sh?.say(`Theme: ${title}${fetching ? ", downloaded and checked" : ""}`);
+          sh?.say(`Theme: ${title}`);
         },
         (e) => sh?.say(`Theme not changed: ${e.message}`),
       );

@@ -1687,7 +1687,7 @@ high = { slot = "codes", column = 1 }
         // The slot fingerprint holds them, so a kit with them differs.
         let without = crate::theme_kit::slot_lines([512, 480], &[], &[], false);
         assert_ne!(
-            gp_package::index::slots_digest(&without),
+            gp_package::slots_digest(&without),
             kit.slots,
             "the board's slots are in the fingerprint"
         );

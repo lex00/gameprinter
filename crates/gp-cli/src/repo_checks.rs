@@ -780,6 +780,16 @@ fn no_code_names_a_deleted_store() {
             "the old publish record in the home",
             &[concat!("d", "k-publish")],
         ),
+        (
+            "the legacy themes index, themes/index/GAME.toml, and its mirror copy (issue 165)",
+            &[
+                "themes/index/",
+                "index/themes/",
+                "themes_index_key",
+                "gp_package::index",
+                "mirrors.toml",
+            ],
+        ),
     ];
     for (what, needles) in gone {
         let hits = crates_naming(needles);
