@@ -40,6 +40,36 @@ pub(crate) fn scored_queue(home: &Path, game: &str) -> Vec<Value> {
     q
 }
 
+/// The row a corpus clip belongs to: MECHANIC of `GAME.MECHANIC.NNN`, as
+/// the gate's status named it.
+fn row_of(id: &str) -> &str {
+    let rest = id.rsplit_once('.').map_or(id, |(r, _)| r);
+    rest.split_once('.').map_or(rest, |(_, m)| m)
+}
+
+/// The clips gp serve's background scores short of the bars on the model
+/// as it stands (not exact: every frame together), each as (its id, its
+/// row): all of the game's, or one row's. A game is published only with
+/// every clip exact (docs/packages.md), so these are what stands between
+/// the game and a publish. Empty when the store keeps no score: nothing is
+/// known, and nothing is said.
+pub(crate) fn short_clips(
+    paths: &gp_evidence::Paths,
+    games: &Path,
+    game: &str,
+    row: Option<&str>,
+) -> Vec<(String, String)> {
+    crate::serve::background::kept_scores(paths, games, game)
+        .into_iter()
+        .filter(|(_, s)| s["exact"] != json!(true))
+        .map(|(id, _)| {
+            let r = row_of(&id).to_owned();
+            (id, r)
+        })
+        .filter(|(_, r)| row.is_none_or(|m| r == m))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

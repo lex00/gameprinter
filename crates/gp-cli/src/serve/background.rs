@@ -427,6 +427,71 @@ pub(crate) fn model_key(ctx: &Ctx, run: &Run) -> String {
     h.finalize().to_hex()[..12].to_owned()
 }
 
+/// The clips' scores gp serve's background keeps for `game` on its model
+/// as it stands, by clip id (`{exact, permille, says, ...}`), a failed
+/// score left out. The scoreboard's state, a worker's done and `gp loop
+/// health` read them since the gate's status file went (GitHub issue 276).
+/// Empty when none is kept: no run, no state, or only older models'.
+pub(crate) fn kept_scores(
+    paths: &gp_evidence::Paths,
+    games: &std::path::Path,
+    game: &str,
+) -> BTreeMap<String, Value> {
+    let Ok(ctx) = Ctx::for_cli(paths, Some(games)) else {
+        return BTreeMap::new();
+    };
+    let Ok(run) = run_named(&ctx, game) else {
+        return BTreeMap::new();
+    };
+    let v = read_json(&state_file(&run));
+    // Nothing kept: no model key to work out (it may build the module).
+    let Some(scores) = v["scores"].as_object().filter(|s| !s.is_empty()) else {
+        return BTreeMap::new();
+    };
+    let model = model_key(&ctx, &run);
+    scores
+        .iter()
+        .filter(|(_, s)| s["model"].as_str() == Some(model.as_str()) && s["error"].is_null())
+        .map(|(id, s)| (id.clone(), s.clone()))
+        .collect()
+}
+
+/// The home's paths from the home alone, for a reader given only the home.
+pub(crate) fn paths_of(home: &std::path::Path) -> gp_evidence::Paths {
+    gp_evidence::Paths {
+        home: home.to_path_buf(),
+        store: home.join("store"),
+        roms: home.join("roms"),
+    }
+}
+
+/// Writes the background store of `game` in the home `home` with each
+/// clip's score on the model as it stands (`(clip, permille)`, 1000
+/// exact), for tests of its readers.
+#[cfg(test)]
+pub(crate) fn keep_for_test(
+    home: &std::path::Path,
+    games: &std::path::Path,
+    game: &str,
+    scores: &[(&str, u64)],
+) {
+    let ctx = Ctx::for_cli(&paths_of(home), Some(games)).unwrap();
+    let run = run_named(&ctx, game).unwrap();
+    let model = model_key(&ctx, &run);
+    let mut all = serde_json::Map::new();
+    for (clip, p) in scores {
+        all.insert(
+            (*clip).to_owned(),
+            json!({"model": model, "permille": p, "score": p, "exact": *p == 1000, "error": null}),
+        );
+    }
+    write_json(
+        &state_file(&run),
+        &json!({"schema": 1, "scores": all, "first": {}}),
+    )
+    .unwrap();
+}
+
 /// A worker's next job.
 enum Job {
     Score(Active, usize, usize),

@@ -2,9 +2,11 @@
 //! part of the game the owner works on now, each measured on one clip of
 //! the game's corpus. A line has the background and the sprites (frames
 //! matched of frames, from `gp picture GAME --run GAME --clip ID`) and the
-//! looks the owner approved (none yet). Its game state has no score kept:
-//! the model gate's status file it came from is gone (GitHub issue 195),
-//! and a state target reads no number.
+//! looks the owner approved (none yet). Its game state is gp serve's
+//! background score of the clip on the model as it stands
+//! (`serve::background::kept_scores`), since the model gate's status file
+//! went (GitHub issues 195 and 276); with none kept it says so, and a
+//! state target reads no number.
 //!
 //! Which parts is the game's own file, `GAME/scoreboard.toml`: each
 //! `[[line]]` has a `name` and the `clip` it is measured on, or a `level`
@@ -492,6 +494,16 @@ pub(crate) fn board(home: &Path, games: &Path, game: &str) -> Option<Value> {
     if __on {
         eprintln!("board: key base {:?}", __t.elapsed());
     }
+    // The game state: gp serve's background's score of the line's clip on
+    // the model as it stands (#276); none kept is none.
+    let kept = crate::serve::background::kept_scores(
+        &crate::serve::background::paths_of(home),
+        games,
+        game,
+    );
+    if __on {
+        eprintln!("board: kept scores {:?}", __t.elapsed());
+    }
     let rows: Vec<Value> = lines
         .iter()
         .map(|l| {
@@ -523,9 +535,7 @@ pub(crate) fn board(home: &Path, games: &Path, game: &str) -> Option<Value> {
                 "level": l.level,
                 "own_draws": l.own_draws,
                 "confirm": l.confirm,
-                // No score of the game state is kept since the gate's
-                // status file went (#195, #276).
-                "state": Value::Null,
+                "state": state_of(&kept, &l.clip),
                 "background": background,
                 "sprites": sprites,
                 "own": own,
@@ -583,6 +593,21 @@ pub(crate) fn board(home: &Path, games: &Path, game: &str) -> Option<Value> {
     Some(
         json!({"game": game, "lines": rows, "held_out": held, "playable": playable, "error": null}),
     )
+}
+
+/// A line's game state from the background's kept score of its clip:
+/// `{pct, exact}`, the share of its frames together straight through; Null
+/// when no score of it is kept.
+fn state_of(kept: &BTreeMap<String, Value>, clip: &str) -> Value {
+    kept.get(clip).map_or(Value::Null, |s| {
+        let exact = s["exact"] == json!(true);
+        let permille = if exact {
+            1000
+        } else {
+            s["permille"].as_u64().unwrap_or(0).min(1000)
+        };
+        json!({"pct": permille as f64 / 10.0, "exact": exact, "moved": ""})
+    })
 }
 
 /// The owner's lock on a line's clip, as the page shows it (`{day, row,
@@ -2537,6 +2562,67 @@ level = "field"
         let e = check_target(Some(&b), "g", "level 9 sprites at least 3").unwrap_err();
         assert!(e.contains("its lines: Level 1, Demo own"), "{e}");
         assert!(check_target(None, "g", "level 1 sprites at least 3").is_err());
+    }
+
+    /// #276: a line's state is gp serve's background score of its clip on
+    /// the model as it stands; none kept says so. A state target reads it,
+    /// and a row whose state target is met is closed.
+    #[test]
+    fn a_state_target_reads_the_background_store_and_closes() {
+        let d = games();
+        put(
+            &d.path().join("hop/package.toml"),
+            "[package]\nname = \"hop\"\n",
+        );
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        board_file(
+            d.path(),
+            "[[line]]\nname = \"the title\"\nclip = \"hop.title.001\"\n\n[[line]]\nname = \"level 1\"\nclip = \"hop.l1.001\"\n",
+        );
+        let target = "the title state at least 99%";
+        put(
+            &h.join("mechanics/hop/queue.json"),
+            &json!([{"mechanic": "title-state", "status": "next", "target": target},
+                    {"mechanic": "l1-state", "status": "next", "target": "level 1 state at least 99%"}])
+            .to_string(),
+        );
+        // None kept: no state, said so, and nothing closes.
+        let b = board(h, d.path(), "hop").unwrap();
+        assert!(b["lines"][0]["state"].is_null());
+        assert!(text(&b).join("\n").contains("state no score kept"));
+        assert!(check_target(Some(&b), "hop", target).is_ok());
+        assert!(close_rows(h, d.path(), "hop").is_empty());
+        // Kept: the title at 99.5%, level 1 short at 98%.
+        crate::serve::background::keep_for_test(
+            h,
+            d.path(),
+            "hop",
+            &[("hop.title.001", 995), ("hop.l1.001", 980)],
+        );
+        let b = board(h, d.path(), "hop").unwrap();
+        assert_eq!(b["lines"][0]["state"]["pct"], json!(99.5), "{b}");
+        assert!(
+            text(&b)
+                .join("\n")
+                .contains("the title (hop.title.001): state 99.5%")
+        );
+        assert_eq!(
+            close_rows(h, d.path(), "hop"),
+            vec!["title-state".to_owned()]
+        );
+        let q: Value =
+            serde_json::from_slice(&std::fs::read(h.join("mechanics/hop/queue.json")).unwrap())
+                .unwrap();
+        assert_eq!(q[0]["status"], json!("done"), "{q}");
+        assert!(
+            q[0]["note"].as_str().unwrap().contains("state 99.5%"),
+            "{q}"
+        );
+        assert_eq!(q[1]["status"], json!("next"), "{q}");
+        // A score on an older model is not the model's as it stands.
+        put(&d.path().join("hop/model.toml"), "# another model\n");
+        assert!(board(h, d.path(), "hop").unwrap()["lines"][0]["state"].is_null());
     }
 
     #[test]

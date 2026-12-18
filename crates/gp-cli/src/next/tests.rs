@@ -1079,6 +1079,35 @@ fn the_old_gates_status_is_no_score() {
     assert_eq!(fx.facts(Some("t")).scores, None);
 }
 
+/// #276: the facts' scores come from gp serve's background store in the
+/// home (`background_scores`), read through `gather`: the clips scored on
+/// the model as it stands, the first that differs, and the fidelity.
+#[test]
+fn gather_reads_the_scores_gp_serve_s_background_keeps() {
+    let fx = Fx::new();
+    fx.game("t", &["t.walk.001", "t.jump.001", "t.run.001"]);
+    assert_eq!(fx.facts(Some("t")).scores, None);
+    crate::serve::background::keep_for_test(
+        &fx.home(),
+        &fx.games(),
+        "t",
+        &[("t.walk.001", 1000), ("t.jump.001", 400)],
+    );
+    let s = fx.facts(Some("t")).scores.expect("the kept scores");
+    assert_eq!(s.clips, 2);
+    assert_eq!(s.exact, 1);
+    assert_eq!(s.to_score, 1, "t.run.001 has no score yet");
+    assert_eq!(s.first_wrong_clip.as_deref(), Some("t.jump.001"));
+    assert_eq!(s.first_wrong.as_deref(), Some("c1"));
+    assert_eq!(s.fidelity_permille, 700);
+    // A change to the model: the kept scores are an older model's.
+    write(
+        &fx.games().join("t/model.toml"),
+        &format!("{}\n# changed\n", mosshop("model.toml")),
+    );
+    assert_eq!(fx.facts(Some("t")).scores, None);
+}
+
 /// GitHub issue 286: with every stage read from the ladders file
 /// (gp_mcp::ladders), `next` still names the next step and its exact
 /// call (`how.mcp`, the gp_run call to make unchanged) for each kind of

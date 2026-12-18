@@ -1373,6 +1373,7 @@ pub(crate) fn run(cmd: &MechanicCmd, paths: &Paths) -> Result<Outcome> {
                     no_iterating: *no_iterating,
                     games: games.as_deref(),
                     under_step: std::env::var("GP_STEP").is_ok_and(|s| !s.is_empty()),
+                    by_worker: std::env::var("GP_WORKER").is_ok_and(|s| !s.is_empty()),
                 },
             )
         }
@@ -1605,6 +1606,10 @@ struct RowChange<'a> {
     /// is locked (unlocked_look). A row asks the person only about a look
     /// with or without it (worker_ask_refused).
     under_step: bool,
+    /// Set by a loop worker (GP_WORKER): its done is refused while gp
+    /// serve's background keeps scores of the row's clips short of the
+    /// bars (scores::short_clips).
+    by_worker: bool,
 }
 
 #[cfg(test)]
@@ -1636,6 +1641,7 @@ impl RowChange<'static> {
             no_iterating: false,
             games: None,
             under_step: false,
+            by_worker: false,
         }
     }
 }
@@ -2212,6 +2218,24 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
             {
                 crate::scoreboard::may_close(board.as_ref(), t)
                     .map_err(|e| anyhow::anyhow!("{m}: {e}"))?;
+            }
+            // A worker doesn't close a row whose clips gp serve's background
+            // scores short of the bars: the game isn't published until every
+            // clip is exact, and a closed row is one nothing takes up again.
+            // With no score kept, nothing is known and nothing is refused.
+            if c.status == Some("done")
+                && c.by_worker
+                && let Some(g) = c.games
+            {
+                let short = scores::short_clips(paths, g, game, Some(m));
+                if !short.is_empty() {
+                    let ids: Vec<&str> = short.iter().map(|(id, _)| id.as_str()).collect();
+                    bail!(
+                        "{m} can't be marked done: {} of its clips don't meet the bars on gp serve's kept scores ({}), and {game} isn't published until every clip does. Leave it next with what is known, or park it in line with why",
+                        ids.len(),
+                        ids.join(", ")
+                    );
+                }
             }
             if c.under_step
                 && c.status == Some("done")
@@ -2900,6 +2924,7 @@ mod tests {
             no_iterating: false,
             games: None,
             under_step: false,
+            by_worker: false,
         };
         assert!(
             queue(&p, "test-hop", Some("hop"), &plain)
@@ -3017,6 +3042,7 @@ mod tests {
             no_iterating: false,
             games: None,
             under_step: false,
+            by_worker: false,
         };
         let on = vec!["test-hop/themes/night/".to_owned()];
         let mark = RowChange {
@@ -3092,6 +3118,7 @@ mod tests {
             no_iterating: false,
             games: None,
             under_step: false,
+            by_worker: false,
         };
         let fix = RowChange {
             status: Some("next"),
@@ -3173,6 +3200,7 @@ mod tests {
             no_iterating: false,
             games: None,
             under_step: false,
+            by_worker: false,
         };
         let set = |c: &RowChange| queue(&p, "test-hop", Some("pic"), c);
         let f = queue_file(&p, "test-hop").unwrap();
@@ -3269,6 +3297,65 @@ mod tests {
     /// is short, and the board's measure closes the row once it gets there;
     /// a landing waits in line and goes back to next if the measure after
     /// it falls short.
+    /// #276: a worker's done is refused while gp serve's background keeps
+    /// scores of the row's clips short of the bars; with none kept, or the
+    /// row's all exact, it goes through. Another's done isn't checked.
+    #[test]
+    fn a_worker_s_done_is_refused_while_kept_scores_are_short() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let games = tempfile::tempdir().unwrap();
+        let g = games.path().join("hop");
+        std::fs::create_dir_all(&g).unwrap();
+        std::fs::write(g.join("package.toml"), "").unwrap();
+        std::fs::write(g.join("model.toml"), "# a model\n").unwrap();
+        let open = RowChange {
+            status: Some("next"),
+            measure_needed: Some("its clips exact"),
+            games: Some(games.path()),
+            ..RowChange::blank()
+        };
+        let done = RowChange {
+            status: Some("done"),
+            note: Some("fixed"),
+            by_worker: true,
+            ..open
+        };
+        // None kept: nothing is known, the done goes through.
+        queue(&p, "hop", Some("jump"), &open).unwrap();
+        queue(&p, "hop", Some("jump"), &done).unwrap();
+        // Kept and short: refused, naming the clip.
+        crate::serve::background::keep_for_test(
+            &p.home,
+            games.path(),
+            "hop",
+            &[("hop.jump.001", 900), ("hop.walk.001", 500)],
+        );
+        queue(&p, "hop", Some("jump"), &open).unwrap();
+        let Err(e) = queue(&p, "hop", Some("jump"), &done) else {
+            panic!("a worker's done with its clips short");
+        };
+        let e = e.to_string();
+        assert!(e.contains("jump can't be marked done"), "{e}");
+        assert!(e.contains("(hop.jump.001)"), "{e}");
+        assert!(!e.contains("hop.walk.001"), "{e}");
+        // Not a worker's: not checked.
+        let by_hand = RowChange {
+            by_worker: false,
+            ..done
+        };
+        queue(&p, "hop", Some("jump"), &by_hand).unwrap();
+        // The row's clips exact: a worker's done goes through.
+        crate::serve::background::keep_for_test(
+            &p.home,
+            games.path(),
+            "hop",
+            &[("hop.jump.001", 1000), ("hop.walk.001", 500)],
+        );
+        queue(&p, "hop", Some("jump"), &open).unwrap();
+        queue(&p, "hop", Some("jump"), &done).unwrap();
+    }
+
     #[test]
     fn a_row_with_a_target_closes_on_its_measure() {
         let d = tempfile::tempdir().unwrap();
@@ -3316,6 +3403,7 @@ mod tests {
             no_iterating: false,
             games: Some(games.path()),
             under_step: false,
+            by_worker: false,
         };
         // A line the board lacks, and words that aren't a measure.
         for t in ["level 9 sprites at least 1", "make the mugs nicer"] {
@@ -3473,6 +3561,7 @@ mod tests {
             no_iterating: false,
             games: None,
             under_step: false,
+            by_worker: false,
         };
         let next = RowChange {
             status: Some("next"),
@@ -3607,6 +3696,7 @@ mod tests {
             no_iterating: false,
             games: None,
             under_step: false,
+            by_worker: false,
         };
         let asking = RowChange {
             status: Some("asking you"),
@@ -3634,6 +3724,7 @@ mod tests {
         let by_worker = RowChange {
             note: Some("Should this row move to the tool's quest log?"),
             under_step: true,
+            by_worker: false,
             ..asking
         };
         assert!(queue(&p, "test-hop", Some("tool-q"), &by_worker).is_err());
@@ -3643,6 +3734,7 @@ mod tests {
         let of_card = RowChange {
             note: Some("A card to land the fix is on your page: press YES."),
             under_step: true,
+            by_worker: false,
             ..asking
         };
         let refused = |c: &RowChange| match queue(&p, "test-hop", Some("fix"), c) {
@@ -3680,6 +3772,7 @@ mod tests {
         // Off a step the same ask holds while its card is in play.
         let off_step = RowChange {
             under_step: false,
+            by_worker: false,
             ..of_card
         };
         queue(&p, "test-hop", Some("fix"), &off_step).unwrap();
@@ -3764,6 +3857,7 @@ mod tests {
             no_iterating: false,
             games: Some(&games),
             under_step: true,
+            by_worker: false,
         };
         let row = "confirm-second-bonus-round";
         queue(&p, "test-hop", Some(row), &base).unwrap();
@@ -3782,6 +3876,7 @@ mod tests {
         // Off a step (the session, the runner's settle) it isn't checked.
         let by_hand = RowChange {
             under_step: false,
+            by_worker: false,
             ..locked
         };
         queue(&p, "test-hop", Some(row), &by_hand).unwrap();
@@ -3883,6 +3978,7 @@ mod tests {
             no_iterating: false,
             games: Some(&wt),
             under_step: true,
+            by_worker: false,
         };
         queue(&p, "test-hop", Some(row), &ask).unwrap();
         let locked = RowChange {
@@ -3937,6 +4033,7 @@ mod tests {
             no_iterating: false,
             games: None,
             under_step: false,
+            by_worker: false,
         };
         for m in ["ledge", "chimney", "gutter"] {
             queue(&p, "rooftop", Some(m), &base).unwrap();

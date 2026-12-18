@@ -1185,6 +1185,41 @@ fn patch_arg(a: &Value) -> Option<&str> {
     })
 }
 
+/// `gp loop health`'s problem for a game whose clips gp serve's background
+/// scores short of the bars, and the lines under it (the clips, their
+/// rows). None when every kept score is exact or none is kept.
+fn short_clips_problem(
+    paths: &gp_evidence::Paths,
+    games: &std::path::Path,
+    g: &str,
+) -> Option<(String, Vec<String>)> {
+    let short = crate::mechanic::scores::short_clips(paths, games, g, None);
+    if short.is_empty() {
+        return None;
+    }
+    let rows: std::collections::BTreeSet<&str> = short.iter().map(|(_, r)| r.as_str()).collect();
+    Some((
+        format!(
+            "{g} can't be published: clips don't meet the bars on gp serve's kept scores, and a game is published only when every clip does. Set each of their rows that is done or parked to next and fix the model."
+        ),
+        vec![
+            format!(
+                "           {} clip(s): {}",
+                short.len(),
+                short
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            format!(
+                "           their rows: {}",
+                rows.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+        ],
+    ))
+}
+
 /// The loop's health (`gp loop health`): each check's line, OK or PROBLEM
 /// with how to fix it, and the count of problems. A problem the check
 /// before printed too, a minute or more ago, is filed as a tools row of the
@@ -2287,6 +2322,16 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
                     no_measure.push(format!("{g}/{row}"));
                 }
             }
+        }
+        // Every clip at the bars on gp serve's kept scores: a game is
+        // published only when they all are, so a clip short of them is work
+        // the loop has, whatever its row's status says. No score kept: not
+        // known, and not said.
+        if let Some(d) = games.as_deref()
+            && let Some((p, more)) = short_clips_problem(paths, d, &g)
+        {
+            bad(&mut lines, &mut problems, p);
+            lines.extend(more);
         }
         // The games checkout clean: a landing whose patch changes a file
         // the checkout has changed waits (gate::landing_note).
@@ -3587,6 +3632,40 @@ mod tests {
             .unwrap()
             .unwrap_err();
         assert!(said.contains("main doesn't hold"), "{said}");
+    }
+
+    /// #276: health says a game can't be published while gp serve's
+    /// background keeps scores of its clips short of the bars, naming the
+    /// clips and rows; with none kept, or all exact, it says nothing.
+    #[test]
+    fn health_says_clips_short_of_the_bars_on_the_kept_scores() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let games = d.path().join("games");
+        let paths = crate::serve::background::paths_of(&home);
+        std::fs::create_dir_all(games.join("hop")).unwrap();
+        std::fs::write(games.join("hop/package.toml"), "").unwrap();
+        std::fs::write(games.join("hop/model.toml"), "# a model\n").unwrap();
+        assert_eq!(short_clips_problem(&paths, &games, "hop"), None);
+        crate::serve::background::keep_for_test(&home, &games, "hop", &[("hop.walk.001", 1000)]);
+        assert_eq!(short_clips_problem(&paths, &games, "hop"), None);
+        crate::serve::background::keep_for_test(
+            &home,
+            &games,
+            "hop",
+            &[
+                ("hop.walk.001", 1000),
+                ("hop.jump.001", 900),
+                ("hop.jump.002", 10),
+            ],
+        );
+        let (p, more) = short_clips_problem(&paths, &games, "hop").unwrap();
+        assert!(
+            p.starts_with("hop can't be published: clips don't meet the bars"),
+            "{p}"
+        );
+        assert_eq!(more[0], "           2 clip(s): hop.jump.001, hop.jump.002");
+        assert_eq!(more[1], "           their rows: jump");
     }
 
     /// Issue 55: gp loop health counts the open rows with no target, and
