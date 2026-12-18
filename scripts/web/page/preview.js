@@ -780,6 +780,12 @@ function parseFrames(s) {
   });
 }
 
+/** Frames as parseFrames reads them, back to a frames file's text. */
+function framesText(steps) {
+  const hex = (b) => b.toString(16).padStart(2, "0");
+  return "gp-frames 1\n" + steps.map(([b, r]) => [hex(b & 0xff), ...(b >> 8 ? [hex(b >> 8)] : []), ...(r ? ["r"] : [])].join(" ") + "\n").join("");
+}
+
 // Where the game's files come from: with `files=idb:GAME` in the URL, the
 // files a ROM lift stored in this browser (scripts/web/public/lift.js);
 // with `files=here`, fetched from beside the page; else the installed
@@ -2720,6 +2726,22 @@ async function main() {
   };
 
   t.spot = (fx, fy, slop) => spotAt(p, pics, cfg, fx, fy, slop);
+  // Point and tell on the screen page (GitHub issue 211): what is under a
+  // box of the picture, `[x, y, w, h]` as fractions of the canvas. The
+  // bodies spotAt finds at the box's middle, its half diagonal as the slop,
+  // each with its picture's file and, with a large-art look, the art file
+  // drawn over it the most; and every art file drawn in the box, topmost
+  // first.
+  t.under = (box) => {
+    const [fx, fy, fw, fh] = box.map((n) => Math.max(0, Math.min(1, Number(n) || 0)));
+    const s = p.scene();
+    const ww = s.window?.w ?? cfg.visible[2];
+    const slop = Math.hypot(fw * ww, fh * cfg.visible[3]) / 2 / (cfg.board_unit ?? 1);
+    const spot = spotAt(p, pics, cfg, fx + fw / 2, fy + fh / 2, slop);
+    const art = lookArt ? artUnder(p.artFrame(), [fx, fy, fw, fh]) : [];
+    const hits = spot.hits.map((h) => ({ ...h, picture: cfg.pictures[s.bodies[h.body]?.[0]] ?? null, art: mostOver(art, h.box) }));
+    return { ...spot, hits, art };
+  };
 
   const st = p.hasSettings() ? settingsScreen(p, canvas, ctx, profilesText, looks) : null;
   // For the checks: the screen as text, and the state hash now.
@@ -3178,6 +3200,34 @@ function spotAt(p, pics, cfg, fx, fy, slop = 0) {
   });
   hits.sort((a, b) => a.off - b.off || b.top - a.top);
   return { frame: st.frame, level: st.level, camera: st.camera, world: [Math.floor(wx), Math.floor(wy)], hud: [Math.floor(px - (win.hud[0] - win.x)), Math.floor(py - (win.hud[1] - win.y))], hits };
+}
+
+// The art files a large-art look's frame (Preview::artFrame) draws in a
+// box of fractions of the canvas, topmost first, each with its box in the
+// same fractions. The frame's places are sixteenths of a game pixel from
+// the window's corner, and the canvas covers the window.
+function artUnder(a, [fx, fy, fw, fh]) {
+  if (!a) return [];
+  const [W, H] = a.size;
+  const [bx, by, bw, bh] = [fx * W * 16, fy * H * 16, fw * W * 16, fh * H * 16];
+  const out = [];
+  for (const [src, x, y, w, h] of a.draws) {
+    if (src[0] !== "art") continue;
+    if (x < bx + bw && x + w > bx && y < by + bh && y + h > by) out.push({ file: src[1], box: [x / 16 / W, y / 16 / H, w / 16 / W, h / 16 / H] });
+  }
+  return out.reverse();
+}
+
+// The file of the art drawn over a box the most, or null.
+function mostOver(art, [x, y, w, h]) {
+  let best = null;
+  let most = 0;
+  for (const a of art) {
+    const [ax, ay, aw, ah] = a.box;
+    const o = Math.max(0, Math.min(x + w, ax + aw) - Math.max(x, ax)) * Math.max(0, Math.min(y + h, ay + ah) - Math.max(y, ay));
+    if (o > most) [best, most] = [a.file, o];
+  }
+  return best;
 }
 
 function shell(p, cfg, canvas, profileNow, host) {
@@ -4087,6 +4137,18 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
         // One frame the page around drew while a scene plays: painted on
         // the canvas it copies.
         scenes?.frame(m, performance.now());
+        return;
+      } else if (m.gp === "under") {
+        // What is under a box the person pointed at on the page around
+        // (point and tell, GitHub issue 211), at the frame shown, in the
+        // look shown.
+        tell({ gp: "under", id: m.id, at: watched.at, look: st?.looks?.current ?? null, ...(t.under?.(m.box ?? [0, 0, 0, 0]) ?? { hits: [], art: [] }) });
+        return;
+      } else if (m.gp === "played") {
+        // The frames the watched model played from its start, for the page
+        // around to keep (a report from play, a video of it): a frames file
+        // `run=` plays again. A scene's dropped presses are not in it.
+        tell({ gp: "played", id: m.id, text: framesText(steps.slice(0, watched.at)), kept: keptStart !== null, from: start ? "state" : "power-on" });
         return;
       } else if (m.gp === "sound") {
         // The parent turns the watched model's sound off or on; the board

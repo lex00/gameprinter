@@ -63,6 +63,9 @@ import { openControls } from "./controls.js";
 // theme's scene").
 import { screenScenes } from "./scene-play.js";
 import { pendingRoute, start as startPending, wireLink as wirePending } from "./pending.js";
+// Point and tell (GitHub issue 211): a report from play naming the asset
+// under the pointer, ported from the editor's point.ts.
+import { CHOICES, POINT_KEY, boxFrom, clipStart, modelFraction, reportBody, screenPoint, sideOf, underThings, underWords } from "./point-tell.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -133,11 +136,11 @@ function shortText(cls, text) {
 const LAYOUTS = {
   nes: {
     fps: 60.0988,
-    footer: "Arrows move, X is A, Z is B, Enter is Start. R records. U turns the sound off and on.",
+    footer: "Arrows move, X is A, Z is B, Enter is Start. R records. T points at what is wrong. U turns the sound off and on.",
   },
   arcade: {
     fps: 30,
-    footer: "5 drops a coin and 1 starts. Arrows move, X or Space taps. On a controller: Select is the coin, Start starts, any face button or the right stick taps. R records. U turns the sound off and on.",
+    footer: "5 drops a coin and 1 starts. Arrows move, X or Space taps. On a controller: Select is the coin, Start starts, any face button or the right stick taps. R records. T points at what is wrong. U turns the sound off and on.",
   },
 };
 let LAYOUT = LAYOUTS.nes;
@@ -632,7 +635,21 @@ window.addEventListener("message", (e) => {
   }
   else if (m?.gp === "settings") onSettings(m);
   else if (m?.gp === "scene") scenes.heard(m);
+  else if (m?.gp === "under" || m?.gp === "played") frameAsks.get(m.id)?.(m);
 });
+
+/** What the model's frame was asked and not yet answered, by the ask's id. */
+const frameAsks = new Map();
+/** Asks the model's frame `m` (with an id added) and resolves its answer,
+ * or null after `ms`. */
+function askModel(m, ms = 3000) {
+  const id = Math.random().toString(36).slice(2);
+  return new Promise((res) => {
+    const t = setTimeout(() => { frameAsks.delete(id); res(null); }, ms);
+    frameAsks.set(id, (a) => { clearTimeout(t); frameAsks.delete(id); res(a); });
+    modelPost({ ...m, id });
+  });
+}
 
 // The game's settings screen (docs/settings.md) ------------------------
 //
@@ -1674,6 +1691,184 @@ async function sealRecording(r, log) {
     clipFor = null;
     markTarget();
     $("record").disabled = mode !== "live" || show.view === "solo";
+  }
+}
+
+// Point and tell (T, POINT AND TELL) -------------------------------------
+//
+// GitHub issue 211 (point-tell.js, ported from the editor's point.ts): the
+// game holds, the person clicks a spot or drags a box on a screen, the
+// model's frame says what is under it (preview.js's `under`: each body's
+// kind and picture, a theme's art file), and REPORT IT posts the words
+// with it to api/report: a report in the games checkout naming the asset,
+// and a quest-log row for it that links to the frame (a clip of the play
+// up to it, the clip shown, or the model's presses from its start).
+
+let pointing = null; // {frame, view, pictures, clip, box, canvas, under, things, drag, choice, sending}
+
+function startPointing() {
+  if (pointing || POSE_PAGE || PENDING_PAGE || !player) return;
+  if (mode === "clip") playClip(false);
+  controls?.clearKeys();
+  pointing = {
+    frame: mode === "live" ? player.frame(0) : clip?.f ?? 0,
+    view: show.view,
+    pictures: show.pictures,
+    clip: mode === "clip" && clip ? { mechanic: clip.mechanic ?? null, n: clip.n ?? null, work: clip.work ?? null, f: clip.f } : null,
+    box: null, canvas: null, under: null, things: [], drag: null, choice: null, sending: false,
+  };
+  document.body.classList.add("pointing");
+  $("point").classList.add("on");
+  $("point-tell").hidden = false;
+  $("point-says").textContent = "Paused. Click a spot or drag a box on a screen around what is wrong.";
+  drawPointChoices();
+  pointSendable();
+}
+
+function stopPointing() {
+  pointing = null;
+  document.body.classList.remove("pointing");
+  $("point").classList.remove("on");
+  $("point-tell").hidden = true;
+  $("point-text").value = "";
+  $("point-text").blur();
+}
+
+function drawPointChoices() {
+  const g = $("point-choices");
+  g.replaceChildren();
+  for (const c of CHOICES) {
+    const b = el("button", `btn s${pointing?.choice === c.key ? " on" : ""}`, c.words.toUpperCase());
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(pointing?.choice === c.key));
+    b.addEventListener("click", (e) => {
+      e.currentTarget.blur();
+      if (!pointing) return;
+      pointing.choice = pointing.choice === c.key ? null : c.key;
+      drawPointChoices();
+      pointSendable();
+    });
+    g.append(b);
+  }
+}
+
+function pointSendable() {
+  const p = pointing;
+  $("point-send").disabled = !p || !p.box || p.sending || (!p.choice && !$("point-text").value.trim());
+}
+
+/** The canvas pixels to a game pixel on a screen: more for a theme drawn
+ * large in MODEL ONLY. */
+function unitOf(c) {
+  return show.view === "solo" ? Math.max(1, c.width / W) : 1;
+}
+
+/** The box on the screen the person pointed at, as the model's frame
+ * takes it: fractions of its canvas. */
+function pointFraction(p) {
+  const c = $(p.canvas);
+  return modelFraction(p.box, c.width, c.height, show.view === "solo" ? null : model.visible);
+}
+
+/** The person boxed something: the model's frame says what is under it. */
+async function pointed() {
+  const p = pointing;
+  if (!p?.box) return;
+  p.side = sideOf(show.view, p.canvas);
+  const asked = (p.asked = (p.asked ?? 0) + 1);
+  $("point-says").textContent = "Looking at what is there...";
+  const u = model.on ? await askModel({ gp: "under", box: pointFraction(p) }) : null;
+  if (pointing !== p || p.asked !== asked) return;
+  p.under = u;
+  p.things = underThings(u);
+  p.modelFrame = typeof u?.at === "number" ? u.at : model.at;
+  const where = p.side === "original" ? " (in the model at the same place)" : "";
+  $("point-says").textContent = u
+    ? `You pointed at ${underWords(p.things)}${where}${p.things.length > 1 ? `, over ${p.things.slice(1, 4).map((t) => t.kind ?? t.art ?? t.picture).join(", ")}` : ""}. Say what is wrong, then REPORT IT.`
+    : "The model didn't say what is there (it isn't playing). Say what is wrong, then REPORT IT: the frame and the box are kept.";
+  pointSendable();
+  $("point-text").focus();
+}
+
+function wirePointing() {
+  $("point").addEventListener("click", (e) => { e.currentTarget.blur(); if (pointing) stopPointing(); else startPointing(); });
+  $("point-cancel").addEventListener("click", (e) => { e.currentTarget.blur(); stopPointing(); });
+  $("point-send").addEventListener("click", (e) => { e.currentTarget.blur(); void sendReport(); });
+  $("point-text").addEventListener("input", pointSendable);
+  for (const id of ["a", "b"]) {
+    const c = $(id);
+    const at = (e) => screenPoint(e.clientX, e.clientY, c.getBoundingClientRect(), c.width, c.height);
+    c.addEventListener("pointerdown", (e) => {
+      if (!pointing) return;
+      e.preventDefault();
+      pointing.drag = { canvas: id, from: at(e) };
+      pointing.canvas = id;
+      pointing.box = boxFrom(pointing.drag.from, pointing.drag.from, c.width, c.height, unitOf(c));
+      c.setPointerCapture?.(e.pointerId);
+    });
+    c.addEventListener("pointermove", (e) => {
+      const d = pointing?.drag;
+      if (d?.canvas !== id) return;
+      pointing.box = boxFrom(d.from, at(e), c.width, c.height, unitOf(c));
+    });
+    c.addEventListener("pointerup", (e) => {
+      const d = pointing?.drag;
+      if (d?.canvas !== id) return;
+      pointing.drag = null;
+      pointing.box = boxFrom(d.from, at(e), c.width, c.height, unitOf(c));
+      void pointed();
+    });
+  }
+}
+
+/** The box the person drew, over the screen it is on. */
+function drawPointBox() {
+  const p = pointing;
+  if (!p?.box || !p.canvas) return;
+  const c = $(p.canvas);
+  if (p.canvas === "b" && show.view !== "side") return;
+  const g = c.getContext("2d");
+  const u = unitOf(c);
+  g.save();
+  g.lineWidth = Math.max(1, Math.round(u));
+  g.strokeStyle = colour("--gold");
+  g.strokeRect(p.box.x + 0.5, p.box.y + 0.5, p.box.w - 1, p.box.h - 1);
+  g.restore();
+}
+
+/** REPORT IT: the words, the box and what is under it to api/report, with
+ * the frame's way back. */
+async function sendReport() {
+  const p = pointing;
+  if (!p?.box || p.sending) return;
+  p.sending = true;
+  pointSendable();
+  line("Keeping your report.");
+  try {
+    const [fx, fy, fw, fh] = pointFraction(p);
+    const box = { x: Math.round(fx * W), y: Math.round(fy * H), w: Math.max(1, Math.round(fw * W)), h: Math.max(1, Math.round(fh * H)) };
+    let link = {};
+    if (p.clip) link = { clip: p.clip };
+    else if (mode === "live" && show.view === "solo") {
+      const played = model.on ? await askModel({ gp: "played" }) : null;
+      if (played?.text) link = { model_frames: played.text };
+    } else if (mode === "live") {
+      // The play up to the frame pointed at, as a clip of the report's row.
+      const log = player.inputLog(0);
+      const { head, frames: all } = splitLog(log);
+      const start = clipStart(p.frame);
+      const path = await sendPath(log);
+      const inputs = head + all.slice(start, p.frame).join("\n") + "\n";
+      if (p.frame > start) link = { path, start, inputs, draws: drawsOver({ start, end: p.frame }) };
+    }
+    const body = reportBody({ words: $("point-text").value, choice: p.choice, box, under: p.things, view: p.view, side: p.side ?? sideOf(p.view, p.canvas), pictures: p.pictures, frame: p.frame, modelFrame: p.modelFrame ?? model.at, link });
+    const r = await api("api/report", body);
+    stopPointing();
+    note(`Reported: ${r.report} names ${underWords(body.under)}, and the quest log has ${r.row} for it${r.link?.clip ? `, with clip ${r.link.clip} up to this frame` : ""}.`, 15000);
+    await refreshLists(true);
+  } catch (e) {
+    if (pointing === p) { p.sending = false; pointSendable(); }
+    fault(`Your report wasn't kept: ${e.message ?? e}`, 10000);
   }
 }
 
@@ -3761,6 +3956,8 @@ function frame(now) {
   const take = (t) => (controls ? controls.take(t, performance.now()) : 0);
   acc = Math.min(acc + (now - last), step * 4);
   last = now;
+  // Pointing: the game holds where the person paused it.
+  if (pointing) acc = 0;
   try {
     while (acc >= step) {
       acc -= step;
@@ -3813,6 +4010,7 @@ function frame(now) {
     }
     const have = grabModel();
     drawPair(have);
+    drawPointBox();
     drawSpriteBoxes();
     usualLine();
     showLastPress();
@@ -3844,6 +4042,20 @@ window.addEventListener("keydown", (e) => {
     if (e.code !== "Escape") return;
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  // Pointing: Esc puts it away, and no key plays while the game holds.
+  if (pointing) {
+    if (e.target?.id === "point-text" && e.code !== "Escape") return;
+    if (e.code === "Escape") { e.preventDefault(); stopPointing(); return; }
+    if (e.code === POINT_KEY && !e.repeat) { e.preventDefault(); stopPointing(); return; }
+    if (gameKey(e.code)) e.preventDefault();
+    return;
+  }
+  // T: point and tell, unless the game plays on it.
+  if (e.code === POINT_KEY && !gameKey(e.code) && !scenes.playing && !settingsScreen.open) {
+    e.preventDefault();
+    if (!e.repeat) startPointing();
+    return;
+  }
   // A scene playing: any key ends it once its calm is over (the model's
   // frame decides), and none is the page's or opens the settings.
   if (scenes.playing) {
@@ -3913,6 +4125,7 @@ function wire() {
     e.currentTarget.blur();
     if (recording) void stopRecording(true, true);
   });
+  wirePointing();
   $("clip-play").addEventListener("click", (e) => { e.currentTarget.blur(); playClip(!clip?.playing); });
   $("clip-scrub").addEventListener("input", (e) => { if (clip) clip.held = true; playClip(false); seekClip(Number(e.target.value), true); });
   $("clip-scrub").addEventListener("change", (e) => { e.target.blur(); show.by = "person"; report(); });

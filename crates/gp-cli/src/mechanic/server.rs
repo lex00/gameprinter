@@ -1041,6 +1041,10 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
         ("GET" | "HEAD", "/theme-change.js") => {
             page("theme-change.js", "text/javascript; charset=utf-8")
         }
+        // screen.js imports it: point and tell (GitHub issue 211).
+        ("GET" | "HEAD", "/point-tell.js") => {
+            page("point-tell.js", "text/javascript; charset=utf-8")
+        }
         ("GET" | "HEAD", "/style.css") => page("style.css", "text/css; charset=utf-8"),
         // The refinement view: the rule `gp rule` found and the last
         // `gp model refine` run on this game.
@@ -1428,6 +1432,8 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
             Ok(Response::json(&json!({"path": path, "frames": frames})))
         }
         ("POST", "/api/clips") => post_clip(s, &serde_json::from_slice(&req.body)?),
+        // A report from play (super::play_report, GitHub issue 211).
+        ("POST", "/api/report") => post_report(s, &serde_json::from_slice(&req.body)?),
         ("POST", "/api/talk") => {
             let v: Value = serde_json::from_slice(&req.body)?;
             let clips: Vec<u64> = v["clips"]
@@ -5298,6 +5304,116 @@ fn screen_clip(s: &Server, req: &Request) -> Result<Response> {
     })))
 }
 
+/// POST api/report: the person's report from play (super::play_report,
+/// GitHub issue 211). The report goes in the games checkout, naming the
+/// asset under the pointer; a row in the home names the same asset and the
+/// report, and links to the frame: the live play up to it as a clip of the
+/// row (`path`, `start`, `inputs` as api/clips takes them), the clip shown
+/// (`clip`), or the model's presses from its start (`model_frames`), kept
+/// under the home. Answers the report's file, its number, the row and the
+/// asset.
+fn post_report(s: &Server, v: &Value) -> Result<Response> {
+    use super::play_report as pr;
+    let rb = match s.rebuild() {
+        Ok(rb) => rb,
+        Err(r) => return Ok(r),
+    };
+    let mut report = match pr::checked(v) {
+        Ok(r) => r,
+        Err(e) => return Ok(Response::error(400, &format!("{e:#}"))),
+    };
+    let theme = pr::theme_of(v["pictures"].as_str());
+    let under: Vec<Value> = report["under"].as_array().cloned().unwrap_or_default();
+    report["asset"] = pr::asset(&rb.game, theme, &under);
+    report["game"] = json!(s.game);
+    report["theme"] = json!(theme);
+    report["by"] = json!("person");
+    report["state"] = json!("open");
+    report["at_ms"] = json!(gp_mcp::asks::now_ms());
+    for k in ["view", "side"] {
+        report[k] = json!(v[k].as_str());
+    }
+    for k in ["frame", "model_frame"] {
+        report[k] = json!(v[k].as_u64());
+    }
+    // The row first, filed while the report is written, so the clip of the
+    // play has a row to go to.
+    let f = s.queue_file()?;
+    let name = update_queue(&f, |q| {
+        let taken: Vec<String> = q
+            .iter()
+            .filter_map(|r| r["mechanic"].as_str().map(str::to_owned))
+            .collect();
+        let name = pr::row_name(&report["asset"], &taken);
+        q.push(
+            json!({"mechanic": name, "status": "in line", "by": "person",
+            "note": "A report from play, being filed."}),
+        );
+        Ok(name)
+    })?;
+    report["row"] = json!(name);
+    let mut link = json!({});
+    if let Some(path) = v["path"].as_str() {
+        let start = v["start"].as_u64().unwrap_or(0);
+        let r = post_clip(
+            s,
+            &json!({"path": path, "start": start, "inputs": v["inputs"], "mechanic": name,
+                "note": "The play up to the frame the person pointed at.", "draws": v["draws"]}),
+        );
+        match r {
+            Ok(r) if r.status == 200 => {
+                let c: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+                let frame = v["frame"].as_u64().unwrap_or(start);
+                link = json!({"clip": c["n"], "frames": pr::frames_to(start, frame)});
+            }
+            Ok(r) => eprintln!(
+                "report {name}: the play wasn't kept as a clip: {}",
+                String::from_utf8_lossy(&r.body)
+            ),
+            Err(e) => eprintln!("report {name}: the play wasn't kept as a clip: {e:#}"),
+        }
+    } else if v["clip"].is_object() {
+        link = json!({"from_clip": v["clip"]});
+    } else if let Some(t) = v["model_frames"]
+        .as_str()
+        .filter(|t| t.starts_with("gp-frames 1\n"))
+    {
+        let dir = s.paths.home.join("reports").join(&s.game);
+        fs::create_dir_all(&dir)?;
+        let file = dir.join(format!("{name}.frames"));
+        fs::write(&file, t)?;
+        link = json!({"play": {"frames": file.display().to_string(),
+            "frame": v["model_frame"], "look": theme}});
+    }
+    report["link"] = link.clone();
+    let dir = pr::reports_dir(&rb.game, theme);
+    let (n, file) = pr::write(&dir, &report)?;
+    let top = rb.game.parent().unwrap_or(&rb.game);
+    let rel = file
+        .strip_prefix(top)
+        .unwrap_or(&file)
+        .display()
+        .to_string();
+    let mut row = pr::row(&name, &report, &rel);
+    if let (Some(o), Some(l)) = (row.as_object_mut(), link.as_object()) {
+        o.extend(l.clone());
+    }
+    update_queue(&f, |q| {
+        match q.iter_mut().find(|r| r["mechanic"] == json!(name)) {
+            Some(r) => *r = row.clone(),
+            None => q.push(row.clone()),
+        }
+        Ok(())
+    })?;
+    Ok(Response::json(&json!({
+        "report": rel,
+        "n": n,
+        "row": name,
+        "asset": report["asset"],
+        "link": link,
+    })))
+}
+
 fn post_clip(s: &Server, v: &Value) -> Result<Response> {
     // A sealed run goes to the sealed store, whatever row is open.
     let sealed = v["sealed"] == json!(true);
@@ -8214,6 +8330,76 @@ pub(crate) mod tests {
         assert_eq!(get(&srv, "/api/live").1, r#"{"lines":[]}"#);
     }
 
+    /// A report from play (GitHub issue 211) goes in the games checkout
+    /// under the theme's records, naming the asset under the pointer; its
+    /// row in the home names the same asset and the report, and links to
+    /// the frame through a clip of the play up to it. Without a games
+    /// checkout there is nowhere to put it.
+    #[test]
+    fn a_report_from_play_is_a_file_in_the_repo_and_a_row_naming_its_asset() {
+        let d = tempfile::tempdir().unwrap();
+        let mut srv = server(d.path());
+        let body = json!({"words": "the frog's legs are cut off", "box": [96, 120, 16, 16],
+            "pictures": "moss-paper", "view": "side", "side": "model", "frame": 3, "model_frame": 3,
+            "under": [{"what": "body", "kind": "frog", "picture": "sprites/frog_0.png"}]});
+        let (s, _) = post(&srv, "/api/report", body.clone());
+        assert_eq!(s, 404);
+        let games = d.path().join("games");
+        let game = games.join("mosshop");
+        fs::create_dir_all(game.join("themes/moss-paper")).unwrap();
+        srv.rebuild = Some(super::super::review::Rebuild {
+            game: game.clone(),
+            module: None,
+            follows: false,
+            rom: None,
+            assets: None,
+        });
+        let play = log(&["........", "........", ".......A", "........"]);
+        let (_, p) = post(&srv, "/api/paths", json!({"log": play}));
+        let mut live = body.clone();
+        live["path"] = p["path"].clone();
+        live["start"] = json!(1);
+        live["inputs"] = json!(log(&["........", ".......A", "........"]));
+        let (s, v) = post(&srv, "/api/report", live);
+        assert_eq!(s, 200, "{v}");
+        assert_eq!(
+            v["report"],
+            "mosshop/themes/moss-paper-src/reports/001.toml"
+        );
+        assert_eq!(v["asset"]["picture"], "sprites/frog_0.png");
+        let row = v["row"].as_str().unwrap().to_owned();
+        assert_eq!(row, "report-frog-0");
+        let t = fs::read_to_string(game.join("themes/moss-paper-src/reports/001.toml")).unwrap();
+        assert!(t.contains("the frog's legs are cut off"), "{t}");
+        assert!(t.contains("state = \"open\""), "{t}");
+        let q = read_queue(&d.path().join("mechanics/mosshop/queue.json"));
+        let r = q.iter().find(|r| r["mechanic"] == json!(row)).unwrap();
+        assert_eq!(r["status"], "next");
+        assert_eq!(
+            r["report"],
+            "mosshop/themes/moss-paper-src/reports/001.toml"
+        );
+        assert_eq!(r["asset"]["kind"], "frog");
+        assert_eq!(r["clip"], 1, "{r}");
+        assert_eq!(r["frames"], "0-2");
+        assert!(
+            d.path()
+                .join(format!("mechanics/mosshop/{row}/clips/001.toml"))
+                .is_file()
+        );
+        // The model alone: its presses from its start, kept under the home.
+        let mut solo = body;
+        solo["pictures"] = json!("game");
+        solo["model_frames"] = json!("gp-frames 1\n00\n01\n");
+        let (s, v) = post(&srv, "/api/report", solo);
+        assert_eq!(s, 200, "{v}");
+        assert_eq!(v["report"], "mosshop/reports/001.toml");
+        let kept = v["link"]["play"]["frames"].as_str().unwrap();
+        assert_eq!(fs::read_to_string(kept).unwrap(), "gp-frames 1\n00\n01\n");
+        let (s, _) = post(&srv, "/api/report", json!({"box": [1, 2, 3, 4]}));
+        assert_eq!(s, 400);
+    }
+
     /// A sealed run goes to the sealed store, outside every session, and
     /// is listed and read back only through the sealed routes; the
     /// sealed-run row hears where it is kept.
@@ -8968,6 +9154,32 @@ pub(crate) mod tests {
         fs::write(d.path().join("repo/mechanic/model-load.js"), "the wait").unwrap();
         let (status, _, body) = call(&srv, "GET", "/model-load.js", None);
         assert_eq!((status, body.as_str()), (200, "the wait"));
+    }
+
+    /// Point and tell (mechanic/point-tell.test.mjs, GitHub issue 211):
+    /// the server gives the module screen.js imports, and its test passes.
+    /// Skipped where there is no node.
+    #[test]
+    fn the_page_serves_point_and_tell() {
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        fs::write(d.path().join("repo/mechanic/point-tell.js"), "the pointer").unwrap();
+        let (status, _, body) = call(&srv, "GET", "/point-tell.js", None);
+        assert_eq!((status, body.as_str()), (200, "the pointer"));
+        let test = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mechanic/point-tell.test.mjs");
+        match std::process::Command::new("node")
+            .arg("--test")
+            .arg(&test)
+            .output()
+        {
+            Ok(o) => assert!(
+                o.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(_) => eprintln!("skipped: no node"),
+        }
     }
 
     /// Another game's card (mechanic/card-game.test.mjs): api/asks lists

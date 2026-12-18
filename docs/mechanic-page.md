@@ -256,11 +256,12 @@ or gamepad.
 
 | State | Keys |
 |---|---|
-| Live: the person plays the original, the model follows | Game buttons play. R records; R again sends the clip to the row it goes to. F1 opens the settings screen. U turns the model's sound off and on (kept in the browser) |
+| Live: the person plays the original, the model follows | Game buttons play. R records; R again sends the clip to the row it goes to. T pauses to point and tell. F1 opens the settings screen. U turns the model's sound off and on (kept in the browser) |
 | Recording | Game buttons play. R stops and sends. STOP AND SEAL keeps the run sealed instead ([sealed runs](#sealed-runs)) |
 | A clip on both screens | Space or Enter plays and stands still. Left and right step a frame. Esc goes back to live play |
 | Following the agent's work | As a clip. R takes the screen back and records; any other game button goes back to live play |
 | The settings screen open | Its keys go to it alone |
+| Pointing ([point and tell](#point-and-tell)) | The game holds. A click or a drag on a screen is the box; T or Esc puts it away |
 | Typing in a box | The keys are the box's; Esc leaves it |
 
 ## Sealed runs
@@ -361,6 +362,36 @@ before the picker changes, and prints the picker's list as it now is. A
 copy of the person's at that id waits in `$GP_HOME/work/themes/.aside/ID/`
 until `gp theme look stage ID --game GAME --off` takes the staged one off
 and puts it back.
+
+### Point and tell
+
+POINT AND TELL (or T, unless the game plays on it) holds the game where it
+is, live or in a clip, in any view. The person clicks a spot or drags a box
+on a screen around what is wrong; a click is a box one level cell big. The
+model's frame says what is under the box (preview.js's `under`): each body
+there, nearest and topmost first, with its kind, its picture's file and,
+in a theme with large art, the art file drawn over it. The page says it in
+plain words ("You pointed at the frog (art/frog.png)"), offers the quick
+choices (this is missing, wrong position, wrong look, wrong sound, should
+react when I hit it) and a box for the words, and REPORT IT keeps them
+(`POST api/report`, mechanic/point-tell.js, ported from the editor's
+point.ts). A box on THE ORIGINAL is looked up in the model at the same
+place, as the two stand at the same frame.
+
+The report is the person's words, so it goes in the games checkout:
+`GAME/themes/THEME-src/reports/NNN.toml` when the pictures shown were a
+theme's there, else `GAME/reports/NNN.toml`. It names the asset under the
+pointer (`asset`: its kind, picture and art file, and the actor when a file
+under `THEME-src/actors/` names one of those in quotes), the frame, the
+model's frame, the box in game pixels, the view, the side, the words and
+the choice, and stays `state = "open"` until someone closes it. A
+quest-log row in the home (status next, named `report-` and the asset)
+names the same asset and the report's file, and links to the frame: live
+beside the original, a clip of the play up to it (the row's `clip`, and
+`frames` the last two seconds before the frame); a clip shown, that clip
+(`from_clip`); in MODEL ONLY, the model's presses from its own start, kept
+as `$GP_HOME/reports/GAME/ROW.frames` (`play`). Nothing is sent to an agent;
+the loop takes the row.
 
 ### The scale
 
@@ -2523,6 +2554,7 @@ page's do not yet.
 | `POST /api/pending/keep-approved?look=THEME` | KEEP APPROVED: `{"cell" or "element", "sha256s", "seen_approved", "words"}`, the owner keeps what is approved and turns down those rounds made since: a `[[turned_down]]` table in the record and a `kept_approved` line of `RUN/verdicts.jsonl` with `by: "page"`; refused with nothing written when the approved picture is not `seen_approved`, a round named no longer waits, or nothing is named. Approves nothing |
 | `POST /api/pending/sent-back?look=THEME` | `{"cell" or "element", "sha256s", "words"}`: a send-back of those candidates with the owner's words, a line of `RUN/verdicts.jsonl` with `by: "page"`; refused with no words or a picture that is no candidate. No call is made. The page has no button for it |
 | `GET /api/paths/SHA` | A stored path's log, for PLAY FROM HERE |
+| `POST /api/report` | [Point and tell](#point-and-tell)'s REPORT IT: `{words, choice, box, under, view, side, pictures, frame, model_frame}` and the frame's way back (`path`, `start`, `inputs` as `api/clips` takes them; `clip`; or `model_frames`). Writes the report into the games checkout and files its row; answers `{report, n, row, asset, link}`. 400 with no words and no choice or no box, 404 with no games checkout |
 | `POST /api/confirm` | `{mechanic}`: CONFIRM, the owner's yes to a row's look in the game's own pictures, which gp serve's runner locks |
 
 ## The controls' timing

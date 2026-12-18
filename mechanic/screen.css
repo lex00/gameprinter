@@ -56,6 +56,14 @@ body.loop-page #input-set { display: none; }
 #rec-to { font: bold 12px var(--mono); color: var(--gold); }
 #rec-to.on { color: var(--rec); }
 #rec-to.saved { color: var(--bg); background: var(--gold); padding: 2px 6px; }
+/* Point and tell (GitHub issue 211): the screens take a box while paused. */
+body.pointing #screens canvas { cursor: crosshair; touch-action: none; }
+#point.on { color: var(--bg); background: var(--gold); border-color: var(--gold); }
+#point-tell { width: min(900px, 100%); margin: 6px 0; padding: 8px 10px; border: 2px solid var(--gold); background: var(--panel); }
+#point-tell[hidden] { display: none; }
+#point-tell p { margin: 4px 0; }
+#point-choices { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+#point-text { width: 100%; box-sizing: border-box; }
 #toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); margin: 0; max-width: 90ch; padding: 6px 12px; background: var(--panel); border: 2px solid var(--gold); color: var(--gold); font-size: 13px; z-index: 10; }
 #toast[hidden] { display: none; }
 #below { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px 24px; width: min(1200px, 100%); margin-top: 8px; border-top: 2px solid var(--line); padding-top: 10px; }

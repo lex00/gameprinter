@@ -1,0 +1,126 @@
+// Point and tell on the screen page (GitHub issue 211; docs/mechanic-page.md,
+// "Point and tell"), ported from the editor's editor/src/point.ts: the
+// person pauses, clicks a spot or drags a box on a screen, sees what is
+// there in plain words and says what is wrong. The report names the asset
+// under the pointer (its kind, its picture, a theme's art file) as the
+// model's frame says it (preview.js's `under`), so no agent guesses which
+// picture the words are about. The DOM-free parts are here so node tests
+// them (point-tell.test.mjs).
+
+/** T starts pointing; Esc puts it away. */
+export const POINT_KEY = "KeyT";
+
+/** A click is a box this big around the spot, in game pixels: about one
+ * level cell. */
+export const CLICK = 16;
+
+/** A drag shorter than this, in game pixels, is a click. */
+export const CLICK_SLOP = 3;
+
+/** The quick choices, as the editor's point and tell has them. */
+export const CHOICES = [
+  { key: "missing", words: "this is missing" },
+  { key: "position", words: "wrong position" },
+  { key: "look", words: "wrong look" },
+  { key: "sound", words: "wrong sound" },
+  { key: "react", words: "should react when I hit it" },
+];
+
+/** How many frames before the pointed one the clip of the play starts. */
+export const LEAD_FRAMES = 300;
+
+/** Where a pointer is on a canvas `w` by `h`, from where the canvas is
+ * drawn on the page (its bounding box `r`). */
+export function screenPoint(clientX, clientY, r, w, h) {
+  const x = Math.floor(((clientX - r.left) / Math.max(1, r.width)) * w);
+  const y = Math.floor(((clientY - r.top) / Math.max(1, r.height)) * h);
+  return { x: Math.max(0, Math.min(w - 1, x)), y: Math.max(0, Math.min(h - 1, y)) };
+}
+
+/** The box from a drag's two ends on a canvas `w` by `h`, in whole canvas
+ * pixels; a click is a CLICK-sized box around the spot. `unit` is the
+ * canvas pixels to a game pixel (a theme drawn large has more). */
+export function boxFrom(a, b, w, h, unit = 1) {
+  const slop = CLICK_SLOP * unit;
+  if (Math.abs(a.x - b.x) < slop && Math.abs(a.y - b.y) < slop) {
+    const c = Math.round(CLICK * unit);
+    const x = Math.max(0, Math.min(w - c, a.x - c / 2));
+    const y = Math.max(0, Math.min(h - c, a.y - c / 2));
+    return { x: Math.round(x), y: Math.round(y), w: Math.min(c, w), h: Math.min(c, h) };
+  }
+  const x = Math.max(0, Math.min(a.x, b.x));
+  const y = Math.max(0, Math.min(a.y, b.y));
+  return { x, y, w: Math.min(w, Math.max(a.x, b.x) + 1) - x, h: Math.min(h, Math.max(a.y, b.y) + 1) - y };
+}
+
+/** A box on a screen as fractions of the model's canvas, `[x, y, w, h]`.
+ * The model alone fills its screen (`visible` null); beside the original
+ * the model's picture is in the board's place `visible` ([left, top,
+ * width, height] of the screen), as the page draws it. */
+export function modelFraction(box, sw, sh, visible = null) {
+  const [vl, vt, vw, vh] = visible ?? [0, 0, sw, sh];
+  const clamp = (n) => Math.max(0, Math.min(1, n));
+  const x = clamp((box.x - vl) / vw);
+  const y = clamp((box.y - vt) / vh);
+  return [x, y, clamp((box.x + box.w - vl) / vw) - x, clamp((box.y + box.h - vt) / vh) - y];
+}
+
+/** Which game a box is on: the original or the model beside it, both one
+ * over the other (ON TOP, DIFFERENCE), or the model alone. */
+export function sideOf(view, canvasId) {
+  if (view === "side") return canvasId === "b" ? "model" : "original";
+  if (view === "solo") return "model";
+  return "both";
+}
+
+/** What is under the box (the model frame's `under` answer), as the
+ * report names it: one thing a body, topmost and nearest first, with its
+ * kind, its picture's file and a theme's art file over it; else the art
+ * drawn there; else nothing. */
+export function underThings(u) {
+  const out = [];
+  for (const h of u?.hits ?? []) {
+    out.push({ what: "body", kind: h.kind ?? null, picture: h.picture ?? null, art: h.art ?? null, body: h.body, x: h.x, y: h.y });
+  }
+  if (!out.length) for (const a of u?.art ?? []) out.push({ what: "art", art: a.file });
+  return out;
+}
+
+/** The plain words for what the pointer is on. */
+export function underWords(things) {
+  const t = things?.[0];
+  if (!t) return "nothing the model draws there (the level or the background)";
+  const pic = t.art ?? t.picture;
+  if (t.kind && pic) return `the ${t.kind} (${pic})`;
+  if (t.kind) return `the ${t.kind}`;
+  return pic ? `the picture ${pic}` : "something the model draws";
+}
+
+/** The words of a quick choice. */
+export function choiceWords(key) {
+  return CHOICES.find((c) => c.key === key)?.words;
+}
+
+/** Where the clip of the live play up to frame `frame` starts. */
+export function clipStart(frame, lead = LEAD_FRAMES) {
+  return Math.max(0, frame - lead);
+}
+
+/** What POST api/report takes: the words, the box, what is under it and
+ * where the person was. `link` holds the frame's way back: the live
+ * play's `path`, `start` and `inputs`, the clip shown, or the model's
+ * frames from its start. */
+export function reportBody({ words, choice, box, under, view, side, pictures, frame, modelFrame, link = {} }) {
+  return {
+    words: String(words ?? "").trim(),
+    choice: choice ?? null,
+    box: [box.x, box.y, box.w, box.h],
+    under,
+    view,
+    side,
+    pictures,
+    frame: Number.isFinite(frame) ? frame : null,
+    model_frame: Number.isFinite(modelFrame) ? modelFrame : null,
+    ...link,
+  };
+}

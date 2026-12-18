@@ -31,6 +31,10 @@
       <button type="button" id="settings-open" class="btn" title="F1, or press in the right stick: the game's own settings screen, with its modes (retro, normal) and every switch the game has. It opens in MODEL ONLY, where the model plays alone; beside the original the model is always the model as written.">SETTINGS</button>
       <button type="button" id="record" class="btn primary" title="R: record what you play on THE ORIGINAL as a clip for the outlined quest-log row; press again to send it to your agent">RECORD</button>
       <button type="button" id="record-seal" class="btn quiet" hidden title="Keeps this recording as a held-out run: sealed, so no worker or agent ever sees it, and scored on the model on the scoreboard (docs/sealed.md). Record a whole level from its start for it">STOP AND SEAL</button>
+      <!-- POINT AND TELL (T, point-tell.js; GitHub issue 211): pause,
+           point at what is wrong and say so; it becomes a report in the
+           games checkout and a quest-log row naming the asset. -->
+      <button type="button" id="point" class="btn" title="T: pauses the game; click a spot or drag a box on a screen around what is wrong and say what it should be. It is kept as a report naming the picture under the pointer, and a quest-log row for it">POINT AND TELL</button>
       <span id="rec-to" title="The quest-log row a recording goes to: RECORD INTO THIS ROW on another row changes it"></span>
       <button type="button" id="follow-on" class="btn toggle on" title="While your agent refines a clip, the screens show it (the original beside the model at the frames it fits) whenever you aren't playing or recording">FOLLOW THE WORK: ON</button>
       <!-- The pose workspace (pose-editor.js): a window of its own, this
@@ -68,6 +72,17 @@
       <button type="button" id="clip-runs" class="btn" hidden title="The frames where the original and the model differ on sprites, each a click from its first frame">SPRITE RUNS</button>
       <button type="button" id="clip-live" class="btn" title="Esc: leave the clip and go back to playing the game">BACK TO PLAYING</button>
     </div>
+    <!-- Point and tell (point-tell.js): what the box covers, the quick
+         choices and the words, while the game is paused. -->
+    <section id="point-tell" hidden aria-live="polite">
+      <p id="point-says">Paused. Click a spot or drag a box on a screen around what is wrong.</p>
+      <div id="point-choices" class="seg" role="group" aria-label="Quick choices"></div>
+      <textarea id="point-text" class="field" rows="2" placeholder="What should it be? (Esc puts this away)" aria-label="What is wrong there"></textarea>
+      <p>
+        <button type="button" id="point-send" class="btn primary" disabled title="Keeps your words as a report in the games checkout, naming the picture under the box, and files a quest-log row for it that links to this frame">REPORT IT</button>
+        <button type="button" id="point-cancel" class="btn quiet" title="Esc: puts this away and goes on playing. Nothing is kept">CANCEL</button>
+      </p>
+    </section>
     <div id="sprite-runs" hidden>
       <p id="sprite-runs-says"></p>
       <ol id="sprite-runs-list"></ol>
