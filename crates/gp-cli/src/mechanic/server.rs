@@ -2916,6 +2916,51 @@ pub(crate) fn making_set(run: &Path, cell: &str, on: bool) {
     }
 }
 
+/// `cells` of `run` marked as being made, held until the claim is handed
+/// to the thread that makes them or dropped. The check and the mark are
+/// one step under one hold of [`MAKING`], so two GENERATEs of one pose
+/// that come together can't both pay (GitHub issue 280).
+struct MakingClaim {
+    run: PathBuf,
+    cells: Vec<String>,
+}
+
+impl MakingClaim {
+    /// The claim, or the first cell another call is making now.
+    fn take(run: &Path, cells: &[String]) -> Result<Self, String> {
+        let mut m = MAKING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(c) = cells
+            .iter()
+            .find(|c| m.iter().any(|(r, x)| r == run && x == *c))
+        {
+            return Err(c.clone());
+        }
+        for c in cells {
+            m.push((run.to_owned(), c.clone()));
+        }
+        Ok(Self {
+            run: run.to_owned(),
+            cells: cells.to_vec(),
+        })
+    }
+
+    /// The marks stay: the thread that makes the cells clears each when
+    /// it ends ([`making_set`]).
+    fn hand_over(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for MakingClaim {
+    fn drop(&mut self) {
+        for c in &self.cells {
+            making_set(&self.run, c, false);
+        }
+    }
+}
+
 /// A theme's source folder, where its element records are: `THEME-src` in
 /// the game's `themes` folder of the games checkout, else `THEME-src`
 /// beside the folder of the theme the page shows (`theme_dir`, the folder
@@ -3326,10 +3371,10 @@ fn pose_generate(
     // A "making" marker this server isn't running was left by a gp serve
     // that restarted under its call: it is stale, and this GENERATE takes
     // its place (on 2026-12-01 such a marker refused every later GENERATE
-    // of the pose until it was edited by hand: GitHub issue 85).
-    if making_now(run, cell) {
-        return Err(format!("{cell} is being made already"));
-    }
+    // of the pose until it was edited by hand: GitHub issue 85). The check
+    // marks the pose too, in one step: a refusal below lets it go.
+    let claim = MakingClaim::take(run, &[cell.to_owned()])
+        .map_err(|c| format!("{c} is being made already"))?;
     // Only in the move's last moment, when the server has looked at what
     // is at work and the exec is next (the same moment a yes waits): a
     // GENERATE started then would be cut off. While the server only waits
@@ -3412,7 +3457,7 @@ fn pose_generate(
     } else {
         models.to_vec()
     };
-    making_set(&run, &cell, true);
+    claim.hand_over();
     // gp theme generate's run; a stand-in in a test, which has no ROM.
     let maker = remake_maker(&run);
     std::thread::spawn(move || {
@@ -3791,12 +3836,19 @@ fn remake_start(paths: &Paths, run: &Path, v: &Value) -> Result<Value, (u16, Str
     }
     // GENERATE's own refusals, for the whole remake before anything is
     // paid: a pose being made, and the moment of a move onto a new build.
-    if let Some(c) = cells.iter().find(|c| making_now(run, c)) {
-        return no(
-            409,
-            format!("{c} is being made already: nothing was started; ask again when it has ended"),
-        );
-    }
+    // The check marks every pose in the same step; a refusal below lets
+    // them go.
+    let claim = match MakingClaim::take(run, &cells) {
+        Ok(c) => c,
+        Err(c) => {
+            return no(
+                409,
+                format!(
+                    "{c} is being made already: nothing was started; ask again when it has ended"
+                ),
+            );
+        }
+    };
     if crate::serve::reload::sealed() {
         return no(
             409,
@@ -3884,8 +3936,8 @@ fn remake_start(paths: &Paths, run: &Path, v: &Value) -> Result<Value, (u16, Str
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push((run.to_owned(), shared.clone()));
     let make = remake_maker(run);
+    claim.hand_over();
     for (c, _, _) in &plan {
-        making_set(run, c, true);
         let _ = fs::write(
             making_path(run, c),
             json!({"state": "making", "at_ms": now_ms()}).to_string(),
@@ -9857,6 +9909,91 @@ pub(crate) mod tests {
             assert!(!making_now(&run, cell));
         }
         assert_eq!(posts(), 6);
+        REMAKE_MAKERS.lock().unwrap().retain(|(r, _)| r != &run);
+    }
+
+    /// GitHub issue 280: GENERATEs of one pose that come at once make one
+    /// call, and each other is refused as being made already. The maker is
+    /// a stand-in that counts its calls and holds a while.
+    #[test]
+    fn generate_twice_at_once_for_one_pose_makes_one_call() {
+        use crate::theme_generate as tg;
+        use gp_mcp::pose;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let run = pose::run_dir(&p.home, "mosshop", "chalk");
+        for f in ["sheets", "pieces", "poses"] {
+            fs::create_dir_all(run.join(f)).unwrap();
+        }
+        fs::write(
+            run.join("sheets/sheets.json"),
+            json!({"sheets": [{"id": "sheet-01", "cells": [
+                {"cell": "R01", "slot": "entity.baker", "label": "baker", "pose": "stands"},
+            ]}]})
+            .to_string(),
+        )
+        .unwrap();
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            a: tg::GenerateArgs,
+        }
+        let a =
+            <Cli as clap::Parser>::parse_from(["gp", "mosshop", "--style", "chalk", "--enhance"]).a;
+        fs::write(
+            tg::enhance_args_path(&run),
+            serde_json::to_string(&a).unwrap(),
+        )
+        .unwrap();
+        fs::write(run.join("pieces/R01.png"), figure([90, 50, 30, 255]).png()).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let maker: Maker = {
+            let calls = calls.clone();
+            Arc::new(move |_, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                Ok(Outcome::ok(Value::Null, String::new()))
+            })
+        };
+        maker_in_test(&run, maker);
+        let at_once = 2;
+        let gate = Arc::new(std::sync::Barrier::new(at_once));
+        let posts: Vec<_> = (0..at_once)
+            .map(|_| {
+                let (p, gate) = (p.clone(), gate.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    let r = poses_route(
+                        &p,
+                        "mosshop",
+                        "POST",
+                        "/R01/generate",
+                        Some("chalk"),
+                        None,
+                        json!({"prompt": "Draw the baker standing."})
+                            .to_string()
+                            .as_bytes(),
+                    );
+                    (r.status, String::from_utf8_lossy(&r.body).into_owned())
+                })
+            })
+            .collect();
+        let said: Vec<(u16, String)> = posts.into_iter().map(|t| t.join().unwrap()).collect();
+        let made = said.iter().filter(|(s, _)| *s == 200).count();
+        assert_eq!(made, 1, "{said:?}");
+        for (s, b) in said.iter().filter(|(s, _)| *s != 200) {
+            assert_eq!(*s, 409, "{b}");
+            assert!(b.contains("R01 is being made already"), "{b}");
+        }
+        for _ in 0..500 {
+            if !making_now(&run, "R01") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!making_now(&run, "R01"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "one call was made");
         REMAKE_MAKERS.lock().unwrap().retain(|(r, _)| r != &run);
     }
 
