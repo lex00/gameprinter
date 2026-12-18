@@ -389,17 +389,14 @@ fn show(paths: &Paths, f: &Folders, game: &str, theme: &str, r: &Record) -> Valu
             })
         })
         .collect();
-    let mut making = fs::read_to_string(making_path(&run, &r.id))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .unwrap_or(Value::Null);
-    let now = super::server::making_now(&run, &making_key(&r.id));
     // A call this server is not running any more: gp serve restarted
     // under it.
-    if making["state"] == "making" && !now {
-        making = json!({"state": "failed", "why": "gp serve restarted while it was being made: its call may have finished at the image service. GENERATE again, and a call the ledger holds is not paid again"});
-    }
-    v["making"] = making;
+    v["making"] = super::server::making_state(
+        &making_path(&run, &r.id),
+        || super::server::making_now(&run, &making_key(&r.id)),
+        "gp serve restarted while it was being made: its call may have finished at the image service. GENERATE again, and a call the ledger holds is not paid again",
+    );
+    let now = v["making"]["state"] == "making";
     let Source::Prompt(p) = &r.source else {
         v["candidates"] = json!([]);
         return v;
@@ -515,9 +512,13 @@ fn generate(
         ));
     };
     let run = gp_mcp::pose::run_dir(&paths.home, game, theme);
-    if super::server::making_now(&run, &making_key(id)) {
-        return Err(format!("{id} is being made already"));
-    }
+    // The check and the mark in one step, as a pose's GENERATE takes them,
+    // so two GENERATEs that come together can't both pay; the mark comes
+    // before the `making` file, as [`super::server::making_state`] reads
+    // them. A refusal below lets it go (GitHub issue 280).
+    let key = making_key(id);
+    let claim = super::server::MakingClaim::take(&run, std::slice::from_ref(&key))
+        .map_err(|_| format!("{id} is being made already"))?;
     // As a pose's GENERATE: not in the moment the server moves onto a
     // newly published gp, when the call's thread would be cut off.
     if crate::serve::reload::sealed() {
@@ -569,8 +570,7 @@ fn generate(
         &said,
         json!({"state": "making", "at_ms": now_ms()}).to_string(),
     );
-    let key = making_key(id);
-    super::server::making_set(&run, &key, true);
+    claim.hand_over();
     let (paths, f) = (
         paths.clone(),
         Folders {

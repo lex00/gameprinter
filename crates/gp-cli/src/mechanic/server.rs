@@ -1997,10 +1997,14 @@ fn poses_route(
         v["pose_refs"] = json!(pose_refs(&run, cell));
         v["shared_pictures"] = json!(pose_shared(&run, cell));
         v["cast"] = cast_view(&run, cell);
-        v["making"] = fs::read_to_string(making_path(&run, cell))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or(Value::Null);
+        // A GENERATE this server isn't running any more (gp serve restarted
+        // under it) is no longer being made (owner 2026-11-29: R16 and S01
+        // looked stuck after a publish restarted gp serve).
+        v["making"] = making_state(
+            &making_path(&run, cell),
+            || making_now(&run, cell),
+            "gp serve restarted while it was being made: its call may have finished at Runway; GENERATE again, or ask the agent to pick it up from the ledger without paying again",
+        );
         // The decision that the pose's approved picture stays (`[kept]`,
         // `gp theme pose keep`; GitHub issue 129): the record's own table
         // is `kept` already; here whether it still stands, what moved when
@@ -2039,12 +2043,6 @@ fn poses_route(
                 theme_dir.as_deref(),
                 theme_src(game, theme, theme_dir.as_deref()).as_deref(),
             );
-        }
-        // A GENERATE this server isn't running any more (gp serve restarted
-        // under it) is no longer being made (owner 2026-11-29: R16 and S01
-        // looked stuck after a publish restarted gp serve).
-        if v["making"]["state"] == "making" && !making_now(&run, cell) {
-            v["making"] = json!({"state": "failed", "why": "gp serve restarted while it was being made: its call may have finished at Runway; GENERATE again, or ask the agent to pick it up from the ledger without paying again"});
         }
         if let Some(s) = &seeded {
             v["seeded"] = json!(s.words());
@@ -2960,14 +2958,14 @@ pub(crate) fn making_set(run: &Path, cell: &str, on: bool) {
 /// to the thread that makes them or dropped. The check and the mark are
 /// one step under one hold of [`MAKING`], so two GENERATEs of one pose
 /// that come together can't both pay (GitHub issue 280).
-struct MakingClaim {
+pub(crate) struct MakingClaim {
     run: PathBuf,
     cells: Vec<String>,
 }
 
 impl MakingClaim {
     /// The claim, or the first cell another call is making now.
-    fn take(run: &Path, cells: &[String]) -> Result<Self, String> {
+    pub(crate) fn take(run: &Path, cells: &[String]) -> Result<Self, String> {
         let mut m = MAKING
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2988,7 +2986,7 @@ impl MakingClaim {
 
     /// The marks stay: the thread that makes the cells clears each when
     /// it ends ([`making_set`]).
-    fn hand_over(self) {
+    pub(crate) fn hand_over(self) {
         std::mem::forget(self);
     }
 }
@@ -3185,6 +3183,33 @@ fn now_ms() -> u64 {
 fn making_path(run: &Path, cell: &str) -> PathBuf {
     run.join("poses")
         .join(format!("{}.making.json", gp_mcp::pose::safe(cell)))
+}
+
+/// A GENERATE's state as its file says it (`making`, `done`, `failed`;
+/// null with no file), `now` whether this server is making it. A
+/// GENERATE takes its mark before it writes `making`, and writes its end
+/// before it lets the mark go: so a file that says `making` while the
+/// mark is gone is read once more, since the call may have ended between
+/// the two reads (a page that read right after its call ended saw it as
+/// cut off; GitHub issue 280). Still `making` with no mark is a call this
+/// server isn't running any more: gp serve restarted under it, and the
+/// state is `failed` with `stale` as why.
+pub(crate) fn making_state(file: &Path, now: impl Fn() -> bool, stale: &str) -> Value {
+    let read = || {
+        fs::read_to_string(file)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .unwrap_or(Value::Null)
+    };
+    let v = read();
+    if v["state"] != "making" || now() {
+        return v;
+    }
+    let v = read();
+    if v["state"] == "making" && !now() {
+        return json!({"state": "failed", "why": stale});
+    }
+    v
 }
 
 /// The model the run's own enhance calls go to (`poses/enhance.json`), or
@@ -10046,6 +10071,35 @@ pub(crate) mod tests {
         assert!(!making_now(&run, "R01"));
         assert_eq!(calls.load(Ordering::SeqCst), 1, "one call was made");
         REMAKE_MAKERS.lock().unwrap().retain(|(r, _)| r != &run);
+    }
+
+    /// GitHub issue 280: a GENERATE that ends between the read of its
+    /// file and the look at its mark is read as it ended, not as cut off
+    /// by a restart; a `making` file with no mark at all is.
+    #[test]
+    fn a_generate_that_ends_while_it_is_read_is_not_cut_off() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("P1.making.json");
+        let making = json!({"state": "making", "at_ms": 1});
+        let done = json!({"state": "done", "at_ms": 2});
+        fs::write(&file, making.to_string()).unwrap();
+        // The call ends just as its mark is looked at: its end is written,
+        // then its mark goes.
+        let ends = || {
+            fs::write(&file, done.to_string()).unwrap();
+            false
+        };
+        assert_eq!(making_state(&file, ends, "cut off"), done);
+        fs::write(&file, making.to_string()).unwrap();
+        assert_eq!(making_state(&file, || true, "cut off"), making);
+        assert_eq!(
+            making_state(&file, || false, "cut off"),
+            json!({"state": "failed", "why": "cut off"})
+        );
+        assert_eq!(
+            making_state(&d.path().join("none"), || false, "x"),
+            Value::Null
+        );
     }
 
     /// GitHub issue 287: a regenerate's GENERATE carries the seed the
