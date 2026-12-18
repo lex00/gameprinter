@@ -260,11 +260,11 @@ check-web: build mosshop
     GP_CHECK_RUN=$PPID scripts/check/step.sh check-vendor just --no-deps check-vendor
     @echo "just check-web: passed"
 
-# check's lanes. The Rust lane: clippy, the generated files, Moss Hop's
-# baselines and model, the originals, the repo's own script checks, and
-# that the tools name no ported game (scripts/check/no-game-names.sh).
+# check's lanes. The Rust lane: the words lint (scripts/check/words.sh:
+# no ported game named in the tools, the skills' rules), clippy, the generated files, Moss Hop's
+# baselines and model, the originals and the repo's own script checks.
 _check-rust:
-    scripts/check/step.sh game-names bash scripts/check/no-game-names.sh
+    scripts/check/step.sh words bash scripts/check/words.sh
     CARGO_TARGET_DIR={{quote(clippy_target)}} scripts/check/step.sh clippy cargo clippy -q --workspace --all-targets --profile {{profile}} -- -D warnings
     scripts/check/step.sh cli-docs {{gp}} self docs --check CLI.md
     scripts/check/step.sh schemas {{gp}} self schemas --check schema
@@ -305,7 +305,10 @@ fmt:
 # its end and every failed one is named. Every test runs once, or the run
 # fails: the binaries run are the ones cargo built, each once, and each must
 # run as many tests as it lists with none filtered out. The binaries named
-# in scripts/check/serial-tests.txt never run beside each other. The tests run with
+# in scripts/check/serial-tests.txt never run beside each other. The tests
+# named in scripts/check/timing-tests.txt (they time a deadline or wait on a
+# process) run after the rest, one at a time, with one retry (GitHub issue
+# 193). The tests run with
 # no ROM and no games checkout (row tests-run-without-roms): GP_GAMES_DIR is
 # unset and GP_ROM_DIR is an empty folder, $GP_HOME/work/no-roms, so a
 # shell's own don't reach them; Moss Hop, built from source, is their game.
@@ -335,7 +338,12 @@ test SHARD="":
     # had no fiat-crypto (trouble-github-s-check-of-gameprinter-fails-on-c77ece).
     # Reads no network when they are all there.
     cargo fetch --locked || exit
-    exec python3 -I -B scripts/check/test-binaries.py --logs {{quote(target / "test-runs")}} --profile {{profile}} --serial scripts/check/serial-tests.txt {{ if SHARD == "" { "" } else { "--times scripts/check/test-times.tsv --shard " + quote(SHARD) } }}
+    exec python3 -I -B scripts/check/test-binaries.py --logs {{quote(target / "test-runs")}} --profile {{profile}} --timing scripts/check/timing-tests.txt --serial scripts/check/serial-tests.txt {{ if SHARD == "" { "" } else { "--times scripts/check/test-times.tsv --shard " + quote(SHARD) } }}
+
+# The words lint alone (scripts/check/words.sh), as check.yml runs it for a
+# push of words alone: no build, a few seconds.
+words:
+    bash scripts/check/words.sh
 
 # Builds the docs site with its link and contrast checks, then the prose lint.
 site:

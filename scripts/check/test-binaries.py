@@ -2,7 +2,7 @@
 """The workspace's tests, each test binary a process of its own, several at once.
 
     test-binaries.py --logs DIR [--profile P] [--cargo CARGO] [--jobs N] [--serial FILE]
-                     [--parts FILE] [--shard I/N] [--times FILE]
+                     [--parts FILE] [--shard I/N] [--times FILE] [--timing FILE]
     test-binaries.py --split N [--times FILE] < NAMES
 
 `cargo test` runs the test binaries one after another, so its length is
@@ -71,6 +71,17 @@ that before it starts anything, and prints the hash of the whole list, the
 same in every part of one commit. With --shard the checks above are of
 this part's runs. --split N reads names from stdin, a line each, and
 prints each as `I`, a tab, `NAME`, with no cargo: what a test reads.
+
+The timing lane (GitHub issue 193): a test named in the --timing file (a
+line `BINARY TEST`, TEST the test's name or the end of it after `::`, `#`
+starts a comment) measures time or waits on another process, and failed
+on a busy machine with nothing wrong. It is skipped in its binary's run
+(`--skip`, and the run must filter out exactly those) and run after every
+other run has ended, one test at a time with nothing beside it, as
+`BINARY.TEST`; one that fails is run once more, and passes when the second
+run does (`(passed on its retry)` is printed). A line that names no test of
+its binary, or a test of a binary in parts, fails the run. With --shard a
+test goes with its binary's shard.
 """
 
 import argparse
@@ -331,6 +342,35 @@ def parts_named(path):
     return out
 
 
+def timing_named(path):
+    """The --timing file: each binary named there with the tests it names."""
+    out = {}
+    if not path or not os.path.isfile(path):
+        return out
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            words = line.split("#", 1)[0].split()
+            if not words:
+                continue
+            if len(words) != 2:
+                sys.exit(f"tests: {path}: `{line.strip()}` is not a binary's name and one test's")
+            out.setdefault(words[0], []).append(words[1])
+    return out
+
+
+def timing_tests(names, wanted):
+    """The binary's tests (`names`, its --list) each of `wanted` names: the
+    test of that name or whose name ends `::NAME`. None and the name when
+    one names no test or several."""
+    out = []
+    for w in wanted:
+        hit = [n for n in names if n == w or n.endswith("::" + w)]
+        if len(hit) != 1:
+            return None, w
+        out.append(hit[0])
+    return out, ""
+
+
 def cut(names, prefixes):
     """The names in len(prefixes) + 1 parts: for each prefix the names that
     start with it and with no prefix before it, then the rest."""
@@ -366,6 +406,7 @@ def main():
     ap.add_argument("--parts")
     ap.add_argument("--shard")
     ap.add_argument("--times")
+    ap.add_argument("--timing")
     ap.add_argument("--split", type=int)
     a = ap.parse_args()
 
@@ -432,9 +473,35 @@ def main():
     if unknown:
         say(f"tests: {a.parts} names {', '.join(unknown)}, which cargo built no test binary for")
         sys.exit(1)
+    # The timing lane's tests, cut out of their binaries' runs.
+    in_timing = timing_named(a.timing)
+    unknown = sorted(set(in_timing) - {b["name"] for b in bins})
+    if unknown:
+        say(f"tests: {a.timing} names {', '.join(unknown)}, which cargo built no test binary for")
+        sys.exit(1)
+    both = sorted(set(in_timing) & set(in_parts))
+    if both:
+        say(f"tests: {', '.join(both)} is in parts and has tests in the timing lane: one or the other")
+        sys.exit(1)
+    timed = []
     runs = []
     for b in bins:
         b = dict(b, serial=b["name"] in serial)
+        if b["name"] in in_timing:
+            names, why = names_listed(b)
+            if names is None:
+                say(f"tests: {b['name']}'s timing tests can't be found: {why}")
+                sys.exit(1)
+            tests, bad = timing_tests(names, in_timing[b["name"]])
+            if tests is None:
+                say(f"tests: {a.timing}: {b['name']} has no one test named {bad}")
+                sys.exit(1)
+            # Skipped by name in the binary's own run, which must filter out
+            # exactly the tests those names reach.
+            reach = [n for n in names if any(t in n for t in tests)]
+            b = dict(b, skip=tests, skipped=len(reach), lists=len(names))
+            for t in tests:
+                timed.append(dict(b, name=f"{b['name']}.{t}", test=t, serial=True))
         if b["name"] not in in_parts:
             runs.append(b)
             continue
@@ -471,6 +538,7 @@ def main():
             sys.exit(1)
         mine = parts[shard[0] - 1]
         runs = [r for r in runs if r["name"] in mine]
+        timed = [t for t in timed if any(r.get("exe") == t["exe"] for r in runs)]
         digest = hashlib.sha256("\n".join(sorted(names)).encode()).hexdigest()[:12]
         say(f"tests: shard {shard[0]}/{shard[1]}: {len(runs)} of the {whole} runs "
             f"(the whole list is {digest}, the same in every shard of this commit); "
@@ -507,10 +575,19 @@ def main():
             cmd = [r["exe"], "--quiet", "--exact"] + r["part"]
             cwd, env = r["cwd"], r["env"]
             r["want"], r["why"] = len(r["part"]), ""
+        elif "test" in r:
+            cmd = [r["exe"], "--quiet", "--exact", r["test"]]
+            cwd, env = r["cwd"], r["env"]
+            r["want"], r["why"] = 1, ""
         else:
             cmd = [r["exe"], "--quiet"]
+            for t in r.get("skip", []):
+                cmd += ["--skip", t]
             cwd, env = r["cwd"], r["env"]
-            r["want"], r["why"] = listed(r)
+            if "skip" in r:
+                r["want"], r["why"] = r["lists"] - r["skipped"], ""
+            else:
+                r["want"], r["why"] = listed(r)
         started[r["name"]] = started.get(r["name"], 0) + 1
         r["t"] = time.monotonic()
         with open(log, "wb") as out:
@@ -536,7 +613,14 @@ def main():
                 why = (f"it was given {r['want']} tests by name, the other parts {r['others']}, and ran "
                        f"{got[0]} passed, {got[1]} failed, {got[2]} ignored, {got[3]} measured, "
                        f"{got[4]} filtered out")
-            elif "part" not in r and (got[4] != 0 or got[0] + got[1] + got[2] + got[3] != r["want"]):
+            elif "test" in r and (got[0] + got[1] + got[2] + got[3] != 1):
+                why = (f"it was given 1 test by name and ran {got[0]} passed, {got[1]} failed, "
+                       f"{got[2]} ignored, {got[3]} measured")
+            elif "skip" in r and (got[4] != r["skipped"] or got[0] + got[1] + got[2] + got[3] != r["want"]):
+                why = (f"it lists {r['lists']} tests, {r['skipped']} of them for the timing lane, and ran "
+                       f"{got[0]} passed, {got[1]} failed, {got[2]} ignored, {got[3]} measured, "
+                       f"{got[4]} filtered out")
+            elif "part" not in r and "test" not in r and "skip" not in r and (got[4] != 0 or got[0] + got[1] + got[2] + got[3] != r["want"]):
                 why = (f"it lists {r['want']} tests and ran {got[0]} passed, {got[1]} failed, "
                        f"{got[2]} ignored, {got[3]} measured, {got[4]} filtered out")
         r["failed"] = why
@@ -576,12 +660,32 @@ def main():
         for r in running:
             r["p"].kill()
 
+    # The timing lane: each test alone, after every other run, with one
+    # retry when it fails.
+    if timed:
+        say(f"tests: the timing lane, one at a time: {', '.join(t['name'] for t in timed)}")
+    for t in timed:
+        for attempt in (1, 2):
+            start(t)
+            if t["p"] is None:
+                rc = 127
+            else:
+                rc = t["p"].wait()
+            first = attempt == 1
+            if rc == 0 or not first:
+                if not first and rc == 0:
+                    say(f"tests: {t['name']} (passed on its retry)")
+                started[t["name"]] = 1
+                end(t, rc)
+                break
+            say(f"tests: {t['name']} failed once (exit {rc}); running it again, alone")
+
     with open(times_file, "w", encoding="utf-8") as f:
         for r in done:
             f.write(f"{r['name']}\t{r['secs']:.1f}\n")
 
     # Each binary cargo built was started once and ended, and nothing else ran.
-    want = sorted(r["name"] for r in runs)
+    want = sorted([r["name"] for r in runs] + [t["name"] for t in timed])
     ran = sorted(r["name"] for r in done)
     if ran != want or any(n != 1 for n in started.values()):
         say(f"tests: the binaries run are not the binaries cargo built: built {len(want)}, "

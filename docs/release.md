@@ -92,7 +92,7 @@ The release waits on every GitHub check of main's head (`green: "forge-checks"`)
 
 | Kind | When | What runs |
 |---|---|---|
-| docs | Every changed file is words by gp's rule (loop_cmd.rs `docs_only`: Markdown or a page of the docs site, never CLI.md) | The prose lint (`just site-prose`, in the rust job) and the tests that read the repo's words, `scripts/check/doc-tests.sh` (in the tests lane's first shard; the other shards have nothing to run, set nothing up and pass) |
+| docs | Every changed file is words by gp's rule (loop_cmd.rs `docs_only`: Markdown or a page of the docs site, never CLI.md) | The prose lint (`just site-prose`) and the words lint (`scripts/check/words.sh`, `just words`: game names and the skills' rules, with no build), both in the rust job, and the tests that read the repo's words, `scripts/check/doc-tests.sh` (in the tests lane's first shard; the other shards have nothing to run, set nothing up and pass) |
 | version | Every changed file is one `release.version` names and every changed line is a version line, as the stamp commit's are | `cargo check -p gp-cli` (the rust job) and the version tests (the tests lane's first shard; the plugin's two manifests carry gp-cli's version) |
 | full | Anything else, a BASE that is no commit here (a first push's zeros), or no file changed | `just check` as four jobs: `just check-rust`, and `just check-tests` as three shards (below) |
 

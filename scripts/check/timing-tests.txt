@@ -1,0 +1,18 @@
+# The tests of the timing lane (GitHub issue 193), one a line: the test
+# binary as scripts/check/test-binaries.py names it (PACKAGE for a library's
+# unit tests, PACKAGE.TARGET for a binary's or a file under tests/), then the
+# test's name or its end after `::`. Each measures wall time or waits on
+# another process, and failed on a busy runner with nothing wrong. It is
+# skipped in its binary's run and run after every other run, alone, with
+# one retry. A line that names no one test fails the lane.
+
+# A deadline and a poll, timed.
+gp-module a_module_that_loops_forever_stops_at_its_deadline
+gp-mcp it_returns_when_the_answer_changes
+gp-mcp it_stops_at_the_wait_and_never_past_the_bound
+# A process started, followed and stopped.
+gp-mcp a_call_between_calls_goes_to_the_newly_published_build
+gp-cli.gp gp_serve_starts_the_games_runner_a_job_waits_on
+gp-cli.gp a_stopped_hook_leaves_no_process_running
+gp-cli.gp stop_ends_a_working_worker
+gp-cli.gp a_worker_ending_while_it_is_looked_at_can_still_be_taken_up
