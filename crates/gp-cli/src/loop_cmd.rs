@@ -3754,7 +3754,7 @@ mod tests {
             // A key is its call's (gp_mcp::asks::key): another key, another
             // patch.
             let patch = format!("/w/{key}.patch");
-            let a = json!({"id": id, "command": "tool gate", "game": null, "key": key,
+            let a = json!({"id": id, "command": "model gate", "game": null, "key": key,
                 "argv": ["--patch", patch, "--onto", "main"],
                 "made_ms": made, "state": "used", "row_settled": true, "ran": ran});
             std::fs::write(dir.join(format!("{id}.json")), a.to_string()).unwrap();
@@ -3786,8 +3786,8 @@ mod tests {
         assert_eq!(failed("1-first"), None);
     }
 
-    /// Row trouble-card-failed-in-the-last-hour-fail-tests-5483c6: a tool
-    /// gate card failed because its patch took an assertion out unnamed,
+    /// Row trouble-card-failed-in-the-last-hour-fail-tests-5483c6: a gate
+    /// card failed because its patch took an assertion out unnamed,
     /// and its maker gated the same patch file again with the
     /// `--removes-test` the FAIL asked for. The flag makes another key, and
     /// the first card is taken up all the same; a card of another patch,
@@ -3806,7 +3806,7 @@ mod tests {
         };
         let first = card(
             "1-first",
-            "tool gate",
+            "model gate",
             Value::Null,
             now - 9000,
             &["--patch", "/w/batch/0002.patch", "--onto", "main"],
@@ -3817,7 +3817,7 @@ mod tests {
         assert!(problem(std::slice::from_ref(&first)).is_some());
         let again = card(
             "2-again",
-            "tool gate",
+            "model gate",
             Value::Null,
             now - 2000,
             &[
@@ -3834,7 +3834,7 @@ mod tests {
         // The patch given as --patch=FILE is the same file.
         let eq = card(
             "2-eq",
-            "tool gate",
+            "model gate",
             Value::Null,
             now - 2000,
             &["--patch=/w/batch/0002.patch", "--removes-test", "x"],
@@ -3845,35 +3845,35 @@ mod tests {
         for other in [
             card(
                 "2-patch",
-                "tool gate",
+                "model gate",
                 Value::Null,
                 now - 2000,
                 &["--patch", "/w/batch/0003.patch"],
             ),
             card(
-                "2-model",
-                "model gate",
+                "2-command",
+                "theme generate",
                 Value::Null,
                 now - 2000,
                 &["--patch", "/w/batch/0002.patch"],
             ),
             card(
                 "2-game",
-                "tool gate",
+                "model gate",
                 json!("hilltop"),
                 now - 2000,
                 &["--patch", "/w/batch/0002.patch"],
             ),
             card(
                 "0-older",
-                "tool gate",
+                "model gate",
                 Value::Null,
                 now - 20000,
                 &["--patch", "/w/batch/0002.patch", "--removes-test", "x"],
             ),
             card(
                 "2-none",
-                "tool gate",
+                "model gate",
                 Value::Null,
                 now - 2000,
                 &["--onto", "main"],

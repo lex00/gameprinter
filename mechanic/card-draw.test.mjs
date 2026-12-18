@@ -201,7 +201,7 @@ test("answered, running, came-back, rowless and grouped cards draw", async () =>
     gate({ id: "7-g", short: "DDDD", state: "running", ran: { state: "running", at_ms: now, lines: ["checking"] } }),
     gate({ id: "8-h", short: "EEEE", state: "used", ran: { state: "failed", done_ms: now, lines: ["FAIL (tests)"] } }),
     gate({ id: "9-i", short: "FFFF", came_back: { at_ms: now, why: "Your yes to this was not run." } }),
-    { id: "10-j", short: "GGGG", kind: "TRAIN", command: "loop train", state: "open", made_ms: now, says: "Land 3 hand-ins.", argv: [] },
+    { id: "10-j", short: "GGGG", kind: "REGISTRY PUBLISH", command: "registry publish", state: "open", made_ms: now, says: "Publish 3 themes.", argv: [] },
     gate({ id: "11-k", short: "HHHH", game: "hilltop", row: "hilltop/gate", clip: { id: "hilltop.a.001" } }),
     { id: "12-l", short: "JJJJ", kind: "PAID PICTURES", command: "theme generate", game: "rooftop", state: "open", made_ms: now, line: "Pay for 6 pictures of rooftop", says: "Pay for 6 pictures.", cost: "about $1.20 for 6 pictures", argv: [],
       buttons: [{ word: "YES", answer: "yes", title: "y" }, { word: "NO", answer: "no", title: "n" }, { word: "KEEP IT AND FIX THIS", answer: "fix", title: "f" }, { word: "NOT NEEDED ANY MORE", answer: "not_needed", title: "x" }] },
@@ -219,7 +219,7 @@ test("answered, running, came-back, rowless and grouped cards draw", async () =>
   assert.equal(by("9-i").querySelector(".card-back").textContent, "YOUR YES WAS NOT RUN: ANSWER AGAIN");
   assert.ok(ctl(by("9-i"), "not_needed") && ctl(by("9-i"), "yes"));
   assert.equal(ctl(by("10-j"), "fix-open"), undefined, "no row: no KEEP IT AND FIX THIS");
-  assert.equal(ctl(by("10-j"), "yes").textContent, "YES, LAND THEM");
+  assert.equal(ctl(by("10-j"), "yes").textContent, "YES");
   assert.ok(ctl(by("10-j"), "yes").classList.contains("primary") && !ctl(by("10-j"), "yes").classList.contains("paid"));
   // A card that pays for pictures: its yes says what it pays, is of the
   // paid kind, and is written as what it does and the tab.

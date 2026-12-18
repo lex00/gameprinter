@@ -2634,10 +2634,9 @@ function askRow(a) {
   return (step?.touches ?? []).find((t) => t.startsWith("row:"))?.split("/").slice(1).join("/") ?? null;
 }
 
-/** Whether card `a` lands a change: a model gate (a game) or a tool gate
- * (Game Printer itself). */
+/** Whether card `a` lands a change to a game: a model gate. */
 function isGate(a) {
-  return a?.command === "model gate" || a?.command === "tool gate";
+  return a?.command === "model gate";
 }
 
 /** An answer to card `id` that didn't save, and why: kept on the card

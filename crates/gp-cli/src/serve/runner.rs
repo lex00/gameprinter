@@ -548,18 +548,12 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
                 // An open gate card whose change is on main already (landed
                 // by hand) closes as landed, so it leaves the page and its
                 // row follows it (card-stays-after-its-change-landed).
-                settle_cards_on_main(&ctx.paths.home, &ctx.games, &tools_checkout(&ctx.repo), now);
+                settle_cards_on_main(&ctx.paths.home, &ctx.games, now);
                 // An open gate card whose patch a moved file voids closes as
                 // void, so the person isn't asked about it (GitHub issue 215).
                 for a in gp_mcp::asks::all(&ctx.paths.home) {
                     if gp_mcp::asks::is_open(&a, now) {
-                        void_if_moved(
-                            &ctx.paths.home,
-                            &ctx.games,
-                            &tools_checkout(&ctx.repo),
-                            &a,
-                            now,
-                        );
+                        void_if_moved(&ctx.paths.home, &ctx.games, &a, now);
                     }
                 }
                 // A row asking the person about a card that is gone goes on
@@ -636,12 +630,12 @@ fn run_yeses(ctx: &Arc<Ctx>) {
         // landed by `gp theme pose approve --land --commit` while its card
         // was held, GitHub issue 235) closes as landed and is not run: run,
         // its patch failed as a three-way merge onto that same change.
-        if settle_if_on_main(&home, &ctx.games, &tools_checkout(&ctx.repo), &a) {
+        if settle_if_on_main(&home, &ctx.games, &a) {
             continue;
         }
         // A gate card whose patch was made on a version of a file main has
         // moved past is void, not applied (GitHub issue 215).
-        if void_if_moved(&home, &ctx.games, &tools_checkout(&ctx.repo), &a, now) {
+        if void_if_moved(&home, &ctx.games, &a, now) {
             continue;
         }
         // Counted before it is taken, so the move onto a new gp (reload.rs,
@@ -797,13 +791,9 @@ pub(crate) fn tools_checkout(repo: &Path) -> PathBuf {
 }
 
 /// Where gate card `a`'s change lands: the games checkout for a model
-/// gate, gameprinter's own for a tool gate; None for any other card.
-pub(crate) fn card_repo(a: &Value, games: &Path, tools: &Path) -> Option<PathBuf> {
-    match a["command"].as_str()? {
-        "model gate" => Some(games.to_path_buf()),
-        "tool gate" => Some(tools.to_path_buf()),
-        _ => None,
-    }
+/// gate; None for any other card.
+pub(crate) fn card_repo(a: &Value, games: &Path) -> Option<PathBuf> {
+    gp_mcp::asks::is_gate(a["command"].as_str()?).then(|| games.to_path_buf())
 }
 
 /// Whether gate card `a`'s change is on `repo`'s main already: its patch
@@ -905,11 +895,11 @@ fn patch_on_tree(repo: &Path, tree_of: &str, patch: &[u8]) -> bool {
 /// already ([`on_main`]) is closed as landed
 /// (gp_mcp::asks::settle_on_main), so it leaves the person's page, its row
 /// follows it as landed and the runner doesn't run it. Returns the ids.
-fn settle_cards_on_main(home: &Path, games: &Path, tools: &Path, now: u64) -> Vec<String> {
+fn settle_cards_on_main(home: &Path, games: &Path, now: u64) -> Vec<String> {
     gp_mcp::asks::all(home)
         .into_iter()
         .filter(|a| gp_mcp::asks::is_open(a, now) || gp_mcp::asks::is_yes(a, now))
-        .filter(|a| settle_if_on_main(home, games, tools, a))
+        .filter(|a| settle_if_on_main(home, games, a))
         .filter_map(|a| a["id"].as_str().map(str::to_owned))
         .collect()
 }
@@ -1043,8 +1033,8 @@ pub(crate) fn void_why(home: &Path, repo: &Path, a: &Value, now: u64) -> Option<
 /// changes moved under it ([`void_why`]): not applied, its run failed with
 /// why and marked `void`, so its row goes back to the loop and nothing is
 /// raised for the person. Whether it did.
-fn void_if_moved(home: &Path, games: &Path, tools: &Path, a: &Value, now: u64) -> bool {
-    let Some(repo) = card_repo(a, games, tools) else {
+fn void_if_moved(home: &Path, games: &Path, a: &Value, now: u64) -> bool {
+    let Some(repo) = card_repo(a, games) else {
         return false;
     };
     let Some(why) = void_why(home, &repo, a, now) else {
@@ -1068,8 +1058,8 @@ fn void_if_moved(home: &Path, games: &Path, tools: &Path, a: &Value, now: u64) -
 
 /// Closes gate card `a` as landed when its change is on main already
 /// ([`on_main`]); whether it did.
-fn settle_if_on_main(home: &Path, games: &Path, tools: &Path, a: &Value) -> bool {
-    let Some(repo) = card_repo(a, games, tools) else {
+fn settle_if_on_main(home: &Path, games: &Path, a: &Value) -> bool {
+    let Some(repo) = card_repo(a, games) else {
         return false;
     };
     let id = a["id"].as_str().unwrap_or("");
@@ -1322,7 +1312,7 @@ pub(crate) fn test_card(home: &Path, n: u64, made_ms: u64, game: &str, row: &str
     )
     .unwrap();
     let mut a = json!({"id": format!("ask-{n}"), "made_ms": made_ms, "step": step, "game": game,
-        "command": "tool gate", "argv": ["--patch", "fix.patch", "-m", "The import keeps the arcade buttons. Expect: x"]});
+        "command": "model gate", "argv": ["--patch", "fix.patch", "-m", "The import keeps the arcade buttons. Expect: x"]});
     for (k, v) in extra.as_object().unwrap() {
         a[k] = v.clone();
     }
@@ -5948,15 +5938,15 @@ mod tests {
         let dir = asks::dir(home);
         fs::write(
             dir.join("ask-9.json"),
-            json!({"id": "ask-9", "made_ms": now, "state": "open", "command": "loop train"})
+            json!({"id": "ask-9", "made_ms": now, "state": "open", "command": "registry publish"})
                 .to_string(),
         )
         .unwrap();
         asks::answer_marked(home, "ask-9", asks::Answer::No, "", &not_needed).unwrap();
         assert_eq!(settle_card_now(home, "ask-9"), None);
-        let train = asks::read(home, "ask-9").unwrap();
-        assert!(asks::is_not_needed(&train));
-        assert_eq!(train["row_settled"], json!(true));
+        let rowless = asks::read(home, "ask-9").unwrap();
+        assert!(asks::is_not_needed(&rowless));
+        assert_eq!(rowless["row_settled"], json!(true));
     }
 
     /// The owner's case (2026-11-22): refusing a duplicate card sent its row
@@ -6093,7 +6083,7 @@ mod tests {
         let card = |n: u64, row: &str, extra: Value| {
             let id = step(n, row, json!({}));
             let mut a = json!({"id": format!("ask-{n}"), "made_ms": now - 3 * 60 * 60 * 1000 + n, "step": id, "game": "g",
-                "command": "tool gate", "argv": ["--message", "the glass froths. Expect: froth"]});
+                "command": "model gate", "argv": ["--message", "the glass froths. Expect: froth"]});
             for (k, v) in extra.as_object().unwrap() {
                 a[k] = v.clone();
             }
@@ -6155,7 +6145,7 @@ mod tests {
                 json!({"step": {"id": id, "touches": [format!("row:g/{row}")]}, "state": "done"});
             fs::write(file(home, &id), w.to_string()).unwrap();
             let mut base = json!({"id": format!("ask-{n}"), "made_ms": now - 30_000, "step": id, "game": "g",
-                "command": "tool gate", "argv": ["--message", "the plugin. Expect: it installs"]});
+                "command": "model gate", "argv": ["--message", "the plugin. Expect: it installs"]});
             for (k, v) in a.as_object().unwrap() {
                 base[k] = v.clone();
             }
@@ -8112,7 +8102,6 @@ mod tests {
         };
         card(1, &first);
         let read = |id: &str| gp_mcp::asks::read(home, id).unwrap();
-        let tools = t.path().join("no-tools");
         // Main hasn't moved: nothing is void.
         assert!(void_why(home, &games, &read("ask-1"), now).is_none());
         // Main changes the first line another way.
@@ -8123,7 +8112,7 @@ mod tests {
         let base = &bases[0].1;
         assert!(why.contains(&base[..base.len().min(10)]), "{why}");
         // Card 1 closes as void and raises nothing.
-        assert!(void_if_moved(home, &games, &tools, &read("ask-1"), now));
+        assert!(void_if_moved(home, &games, &read("ask-1"), now));
         let a1 = read("ask-1");
         assert_eq!(a1["state"], "used");
         assert_eq!(a1["ran"]["state"], "failed");
@@ -8132,7 +8121,7 @@ mod tests {
         // The patch of the last line still applies: not void.
         card(2, &last);
         assert!(void_why(home, &games, &read("ask-2"), now).is_none());
-        assert!(!void_if_moved(home, &games, &tools, &read("ask-2"), now));
+        assert!(!void_if_moved(home, &games, &read("ask-2"), now));
         assert_eq!(read("ask-2")["state"], "open");
         // A file another pending card changes: its blob is that card's to
         // name until it lands, so no void.
@@ -8222,8 +8211,7 @@ mod tests {
         // A yes not yet run, as a pose approval's card the loop answered
         // is while it is held (GitHub issue 235).
         card(5, "e", &landed, "yes");
-        let tools = t.path().join("no-tools");
-        let mut ids = settle_cards_on_main(home, &games, &tools, now);
+        let mut ids = settle_cards_on_main(home, &games, now);
         ids.sort();
         assert_eq!(ids, ["ask-1", "ask-3", "ask-5"]);
         let a5 = gp_mcp::asks::read(home, "ask-5").unwrap();
@@ -8438,7 +8426,7 @@ deleted file mode 100644
             "ran": {"state": "passed", "done_ms": now,
                 "lines": ["wrote themes/dusk/mug.png", "(ran in 4 s)"]}});
         test_card(home, 1, now - 2000, "hilltop", "mug-picture", paid);
-        // A tool gate that landed, with no clip to look at.
+        // A model gate that landed, with no clip to look at.
         let tool = json!({"state": "used", "ran": {"state": "landed", "done_ms": now}});
         test_card(home, 2, now - 2000, "hilltop", "mug-look", tool);
         // A model gate that landed with the clip the person looked at.

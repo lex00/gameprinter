@@ -5,7 +5,7 @@
 //!
 //! | Endpoint | What |
 //! |---|---|
-//! | `GET /api/asks` | The asks still open, and the yeses not yet used, newest first, each with `short` (its short id, such as K7Q2: gp_mcp::asks::short_of, shown on the card and taken by `POST /api/asks/ID` and wherever else a card's id is), `kind` (POSE, GAME CHANGE, TOOLS CHANGE ...: gp_mcp::asks::kind_of) and `buttons` (`[{word, answer, title}]`, gp_mcp::asks::buttons: YES worded for the kind, NO, KEEP IT AND FIX THIS and NOT NEEDED ANY MORE); a gate card in play whose patch changes the same lines as another card's or a waiting hand-in's has `overlaps` and `overlap_says` naming their rows (super::overlap); open cards of one row and command that differ by one argument only have `group` {id, n, by, row} and `differs`, their own value of it (gp_mcp::asks::mark_groups), and a card whose command's words wouldn't tell it apart has `line`, its first line; a card whose yes nothing ran in the time a yes holds is open again with `came_back` {at_ms, said_ms, why} (gp_mcp::asks::reopen_unrun_yeses) |
+//! | `GET /api/asks` | The asks still open, and the yeses not yet used, newest first, each with `short` (its short id, such as K7Q2: gp_mcp::asks::short_of, shown on the card and taken by `POST /api/asks/ID` and wherever else a card's id is), `kind` (POSE, GAME CHANGE, PAID PICTURES ...: gp_mcp::asks::kind_of) and `buttons` (`[{word, answer, title}]`, gp_mcp::asks::buttons: YES worded for the kind, NO, KEEP IT AND FIX THIS and NOT NEEDED ANY MORE); a gate card in play whose patch changes the same lines as another card's or a waiting hand-in's has `overlaps` and `overlap_says` naming their rows (super::overlap); open cards of one row and command that differ by one argument only have `group` {id, n, by, row} and `differs`, their own value of it (gp_mcp::asks::mark_groups), and a card whose command's words wouldn't tell it apart has `line`, its first line; a card whose yes nothing ran in the time a yes holds is open again with `came_back` {at_ms, said_ms, why} (gp_mcp::asks::reopen_unrun_yeses) |
 //! | (in `GET /api/asks`) | After the cards, each row's question waiting for the person (gp_mcp::asks::question, `of` `question`, `kind` `QUESTION`): `{id, short, row, says, look, state}` with state `open` (YOUR TURN) or `later` (put off); the quest logs are brought in step first (crate::mechanic::row_asks::sync_all), so a row asking with a clip always has its question and one moved on has none |
 //! | `POST /api/asks/{id}` on a question | `{answer: "later" \| "now" \| "answer", words?}`: LATER puts it off, `now` brings it back to YOUR TURN, `answer` writes the words to the row's talk as the person's turn, which answers it. The same as `gp mechanic queue GAME ROW --later` / `--ask-now` |
 //! | `POST /api/asks/{id}` | `{answer: "yes" \| "no" \| "fix" \| "not_needed", words?, duplicate_of?}`: the person's answer to an open ask (`id` its id or its short id), with what they wrote beside it (the page sends a card's words only this way, with the button pressed: mechanic/card-answer.js): kept on the ask, written to its row's talk as their turn, and put in the row's note when the row is settled by the card. `yes` runs it. `no` does nothing of it; with words the runner sends the row to next with them, and with `duplicate_of` (another open card of the game, the card's DUPLICATE OF) parks the row in line waiting on that card's row instead. `fix` (KEEP IT AND FIX THIS) needs words and a card with a row, and is refused without: nothing lands, the change is kept, and the row goes to next at once with the words and `kept` naming the card, so its next worker starts from the kept change (runner::put_kept). `not_needed` (NOT NEEDED ANY MORE) closes the card and sets its row done at once with the words; nothing lands and no worker starts; a card with no row just closes. The reply has `row` and, for these two, `row_status`. `{answer: "no", keep_going: true}`, what the page sent for DON'T LAND IT YET, is read as `fix`. An answer to a gate card whose change is on main already (runner::on_main) closes it as landed whatever the answer, and the reply's `on_main` says why. A card answered once refuses a second answer (409) |
@@ -49,7 +49,7 @@ fn list(ctx: &Ctx, _req: &Request, _params: &Params) -> Result<Response, Fail> {
             // Its buttons, from the one list gp's words about a card name
             // (gate-card-words-name-its-buttons).
             a["buttons"] = asks::buttons_json(&a);
-            // What its top line calls it (POSE, GAME CHANGE, TOOLS CHANGE).
+            // What its top line calls it (POSE, GAME CHANGE, PAID PICTURES).
             a["kind"] = json!(asks::kind_of(&a));
             a
         })
@@ -186,8 +186,7 @@ fn answer(ctx: &Ctx, req: &Request, params: &Params) -> Result<Response, Fail> {
     // reply says why (`on_main`), where before a YES to it ran a gate that
     // could only fail (card-stays-after-its-change-landed).
     let on_main = card.as_ref().and_then(|c| {
-        let tools = super::runner::tools_checkout(&ctx.repo);
-        let repo = super::runner::card_repo(c, &ctx.games, &tools)?;
+        let repo = super::runner::card_repo(c, &ctx.games)?;
         super::runner::on_main(home, &repo, c)
     });
     // What kind of NO it is goes on the ask in the same write as the NO:

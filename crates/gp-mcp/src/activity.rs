@@ -309,7 +309,6 @@ const PHRASES: &[(&str, &str, &str)] = &[
     ("run_preview", "play", "a preview of the game"),
     ("build_publish", "build", "the game for the browser"),
     ("model gate", "land", "a change to the game"),
-    ("tool gate", "land", "a change to Game Printer"),
     ("tool release", "publish", "a new version of Game Printer"),
     ("registry publish", "publish", "the game"),
 ];

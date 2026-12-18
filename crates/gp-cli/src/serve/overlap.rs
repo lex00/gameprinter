@@ -10,9 +10,8 @@
 //! file's lines A to A+B-1, context included, as `git apply` needs them.
 //! Two patches cut from near the same tip that share any such line of a
 //! file conflict, or at best land the same change twice. A model gate card
-//! is compared with the other model gate cards of its game (a tool gate
-//! card left from before the tool gate was deleted, with the other tool
-//! gate cards). A card of the same row as another is left out: it is that
+//! is compared with the other model gate cards of its game. A card of the
+//! same row as another is left out: it is that
 //! row's newer try, not another row's work.
 //!
 //! Each overlap says whether it is the same fix twice or a clash
@@ -129,10 +128,9 @@ struct Other {
     hunks: BTreeMap<String, Vec<Hunk>>,
 }
 
-/// Which patches a card is compared with: "tools", or the game's name.
+/// Which patches a card is compared with: its game's.
 fn lane(a: &Value) -> Option<String> {
     match a["command"].as_str()? {
-        "tool gate" => Some("tools".to_owned()),
         "model gate" => a["game"].as_str().map(str::to_owned),
         _ => None,
     }

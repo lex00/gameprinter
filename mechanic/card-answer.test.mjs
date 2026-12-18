@@ -63,13 +63,15 @@ test("Enter in the box sends nothing", () => {
 test("a card's kind and the word on its yes come from the ask", () => {
   assert.equal(cardKind(gate()), "GAME CHANGE");
   assert.equal(cardKind(gate({ approval: { theme: "hilltop" } })), "POSE");
-  assert.equal(cardKind({ command: "tool gate" }), "TOOLS CHANGE");
+  // The old tool gate's and train's kinds are gone (#276).
+  assert.equal(cardKind({ command: "tool gate" }), "TOOL GATE");
+  assert.equal(cardKind({ command: "loop train" }), "LOOP TRAIN");
   assert.equal(cardKind({ command: "registry publish" }), "REGISTRY PUBLISH");
   // The server's word wins.
   assert.equal(cardKind({ command: "model gate", kind: "POSE" }), "POSE");
   assert.equal(yesWord("POSE"), "YES, USE IT");
   assert.equal(yesWord("GAME CHANGE"), "YES, LAND IT");
-  assert.equal(yesWord("TOOLS CHANGE"), "YES, LAND IT");
+  assert.equal(yesWord("TOOL GATE"), "YES");
   assert.equal(yesWord("REGISTRY PUBLISH"), "YES");
 });
 
@@ -88,7 +90,7 @@ test("the yes of a card that pays for pictures says what it pays, and PAID", () 
   assert.equal(yesWord("PAID PICTURES"), "YES, PAY FOR THEM · PAID");
   assert.equal(cardControls({ id: "8-q", command: "theme generate", state: "open" }).yes.word, "YES, PAY FOR THEM · PAID");
   // No other kind's yes says PAID.
-  for (const k of ["POSE", "GAME CHANGE", "TOOLS CHANGE", "TRAIN", "YOUR YES"]) assert.ok(!/PAID/.test(yesWord(k)), k);
+  for (const k of ["POSE", "GAME CHANGE", "YOUR YES"]) assert.ok(!/PAID/.test(yesWord(k)), k);
 });
 
 test("an asking card offers YES and NO, then KEEP IT AND FIX THIS, NOT NEEDED ANY MORE and MORE", () => {
@@ -102,10 +104,10 @@ test("an asking card offers YES and NO, then KEEP IT AND FIX THIS, NOT NEEDED AN
   assert.equal(pose.no.word, "NO");
   // A card with no row has no worker to take words up: no KEEP IT AND FIX
   // THIS. It can still be closed.
-  const train = cardControls({ id: "2-b", command: "loop train", state: "open" });
-  assert.equal(train.fix, null);
-  assert.equal(train.yes.word, "YES, LAND THEM");
-  assert.equal(train.notNeeded.answer, "not_needed");
+  const rowless = cardControls({ id: "2-b", command: "registry publish", state: "open" });
+  assert.equal(rowless.fix, null);
+  assert.equal(rowless.yes.word, "YES");
+  assert.equal(rowless.notNeeded.answer, "not_needed");
   // A card whose yes came back unrun asks again, with every answer.
   assert.ok(cardControls(gate({ came_back: { at_ms: 5 } })).notNeeded);
 });
@@ -122,8 +124,8 @@ test("the card asks one question, and says under it what yes does and pays", () 
   assert.equal(cardQuestion(gate({ kind: "POSE" })), "Use in rooftop: Smoke rises from the chimney?");
   // Answered, it says what it is.
   assert.equal(cardQuestion(gate({ state: "yes" })), "Smoke rises from the chimney.");
-  // A first line of its own (a tool gate's, a paid generate's).
-  assert.equal(cardQuestion({ state: "open", line: "Land in Game Printer: the card keeps its patch (for card-patch)" }), "Land in Game Printer: the card keeps its patch (for card-patch)?");
+  // A first line of its own (a paid generate's).
+  assert.equal(cardQuestion({ state: "open", line: "Pay for picture attic on gen4_image, about 4 credits" }), "Pay for picture attic on gen4_image, about 4 credits?");
   assert.equal(cardQuestion({ state: "open", command: "registry publish", game: "hilltop", argv: ["--message", "hilltop: a new theme. More"] }), "Publish in hilltop: a new theme?");
   // What yes does, without the sentence the question already asks.
   assert.equal(cardSays(gate()), "YES, LAND IT puts this change in rooftop once it passes the game's checks. It changes rooftop/model.toml. Nothing is paid for by answering.");
@@ -168,7 +170,7 @@ test("MORE shows a gate's message in its parts, and the command in full", () => 
   assert.deepEqual(messageParts("A fix. Not checked: a browser"), [["What changes", "A fix."], ["Not checked", "a browser"]]);
   assert.deepEqual(messageParts("Just words"), [["What changes", "Just words"]]);
   assert.deepEqual(messageParts(""), []);
-  assert.equal(commandLine({ command: "tool gate", argv: ["--patch", "a.patch", "-m", "it's a fix"] }), "gp tool gate --patch a.patch -m 'it'\\''s a fix'");
+  assert.equal(commandLine({ command: "model gate", argv: ["--patch", "a.patch", "-m", "it's a fix"] }), "gp model gate --patch a.patch -m 'it'\\''s a fix'");
 });
 
 test("a redraw is asked for when a card's box, its MORE or its sending changes, and keeps them", () => {

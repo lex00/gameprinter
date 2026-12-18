@@ -440,11 +440,10 @@ pub enum Answer {
     No,
 }
 
-/// Whether an ask for `command` lands a change: a model gate (a game) or a
-/// tool gate (Game Printer itself). Its card's buttons say what they do
-/// ([`buttons`]).
+/// Whether an ask for `command` lands a change to a game: a model gate.
+/// Its card's buttons say what they do ([`buttons`]).
 pub fn is_gate(command: &str) -> bool {
-    matches!(command, "model gate" | "tool gate")
+    command == "model gate"
 }
 
 /// One button of an open card: the word on it, the answer it sends to
@@ -458,8 +457,7 @@ pub struct Button {
 }
 
 /// The kind of card `a` is, as its top line says it: POSE (a pose
-/// approval's landing, `approval`), GAME CHANGE (a model gate), TOOLS
-/// CHANGE (a tool gate), TRAIN (the train of handed-in patches), PAID
+/// approval's landing, `approval`), GAME CHANGE (a model gate), PAID
 /// PICTURES (a theme generate), else its command in capitals.
 pub fn kind_of(a: &Value) -> String {
     let command = a["command"].as_str().unwrap_or("");
@@ -473,8 +471,6 @@ pub fn kind_of(a: &Value) -> String {
 pub fn kind(command: &str) -> String {
     match command {
         "model gate" => "GAME CHANGE".to_owned(),
-        "tool gate" => "TOOLS CHANGE".to_owned(),
-        "loop train" => "TRAIN".to_owned(),
         "theme generate" => "PAID PICTURES".to_owned(),
         "" => "YOUR YES".to_owned(),
         c => c.to_uppercase(),
@@ -485,8 +481,7 @@ pub fn kind(command: &str) -> String {
 fn yes_word(kind: &str) -> &'static str {
     match kind {
         "POSE" => "YES, USE IT",
-        "GAME CHANGE" | "TOOLS CHANGE" => "YES, LAND IT",
-        "TRAIN" => "YES, LAND THEM",
+        "GAME CHANGE" => "YES, LAND IT",
         _ => "YES",
     }
 }
@@ -505,7 +500,7 @@ pub fn buttons(command: &str) -> Vec<Button> {
 }
 
 fn buttons_for(kind: &str) -> Vec<Button> {
-    let gate = matches!(kind, "POSE" | "GAME CHANGE" | "TOOLS CHANGE" | "TRAIN");
+    let gate = matches!(kind, "POSE" | "GAME CHANGE");
     vec![
         Button {
             word: yes_word(kind).to_owned(),
@@ -1596,40 +1591,6 @@ fn values_of<'a>(values: &'a [(String, String)], name: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// A format-patch mail's subject, its `[PATCH ...]` left out and its folded
-/// lines joined; None for a `git diff` patch or one that can't be read.
-pub(crate) fn mail_subject(path: &str) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let mut lines = text.lines().take_while(|l| !l.is_empty());
-    let mut subject = lines.find_map(|l| l.strip_prefix("Subject: "))?.to_owned();
-    for l in lines {
-        if !l.starts_with([' ', '\t']) {
-            break;
-        }
-        subject.push(' ');
-        subject.push_str(l.trim());
-    }
-    let subject = subject.trim();
-    let subject = match subject.strip_prefix("[PATCH") {
-        Some(rest) => rest.split_once(']').map_or(rest, |(_, r)| r),
-        None => subject,
-    };
-    Some(subject.trim().to_owned()).filter(|s| !s.is_empty())
-}
-
-/// The most characters of a card's first line.
-const LINE_CHARS: usize = 120;
-
-/// `text`'s first sentence ([`brief`]) cut to one card line.
-fn one_line(text: &str) -> String {
-    let b = brief(text);
-    if b.chars().count() <= LINE_CHARS {
-        return b;
-    }
-    let cut: String = b.chars().take(LINE_CHARS - 3).collect();
-    format!("{}...", cut.trim_end())
-}
-
 /// What a theme generate call pays for, from its arguments: the picture,
 /// pieces or cells it makes (with its box and `again`), and the model when
 /// the call names it or its default is known.
@@ -1685,41 +1646,14 @@ fn pays_for(n: &New) -> (String, Option<String>) {
     (what, model.map(str::to_owned))
 }
 
-/// The rows a tool gate's patch is of (its `--batch`), by their names.
-fn batch_rows<'a>(n: &New<'a>) -> Vec<&'a str> {
-    values_of(n.values, "batch")
-        .into_iter()
-        .map(|r| r.rsplit('/').next().unwrap_or(r))
-        .collect()
-}
-
-/// A tool gate's message: `--message`, else its format-patch mail's subject.
-fn tool_gate_message(n: &New) -> Option<String> {
-    value(n.values, &["message"])
-        .map(str::to_owned)
-        .or_else(|| value(n.values, &["patch"]).and_then(mail_subject))
-        .filter(|m| !m.trim().is_empty())
-}
-
 /// A card's first line: what this call does that another call of the same
 /// command doesn't, so cards of one command can be told apart at a glance
-/// (card-first-lines-say-what-differs: three tool gate cards each read "Land
-/// a change to Game Printer itself", three paid ones the same "Pay an image
-/// service"). A tool gate's is its message's first sentence with the rows
-/// it is for; a theme generate's names what it pays for, on which model,
-/// and the cost. None for the other commands: the page builds theirs.
+/// (card-first-lines-say-what-differs: three paid cards each read "Pay an
+/// image service"). A theme generate's names what it pays for, on which
+/// model, and the cost. None for the other commands: the page builds
+/// theirs.
 pub fn line(n: &New) -> Option<String> {
     match n.command {
-        "tool gate" => {
-            let what = one_line(&tool_gate_message(n)?);
-            let rows = batch_rows(n);
-            let rows = if rows.is_empty() {
-                String::new()
-            } else {
-                format!(" (for {})", few(&rows, "rows", ", "))
-            };
-            Some(format!("Land in Game Printer: {what}{rows}"))
-        }
         "theme generate" => {
             let (what, model) = pays_for(n);
             let of = value(n.values, &["game"])
@@ -1958,29 +1892,6 @@ pub fn says(n: &New) -> String {
             format!("Change or remove clips already in the corpus{of}, from the mechanic sessions.")
         }
         "self publish" => "Publish this build of Game Printer for others to install.".to_owned(),
-        // The patch's own first sentence, its rows and its files, so the
-        // cards of two rows' patches read apart.
-        "tool gate" => {
-            let what = tool_gate_message(n)
-                .map(|m| format!(": \"{}\"", one_line(&m)))
-                .unwrap_or_default();
-            let rows = batch_rows(n);
-            let rows = if rows.is_empty() {
-                String::new()
-            } else {
-                format!(", for {}", few(&rows, "rows", ", "))
-            };
-            let files = v(&["patch"]).map(patch_files).filter(|f| !f.is_empty());
-            let files = files
-                .map(|f| {
-                    let f: Vec<&str> = f.iter().map(String::as_str).collect();
-                    format!(" It changes {}.", few(&f, "files", ", "))
-                })
-                .unwrap_or_default();
-            format!(
-                "Land a change to Game Printer itself once it passes its checks{what}{rows}.{files}"
-            )
-        }
         "tool release" => format!(
             "Release a new version of Game Printer ({}) for everyone who installs it: GitHub builds it, publishes the release and the Homebrew formula, and puts the version on main.",
             v(&["label"]).unwrap_or("the next patch version")
@@ -2172,9 +2083,9 @@ mod tests {
             button_words("registry publish", "and"),
             "YES and NO, with KEEP IT AND FIX THIS and NOT NEEDED ANY MORE under them"
         );
-        let answers: Vec<&str> = buttons("tool gate").iter().map(|b| b.answer).collect();
+        let answers: Vec<&str> = buttons("model gate").iter().map(|b| b.answer).collect();
         assert_eq!(answers, ["yes", "no", "fix", "not_needed"]);
-        let page = buttons_json(&json!({"command": "tool gate"}));
+        let page = buttons_json(&json!({"command": "model gate"}));
         assert_eq!(page[0]["word"], "YES, LAND IT");
         assert_eq!(page[2]["answer"], "fix");
         assert_eq!(
@@ -2186,7 +2097,13 @@ mod tests {
         assert_eq!(kind_of(&pose), "POSE");
         assert_eq!(buttons_json(&pose)[0]["word"], "YES, USE IT");
         assert_eq!(kind_of(&json!({"command": "model gate"})), "GAME CHANGE");
-        assert_eq!(kind_of(&json!({"command": "tool gate"})), "TOOLS CHANGE");
+        // The old tool gate's and train's kinds are gone (#276).
+        assert_eq!(kind_of(&json!({"command": "tool gate"})), "TOOL GATE");
+        assert_eq!(kind_of(&json!({"command": "loop train"})), "LOOP TRAIN");
+        assert_eq!(
+            buttons_json(&json!({"command": "tool gate"}))[0]["word"],
+            "YES"
+        );
         assert_eq!(
             kind_of(&json!({"command": "registry publish"})),
             "REGISTRY PUBLISH"
@@ -2665,7 +2582,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let home = d.path();
         let v = json!({"id": "k-1", "made_ms": 1, "state": "yes",
-            "answered_ms": now_ms(), "command": "tool gate"});
+            "answered_ms": now_ms(), "command": "model gate"});
         write(home, &v).unwrap();
         let lock = br#"{"verdict": "FAIL", "phase": "ready", "not_the_patch": true,
             "why": "git's index.lock is there"}"#;
@@ -2852,78 +2769,17 @@ mod tests {
     }
 
     /// Cards of one command read apart (card-first-lines-say-what-differs:
-    /// three tool gate cards each read "Land a change to Game Printer
-    /// itself", three paid cards for three pictures the same): a tool
-    /// gate's first line is its message's first sentence (or its mail's
-    /// subject) with its rows; a paid generate's names the picture or
-    /// cells, the model and the cost; and a row's open cards that differ by
-    /// one argument are grouped, each with its own value of it.
+    /// three paid cards for three pictures each read the same): a paid
+    /// generate's first line names the picture or cells, the model and the
+    /// cost; and a row's open cards that differ by one argument are
+    /// grouped, each with its own value of it.
     #[test]
     fn cards_of_one_command_say_what_differs() {
-        let d = tempfile::tempdir().unwrap();
-        let mail = d.path().join("train.patch");
-        std::fs::write(
-            &mail,
-            "From 1234 Mon Sep 17 00:00:00 2001\nFrom: A <a@b>\nSubject: [PATCH] The ladder\n leans on the wall. Expect: it leans.\n\n---\ndiff --git a/crates/x/src/lib.rs b/crates/x/src/lib.rs\n",
-        )
-        .unwrap();
-        let mail = mail.to_string_lossy().to_string();
         let s = |v: &[(&str, &str)]| -> Vec<(String, String)> {
             v.iter()
                 .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
                 .collect()
         };
-        let argv: Vec<String> = Vec::new();
-        let gate = |values: &[(String, String)]| {
-            let n = New {
-                command: "tool gate",
-                ..new(&argv, values)
-            };
-            (line(&n), says(&n))
-        };
-        let a = s(&[
-            ("patch", "/nowhere/a.patch"),
-            ("message", "Rooftop's roofer climbs. Expect: he climbs."),
-            ("batch", "rooftop/roofer-climbs"),
-        ]);
-        let b = s(&[
-            ("patch", "/nowhere/b.patch"),
-            (
-                "message",
-                "Hilltop's goat jumps (a long aside about the goat's frames).",
-            ),
-            ("batch", "hilltop/goat-jumps"),
-            ("batch", "hilltop/goat-lands"),
-        ]);
-        let c = s(&[("patch", &mail)]);
-        let (la, sa) = gate(&a);
-        let (lb, sb) = gate(&b);
-        let (lc, sc) = gate(&c);
-        assert_eq!(
-            la.as_deref(),
-            Some("Land in Game Printer: Rooftop's roofer climbs (for roofer-climbs)")
-        );
-        assert_eq!(
-            lb.as_deref(),
-            Some("Land in Game Printer: Hilltop's goat jumps (for goat-jumps, goat-lands)")
-        );
-        assert_eq!(
-            lc.as_deref(),
-            Some("Land in Game Printer: The ladder leans on the wall")
-        );
-        assert!(
-            sa.contains("\"Rooftop's roofer climbs\", for roofer-climbs."),
-            "{sa}"
-        );
-        assert!(sb.contains("goat-jumps"), "{sb}");
-        assert!(sc.contains("It changes crates/x/src/lib.rs."), "{sc}");
-        let long = "word ".repeat(60);
-        let (ll, _) = gate(&s(&[("patch", "/p"), ("message", &long)]));
-        let ll = ll.unwrap();
-        assert!(
-            ll.chars().count() <= LINE_CHARS + 22 && ll.ends_with("..."),
-            "{ll}"
-        );
         // A decision kept as the person's: which pictures, whose, why.
         let keep = |values: &[(String, String)]| {
             says(&New {

@@ -63,8 +63,6 @@ export function cardKind(a) {
   if (a?.kind) return String(a.kind);
   const command = String(a?.command ?? "");
   if (command === "model gate") return a?.approval ? "POSE" : "GAME CHANGE";
-  if (command === "tool gate") return "TOOLS CHANGE";
-  if (command === "loop train") return "TRAIN";
   if (command === "theme generate") return "PAID PICTURES";
   return command ? command.toUpperCase() : "YOUR YES";
 }
@@ -73,8 +71,7 @@ export function cardKind(a) {
  * paid pictures has its own (paidYes), which needs the card for its cost. */
 export function yesWord(kind) {
   if (kind === "POSE") return "YES, USE IT";
-  if (kind === "GAME CHANGE" || kind === "TOOLS CHANGE") return "YES, LAND IT";
-  if (kind === "TRAIN") return "YES, LAND THEM";
+  if (kind === "GAME CHANGE") return "YES, LAND IT";
   if (kind === "PAID PICTURES") return paidYes(null);
   return "YES";
 }
@@ -211,8 +208,8 @@ export function argOf(a, flag) {
 
 /** The one question card `a` asks, in plain words; once answered, what it
  * is, as a statement. A card with a first line of its own (`a.line`,
- * gp_mcp::asks::line: a tool gate's patch and rows, a paid generate's
- * picture, model and cost) asks that. A model gate asks to land what the
+ * gp_mcp::asks::line: a paid generate's picture, model and cost) asks
+ * that. A model gate asks to land what the
  * person will see change (its --see sentence, never the commit's subject:
  * cards-must-say-what-changes). Any other card: from its command's
  * message (its game, then what changes, up to the first stop), else the
