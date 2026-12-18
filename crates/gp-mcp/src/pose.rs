@@ -4514,13 +4514,27 @@ mod tests {
         let (a, b) = (d.path().join("a.png"), d.path().join("b.png"));
         fs::write(&a, b"first").unwrap();
         fs::write(&b, b"second").unwrap();
-        let one = add_candidate(&run, "R01", &a, &made("draw him")).unwrap();
+        // Each line as gp theme generate writes it, with what the call
+        // sent, so the approval is whole and its record a picture record
+        // (an older line's approval stays version 1: Picture::from_pose).
+        let sent = Sent {
+            references: ["orig", "outline"]
+                .map(|t| SentRef {
+                    tag: t.into(),
+                    sha256: "cd".repeat(32),
+                    from: t.into(),
+                    ..SentRef::default()
+                })
+                .to_vec(),
+            call: "enhance:R01@1".into(),
+            ..Sent::default()
+        };
+        let add =
+            |f: &Path, words: &str| add_candidate_sent(&run, "R01", f, &made(words), Some(&sent));
+        let one = add(&a, "draw him").unwrap();
         // The same picture again is the same candidate.
-        assert_eq!(
-            add_candidate(&run, "R01", &a, &made("draw him")).unwrap(),
-            one
-        );
-        let two = add_candidate(&run, "R01", &b, &made("draw him, apron white")).unwrap();
+        assert_eq!(add(&a, "draw him").unwrap(), one);
+        let two = add(&b, "draw him, apron white").unwrap();
         assert_eq!((one.round, two.round), (1, 2));
         assert_eq!(
             fs::read(picture(&run, "R01", &one.sha256)).unwrap(),
