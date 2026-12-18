@@ -2,7 +2,7 @@
 """The workspace's tests, each test binary a process of its own, several at once.
 
     test-binaries.py --logs DIR [--profile P] [--cargo CARGO] [--jobs N] [--serial FILE]
-                     [--parts FILE] [--shard I/N] [--times FILE] [--timing FILE]
+                     [--shard I/N] [--times FILE] [--timing FILE]
     test-binaries.py --split N [--times FILE] < NAMES
 
 `cargo test` runs the test binaries one after another, so its length is
@@ -43,19 +43,6 @@ Every test runs exactly once, and this fails when that can't be shown:
   `measured` add up to its `--list`'s count, with none filtered out.
 The doctests are checked by their run's exit alone.
 
-A binary in parts: a line `NAME PREFIX...` of the --parts file (`#` starts a
-comment) runs the binary NAME as several processes at once in place of one:
-a part for each PREFIX, the tests it lists whose names start with it (a test
-goes to the first PREFIX that fits), and a last part with the rest. The
-tests of one binary share its threads, and some slow each other in one
-process. A part is the run NAME.KofN: the binary started with `--exact` and
-the names of its tests. The parts are cut from the binary's `--list` and
-held, before any starts, to be every listed test exactly once; each part
-must then run as many tests as it was given, with exactly the other parts'
-tests filtered out. A part with no test is left out, and a binary all of
-whose tests fall in one part runs whole. A NAME that is no test binary fails
-the run. Not with --shard, whose parts are cut by kept names.
-
 A shard: with --shard I/N the build and the question are the same, and of
 the runs (the binaries and the doctests) only part I of N is run here; the
 other parts are other machines', each with its own --shard. GitHub's check
@@ -80,8 +67,8 @@ on a busy machine with nothing wrong. It is skipped in its binary's run
 other run has ended, one test at a time with nothing beside it, as
 `BINARY.TEST`; one that fails is run once more, and passes when the second
 run does (`(passed on its retry)` is printed). A line that names no test of
-its binary, or a test of a binary in parts, fails the run. With --shard a
-test goes with its binary's shard.
+its binary fails the run. With --shard a test goes with its binary's
+shard.
 """
 
 import argparse
@@ -325,23 +312,6 @@ def listed(b):
     return (None if names is None else len(names)), why
 
 
-def parts_named(path):
-    """The --parts file: each binary named there with its prefixes, in order."""
-    out = {}
-    if not path or not os.path.isfile(path):
-        return out
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            words = line.split("#", 1)[0].split()
-            if not words:
-                continue
-            if len(words) < 2 or words[0] in out or len(set(words[1:])) != len(words) - 1:
-                sys.exit(f"tests: {path}: `{line.strip()}` is not a binary's name, once, "
-                         "and one or more prefixes, each once")
-            out[words[0]] = words[1:]
-    return out
-
-
 def timing_named(path):
     """The --timing file: each binary named there with the tests it names."""
     out = {}
@@ -371,16 +341,6 @@ def timing_tests(names, wanted):
     return out, ""
 
 
-def cut(names, prefixes):
-    """The names in len(prefixes) + 1 parts: for each prefix the names that
-    start with it and with no prefix before it, then the rest."""
-    parts = [[] for _ in range(len(prefixes) + 1)]
-    for name in names:
-        at = next((i for i, p in enumerate(prefixes) if name.startswith(p)), len(prefixes))
-        parts[at].append(name)
-    return parts
-
-
 def counts(log):
     """The sums of the log's `test result:` lines, or None when it has none."""
     got = None
@@ -403,7 +363,6 @@ def main():
     ap.add_argument("--cargo", default="cargo")
     ap.add_argument("--jobs", type=int)
     ap.add_argument("--serial")
-    ap.add_argument("--parts")
     ap.add_argument("--shard")
     ap.add_argument("--times")
     ap.add_argument("--timing")
@@ -423,8 +382,6 @@ def main():
     if not a.logs:
         ap.error("--logs is required")
     shard = shard_of(a.shard) if a.shard else None
-    if shard and a.parts:
-        sys.exit("tests: --parts is not for a shard, whose parts are cut by the kept names")
 
     jobs, why_jobs = jobs_of(a.jobs)
     for sig in (signal.SIGTERM, signal.SIGHUP):
@@ -467,21 +424,11 @@ def main():
                     last[name] = float(secs)
                 except ValueError:
                     pass
-    # A binary named in the --parts file runs as its parts, each a run.
-    in_parts = parts_named(a.parts)
-    unknown = sorted(set(in_parts) - {b["name"] for b in bins})
-    if unknown:
-        say(f"tests: {a.parts} names {', '.join(unknown)}, which cargo built no test binary for")
-        sys.exit(1)
     # The timing lane's tests, cut out of their binaries' runs.
     in_timing = timing_named(a.timing)
     unknown = sorted(set(in_timing) - {b["name"] for b in bins})
     if unknown:
         say(f"tests: {a.timing} names {', '.join(unknown)}, which cargo built no test binary for")
-        sys.exit(1)
-    both = sorted(set(in_timing) & set(in_parts))
-    if both:
-        say(f"tests: {', '.join(both)} is in parts and has tests in the timing lane: one or the other")
         sys.exit(1)
     timed = []
     runs = []
@@ -502,26 +449,7 @@ def main():
             b = dict(b, skip=tests, skipped=len(reach), lists=len(names))
             for t in tests:
                 timed.append(dict(b, name=f"{b['name']}.{t}", test=t, serial=True))
-        if b["name"] not in in_parts:
-            runs.append(b)
-            continue
-        names, why = names_listed(b)
-        if names is None:
-            say(f"tests: {b['name']} can't be cut in parts: {why}")
-            sys.exit(1)
-        parts = cut(names, in_parts[b["name"]])
-        if not held(parts, names):
-            say(f"tests: the parts of {b['name']} are not the {len(names)} tests it lists, each once")
-            sys.exit(1)
-        parts = [p for p in parts if p]
-        if len(parts) < 2:
-            runs.append(b)
-            continue
-        say(f"tests: {b['name']} runs as {len(parts)} parts at once, of "
-            + ", ".join(str(len(p)) for p in parts) + f" of its {len(names)} tests")
-        for k, part in enumerate(parts):
-            runs.append(dict(b, name=f"{b['name']}.{k + 1}of{len(parts)}", part=part,
-                             others=len(names) - len(part)))
+        runs.append(b)
     names = [r["name"] for r in runs]
     if len(set(names)) != len(names):
         say("tests: two runs have one name: " + ", ".join(sorted({n for n in names if names.count(n) > 1})))
@@ -571,10 +499,6 @@ def main():
             cmd = [a.cargo, "test", "-q", "--workspace", "--profile", a.profile, "--doc"]
             cwd, env = None, None
             r["want"], r["why"] = None, ""
-        elif "part" in r:
-            cmd = [r["exe"], "--quiet", "--exact"] + r["part"]
-            cwd, env = r["cwd"], r["env"]
-            r["want"], r["why"] = len(r["part"]), ""
         elif "test" in r:
             cmd = [r["exe"], "--quiet", "--exact", r["test"]]
             cwd, env = r["cwd"], r["env"]
@@ -609,10 +533,6 @@ def main():
                 why = r["why"]
             elif got is None:
                 why = "it printed no `test result:` line"
-            elif "part" in r and (got[4] != r["others"] or got[0] + got[1] + got[2] + got[3] != r["want"]):
-                why = (f"it was given {r['want']} tests by name, the other parts {r['others']}, and ran "
-                       f"{got[0]} passed, {got[1]} failed, {got[2]} ignored, {got[3]} measured, "
-                       f"{got[4]} filtered out")
             elif "test" in r and (got[0] + got[1] + got[2] + got[3] != 1):
                 why = (f"it was given 1 test by name and ran {got[0]} passed, {got[1]} failed, "
                        f"{got[2]} ignored, {got[3]} measured")
@@ -620,7 +540,7 @@ def main():
                 why = (f"it lists {r['lists']} tests, {r['skipped']} of them for the timing lane, and ran "
                        f"{got[0]} passed, {got[1]} failed, {got[2]} ignored, {got[3]} measured, "
                        f"{got[4]} filtered out")
-            elif "part" not in r and "test" not in r and "skip" not in r and (got[4] != 0 or got[0] + got[1] + got[2] + got[3] != r["want"]):
+            elif "test" not in r and "skip" not in r and (got[4] != 0 or got[0] + got[1] + got[2] + got[3] != r["want"]):
                 why = (f"it lists {r['want']} tests and ran {got[0]} passed, {got[1]} failed, "
                        f"{got[2]} ignored, {got[3]} measured, {got[4]} filtered out")
         r["failed"] = why

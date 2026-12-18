@@ -522,47 +522,6 @@ fn no_old_game_names_in_crates() {
     }
 }
 
-/// The runner's cut of a binary's tests into parts by the starts of
-/// their names is every name once, whatever the prefixes: a name goes
-/// to the first prefix that fits and else to the last part.
-#[test]
-fn the_parts_of_a_binary_are_its_tests_each_in_exactly_one() {
-    let dir = tempfile::tempdir().unwrap();
-    let script = dir.path().join("test-binaries.py");
-    fs::write(&script, TEST_BINARIES).unwrap();
-    let check = r#"
-import importlib.util, itertools, sys
-spec = importlib.util.spec_from_file_location("tb", sys.argv[1])
-tb = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(tb)
-names = ["a::one", "a::two", "ab::one", "b::one", "b::c::two", "one", "zz"]
-prefixes = ["a::", "a", "b::", "b::c::", "one", "q::", ""]
-for n in range(0, 4):
-    for chosen in itertools.permutations(prefixes, n):
-        parts = tb.cut(names, list(chosen))
-        assert len(parts) == n + 1, (chosen, parts)
-        assert tb.held(parts, names), (chosen, parts)
-        for i, part in enumerate(parts[:-1]):
-            for name in part:
-                assert name.startswith(chosen[i]), (chosen, parts)
-                assert not any(name.startswith(p) for p in chosen[:i]), (chosen, parts)
-        assert not any(name.startswith(p) for name in parts[-1] for p in chosen), (chosen, parts)
-assert tb.cut(names, ["a::", "b::"]) == [["a::one", "a::two"], ["b::one", "b::c::two"], ["ab::one", "one", "zz"]]
-print("held")
-"#;
-    let o = Command::new("python3")
-        .args(["-I", "-B", "-c", check])
-        .arg(&script)
-        .output()
-        .unwrap();
-    assert!(
-        o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "held",
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    );
-}
-
 /// The runner's own cut of names into parts (`--split N`, no cargo):
 /// each line `I<tab>NAME` as a part's number and the name.
 fn split_names(
