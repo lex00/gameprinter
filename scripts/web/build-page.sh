@@ -14,6 +14,17 @@
 # still come from the source), with GP_PAGE_THEMES_ROOT its root key line:
 # someone's own registry of themes on their own page.
 #
+# Analytics are off unless the page's owner turns them on:
+# GP_PAGE_POSTHOG_KEY, a PostHog project key (phc_...), makes a page that
+# counts its visits and records its sessions with PostHog, with
+# GP_PAGE_POSTHOG_HOST the https address events go to (default
+# https://us.i.posthog.com). The key and host go in page.json's
+# `analytics.posthog`, posthog.js and posthog-init.js go in the page and
+# index.html, and the About box says what is sent. With no key the page
+# holds none of the three and asks PostHog for nothing. No key is in this
+# repo: the owner's public page gets theirs from the environment of its
+# build (docs/web.md, "Analytics").
+#
 # Last it runs `gp template served` on the game: the files of both folders
 # against each ROM the game names (result also in OUT.served.txt).
 #
@@ -175,7 +186,14 @@ title="${GP_PAGE_TITLE:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load
 # The build that makes the page, for its About ("Versions": page.js): gp's
 # version, and this checkout's commit when it is a git checkout.
 made_commit="$(git -C "$real" rev-parse --short=12 HEAD 2>/dev/null || true)"
-GP_PAGE_MADE_COMMIT="$made_commit" python3 -I - "$out" "$title" "$out/game/lift/game.json" "$sources" "$repo/scripts/web/sources.toml" "${GP_PAGE_SOURCE:-registry}" "$game/package.toml" "${GP_PAGE_CONTENT:-}" "$repo/scripts/web/public/index.html" "$player" "$kind" "$platform" "$taken" "$gp" <<'EOF'
+posthog_key="${GP_PAGE_POSTHOG_KEY:-}"
+posthog_host="${GP_PAGE_POSTHOG_HOST:-https://us.i.posthog.com}"
+posthog_host="${posthog_host%/}"
+if [ -n "$posthog_key" ]; then
+  [[ "$posthog_key" =~ ^phc_[A-Za-z0-9]+$ ]] || { echo "build-page.sh: GP_PAGE_POSTHOG_KEY must be a PostHog project key (phc_ and letters and digits)" >&2; exit 2; }
+  [[ "$posthog_host" =~ ^https://[^[:space:]/?#]+$ ]] || { echo "build-page.sh: GP_PAGE_POSTHOG_HOST must be an https address with no path, not $posthog_host" >&2; exit 2; }
+fi
+GP_PAGE_ANALYTICS_KEY="$posthog_key" GP_PAGE_ANALYTICS_HOST="$posthog_host" GP_PAGE_MADE_COMMIT="$made_commit" python3 -I - "$out" "$title" "$out/game/lift/game.json" "$sources" "$repo/scripts/web/sources.toml" "${GP_PAGE_SOURCE:-registry}" "$game/package.toml" "${GP_PAGE_CONTENT:-}" "$repo/scripts/web/public/index.html" "$player" "$kind" "$platform" "$taken" "$gp" <<'EOF'
 import html, json, os, re, subprocess, sys, tomllib
 out, title, game_file, registry, sources_file, source_name, package, content, index, player, kind, platform, taken_file, gp = sys.argv[1:]
 taken = json.load(open(taken_file))
@@ -187,6 +205,10 @@ if len(said_version) == 2 and re.fullmatch(r"[0-9][0-9A-Za-z.+-]*", said_version
     made_with["version"] = said_version[1]
 if re.fullmatch(r"[0-9a-f]{7,40}", os.environ.get("GP_PAGE_MADE_COMMIT", "")):
     made_with["commit"] = os.environ["GP_PAGE_MADE_COMMIT"]
+# page.json's `analytics`: only when the page's owner gave a PostHog key.
+analytics = None
+if os.environ.get("GP_PAGE_ANALYTICS_KEY"):
+    analytics = {"posthog": {"key": os.environ["GP_PAGE_ANALYTICS_KEY"], "host": os.environ["GP_PAGE_ANALYTICS_HOST"]}}
 pkg = tomllib.load(open(package, "rb"))
 said = pkg.get("page", {})
 source = tomllib.load(open(sources_file, "rb"))[source_name]
@@ -246,6 +268,8 @@ if kind == "none":
         page["link_registry"] = True
     if made_with:
         page["made_with"] = made_with
+    if analytics:
+        page["analytics"] = analytics
     open(f"{out}/page.json", "w").write(json.dumps(page, indent=1) + "\n")
     os.makedirs(f"{out}.facts", exist_ok=True)
     open(f"{out}.facts/page.json", "w").write(json.dumps(facts, indent=1) + "\n")
@@ -330,6 +354,8 @@ if link_registry:
     page["link_registry"] = True
 if made_with:
     page["made_with"] = made_with
+if analytics:
+    page["analytics"] = analytics
 open(f"{out}/page.json", "w").write(json.dumps(page, indent=1) + "\n")
 r = page["rom"]
 facts = {
@@ -348,10 +374,29 @@ EOF
 sed "s|<title>Game Printer</title>|<title>$title</title>|; s|<h1 id=\"title\" class=\"sign\">Game Printer</h1>|<h1 id=\"title\" class=\"sign\">$title</h1>|" \
   "$repo/scripts/web/public/index.html" > "$out/index.html"
 cp "$repo/scripts/web/public/page.js" "$repo/scripts/web/public/share.js" "$repo/scripts/web/public/explain.js" "$repo/scripts/web/public/what-is-this.js" "$repo/scripts/web/public/what-is-this.css" "$repo/scripts/web/public/boot.js" "$repo/scripts/web/public/keys.js" "$repo/scripts/web/public/arcade.css" "$repo/scripts/web/public/page.css" "$repo/scripts/web/public/_headers" "$out/"
-# PostHog (public/posthog-init.js): its library, pinned in scripts/web/package.json.
-[ -f "$real/scripts/web/node_modules/posthog-js/dist/array.full.no-external.js" ] || npm ci --prefix "$real/scripts/web" --silent --no-audit --no-fund
-cp "$real/scripts/web/node_modules/posthog-js/dist/array.full.no-external.js" "$out/posthog.js"
-cp "$repo/scripts/web/public/posthog-init.js" "$out/"
+# PostHog (public/posthog-init.js), only with a key: its library, pinned in
+# scripts/web/package.json, and the two scripts named last in index.html,
+# with the About box's line saying what is sent. Without one, that line is
+# taken out and neither file is in the page.
+if [ -n "$posthog_key" ]; then
+  [ -f "$real/scripts/web/node_modules/posthog-js/dist/array.full.no-external.js" ] || npm ci --prefix "$real/scripts/web" --silent --no-audit --no-fund
+  cp "$real/scripts/web/node_modules/posthog-js/dist/array.full.no-external.js" "$out/posthog.js"
+  cp "$repo/scripts/web/public/posthog-init.js" "$out/"
+fi
+python3 -I - "$out/index.html" "${posthog_key:+on}" <<'PY'
+import sys
+path, on = sys.argv[1], sys.argv[2] == "on"
+html = open(path).read()
+line = '<p id="about-analytics" hidden>'
+if line not in html or html.count("</body>") != 1:
+    sys.exit("build-page.sh: index.html has no About line for analytics, or not one </body>")
+if on:
+    html = html.replace(line, '<p id="about-analytics">')
+    html = html.replace("</body>", '<script src="posthog.js"></script>\n<script src="posthog-init.js"></script>\n</body>')
+else:
+    html = "".join(l for l in html.splitlines(keepends=True) if line not in l)
+open(path, "w").write(html)
+PY
 printf '/p /index.html 200\n' > "$out/_redirects"
 cp "$repo/scripts/web/public/install.js" "$out/game/"
 (cd "$repo" && cargo rustc -q --locked -p gp-web-registry --lib --release --target wasm32-unknown-unknown \

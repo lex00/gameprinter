@@ -11,8 +11,10 @@
 # the page takes only as https; docs/host-your-own.md). `https:` rather
 # than a list of hosts, so a registry on GitHub's raw host, a github.io
 # site, S3 or any other https host works; plain http, ws: and every other
-# scheme stay refused; PostHog's address (posthog-init.js) is one of them. The
-# one package script on the page is posthog.js, served from the page's own files. worker-src: the page's own loader of a
+# scheme stay refused. PostHog's https address is one such host, on a page
+# whose owner turned analytics on (page.json's `analytics`, posthog-init.js);
+# that page's one package script is then posthog.js, served from its own
+# files. worker-src: the page's own loader of a
 # game's module (page/module-host.js), whose shared buffer is why the page
 # is cross-origin isolated (the two Cross-Origin headers). frame-src and
 # frame-ancestors 'self': the game runs in a frame of the same site.

@@ -61,6 +61,8 @@ page/deploy.sh BUNDLE_DIR --no-roms --worker harbor-page --subdomain acme
 
 The checks that need a ROM are skipped, each with a line saying so.
 
+Your page sends nothing to anyone by default: no analytics and no cookie. To count its visits and see how it is used (clicks and session replays) with PostHog, add your own PostHog project key to the build command, as `GP_PAGE_POSTHOG_KEY=phc_...`. Add `GP_PAGE_POSTHOG_HOST` too if your PostHog project isn't on `https://us.i.posthog.com`. The page's About box then tells visitors. A ROM is never sent either way.
+
 ## 3. Share it
 
 Your page plays the project's games and offers your theme beside them. A link to share looks like this one.

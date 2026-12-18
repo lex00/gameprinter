@@ -1064,6 +1064,39 @@ async function noRomPage(S) {
   check(errors.length === 0, `no page errors (${errors.join("; ")})`);
 }
 
+// Analytics are off unless the page's owner turns them on (docs/web.md,
+// "Analytics"). A page built with no PostHog key (page.json has no
+// `analytics`) holds neither posthog.js nor posthog-init.js, names neither
+// in index.html, says nothing of PostHog in About, and asks nothing of any
+// PostHog address, nor of any file named for it. A page built with a key
+// names both scripts and says so in About; this check's browser is an
+// automated one (navigator.webdriver), so even then nothing is sent.
+async function analyticsSection(S) {
+  const { p, check, errors } = S;
+  const ph = page.analytics?.posthog ?? null;
+  const index = readFileSync(join(dist, "index.html"), "utf8");
+  await p.goto(`${S.origin}/${entry}`);
+  await p.waitForFunction(() => window.__page !== undefined, null, { timeout: 60000 }).catch(() => {});
+  await p.locator("#about-box summary").click();
+  // Time for a script that would start PostHog to ask it something.
+  await p.waitForTimeout(3000);
+  const line = p.locator("#about-analytics");
+  if (!ph) {
+    check(!existsSync(join(dist, "posthog.js")) && !existsSync(join(dist, "posthog-init.js")), "a page built with no PostHog key holds no posthog.js and no posthog-init.js");
+    check(!/posthog/i.test(index), "its index.html names no PostHog script and says nothing of PostHog");
+    check((await line.count()) === 0 && !/posthog/i.test((await p.locator("#about").textContent()) ?? ""), "and its About says nothing of PostHog");
+    const asked = S.requests.filter((r) => /posthog/i.test(r.url));
+    check(asked.length === 0, `and it makes no request to PostHog (${asked.map((r) => r.url).join(", ") || "none"})`);
+  } else {
+    const host = new URL(ph.host ?? "https://us.i.posthog.com").host;
+    check(/<script src="posthog\.js"><\/script>/.test(index) && /<script src="posthog-init\.js"><\/script>/.test(index), "a page built with a PostHog key names posthog.js and posthog-init.js in index.html");
+    check((await line.count()) === 1 && (await line.isVisible()) && /PostHog/.test(await line.innerText()), "and its About says what is sent to PostHog");
+    const asked = S.requests.filter((r) => new URL(r.url).host === host);
+    check(asked.length === 0, `and an automated browser asks PostHog's address (${host}) nothing (${asked.map((r) => r.url).join(", ") || "none"})`);
+  }
+  check(errors.length === 0, `no page errors (${errors.join("; ")})`);
+}
+
 // A wrong ROM: a made-up image, no game's.
 async function wrongRom(S) {
   const { p, check } = S;
@@ -3553,6 +3586,7 @@ async function arcadeUnplaced(S, { garbled }) {
 const SECTIONS = [];
 const add = (name, est, run, extra = {}) => SECTIONS.push({ name, est, run, ...extra });
 add("no-rom", 15, noRomPage);
+add("analytics", 6, analyticsSection);
 add("wrong-rom", 3, wrongRom);
 const skips = [];
 const roms = [];

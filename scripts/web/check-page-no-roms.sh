@@ -6,6 +6,7 @@
 # from a registry folder of its own with no signatures (sources.toml's
 # `folder`, made by gp registry init and publish-game.sh), and
 # scripts/web/public/check-page.mjs's sections that need no ROM run on it:
+#   analytics   built with no PostHog key, the page asks PostHog nothing
 #   own-game, own-game-tampered-blob, own-game-tampered-manifest
 #       the game by its name, playing with no ROM, and a tampered package
 #   theme-hud-over, theme-in-region     the made-up themes of
@@ -18,7 +19,7 @@
 # the project's own (`just mosshop` assembles it).
 #   scripts/web/check-page-no-roms.sh WORK BROWSER MOSSHOP_ROM
 # WORK is emptied and made again. GP names the gp to run (default
-# target/debug/gp). Each of the six sections must run and pass: a section
+# target/debug/gp). Each of the seven sections must run and pass: a section
 # the page check leaves out (it prints why on a `skip` line) fails it.
 # Exit codes: 0 passed, 1 a section failed or didn't run, 2 couldn't build.
 set -euo pipefail
@@ -42,7 +43,7 @@ home="$(mktemp -d "${TMPDIR:-/tmp}/page-no-roms-home.XXXXXX")"
 trap 'rm -rf "$home"' EXIT
 mkdir -p "$home/home" "$home/roms"
 export GP_HOME="$home/home" GP_ROM_DIR="$home/roms" GP_PAGE_REUSE="$w/reuse"
-unset GP_GAMES_DIR GP_PAGE_CONTENT GP_PAGE_SOURCE_URL GP_PAGE_THEMES_URL GP_PAGE_LINK_REGISTRY
+unset GP_GAMES_DIR GP_PAGE_CONTENT GP_PAGE_SOURCE_URL GP_PAGE_THEMES_URL GP_PAGE_LINK_REGISTRY GP_PAGE_POSTHOG_KEY GP_PAGE_POSTHOG_HOST
 say() { echo "check-page-no-roms: $*"; }
 built() {
   local what="$1" log="$2"
@@ -62,7 +63,7 @@ built "mosshop-hud.sh" "$w/mosshop-hud.log" env GP="$gp" bash "$real/scripts/web
 built "mosshop-takes.sh" "$w/mosshop-takes.log" env GP="$gp" bash "$real/scripts/web/mosshop-takes.sh" "$w/page.mosshop-takes"
 say "Own Hop's page in $w/page, its registry in $w/registry"
 
-sections="own-game own-game-tampered-blob own-game-tampered-manifest theme-hud-over theme-in-region theme-sound-takes"
+sections="analytics own-game own-game-tampered-blob own-game-tampered-manifest theme-hud-over theme-in-region theme-sound-takes"
 only="^($(echo $sections | tr ' ' '|'))\$"
 status=0
 node "$real/scripts/web/public/check-page.mjs" --dist "$w/page" --browser "$browser" \
@@ -82,4 +83,4 @@ if [ "$status" != 0 ]; then
   say "the page check failed (exit $status); its log: $w/check.log" >&2
   exit 1
 fi
-say "the six sections that need no ROM passed on Own Hop's page, with no ROM and no games checkout"
+say "the seven sections that need no ROM passed on Own Hop's page, with no ROM and no games checkout"
