@@ -26,7 +26,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
@@ -110,15 +109,9 @@ pub fn note_made(run: &Path, cell: &str, m: &Made) -> std::io::Result<()> {
     if read_made(run, cell).contains(m) {
         return Ok(());
     }
-    let f = made_path(run, cell);
-    if let Some(d) = f.parent() {
-        fs::create_dir_all(d)?;
-    }
-    // The line and its end in one write: two writes of an appended line
-    // can come apart when two runs write the same file.
-    let line = serde_json::to_string(m)? + "\n";
-    let mut out = fs::OpenOptions::new().create(true).append(true).open(f)?;
-    out.write_all(line.as_bytes())
+    // The shared append: the line and its end in one write, on a line of
+    // its own after an unfinished tail (GitHub issue 118).
+    gp_evidence::jsonl::append_value(&made_path(run, cell), m)
 }
 
 /// The sha256 of bytes, in hex.
@@ -1209,6 +1202,60 @@ mod tests {
         record(run, "R01", "auto_1k", &sha_of(&a.0), &sha_of(&a.1));
         record(run, "R02", "1024:1024", &sha_of(&b.0), &sha_of(&b.1));
         [a, b]
+    }
+
+    /// GitHub issue 289 (issue 118): a pose's candidate line and its refs
+    /// line appended after a file whose last line has no newline (a
+    /// writer cut off) each start a line of their own: two lines, not one
+    /// joined line, and the new line reads.
+    #[test]
+    fn a_candidate_and_a_refs_line_after_an_unfinished_tail_are_lines_of_their_own() {
+        let d = tempfile::tempdir().unwrap();
+        let run = d.path().join("run");
+        let result = d.path().join("made.png");
+        fs::write(&result, b"a picture").unwrap();
+        let cands = pose::candidates_path(&run, "R01");
+        fs::create_dir_all(cands.parent().unwrap()).unwrap();
+        fs::write(&cands, "{\"sha256\":\"half").unwrap();
+        let made = pose::Made {
+            model: "seedream5.5",
+            credits: 2,
+            outline: None,
+            prompt: "Draw him.",
+            refs: Vec::new(),
+        };
+        let c = pose::add_candidate(&run, "R01", &result, &made).unwrap();
+        let text = fs::read_to_string(&cands).unwrap();
+        assert_eq!(text.lines().count(), 2, "{text}");
+        assert!(text.starts_with("{\"sha256\":\"half\n{"), "{text}");
+        assert!(text.ends_with('\n'));
+        assert_eq!(pose::call_lines(&run, "R01").len(), 1);
+        assert_eq!(pose::candidates(&run, "R01")[0].sha256, c.sha256);
+
+        let refs = made_path(&run, "R01");
+        fs::write(&refs, "{\"sha256\":").unwrap();
+        let m = Made {
+            sha256: "a".repeat(64),
+            outline: "b".repeat(64),
+            parts: vec!["sprite-1".into()],
+            least: None,
+            scale: 4,
+            drawn: None,
+            rotate: 0,
+            gray: false,
+            ratio: "auto_1k".into(),
+            enlarge: false,
+            lines: false,
+            ground: None,
+            figure_box: None,
+            rules: None,
+            gp: String::new(),
+        };
+        note_made(&run, "R01", &m).unwrap();
+        let text = fs::read_to_string(&refs).unwrap();
+        assert_eq!(text.lines().count(), 2, "{text}");
+        assert!(text.starts_with("{\"sha256\":\n{"), "{text}");
+        assert_eq!(read_made(&run, "R01"), [m]);
     }
 
     #[test]

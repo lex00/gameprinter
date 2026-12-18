@@ -25,7 +25,6 @@
 //! and write the same files.
 
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -2143,19 +2142,10 @@ pub fn add_candidate_sent(
         file: String::new(),
     };
     let f = candidates_path(run, cell);
-    if let Some(d) = f.parent() {
-        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-    }
-    let mut out = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&f)
-        .map_err(|e| format!("{}: {e}", f.display()))?;
-    // The line and its newline in one write, so a line another process
-    // appends at the same time is never inside it (local file systems).
-    let line = record_format::json_line(Kind::PoseCandidate, &c)? + "\n";
-    out.write_all(line.as_bytes())
-        .map_err(|e| format!("writing {}: {e}", f.display()))?;
+    // The shared append: the line and its newline in one write, on a line
+    // of its own after an unfinished tail (GitHub issue 118).
+    let line = record_format::json_line(Kind::PoseCandidate, &c)?;
+    gp_evidence::jsonl::append(&f, &line).map_err(|e| format!("writing {}: {e}", f.display()))?;
     Ok(c)
 }
 
@@ -4995,12 +4985,7 @@ mod tests {
             fs::write(&pic, &bytes).unwrap();
             let line = json!({"sha256": sha, "round": round, "model": "seedream5.5", "credits": 2,
                 "prompt": format!("Words of round {round}."), "refs": refs, "made_ms": at});
-            let mut f = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(candidates_path(&run, cell))
-                .unwrap();
-            writeln!(f, "{line}").unwrap();
+            gp_evidence::jsonl::append(&candidates_path(&run, cell), &line.to_string()).unwrap();
             sha
         };
         let has = |cell: &str, sha: &str| picture(&run, cell, sha).is_file();

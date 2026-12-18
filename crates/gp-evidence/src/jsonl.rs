@@ -174,11 +174,10 @@ mod tests {
         // A command's output log, which its child process writes to too.
         ("gp-theme-cli/src/theme_serve.rs", 1),
         ("gp-cli/src/github_checks.rs", 1),
-        // A pose run's store, which another change owns (#141, #177); each
-        // writes its line in one write.
-        ("gp-mcp/src/pose.rs", 2),
+        // A run's ledger of paid calls: its writer writes each line in one
+        // write and starts a new line after an unfinished tail itself
+        // (Ledger::unfinished). Another row owns the file (#289).
         ("gp-theme-cli/src/theme_generate.rs", 1),
-        ("gp-theme-cli/src/theme_pose_refs.rs", 1),
         // A video's pieces as the page sends them, raw bytes each at the
         // offset the file has reached, not lines (#257).
         ("gp-cli/src/mechanic/play_video.rs", 1),
