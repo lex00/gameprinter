@@ -398,6 +398,16 @@ pub struct ApprovedRecipe {
     /// The approved candidate's sha256.
     pub candidate: String,
     pub model: String,
+    /// The model's own version where the service names one, else the
+    /// service's API version and the model (`runway 2024-11-06
+    /// seedream5.5`): what a regenerate holds the model to (GitHub issue
+    /// 179). Left out when nothing recorded it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model_version: String,
+    /// The seed the call sent, where the model takes one; left out when
+    /// none was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
     pub prompt: String,
     /// The paid call in the run's `ledger.jsonl`, by its key.
     pub call: String,

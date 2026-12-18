@@ -515,6 +515,10 @@ fn a_theme_at_each_point_up_the_ladder_gives_its_first_unfinished_stage_count_an
         "Make pose R01 again with its words and look as they are now, and approve the result."
     );
     assert!(n.page.as_deref().unwrap().ends_with("POSES, pose R01"));
+    assert_eq!(
+        n.cli.as_deref(),
+        Some("gp theme picture regenerate mosshop hilltop R01 --dry-run")
+    );
 
     // The words as they were: nothing is stale, and what is left is the
     // pictures gp cannot make again.

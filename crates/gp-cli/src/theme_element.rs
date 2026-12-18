@@ -3693,6 +3693,7 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
                     run: run.as_deref(),
                     api,
                     poll_ms: *poll_ms,
+                    seed: None,
                 },
                 paths,
                 None,
@@ -6566,6 +6567,8 @@ mod tests {
         let floor = record(
             "floor",
             Source::Prompt(element::Prompt {
+                model_version: String::new(),
+                seed: None,
                 model: unknown(),
                 ratio: unknown(),
                 quality: unknown(),

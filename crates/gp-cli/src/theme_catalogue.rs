@@ -1381,6 +1381,8 @@ pub(crate) mod tests {
         fs::rename(&f, pose::picture(run, cell, &sha)).unwrap();
         let mut recipe = ApprovedRecipe {
             candidate: sha.clone(),
+            model_version: String::new(),
+            seed: None,
             model: "seedream5.5".into(),
             prompt: format!("{GLOBAL} Draw the {character}."),
             call: format!("call-{cell}"),
@@ -1506,6 +1508,8 @@ pub(crate) mod tests {
         let mut lamp = record(
             "lamp",
             element::Source::Prompt(Prompt {
+                model_version: String::new(),
+                seed: None,
                 model: "gen4_image".into(),
                 ratio: "1:1".into(),
                 quality: "high".into(),

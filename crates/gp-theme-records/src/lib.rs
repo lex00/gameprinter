@@ -16,6 +16,8 @@
 //! - [`build`]: the theme's built files (art.txt, the made-from and
 //!   frame-check facts) cut onto the records and made from them again
 //!   (GitHub issue 208).
+//! - [`sound`]: a sound's record, of the picture record's shape (GitHub
+//!   issue 179); the format alone.
 
 pub mod actor;
 pub mod build;
@@ -24,4 +26,5 @@ pub mod picture;
 pub mod pose;
 pub mod room;
 pub mod sheets;
+pub mod sound;
 pub mod theme;

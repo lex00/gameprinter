@@ -257,7 +257,7 @@ export function signature(v) {
 // ---------------------------------------------------------------------
 // The page.
 
-import { buttonClass, labelInto, paidLabel, LEAVE, DROP } from "./pose-refs.js";
+import { buttonClass, labelInto, paidLabel, LEAVE, DROP, REMAKE_OPEN } from "./pose-refs.js";
 
 let ctx = null;
 const $ = (id) => document.getElementById(id);
@@ -605,27 +605,10 @@ function olderWords(v, root) {
     listOf("Today's prompt has, and the picture's had not:", diff.added);
     box.append(d);
   }
-  const again = button(paidLabel("MAKE IT AGAIN WITH TODAY'S WORDS"), () => {
-    $("pose-older-ask")?.remove();
-    const ask = el("div", { id: "pose-older-ask", className: "ask" },
-      "This unlocks the pose, which keeps its picture in the theme until you approve another, and then makes this one pose again with today's words: one paid call for each model ticked. ",
-      button(paidLabel("UNLOCK AND GENERATE", ctx.ticked().length), async () => {
-        const models = ctx.ticked();
-        if (!models.length) { ctx.says("tick at least one model"); return; }
-        const cell = ctx.open();
-        // A look anchor asks once more, naming the poses that follow it.
-        ctx.sure(async (sure) => {
-          const u = await send(`/${encodeURIComponent(cell)}/unlock`, {});
-          if (!u) return;
-          const g = await send(`/${encodeURIComponent(cell)}/generate`, { pose: u.layered?.pose ?? "", extra: u.layered?.extra ?? "", models, ...sure });
-          drawn = "";
-          ctx.render(g ?? u);
-          if (g) ctx.follow(cell);
-        }, ask);
-      }, { id: "pose-older-go", data: { paid: "UNLOCK AND GENERATE" }, title: `Unlocks ${v.cell} and makes it again with today's words: one paid call for each model ticked. Its picture in the theme stays until you approve another` }, "", ""),
-      button(LEAVE, () => ask.remove(), { title: `${v.cell} stays approved and locked: nothing is sent and nothing is paid` }, "quiet", ""));
-    box.append(ask);
-  }, { id: "pose-older-again", title: "Asks first, then unlocks this one pose and makes it again: paid, one call for each model ticked. No button makes more than one pose." }, "paid", "");
+  // One way to make it again: REGENERATE... in the pose's bar opens the
+  // remake panel on this pose, its approved picture beside the new one
+  // (GitHub issue 179). The pose stays approved until another is.
+  const again = button(REMAKE_OPEN, () => $("pose-remake-open")?.click(), { id: "pose-older-again", title: "Opens the remake panel on this pose: it is made again with today's words beside its approved picture, which stays in the theme until you approve another. Nothing is sent until the panel's paid button is pressed" }, "quiet", "");
   box.append(again);
   root.append(box);
 }

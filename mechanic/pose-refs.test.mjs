@@ -567,8 +567,8 @@ test("the remake panel is in the workspace with its paid button, and the page lo
     assert.ok(inside.includes(`id="${id}"`), `${id} is inside the workspace`);
   }
   assert.match(inside, /<button type="button" id="remake-go" class="btn paid" title="[^"]{12,}">/);
-  assert.match(inside, /id="pose-remake-open" class="btn quiet" title="[^"]{12,}">REMAKE\.\.\.</);
-  assert.equal(REMAKE_OPEN, "REMAKE...");
+  assert.match(inside, /id="pose-remake-open" class="btn quiet" title="[^"]{12,}">REGENERATE\.\.\.</);
+  assert.equal(REMAKE_OPEN, "REGENERATE...");
   const editor = readFileSync(new URL("./pose-editor.js", import.meta.url), "utf8");
   assert.ok(editor.includes('from "./pose-remake.js"'));
   // The panel approves nothing: its module posts to the remake route alone.

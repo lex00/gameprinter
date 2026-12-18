@@ -1,0 +1,228 @@
+//! `gp theme picture regenerate` against stand-ins: the image service of
+//! the element commands' tests and a pose editor that says what it was
+//! asked. No paid call is made.
+
+use std::cell::RefCell;
+use std::fs;
+
+use super::*;
+use crate::theme_element_item::tests::{BROWN, made_up, paths, result, service_heard};
+
+fn regen<'a>(run: &'a Path, id: &'a str, dry_run: bool) -> Regen<'a> {
+    Regen {
+        game: "mosshop",
+        theme: "hilltop",
+        id,
+        dry_run,
+        yes: true,
+        run: Some(run),
+        api: "http://127.0.0.1:9",
+        poll_ms: 1,
+    }
+}
+
+/// The barrel's record with a seed and a model version that is not
+/// today's, and a derived record that flips the barrel.
+fn with_seed_and_a_derived(f: &Folders) {
+    let mut r = element::read(&f.src, "barrel").unwrap();
+    let Source::Prompt(p) = &mut r.source else {
+        panic!("a prompt record")
+    };
+    p.seed = Some(77);
+    p.model_version = "runway 2020-01-01 seedream5.5".into();
+    element::write(&f.src, &r).unwrap();
+    let barrel = element::sha_of(&fs::read(f.theme.join("art/barrel.png")).unwrap());
+    let flipped = element::from_text(&format!(
+        r#"format = "gp-element 1"
+id = "barrel-back"
+
+[source]
+kind = "derived"
+
+[[source.input]]
+name = "barrel"
+sha256 = "{barrel}"
+from = "element:barrel#art/barrel.png"
+
+[[step]]
+op = "flip"
+on = "barrel"
+as = "back"
+across = "x"
+
+[[output]]
+file = "art/barrel-back.png"
+from = "back"
+size = [32, 32]
+sha256 = "{barrel}"
+"#
+    ))
+    .unwrap();
+    element::write(&f.src, &flipped).unwrap();
+}
+
+/// GitHub issue 179: the dry run names the call, its cost, the seed and
+/// the model version that changed, and the derived picture it would build
+/// again; it makes no call and writes nothing.
+#[test]
+fn a_dry_run_says_the_call_its_cost_and_what_changed_and_makes_none() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, run) = made_up(d.path());
+    with_seed_and_a_derived(&f);
+    let (client, said, _) = service_heard(vec![result(200, 200, [20, 30, 60, 90], BROWN)]);
+    let p = paths(d.path());
+    let o = regenerate(&f, &regen(&run, "barrel", true), &p, Some(&client), None).unwrap();
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert!(said.try_iter().all(|l| !l.starts_with("POST")));
+    assert!(o.text.contains("regenerate barrel: one new call from its record (model seedream5.5, seed 77 kept but not sent: seedream5.5 takes no seed)"), "{}", o.text);
+    assert!(
+        o.text
+            .contains("model version CHANGED: the record's is runway 2020-01-01 seedream5.5"),
+        "{}",
+        o.text
+    );
+    assert!(
+        o.text
+            .contains("built again after the call and shown old against new: barrel-back"),
+        "{}",
+        o.text
+    );
+    assert!(o.text.contains("credits"), "{}", o.text);
+    assert_eq!(o.json["regenerate"]["derived"], json!(["barrel-back"]));
+    assert!(element::candidates(&f.src, "barrel").is_empty());
+    assert!(!compare_dir(&p.home, "mosshop", "hilltop", "barrel").exists());
+}
+
+/// The call against the stand-in: one POST, a candidate kept with today's
+/// model version, and the barrel and its derived picture written old
+/// beside new under the home; the theme and the records are as they were.
+#[test]
+fn a_regenerate_keeps_a_candidate_and_shows_the_derived_picture_old_against_new() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, run) = made_up(d.path());
+    with_seed_and_a_derived(&f);
+    let barrel_record = fs::read(element::record_path(&f.src, "barrel")).unwrap();
+    let theme_before = fs::read(f.theme.join("art/barrel.png")).unwrap();
+    let (client, said, bodies) = service_heard(vec![result(200, 200, [20, 30, 60, 90], BROWN)]);
+    let p = paths(d.path());
+    let o = regenerate(&f, &regen(&run, "barrel", false), &p, Some(&client), None).unwrap();
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert_eq!(said.try_iter().filter(|l| l.starts_with("POST")).count(), 1);
+    // seedream takes no seed, so none was sent.
+    let body = bodies.try_iter().next().unwrap();
+    assert!(!body.contains("\"seed\""), "{body}");
+    let all = element::candidates(&f.src, "barrel");
+    assert_eq!(all.len(), 1);
+    assert_eq!(
+        all[0].settings["model_version"],
+        model_version("seedream5.5")
+    );
+    let to = compare_dir(&p.home, "mosshop", "hilltop", "barrel");
+    for file in ["art/barrel.png", "art/barrel-back.png"] {
+        assert!(
+            to.join("compare").join(file).is_file(),
+            "{file}: {}",
+            o.text
+        );
+        assert!(to.join("new").join(file).is_file(), "{file}");
+    }
+    assert!(!to.join(".theme").exists());
+    // The derived picture is the new barrel flipped.
+    let new = Rgba::from_png(&fs::read(to.join("new/art/barrel.png")).unwrap()).unwrap();
+    let back = Rgba::from_png(&fs::read(to.join("new/art/barrel-back.png")).unwrap()).unwrap();
+    assert_eq!(back.get(0, 0), new.get(new.width - 1, 0));
+    assert!(
+        o.text.contains("nothing is kept until it is approved"),
+        "{}",
+        o.text
+    );
+    assert_eq!(
+        fs::read(element::record_path(&f.src, "barrel")).unwrap(),
+        barrel_record
+    );
+    assert_eq!(
+        fs::read(f.theme.join("art/barrel.png")).unwrap(),
+        theme_before
+    );
+    assert!(!f.theme.join("art/barrel-back.png").exists());
+}
+
+/// A drawn, derived or adopted picture is refused with the way gp makes
+/// it, and no call is made.
+#[test]
+fn a_picture_made_with_no_call_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, run) = made_up(d.path());
+    with_seed_and_a_derived(&f);
+    let p = paths(d.path());
+    let Err(e) = regenerate(&f, &regen(&run, "barrel-back", true), &p, None, None) else {
+        panic!("a derived picture made again")
+    };
+    let e = e.to_string();
+    assert!(
+        e.contains("gp theme element build mosshop hilltop barrel-back"),
+        "{e}"
+    );
+    let Err(e) = regenerate(&f, &regen(&run, "nothing", true), &p, None, None) else {
+        panic!("no record made again")
+    };
+    let e = e.to_string();
+    assert!(e.contains("no element or pose record named nothing"), "{e}");
+}
+
+/// A gen4 model takes the recorded seed, and the call sends it.
+#[test]
+fn a_seed_goes_to_a_model_that_takes_one() {
+    assert!(crate::theme_generate::seeded("gen4_image"));
+    assert!(crate::theme_generate::seeded("gen4_image_turbo"));
+    assert!(!crate::theme_generate::seeded("seedream5.5"));
+    assert!(!crate::theme_generate::seeded("gpt_image_2"));
+}
+
+/// The pose editor's stand-in: each call said, and a reply.
+struct Heard(RefCell<Vec<String>>);
+
+impl PoseServe for Heard {
+    fn call(&self, method: &str, rest: &str, body: Option<&Value>) -> Result<Value, String> {
+        self.0.borrow_mut().push(format!(
+            "{method} {rest} {}",
+            body.map(Value::to_string).unwrap_or_default()
+        ));
+        Ok(json!({"state": "making"}))
+    }
+}
+
+/// An approved pose is unlocked and made again on its recorded model
+/// through the pose editor; its dry run says the cost and asks nothing.
+#[test]
+fn an_approved_pose_is_unlocked_and_made_again_on_its_model() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, run) = made_up(d.path());
+    let p = paths(d.path());
+    let mut rec = gp_mcp::pose::Record {
+        cell: "hop-1".into(),
+        model: "gen4_image".into(),
+        prompt: "A frog mid-hop.".into(),
+        approved: true,
+        ..Default::default()
+    };
+    rec.approved_ms = 1;
+    gp_mcp::pose::write(&run, &rec).unwrap();
+    let heard = Heard(RefCell::new(Vec::new()));
+    let o = regenerate(&f, &regen(&run, "hop-1", true), &p, None, Some(&heard)).unwrap();
+    assert!(
+        o.text
+            .contains("regenerate pose hop-1: one call on gen4_image"),
+        "{}",
+        o.text
+    );
+    assert!(o.text.contains("it is unlocked first"), "{}", o.text);
+    assert!(heard.0.borrow().is_empty());
+    let o = regenerate(&f, &regen(&run, "hop-1", false), &p, None, Some(&heard)).unwrap();
+    assert_eq!(o.exit, 0, "{}", o.text);
+    let said = heard.0.borrow();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].starts_with("POST hop-1/unlock"), "{said:?}");
+    assert!(said[1].starts_with("POST hop-1/generate"), "{said:?}");
+    assert!(said[1].contains("\"models\":[\"gen4_image\"]"), "{said:?}");
+}

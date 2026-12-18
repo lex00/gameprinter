@@ -906,6 +906,13 @@ fn replay_call(c: &mut Call, run: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether a model takes a seed in its call: Runway's gen4_image models
+/// do. Any other answers 400 "Unrecognized key" to a field it has not
+/// got, as gpt_image's own settings showed on 2026-12-03.
+pub(crate) fn seeded(model: &str) -> bool {
+    model.starts_with("gen4_image")
+}
+
 /// One call to make.
 #[derive(Debug, Clone, Serialize)]
 pub struct Call {
@@ -919,6 +926,10 @@ pub struct Call {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
     pub prompt: String,
+    /// The seed to send, on a model that takes one ([`seeded`]): a
+    /// regenerate's, from the record (GitHub issue 179). None sends none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
     pub refs: Vec<(String, Source)>,
     /// Where the result goes (the entry's `out` in the sheets folder).
     pub out: PathBuf,
@@ -1224,6 +1235,7 @@ impl Manifest {
                 quality: q(&model),
                 background: None,
                 prompt,
+                seed: None,
                 refs,
                 out: dir.join(s(&r, "out").unwrap_or_else(|| format!("refs/{id}.png"))),
                 paste: None,
@@ -1266,6 +1278,7 @@ impl Manifest {
                 quality: q(&model),
                 background: (model == "gpt_image_2").then(|| "opaque".into()),
                 prompt,
+                seed: None,
                 refs,
                 out: dir.join(s(&sh, "out").unwrap_or_else(|| format!("{id}.out.png"))),
                 paste: None,
@@ -1301,6 +1314,7 @@ impl Manifest {
                 quality: q(&model),
                 background: None,
                 prompt,
+                seed: None,
                 refs,
                 out: dir.join(s(&p, "out").unwrap_or_else(|| format!("pictures/{id}.out.png"))),
                 paste: None,
@@ -1385,6 +1399,7 @@ impl Manifest {
             quality: None,
             background: None,
             prompt,
+            seed: None,
             refs,
             out: dir
                 .join("cells")
@@ -2309,6 +2324,9 @@ impl Runner<'_> {
         });
         if !refs.is_empty() {
             b["referenceImages"] = Value::Array(refs);
+        }
+        if let Some(seed) = c.seed.filter(|_| seeded(&c.model)) {
+            b["seed"] = json!(seed);
         }
         // Quality and background are gpt_image's own settings: any other
         // model answers 400 "Unrecognized key" to them, which a record
@@ -3967,6 +3985,7 @@ fn free_call(a: &GenerateArgs, name: &str, run: &Path) -> Result<Call> {
         quality,
         background: None,
         prompt,
+        seed: None,
         refs: Vec::new(),
         out: run.join("free").join(format!("{}.png", safe(name))),
         paste: None,
@@ -6280,6 +6299,7 @@ mod tests {
             quality: None,
             background: None,
             prompt: "Redraw @orig.".into(),
+            seed: None,
             refs: Vec::new(),
             out: run.join(format!("{cell}.png")),
             paste: None,
@@ -7610,6 +7630,7 @@ mod tests {
             quality: None,
             background: None,
             prompt: "Redraw @orig. ".repeat(300),
+            seed: None,
             refs: vec![("orig".into(), Source::File(pf))],
             out,
             paste: None,
@@ -7714,6 +7735,7 @@ mod tests {
             quality: Some("high".into()),
             background: None,
             prompt: "Redraw @orig with the face in @face.".into(),
+            seed: None,
             refs: vec![
                 ("orig".into(), Source::File(pf.clone())),
                 ("face".into(), Source::File(face.clone())),

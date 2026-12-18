@@ -259,6 +259,7 @@ mod theme_prompts;
 mod theme_proof;
 mod theme_publish;
 mod theme_refit;
+mod theme_regenerate;
 mod theme_run;
 mod theme_runway;
 mod theme_scenery;

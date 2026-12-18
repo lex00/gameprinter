@@ -631,6 +631,13 @@ pub const TABLE: &[Row] = &[
     r("theme picture accept", J, Rule::Refuse(PERSON_DECIDES)),
     r("theme picture list", J, Read),
     r("theme picture propose", J, Read),
+    // A picture made again from its record is a paid call (GitHub issue
+    // 179): asked first, after its dry run's cost.
+    r(
+        "theme picture regenerate",
+        J,
+        Rule::Ask(Ask::Spend, DRY_RUN),
+    ),
     r("theme picture reject", J, Rule::Refuse(PERSON_DECIDES)),
     r("theme picture undo", J, Rule::Refuse(PERSON_DECIDES)),
     // Enters approvals the owner gave for poses they were shown, each

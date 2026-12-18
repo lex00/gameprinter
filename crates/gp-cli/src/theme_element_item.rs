@@ -230,6 +230,8 @@ pub(crate) fn skeleton(f: &Folders, like: Option<&str>, outline: bool) -> Result
         },
     ];
     let source = Source::Prompt(Prompt {
+        model_version: String::new(),
+        seed: None,
         model: MODEL.to_owned(),
         ratio: rw::nearest_ratio(MODEL, bw, bh),
         quality: UNKNOWN.to_owned(),
@@ -697,6 +699,15 @@ pub(crate) struct Generate<'a> {
     pub run: Option<&'a Path>,
     pub api: &'a str,
     pub poll_ms: u64,
+    /// The seed to send on a model that takes one: a regenerate's, from
+    /// the record (GitHub issue 179).
+    pub seed: Option<u64>,
+}
+
+/// The version of a model a call goes to, as a record keeps it: the
+/// service, its API version and the model (GitHub issue 179).
+pub(crate) fn model_version(model: &str) -> String {
+    format!("runway {} {model}", rw::VERSION)
 }
 
 fn now_ms() -> u64 {
@@ -996,6 +1007,7 @@ pub(crate) fn generate(
                 quality: quality.clone(),
                 background: (model == "gpt_image_2").then(|| "opaque".into()),
                 prompt: prompt.clone(),
+                seed: g.seed,
                 refs: found
                     .iter()
                     .map(|x| (x.tag.clone(), RefSource::File(x.file.clone())))
@@ -1324,6 +1336,12 @@ pub(crate) fn generate(
         }
         if let Some(b) = &c.background {
             settings.insert("background".to_owned(), b.clone());
+        }
+        // What a regenerate needs to say the model moved on, and the seed
+        // it sends again (GitHub issue 179).
+        settings.insert("model_version".to_owned(), model_version(&c.model));
+        if let Some(seed) = c.seed.filter(|_| crate::theme_generate::seeded(&c.model)) {
+            settings.insert("seed".to_owned(), seed.to_string());
         }
         let result = Rgba::from_png(&bytes);
         if let Ok(img) = &result {
@@ -1974,6 +1992,8 @@ pub(crate) fn approve(
     let setting = |k: &str| c.settings.get(k).cloned();
     new.source = Source::Prompt(Prompt {
         model: c.model.clone(),
+        model_version: setting("model_version").unwrap_or_default(),
+        seed: setting("seed").and_then(|v| v.parse().ok()),
         ratio: setting("ratio").unwrap_or_else(|| UNKNOWN.to_owned()),
         quality: setting("quality").unwrap_or_else(|| "none".to_owned()),
         prompt: c.prompt.clone(),
@@ -2064,14 +2084,14 @@ pub(crate) mod tests {
     use super::*;
     use crate::theme_element::{ElementCmd, KindArg};
 
-    const BROWN: [u8; 4] = [120, 70, 30, 255];
+    pub(crate) const BROWN: [u8; 4] = [120, 70, 30, 255];
     const MAGENTA: [u8; 4] = [255, 0, 255, 255];
     const LOOK: &str = "Chalk on slate, flat colours.";
     const SETTING: &str = "A yard at noon.";
     const STYLE: &str = "Match @style's planks.";
     const WORDS: &str = "A water barrel, whole and alone, on a flat pure magenta background.";
 
-    fn paths(d: &Path) -> Paths {
+    pub(crate) fn paths(d: &Path) -> Paths {
         let home = d.join("home");
         Paths {
             store: home.join("store"),
@@ -2095,7 +2115,7 @@ pub(crate) mod tests {
 
     /// What a model might send back: an object on flat magenta, at a size
     /// and place of its own choosing.
-    fn result(w: u32, h: u32, object: [u32; 4], c: [u8; 4]) -> Vec<u8> {
+    pub(crate) fn result(w: u32, h: u32, object: [u32; 4], c: [u8; 4]) -> Vec<u8> {
         boxed(w, h, MAGENTA, object, c).png()
     }
 
@@ -2110,7 +2130,9 @@ pub(crate) mod tests {
 
     /// [`service`], with each POST's body said on a second channel: what a
     /// call sent, its references among it.
-    fn service_heard(pictures: Vec<Vec<u8>>) -> (Client, Receiver<String>, Receiver<String>) {
+    pub(crate) fn service_heard(
+        pictures: Vec<Vec<u8>>,
+    ) -> (Client, Receiver<String>, Receiver<String>) {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2198,7 +2220,7 @@ pub(crate) mod tests {
     /// folder keeps a look, the yard's setting and a text for `@style`,
     /// and the record is of the yard, sends the wall as `@style` and asks
     /// a fit of 0.8 and 2 pixels.
-    fn made_up(d: &Path) -> (Folders, PathBuf) {
+    pub(crate) fn made_up(d: &Path) -> (Folders, PathBuf) {
         let f = Folders {
             theme: d.join("theme"),
             src: d.join("src"),
@@ -2288,6 +2310,7 @@ pub(crate) mod tests {
             run: Some(run),
             api: "http://127.0.0.1:9",
             poll_ms: 1,
+            seed: None,
         }
     }
 

@@ -1486,7 +1486,7 @@ stands in place of a pose's two panels, beside the rail
 | `?page=poses&look=THEME&remake=ID` | That remake, as it runs and after |
 | `?page=poses&look=THEME&pose=CELL&pick=SHA` | The pose open with that candidate selected |
 
-REMAKE... opens it: under a character's head in the rail
+REGENERATE... opens it: under a character's head in the rail
 (`li.rail-remake`), and in a pose's bar (`#pose-remake-open`) for a pose
 the run has a record of.
 
@@ -2351,17 +2351,18 @@ layer and writes nothing.
 An approved pose keeps the prompt that made its picture. When a layer it
 uses has changed since, the pose says OLDER WORDS with the layers' names
 (`#pose-older`), shows on demand the sentences its picture's prompt had
-and today's prompt has, and offers MAKE IT AGAIN WITH TODAY'S WORDS. That
-button says it is paid and asks once more in the page; it unlocks the
-pose and generates that pose alone. The one button that makes more than
-one pose is [the remake panel](#the-remake-panel)'s.
+and today's prompt has, and offers REGENERATE... (`#pose-older-again`),
+which opens [the remake panel](#the-remake-panel) on that pose alone, as
+REGENERATE... in its bar does: the new picture beside the approved one,
+which stays approved until another is (GitHub issue 179). Nothing is
+sent until the panel's paid button is pressed.
 
 `posePromptLayers()` in `scripts/web/check-mechanic.mjs` drives the
 bands, the layer editor, a draft, the per-pose words and left-out parts,
 the older-words mark, the history and PROMPTS in a headless browser on a
 made-up run. TRY ON THIS POSE is pressed once there, and a stand-in in
 the check answers its request to the generate route, so nothing paid
-goes out. Not driven there: MAKE IT AGAIN, KEEP FOR THIS POSE ONLY and
+goes out. Not driven there: REGENERATE..., KEEP FOR THIS POSE ONLY and
 the question on leaving with unsaved words.
 
 ### The run's recipe check, prune and remake
@@ -2486,9 +2487,8 @@ A button that spends money says what it does, how many paid calls it
 makes and PAID, in one form: GENERATE · 2 CALLS · PAID. The count is the
 number of models ticked and follows the ticks (`pose-refs.js`,
 `paidLabel`; `pose-editor.js`, `paidCounts`, over every button with
-`data-paid`). GENERATE, UNLOCK AND GENERATE, TRY ON THIS POSE and MAKE
-THE ANCHOR AGAIN count; MAKE IT AGAIN WITH TODAY'S WORDS, which only asks,
-reads · PAID with no count. `labelInto` writes such a label as what it
+`data-paid`). GENERATE, TRY ON THIS POSE and MAKE THE ANCHOR AGAIN
+count. `labelInto` writes such a label as what it
 does and the tab.
 
 One word stands for one action:
@@ -2496,10 +2496,9 @@ One word stands for one action:
 | Was | Is | Where | Why |
 |---|---|---|---|
 | GENERATE | GENERATE · N CALLS · PAID | the pose editor | it spends money |
-| UNLOCK AND GENERATE | UNLOCK AND GENERATE · N CALLS · PAID | the older-words ask | it spends money |
 | TRY ON THIS POSE (PAID) | TRY ON THIS POSE · N CALLS · PAID | the layer editor | one form for a paid label |
 | MAKE THE ANCHOR AGAIN (PAID) | MAKE THE ANCHOR AGAIN · N CALLS · PAID | the anchor's ask | the same |
-| MAKE IT AGAIN WITH TODAY'S WORDS (PAID) | MAKE IT AGAIN WITH TODAY'S WORDS · PAID | an approved pose made with older words | the same |
+| MAKE IT AGAIN WITH TODAY'S WORDS, UNLOCK AND GENERATE, REMAKE... | REGENERATE... | an approved pose made with older words, and a pose's bar | one way to make a picture again, beside the old one (GitHub issue 179) |
 | YES | YES, PAY COST · PAID | a paid-pictures card | the yes says what it pays |
 | LAND IT | MAKE ITS CARD | a quest-log row marked iterating | it makes the card; the card's YES, LAND IT lands |
 | MORE, LESS | SHOW ALL, SHOW LESS | a long sentence in a row or a turn | MORE is a card's detail only |

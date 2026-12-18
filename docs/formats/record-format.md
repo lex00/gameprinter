@@ -14,6 +14,7 @@ Every record gp reads and writes says what it is and which version of that, in a
 | `gp-actor` | 1 | An actor's record, `GAME/themes/THEME-src/actors/NAME.toml` ([actor.md](actor.md)) |
 | `gp-theme` | 1 | A theme's settings, `GAME/themes/THEME-src/theme.toml` ([picture.md](picture.md)), with its build plan in `[build]` ([theme-build.md](theme-build.md)) |
 | `gp-room` | 1 | A room's record, `GAME/themes/THEME-src/rooms/NAME.toml` ([room.md](room.md)) |
+| `gp-sound` | 1 | A sound's record, `GAME/themes/THEME-src/sounds/ID.toml`: the picture record's shape for a sound (a prompt, derived or adopted source with model, model version and seed; trim, gain and fade steps; outputs with their length and hash; an approval). The format alone: no command writes one yet (GitHub issue 179) |
 
 ## Reading
 

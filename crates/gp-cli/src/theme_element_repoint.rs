@@ -941,6 +941,8 @@ mod tests {
         // A prompt record with a reference and a script step's input.
         let mut r = record("lamp", &[], vec![script(&[("pick.png", &old)])]);
         r.source = Source::Prompt(element::Prompt {
+            model_version: String::new(),
+            seed: None,
             model: "a-model".into(),
             ratio: "1:1".into(),
             quality: "high".into(),

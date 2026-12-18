@@ -373,6 +373,7 @@ impl Pieces {
                 quality,
                 background: gpt.then(|| "opaque".into()),
                 prompt,
+                seed: None,
                 refs,
                 out: plan.result(&p.id),
                 paste: None,

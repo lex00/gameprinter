@@ -674,6 +674,7 @@ fn maker(run: &Path, d: &Path, api: String, most: Arc<(AtomicUsize, AtomicUsize)
                 prompt: layers::prompt(&at, &cell, &sent)
                     .map(|c| c.text)
                     .unwrap_or_default(),
+                seed: None,
                 refs,
                 out: at.join(format!("{cell}.enhanced.png")),
                 paste: None,

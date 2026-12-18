@@ -49,8 +49,9 @@ export function poseRoute(search) {
 // again beside what they have, through POST api/poses/remake.
 
 /** The word that opens the remake panel, on a character's head in the
- *  rail and in a pose's bar. */
-export const REMAKE_OPEN = "REMAKE...";
+ *  rail and in a pose's bar: the one way a pose with a picture is made
+ *  again, beside what it has (GitHub issue 179). */
+export const REMAKE_OPEN = "REGENERATE...";
 
 /**
  * The poses the remake panel lists, each with its tick: `poses` are a

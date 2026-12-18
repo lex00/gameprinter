@@ -2640,6 +2640,12 @@ fn recipe_of(
     ApprovedRecipe {
         candidate: r.picked.clone(),
         model: word(c.map_or("", |c| c.model.as_str())),
+        // What a regenerate needs besides (GitHub issue 179): kept in the
+        // line's settings by a call that sent or was told them.
+        model_version: whole
+            .and_then(|c| c.settings.get("model_version").cloned())
+            .unwrap_or_default(),
+        seed: whole.and_then(|c| c.settings.get("seed").and_then(|v| v.parse().ok())),
         prompt: word(c.map_or(r.approved_prompt.as_str(), |c| c.prompt.as_str())),
         call: word(whole.map_or("", |c| c.call.as_str())),
         task: word(whole.map_or("", |c| c.task.as_str())),

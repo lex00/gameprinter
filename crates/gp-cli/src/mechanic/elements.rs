@@ -133,6 +133,7 @@ fn ask<'a>(
         run: None,
         api: crate::theme_runway::API,
         poll_ms: if cfg!(test) { 1 } else { 2000 },
+        seed: None,
     }
 }
 

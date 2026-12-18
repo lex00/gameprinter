@@ -10633,6 +10633,7 @@ pub(crate) mod tests {
                     quality: None,
                     background: None,
                     prompt: pose::next_prompt(&run, &cell).unwrap_or_default(),
+                    seed: None,
                     refs: vec![(
                         "orig".into(),
                         tg::Source::File(run.join("pieces").join(format!("{cell}.png"))),

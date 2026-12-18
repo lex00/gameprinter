@@ -140,6 +140,16 @@ pub struct Enhance {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub candidate: String,
     pub model: String,
+    /// The model's own version where the service names one, else the
+    /// service's API version and the model (`runway 2024-11-06
+    /// seedream5.5`): what a regenerate holds the model to (GitHub issue
+    /// 179). Left out when nothing recorded it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model_version: String,
+    /// The seed the call sent, where the model takes one; left out when
+    /// none was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
     /// The words the call sent, whole.
     pub prompt: String,
     /// The paid call in the run's ledger, by its key.
@@ -409,6 +419,8 @@ impl Picture {
                     a.candidate.clone()
                 },
                 model: a.model.clone(),
+                model_version: a.model_version.clone(),
+                seed: a.seed,
                 prompt: a.prompt.clone(),
                 call: a.call.clone(),
                 task: a.task.clone(),
@@ -519,6 +531,8 @@ impl Picture {
                     e.candidate.clone()
                 },
                 model: e.model.clone(),
+                model_version: e.model_version.clone(),
+                seed: e.seed,
                 prompt: e.prompt.clone(),
                 call: e.call.clone(),
                 task: e.task.clone(),
@@ -808,6 +822,8 @@ mod tests {
             approved_recipe: Some(ApprovedRecipe {
                 candidate: "ab".repeat(32),
                 model: "seedream5.5".into(),
+                model_version: "runway 2024-11-06 seedream5.5".into(),
+                seed: Some(41),
                 prompt: "@orig is a frog. He waves.".into(),
                 call: "enhance:R01@1".into(),
                 task: "t".into(),

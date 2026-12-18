@@ -357,6 +357,7 @@ mod tests {
             quality: None,
             background: None,
             prompt: "@orig is 8-bit art.".into(),
+            seed: None,
             refs: vec![("orig".into(), Source::File(PathBuf::from("piece.png")))],
             out: PathBuf::new(),
             paste: None,

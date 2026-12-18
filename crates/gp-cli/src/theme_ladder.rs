@@ -483,7 +483,7 @@ fn recipes(g: &str, t: &str, cat: &Cat) -> Stage {
             Next {
                 who: Who::Person,
                 says: format!(
-                    "Pose {cell}'s recipe names a picture the run no longer has, which nothing can bring back: make the pose again (UNLOCK AND GENERATE, pick, APPROVE)."
+                    "Pose {cell}'s recipe names a picture the run no longer has, which nothing can bring back: make the pose again (REGENERATE... in its bar, pick, APPROVE)."
                 ),
                 why,
                 cli: None,
@@ -757,8 +757,19 @@ fn stale(g: &str, t: &str, cat: &Cat) -> Stage {
                     "Make pose {c} again with its words and look as they are now, and approve the result."
                 ),
                 why,
-                cli: None,
+                // The command that makes it again (GitHub issue 179): its
+                // dry run says the call and its cost.
+                cli: Some(regenerate(g, t, c)),
                 page: Some(editor(g, t, c)),
+            },
+            (None, Some(e)) if first.source.kind == "prompt" => Next {
+                who: Who::Agent,
+                says: format!(
+                    "Make element {e} again from its record, see its derived pictures old against new, and approve the result."
+                ),
+                why,
+                cli: Some(regenerate(g, t, e)),
+                page: None,
             },
             (None, Some(e)) => Next {
                 who: Who::Agent,
@@ -778,6 +789,12 @@ fn stale(g: &str, t: &str, cat: &Cat) -> Stage {
             },
         }
     })
+}
+
+/// The command that makes a picture with a record again, as a dry run
+/// first (GitHub issue 179).
+fn regenerate(g: &str, t: &str, id: &str) -> String {
+    format!("gp theme picture regenerate {g} {t} {id} --dry-run")
 }
 
 /// Rebuilds: the catalogue's count of pictures that can be made again
@@ -852,7 +869,23 @@ fn rebuilds(g: &str, t: &str, cat: &Cat) -> Stage {
             first.file,
             first.state
         );
-        if first.state == "adopted" {
+        if let (Some(id), "prompt") = (
+            first.pose.as_ref().or(first.element.as_ref()),
+            first.source.kind.as_str(),
+        ) {
+            // A picture made by a call whose record lacks what makes it
+            // again: a regenerate's new candidate, approved, records it
+            // (GitHub issue 179).
+            Next {
+                who: Who::Agent,
+                says: format!(
+                    "Make {id} again from its record with today's gp, which records all a remake needs, and approve the result."
+                ),
+                why,
+                cli: Some(regenerate(g, t, id)),
+                page: None,
+            }
+        } else if first.state == "adopted" {
             Next {
                 who: Who::Agent,
                 says: "List the pictures in state adopted and give each a record gp can run again, then build it. Where the owner decided a picture stays as it ships, write that decision into its record with gp theme element keep, which asks for the person's yes.".into(),

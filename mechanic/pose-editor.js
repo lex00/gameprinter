@@ -889,14 +889,14 @@ function render(v) {
   // An approved pose's bar is one row with UNLOCK first, its only live
   // action (landing 4): GENERATE and APPROVE, which take no press until
   // UNLOCK, are not shown, and the models are behind one line that names
-  // those ticked (they count for UNLOCK AND GENERATE) and opens them.
+  // those ticked (they count once the pose is unlocked) and opens them.
   let fold = $("pose-models-fold");
   if (!fold) {
     fold = document.createElement("button");
     fold.type = "button";
     fold.id = "pose-models-fold";
     fold.className = "btn quiet";
-    fold.title = "Shows the models, and shuts them again: those ticked are the ones UNLOCK AND GENERATE sends this pose to. Nothing changes";
+    fold.title = "Shows the models, and shuts them again: those ticked are the ones GENERATE sends this pose to once it is unlocked. Nothing changes";
     fold.addEventListener("click", () => {
       const on = $("pose-bar").classList.toggle("models-open");
       fold.setAttribute("aria-expanded", String(on));

@@ -408,6 +408,8 @@ mod tests {
             note: String::new(),
             class: None,
             source: Source::Prompt(Prompt {
+                model_version: String::new(),
+                seed: None,
                 model: "seedream5.5".into(),
                 ratio: "1:1".into(),
                 quality: "none".into(),

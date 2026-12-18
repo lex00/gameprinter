@@ -236,6 +236,16 @@ impl Source {
 #[serde(deny_unknown_fields)]
 pub struct Prompt {
     pub model: String,
+    /// The model's own version where the service names one, else the
+    /// service's API version and the model (`runway 2024-11-06
+    /// seedream5.5`): what a regenerate holds the model to (GitHub issue
+    /// 179). Left out when nothing recorded it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model_version: String,
+    /// The seed the call sent, where the model takes one; left out when
+    /// none was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
     pub ratio: String,
     pub quality: String,
     /// The composed prompt, whole.
@@ -2012,6 +2022,8 @@ fn samples() -> Vec<Record> {
             class: None,
             source: Source::Prompt(Prompt {
                 model: "seedream5.5".into(),
+                model_version: "runway 2024-11-06 seedream5.5".into(),
+                seed: Some(4_294_967_295),
                 ratio: "1:1".into(),
                 quality: UNKNOWN.into(),
                 prompt: "A brass lamp on a flat magenta backdrop.\nNo text.".into(),

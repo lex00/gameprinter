@@ -46,11 +46,13 @@ pub enum Kind {
     Row,
     /// A theme's own settings, `THEME-src/theme.toml`.
     Theme,
+    /// A sound's record, `THEME-src/sounds/ID.toml` (GitHub issue 179).
+    Sound,
 }
 
 impl Kind {
     /// Every kind.
-    pub const ALL: [Kind; 10] = [
+    pub const ALL: [Kind; 11] = [
         Kind::Pose,
         Kind::PoseCandidate,
         Kind::Element,
@@ -61,6 +63,7 @@ impl Kind {
         Kind::Card,
         Kind::Row,
         Kind::Theme,
+        Kind::Sound,
     ];
 
     /// The kind's name, the format line's first word.
@@ -76,6 +79,7 @@ impl Kind {
             Kind::Card => "gp-card",
             Kind::Row => "gp-row",
             Kind::Theme => "gp-theme",
+            Kind::Sound => "gp-sound",
         }
     }
 
@@ -280,6 +284,7 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
         "elements" if record => Some(Kind::Element),
         "actors" if record => Some(Kind::Actor),
         "rooms" if record => Some(Kind::Room),
+        "sounds" if record => Some(Kind::Sound),
         p if name == "theme.toml" && p.ends_with("-src") => Some(Kind::Theme),
         _ => None,
     }

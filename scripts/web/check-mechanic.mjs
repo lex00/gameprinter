@@ -2354,7 +2354,7 @@ async function the_pose_workspace_is_one_window_with_three_panels_that_scroll_al
   // On a character's head in the rail: the panel opens with its poses.
   const sentBefore = sent.length;
   const railRemake = await page.evaluate(() => [...document.querySelectorAll("#pose-list li.rail-remake")].filter((li) => li.offsetParent).map((li) => [li.dataset.key, li.querySelector("button").textContent]));
-  if (!same(railRemake, [["c:mason", "REMAKE..."], ["c:carter", "REMAKE..."]])) fail(`REMAKE... on the rail's heads: ${JSON.stringify(railRemake)}`);
+  if (!same(railRemake, [["c:mason", "REGENERATE..."], ["c:carter", "REGENERATE..."]])) fail(`REGENERATE... on the rail's heads: ${JSON.stringify(railRemake)}`);
   await page.click('#pose-list li.rail-remake[data-key="c:mason"] button');
   await page.waitForURL((u) => u.searchParams.get("remake") === "new" && u.searchParams.get("of") === "mason");
   await until("the remake panel", async () => (await panel()).ticks.length === 20);
@@ -2485,7 +2485,7 @@ async function the_pose_workspace_is_one_window_with_three_panels_that_scroll_al
  * yard, three poses that compose from the theme's layers (R03 approved,
  * with a picture made before the baker's words changed) and a cat that
  * keeps a whole prompt. No ROM's picture, no call to an image model, and no
- * request to a generate route: TRY ON THIS POSE and MAKE IT AGAIN are never
+ * request to a generate route: TRY ON THIS POSE and REGENERATE... are never
  * pressed, and a draft is kept through its own route.
  *
  * A layered pose shows its prompt as bands in send order, each labelled
@@ -2798,7 +2798,7 @@ async function posePromptLayers() {
     tools: [...document.querySelectorAll("#pose-bands .band-own, #pose-bands .band-off, #pose-layer-of select")].map((b) => b.disabled),
     title: document.querySelector("#pose-cell").textContent,
   }));
-  if (old.head !== "OLDER WORDS: BAKER" || !old.again.includes("PAID") || !old.changed.includes(words.bakerOld) || !old.changed.includes(words.bakerNew)) fail(`the approved pose's mark: ${JSON.stringify(old)}`);
+  if (old.head !== "OLDER WORDS: BAKER" || old.again !== "REGENERATE..." || !old.changed.includes(words.bakerOld) || !old.changed.includes(words.bakerNew)) fail(`the approved pose's mark: ${JSON.stringify(old)}`);
   if (!old.title.includes("APPROVED") || !old.readOnly || !old.tools.length || old.tools.some((d) => !d)) fail(`an approved layered pose isn't read-only: ${JSON.stringify(old)}`);
   const pictureKept = (await read("R03")).picked === sha(pic);
   if (!pictureKept) fail("the approved pose's picked picture changed");
