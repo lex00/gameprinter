@@ -1570,6 +1570,19 @@ fn big_folders_health_line(home: &std::path::Path, now: u64) -> Option<String> {
     crate::build_folders::big_folders_line(home, now).map(|l| format!("FOLDERS  {l}"))
 }
 
+/// Whether the workers' builds use the shared compile cache, sccache
+/// (crate::build_folders::compile_cache_line), from this process's PATH
+/// and environment, which gp serve's workers inherit: an OK line, or a
+/// NOTE line saying why not.
+fn compile_cache_health_line(home: &std::path::Path) -> String {
+    let path = std::env::var_os("PATH");
+    let env = |k: &str| std::env::var(k).ok();
+    match crate::build_folders::compile_cache_line(home, path.as_deref(), &env) {
+        Ok(l) => format!("OK       {l}"),
+        Err(l) => format!("NOTE     {l}"),
+    }
+}
+
 /// How many published builds a port run may be behind before gp loop
 /// health says so (issue 176: a game's workers were pinned eight builds
 /// back).
@@ -2309,6 +2322,9 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     if let Some(l) = big_folders_health_line(home, now) {
         lines.push(l);
     }
+    // Whether the workers' builds share compiled crates through sccache
+    // (GitHub issue 166): a NOTE when they don't, no problem.
+    lines.push(compile_cache_health_line(home));
     // The workers' trees and branches left (crate::trees): the runner
     // removes each once its row closes or its card settles.
     match crate::trees::health_line(home, &tree_repos(home, games_dir)) {

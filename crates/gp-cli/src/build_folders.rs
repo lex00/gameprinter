@@ -24,6 +24,8 @@
 //!   ([`big_folders_line`]), measured by gp serve's runner every hour
 //!   ([`measure_and_keep`]), and the folders nothing used in days that `gp
 //!   loop clean` removes ([`leftovers`]; GitHub issue 191).
+//! - Whether the workers' builds share compiled crates through sccache
+//!   ([`compile_cache_line`]; GitHub issue 166).
 //! - The runner's hold ([`runner_hold`], [`runner_hold_now`]): gp serve's
 //!   runner starts no new worker while a volume is under the floor (the
 //!   issue's point 4; serve/runner_limits.rs asks).
@@ -390,6 +392,60 @@ fn last_words(last: Option<SystemTime>) -> String {
         Some(a) if a.as_secs() >= 86_400 => format!("last built {} days ago", a.as_secs() / 86_400),
         Some(a) => format!("last built {} h ago", a.as_secs() / 3_600),
         None => "no build time read".to_owned(),
+    }
+}
+
+/// Whether the workers' builds share compiled crates through sccache, the
+/// one compile cache of every worktree (GitHub issue 166): each worktree
+/// keeps a target of its own (crate::builds: cargo mixes checkouts that
+/// share one), and the locked cargo (`scripts/cargo/locked.py`, installed
+/// as `$GP_HOME/bin/locked/cargo` by `just setup`, first on a worker's
+/// PATH) runs rustc through sccache when it is on PATH, `RUSTC_WRAPPER` is
+/// unset and `GP_SCCACHE` isn't 0, with its cache in `$GP_HOME/work/sccache`.
+/// Read from `path` (the PATH a worker inherits) and `env` (a variable's
+/// value). Ok when they do, Err with why not.
+pub(crate) fn compile_cache_line(
+    home: &Path,
+    path: Option<&std::ffi::OsStr>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, String> {
+    let locked = home.join("bin").join("locked").join("cargo");
+    if !locked.is_file() {
+        return Err(format!(
+            "The workers' builds share no compile cache: there is no locked cargo at {} (just setup installs it), so each worktree compiles every crate itself",
+            locked.display()
+        ));
+    }
+    if let Some(w) = env("RUSTC_WRAPPER") {
+        return if w.contains("sccache") {
+            Ok(format!(
+                "The workers' builds share compiled crates through sccache ({w}, RUSTC_WRAPPER)"
+            ))
+        } else {
+            Err(format!(
+                "The workers' builds share no compile cache: RUSTC_WRAPPER is set to {w:?}, which the locked cargo keeps in place of sccache"
+            ))
+        };
+    }
+    if env("GP_SCCACHE").as_deref() == Some("0") {
+        return Err(
+            "The workers' builds share no compile cache: GP_SCCACHE=0 turns sccache off".to_owned(),
+        );
+    }
+    let found = path
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .map(|d| d.join("sccache"))
+        .find(|p| p.is_file());
+    match found {
+        Some(p) => Ok(format!(
+            "The workers' builds share compiled crates through sccache ({}), its cache in {} (10 GB at most)",
+            p.display(),
+            crate::builds::compile_cache(home).display()
+        )),
+        None => Err(
+            "The workers' builds share no compile cache: sccache is not on PATH (brew install sccache, or cargo install sccache), so each worktree compiles every crate itself".to_owned(),
+        ),
     }
 }
 
@@ -1176,6 +1232,40 @@ mod tests {
     }
 
     const LONG: Duration = Duration::from_secs(60);
+
+    /// GitHub issue 166: health says whether the workers' builds use
+    /// sccache: with the locked cargo and sccache on PATH they do; with no
+    /// locked cargo, sccache missing, GP_SCCACHE=0 or another wrapper they
+    /// don't, and the line says why.
+    #[test]
+    fn health_says_whether_workers_builds_use_sccache() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let bin = t.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let none = |_: &str| None;
+        let path = std::ffi::OsString::from(bin.as_os_str());
+        let no_lock = compile_cache_line(&home, Some(&path), &none).unwrap_err();
+        assert!(no_lock.contains("no locked cargo"), "{no_lock}");
+        fs::create_dir_all(home.join("bin/locked")).unwrap();
+        fs::write(home.join("bin/locked/cargo"), "").unwrap();
+        let missing = compile_cache_line(&home, Some(&path), &none).unwrap_err();
+        assert!(missing.contains("sccache is not on PATH"), "{missing}");
+        fs::write(bin.join("sccache"), "").unwrap();
+        let ok = compile_cache_line(&home, Some(&path), &none).unwrap();
+        assert!(
+            ok.contains("share compiled crates through sccache") && ok.contains("work/sccache"),
+            "{ok}"
+        );
+        let off = |k: &str| (k == "GP_SCCACHE").then(|| "0".to_owned());
+        assert!(
+            compile_cache_line(&home, Some(&path), &off)
+                .unwrap_err()
+                .contains("GP_SCCACHE=0")
+        );
+        let other = |k: &str| (k == "RUSTC_WRAPPER").then(|| "/usr/bin/other".to_owned());
+        assert!(compile_cache_line(&home, Some(&path), &other).is_err());
+    }
 
     /// GitHub issue 191: the old release checkout's target and the deleted
     /// train's folder are leftovers once unused for the days given; a

@@ -35,7 +35,7 @@ A worker changing Rust passes `--rust`. Run it again at the start of each new sh
 | `CARGO_BUILD_JOBS` | The cores divided by the loop's workers in a `gameprinter` worktree now (this one among them), at least 2. The load average used to set it, and on a machine busy scoring that left -j 2 |
 | nice level | From the machine's load: 10 under half load, 15 under full, 19 past it |
 
-`$GP_HOME/bin/locked` comes first on `PATH`, so every `cargo` goes through the locked cargo: one compile at a time on the machine, jobs from free memory, and compiled dependencies shared across worktrees through `sccache` when it is installed. Tests run outside the lock.
+`$GP_HOME/bin/locked` comes first on `PATH`, so every `cargo` goes through the locked cargo: one compile at a time on the machine, jobs from free memory, and compiled dependencies shared across worktrees through `sccache` when it is installed. sccache is the one shared cache: each worktree keeps its own target folder. `gp loop health` says whether the workers' builds use it ([loop.md](loop.md), "Build folders and the disk"). Tests run outside the lock.
 
 ## Tests
 
