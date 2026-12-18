@@ -311,8 +311,8 @@ pub fn added_parts(candidate: &Rgba, approved: &Rgba, original: Option<&Rgba>) -
     let a = solid(approved).scaled(w, h).grown(r);
     let o = original.map(|o| solid(o).scaled(w, h).grown(r));
     let mut out = Mask::new(w, h);
-    for i in 0..c.on.len() {
-        out.on[i] = c.on[i] && !a.on[i] && o.as_ref().is_none_or(|o| !o.on[i]);
+    for (i, slot) in out.on.iter_mut().enumerate() {
+        *slot = c.on[i] && !a.on[i] && o.as_ref().is_none_or(|o| !o.on[i]);
     }
     let total = c.count().max(1) as f64;
     let ps = parts(&out);
