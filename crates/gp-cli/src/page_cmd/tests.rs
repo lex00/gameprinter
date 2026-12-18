@@ -384,3 +384,42 @@ fn a_deploy_uploads_the_folder_the_build_wrote() {
     assert_eq!(o.exit, 1);
     assert!(!log.exists());
 }
+
+/// #285: OUT is cleared before the copy, so an OUT that is, holds or is
+/// inside the source page or the registry is refused and nothing is lost.
+#[test]
+fn a_build_never_clears_its_own_source_or_registry() {
+    let d = tempfile::tempdir().unwrap();
+    let from = carried(d.path());
+    let reg = registry_with_a_game(d.path());
+    let refused = |out: &Path, s: Spec| match build(&from, out, &s) {
+        Err(e) => e.to_string(),
+        Ok(o) => panic!("built in {}: {}", out.display(), o.text),
+    };
+    for out in [from.clone(), d.path().to_owned(), from.join("game")] {
+        let e = refused(&out, spec());
+        assert!(e.contains("--from"), "{e}");
+    }
+    for out in [reg.clone(), reg.join("packages")] {
+        let e = refused(
+            &out,
+            Spec {
+                registry: Some(&reg),
+                ..spec()
+            },
+        );
+        assert!(e.contains("--registry"), "{e}");
+    }
+    // A path through a link to the source is the source.
+    #[cfg(unix)]
+    {
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&from, &link).unwrap();
+        assert!(refused(&link, spec()).contains("--from"));
+    }
+    assert!(from.join("page.json").is_file() && from.join("game/install.js").is_file());
+    assert!(reg.join("registry.toml").is_file());
+    // A folder beside both is built.
+    let o = build(&from, &d.path().join("mine"), &spec()).unwrap();
+    assert_eq!(o.exit, 0, "{}", o.text);
+}

@@ -255,6 +255,7 @@ check-web: build mosshop
     GP_CHECK_RUN=$PPID scripts/check/step.sh mechanic-page just --no-deps mechanic-page
     GP_CHECK_RUN=$PPID scripts/check/step.sh test-pages scripts/web/test-pages.sh {{quote(target / "test-pages")}}
     GP_CHECK_RUN=$PPID scripts/check/step.sh test-publish-game env GP={{quote(gp)}} scripts/web/test-publish-game.sh {{quote(target / "test-publish-game")}}
+    GP_CHECK_RUN=$PPID scripts/check/step.sh test-publish-stage scripts/web/test-publish-stage.sh
     GP_CHECK_RUN=$PPID scripts/check/step.sh page-no-roms just --no-deps page-no-roms
     GP_CHECK_RUN=$PPID scripts/check/step.sh test-parallel scripts/check/test-parallel.sh {{quote(target / "test-parallel")}}
     GP_CHECK_RUN=$PPID scripts/check/step.sh check-vendor just --no-deps check-vendor

@@ -55,6 +55,48 @@
 # Exit codes: 0 published and every check passed; 1 published and a check
 # failed (the yank line is printed); 2 nothing published, or the publish or
 # the reindex failed.
+#
+# Sourced, it defines package_facts and stage_package and runs nothing
+# (scripts/web/test-publish-stage.sh tests them that way).
+
+# package_facts PACKAGE_TOML: name, version, kind and title, one line,
+# tab-separated. Fails, naming the key, when one is missing or empty.
+package_facts() {
+  python3 -I - "$1" <<'PY'
+import sys, tomllib
+try:
+    p = tomllib.load(open(sys.argv[1], "rb")).get("package", {})
+except (OSError, ValueError) as e:
+    sys.exit(f"{sys.argv[1]}: {e}")
+facts = []
+for k in ("name", "version", "kind", "title"):
+    v = p.get(k)
+    if not isinstance(v, str) or not v.strip() or any(c in v for c in "\t\n\r"):
+        sys.exit(f"{sys.argv[1]}: [package] {k} is missing or empty")
+    facts.append(v)
+print("\t".join(facts))
+PY
+}
+
+# stage_package GAME_DIR PLAY_DIR ROOT: the package staged in a new folder
+# of its own under ROOT, whose path it prints. Two publishes at once never
+# share one.
+stage_package() {
+  local game="$1" play="$2" root="$3" stage t
+  local own=()
+  mkdir -p "$root"
+  stage="$(mktemp -d "$root/publish-stage.XXXXXX")" || return 1
+  for t in "$game"/themes/*/package.toml; do
+    [ -f "$t" ] && own+=(--exclude "/themes/$(basename "$(dirname "$t")")")
+  done
+  rsync -a --exclude target --exclude .DS_Store --exclude "/themes/*-src" ${own[@]+"${own[@]}"} "$game/" "$stage/" || return 1
+  rsync -a "$play/" "$stage/play/" || return 1
+  echo "$stage"
+}
+
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+  return 0
+fi
 set -euo pipefail
 trap 'exit 2' ERR
 usage() { echo "usage: scripts/web/publish-game.sh GAME_DIR PLAY_DIR TARGET [KEY] [--name NAME] [--version V] [--list-key FILE] [--page ADDRESS] [--games DIR] [--only REGEX] [--no-check]" >&2; exit 2; }
@@ -84,12 +126,9 @@ game="$(cd "${args[0]}" && pwd)"; play="$(cd "${args[1]}" && pwd)"; target="${ar
 [ -f "$game/package.toml" ] || refuse "$game has no package.toml"
 
 # Name, version, kind and title come from package.toml alone.
-read -r name version kind title < <(python3 -I - "$game/package.toml" <<'PY'
-import sys, tomllib
-p = tomllib.load(open(sys.argv[1], "rb"))["package"]
-print(p["name"], p["version"], p["kind"], p["title"])
-PY
-)
+facts="$(package_facts "$game/package.toml")" || refuse "nothing published: package.toml's facts are incomplete"
+IFS=$'\t' read -r name version kind title <<< "$facts"
+[ -n "$name" ] && [ -n "$version" ] && [ -n "$kind" ] && [ -n "$title" ] || refuse "nothing published: $game/package.toml lacks a name, version, kind or title"
 [ -z "$want_name" ] || [ "$want_name" = "$name" ] || refuse "--name $want_name, but $game/package.toml names $name: the name comes from package.toml; change it there or drop --name"
 [ -z "$want_version" ] || [ "$want_version" = "$version" ] || refuse "--version $want_version, but $game/package.toml says $version: the version comes from package.toml; change it there or drop --version"
 
@@ -136,16 +175,10 @@ if [ "$is_page" = 1 ]; then
   fi
 fi
 
-# The package, staged.
-stage="$real/target/publish-stage"
-rm -rf "$stage"
-mkdir -p "$stage"
-own=()
-for t in "$game"/themes/*/package.toml; do
-  [ -f "$t" ] && own+=(--exclude "/themes/$(basename "$(dirname "$t")")")
-done
-rsync -a --exclude target --exclude .DS_Store --exclude "/themes/*-src" ${own[@]+"${own[@]}"} "$game/" "$stage/"
-rsync -a "$play/" "$stage/play/"
+# The package, staged in a folder of this run's own.
+stage=""
+trap '[ -z "$stage" ] || rm -rf "$stage"' EXIT
+stage="$(stage_package "$game" "$play" "$real/target")"
 "$gp" registry publish "$target" "$stage" --name "$name" --version "$version" --kind "$kind" --title "$title" ${key:+--key "$key"}
 rm -rf "$stage"
 "$gp" registry reindex "$target" --keep "$name@$version" ${list_key:+--key "$list_key"} ${page:+--page "$page"}

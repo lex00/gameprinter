@@ -466,6 +466,18 @@ pub(crate) fn build(from: &Path, out: &Path, s: &Spec) -> Result<Outcome> {
         ),
     };
     let out = std::path::absolute(out)?;
+    // OUT is cleared before the copy: never the source or the registry.
+    for (flag, p) in [("--from", Some(from)), ("--registry", s.registry)] {
+        if let Some(p) = p
+            && overlaps(&out, p)
+        {
+            bail!(
+                "{} is, holds or is inside {flag} {}: building there would clear it; give a folder of its own",
+                out.display(),
+                p.display()
+            );
+        }
+    }
     if out.exists() {
         let empty = fs::read_dir(&out)?.next().is_none();
         if !empty && !out.join("page.json").is_file() {
@@ -632,6 +644,31 @@ pub(crate) fn build(from: &Path, out: &Path, s: &Spec) -> Result<Outcome> {
     o.json["from"] = json!(from);
     o.json["page"] = page;
     Ok(o)
+}
+
+/// A path with its links resolved, so far as it exists.
+pub(crate) fn resolved(p: &Path) -> PathBuf {
+    let p = std::path::absolute(p).unwrap_or_else(|_| p.to_owned());
+    let mut rest = Vec::new();
+    let mut at = p.as_path();
+    loop {
+        if let Ok(real) = fs::canonicalize(at) {
+            return rest.iter().rev().fold(real, |acc, n| acc.join(n));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(up), Some(n)) => {
+                rest.push(n.to_owned());
+                at = up;
+            }
+            _ => return p,
+        }
+    }
+}
+
+/// Whether one of two folders is, holds or is inside the other.
+pub(crate) fn overlaps(a: &Path, b: &Path) -> bool {
+    let (a, b) = (resolved(a), resolved(b));
+    a.starts_with(&b) || b.starts_with(&a)
 }
 
 /// A raw GitHub address's repo name, for page.json's source name.

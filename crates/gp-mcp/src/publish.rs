@@ -112,6 +112,43 @@ pub fn share_link(address: Option<&str>, name: &str) -> String {
     )
 }
 
+/// Why `out` can't take a shared page: it is, holds or is inside the
+/// share folder (gp game share's page and registry) or the registry given,
+/// which the page build would clear.
+fn share_clash(out: &Path, share_dir: &Path, registry: Option<&Path>) -> Option<String> {
+    let resolved = |p: &Path| {
+        let p = std::path::absolute(p).unwrap_or_else(|_| p.to_owned());
+        let mut rest = Vec::new();
+        let mut at = p.as_path();
+        loop {
+            if let Ok(real) = fs::canonicalize(at) {
+                return rest.iter().rev().fold(real, |acc: PathBuf, n| acc.join(n));
+            }
+            match (at.parent(), at.file_name()) {
+                (Some(up), Some(n)) => {
+                    rest.push(n.to_owned());
+                    at = up;
+                }
+                _ => return p,
+            }
+        }
+    };
+    let o = resolved(out);
+    [Some(share_dir), registry]
+        .into_iter()
+        .flatten()
+        .find_map(|p| {
+            let r = resolved(p);
+            (o.starts_with(&r) || r.starts_with(&o)).then(|| {
+            format!(
+                "{} is, holds or is inside {}, which the share writes: give a folder of its own",
+                out.display(),
+                p.display()
+            )
+        })
+        })
+}
+
 /// `share`'s road, after the checks: the copy into a registry, the
 /// registry beside the page in `out`, the page's check.
 fn share(
@@ -560,20 +597,26 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
             tree.display()
         ));
     }
-    if a.share {
-        return share(config, &dir, &a, &out, manifest);
-    }
+    // Each road clears OUT only when it is an earlier build of its own.
+    let earlier = if a.share { "page.json" } else { MANIFEST };
     if out.is_dir()
-        && !out.join(MANIFEST).is_file()
+        && !out.join(earlier).is_file()
         && fs::read_dir(&out)
             .map_err(|e| e.to_string())?
             .next()
             .is_some()
     {
         return Err(format!(
-            "{} holds files and no {MANIFEST}, so it isn't an earlier build; give an empty or new directory",
+            "{} holds files and no {earlier}, so it isn't an earlier build; give an empty or new directory",
             out.display()
         ));
+    }
+    if a.share {
+        let share_dir = config.home.join("work").join("share");
+        if let Some(e) = share_clash(&out, &share_dir, a.registry.as_deref()) {
+            return Err(e);
+        }
+        return share(config, &dir, &a, &out, manifest);
     }
     if a.dry_run {
         return Ok(Reply::ok(json!({
@@ -644,7 +687,35 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
 
 #[cfg(test)]
 mod share_tests {
-    use super::share_link;
+    use super::{share_clash, share_link};
+
+    /// #285: a shared page's folder is never the share folder or the
+    /// registry, which the page build would clear.
+    #[test]
+    fn a_shared_page_never_lands_on_what_the_share_writes() {
+        let d = tempfile::tempdir().unwrap();
+        let share = d.path().join("home/work/share");
+        let reg = d.path().join("reg");
+        std::fs::create_dir_all(share.join("page")).unwrap();
+        std::fs::create_dir_all(&reg).unwrap();
+        for out in [
+            share.clone(),
+            share.join("page"),
+            share.join("registry/x"),
+            d.path().join("home"),
+            reg.clone(),
+            reg.join("page"),
+            d.path().to_owned(),
+        ] {
+            assert!(
+                share_clash(&out, &share, Some(&reg)).is_some(),
+                "{}",
+                out.display()
+            );
+        }
+        assert_eq!(share_clash(&d.path().join("out"), &share, Some(&reg)), None);
+        assert_eq!(share_clash(&reg, &share, None), None);
+    }
 
     #[test]
     fn the_link_plays_the_game_by_name_at_the_pages_address() {
