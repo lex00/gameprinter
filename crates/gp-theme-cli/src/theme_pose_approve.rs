@@ -13,7 +13,11 @@
 //!    one candidate: the newest whose picture is there, or the one the
 //!    prefix names. A cell with no candidate, a prefix that names none or
 //!    several, and a cell named twice refuse the whole call before
-//!    anything is approved.
+//!    anything is approved. With `--verdict CELL=SHAPREFIX` (the picture
+//!    the owner was shown and approved, `--shown` where), every cell needs
+//!    one, and a cell whose candidate is not that picture refuses the call
+//!    too; each approval then keeps a verdict line with `shown` (GitHub
+//!    issue 247).
 //! 2. With `--land` the games checkout must have nothing staged, since
 //!    the patch is applied to its index.
 //! 3. Each pose is approved through gp serve. A pose already approved
@@ -54,6 +58,80 @@ pub(crate) struct Approve<'a> {
     pub land: bool,
     /// Commit it there with this message.
     pub commit: Option<&'a str>,
+    /// The owner's verdicts in chat, each `CELL=SHAPREFIX`: the picture of
+    /// the pose they were shown and approved. With any, every target needs
+    /// one, it must name the candidate the target resolves to, and each
+    /// approval entered keeps a verdict line with `shown` (GitHub issue
+    /// 247).
+    pub verdicts: &'a [String],
+    /// Where the owner was shown the pictures (`--shown`); `chat` when not
+    /// said.
+    pub shown: Option<&'a str>,
+    /// The owner's words, as they gave them.
+    pub words: Option<&'a str>,
+}
+
+/// Each target's verdict, checked against the picks: the picture the
+/// owner was shown must be the candidate the target resolves to now, so
+/// an approval in chat is never entered on a picture they did not see.
+/// None when no verdict was given.
+fn verdicts_of(
+    run: &Path,
+    picks: &[Pick],
+    verdicts: &[String],
+) -> Result<Option<Vec<Pick>>, Vec<String>> {
+    if verdicts.is_empty() {
+        return Ok(None);
+    }
+    let shown = picks_named(run, verdicts)?;
+    let mut problems = Vec::new();
+    for s in &shown {
+        if !picks.iter().any(|p| p.cell == s.cell) {
+            problems.push(format!(
+                "--verdict {}: {} is not among the poses to approve",
+                s.cell, s.cell
+            ));
+        }
+    }
+    let mut out = Vec::new();
+    for p in picks {
+        match shown.iter().find(|s| s.cell == p.cell) {
+            None => problems.push(format!(
+                "{}: no --verdict says which picture the owner was shown; give --verdict {}=SHAPREFIX",
+                p.cell, p.cell
+            )),
+            Some(s) if s.sha256 != p.sha256 => problems.push(format!(
+                "{}: the owner was shown R{} ({}), and the candidate to approve is R{} ({}): the picture they approved is not the current one, so nothing was approved. Show them R{} or approve {}={}",
+                p.cell,
+                s.round,
+                pose::sha12(&s.sha256),
+                p.round,
+                pose::sha12(&p.sha256),
+                p.round,
+                p.cell,
+                pose::sha12(&s.sha256)
+            )),
+            Some(s) => out.push(s.clone()),
+        }
+    }
+    if problems.is_empty() {
+        Ok(Some(out))
+    } else {
+        Err(problems)
+    }
+}
+
+/// [`picks`] for names that must each give a prefix.
+fn picks_named(run: &Path, named: &[String]) -> Result<Vec<Pick>, Vec<String>> {
+    let bare: Vec<String> = named
+        .iter()
+        .filter(|t| !t.contains('='))
+        .map(|t| format!("--verdict {t}: say which picture with {t}=SHAPREFIX"))
+        .collect();
+    if !bare.is_empty() {
+        return Err(bare);
+    }
+    picks(run, named)
 }
 
 /// Who enters an approval: the running gp serve, or a stand-in in a test.
@@ -278,6 +356,11 @@ pub(crate) fn run_on(
         Ok(p) => p,
         Err(problems) => return refuse(problems),
     };
+    let shown = match verdicts_of(run, &picks, a.verdicts) {
+        Ok(s) => s,
+        Err(problems) => return refuse(problems),
+    };
+    let place = a.shown.map_or("chat", str::trim);
     if a.land {
         let Some(root) = root else {
             return refuse(vec![
@@ -310,6 +393,11 @@ pub(crate) fn run_on(
     );
     let Some(approver) = approver else {
         text.push_str(&list(&picks));
+        if shown.is_some() {
+            text.push_str(&format!(
+                "each approval would keep a verdict line saying the owner was shown that picture, in {place}\n"
+            ));
+        }
         if a.land {
             text.push_str(&format!(
                 "would apply the patch in {}{}\n",
@@ -361,6 +449,43 @@ pub(crate) fn run_on(
                 }
                 Ok(v) => {
                     row["state"] = json!("approved");
+                    // The owner's verdict, with the picture they were
+                    // shown and where (GitHub issue 247).
+                    if let Some(s) = shown
+                        .as_ref()
+                        .and_then(|s| s.iter().find(|s| s.cell == p.cell))
+                    {
+                        let line = crate::theme_verdicts::Verdict {
+                            patch: v["repo_card"]["patch"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned(),
+                            ..crate::theme_verdicts::approved(
+                                &p.cell,
+                                "",
+                                &p.sha256,
+                                p.round,
+                                a.words.unwrap_or_default(),
+                                "chat",
+                                v["not_written"].as_array().cloned().unwrap_or_default(),
+                            )
+                        };
+                        let seen = crate::theme_verdicts::Shown {
+                            sha256: s.sha256.clone(),
+                            round: s.round,
+                            place: place.to_owned(),
+                        };
+                        match crate::theme_verdicts::append_shown(run, &line, &seen) {
+                            Ok(()) => row["shown"] = json!(seen),
+                            Err(e) => {
+                                row["verdict_error"] = json!(format!("{e:#}"));
+                                text.push_str(&format!(
+                                    "  {}  {sha}  its verdict line was not kept: {e:#}\n",
+                                    p.cell
+                                ));
+                            }
+                        }
+                    }
                     let card = &v["repo_card"];
                     let said = if let Some(patch) = card["patch"].as_str() {
                         row["patch"] = json!(patch);
@@ -756,6 +881,9 @@ mod tests {
             targets,
             land: false,
             commit: None,
+            verdicts: &[],
+            shown: None,
+            words: None,
         }
     }
 
@@ -983,6 +1111,98 @@ mod tests {
     /// asked. The run approves each pose in the order given with its full
     /// sha256, leaves a pose approved with that picture as it is, and
     /// stops at the first approval that fails.
+    /// An approval given in chat with --verdict keeps a verdict line that
+    /// says which picture the owner was shown and where, read back by
+    /// shown_of and passed over by the old reader's fields; a verdict on
+    /// a candidate other than the one the target resolves to now refuses
+    /// the call with nothing asked or written, and so does a target with
+    /// no verdict when others have one (GitHub issue 247).
+    #[test]
+    fn a_chat_approval_keeps_what_the_owner_was_shown() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, shas) = made_up(d.path());
+        let serve = StandIn::new(&run);
+        let t = targets(&["Y01"]);
+        let before = walk(d.path());
+
+        // Shown R2; R3 is the newest, the current one.
+        let old = targets(&[&format!("Y01={}", &shas[1][..8])]);
+        let a = Approve {
+            verdicts: &old,
+            ..ask(&t)
+        };
+        let o = run_on(&run, &a, Some(&serve), None);
+        assert_eq!(o.exit, 1, "{}", o.text);
+        assert!(
+            o.text.contains("the owner was shown R2")
+                && o.text.contains("the candidate to approve is R3"),
+            "{}",
+            o.text
+        );
+        assert!(serve.asked.borrow().is_empty());
+        assert_eq!(walk(d.path()), before, "a refusal wrote something");
+
+        // Two targets, a verdict for one only.
+        let two = targets(&["Y01", "Y02"]);
+        let now = targets(&[&format!("Y01={}", &shas[2][..8])]);
+        let o = run_on(
+            &run,
+            &Approve {
+                verdicts: &now,
+                ..ask(&two)
+            },
+            Some(&serve),
+            None,
+        );
+        assert_eq!(o.exit, 1);
+        assert!(o.text.contains("Y02: no --verdict"), "{}", o.text);
+        assert!(serve.asked.borrow().is_empty());
+
+        // Shown R3, the current one: approved, and the line says so.
+        let a = Approve {
+            verdicts: &now,
+            shown: Some("the pending page"),
+            words: Some("that one"),
+            ..ask(&t)
+        };
+        let o = run_on(&run, &a, Some(&serve), None);
+        assert_eq!(o.exit, 0, "{}", o.text);
+        let kept = crate::theme_verdicts::shown_of(&run);
+        assert_eq!(kept.len(), 1);
+        let (v, s) = &kept[0];
+        assert_eq!(
+            (v.cell.as_str(), v.kind, v.by.as_str(), v.words.as_str()),
+            (
+                "Y01",
+                crate::theme_verdicts::Kind::Approved,
+                "chat",
+                "that one"
+            )
+        );
+        assert_eq!(v.pictures[0].sha256, shas[2]);
+        assert_eq!(
+            s,
+            &crate::theme_verdicts::Shown {
+                sha256: shas[2].clone(),
+                round: 3,
+                place: "the pending page".into(),
+            }
+        );
+        let line: Value = serde_json::from_str(
+            std::fs::read_to_string(crate::theme_verdicts::path(&run))
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(line["shown"]["sha256"], json!(shas[2]));
+        assert_eq!(line["shown"]["place"], "the pending page");
+        // A reader that knows no `shown` reads the line all the same.
+        assert_eq!(crate::theme_verdicts::read(&run), vec![v.clone()]);
+        assert_eq!(o.json["approved"][0]["shown"]["round"], 3);
+    }
+
     #[test]
     fn approvals_are_entered_in_order_and_a_dry_run_writes_nothing() {
         let d = tempfile::tempdir().unwrap();

@@ -130,14 +130,50 @@ pub fn read(run: &Path) -> Vec<Verdict> {
 /// source, `THEME-src/verdicts.jsonl`, when the run has one on this
 /// machine (crate::theme_verdict::src_of_run).
 pub fn append(run: &Path, v: &Verdict) -> Result<()> {
-    gp_evidence::jsonl::append_value(&path(run), v)
+    append_line(run, serde_json::to_value(v)?)
+}
+
+/// Adds a line as it is, with the source's copy as [`append`] makes it.
+fn append_line(run: &Path, line: Value) -> Result<()> {
+    gp_evidence::jsonl::append_value(&path(run), &line)
         .with_context(|| format!("writing {}", path(run).display()))?;
     if let Some(src) = crate::theme_verdict::src_of_run(run) {
-        let line = serde_json::to_value(v)?;
         gp_theme_records::verdict::append(&src, &gp_theme_records::verdict::of_run_line(&line))
             .map_err(anyhow::Error::msg)?;
     }
     Ok(())
+}
+
+/// The picture the owner was shown before an approval they gave in chat,
+/// and where it was shown (GitHub issue 247): a line's optional `shown`,
+/// which a reader of the line that does not know it passes over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shown {
+    pub sha256: String,
+    pub round: u32,
+    /// Where it was shown: `the pending page`, `chat`, a sheet's path.
+    pub place: String,
+}
+
+/// Adds verdict `v` with what the owner was shown (`shown` on its line).
+pub fn append_shown(run: &Path, v: &Verdict, shown: &Shown) -> Result<()> {
+    let mut line = serde_json::to_value(v)?;
+    line["shown"] = serde_json::to_value(shown)?;
+    append_line(run, line)
+}
+
+/// Every verdict of a run folder whose line says what the owner was shown,
+/// oldest first, with it.
+pub fn shown_of(run: &Path) -> Vec<(Verdict, Shown)> {
+    std::fs::read_to_string(path(run))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let line: Value = serde_json::from_str(l).ok()?;
+            let shown: Shown = serde_json::from_value(line.get("shown")?.clone()).ok()?;
+            Some((serde_json::from_value(line).ok()?, shown))
+        })
+        .collect()
 }
 
 /// What a press on the pending page approves, checked against the run as

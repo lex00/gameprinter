@@ -855,6 +855,21 @@ pub enum PoseCmd {
         /// with this message. It does not push.
         #[arg(long, value_name = "MESSAGE", requires = "land")]
         commit: Option<String>,
+        /// The owner's verdict given in chat: the picture of the pose they
+        /// were shown and approved, CELL=SHAPREFIX. With it, every pose
+        /// named needs one, and an approval whose candidate is not the
+        /// picture the owner was shown is refused with nothing approved;
+        /// each approval entered keeps a line in RUN/verdicts.jsonl with
+        /// `shown` (the picture and where).
+        #[arg(long, value_name = "CELL=SHAPREFIX")]
+        verdict: Vec<String>,
+        /// With --verdict: where the owner was shown the pictures (the
+        /// pending page, a sheet's path); chat when not said.
+        #[arg(long, value_name = "WHERE", requires = "verdict")]
+        shown: Option<String>,
+        /// With --verdict: the owner's words, as they gave them.
+        #[arg(long, value_name = "WORDS", requires = "verdict")]
+        words: Option<String>,
         /// List each pose with the candidate it would approve; approve
         /// and write nothing.
         #[arg(long)]
@@ -1815,6 +1830,9 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             cells,
             land,
             commit,
+            verdict,
+            shown,
+            words,
             dry_run,
         } => crate::theme_pose_approve::run(
             paths,
@@ -1824,6 +1842,9 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                 targets: cells,
                 land: *land,
                 commit: commit.as_deref(),
+                verdicts: verdict,
+                shown: shown.as_deref(),
+                words: words.as_deref(),
             },
             *dry_run,
         ),
