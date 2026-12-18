@@ -4910,7 +4910,7 @@ mod tests {
         let text = fs::read_to_string(src.join("elements/tiles.toml")).unwrap();
         assert!(
             text.starts_with(
-                "format = \"gp-element 1\"\nid = \"tiles\"\nnote = \"Laid in rows.\"\nclass = \"block\"\n"
+                "format = \"gp-element 2\"\nid = \"tiles\"\nnote = \"Laid in rows.\"\nclass = \"block\"\n"
             ),
             "{text}"
         );
@@ -6868,7 +6868,7 @@ mod tests {
         assert!(o.text.starts_with("wrote "), "{}", o.text);
         assert!(
             o.text.contains(
-                "format = \"gp-element 1\"\nid = \"sky\"\n\n[source]\nkind = \"drawn\"\ncanvas = [16, 16]\n\n[[source.draw]]\nshape = \"fill\"\ncolor = \"808080\"\n\n[[output]]\nfile = \"art/sky.png\"\nfrom = \"source\"\nsize = [1, 1]\n"
+                "format = \"gp-element 2\"\nid = \"sky\"\n\n[source]\nkind = \"drawn\"\ncanvas = [16, 16]\n\n[[source.draw]]\nshape = \"fill\"\ncolor = \"808080\"\n\n[[output]]\nfile = \"art/sky.png\"\nfrom = \"source\"\nsize = [1, 1]\n"
             ),
             "{}",
             o.text
