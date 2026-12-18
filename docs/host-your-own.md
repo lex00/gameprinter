@@ -1,6 +1,8 @@
 # Host your own registry and page
 
-The owner hosts two things: the registry lex00/gp-registry, a GitHub repo of static files that holds the published games and themes, and the public page, https://gameprinter.intentius.workers.dev, a Cloudflare worker that installs games and themes from that registry. Anyone can host a registry of their own and a page of their own. A theme maker, say, can put their theme in a registry of their own and send a link that offers it on the public page, with no one's permission, and can later put up a page of their own too. Games always come from the page's own registry; a registry of yours adds themes, so it needs no copy of any game. A game you made, with its own pictures, goes in your registry and on a page of your own whose registry it is ("A game with its own pictures", below).
+The owner hosts two things: the registry lex00/gp-registry, a GitHub repo of static files that holds the project's published games and themes, and the public page, https://gameprinter.intentius.workers.dev, a Cloudflare worker that installs games and themes from that registry. Anyone can host a registry of their own and a page of their own.
+
+A theme is shared from a registry of your own: the public page plays it from a link that names your registry (r=), and installs the game from its own registry as always. So a theme maker puts their theme in a registry of their own and sends a link, with no one's permission, and that registry needs no copy of any game. A page of their own is optional. A game you made, with its own pictures, needs a page whose registry holds it: one folder can hold both ("One game in one folder", below).
 
 This page takes you from nothing to your own registry and page. The examples use a made-up GitHub account, `acme`, a registry repo `acme/harbor-registry` and a theme `acme/harbor-lights` for Donkey Kong.
 
@@ -8,13 +10,13 @@ This page takes you from nothing to your own registry and page. The examples use
 
 - `gp` (the [install page](../site/src/content/docs/install.md)), git, and a GitHub account. The `gh` command makes the repo for you, but the GitHub website does it too.
 - Your own ROM of the game the theme is for, to make the theme and play it.
-- For a page of your own: a checkout of this repo and of the games repo beside it, Node, and a Cloudflare account. No ROM is needed for that part.
+- For a page of your own: Node (for Cloudflare's wrangler) and a free Cloudflare account. No checkout and no ROM: `gp page build` starts from the page the released gp carries.
 
 ## With your agent
 
 Over `gp mcp`, the tool `host_your_own` walks the whole road. Ask your agent to host your theme yourself. Each answer says which step is now, what each step does, the commands for it and whether it writes to the outside world. The agent runs the commands through `gp_run` and calls `host_your_own` again after each one.
 
-The steps that write to the outside world are asked first. Making a public repo, `gp registry init`, `grant`, `publish` and `reindex` on a `git:` target (each commits and pushes), and deploying a page all wait for your yes: on your page as a card with YES and NO while `gp serve` runs, else in the conversation. `gp registry host` and `gp registry check` only read and run at once.
+The steps that write to the outside world are asked first. Making a public repo, `gp registry init`, `grant`, `publish` and `reindex` on a `git:` target (each commits and pushes), and `gp page deploy` all wait for your yes: on your page as a card with YES and NO while `gp serve` runs, else in the conversation. `gp registry host`, `gp registry check`, `gp page build` and `gp page check` run at once: they read, or write only folders on this computer.
 
 On the command line the same road is `gp registry host`:
 
@@ -22,7 +24,7 @@ On the command line the same road is `gp registry host`:
 gp registry host ~/harbor-registry --theme acme/harbor-lights --game lex00/donkey-kong
 ```
 
-It prints every step with `done`, `NOW` or `-` (not known from here), the commands, and the registry's address once the repo is on GitHub. It writes nothing; it asks git what GitHub holds.
+It prints every step with `done`, `NOW` or `-` (not known from here), the commands, and the registry's address and the link that shares the theme once the repo is on GitHub. It writes nothing; it asks git what GitHub holds.
 
 ## 1. A repo for the registry
 
@@ -72,44 +74,45 @@ gp registry check https://raw.githubusercontent.com/acme/harbor-registry/main \
 
 This reads the registry as a player's browser does: CORS, every file by its hash, and the game's theme list as the page reads it (with no game in the registry), saying whether your theme is offered and, if not, why. GitHub's raw host caches each file for five minutes, so a version you just pushed can take that long to show.
 
-## 6. The project's page doesn't take your registry
+## 6. Share the link
 
-The project's public page plays only its own registry's games and themes: a link's `r=` is not read there (the page is built without `GP_PAGE_LINK_REGISTRY=1`), and the page says so. Your themes go on a page of your own, next.
+The public page takes a link's registry (`r=`): with your registry's raw address in the link, it offers your theme in its Theme settings, and the game still comes from the project's registry.
 
-## 7. A page of your own
-
-Build the page with your registry as its second registry of themes, check it, and put it up. Its games still come from the project's registry. The release check and the deploy are the games repo's (`page/` in lex00/games); they build the page with gameprinter's `scripts/web/build-page.sh` from a built gp's checkout (`GP=path/to/gameprinter/target/debug/gp`). You need checkouts of gameprinter and of the games repo, and Node. No ROM: `--no-roms` skips every check that needs one and says so in a line each.
-
-```sh
-cd games
-GP=../gameprinter/target/debug/gp \
-GP_PAGE_THEMES_URL=https://raw.githubusercontent.com/acme/harbor-registry/main \
-GP_PAGE_CONTENT=acme/harbor-lights \
-  page/release-check.sh --no-roms --game donkey-kong
+```
+https://gameprinter.intentius.workers.dev/p?g=lex00/donkey-kong&c=acme/harbor-lights&r=https://raw.githubusercontent.com/acme/harbor-registry/main
 ```
 
-`GP_PAGE_THEMES_URL` goes in the page's `page.json` as `themes`: with no `r=` in its link the page offers that registry's themes beside its own registry's, and the line under its header says so (`GP_PAGE_THEMES_ROOT` gives a signed registry's root key line). `GP_PAGE_CONTENT` is the theme the page opens in. `GP_PAGE_HOME` is the https address of your list of games: the page's header then has an "All games" link to it (a page built for the repo's own registry links to that registry's list, `home` in `scripts/web/sources.toml`; with neither, the header has no link). Nothing in the repo is edited. (`GP_PAGE_SOURCE_URL` replaces the page's own registry, where games come from, for someone hosting games too.) On a pass the check records the page's digest, marked as made without ROMs, and prints `bundle: DIR`. Only that folder, file for file as it passed, can be uploaded.
+`gp registry host` prints this link once the repo is on GitHub. `&rk=KEY` adds a signed registry's root key. The page says under its header that themes also come from your registry, and how its files are checked.
 
-Your page sends nothing to anyone by default: no analytics, no cookie. To count its visits and record how it is used (clicks and session replays) with PostHog, give your own PostHog project key when you build it: `GP_PAGE_POSTHOG_KEY=phc_...` beside the other variables, and `GP_PAGE_POSTHOG_HOST` if your project isn't on `https://us.i.posthog.com`. The page's About then says so. A ROM is never sent either way ([web.md](web.md#analytics)).
+## 7. A page of your own (optional)
+
+`gp page build` makes a page from the one the released gp carries: no checkout, no cargo, no ROM ([web.md](web.md#a-page-of-your-own-from-a-released-gp)).
+
+```sh
+gp page build ~/harbor-page \
+  --themes https://raw.githubusercontent.com/acme/harbor-registry/main \
+  --content acme/harbor-lights
+gp page deploy ~/harbor-page --worker harbor-page --dry-run
+gp page deploy ~/harbor-page --worker harbor-page
+```
+
+`--themes` goes in the page's `page.json` as `themes`: with no `r=` in its link the page offers that registry's themes beside its own registry's, and the line under its header says so (`--themes-root` gives a signed registry's root key line). `--content` is the theme the page opens in. Its games still come from the carried page's registry, the project's; `--source URL` names another, for someone hosting games too, and `--home URL` the list of games the header links to. The page also takes a link's `r=`, unless built with `--no-link-registry`. The build ends with the page check (`gp page check`), which says each thing it read.
+
+Your page sends nothing to anyone by default: no analytics, no cookie. To count its visits and record how it is used (clicks and session replays) with PostHog, give your own PostHog project key when you build it: `--posthog-key phc_...` (or `GP_PAGE_POSTHOG_KEY`), and `--posthog-host` if your project isn't on `https://us.i.posthog.com`. The page's About then says so. A ROM is never sent either way ([web.md](web.md#analytics)).
 
 ### On Cloudflare
 
-Cloudflare Workers serves the folder with the page's own headers (`_headers`), which the page needs. Log in once with `npx wrangler login`. Your workers.dev subdomain is on the Workers page of your Cloudflare dashboard. In the games checkout:
+Cloudflare Workers serves the folder with the page's own headers (`_headers`), which the page needs. Log in once with `npx wrangler login`. `gp page deploy` runs the page check and then `npx wrangler@4.157.0 deploy --assets PAGE_DIR --name WORKER --compatibility-date 2026-11-01`, so the folder the build wrote is the folder that goes up. Through `gp_run` it is a publish and asks you first; `--dry-run` checks and prints the command. Your page is then at https://WORKER.SUBDOMAIN.workers.dev, your workers.dev subdomain being on the Workers page of your Cloudflare dashboard.
 
-```sh
-page/deploy.sh --first --worker harbor-page --subdomain acme
-page/deploy.sh BUNDLE_DIR --no-roms --worker harbor-page --subdomain acme
-```
-
-The first command makes the worker with a placeholder page, once. The second uploads the page as a version that isn't live, runs the page check on that version's own preview address, asks you to type the worker's name, and makes it live at https://harbor-page.acme.workers.dev. `--address URL` gives a whole address instead (a domain of your own), and `GP_PAGE_WORKER`, `GP_PAGE_SUBDOMAIN` and `GP_PAGE_ADDRESS` do the same as the flags. Left out, they are the owner's: `gameprinter` on `intentius`. `--list` stops before the upload with wrangler's own dry run. Leave out `BUNDLE_DIR` and `deploy.sh` runs the release check itself (`--no-roms` passes on to it); the upload is held to the digest either way ([web.md](web.md#deploying-the-public-page)).
+The owner's public page goes up another way, with the games repo's `page/release-check.sh` and `page/deploy.sh`, which upload only a page the release check passed and check it at a preview address first ([web.md](web.md#deploying-the-public-page)). That road needs both checkouts; `gp page` needs neither.
 
 ### On GitHub Pages
 
 ```sh
-scripts/web/pages.sh BUNDLE_DIR ~/acme-page
+scripts/web/pages.sh PAGE_DIR ~/acme-page
 ```
 
-This writes the page into `~/acme-page/site/` and a workflow, `.github/workflows/pages.yml`, that publishes `site/` on each push to `main`. Make `~/acme-page` a repo, push it to GitHub, and set the repo's Settings, Pages, Source to "GitHub Actions". The page is then at https://acme.github.io/acme-page/. It refuses a folder no release check passed on, as `deploy.sh` does.
+This needs the gameprinter checkout (`scripts/web/pages.sh`). It writes the page into `~/acme-page/site/` and a workflow, `.github/workflows/pages.yml`, that publishes `site/` on each push to `main`. Make `~/acme-page` a repo, push it to GitHub, and set the repo's Settings, Pages, Source to "GitHub Actions". The page is then at https://acme.github.io/acme-page/. It refuses a folder no release check passed on.
 
 GitHub Pages can't send headers of the page's choosing, and the page needs some:
 
@@ -124,9 +127,24 @@ Use Cloudflare for a page that plays Donkey Kong or Tapper.
 
 ## A game with its own pictures
 
-The road above is written for a theme, and a game made here (a copy of a template such as Moss Hop, docs/web.md "A game with its own pictures") takes most of it as it is. Steps 1 to 5 work for a game's package as for a theme's: the repo, `init`, `grant`, `publish` and `reindex`, and `gp registry check` take any folder and kind. Two things differ. A page installs games only from its own registry (page.json's `source`), never from a second one, so the page that plays your game must have your registry as its source. And step 7's page (`release-check.sh`) builds a ported game's page from the games repo; a game of your own is built and published by `gp game share`, which by itself writes into `$GP_HOME/work/share/` a registry under the namespace `local` and a page that reads it from its own address (`.`), so the link plays only where gp serve's `/share/` or `gp registry serve` puts the two folders together.
+The road above is written for a theme, and a game made here (a copy of a template such as Moss Hop, docs/web.md "A game with its own pictures") takes most of it as it is. Steps 1 to 5 work for a game's package as for a theme's: the repo, `init`, `grant`, `publish` and `reindex`, and `gp registry check` take any folder and kind. One thing differs: a page installs games only from its own registry (page.json's `source`), never from a second one, so the page that plays your game must have your registry as its source. `gp game share` builds and publishes the game: by itself it writes into `$GP_HOME/work/share/` a registry under the namespace `local` and a page that reads it from its own address (`.`), so the link plays where gp serve's `/share/` or `gp registry serve` puts the two folders together.
 
-With the examples' account, the road for a game `my_hop`:
+### One game in one folder
+
+The page and its registry can go online as one folder, with no registry repo: the page reads the registry from its own address. With the examples' account and a game `my_hop`:
+
+```sh
+gp game share ~/.gameprinter/work/mcp/my_hop --namespace acme --registry ~/hop-registry
+gp page build ~/hop-site --registry ~/hop-registry --game acme/my-hop
+gp page deploy ~/hop-site --worker hop --dry-run
+gp page deploy ~/hop-site --worker hop
+```
+
+`gp game share` makes `~/hop-registry` a registry (unsigned, `acme` granted) if it isn't one yet and publishes the game into it as `acme/my-hop` at the next version. It builds the game with the gameprinter checkout's `scripts/web/build-page.sh`, so this one step needs the checkout; `gp page` needs none. `gp page build --registry` copies that registry into `~/hop-site` beside the page, sets page.json's source to `.` and makes `acme/my-hop` the page's own game, with its title, help and About lines from its package. Its check reads the registry in the folder as a page does and fails if it doesn't list the game. `gp page deploy` uploads the one folder; https://hop.acme.workers.dev then plays the game for anyone, with nothing installed, each file checked against its hash. Each share again is a new version: build and deploy the folder again.
+
+### Two hosts
+
+To keep the registry in a GitHub repo instead (where other games and themes can join it), give `gp game share` the registry's raw address:
 
 ```sh
 cd ~ && gh repo create acme/harbor-registry --public --clone
@@ -134,23 +152,14 @@ gp game share ~/.gameprinter/work/mcp/my_hop \
   --registry ~/harbor-registry --namespace acme \
   --source https://raw.githubusercontent.com/acme/harbor-registry/main \
   --page ~/harbor-page
-```
-
-`gp game share` makes `~/harbor-registry` a registry (unsigned, `acme` granted) if it isn't one yet, publishes the game into it as `acme/my-hop` at the next version, lists it, and writes the page into `~/harbor-page` with page.json's `source` set to the `--source` address. It writes both as folders: nothing is committed, pushed or uploaded. A registry that is there already has to grant the namespace (`gp registry grant ~/harbor-registry acme`). `--source` is an https address, since the page's policy reads no other address (`connect-src 'self' https:`); GitHub's raw host sends the CORS header the page's fetch needs.
-
-Then the two writes to the outside world, which are yours to make:
-
-```sh
 git -C ~/harbor-registry add -A && git -C ~/harbor-registry commit -m "acme/my-hop" && git -C ~/harbor-registry push
 gp registry check https://raw.githubusercontent.com/acme/harbor-registry/main
-npx wrangler@4.157.0 deploy --assets ~/harbor-page --name harbor-page --compatibility-date 2026-11-01
+gp page deploy ~/harbor-page --worker harbor-page
 ```
 
-Cloudflare sends the page's own `_headers` (written into the page folder by its build), which a game with a module needs; GitHub Pages can't (above). `deploy.sh` is the project page's road and uploads only a page the release check passed, which a shared game's page never went through, so the page goes up with wrangler itself. The link `https://harbor-page.acme.workers.dev/p?g=acme/my-hop` then plays the game for anyone, with nothing installed: the page comes from Cloudflare, the game from your registry on GitHub, each file checked against its hash.
+`gp game share` writes the page into `~/harbor-page` with page.json's `source` set to the `--source` address, an https address, since the page's policy reads no other (`connect-src 'self' https:`); GitHub's raw host sends the CORS header the page's fetch needs. Nothing is committed, pushed or uploaded by the share. The link `https://harbor-page.acme.workers.dev/p?g=acme/my-hop` then plays the game, the page from Cloudflare and the game from your registry on GitHub. Each share again is a new version in the same registry; push it and the page offers it without being deployed again.
 
-Each share again is a new version in the same registry; push it and the page offers it without being deployed again. Signing is as for a theme: the registry is unsigned and the repo's write access keeps others from publishing in it.
-
-`crates/gp-cli/src/game_share.rs`'s test `the_road_puts_a_game_where_a_page_on_another_address_finds_it` walks this road with no network: a made-up game into a registry folder and a page folder outside the home, the home taken away, the registry and the page served on two local addresses, and the page's own install code (`gp_web_registry::install_on`) finding the game at the address page.json names.
+`crates/gp-cli/src/game_share.rs`'s test `the_road_puts_a_game_where_a_page_on_another_address_finds_it` walks the two-host road with no network, and `crates/gp-cli/src/page_cmd/tests.rs` the one-folder road: a made-up game published into a registry folder and built into one folder with a made-up page, its check reading the registry there.
 
 ## Trying the road with no real account
 
@@ -159,6 +168,6 @@ Each piece runs against a stand-in, so it can be tried without GitHub or Cloudfl
 | Real | Stand-in |
 |---|---|
 | The GitHub repo | A local bare repo as the checkout's origin, and `gp registry host --github acme/harbor-registry` for the address it stands for (crates/gp-cli/tests/host_your_own.rs walks the road this way) |
-| wrangler | `GP_WRANGLER` naming a script that prints what it is asked (the games repo's page/test-deploy.sh) |
+| wrangler | `GP_NPX` naming a script that prints what it is asked, for `gp page deploy` (crates/gp-cli/src/page_cmd/tests.rs); `GP_WRANGLER` for the games repo's page/deploy.sh (its page/test-deploy.sh) |
 | A GitHub Pages site | The `site/` folder served by any local server with no headers |
 | A registry of themes by its address | The page check's `registry-by-address` section serves a copy of the release check's registry with the game taken out on a free port of this machine and answers an https address from it, so the page's https rule and its policy are the ones a visitor gets; the game comes from the page's own registry and the theme from the second (scripts/web/public/check-page.mjs) |

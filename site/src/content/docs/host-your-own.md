@@ -2,22 +2,20 @@
 title: Host your game or theme
 description: Put your theme, or a game you made, online on your own free Cloudflare account, and share the link.
 prompt: |
-  Read this page. Then help me put my theme online on a page of my own, step by step, with the host_your_own tool over gp mcp. Ask me before each step that writes to GitHub or Cloudflare. Use Cloudflare's own command-line tool, wrangler, through npx for the upload; the first time, run `npx wrangler login` and let me approve it in my browser.
+  Read this page. Then help me share my theme from a registry of my own, step by step, with the host_your_own tool over gp mcp. Ask me before each step that writes to GitHub or Cloudflare. If I want a page of my own too, build it with gp page build and upload it with gp page deploy; the first time, run `npx wrangler login` and let me approve it in my browser.
 ---
 
-The project's public page plays only the project's own games and themes. To share yours, you put up a page of your own on a free Cloudflare account. It plays the project's games with your theme added, and you share its link. Nothing of yours goes on the project's page, and nothing of the project's costs you anything.
+A theme is shared from a registry of your own: the public page plays it from a link that names your registry (r=), and installs the game from its own registry as always. Your registry holds only your theme, and nothing of the project's costs you anything. A page of your own is optional, and a game you made can go online in one folder with its page.
 
 ## Tell your agent
 
-The easy way is to ask your AI agent. Copy the prompt from the box at the top of this page, or say: "Help me host my theme on a page of my own with host_your_own." Over `gp mcp` the agent has a tool for this road, `host_your_own`. It tells the agent which step you're on and what comes next. The agent asks you before each step that writes to GitHub or Cloudflare.
+The easy way is to ask your AI agent. Copy the prompt from the box at the top of this page, or say: "Help me host my theme with host_your_own." Over `gp mcp` the agent has a tool for this road, `host_your_own`. It tells the agent which step you're on and what comes next. The agent asks you before each step that writes to GitHub or Cloudflare.
 
 ## What you need
 
 - `gp` ([Install gp](../install/)), git, and a GitHub account.
-- A free Cloudflare account. You sign up at cloudflare.com; no card is needed for this.
-- Node, for Cloudflare's command-line tool.
-- For now, a checkout of gameprinter and of the games repo side by side, since building your page uses their scripts. A `gp` command for this is on the way.
-- Your own ROM of the game, to make and play your theme. Building and uploading the page needs no ROM.
+- Your own ROM of the game, to make and play your theme.
+- For a page of your own: a free Cloudflare account (sign up at cloudflare.com; no card is needed) and Node, for Cloudflare's command-line tool. No checkout and no ROM.
 
 ## 1. Your registry
 
@@ -34,47 +32,52 @@ gp registry check https://raw.githubusercontent.com/acme/harbor-registry/main \
   --for lex00/donkey-kong --theme acme/harbor-lights
 ```
 
-Each of the first four commits to your repo and pushes. The last one reads your registry the way a page will. `gp registry host ~/harbor-registry --theme acme/harbor-lights` shows which steps you've done.
+Each of the first four commits to your repo and pushes. The last one reads your registry the way a page will. `gp registry host ~/harbor-registry --theme acme/harbor-lights --game lex00/donkey-kong` shows which steps you've done, and the link.
 
-## 2. Your page, on Cloudflare
+## 2. Share the link
 
-Cloudflare's command-line tool is called wrangler. There's nothing to install, since `npx` fetches the pinned version when the scripts run it. It only ever touches your own Cloudflare account. The first time, log in once:
+The link names your registry with `r=`:
+
+```
+https://gameprinter.intentius.workers.dev/p?g=lex00/donkey-kong&c=acme/harbor-lights&r=https://raw.githubusercontent.com/acme/harbor-registry/main
+```
+
+Anyone who opens it plays the game in your theme. The line under the page's header says themes also come from your registry. GitHub can take five minutes to show a file you just pushed.
+
+## 3. A page of your own (if you want one)
+
+One command builds your page from the page your gp carries, with your registry as its second registry of themes:
+
+```sh
+gp page build ~/harbor-page \
+  --themes https://raw.githubusercontent.com/acme/harbor-registry/main \
+  --content acme/harbor-lights
+```
+
+It ends with the page's check, which says each thing it read. Cloudflare's command-line tool, wrangler, uploads it. There's nothing to install, since `npx` fetches the pinned version. It only ever touches your own Cloudflare account. Log in once, then upload:
 
 ```sh
 npx wrangler login
+gp page deploy ~/harbor-page --worker harbor-page --dry-run
+gp page deploy ~/harbor-page --worker harbor-page
 ```
 
-It opens your browser for you to approve. Next, build your page in the games checkout with your registry as its registry of themes, using the gp you built in the gameprinter checkout beside it. Then upload it.
+`--worker` is your page's name. Your page's address is `https://WORKER.SUBDOMAIN.workers.dev`, the subdomain being your account's, shown under Workers on Cloudflare. `--dry-run` checks the folder and shows the command without uploading. A link to share looks like `https://harbor-page.acme.workers.dev/p?g=lex00/donkey-kong&c=acme/harbor-lights`.
 
-```sh
-GP=../gameprinter/target/debug/gp \
-GP_PAGE_THEMES_URL=https://raw.githubusercontent.com/acme/harbor-registry/main \
-GP_PAGE_CONTENT=acme/harbor-lights \
-  page/release-check.sh --no-roms --game donkey-kong
-page/deploy.sh --first --worker harbor-page --subdomain acme
-page/deploy.sh BUNDLE_DIR --no-roms --worker harbor-page --subdomain acme
-```
+Your page sends nothing to anyone by default: no analytics and no cookie. To count its visits and see how it is used (clicks and session replays) with PostHog, add your own PostHog project key to the build: `--posthog-key phc_...`. Add `--posthog-host` too if your PostHog project isn't on `https://us.i.posthog.com`. The page's About box then tells visitors. A ROM is never sent either way.
 
-- `--worker` is your page's name and `--subdomain` is your Cloudflare account's workers.dev subdomain. Cloudflare shows it under Workers. Your page's address is `https://WORKER.SUBDOMAIN.workers.dev`.
-- `--first` runs once, to make the worker. After that, each upload goes up hidden and gets checked at its own preview address, and it goes live only when you type the worker's name to confirm.
-- `BUNDLE_DIR` is the folder the release check prints on its last line.
-
-The checks that need a ROM are skipped, each with a line saying so.
-
-Your page sends nothing to anyone by default: no analytics and no cookie. To count its visits and see how it is used (clicks and session replays) with PostHog, add your own PostHog project key to the build command, as `GP_PAGE_POSTHOG_KEY=phc_...`. Add `GP_PAGE_POSTHOG_HOST` too if your PostHog project isn't on `https://us.i.posthog.com`. The page's About box then tells visitors. A ROM is never sent either way.
-
-## 3. Share it
-
-Your page plays the project's games and offers your theme beside them. A link to share looks like this one.
-
-```
-https://harbor-page.acme.workers.dev/p?g=lex00/donkey-kong&c=acme/harbor-lights
-```
-
-GitHub can take five minutes to show a file you just pushed. GitHub Pages can't host the page: it can't send the headers a game's own code needs, so Donkey Kong won't play there. Use Cloudflare.
+GitHub Pages can't host the page: it can't send the headers a game's own code needs, so Donkey Kong won't play there. Use Cloudflare.
 
 ## Only one game?
 
-Hosting one game you made will take less than this: a page that carries its game in its own folder, with no separate registry repo. That's on the way. Until then, publish your game to your registry with `--kind game`, and build your page with `GP_PAGE_SOURCE_URL` set to your registry's address in place of `GP_PAGE_THEMES_URL`, so the page installs the game from your registry.
+A game you made, with its own pictures, goes online in one folder: its page and a registry beside it, with no registry repo.
+
+```sh
+gp game share path/to/my_hop --namespace acme --registry ~/hop-registry
+gp page build ~/hop-site --registry ~/hop-registry --game acme/my-hop
+gp page deploy ~/hop-site --worker hop
+```
+
+`gp game share` publishes your game into the registry folder (for now it needs a checkout of gameprinter, which builds the game). `gp page build --registry` puts that registry beside the page and makes your game the page's own, and `gp page deploy` uploads the one folder. Its address then plays your game.
 
 The repo's [docs/host-your-own.md](https://github.com/lex00/gameprinter/blob/main/docs/host-your-own.md) has the details.
