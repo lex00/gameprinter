@@ -26,6 +26,12 @@
 //!   sent on a model that takes one. An approved pose is unlocked first, and its
 //!   approved picture stays in the theme until another is approved. The
 //!   new candidate shows beside the approved picture in the pose editor.
+//! - A picture with none yet (an element's record not approved and
+//!   naming no model, a pose with no model, picture or candidate, a cell
+//!   of the run's sheets with no record): its
+//!   first, by the path GENERATE takes, on `--model` or the record's (an
+//!   element) or the run's kept enhance model (a pose) (GitHub issue
+//!   276).
 //! - A drawn, derived or adopted picture is refused: gp makes the first
 //!   two again with no call (`gp theme element build`), and gp cannot make
 //!   an adopted one at all.
@@ -45,7 +51,7 @@ use serde_json::{Value, json};
 
 use crate::Outcome;
 use crate::theme_element::{Build, Folders};
-use crate::theme_element_item::{Generate, generate_pinned, model_version};
+use crate::theme_element_item::{Generate, generate, generate_pinned, model_version};
 use crate::theme_generate::{Person, dollars, spend_gate};
 use crate::theme_runway::{self as rw, Client};
 
@@ -61,6 +67,9 @@ pub(crate) struct Regen<'a> {
     pub poll_ms: u64,
     /// Who is asked for the yes without `--yes`.
     pub person: Person,
+    /// The model of a picture's first call, for one with no picture yet
+    /// (`--model`).
+    pub model: Option<&'a str>,
 }
 
 /// The pose editor of the running gp serve, as a regenerate asks it: a
@@ -110,6 +119,20 @@ pub(crate) fn regenerate(
 ) -> Result<Outcome> {
     let (records, _) = element::read_all(&f.src);
     if let Some(r) = records.iter().find(|r| r.id == g.id) {
+        // No picture yet: its first, as gp theme element generate makes
+        // it (GitHub issue 276).
+        if let Source::Prompt(p) = &r.source
+            && r.approved.is_none()
+            && (p.model.is_empty() || p.model == element::UNKNOWN)
+        {
+            return element_first(f, g, paths, service, r);
+        }
+        if g.model.is_some() {
+            bail!(
+                "{} has a picture made on its record's model, and a regenerate makes it on that model: --model is for a picture with none yet",
+                r.id
+            );
+        }
         return element_again(f, g, paths, service, r, &records);
     }
     let runs = [
@@ -123,7 +146,20 @@ pub(crate) fn regenerate(
         .iter()
         .find_map(|run| gp_mcp::pose::read(run, g.id).map(|p| (run, p)))
     {
+        if !has_picture(run, &p) {
+            return pose_first(g, paths, run, serve);
+        }
+        if g.model.is_some() {
+            bail!(
+                "pose {} has a picture, and a regenerate makes it on its recorded model: --model is for a pose with none yet",
+                p.cell
+            );
+        }
         return pose_again(g, paths, run, &p, serve);
+    }
+    // A cell of the run's sheets with no record: no picture yet.
+    if !crate::theme_pose_editor::pose_pictures(&runs[0], g.id).is_empty() {
+        return pose_first(g, paths, &runs[0], serve);
     }
     bail!(
         "{} has no element or pose record named {}: gp theme catalogue {} {} lists the pictures and their records",
@@ -440,6 +476,152 @@ fn compare(
     }
     let _ = fs::remove_dir_all(&shadow);
     Ok(shown)
+}
+
+/// Whether a pose's record has a picture to make again: a model it was
+/// made on, a picture picked, or a candidate.
+fn has_picture(run: &Path, p: &gp_mcp::pose::Record) -> bool {
+    let model = p
+        .approved_recipe
+        .as_ref()
+        .map_or(p.model.as_str(), |a| a.model.as_str());
+    (!model.is_empty() && model != element::UNKNOWN)
+        || !p.picked.is_empty()
+        || !gp_mcp::pose::candidates(run, &p.cell).is_empty()
+}
+
+/// An element with no picture yet (not approved, its record naming no
+/// model): its first call, the one `gp theme
+/// element generate` makes, on `--model` or its record's model, with
+/// today's words (no version is recorded yet). Nothing is approved.
+fn element_first(
+    f: &Folders,
+    g: &Regen,
+    paths: &Paths,
+    service: Option<&Client>,
+    r: &Record,
+) -> Result<Outcome> {
+    let Source::Prompt(p) = &r.source else {
+        unreachable!("a prompt record, checked by the caller")
+    };
+    let model = match g.model {
+        Some(m) => m.to_owned(),
+        None if p.model.is_empty() || p.model == element::UNKNOWN => bail!(
+            "{} has no picture yet and its record names no model: give the first call's with --model MODEL",
+            r.id
+        ),
+        None => p.model.clone(),
+    };
+    let models = [model.clone()];
+    let o = generate(
+        f,
+        &Generate {
+            game: g.game,
+            theme: g.theme,
+            id: &r.id,
+            models: &models,
+            count: 1,
+            dry_run: g.dry_run,
+            yes: g.yes,
+            budget: None,
+            run: g.run,
+            api: g.api,
+            poll_ms: g.poll_ms,
+            seed: None,
+        },
+        paths,
+        service,
+    )?;
+    let mut json = o.json;
+    json["regenerate"] = json!({"id": r.id, "first": true, "model": model});
+    Ok(Outcome {
+        json,
+        text: format!(
+            "regenerate {}: it has no picture yet, so this is its first, the call gp theme element generate makes (model {model})\n{}",
+            r.id, o.text
+        ),
+        exit: o.exit,
+    })
+}
+
+/// A pose with no picture yet: its first call through the pose editor's
+/// GENERATE, on `--model` or the run's kept enhance model. Nothing is
+/// approved.
+fn pose_first(
+    g: &Regen,
+    paths: &Paths,
+    run: &Path,
+    serve: Option<&dyn PoseServe>,
+) -> Result<Outcome> {
+    // The run's kept options name the model its GENERATE sends.
+    let model = match g.model {
+        Some(m) => m.to_owned(),
+        None => crate::theme_pose_editor::enhance_args(run)
+            .map(|a| a.enhance_model)
+            .map_err(|e| {
+                anyhow!(
+                    "pose {} has no picture yet, and the run keeps no model for it ({e}): give the first call's with --model MODEL",
+                    g.id
+                )
+            })?,
+    };
+    let ratio = rw::nearest_ratio(&model, 1, 1);
+    let credits =
+        rw::credits(&model, &ratio, None, 1).map_err(|e| anyhow!("pose {}: {e}", g.id))?;
+    let mut text = format!(
+        "regenerate pose {}: it has no picture yet, so this is its first, the pose editor's GENERATE: one call on {model}, about {credits} credits and its references'\n",
+        g.id
+    );
+    let mut json = json!({
+        "dry_run": g.dry_run,
+        "pose": g.id,
+        "first": true,
+        "model": model,
+        "credits": credits,
+    });
+    if g.dry_run {
+        text.push_str("dry run: no call was made\n");
+        return Ok(Outcome {
+            json,
+            text,
+            exit: 0,
+        });
+    }
+    spend_gate(g.yes, g.person)?.confirm(
+        &text,
+        &format!("Spend about {credits} credits ({})?", dollars(credits)),
+    )?;
+    let own;
+    let serve: &dyn PoseServe = match serve {
+        Some(s) => s,
+        None => {
+            let port = crate::theme_pose_make::serve_port(&paths.home).ok_or_else(|| {
+                anyhow!("no gp serve is running for this home: a pose is made through the pose editor of the running gp serve")
+            })?;
+            own = crate::theme_pose_make::Serve {
+                port,
+                game: g.game.to_owned(),
+                theme: g.theme.to_owned(),
+            };
+            &own
+        }
+    };
+    let v = serve
+        .call(
+            "POST",
+            &format!("{}/generate", urlencode(g.id)),
+            Some(&json!({"models": [model], "origin": "generate"})),
+        )
+        .map_err(|e| anyhow!("{}: {e}", g.id))?;
+    text.push_str(
+        "the pose editor is making it: its first candidate shows there. APPROVE keeps it\n",
+    );
+    json["editor"] = v;
+    Ok(Outcome {
+        json,
+        text,
+        exit: 0,
+    })
 }
 
 fn pose_again(

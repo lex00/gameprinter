@@ -19,6 +19,7 @@ fn regen<'a>(run: &'a Path, id: &'a str, dry_run: bool) -> Regen<'a> {
         api: "http://127.0.0.1:9",
         poll_ms: 1,
         person: crate::theme_generate::Person::here(),
+        model: None,
     }
 }
 
@@ -468,4 +469,127 @@ fn a_recorded_layer_version_no_longer_there_stops_the_regenerate() {
     );
     assert!(said.try_iter().all(|l| !l.starts_with("POST")));
     assert!(element::candidates(&f.src, "barrel").is_empty());
+}
+
+/// GitHub issue 276: an element with no picture yet (its record not
+/// approved, naming no model) gets its first through regenerate, the call
+/// gp theme element generate makes, on --model; without one it says to
+/// give it. Nothing is approved.
+#[test]
+fn an_element_with_no_picture_gets_its_first_by_generates_path() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, run) = made_up(d.path());
+    let mut r = element::read(&f.src, "barrel").unwrap();
+    assert!(r.approved.is_none());
+    let Source::Prompt(pr) = &mut r.source else {
+        panic!("a prompt record")
+    };
+    pr.model = element::UNKNOWN.into();
+    element::write(&f.src, &r).unwrap();
+    let p = paths(d.path());
+    let Err(e) = regenerate(&f, &regen(&run, "barrel", true), &p, None, None) else {
+        panic!("no model, and it went on")
+    };
+    assert!(
+        e.to_string()
+            .contains("give the first call's with --model MODEL"),
+        "{e}"
+    );
+    let (client, said, _) = service_heard(vec![result(200, 200, [20, 30, 60, 90], BROWN)]);
+    let mut g = regen(&run, "barrel", false);
+    g.model = Some("seedream5.5");
+    let o = regenerate(&f, &g, &p, Some(&client), None).unwrap();
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert!(
+        o.text.starts_with("regenerate barrel: it has no picture yet, so this is its first, the call gp theme element generate makes (model seedream5.5)"),
+        "{}",
+        o.text
+    );
+    assert_eq!(o.json["regenerate"]["first"], true);
+    assert_eq!(said.try_iter().filter(|l| l.starts_with("POST")).count(), 1);
+    let all = element::candidates(&f.src, "barrel");
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].model, "seedream5.5");
+    assert!(element::read(&f.src, "barrel").unwrap().approved.is_none());
+    // Approved, a regenerate makes it again on its record's model, and
+    // refuses --model.
+    crate::theme_element_item::approve(&f, "barrel", None, true).unwrap();
+    let Err(e) = regenerate(&f, &g, &p, None, None) else {
+        panic!("--model on an approved picture went on")
+    };
+    assert!(
+        e.to_string()
+            .contains("--model is for a picture with none yet"),
+        "{e}"
+    );
+}
+
+/// GitHub issue 276: a cell of the run's sheets with no record, and a
+/// pose record with no candidate, get their first through the pose
+/// editor's GENERATE, on the run's kept enhance model or --model.
+#[test]
+fn a_pose_with_no_picture_gets_its_first_through_the_editors_generate() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, run) = made_up(d.path());
+    let p = paths(d.path());
+    fs::create_dir_all(run.join("sheets")).unwrap();
+    fs::write(
+        run.join("sheets/sheets.json"),
+        json!({"sheets": [{"cells": [{"cell": "hop-2", "pictures": [["sprite-frog-02@0"]]}]}]})
+            .to_string(),
+    )
+    .unwrap();
+    let heard = Heard(RefCell::new(Vec::new()));
+    // No model kept and none given: said.
+    let Err(e) = regenerate(&f, &regen(&run, "hop-2", true), &p, None, Some(&heard)) else {
+        panic!("no model, and it went on")
+    };
+    assert!(e.to_string().contains("--model MODEL"), "{e}");
+    let mut g = regen(&run, "hop-2", true);
+    g.model = Some("gen4_image");
+    let o = regenerate(&f, &g, &p, None, Some(&heard)).unwrap();
+    assert!(
+        o.text.starts_with("regenerate pose hop-2: it has no picture yet, so this is its first, the pose editor's GENERATE: one call on gen4_image"),
+        "{}",
+        o.text
+    );
+    assert!(heard.0.borrow().is_empty());
+    g.dry_run = false;
+    let o = regenerate(&f, &g, &p, None, Some(&heard)).unwrap();
+    assert_eq!((o.exit, &o.json["first"]), (0, &json!(true)), "{}", o.text);
+    {
+        let said = heard.0.borrow();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("POST hop-2/generate")
+                && said[0].contains("\"models\":[\"gen4_image\"]")
+                && said[0].contains("\"origin\":\"generate\""),
+            "{said:?}"
+        );
+    }
+    // A record with no candidate: the same, on the model the run keeps.
+    gp_mcp::pose::write(
+        &run,
+        &gp_mcp::pose::Record {
+            cell: "hop-2".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    fs::create_dir_all(run.join("poses")).unwrap();
+    let mut kept: Value = serde_json::to_value(
+        <crate::theme_generate::GenerateArgs as clap::FromArgMatches>::from_arg_matches(
+            &<crate::theme_generate::GenerateArgs as clap::Args>::augment_args(clap::Command::new(
+                "g",
+            ))
+            .get_matches_from(["g", "agame", "--style", "paper"]),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    kept["enhance_model"] = json!("seedream5.5");
+    fs::write(run.join("poses/enhance.json"), kept.to_string()).unwrap();
+    let o = regenerate(&f, &regen(&run, "hop-2", false), &p, None, Some(&heard)).unwrap();
+    assert_eq!(o.json["model"], "seedream5.5", "{}", o.text);
+    assert!(heard.0.borrow()[1].contains("\"models\":[\"seedream5.5\"]"));
 }

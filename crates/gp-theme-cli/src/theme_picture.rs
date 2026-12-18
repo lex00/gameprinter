@@ -25,7 +25,11 @@ pub enum PictureCmd {
     /// pose is made again through the running gp serve's pose editor on
     /// its recorded model, unlocked first when approved. A change of the
     /// model's version since the record is said. A drawn, derived or
-    /// adopted picture is refused. Nothing is approved and neither the
+    /// adopted picture is refused. A picture with none yet (an element's
+    /// record not approved and naming no model, a pose with no model,
+    /// picture or candidate, a cell of the run's sheets with no record) gets its first, by the path GENERATE takes,
+    /// on --model or the record's model (an element) or the run's kept
+    /// enhance model (a pose). Nothing is approved and neither the
     /// record nor the theme is written. --dry-run prints the call and its
     /// cost and makes none. Example: gp theme picture regenerate mosshop
     /// hilltop barrel --dry-run
@@ -53,6 +57,10 @@ pub enum PictureCmd {
         /// The theme's theme/ folder, in place of GAME/themes/THEME/theme.
         #[arg(long, value_name = "DIR")]
         theme_dir: Option<PathBuf>,
+        /// For a picture with none yet: its first call's model (default:
+        /// an element's record's, a pose's run's kept enhance model).
+        #[arg(long, value_name = "MODEL")]
+        model: Option<String>,
         /// The API's address.
         #[arg(long, default_value = crate::theme_runway::API)]
         api: String,
@@ -152,6 +160,7 @@ pub(crate) fn run(cmd: &PictureCmd, paths: &Paths) -> Result<Outcome> {
             run,
             src,
             theme_dir,
+            model,
             api,
             poll_ms,
         } => {
@@ -168,6 +177,7 @@ pub(crate) fn run(cmd: &PictureCmd, paths: &Paths) -> Result<Outcome> {
                     api,
                     poll_ms: *poll_ms,
                     person: crate::theme_generate::Person::here(),
+                    model: model.as_deref(),
                 },
                 paths,
                 None,
