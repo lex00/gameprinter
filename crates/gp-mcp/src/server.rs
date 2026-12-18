@@ -127,10 +127,8 @@ pub fn tools_for(worker: bool) -> Vec<Tool> {
 pub fn tool_result(reply: &Reply) -> CallToolResult {
     let text = serde_json::to_string_pretty(&reply.json).expect("JSON serializes");
     let mut content = vec![json!({ "type": "text", "text": text })];
-    if let Some(l) = crate::next_step::line(&reply.json) {
-        content.push(json!({ "type": "text", "text": l }));
-    }
-    // Each picture after a line that names it (GitHub issue 182).
+    // Each picture after a line that names it (GitHub issue 182), before
+    // the next step, which stays the last item (docs/mcp.md).
     for i in &reply.images {
         use base64::Engine as _;
         content.push(json!({ "type": "text", "text": i.label }));
@@ -139,6 +137,9 @@ pub fn tool_result(reply: &Reply) -> CallToolResult {
             "data": base64::engine::general_purpose::STANDARD.encode(&i.png),
             "mimeType": "image/png",
         }));
+    }
+    if let Some(l) = crate::next_step::line(&reply.json) {
+        content.push(json!({ "type": "text", "text": l }));
     }
     serde_json::from_value(json!({
         "content": content,

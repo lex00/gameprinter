@@ -208,6 +208,14 @@ impl Client {
                 "{name}'s last text item is its next step: {last}"
             );
         }
+        // A reply that says it has a picture carries it as an image.
+        if content["picture"].is_object() {
+            let items = result["content"].as_array().unwrap();
+            assert!(
+                items.iter().any(|i| i["type"] == "image"),
+                "{name}'s picture is not in its content"
+            );
+        }
         let mut summary = content.to_string();
         summary.truncate(160);
         self.transcript
@@ -447,10 +455,14 @@ fn an_agent_edits_previews_and_validates_moss_hop() {
         .fold(f64::INFINITY, f64::min);
     assert_eq!(peak, 176.0 - 64.1875, "{ys:?}");
     assert_eq!(ys.last().unwrap(), "176", "landed again by frame 120");
-    assert!(
-        p["picture"].is_null() && p["picture_note"].is_string(),
+    // With picture, the last frame as the interpreter preview draws it
+    // (GitHub issue 182): Moss Hop's whole screen.
+    assert_eq!(
+        p["picture"],
+        json!({ "frame": 120, "width": 256, "height": 240 }),
         "{p}"
     );
+    assert!(p["picture_note"].is_null(), "{p}");
     let (r, err) = c.call(
         "run_preview",
         json!({ "copy": "hop", "frames": 10, "at": [11] }),
