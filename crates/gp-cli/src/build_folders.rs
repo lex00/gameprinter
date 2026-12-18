@@ -6,7 +6,7 @@
 //! to 49 GB, beside the checkout's own and the gate's. Nothing counted
 //! them, since `gp loop clean` knows only what the loop's runner made.
 //!
-//! Three things are here:
+//! Here are:
 //!
 //! - `gp loop health`'s line on the disk ([`health`]): free space on the
 //!   home's and the checkout's volume against a floor ([`floor_bytes`],
@@ -17,10 +17,14 @@
 //!   ([`in_use`]), listed with sizes and removed with `--write`. Only a
 //!   target folder is ever removed, never a tree.
 //! - [`remove_tree_target`], which the runner calls as a worker ends.
+//! - [`old_objects`], which clears the object files later builds replaced
+//!   from the checkout's own target: gp loop clean's and the hourly
+//!   sweep's.
 //! - The runner's hold ([`runner_hold`], [`runner_hold_now`]): gp serve's
 //!   runner starts no new worker while a volume is under the floor (the
 //!   issue's point 4; serve/runner_limits.rs asks).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -368,7 +372,7 @@ pub(crate) fn health(
         )
     };
     Some(Err(format!(
-        "{}, under the floor of {} (disk_floor_gb in loop.toml, gp loop set --disk-floor). {list}. gp loop trees clean lists the target folders of worktrees nothing uses, with sizes, and --write removes them; gp loop clean clears ended workers' builds, old regenerate folders, module kits and score cache files older than a day and the worktrees of workers that ended over 6 hours ago (--gate also the gate's builds).",
+        "{}, under the floor of {} (disk_floor_gb in loop.toml, gp loop set --disk-floor). {list}. gp loop trees clean lists the target folders of worktrees nothing uses, with sizes, and --write removes them; gp loop clean clears ended workers' builds, old regenerate folders, module kits and score cache files older than a day, the worktrees of workers that ended over 6 hours ago and the object files later builds replaced in the checkout's target (--gate also the gate's builds).",
         capital(
             &low.iter()
                 .map(|(n, v)| format!("{} has {} free", named(n, v), gb(v.free)))
@@ -671,6 +675,170 @@ pub(crate) fn remove_tree_target(tree: &Path) -> Option<Size> {
     fs::remove_dir_all(&target).ok().map(|()| size)
 }
 
+/// The object files of one profile's `deps` folder that no build uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OldObjects {
+    pub(crate) deps: PathBuf,
+    pub(crate) files: usize,
+    /// What removing them frees: a file with a link that stays frees
+    /// nothing.
+    pub(crate) bytes: u64,
+}
+
+/// The profile folders under `target` that cargo builds in, each with a
+/// `.cargo-lock` and a `deps` folder: `target/debug`, a triple's
+/// (`target/TRIPLE/debug`), and those of a target folder kept inside it
+/// (`target/NAME/debug`, `target/NAME/TRIPLE/debug`). Links not followed.
+fn profiles(target: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut level = vec![target.to_path_buf()];
+    for _ in 0..3 {
+        let mut below = Vec::new();
+        for d in level.iter().flat_map(|d| folders_of(d)) {
+            if d.join(".cargo-lock").is_file() && d.join("deps").is_dir() {
+                out.push(d);
+            } else {
+                below.push(d);
+            }
+        }
+        level = below;
+    }
+    out.sort();
+    out
+}
+
+/// The object files in `deps` that a later build of the same crate
+/// replaced. An incremental build of a binary or a test leaves its objects
+/// there as `CRATE-HASH.UNIT.BUILD.rcgu.o`, one set a build (BUILD is the
+/// rustc run's), and the linked file reads its debug info from the set it
+/// was linked from. The next build writes a set under another BUILD and
+/// neither rustc nor cargo removes the one before. Kept for each
+/// CRATE-HASH is the set with the newest file, and every set whose newest
+/// file is as new: an object no edit changed is a link to the build
+/// before's, with its time. A file whose time can't be read leaves the
+/// whole folder as it is.
+fn old_object_files(deps: &Path) -> Vec<(PathBuf, fs::Metadata)> {
+    type Set = (SystemTime, Vec<(PathBuf, fs::Metadata)>);
+    let mut crates: BTreeMap<String, BTreeMap<String, Set>> = BTreeMap::new();
+    for e in fs::read_dir(deps).into_iter().flatten().flatten() {
+        let file = e.file_name().to_string_lossy().into_owned();
+        let parts: Vec<&str> = file.split('.').collect();
+        let [krate, _unit, build, "rcgu", "o"] = parts[..] else {
+            continue;
+        };
+        let Ok(m) = fs::symlink_metadata(e.path()) else {
+            return Vec::new();
+        };
+        let Ok(at) = m.modified() else {
+            return Vec::new();
+        };
+        let set = crates
+            .entry(krate.to_owned())
+            .or_default()
+            .entry(build.to_owned())
+            .or_insert((at, Vec::new()));
+        set.0 = set.0.max(at);
+        set.1.push((e.path(), m));
+    }
+    let mut out = Vec::new();
+    for sets in crates.into_values() {
+        let newest = sets.values().map(|(at, _)| *at).max();
+        out.extend(
+            sets.into_values()
+                .filter(|(at, _)| Some(*at) != newest)
+                .flat_map(|(_, files)| files),
+        );
+    }
+    out
+}
+
+/// The bytes removing all of `files` frees. Sets share the objects no edit
+/// changed as hard links, so a file counts once, and only when every link
+/// to it is among them (2026-12-17: 51 GB of old objects by their sizes
+/// held 23 GB).
+fn freed_by(files: &[(PathBuf, fs::Metadata)]) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let mut seen: BTreeMap<(u64, u64), (u64, u64, u64)> = BTreeMap::new();
+        for (_, m) in files {
+            seen.entry((m.dev(), m.ino()))
+                .or_insert((0, m.nlink(), m.len()))
+                .0 += 1;
+        }
+        seen.values()
+            .filter(|(here, links, _)| here >= links)
+            .map(|(_, _, len)| len)
+            .sum()
+    }
+    #[cfg(not(unix))]
+    {
+        files.iter().map(|(_, m)| m.len()).sum()
+    }
+}
+
+/// The old object files ([`old_object_files`]) of every profile in the
+/// checkout's own target folder, removed with `write`: gp loop clean and
+/// gp serve's hourly sweep call it. Nothing cleared that folder: on
+/// 2026-12-17 it was 102 GB, 355 old sets of two days' debug builds among
+/// it, with the disk under its floor
+/// (trouble-the-home-s-and-the-checkout-s-disk-349dd5). Each profile's
+/// cargo lock is held meanwhile, so no build starts there, and a profile
+/// a build holds is skipped. What each folder had, and those skipped with
+/// why. A target that is a link is left.
+pub(crate) fn old_objects(checkout: &Path, write: bool) -> (Vec<OldObjects>, Vec<String>) {
+    let (mut gone, mut skipped) = (Vec::new(), Vec::new());
+    let target = checkout.join("target");
+    if !fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
+        return (gone, skipped);
+    }
+    for profile in profiles(&target) {
+        let deps = profile.join("deps");
+        let held = fs::File::open(profile.join(".cargo-lock"))
+            .ok()
+            .filter(|f| f.try_lock().is_ok());
+        if held.is_none() {
+            skipped.push(format!("{}: a build holds its cargo lock", deps.display()));
+            continue;
+        }
+        let mut files = old_object_files(&deps);
+        if write {
+            files.retain(|(p, _)| fs::remove_file(p).is_ok());
+        }
+        if !files.is_empty() {
+            gone.push(OldObjects {
+                deps,
+                files: files.len(),
+                bytes: freed_by(&files),
+            });
+        }
+    }
+    (gone, skipped)
+}
+
+/// gp loop clean's lines on [`old_objects`]; None when there is nothing to
+/// say.
+pub(crate) fn old_objects_words(
+    gone: &[OldObjects],
+    skipped: &[String],
+    dry_run: bool,
+) -> Option<String> {
+    let mut lines: Vec<String> = gone
+        .iter()
+        .map(|o| {
+            format!(
+                "{} {} of old object files in {} ({} files a later build replaced)",
+                if dry_run { "Would clear" } else { "Cleared" },
+                gb(o.bytes),
+                o.deps.display(),
+                o.files
+            )
+        })
+        .collect();
+    lines.extend(skipped.iter().map(|s| format!("  skipped {s}")));
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::Command;
@@ -813,7 +981,7 @@ mod tests {
         assert_eq!(
             p,
             format!(
-                "The home's and the checkout's disk (/) has 9.0 GB free, under the floor of 50.0 GB (disk_floor_gb in loop.toml, gp loop set --disk-floor). The largest build folders gp knows: {} 0.0 GB (an agent worktree's target), {} 0.0 GB (a loop worker's build), {} 0.0 GB (the checkout's target), {} 0.0 GB (the gate's build), {} 0.0 GB (the gate's build); and 3 more. gp loop trees clean lists the target folders of worktrees nothing uses, with sizes, and --write removes them; gp loop clean clears ended workers' builds, old regenerate folders, module kits and score cache files older than a day and the worktrees of workers that ended over 6 hours ago (--gate also the gate's builds).",
+                "The home's and the checkout's disk (/) has 9.0 GB free, under the floor of 50.0 GB (disk_floor_gb in loop.toml, gp loop set --disk-floor). The largest build folders gp knows: {} 0.0 GB (an agent worktree's target), {} 0.0 GB (a loop worker's build), {} 0.0 GB (the checkout's target), {} 0.0 GB (the gate's build), {} 0.0 GB (the gate's build); and 3 more. gp loop trees clean lists the target folders of worktrees nothing uses, with sizes, and --write removes them; gp loop clean clears ended workers' builds, old regenerate folders, module kits and score cache files older than a day, the worktrees of workers that ended over 6 hours ago and the object files later builds replaced in the checkout's target (--gate also the gate's builds).",
                 d(agent_trees(&co).join("a/target")),
                 d(crate::builds::target_root(&home).join("loop-s00000000ee02")),
                 d(co.join("target")),
@@ -1167,6 +1335,127 @@ mod tests {
         let o = clean(&home, Some(&co), true, Duration::ZERO, LONG);
         assert_eq!(removed(&o), [building.join("target")]);
         assert!(building.join("a.txt").is_file());
+    }
+
+    /// Row trouble-the-home-s-and-the-checkout-s-disk-349dd5: each debug
+    /// build of the checkout left its objects beside the next build's, and
+    /// nothing cleared them. The sets a later build replaced go; the newest
+    /// set of each crate, one as new as it, and every other file stay, and
+    /// a folder a build holds isn't touched. A file counts as freed only
+    /// when its last link goes.
+    #[test]
+    fn old_objects_in_the_checkouts_target_go_and_each_crates_newest_set_stays() {
+        let t = tempfile::tempdir().unwrap();
+        let co = t.path().join("checkout");
+        let debug = co.join("target/debug");
+        let page = co.join("target/page-target/wasm32-unknown-unknown/debug");
+        let busy = co.join("target/fastdev");
+        let write = |profile: &Path, name: &str, bytes: usize, hours: u64| {
+            let p = profile.join("deps").join(name);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(profile.join(".cargo-lock"), "").unwrap();
+            fs::write(&p, vec![0u8; bytes]).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(hours * 3600))
+                .unwrap();
+            p
+        };
+        let app = "app-0123456789abcdef";
+        // Three builds of one crate. The second's unit u2 is a link to the
+        // first's, the third's to a file of its own build alone.
+        let mut old = vec![
+            write(&debug, &format!("{app}.u1.build1.rcgu.o"), 1000, 30),
+            write(&debug, &format!("{app}.u2.build1.rcgu.o"), 200, 30),
+            write(&debug, &format!("{app}.u3.build1.rcgu.o"), 50, 30),
+            write(&debug, &format!("{app}.u1.build2.rcgu.o"), 1000, 20),
+        ];
+        let deps = debug.join("deps");
+        let link = |from: &str, to: &str| {
+            let to = deps.join(format!("{app}.{to}.rcgu.o"));
+            fs::hard_link(deps.join(format!("{app}.{from}.rcgu.o")), &to).unwrap();
+            to
+        };
+        old.push(link("u2.build1", "u2.build2"));
+        let mut kept = vec![
+            write(&debug, &format!("{app}.u1.build3.rcgu.o"), 1000, 2),
+            link("u3.build1", "u3.build3"),
+            // A build that changed nothing: its set is as new as the third.
+            link("u1.build3", "u1.build4"),
+            // Another build of the crate (a test's), older: its only set.
+            write(&debug, "app-fedcba9876543210.u1.build0.rcgu.o", 70, 90),
+            // What isn't an incremental build's object.
+            write(&debug, app, 400, 90),
+            write(&debug, &format!("{app}.d"), 5, 90),
+            write(&debug, &format!("lib{app}.rlib"), 5, 90),
+            write(
+                &debug,
+                &format!("{app}.app.5ea6b532528bcc05-cgu.06.rcgu.o"),
+                5,
+                90,
+            ),
+        ];
+        // A target folder inside the target, for another triple.
+        let paged = write(&page, "page-00.u1.build1.rcgu.o", 30, 9);
+        kept.push(write(&page, "page-00.u1.build2.rcgu.o", 30, 1));
+        // A profile a build holds now.
+        kept.push(write(&busy, "app-11.u1.build1.rcgu.o", 10, 9));
+        kept.push(write(&busy, "app-11.u1.build2.rcgu.o", 10, 1));
+        let held = fs::File::open(busy.join(".cargo-lock")).unwrap();
+        held.lock().unwrap();
+        old.push(paged.clone());
+
+        // u1 of two builds, and u2 once; u3 has a link that stays.
+        let freed = if cfg!(unix) { 2200 } else { 2450 };
+        let want = vec![
+            OldObjects {
+                deps: deps.clone(),
+                files: 5,
+                bytes: freed,
+            },
+            OldObjects {
+                deps: page.join("deps"),
+                files: 1,
+                bytes: 30,
+            },
+        ];
+        let skip = vec![format!(
+            "{}: a build holds its cargo lock",
+            busy.join("deps").display()
+        )];
+        // Listed, and nothing removed.
+        assert_eq!(old_objects(&co, false), (want.clone(), skip.clone()));
+        assert!(old.iter().chain(&kept).all(|p| p.is_file()));
+        assert_eq!(
+            old_objects_words(&want[1..], &skip, true).unwrap(),
+            format!(
+                "Would clear 0.0 GB of old object files in {} (1 files a later build replaced)\n  skipped {}",
+                page.join("deps").display(),
+                skip[0]
+            )
+        );
+        // Removed, and nothing more to remove.
+        assert_eq!(old_objects(&co, true), (want, skip.clone()));
+        for p in &old {
+            assert!(!p.exists(), "{}", p.display());
+        }
+        for p in &kept {
+            assert!(p.is_file(), "{}", p.display());
+        }
+        assert_eq!(old_objects(&co, true), (Vec::new(), skip));
+        // The build over, its old set goes too.
+        drop(held);
+        let (gone, skipped) = old_objects(&co, true);
+        assert_eq!((gone.len(), gone[0].bytes), (1, 10));
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert_eq!(old_objects_words(&[], &[], false), None);
+        // No target folder: nothing to say.
+        assert_eq!(
+            old_objects(&t.path().join("none"), true),
+            (Vec::new(), Vec::new())
+        );
     }
 
     /// GitHub issue 120: as a loop worker ends, the target folder inside

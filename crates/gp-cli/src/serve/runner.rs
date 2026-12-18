@@ -406,7 +406,8 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
     // The build folders of workers that ended while no gp serve ran.
     {
         let home = ctx.paths.home.clone();
-        let repos = vec![ctx.games.clone(), tools_checkout(&ctx.repo)];
+        let checkout = tools_checkout(&ctx.repo);
+        let repos = vec![ctx.games.clone(), checkout.clone()];
         std::thread::spawn(move || {
             for p in crate::builds::ended_loop_builds(&home, &running_ids()) {
                 let _ = fs::remove_dir_all(p);
@@ -420,6 +421,12 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
                 if Instant::now() >= caches_at {
                     caches_at = Instant::now() + Duration::from_secs(60 * 60);
                     crate::builds::clear_old_caches(&home, gate.as_deref());
+                    // And the checkout's own target the object files later
+                    // builds replaced; a home in the temp folder has no
+                    // checkout of its own.
+                    if crate::trouble::live_home(&home) {
+                        crate::build_folders::old_objects(&checkout, true);
+                    }
                 }
                 // Ended workers' trees, a few a pass with their patch
                 // files kept first (GitHub issue 85): in this thread and
