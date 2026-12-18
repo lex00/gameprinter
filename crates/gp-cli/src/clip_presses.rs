@@ -199,7 +199,7 @@ pub(crate) fn run(
 
 /// The input from power-on split at `start`: the presses to it and the
 /// clip's own.
-fn split(log: &InputLog, start: usize) -> Result<(Presses, Presses)> {
+pub(crate) fn split(log: &InputLog, start: usize) -> Result<(Presses, Presses)> {
     if start > log.frames.len() {
         bail!(
             "the clip starts at frame {start}, past its input's {} frames",
@@ -261,7 +261,7 @@ fn toml_str(s: &str) -> String {
 }
 
 /// The plan's text with its `[corpus]` table's `recipes` set to `hash`.
-fn with_recipes(text: &str, hash: &str) -> Result<String> {
+pub(crate) fn with_recipes(text: &str, hash: &str) -> Result<String> {
     let mut out = String::with_capacity(text.len());
     let mut table = "";
     let mut done = false;

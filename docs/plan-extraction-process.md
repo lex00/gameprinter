@@ -99,7 +99,7 @@ A clip set is good if it fails every wrong model. Mutating the real Moss Hop mod
 
 The measure is how many of each kind some clip catches, and which code branch the uncaught ones live in. An uncaught mutant points at a hole in coverage.
 
-`gp model mutants DIR` writes the mutants for any model, and `gp capture prune RUN --mutants FILE` scores them and prints the measure: by kind, the uncaught with the model path each changes, each clip's catches and the ones only it makes, and the smallest set of clips by greedy cover that catches every mutant some clip catches (docs/benchmarks.md, "The mutant measure"). On a clip the model plays exactly, a mutant's run stops at its first split, with the original's side from the clip's tape, so the emulator doesn't run.
+`gp model mutants DIR` writes the mutants for any model, and `gp capture prune RUN --mutants FILE` scores them on the run's corpus (or one of its sets, `--set`) and prints the measure: by kind, the uncaught with the model path each changes, and the smallest set of clips by greedy cover that catches every mutant some clip catches; each clip's catches are in the prune's file (docs/capture.md, "Capture runs"; docs/benchmarks.md, "The mutant measure"). On a clip the model plays exactly, a mutant's run stops at its first split, with the original's side from the clip's tape, so the emulator doesn't run.
 
 On Donkey Kong JU's corpus this catches the same mutants on the same clips as scoring each clip in full, about 9 times faster (docs/benchmarks.md has the check).
 

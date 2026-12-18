@@ -14,6 +14,7 @@
 pub(crate) mod carry;
 pub(crate) mod dense;
 pub(crate) mod run;
+pub(crate) mod runs;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -101,6 +102,31 @@ pub enum CaptureCmd {
     /// Make every clip again from the ROM and check every curve hash:
     /// `gp corpus verify GAME --run RUN`. Exits 1 on any difference.
     Verify(run::ScoreArgs),
+    /// Start the run's stage loop: its background queue turned on in the
+    /// running `gp serve` (`gp capture background RUN --start`).
+    Start(runs::StartArgs),
+    /// Follow the run's events as they come from the running `gp serve`,
+    /// one JSON object a line, then list the run's sets and prunes.
+    Watch(runs::WatchArgs),
+    /// Grid clips: from each of the game's clip starts, nothing pressed and
+    /// each play button alone held for --hold frames, written as the run's
+    /// set `grid` ($GP_HOME/work/capture/RUN/grid, a folder `gp corpus
+    /// score` reads as the game). The game's own folder is unchanged.
+    Grid(runs::GridArgs),
+    /// Seeded presses from the game's clip starts, written as the run's
+    /// set `generate-SEED`. The same seed gives the same clips.
+    Generate(runs::GenerateArgs),
+    /// Code-steered clips: `gp explore`'s search toward routines no start
+    /// ran (or --target), the kept clips written as the run's set
+    /// `steer-SEED`.
+    Steer(runs::SteerArgs),
+    /// Score each mutant of a mutants file (`gp model mutants`) on a set of
+    /// the run (or the game's own corpus): which clips catch which
+    /// mutants, by kind, the uncaught ones, and the fewest clips that catch
+    /// every mutant some clip catches. Kept as
+    /// $GP_HOME/work/capture/RUN/prune-SET.json for `gp capture dense
+    /// --pick`.
+    Prune(runs::PruneArgs),
 }
 
 pub fn run(cmd: &CaptureCmd, paths: &Paths) -> Result<Outcome> {
@@ -137,6 +163,12 @@ pub fn run(cmd: &CaptureCmd, paths: &Paths) -> Result<Outcome> {
             let game = run::game_of(paths, &score.games, &score.run)?;
             run::corpus_score(paths, &game, &score.run, score, Some(reuse.clone()), true)
         }
+        CaptureCmd::Start(a) => runs::start(paths, a),
+        CaptureCmd::Watch(a) => runs::watch(paths, a),
+        CaptureCmd::Grid(a) => runs::grid(paths, a),
+        CaptureCmd::Generate(a) => runs::generate(paths, a),
+        CaptureCmd::Steer(a) => runs::steer(paths, a),
+        CaptureCmd::Prune(a) => runs::prune(paths, a),
         CaptureCmd::Verify(a) => {
             let game = run::game_of(paths, &a.games, &a.run)?;
             run::corpus_verify(paths, &game, a)

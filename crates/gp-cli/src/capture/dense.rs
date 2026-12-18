@@ -23,9 +23,12 @@
 //! read a capture run, so its starts are the starts of the game's clips
 //! and its pool is the game's clips; and it writes a clip set into a
 //! folder (`--into`) where the old one wrote a scratch capture run. The
-//! recording windows (`tas`), `--pick`, `--write-set` and `--repick` read
-//! a capture run's recordings and its prune, so they wait for wave 7 and
-//! are refused in words.
+//! recording windows (`tas`) read a capture run's recordings, which a
+//! game's package doesn't hold, so they are left out in words. `--pick`
+//! reads a prune (`gp capture prune`, crate::capture::runs) and picks by
+//! the mutants its clips catch instead of searching, `--write-set` adds
+//! the picked clips to a corpus plan, and `--repick` picks again over
+//! every prune a run keeps.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -78,15 +81,21 @@ pub struct DenseArgs {
     /// back: a game's package holds no recordings).
     #[arg(long)]
     pub no_tas: bool,
-    /// Pick the set from a `gp capture prune --json --mutants` instead of
-    /// searching. Needs a capture run's prune: wave 7.
+    /// Pick the set from a prune (`gp capture prune`'s
+    /// prune-SET.json, or its --json output) instead of searching: the
+    /// fewest of its clips, at most --keep, that catch every mutant some
+    /// clip catches, a clip's price its frames.
     #[arg(long)]
     pub pick: Option<PathBuf>,
-    /// With `--pick`: write the picked dense clips into a corpus's clip
-    /// set. Wave 7.
+    /// With `--pick`: add the picked clips to the corpus plan in DIR (a
+    /// game's folder), their start and presses files copied into its
+    /// inputs/ and its recipe-set hash made again. A clip DIR has already
+    /// is refused and nothing is written.
     #[arg(long, value_name = "DIR", requires = "pick")]
     pub write_set: Option<PathBuf>,
-    /// Pick again in a capture run itself. Wave 7.
+    /// Pick again in a capture run itself: over every prune the run keeps
+    /// ($GP_HOME/work/capture/RUN/prune-*.json; RUN is this folder's name),
+    /// the picked clips written to the run's picked.json.
     #[arg(long, conflicts_with_all = ["pick", "into", "no_search", "no_tas"])]
     pub repick: bool,
 }
@@ -465,10 +474,11 @@ struct Recipe {
 }
 
 pub(crate) fn cli(paths: &gp_evidence::Paths, o: &DenseArgs) -> anyhow::Result<crate::Outcome> {
-    if o.pick.is_some() || o.repick {
-        anyhow::bail!(
-            "--pick and --repick read a capture run's prune and its mutants, which gameprinter doesn't have until the capture runs come back (wave 7 of the port)"
-        );
+    if let Some(file) = &o.pick {
+        return pick(file, o);
+    }
+    if o.repick {
+        return repick(paths, o);
     }
     anyhow::ensure!(
         (1..=o.max_frames).contains(&o.min_frames),
@@ -692,4 +702,95 @@ pub(crate) fn cli(paths: &gp_evidence::Paths, o: &DenseArgs) -> anyhow::Result<c
     ]
     .join("\n");
     Ok(crate::Outcome::ok(report, text))
+}
+
+/// `--pick FILE [--write-set DIR]`: the prune's fewest clips that catch
+/// what its clips catch, at most `--keep`.
+fn pick(file: &std::path::Path, o: &DenseArgs) -> anyhow::Result<crate::Outcome> {
+    let v: Json = serde_json::from_slice(
+        &fs::read(file).with_context(|| format!("reading {}", file.display()))?,
+    )
+    .with_context(|| format!("{} isn't a prune's JSON", file.display()))?;
+    let catches = super::runs::prune_catches(&v, None);
+    anyhow::ensure!(
+        !catches.is_empty(),
+        "{} names no clips: is it gp capture prune's?",
+        file.display()
+    );
+    let picked = super::runs::cover(&catches, o.keep);
+    let caught: BTreeSet<&String> = picked.iter().flat_map(|id| &catches[id].1).collect();
+    let frames: u64 = picked.iter().map(|id| catches[id].0).sum();
+    let mut j = json!({"prune": file, "set": v["set"], "picked": picked, "frames": frames, "caught": caught.len()});
+    let mut text = vec![format!(
+        "picked {} of {} clips ({frames} frames) that catch {} mutants: {}",
+        picked.len(),
+        catches.len(),
+        caught.len(),
+        picked.join(", ")
+    )];
+    if let Some(dir) = &o.write_set {
+        let from = std::path::PathBuf::from(
+            v["dir"]
+                .as_str()
+                .context("the prune names no set folder (its dir)")?,
+        );
+        let hash = super::runs::add_to_plan(&from, &picked, dir)?;
+        text.push(format!(
+            "added them to {}'s corpus plan; recipes = {hash}",
+            dir.display()
+        ));
+        j["written"] = json!({"dir": dir, "recipes": hash});
+    }
+    Ok(crate::Outcome::ok(j, text.join("\n")))
+}
+
+/// `--repick`: picks again over every prune the run keeps, each clip as
+/// SET/ID, into the run's picked.json.
+fn repick(paths: &gp_evidence::Paths, o: &DenseArgs) -> anyhow::Result<crate::Outcome> {
+    let run = o
+        .run
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dir = super::runs::run_dir(paths, &run);
+    let mut catches = BTreeMap::new();
+    let mut prunes = Vec::new();
+    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+        .map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).collect())
+        .unwrap_or_default();
+    files.sort();
+    for f in files {
+        let Some(name) = f.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        let Some(set) = name
+            .strip_prefix("prune-")
+            .and_then(|n| n.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        let v: Json = serde_json::from_slice(&fs::read(&f)?)?;
+        catches.extend(super::runs::prune_catches(&v, Some(set)));
+        prunes.push(set.to_owned());
+    }
+    anyhow::ensure!(
+        !prunes.is_empty(),
+        "run {run} keeps no prune in {}: run gp capture prune {run} --mutants FILE first",
+        dir.display()
+    );
+    let picked = super::runs::cover(&catches, o.keep);
+    let frames: u64 = picked.iter().map(|id| catches[id].0).sum();
+    let j = json!({"run": run, "prunes": prunes, "picked": picked, "frames": frames});
+    fs::write(dir.join("picked.json"), serde_json::to_vec_pretty(&j)?)?;
+    Ok(crate::Outcome::ok(
+        j,
+        format!(
+            "{run}: picked {} of {} clips over {} prunes ({frames} frames): {}; written to {}",
+            picked.len(),
+            catches.len(),
+            prunes.len(),
+            picked.join(", "),
+            dir.join("picked.json").display()
+        ),
+    ))
 }
