@@ -1014,6 +1014,15 @@ pub fn pose_original(run: &Path, cell: &str, ctx: Option<&BankCtx>) -> Result<Pa
 
 /// The options the run's last enhance run kept (`RUN/poses/enhance.json`).
 pub fn enhance_args(run: &Path) -> Result<crate::theme_generate::GenerateArgs, String> {
+    let home = gp_evidence::Paths::from_env().ok().map(|p| p.home);
+    enhance_args_in(run, home.as_deref())
+}
+
+/// [`enhance_args`] with `home` the folder a source's `$GP_HOME` names.
+pub(crate) fn enhance_args_in(
+    run: &Path,
+    home: Option<&Path>,
+) -> Result<crate::theme_generate::GenerateArgs, String> {
     let f = crate::theme_generate::enhance_args_path(run);
     let t = fs::read_to_string(&f).map_err(|_| {
         format!(
@@ -1025,11 +1034,10 @@ pub fn enhance_args(run: &Path) -> Result<crate::theme_generate::GenerateArgs, S
     let a: crate::theme_generate::GenerateArgs =
         serde_json::from_str(&t).map_err(|e| format!("{}: {e}", f.display()))?;
     // A theme source's options name their paths from the source (GitHub
-    // issue 276); one written before names them whole, and is read as is.
+    // issue 276) and the home's as `$GP_HOME/REST`; one written before
+    // names them whole, and is read as is.
     let a = match crate::theme_generate::args_source(&f) {
-        Some(src) => {
-            crate::theme_generate::args_paths(a, &|p| crate::theme_generate::from_base(&src, p))
-        }
+        Some(src) => crate::theme_generate::source_args_read(a, &src, home),
         None => a,
     };
     Ok(crate::theme_generate::in_linked_folders(run, a))

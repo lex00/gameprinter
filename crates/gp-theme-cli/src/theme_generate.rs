@@ -459,7 +459,13 @@ pub(crate) fn in_linked_folders(run: &Path, mut a: GenerateArgs) -> GenerateArgs
 
 /// The options the run folder's last enhance run was made with, its
 /// paths made whole, so gp serve can make one pose again from anywhere.
-fn keep_enhance_args(a: &GenerateArgs, tdir: &Path, run: &Path, sheets: &Path) -> Result<()> {
+fn keep_enhance_args(
+    a: &GenerateArgs,
+    tdir: &Path,
+    run: &Path,
+    sheets: &Path,
+    home: &Path,
+) -> Result<()> {
     let whole = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
     let mut k = a.clone();
     k.game = whole(tdir);
@@ -475,13 +481,40 @@ fn keep_enhance_args(a: &GenerateArgs, tdir: &Path, run: &Path, sheets: &Path) -
         fs::create_dir_all(d)?;
     }
     // In a theme's source the paths are written from the source, so the
-    // file holds no one machine's folders (GitHub issue 276).
+    // file holds no one machine's folders (GitHub issue 276); a path in
+    // the home is written `$GP_HOME/REST`.
     if let Some(src) = args_source(&f) {
-        let src = whole(&src);
-        k = args_paths(k, &|p| relative_to(&src, &whole(p)));
+        k = source_args_written(k, &whole(&src), &whole(home));
     }
     fs::write(&f, serde_json::to_string_pretty(&k)?)?;
     Ok(())
+}
+
+/// The token a source's kept options write for the home, read back as
+/// this machine's `$GP_HOME`.
+pub(crate) const HOME_TOKEN: &str = "$GP_HOME";
+
+/// Options with whole paths as a theme source `src` keeps them: a path in
+/// `home` as `$GP_HOME/REST`, any other from the source.
+pub(crate) fn source_args_written(a: GenerateArgs, src: &Path, home: &Path) -> GenerateArgs {
+    let whole = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    args_paths(a, &|p| {
+        let p = whole(p);
+        match p.strip_prefix(home) {
+            Ok(rest) => Path::new(HOME_TOKEN).join(rest),
+            Err(_) => relative_to(src, &p),
+        }
+    })
+}
+
+/// A theme source's kept options with their paths made whole: a
+/// `$GP_HOME/REST` in `home`, a relative one from `src` (its `../` too),
+/// a whole one as it is. With no home a `$GP_HOME` path stays as written.
+pub(crate) fn source_args_read(a: GenerateArgs, src: &Path, home: Option<&Path>) -> GenerateArgs {
+    args_paths(a, &|p| match p.strip_prefix(HOME_TOKEN) {
+        Ok(rest) => home.map_or_else(|| p.to_owned(), |h| h.join(rest)),
+        Err(_) => from_base(src, p),
+    })
 }
 
 /// The theme's source folder an enhance run's kept options are in
@@ -4947,7 +4980,7 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
     drop(spend_gate(a.yes, Person::here())?);
     let key = rw::load_key(&paths.home)?;
     if a.enhance && !a.leave_args {
-        keep_enhance_args(a, &tdir, &run, &sheets)?;
+        keep_enhance_args(a, &tdir, &run, &sheets, &paths.home)?;
     }
     let client = Client::new(&a.api, key);
     let res = paid_run(
@@ -8648,41 +8681,68 @@ mod tests {
     }
 
     /// GitHub issue 276: the options a theme's source keeps
-    /// (THEME-src/pose-run/poses/enhance.json) name their paths from the
-    /// source, with no machine's folders in them; a home's run keeps them
-    /// whole.
+    /// (THEME-src/pose-run/poses/enhance.json) name a path in the home as
+    /// `$GP_HOME/REST` and one in the games checkout from the source, with
+    /// no machine's folders in them; a home's run keeps them whole.
     #[test]
     fn a_sources_enhance_options_are_written_from_the_source() {
         let d = tempfile::tempdir().unwrap();
         let (run, home, a) = source_args(d.path());
-        keep_enhance_args(&a, &a.game, &run, &home.join("sheets")).unwrap();
+        let gp_home = fs::canonicalize(d.path()).unwrap().join("home");
+        keep_enhance_args(&a, &a.game, &run, &home.join("sheets"), &gp_home).unwrap();
         let f = run.join("poses/enhance.json");
         let text = fs::read_to_string(&f).unwrap();
         let top = fs::canonicalize(d.path()).unwrap();
         assert!(!text.contains(&*top.to_string_lossy()), "{text}");
+        assert!(!text.contains("../home"), "{text}");
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["game"], "../..");
         assert_eq!(v["theme"], "../alook");
         assert_eq!(v["run"], "./pose-run");
-        assert_eq!(
-            v["sheets"],
-            "../../../../home/work/theme-runs/agame/alook/sheets"
-        );
+        assert_eq!(v["sheets"], "$GP_HOME/work/theme-runs/agame/alook/sheets");
         assert_eq!(v["face"], json!(["face=./face.png", "orig=piece:hero"]));
-        // Read back whole, from where the source is.
-        let back = crate::theme_pose_editor::enhance_args(&run).unwrap();
+        // Read back whole, from where the source is and the home.
+        let back = crate::theme_pose_editor::enhance_args_in(&run, Some(&gp_home)).unwrap();
         assert_eq!(back.game, a.game);
         assert_eq!(back.theme, a.theme);
         assert_eq!(back.run.as_deref(), Some(run.as_path()));
         assert_eq!(back.sheets, Some(home.join("sheets")));
         assert_eq!(back.face, a.face);
+        // Another home reads its own.
+        let other = Path::new("/elsewhere/gp");
+        let back = crate::theme_pose_editor::enhance_args_in(&run, Some(other)).unwrap();
+        assert_eq!(
+            back.sheets,
+            Some(other.join("work/theme-runs/agame/alook/sheets"))
+        );
 
         // A run in the home keeps them whole, as before.
-        keep_enhance_args(&a, &a.game, &home, &home.join("sheets")).unwrap();
+        keep_enhance_args(&a, &a.game, &home, &home.join("sheets"), &gp_home).unwrap();
         let v: Value =
             serde_json::from_str(&fs::read_to_string(home.join("poses/enhance.json")).unwrap())
                 .unwrap();
         assert_eq!(v["game"], json!(a.game));
+    }
+
+    /// GitHub issue 276: a source's options written with `../` chains into
+    /// the home (as gp wrote them for a day) are read from the source.
+    #[test]
+    fn a_sources_enhance_options_with_parent_chains_are_read_from_the_source() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, home, a) = source_args(d.path());
+        let mut v = serde_json::to_value(&a).unwrap();
+        v["game"] = json!("../..");
+        v["theme"] = json!("../alook");
+        v["run"] = json!("./pose-run");
+        v["sheets"] = json!("../../../../home/work/theme-runs/agame/alook/sheets");
+        v["face"] = json!(["face=./face.png", "orig=piece:hero"]);
+        fs::write(run.join("poses/enhance.json"), v.to_string()).unwrap();
+        let back = crate::theme_pose_editor::enhance_args_in(&run, Some(Path::new("/x"))).unwrap();
+        assert_eq!(back.game, a.game);
+        assert_eq!(back.theme, a.theme);
+        assert_eq!(back.run.as_deref(), Some(run.as_path()));
+        assert_eq!(back.sheets, Some(home.join("sheets")));
+        assert_eq!(back.face, a.face);
     }
 
     /// GitHub issue 276: a source's options written before, with whole
@@ -8698,7 +8758,7 @@ mod tests {
             serde_json::to_string_pretty(&a).unwrap(),
         )
         .unwrap();
-        let back = crate::theme_pose_editor::enhance_args(&run).unwrap();
+        let back = crate::theme_pose_editor::enhance_args_in(&run, Some(Path::new("/x"))).unwrap();
         assert_eq!(back.game, a.game);
         assert_eq!(back.theme, a.theme);
         assert_eq!(back.run, Some(home.clone()));

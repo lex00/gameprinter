@@ -531,7 +531,10 @@ pub enum ThemeCmd {
     /// record as a picture of its draws alone, and the sheets' plan with
     /// only its sheets (GitHub issue 206). The record files are the poses'
     /// records and candidates, the elements' records and candidates and
-    /// the ledgers in GAME/themes/THEME and GAME/themes/THEME-src. Without
+    /// the ledgers in GAME/themes/THEME and GAME/themes/THEME-src. The
+    /// source's kept enhance options (pose-run/poses/enhance.json) are
+    /// written with a path in the home as $GP_HOME/REST and the rest from
+    /// the source (GitHub issue 276). Without
     /// --write it lists what it would change and writes nothing. A file
     /// with a record of a kind or version this gp does not read is named
     /// with it and left as it is, and the exit is 1.

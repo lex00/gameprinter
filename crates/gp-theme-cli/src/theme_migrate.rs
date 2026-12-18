@@ -116,7 +116,7 @@ fn shown(p: &Path, base: &Path) -> String {
     p.strip_prefix(base).unwrap_or(p).display().to_string()
 }
 
-pub fn migrate(a: &MigrateArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> {
+pub fn migrate(a: &MigrateArgs, paths: &gp_evidence::Paths) -> Result<Outcome> {
     let games = games(a.games.as_deref())?;
     let dirs = theme_dirs(&games.join(&a.game), &a.theme)?;
     let files = record_files(&dirs);
@@ -199,6 +199,25 @@ pub fn migrate(a: &MigrateArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> 
             "picture": picture.is_some(),
         }));
     }
+    // The source's kept enhance options name the home as `$GP_HOME` and
+    // the rest from the source (GitHub issue 276).
+    for d in &dirs {
+        match enhance_options(d, &paths.home) {
+            None => {}
+            Some(Err(why)) => refused.push(json!({"file": shown(d, &games), "why": why})),
+            Some(Ok((f, now))) => {
+                if a.write {
+                    gp_mcp::whole::write(&f, now)?;
+                }
+                changed.push(json!({
+                    "file": shown(&f, &games),
+                    "kind": "enhance options",
+                    "options": true,
+                    "picture": false,
+                }));
+            }
+        }
+    }
     // A cell of the sheets with no record of its own becomes a picture
     // with only its draws, and the sheets' plan keeps only the sheets.
     let mut added: Vec<String> = Vec::new();
@@ -255,7 +274,9 @@ pub fn migrate(a: &MigrateArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> 
         refused.len()
     );
     for c in &changed {
-        let what = if c["picture"] == true {
+        let what = if c["options"] == true {
+            "names the home as $GP_HOME and the rest from the source".to_owned()
+        } else if c["picture"] == true {
             format!(
                 "becomes the picture record, `format = \"{}\"`",
                 c["to"].as_str().unwrap_or_default()
@@ -317,6 +338,30 @@ pub fn migrate(a: &MigrateArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> 
         text: text.trim_end().to_owned(),
         exit: u8::from(!refused.is_empty()),
     })
+}
+
+/// The source folder `dir`'s kept enhance options
+/// (pose-run/poses/enhance.json) as gp writes them now, when they differ
+/// from the file: whole paths or `../` chains into the home become
+/// `$GP_HOME/REST`. None when `dir` is no source, has no such file or it
+/// is in the form already.
+fn enhance_options(dir: &Path, home: &Path) -> Option<Result<(PathBuf, String), String>> {
+    use crate::theme_generate as g;
+    let f = g::enhance_args_path(&dir.join("pose-run"));
+    let src = g::args_source(&f)?;
+    let was = fs::read_to_string(&f).ok()?;
+    let a: g::GenerateArgs = match serde_json::from_str(&was) {
+        Ok(a) => a,
+        Err(e) => return Some(Err(format!("pose-run/poses/enhance.json: {e}"))),
+    };
+    let whole = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    let (src, home) = (whole(&src), whole(home));
+    let a = g::source_args_read(a, &src, Some(&home));
+    let now = match serde_json::to_string_pretty(&g::source_args_written(a, &src, &home)) {
+        Ok(t) => t,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    (now != was).then_some(Ok((f, now)))
 }
 
 /// A version 2 pose record's text with the plan's `draws` for its cell
@@ -542,6 +587,63 @@ mod tests {
             &crate::test_paths(games),
         )
         .unwrap()
+    }
+
+    /// GitHub issue 276: a source's kept enhance options with whole paths
+    /// are listed on a dry run and, with --write, written with the home as
+    /// `$GP_HOME` and the game from the source; then nothing is left.
+    #[test]
+    fn a_sources_enhance_options_are_written_in_the_home_form() {
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            a: crate::theme_generate::GenerateArgs,
+        }
+        let d = checkout();
+        let top = fs::canonicalize(d.path()).unwrap();
+        let home = top.join("home");
+        let sheets = home.join("work/theme-runs/hop/moss/sheets");
+        fs::create_dir_all(&sheets).unwrap();
+        let game = top.join("hop");
+        let mut a = <Cli as clap::Parser>::parse_from([
+            "gp",
+            game.to_str().unwrap(),
+            "--style",
+            "paper",
+            "--enhance",
+        ])
+        .a;
+        a.sheets = Some(sheets.clone());
+        let f = game.join("themes/moss-src/pose-run/poses/enhance.json");
+        let was = serde_json::to_string_pretty(&a).unwrap();
+        fs::write(&f, &was).unwrap();
+        let paths = crate::test_paths(&home);
+
+        let dry = migrate(&args(d.path(), false), &paths).unwrap();
+        assert!(
+            dry.text.contains(
+                "would change hop/themes/moss-src/pose-run/poses/enhance.json: names the home"
+            ),
+            "{}",
+            dry.text
+        );
+        assert_eq!(fs::read_to_string(&f).unwrap(), was);
+
+        let out = migrate(&args(d.path(), true), &paths).unwrap();
+        assert_eq!(out.exit, 0, "{}", out.text);
+        let v: Value = serde_json::from_str(&fs::read_to_string(&f).unwrap()).unwrap();
+        assert_eq!(v["sheets"], "$GP_HOME/work/theme-runs/hop/moss/sheets");
+        assert_eq!(v["game"], "../..");
+        let back = crate::theme_pose_editor::enhance_args_in(
+            &game.join("themes/moss-src/pose-run"),
+            Some(&home),
+        )
+        .unwrap();
+        assert_eq!(back.sheets, Some(sheets));
+        assert_eq!(back.game, game);
+
+        let again = migrate(&args(d.path(), false), &paths).unwrap();
+        assert!(!again.text.contains("enhance.json"), "{}", again.text);
     }
 
     #[test]
