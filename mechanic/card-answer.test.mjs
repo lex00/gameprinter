@@ -189,10 +189,16 @@ test("the screen page answers a card in one place, with the body card-answer.js 
   const css = readFileSync(new URL("./screen.css", import.meta.url), "utf8");
   assert.ok(!css.includes("ask-words-send"), "screen.css styles no such button");
   // One request answers a card, made by answerBody, in sendAnswer; every
-  // control and YES TO ALL go through it.
+  // control and YES TO ALL go through it. The one other request to the
+  // route is a question's LATER and its way back (putOff, issue 210),
+  // which sends only `later` or `now` and never a card's words.
   const posts = page.split("/api/asks/${").length - 1;
   const made = page.split("JSON.stringify(answerBody(").length - 1;
-  assert.ok(posts === 1 && made === 1, `${made} of ${posts} card answers go through answerBody`);
+  assert.ok(posts === 2 && made === 1, `${made} of ${posts - 1} card answers go through answerBody`);
+  const putOff = page.slice(page.indexOf("async function putOff("), page.indexOf("function laterButton("));
+  assert.ok(putOff.includes("/api/asks/${") && putOff.includes("body: JSON.stringify({ answer }),"), "putOff posts only its answer");
+  const offs = [...page.matchAll(/putOff\(a, "([a-z_]+)"\)/g)].map((m) => m[1]).sort();
+  assert.deepEqual(offs, ["later", "now"], "putOff sends only later and now");
   assert.ok(page.split("sendAnswer(").length - 1 >= 6, "the card's controls call sendAnswer");
   // The state a redraw must keep lives outside the cards' elements.
   for (const kept of ["asksWording", "askWords", "askDuplicate", "asksOpen", "asksSending"]) assert.ok(page.includes(`const ${kept} = new `), `${kept} is kept across redraws`);

@@ -4017,9 +4017,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = paths(d.path());
         let clip = json!({"n": 1, "from": 10, "to": 40, "look": "game"});
+        // A clip in a theme's look: no confirm row, whose question words
+        // come from its line (row_asks::words_of), so it has none.
+        let in_theme = json!({"n": 1, "from": 10, "to": 40, "look": "night"});
         let bare = RowChange {
             status: Some("asking you"),
-            clip: Some(&clip),
+            clip: Some(&in_theme),
             measure_needed: Some("the person's yes on the look"),
             ..RowChange::blank()
         };
@@ -4028,6 +4031,10 @@ mod tests {
         };
         assert!(format!("{e}").contains("--plain"), "{e}");
         assert!(read_queue(&queue_file(&p, "test-hop").unwrap()).is_empty());
+        let bare = RowChange {
+            clip: Some(&clip),
+            ..bare
+        };
         let work = RowChange {
             plain: Some("Should the clip start at frame 40?"),
             ..bare
