@@ -2,6 +2,12 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.20
+
+Two fixes found walking the pages of 0.1.19, so this release holds the whole of the two epics (issues 170 and 275) with them.
+
+The screen page's report of what it shows is no longer refused now and then: two reports at once shared one temp file, and the second got a 400. The page check plays the touch pad on a game with its own pictures when no ROM is there, in the check that needs no ROM. The version stamp's commit after a release has a short subject, so `just release` ends by itself.
+
 ## gp 0.1.19
 
 This release holds the two epics of the 2026-12-05 review (issues 170 and 275): how gp runs, a theme's records, the agent's path and sharing.
