@@ -32,7 +32,6 @@
 //! A line holds no picture; its `patch` is a path in the home, which a
 //! copy for a repo leaves out.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
@@ -128,15 +127,8 @@ pub(crate) fn read(run: &Path) -> Vec<Verdict> {
 
 /// Adds a verdict at the end of the file, made when it is not there.
 pub(crate) fn append(run: &Path, v: &Verdict) -> Result<()> {
-    std::fs::create_dir_all(run).with_context(|| format!("making {}", run.display()))?;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path(run))
-        .with_context(|| format!("opening {}", path(run).display()))?;
-    writeln!(f, "{}", serde_json::to_string(v)?)
-        .with_context(|| format!("writing {}", path(run).display()))?;
-    Ok(())
+    gp_evidence::jsonl::append_value(&path(run), v)
+        .with_context(|| format!("writing {}", path(run).display()))
 }
 
 /// What a press on the pending page approves, checked against the run as
@@ -794,6 +786,7 @@ fn approved_line(cell: &str, sha: &str, round: u32, words: Option<&str>) -> Verd
 mod tests {
     use super::*;
     use crate::theme_pending::tests::{made, record};
+    use std::io::Write as _;
 
     /// A line is written whole and read back; a line that can't be read
     /// is passed over.

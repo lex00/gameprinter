@@ -337,20 +337,13 @@ pub(crate) fn last_published(home: &Path) -> Option<String> {
 }
 
 fn append_log(home: &Path, commit: &str, replaced: Option<&str>, branch: Option<&str>) {
-    use std::io::Write as _;
     let line = json!({
         "commit": commit,
         "replaced": replaced,
         "at_ms": gp_mcp::asks::now_ms(),
         "branch": branch,
     });
-    if let Ok(mut f) = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_file(home))
-    {
-        let _ = writeln!(f, "{line}");
-    }
+    let _ = gp_evidence::jsonl::append_value(&log_file(home), &line);
 }
 
 /// Whether the publish log goes forward: each line's `replaced` is the

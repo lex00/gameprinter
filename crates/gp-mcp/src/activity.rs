@@ -74,13 +74,7 @@ pub fn log_cmd(home: &Path, game: &str, text: &str, cmd: Option<&str>) {
     if let Some(c) = cmd {
         line["command"] = json!(c);
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(d.join("log.ndjson"))
-    {
-        let _ = std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes());
-    }
+    let _ = gp_evidence::jsonl::append_value(&d.join("log.ndjson"), &line);
 }
 
 fn runs_dir(home: &Path) -> PathBuf {

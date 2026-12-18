@@ -25,8 +25,7 @@
 //! objects are unreferenced. Recording the same run again appends a new
 //! entry after the mark, which brings the ID back with only its new lines.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -119,14 +118,9 @@ fn append_line(store: &Store, line: &str) -> Result<(), RecordingsError> {
     let path = log_path(store);
     let dir = path.parent().expect("index path has a parent");
     fs::create_dir_all(dir).map_err(io(dir))?;
-    let mut f = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(io(&path))?;
     // One write per line: appends from concurrent runs then can't
     // interleave inside a line.
-    f.write_all(line.as_bytes()).map_err(io(&path))
+    crate::jsonl::append(&path, line).map_err(io(&path))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -319,6 +313,8 @@ pub fn load_manifest_unguarded(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::OpenOptions;
+    use std::io::Write;
 
     fn entry(n: u8) -> IndexEntry {
         IndexEntry {

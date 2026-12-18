@@ -304,8 +304,7 @@ pub(crate) fn demo(paths: &Paths, a: &Demo) -> Result<Outcome> {
         json!({"kind": "start", "hint": a.hint, "steps": a.steps, "start": start, "log": head.to_text(), "times": a.times, "from": from}).to_string() + "\n",
     )?;
     let live = |v: Value| -> Result<()> {
-        let mut f = fs::OpenOptions::new().append(true).open(&live_path)?;
-        writeln!(f, "{v}")?;
+        gp_evidence::jsonl::append_existing(&live_path, &v.to_string())?;
         Ok(())
     };
     let criteria: serde_json::Map<String, Value> = chords

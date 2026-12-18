@@ -46,16 +46,8 @@ fn existing(config: &Config, name: &str) -> Result<PathBuf, String> {
 
 /// Appends an input to a session, in one write.
 fn append(dir: &Path, input: &WatchInput) -> Result<(), String> {
-    use std::io::Write as _;
     input.check()?;
-    let mut line = serde_json::to_string(input).map_err(|e| e.to_string())?;
-    line.push('\n');
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("inputs.ndjson"))
-        .and_then(|mut f| f.write_all(line.as_bytes()))
-        .map_err(|e| e.to_string())
+    gp_evidence::jsonl::append_value(&dir.join("inputs.ndjson"), input).map_err(|e| e.to_string())
 }
 
 /// How long a tool's arguments or result may be in a session's log.

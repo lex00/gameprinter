@@ -999,12 +999,8 @@ fn score(
         crate::clip_score::percent(&s.json["resync"]),
     );
     let ledger = top.join(LEDGER);
-    let mut f = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&ledger)
-        .with_context(|| format!("opening {}", ledger.display()))?;
-    std::io::Write::write_all(&mut f, line.as_bytes())?;
+    gp_evidence::jsonl::append(&ledger, &line)
+        .with_context(|| format!("writing {}", ledger.display()))?;
     Ok(Outcome::ok(
         json!({"run": run, "model": model_hash, "score": s.json, "longest": longest.to_string(), "ledger": ledger}),
         format!("{}\nadded a line to {}", s.text, ledger.display()),

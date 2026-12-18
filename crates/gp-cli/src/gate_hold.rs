@@ -67,12 +67,9 @@ static BEAT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 const BEAT_EVERY_MS: u64 = 15_000;
 
 fn steps_line(line: &Value) {
-    use std::io::Write as _;
     let file = STEPS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if let Some(file) = file
-        && let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(file)
-    {
-        let _ = f.write_all(format!("{line}\n").as_bytes());
+    if let Some(file) = file {
+        let _ = gp_evidence::jsonl::append_value(&file, line);
     }
 }
 
@@ -759,12 +756,9 @@ fn give_up_line(what: &str, lock: &str, why: &str, h: &Value) -> String {
 
 /// A note in the holder's steps file, when it has one.
 fn note(h: &Value, says: &str) {
-    use std::io::Write as _;
-    if let Some(s) = h["steps"].as_str()
-        && let Ok(mut f) = fs::OpenOptions::new().append(true).open(s)
-    {
+    if let Some(s) = h["steps"].as_str() {
         let line = json!({"at": crate::open::now_rfc3339(), "note": says});
-        let _ = f.write_all(format!("{line}\n").as_bytes());
+        let _ = gp_evidence::jsonl::append_existing(Path::new(s), &line.to_string());
     }
 }
 

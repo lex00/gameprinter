@@ -1858,7 +1858,6 @@ pub fn add_candidate(
     bytes: &[u8],
     mut c: Candidate,
 ) -> Result<Candidate, String> {
-    use std::io::Write as _;
     c.sha256 = sha_of(bytes);
     let have = candidates(src, id);
     let pic = kept_path(src, &c.sha256);
@@ -1873,13 +1872,8 @@ pub fn add_candidate(
     let f = candidates_path(src, id);
     // The line and its newline in one write, so a line another process
     // appends at the same time is never inside it (local file systems).
-    let line = record_format::json_line(Kind::ElementCandidate, &c)? + "\n";
-    let mut out = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&f)
-        .map_err(|e| format!("{}: {e}", f.display()))?;
-    out.write_all(line.as_bytes())
+    let line = record_format::json_line(Kind::ElementCandidate, &c)?;
+    gp_evidence::jsonl::append(&f, &line)
         .map_err(|e| format!("writing {}: {e}", f.display()))?;
     Ok(c)
 }

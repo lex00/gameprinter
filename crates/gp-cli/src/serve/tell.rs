@@ -23,7 +23,6 @@
 //! | `GET /api/capture/{run}/tells` | The tells, each with its replies; `?open=1` for those without a reply |
 
 use std::fs;
-use std::io::Write as _;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -169,12 +168,7 @@ fn deliver(run: &Run, t: &Entry) -> Option<PathBuf> {
     let wt = worktree_on(run, t.clip.as_deref()?)?;
     let file = wt.join(INBOX);
     fs::create_dir_all(file.parent()?).ok()?;
-    let mut f = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&file)
-        .ok()?;
-    writeln!(f, "{}\n", inbox_text(t)).ok()?;
+    gp_evidence::jsonl::append(&file, &format!("{}\n\n", inbox_text(t))).ok()?;
     Some(file)
 }
 

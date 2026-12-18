@@ -310,13 +310,7 @@ pub(crate) fn note(home: &Path, rec: &mut Value, log: &Path, now_ms: u64) {
 }
 
 pub(crate) fn append(file: &Path, line: &Value) {
-    use std::io::Write as _;
-    if let Some(d) = file.parent() {
-        let _ = fs::create_dir_all(d);
-    }
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(file) {
-        let _ = f.write_all(format!("{line}\n").as_bytes());
-    }
+    let _ = gp_evidence::jsonl::append_value(file, line);
 }
 
 /// A file's JSON lines, those that read.

@@ -608,11 +608,7 @@ impl Session {
         if v["at_ms"].is_null() {
             v["at_ms"] = json!(gp_mcp::asks::now_ms());
         }
-        let mut f = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join("talk.ndjson"))?;
-        write_line(&mut f, &v)?;
+        gp_evidence::jsonl::append_value(&self.dir.join("talk.ndjson"), &v)?;
         Ok(n)
     }
 
@@ -833,12 +829,6 @@ fn turns_of(text: &str) -> Result<Vec<Value>> {
         }
     }
     Ok(turns)
-}
-
-/// Writes `v` and its newline in one write: `writeln!` of a JSON value
-/// writes it a token at a time, and a reader sees the line half there.
-fn write_line(f: &mut impl std::io::Write, v: &Value) -> std::io::Result<()> {
-    f.write_all(format!("{v}\n").as_bytes())
 }
 
 /// A session as `gp mechanic show` prints it.
@@ -1159,24 +1149,6 @@ mod tests {
         assert_eq!(s.state().unwrap()["talk"][0]["text"], "a jump");
         fs::write(&f, format!("{{\"at_ms\":\n{whole}")).unwrap();
         assert!(s.turns().is_err());
-    }
-
-    /// A turn goes to the talk in one write, its newline with it.
-    #[test]
-    fn a_turn_is_written_in_one_write() {
-        struct Writes(Vec<Vec<u8>>);
-        impl std::io::Write for Writes {
-            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-                self.0.push(b.to_vec());
-                Ok(b.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut w = Writes(Vec::new());
-        write_line(&mut w, &json!({"by": "player", "n": 1})).unwrap();
-        assert_eq!(w.0, [b"{\"by\":\"player\",\"n\":1}\n".to_vec()]);
     }
 
     /// A session whose clips folder is gone (one made from a row, or

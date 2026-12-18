@@ -80,11 +80,7 @@ pub(crate) fn log(session: &Path, text: &str) -> Result<Value> {
     let d = dir(session);
     fs::create_dir_all(&d)?;
     let line = json!({"at": clock(), "text": text});
-    let mut f = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(d.join("log.ndjson"))?;
-    std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes())?;
+    gp_evidence::jsonl::append_value(&d.join("log.ndjson"), &line)?;
     Ok(line)
 }
 

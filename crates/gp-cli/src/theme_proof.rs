@@ -19,7 +19,6 @@
 //! added lines in the games checkout.
 
 use std::fs;
-use std::io::Write as _;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
@@ -245,18 +244,9 @@ pub(crate) fn settle(f: &Folders, r: &Record, equal: bool) -> Result<Option<Stri
     }
     let p = path(&f.src, &r.id);
     fs::create_dir_all(dir(&f.src)).with_context(|| dir(&f.src).display().to_string())?;
-    let ends_whole = fs::read(&p).map_or(true, |b| b.is_empty() || b.ends_with(b"\n"));
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&p)
-        .with_context(|| p.display().to_string())?;
     // The line and its newline in one write, so a line another process
     // appends at the same time is never inside it (local file systems).
-    let text = serde_json::to_string(&line)?;
-    let text = format!("{}{text}\n", if ends_whole { "" } else { "\n" });
-    file.write_all(text.as_bytes())
-        .with_context(|| p.display().to_string())?;
+    gp_evidence::jsonl::append_value(&p, &line).with_context(|| p.display().to_string())?;
     let name = format!("elements/proved/{}.jsonl", r.id);
     Ok(Some(if equal {
         format!(

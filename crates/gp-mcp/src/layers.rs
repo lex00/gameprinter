@@ -21,7 +21,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -549,19 +548,9 @@ fn remember(run: &Path, layer: &str, text: &str, who: &str) -> Result<(), String
         who: who.to_owned(),
     };
     let f = history_path(run);
-    if let Some(d) = f.parent() {
-        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-    }
-    let mut out = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&f)
-        .map_err(|e| format!("{}: {e}", f.display()))?;
     // The line and its newline in one write, so a line another process
     // appends at the same time is never inside it (local file systems).
-    let line = serde_json::to_string(&v).map_err(|e| e.to_string())? + "\n";
-    out.write_all(line.as_bytes())
-        .map_err(|e| format!("writing {}: {e}", f.display()))
+    gp_evidence::jsonl::append_value(&f, &v).map_err(|e| format!("writing {}: {e}", f.display()))
 }
 
 /// The text a layer key ([`Version::layer`]) holds now.

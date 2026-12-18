@@ -50,7 +50,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -272,12 +271,7 @@ pub(crate) fn append(run: &Run, mut e: Entry) -> anyhow::Result<Entry> {
         if e.kind == "tell" && e.id.is_none() {
             e.id = Some(entries(run).iter().filter_map(|x| x.id).max().unwrap_or(0) + 1);
         }
-        fs::create_dir_all(folder(run))?;
-        let mut f = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(folder(run).join("work.jsonl"))?;
-        f.write_all(format!("{}\n", serde_json::to_string(&e)?).as_bytes())?;
+        gp_evidence::jsonl::append_value(&folder(run).join("work.jsonl"), &e)?;
     }
     super::background::emit(&run.name, &format!("agent.{}", e.kind), json!(e));
     Ok(e)

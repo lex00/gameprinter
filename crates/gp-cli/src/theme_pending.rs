@@ -1607,17 +1607,10 @@ pub(crate) mod tests {
             .unwrap();
         };
         let line = |id: &str, round: u32, sha: &str, ms: u64| {
-            use std::io::Write as _;
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(element::candidates_path(&src, id))
-                .unwrap();
-            writeln!(
-                f,
-                "{}",
-                json!({"sha256": sha, "round": round, "model": "gpt_image_2", "credits": 5,
-                    "prompt": "A keg.", "made_ms": ms, "call": "k", "task": "t", "gp": "0"})
+            gp_evidence::jsonl::append_value(
+                &element::candidates_path(&src, id),
+                &json!({"sha256": sha, "round": round, "model": "gpt_image_2", "credits": 5,
+                    "prompt": "A keg.", "made_ms": ms, "call": "k", "task": "t", "gp": "0"}),
             )
             .unwrap();
         };
@@ -2204,22 +2197,16 @@ pub(crate) mod tests {
     /// command that builds it again, and no refusal of an approval.
     #[test]
     fn a_not_built_reason_from_an_older_record_is_marked_so() {
-        use std::io::Write as _;
         let d = tempfile::tempdir().unwrap();
         let (run, src) = made_up(d.path());
         let r = element::read(&src, "keg").unwrap();
         let why = "step 20 (cut): object 19 is asked for and the picture has 18";
         let add = |round: u32, sha: &str, ms: u64, stamp: &str| {
-            let mut f = std::fs::OpenOptions::new()
-                .append(true)
-                .open(element::candidates_path(&src, "keg"))
-                .unwrap();
-            writeln!(
-                f,
-                "{}",
-                json!({"sha256": sha, "round": round, "model": "gpt_image_2", "credits": 5,
+            gp_evidence::jsonl::append_value(
+                &element::candidates_path(&src, "keg"),
+                &json!({"sha256": sha, "round": round, "model": "gpt_image_2", "credits": 5,
                     "prompt": "A keg.", "made_ms": ms, "call": "k", "task": "t", "gp": "0",
-                    "not_built": why, "steps_sha": stamp})
+                    "not_built": why, "steps_sha": stamp}),
             )
             .unwrap();
         };
@@ -2274,22 +2261,16 @@ pub(crate) mod tests {
     /// candidate made after it waits.
     #[test]
     fn a_round_not_built_says_why_and_a_turned_down_round_waits_no_more() {
-        use std::io::Write as _;
         let d = tempfile::tempdir().unwrap();
         let (run, src) = made_up(d.path());
         // Built with the record's steps as they are: the reason holds.
         let steps = element::steps_sha(&element::read(&src, "keg").unwrap());
         let add = |round: u32, sha: &str, ms: u64, not_built: &str| {
-            let mut f = std::fs::OpenOptions::new()
-                .append(true)
-                .open(element::candidates_path(&src, "keg"))
-                .unwrap();
-            writeln!(
-                f,
-                "{}",
-                json!({"sha256": sha, "round": round, "model": "gpt_image_2", "credits": 5,
+            gp_evidence::jsonl::append_value(
+                &element::candidates_path(&src, "keg"),
+                &json!({"sha256": sha, "round": round, "model": "gpt_image_2", "credits": 5,
                     "prompt": "A keg.", "made_ms": ms, "call": "k", "task": "t", "gp": "0",
-                    "not_built": not_built, "steps_sha": steps})
+                    "not_built": not_built, "steps_sha": steps}),
             )
             .unwrap();
         };

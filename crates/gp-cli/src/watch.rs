@@ -1441,13 +1441,7 @@ pub(crate) fn append_input(dir: &Path, input: &gp_events::watch::WatchInput) -> 
     if !dir.join("session.json").is_file() {
         bail!("no watch session at {}", dir.display());
     }
-    let mut line = serde_json::to_string(input)?;
-    line.push('\n');
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("inputs.ndjson"))?
-        .write_all(line.as_bytes())?;
+    gp_evidence::jsonl::append_value(&dir.join("inputs.ndjson"), input)?;
     Ok(read_inputs(dir)?.len())
 }
 

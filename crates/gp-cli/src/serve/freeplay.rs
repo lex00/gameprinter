@@ -50,8 +50,7 @@
 //! NES one is; the log's header (the set and its button columns) is the
 //! romset's, read from the run's ROM.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -540,16 +539,9 @@ fn branch_log(ctx: &Ctx, req: &Request, params: &Params) -> Result<Response, Fai
                 message: format!("branch {b} has {} frames; send from there", br.frames),
             });
         }
-        let mut text = l.lines.clone();
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
+        if !l.lines.is_empty() {
+            gp_evidence::jsonl::append(&branch_file(&dir, b), &l.lines)?;
         }
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(branch_file(&dir, b))
-            .and_then(|mut f| f.write_all(text.as_bytes()))
-            .map_err(anyhow::Error::from)?;
         br.frames += n;
         Ok(br.frames)
     })?;

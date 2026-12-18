@@ -792,17 +792,7 @@ fn refine(ctx: &Ctx, run: &Run, slot: usize, a: &Active, model: &str) {
         Err(e) => json!({"when_ms": now_ms(), "clip": a.id, "clip_name": a.name, "stuck": true,
                          "says": format!("Couldn't refine {}: {e}", a.name)}),
     };
-    if let Some(d) = history_file(run).parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(history_file(run))
-    {
-        use std::io::Write as _;
-        let _ = writeln!(f, "{round}");
-    }
+    let _ = gp_evidence::jsonl::append_value(&history_file(run), &round);
     emit(&run.name, "refine.round", round.clone());
     let _ = update_saved(run, |v| {
         if round["stuck"] == json!(true) {
@@ -1292,18 +1282,10 @@ fn answer(ctx: &Ctx, req: &Request, params: &Params) -> Result<Response, Fail> {
             String::from_utf8_lossy(&out.stderr).trim().to_owned(),
         ));
     }
-    let _ = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(history_file(&run))
-        .and_then(|mut f| {
-            use std::io::Write as _;
-            writeln!(
-                f,
-                "{}",
-                json!({"when_ms": now_ms(), "clip": q["clip"], "answer": id, "choice": choice,
-                       "says": format!("Answered {id}: {choice}.")})
-            )
-        });
+    let _ = gp_evidence::jsonl::append_value(
+        &history_file(&run),
+        &json!({"when_ms": now_ms(), "clip": q["clip"], "answer": id, "choice": choice,
+               "says": format!("Answered {id}: {choice}.")}),
+    );
     Ok(Response::json(&view(ctx, &run)))
 }
