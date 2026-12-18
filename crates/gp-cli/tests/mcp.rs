@@ -1305,6 +1305,35 @@ fn an_agent_finds_moss_hop_generates_art_and_checks_a_publish() {
         "generated"
     );
     assert!(!out.exists());
+    // share (#159): the same checks, then the steps that make a page others
+    // can open and the publish step, which asks first; nothing written.
+    let (r, err) = c.call(
+        "build_publish",
+        json!({ "copy": "gen", "out": out, "dry_run": true, "share": true, "namespace": "acme", "worker": "hop" }),
+    );
+    assert!(!err, "{r}");
+    assert_eq!(
+        (r["written"].clone(), r["share"].clone()),
+        (json!(false), json!(true)),
+        "{r}"
+    );
+    assert!(
+        r["steps"][0].as_str().unwrap().contains("game share"),
+        "{r}"
+    );
+    assert!(
+        r["steps"][1].as_str().unwrap().contains("page build"),
+        "{r}"
+    );
+    assert_eq!(r["publish"]["command"], "page deploy", "{r}");
+    assert_eq!(r["publish"]["args"]["worker"], "hop", "{r}");
+    assert_eq!(r["publish"]["asks_first"], true, "{r}");
+    assert!(!out.exists());
+    let (r, err) = c.call(
+        "build_publish",
+        json!({ "copy": "gen", "out": out, "dry_run": true, "share": true, "address": "http://hop.example" }),
+    );
+    assert!(err, "{r}");
     // The Bevy game was dropped: a target other than web-preview is refused
     // with the list of targets, before any check runs.
     let (r, err) = c.call(

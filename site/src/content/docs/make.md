@@ -7,7 +7,7 @@ prompt: |
 
 A game you make yourself is all yours, and it needs nobody's ROM. You copy a starter game (a template) and change its rules and numbers, which live in one text file, `model.toml`, the game's model. The result plays in a browser. It is never a new ROM.
 
-**This path is early.** You can change the rules and measure what that does. Your agent can build your copy into a page that plays in a browser on your own computer (the MCP tool `build_publish`), but you can't publish it for other people to play yet.
+**This path is early.** You can change the rules and measure what that does. Your agent can build your copy into a page that plays in a browser on your own computer (the MCP tool `build_publish`). With `share`, it builds a page others can open, checks it and gives you its link, and putting it online on your own Cloudflare account is one more step it asks you about first ([Host your game or theme](../host-your-own/#only-one-game)).
 
 Start with Moss Hop, a small platformer we wrote for testing the tool. Its source and its model are in the `gameprinter` repo, and you're free to copy it. If you'd rather start from a blank page, `gp game new NAME --empty` writes the smallest game that plays: one stage of floor, a player who walks and jumps, plain shapes for pictures and no sound, as a copy in `$GP_HOME/work/mcp/NAME`.
 
@@ -89,8 +89,10 @@ Moss Hop has three siblings, games we wrote as models with no old game behind th
 
 Your game can't use another game's art, music, levels, characters or name. Copying how something moves is a much greyer area than it sounds. This site isn't legal advice; talk to a lawyer before you put up a game built on someone else's.
 
+## Share it
+
+The last step of making a game, Play and share, makes a share link. It puts the game in a registry of your own on your computer, with a page that plays it by name and asks for no ROM. To let people on other computers open it, ask your agent to share it with `build_publish` and `share`: the page and your registry go in one folder, checked, and `gp page deploy` puts that folder on your own Cloudflare account once you say yes. The public page lists a game only when its keepers add it.
+
 ## Not built yet
 
-A catalogue of game mechanics to build from, and a link to your game that people on other computers can open without your help.
-
-The last step of making a game, Play and share, does make a share link today. It puts the game in a registry of your own on your computer, with a page that plays it by name and asks for no ROM. Nobody else can open it until you put that page and your registry online together. The public page lists a game only when its keepers add it.
+A catalogue of game mechanics to build from.

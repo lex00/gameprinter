@@ -8,6 +8,15 @@
 //! or when a slot's files no longer match the digest `slots.toml` records.
 //! The builds are the repo's scripts (docs/web.md), run as child
 //! processes.
+//!
+//! With `share` it makes a page others can open instead (#159): after the
+//! same checks, `gp game share` publishes the copy into the person's
+//! registry folder, `gp page build OUT --registry REG --game NS/NAME` puts
+//! the registry beside the page in one folder, and the page's check (`gp
+//! page check`, which the build ends with) is the publish check. The reply
+//! gives the link the page plays the game at once online and the one
+//! publish step left, `gp page deploy` through gp_run, which asks the
+//! person first. Nothing is uploaded here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -70,6 +79,138 @@ pub struct PublishArgs {
     /// minutes the first time.
     #[serde(default)]
     pub fetch_tools: bool,
+    /// Make a page others can open instead of the preview: the copy
+    /// published into a registry folder (gp game share) and put beside
+    /// the page in `out` (gp page build --registry), checked (gp page
+    /// check). Uploads nothing: the reply's `publish` is the step that
+    /// does, which asks the person first.
+    #[serde(default)]
+    pub share: bool,
+    /// With `share`: the namespace the game is published under (default
+    /// `local`).
+    #[serde(default)]
+    pub namespace: Option<String>,
+    /// With `share`: the registry folder to publish into (default
+    /// `$GP_HOME/work/share/registry`).
+    #[serde(default)]
+    pub registry: Option<PathBuf>,
+    /// With `share`: the https address the page will be at, such as
+    /// https://hop.acme.workers.dev, for the link.
+    #[serde(default)]
+    pub address: Option<String>,
+    /// With `share`: the Cloudflare worker's name for the publish step.
+    #[serde(default)]
+    pub worker: Option<String>,
+}
+
+/// The link a page at `address` (else the placeholder YOUR_PAGE) plays
+/// the game `name` by.
+pub fn share_link(address: Option<&str>, name: &str) -> String {
+    format!(
+        "{}/p?g={name}",
+        address.unwrap_or("YOUR_PAGE").trim_end_matches('/')
+    )
+}
+
+/// `share`'s road, after the checks: the copy into a registry, the
+/// registry beside the page in `out`, the page's check.
+fn share(
+    config: &Config,
+    dir: &Path,
+    a: &PublishArgs,
+    out: &Path,
+    manifest: Value,
+) -> Result<Reply, String> {
+    if let Some(addr) = &a.address
+        && (!addr.starts_with("https://") || addr.contains(['?', '#']))
+    {
+        return Err(format!(
+            "address {addr}: the page's address, an https address with no query, such as https://hop.acme.workers.dev"
+        ));
+    }
+    let worker = a.worker.clone().unwrap_or_else(|| "NAME".into());
+    let mut share_cmd: Vec<std::ffi::OsString> =
+        vec!["game".into(), "share".into(), dir.as_os_str().into()];
+    if let Some(ns) = &a.namespace {
+        share_cmd.extend(["--namespace".into(), ns.into()]);
+    }
+    if let Some(r) = &a.registry {
+        share_cmd.extend(["--registry".into(), r.as_os_str().into()]);
+    }
+    let publish = json!({
+        "tool": "gp_run",
+        "command": "page deploy",
+        "args": {"dir": out, "worker": worker},
+        "asks_first": true,
+        "says": "uploads the page folder to the person's own Cloudflare account with wrangler (npx wrangler login once first); dry_run shows the command without uploading",
+    });
+    if a.dry_run {
+        return Ok(Reply::ok(json!({
+            "ok": true,
+            "written": false,
+            "dry_run": true,
+            "share": true,
+            "out": out,
+            "manifest": manifest,
+            "steps": [
+                format!("gp {}", share_cmd.iter().map(|s| s.to_string_lossy()).collect::<Vec<_>>().join(" ")),
+                format!("gp page build {} --registry REGISTRY --game NAMESPACE/NAME", out.display()),
+            ],
+            "publish": publish,
+        })));
+    }
+    let args: Vec<&std::ffi::OsStr> = share_cmd.iter().map(|s| s.as_os_str()).collect();
+    let (code, shared) = crate::run_gp(config, &args)?;
+    if code != 0 {
+        return Ok(refused("share", shared));
+    }
+    let (Some(name), Some(reg), Some(page)) = (
+        shared["name"].as_str(),
+        shared["registry"].as_str(),
+        shared["page"].as_str(),
+    ) else {
+        return Err(format!(
+            "gp game share answered with no name, registry or page: {shared}"
+        ));
+    };
+    // The page gp game share built for this game, with the registry it
+    // published into beside it in one folder.
+    let build: Vec<&std::ffi::OsStr> = vec![
+        "page".as_ref(),
+        "build".as_ref(),
+        out.as_os_str(),
+        "--from".as_ref(),
+        page.as_ref(),
+        "--registry".as_ref(),
+        reg.as_ref(),
+        "--game".as_ref(),
+        name.as_ref(),
+    ];
+    let (code, built) = crate::run_gp(config, &build)?;
+    if code != 0 {
+        let mut r = refused("publish check", built["lines"].clone());
+        r.json["page"] = built;
+        r.json["shared"] = shared;
+        return Ok(r);
+    }
+    Ok(Reply::ok(json!({
+        "ok": true,
+        "written": true,
+        "share": true,
+        "out": out,
+        "name": name,
+        "version": shared["version"],
+        "registry": reg,
+        "link": share_link(a.address.as_deref(), name),
+        "check": built["lines"],
+        "manifest": manifest,
+        "serve": format!("gp host serve --port 0 --play {}", out.display()),
+        "publish": publish,
+        "says": format!(
+            "The page and its registry are in {}, checked. Others can open the link once the folder is online: publish it with gp_run page deploy, which asks the person first.",
+            out.display()
+        ),
+    })))
 }
 
 /// The directory of the web tools: `$WEB_TOOLS`, or what an earlier fetch
@@ -405,6 +546,7 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
 
     let out = match &a.out {
         Some(o) => std::path::absolute(o).map_err(|e| format!("{}: {e}", o.display()))?,
+        None if a.share => config.work.join(".publish").join(&a.copy).join("share"),
         None => config.work.join(".publish").join(&a.copy).join(target),
     };
     let existing = out
@@ -417,6 +559,9 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
             out.display(),
             tree.display()
         ));
+    }
+    if a.share {
+        return share(config, &dir, &a, &out, manifest);
     }
     if out.is_dir()
         && !out.join(MANIFEST).is_file()
@@ -495,4 +640,21 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
         // the public page is served (crate::page_headers).
         "serve": format!("gp host serve --port 0 --play {}", out.display()),
     })))
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::share_link;
+
+    #[test]
+    fn the_link_plays_the_game_by_name_at_the_pages_address() {
+        assert_eq!(
+            share_link(Some("https://hop.acme.workers.dev/"), "acme/my-hop"),
+            "https://hop.acme.workers.dev/p?g=acme/my-hop"
+        );
+        assert_eq!(
+            share_link(None, "local/my-hop"),
+            "YOUR_PAGE/p?g=local/my-hop"
+        );
+    }
 }

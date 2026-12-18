@@ -208,6 +208,11 @@ impl LocalHost {
                         out: Some(out.clone()),
                         dry_run: false,
                         fetch_tools: *fetch_tools,
+                        share: false,
+                        namespace: None,
+                        registry: None,
+                        address: None,
+                        worker: None,
                     },
                 );
                 // The snapshot is ours and has been built from.

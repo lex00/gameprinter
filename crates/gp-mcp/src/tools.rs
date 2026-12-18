@@ -243,7 +243,7 @@ pub fn list() -> Vec<ToolDef> {
         ToolDef {
             name: "build_publish",
             title: "Build for the browser",
-            description: "Build the copy for the browser into a local directory that a page on this computer plays (there's no hosted runtime yet). The one target is web-preview, the interpreter preview. Writes manifest.json with the template, the model's digest, every slot's provenance from slots.toml, the licenses and each file's digest. Refused when the model check fails, a slot's files don't match their recorded digest, or any slot still holds an original asset of a commercial source. dry_run runs the checks only.",
+            description: "Build the copy for the browser into a local directory that a page on this computer plays. The one target is web-preview, the interpreter preview. Writes manifest.json with the template, the model's digest, every slot's provenance from slots.toml, the licenses and each file's digest. Refused when the model check fails, a slot's files don't match their recorded digest, or any slot still holds an original asset of a commercial source. dry_run runs the checks only. With share it makes a page others can open instead: the copy published into a registry folder (gp game share, namespace and registry), put beside the page in out (gp page build) and checked (the publish check), giving link (address, the page's https address once online) and publish, the gp_run page deploy step that uploads it and asks the person first. Nothing is uploaded here.",
             input_schema: schema::<crate::publish::PublishArgs>(),
             read_only: false,
             destructive: false,
