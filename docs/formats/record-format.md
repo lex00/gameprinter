@@ -4,14 +4,15 @@ Every record gp reads and writes says what it is and which version of that, in a
 
 | Kind | Version | Where |
 |---|---|---|
-| `gp-pose` | 1 | A pose's record, `pose-run/poses/CELL.toml` (or the home's run folder) |
+| `gp-pose` | 2 | A pose's record, `pose-run/poses/CELL.toml` (or the home's run folder): version 2 is the one [picture record](picture.md), version 1 the pose record before it |
 | `gp-pose-candidate` | 1 | Each line of a pose's candidates, `poses/CELL.candidates.jsonl` |
-| `gp-element` | 1 | An element's record, `GAME/themes/THEME-src/elements/ID.toml` ([element.md](element.md)) |
+| `gp-element` | 2 | An element's record, `GAME/themes/THEME-src/elements/ID.toml`: version 2 is the one [picture record](picture.md), version 1 the [element record](element.md) |
 | `gp-element-candidate` | 1 | Each line of an element's candidates, `elements/ID.candidates.jsonl` |
 | `gp-ledger` | 1 | Each line of a run's ledger of paid calls, `ledger.jsonl` and its parts `ledger-*.jsonl` |
 | `gp-card` | 1 | A card (an ask), `$GP_HOME/work/asks/ID.json`: a yes card, or a row's question (`of` `question`, gp_mcp::asks::question) |
 | `gp-row` | 1 | Each row of a game's quest log, `$GP_HOME/mechanics/GAME/queue.json` |
-| `gp-actor` | 1 | An actor's record, once there is one |
+| `gp-actor` | 1 | An actor's record, `GAME/themes/THEME-src/actors/NAME.toml` ([actor.md](actor.md)) |
+| `gp-theme` | 1 | A theme's settings, `GAME/themes/THEME-src/theme.toml` ([picture.md](picture.md)) |
 | `gp-room` | 1 | A room's record, once there is one |
 
 ## Reading
