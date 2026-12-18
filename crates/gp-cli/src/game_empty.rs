@@ -77,6 +77,7 @@ pub fn run(a: &Empty<'_>, paths: &Paths) -> Result<Outcome> {
             "a new game's name is letters, digits and _, starting with a letter (like my_hop): {name}"
         );
     }
+    crate::trouble::refuse_tools_name(name)?;
     let dir = copy_dir(paths, name);
     if dir.exists() {
         bail!(
@@ -694,6 +695,28 @@ mod tests {
             rows.iter()
                 .all(|r| r.bytes().all(|b| matches!(b, b'.' | b'1' | b'2' | b'3')))
         );
+    }
+
+    /// GitHub issue 276: `tools` is the tools log's name, so no game may
+    /// take it, empty or not.
+    #[test]
+    fn an_empty_game_named_tools_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = crate::test_paths(d.path());
+        let Err(e) = run(
+            &Empty {
+                name: "tools",
+                title: None,
+            },
+            &paths,
+        ) else {
+            panic!("an empty game named tools was made");
+        };
+        assert!(
+            format!("{e:#}").contains("tools is the name of gp's tools log"),
+            "{e:#}"
+        );
+        assert!(!copy_dir(&paths, "tools").exists());
     }
 
     #[test]

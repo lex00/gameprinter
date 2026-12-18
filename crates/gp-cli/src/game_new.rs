@@ -236,6 +236,7 @@ pub fn run(a: &New<'_>, paths: &Paths) -> Result<Outcome> {
     if !name_ok(game) {
         bail!("a game's id is lower-case letters, digits and dashes: {game}");
     }
+    crate::trouble::refuse_tools_name(game)?;
     if !GENRES.contains(&a.genre) {
         bail!("no genre {}: one of {}", a.genre, GENRES.join(", "));
     }
@@ -1603,6 +1604,43 @@ mod tests {
         };
         let out = run(&a, &paths).unwrap();
         assert_eq!(out.json["package"], "local/test");
+    }
+
+    /// GitHub issue 276: `tools` is the tools log's name, so no game may
+    /// take it; nothing is written.
+    #[test]
+    fn a_game_named_tools_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let paths = Paths {
+            home: home.clone(),
+            store: home.join("store"),
+            roms: home.join("roms"),
+        };
+        fs::create_dir_all(paths.roms.join("nes")).unwrap();
+        let rom = paths.roms.join("nes/test.nes");
+        fs::write(&rom, image()).unwrap();
+        let games = d.path().join("games");
+        fs::create_dir_all(&games).unwrap();
+        let a = New {
+            game: "tools",
+            rom: &rom,
+            genre: "platformer",
+            title: None,
+            namespace: None,
+            games: Some(&games),
+            source: None,
+            date: "2026-12-18",
+            draws: false,
+            own_id: false,
+        };
+        let Err(e) = run(&a, &paths) else {
+            panic!("a game named tools was made");
+        };
+        let e = format!("{e:#}");
+        assert!(e.contains("tools is the name of gp's tools log"), "{e}");
+        assert!(e.contains("pick another name"), "{e}");
+        assert!(!games.join("tools").exists());
     }
 
     /// In every genre, a game gp game new makes has the sealed run as its

@@ -1297,6 +1297,9 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
                 let now = gp_mcp::asks::now_ms();
                 let line = gp_mcp::clients::no_agent(&s.paths.home, now);
                 o.insert("no_agent".into(), json!(line));
+                // The loop's own trouble rows, which are the tools log's,
+                // not the game's (GitHub issue 276).
+                o.insert("trouble".into(), json!(crate::trouble::open_rows(&s.paths)));
             }
             Ok(Response::json(&st))
         }
@@ -7492,6 +7495,36 @@ pub(crate) mod tests {
         // Only the reads: a write to them is not this server's.
         let (s, _) = post(&srv, "/api/steps/s1/wrong", json!({"why": "x"}));
         assert_eq!(s, 404);
+    }
+
+    /// GitHub issue 276: the screen page counts the loop's own trouble
+    /// rows from api/session's `trouble`, which are the tools log's open
+    /// trouble rows; a game's row marked trouble is not among them.
+    #[test]
+    fn the_sessions_trouble_rows_are_the_tools_logs() {
+        let d = tempfile::tempdir().unwrap();
+        let srv = server(d.path());
+        let game = d.path().join("mechanics/mosshop/queue.json");
+        let mut q = read_queue(&game);
+        q.push(json!({"mechanic": "old-trouble", "status": "next", "trouble": {"count": 1}}));
+        write_queue(&game, &q).unwrap();
+        write_queue(
+            &d.path().join("mechanics/tools/queue.json"),
+            &[
+                json!({"mechanic": "page-error-1", "status": "next", "trouble": {"count": 2}}),
+                json!({"mechanic": "page-error-2", "status": "done", "trouble": {"count": 1}}),
+                json!({"mechanic": "a-tools-row", "status": "next", "repo": "tools"}),
+            ],
+        )
+        .unwrap();
+        let (s, body) = get(&srv, "/api/session");
+        assert_eq!(s, 200, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            v["trouble"],
+            json!([{"mechanic": "page-error-1", "status": "next"}]),
+            "{v}"
+        );
     }
 
     fn log(frames: &[&str]) -> String {

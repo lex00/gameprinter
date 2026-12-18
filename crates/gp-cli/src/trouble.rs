@@ -48,9 +48,9 @@ use gp_evidence::Paths;
 use serde_json::{Value, json};
 
 use crate::mechanic::propose::{MARK, slug};
-use crate::mechanic::session::{queue_file, update_queue};
+use crate::mechanic::session::{queue_file, read_queue, update_queue};
 #[cfg(test)]
-use crate::mechanic::session::{read_queue, write_queue};
+use crate::mechanic::session::write_queue;
 
 /// Where a trouble was seen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,6 +241,30 @@ pub(crate) fn no_open_row(paths: &Paths, logs: &[&str], row: &str) -> Result<()>
         }
     }
     Ok(())
+}
+
+/// Refuses [`TOOLS_LOG`] as a new game's name: the gp mechanic commands
+/// would take the game's rows for the tools log's.
+pub(crate) fn refuse_tools_name(name: &str) -> Result<()> {
+    if name == TOOLS_LOG {
+        anyhow::bail!(
+            "{TOOLS_LOG} is the name of gp's tools log (the rows about gp itself, in $GP_HOME/mechanics/{TOOLS_LOG}), so no game may be named so: pick another name"
+        );
+    }
+    Ok(())
+}
+
+/// The loop's own trouble rows not done yet, from the tools log, each
+/// `{mechanic, status}`: the screen page counts them (GitHub issue 276).
+pub(crate) fn open_rows(paths: &Paths) -> Vec<Value> {
+    let Ok(f) = tools_log_file(paths) else {
+        return Vec::new();
+    };
+    read_queue(&f)
+        .into_iter()
+        .filter(|r| r["trouble"].is_object() && r["status"] != json!("done"))
+        .map(|r| json!({"mechanic": r["mechanic"], "status": r["status"]}))
+        .collect()
 }
 
 /// Whether row `r` is about gp itself and not the game: a row of the

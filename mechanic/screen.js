@@ -3469,7 +3469,8 @@ function drawNowWork() {
     return { r, w: !!w, there, last };
   });
   const idle = loopIdle();
-  const trouble = rows.filter((r) => r.trouble && r.status !== "done");
+  // The tools log's, where the loop files them (session.trouble), not the game's rows.
+  const trouble = (session?.trouble ?? []).filter((r) => r.mechanic && r.status !== "done");
   const busyOf =(m) => clipsBy.find((g) => g.mechanic === m)?.busy ?? (m === session?.mechanic ? session?.busy : null) ?? null;
   const key = JSON.stringify([lines.map((l) => [l.r.mechanic, l.r.worker, l.there, l.last, busyOf(l.r.mechanic)]), wk && [wk.clip, wk.from, wk.to, wk.says],
     idle && [idle.kind, idle.head, idle.waits.length], loopNow?.halted?.says ?? null, loopNow?.settings?.runner?.on ?? null, trouble.map((r) => r.mechanic)]);
@@ -3518,8 +3519,8 @@ function drawNowWork() {
   if (trouble.length) {
     sep();
     const t = el("a", "now-trouble", `${trouble.length} ROW${trouble.length === 1 ? "" : "S"} OF THE LOOP'S OWN TROUBLE`);
-    t.href = loopHref(trouble[0].mechanic);
-    t.title = `Errors and hand fixes the loop filed itself: ${trouble.map((r) => r.mechanic).join(", ")}`;
+    t.href = loopHref(null);
+    t.title = `Errors and hand fixes the loop filed itself, in the tools log (gp mechanic show tools ROW): ${trouble.map((r) => r.mechanic).join(", ")}`;
     line.append(t);
   }
   // Everything else is on the loop's page.
