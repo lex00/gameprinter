@@ -278,7 +278,8 @@ _check-rust:
     scripts/check/step.sh baseline-mosshop {{gp}} baseline check --rom {{quote(mosshop_rom)}} baselines/mosshop
     scripts/check/step.sh baseline-testrom {{gp}} baseline check baselines/gp-testrom
     scripts/check/step.sh model-check {{gp}} model check templates/mosshop --assets {{quote(assets)}}
-    scripts/check/step.sh model-fmt {{gp}} model fmt --check templates/mosshop
+    scripts/check/step.sh models-canonical scripts/check/models-canonical.sh {{gp}}
+    scripts/check/step.sh models-canonical-self-test scripts/check/models-canonical.sh --self-test {{gp}}
     scripts/check/step.sh labels {{gp}} labels check templates/mosshop/mapping.toml
     scripts/check/step.sh interp-mosshop just --no-deps _interp-mosshop
     scripts/check/step.sh template-check {{gp}} template check templates/mosshop --rom {{quote(mosshop_rom)}}
