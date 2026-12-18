@@ -30,7 +30,7 @@
 //! | `GET /api/clips/N.measure.json` | A clip's measurements, when `gp mechanic contacts` wrote them |
 //! | `POST /api/clips/stage` | Whether a clip about to be handed off spans a stage |
 //! | `GET /api/sealed`, `/api/sealed/ID.log` | The sealed runs, for the person alone; nothing is written |
-//! | `GET /api/rebuild/scores` | The scoring status, `$GP_HOME/work/refine/GAME/status.json`, sealed rows left out |
+//! | `GET /api/rebuild/scores` | No score: gp serve's background store has the scores, and gp next reads them |
 //! | `GET /api/rebuild/status`, `/api/rebuild/profiles`, `POST /api/rebuild/build`, `/api/rebuild/start`, `GET /rebuild/*` | The rebuild played live ([`super::live`]) |
 //! | `GET /api/rebuild/status?ask=ID`, `POST /api/rebuild/build` and `/api/rebuild/start` with `ask`, `GET /rebuild-ask/ID/*` | A gate card's look: the model as the card's patch would leave it ([`super::ask_look`]) |
 
@@ -193,7 +193,7 @@ pub(crate) fn choose_rom(
     if let Some(d) = f.parent() {
         fs::create_dir_all(d)?;
     }
-    fs::write(&f, format!("{id}\n"))?;
+    gp_mcp::whole::write(&f, format!("{id}\n"))?;
     Ok(id)
 }
 
@@ -1253,7 +1253,7 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
                 ));
             }
             fs::create_dir_all(super::session::game_dir(&s.paths, &s.game)?)?;
-            fs::write(choice_file(&s.paths, &s.game)?, format!("{want}\n"))?;
+            gp_mcp::whole::write(&choice_file(&s.paths, &s.game)?, format!("{want}\n"))?;
             if want != s.set {
                 s.reload.store(true, std::sync::atomic::Ordering::SeqCst);
             }
@@ -1661,7 +1661,7 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
                 _ => Ok(Response::error(404, "a sealed run has .log")),
             }
         }
-        ("GET" | "HEAD", "/api/rebuild/scores") => scores(s),
+        ("GET" | "HEAD", "/api/rebuild/scores") => Ok(scores()),
         // The rebuild played live: the interpreter preview of the game's
         // model, built on request into $GP_HOME/work/mechanic-preview/GAME/
         // and driven by the page.
@@ -1776,33 +1776,15 @@ fn build_look(s: &Server, rb: &super::review::Rebuild, id: &str) -> Response {
     }
 }
 
-/// The scoring pipeline's status for REVIEW REBUILD's clip picker and its
-/// refinement panel, `$GP_HOME/work/refine/GAME/status.json`, with its time
-/// so the page redraws only when it changes. A sealed row is left out.
-fn scores(s: &Server) -> Result<Response> {
-    let f = s
-        .paths
-        .home
-        .join("work/refine")
-        .join(&s.game)
-        .join("status.json");
-    let Ok(meta) = fs::metadata(&f) else {
-        return Ok(Response::json(&json!({"status": null})));
-    };
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_millis() as u64);
-    let mut v: Value = serde_json::from_str(&fs::read_to_string(&f)?)
-        .with_context(|| format!("reading {}", f.display()))?;
-    let shown = |m: &str| !m.starts_with("sealed");
-    for k in ["rows", "clips"] {
-        if let Some(a) = v[k].as_array_mut() {
-            a.retain(|r| shown(r["mechanic"].as_str().unwrap_or("sealed")));
-        }
-    }
-    Ok(Response::json(&json!({"status": v, "mtime": mtime})))
+/// `GET /api/rebuild/scores`: no score. The gate's status file it read
+/// (`work/refine/GAME/status.json`) is written by nothing now, and no page
+/// asks for this route; a game's scores are gp serve's background store,
+/// which `gp next` reads (GitHub issue 276).
+fn scores() -> Response {
+    Response::json(&json!({
+        "status": null,
+        "why": "no score here: a game's clips are scored by gp serve's background work, and gp next says where they stand",
+    }))
 }
 
 /// Whether a clip spans a stage: the stage the game's observe.toml
@@ -7704,28 +7686,18 @@ pub(crate) mod tests {
         );
     }
 
-    /// The scoring status for REVIEW REBUILD: none yet says so, and a
-    /// sealed row is left out.
+    /// GitHub issue 276: the route answers that there is no score, and
+    /// an old gate status file left in the home is not read.
     #[test]
-    fn the_scores_leave_sealed_rows_out() {
+    fn the_scores_route_answers_no_score() {
         let d = tempfile::tempdir().unwrap();
         let srv = server(d.path());
-        assert_eq!(get(&srv, "/api/rebuild/scores").1, r#"{"status":null}"#);
         let f = d.path().join("work/refine/mosshop/status.json");
         fs::create_dir_all(f.parent().unwrap()).unwrap();
-        fs::write(
-            &f,
-            json!({"rows": [{"mechanic": "walk"}, {"mechanic": "sealed-run"}],
-                   "clips": [{"mechanic": "sealed-run", "clip": 1}, {"mechanic": "walk", "clip": 1}]})
-            .to_string(),
-        )
-        .unwrap();
+        fs::write(&f, json!({"rows": [{"mechanic": "walk"}]}).to_string()).unwrap();
         let v: Value = serde_json::from_str(&get(&srv, "/api/rebuild/scores").1).unwrap();
-        assert_eq!(v["status"]["rows"], json!([{"mechanic": "walk"}]));
-        assert_eq!(
-            v["status"]["clips"],
-            json!([{"mechanic": "walk", "clip": 1}])
-        );
+        assert_eq!(v["status"], Value::Null, "{v}");
+        assert!(v["why"].as_str().unwrap().contains("gp next"), "{v}");
     }
 
     /// The stage a clip passes through, read from observe.toml's `[level]`.

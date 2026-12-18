@@ -2592,7 +2592,7 @@ page's do not yet.
 | `GET /api/journeys/KIND/NAME/file/...` | `stage.png`, `shots/...`, and `play/...` (the new game built to play) |
 | `GET /api/clips/N.rebuild.json` | REVIEW REBUILD's clip: each compared frame's pictures, agreement, entities and differing measures, and the draws |
 | `GET /api/clips/N/review.json`, `/api/clips/N/review/NAME.png` | The same review as kept |
-| `GET /api/rebuild/scores` | The scoring status, `$GP_HOME/work/refine/GAME/status.json`, for the clip picker |
+| `GET /api/rebuild/scores` | No score: gp serve's background store has the scores, and `gp next` reads them |
 | `GET /api/rebuild/status`, `/profiles`, `POST /build`, `/start`, `GET /rebuild/*` | The rebuild played live |
 | `POST /api/clips/stage` | Whether a clip spans a stage |
 | `GET /api/sealed`, `/api/sealed/ID.log` | The sealed runs, for the person alone |

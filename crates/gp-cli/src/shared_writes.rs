@@ -39,6 +39,8 @@ mod tests {
         // $GP_HOME/loop.toml, the loop's settings (gp loop set, gp
         // in-progress).
         ("crates/gp-mcp/src/steps.rs", "settings_file"),
+        // mechanics/GAME/rom-set, the ROM set a game's page plays.
+        ("crates/gp-cli/src/mechanic/server.rs", "choice_file"),
         // $GP_HOME/claims/, made whole by a hard link.
         ("crates/gp-cli/src/claims.rs", "file_of"),
     ];
