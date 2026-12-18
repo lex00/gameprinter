@@ -63,6 +63,11 @@ pub struct Actor {
     /// The actor it is a recolour of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub like: Option<String>,
+    /// With `like`: the recolour, each pair a colour of the other actor's
+    /// pictures and its own in its place (`#rrggbb`); pixels near one take
+    /// its own, keeping their shading ([`recolour_pixel`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recolour: Vec<[String; 2]>,
     /// Its pictures' records, by id (a pose's cell, an element's name).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<String>,
@@ -388,6 +393,17 @@ pub fn problems(actors: &[Actor]) -> Vec<String> {
                 a.name
             ));
         }
+        if !a.recolour.is_empty() && a.like.is_none() {
+            out.push(format!(
+                "actor {} has a recolour and is like no actor",
+                a.name
+            ));
+        }
+        for c in a.recolour.iter().flatten() {
+            if let Err(e) = colour(c) {
+                out.push(format!("actor {}'s recolour: {e}", a.name));
+            }
+        }
         for f in &a.figures {
             for an in &f.anchors {
                 if !a.draws(an) {
@@ -405,6 +421,110 @@ pub fn problems(actors: &[Actor]) -> Vec<String> {
                     ));
                 }
             }
+        }
+    }
+    out
+}
+
+/// The folder a recoloured actor's pictures are written to, in the
+/// theme's `theme/` folder: `art/skins/ACTOR`.
+pub fn skin_dir(actor: &str) -> String {
+    format!("art/skins/{actor}")
+}
+
+/// A colour `#rrggbb` as its three channels.
+pub fn colour(s: &str) -> Result<[u8; 3], String> {
+    let h = s
+        .strip_prefix('#')
+        .filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| format!("{s:?} is not a colour #rrggbb"))?;
+    let c = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).map_err(|e| e.to_string());
+    Ok([c(0)?, c(2)?, c(4)?])
+}
+
+/// How far a pixel can be from a recolour's colour and still take it, in
+/// the sum of its channels' differences.
+pub const RECOLOUR_NEAR: u32 = 96;
+
+/// A pixel of the liked actor's picture in the recolour `map` (each pair
+/// a colour and the one in its place): the pair whose first colour is
+/// nearest, within [`RECOLOUR_NEAR`], scales each channel by its second
+/// over its first, so the shading of a shaded colour keeps its steps;
+/// any other pixel, and a clear one, stays.
+pub fn recolour_pixel(c: [u8; 4], map: &[([u8; 3], [u8; 3])]) -> [u8; 4] {
+    if c[3] == 0 {
+        return c;
+    }
+    let far = |a: [u8; 3]| -> u32 { (0..3).map(|i| u32::from(c[i].abs_diff(a[i]))).sum() };
+    let Some((from, to)) = map
+        .iter()
+        .filter(|(f, _)| far(*f) <= RECOLOUR_NEAR)
+        .min_by_key(|(f, _)| far(*f))
+    else {
+        return c;
+    };
+    let mut out = c;
+    for i in 0..3 {
+        let v = u32::from(c[i]) * u32::from(to[i]) / u32::from(from[i].max(1));
+        out[i] = u8::try_from(v.min(255)).unwrap_or(255);
+    }
+    out
+}
+
+/// One picture of a recoloured actor (`like`): the line drawing its
+/// sprite, and the liked actor's picture it is made from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skin {
+    /// Its `pic` line: its own sprite, the recoloured picture.
+    pub line: String,
+    /// The liked actor's picture, in the theme's `theme/` folder.
+    pub from: String,
+    /// The recoloured picture, in the theme's `theme/` folder.
+    pub to: String,
+}
+
+/// The pictures of actor `a`, a recolour of actor `liked` (both with
+/// their sprites made whole, [`resolve`]), from art.txt's text `art`: for
+/// each `pic` line of a sprite of `liked` whose name less its bank is
+/// one of `a`'s sprites and that `a` draws no `pic` line of its own for,
+/// the same line for `a`'s sprite, its picture the liked one recoloured
+/// into [`skin_dir`]. A sprite of `a` with its own poses keeps them: a
+/// recolour the person refused is drawn as its own.
+pub fn skins(a: &Actor, liked: &Actor, art: &str) -> Vec<Skin> {
+    let pic_of = |l: &str| -> Option<(String, String, String)> {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        match w.as_slice() {
+            ["pic", s, f, rest @ ..] if rest.len() == 4 => {
+                Some(((*s).to_owned(), (*f).to_owned(), rest.join(" ")))
+            }
+            _ => None,
+        }
+    };
+    let pics: Vec<(String, String, String)> = art.lines().filter_map(pic_of).collect();
+    let own: BTreeSet<&str> = pics
+        .iter()
+        .filter(|(s, ..)| a.draws(s))
+        .map(|(s, ..)| s.as_str())
+        .collect();
+    let dir = skin_dir(&a.name);
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (s, f, rest) in &pics {
+        if !liked.sprites.iter().any(|x| x == s) {
+            continue;
+        }
+        let base = bank_of(s).0;
+        for mine in a.sprites.iter().filter(|m| bank_of(m).0 == base) {
+            if own.contains(mine.as_str()) || !seen.insert(mine.clone()) {
+                continue;
+            }
+            let file = f.rsplit('/').next().unwrap_or(f);
+            let to = format!("{dir}/{file}");
+            out.push(Skin {
+                line: format!("pic {mine} {to} {rest}"),
+                from: f.clone(),
+                to,
+            });
         }
     }
     out
@@ -835,6 +955,52 @@ pic sprite-frog-1f@0 art/frog-1f.png 16 16 0 0
         let (got, bad) = read_resolved(d.path());
         assert!(bad.is_empty(), "{bad:?}");
         assert_eq!(got[0].sprites, ["sprite-frog-1e@0", "sprite-frog-1f@0"]);
+    }
+
+    #[test]
+    fn a_recolour_draws_the_liked_actors_pictures_for_its_own_bank() {
+        let frog = Actor {
+            name: "frog".into(),
+            sprites: vec!["sprite-frog-1f@0".into(), "sprite-frog-1e@0".into()],
+            ..Actor::default()
+        };
+        let toad = Actor {
+            name: "toad".into(),
+            like: Some("frog".into()),
+            recolour: vec![["#20a020".into(), "#a08020".into()]],
+            sprites: vec!["sprite-frog-1f@1".into(), "sprite-frog-1e@1".into()],
+            ..Actor::default()
+        };
+        let art = "gp-art 1\npic sprite-frog-1f@0 art/frog-1f.png 32 32 0 0\npic sprite-frog-1e@0 art/frog-1e.png 32 32 0 -2\npic sprite-frog-1e@1 art/toad-1e.png 32 32 0 0\n";
+        let s = skins(&toad, &frog, art);
+        // 1e@1 has its own picture: kept as it is.
+        assert_eq!(
+            s,
+            [Skin {
+                line: "pic sprite-frog-1f@1 art/skins/toad/frog-1f.png 32 32 0 0".into(),
+                from: "art/frog-1f.png".into(),
+                to: "art/skins/toad/frog-1f.png".into(),
+            }]
+        );
+        let map = [(colour("#20a020").unwrap(), colour("#a08020").unwrap())];
+        // The colour itself, a darker step of it, and one far from it.
+        assert_eq!(
+            recolour_pixel([0x20, 0xa0, 0x20, 255], &map),
+            [0xa0, 0x80, 0x20, 255]
+        );
+        assert_eq!(
+            recolour_pixel([0x18, 0x80, 0x18, 255], &map),
+            [0x78, 0x66, 0x18, 255]
+        );
+        assert_eq!(
+            recolour_pixel([0xff, 0xff, 0xff, 255], &map),
+            [0xff, 0xff, 0xff, 255]
+        );
+        assert_eq!(
+            recolour_pixel([0x20, 0xa0, 0x20, 0], &map),
+            [0x20, 0xa0, 0x20, 0]
+        );
+        assert!(colour("20a020").is_err());
     }
 
     #[test]

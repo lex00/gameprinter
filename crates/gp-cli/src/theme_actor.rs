@@ -19,6 +19,11 @@
 //!   (`THEME-src/behaviours`, gp-theme-records' `behaviour`), each with
 //!   its actor, its trigger, its frames, its approval and the hash a
 //!   verdict names.
+//! - `skin GAME THEME --actor ACTOR`: an actor that is a recolour of
+//!   another (`like`, decision 5 of issue 170: no paid call) gets the
+//!   other's pictures recoloured by its `recolour`, written into
+//!   `theme/art/skins/ACTOR`, and a `pic` line each for its own sprites
+//!   on its record. Without `--write` it lists them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -62,6 +67,18 @@ pub enum ActorCmd {
     /// whether the person approved it (a verdict's id) and the record's
     /// hash a verdict names. Exit 1 when one has a problem.
     Behaviours(Where),
+    /// Recolour the pictures of the actor ACTOR is like (its `like`) by its
+    /// `recolour` pairs, for each of its sprites with no picture of its
+    /// own: the pictures go in theme/art/skins/ACTOR and a `pic` line each
+    /// on its record (run gp theme build GAME THEME --write after). No
+    /// paid call. Without --write it lists them and writes nothing.
+    Skin {
+        #[command(flatten)]
+        at: Where,
+        /// The actor to recolour.
+        #[arg(long)]
+        actor: String,
+    },
 }
 
 #[derive(Args)]
@@ -381,6 +398,7 @@ pub fn run(cmd: &ActorCmd, _paths: &gp_evidence::Paths) -> Result<Outcome> {
                 exit: u8::from(!d.is_empty()),
             })
         }
+        ActorCmd::Skin { at, actor: name } => skin(at, name),
         ActorCmd::Behaviours(w) => {
             let p = places(w)?;
             let (actors, mut problems) = actor::read_resolved(&p.src);
@@ -452,6 +470,116 @@ pub fn run(cmd: &ActorCmd, _paths: &gp_evidence::Paths) -> Result<Outcome> {
     }
 }
 
+/// Whether a chunk of an actor's art lines is its skin's: every rule line
+/// a `pic` line drawing a picture in its skin folder.
+fn is_skin_chunk(c: &gp_theme_records::build::Chunk, dir: &str) -> bool {
+    let mut rules = c
+        .lines
+        .split('\n')
+        .filter(|l| !gp_theme_records::build::is_note(l))
+        .peekable();
+    rules.peek().is_some()
+        && rules.all(|l| l.starts_with("pic ") && l.contains(&format!(" {dir}/")))
+}
+
+/// `gp theme actor skin`: see [`ActorCmd::Skin`].
+fn skin(at: &Where, name: &str) -> Result<Outcome> {
+    let p = places(at)?;
+    let (actors, bad) = actor::read_resolved(&p.src);
+    if let Some(b) = bad.first() {
+        bail!("{b}");
+    }
+    let a = actors
+        .iter()
+        .find(|a| a.name == name)
+        .ok_or_else(|| anyhow!("{} has no actor {name}", p.src.display()))?;
+    let liked_name = a
+        .like
+        .as_deref()
+        .ok_or_else(|| anyhow!("actor {name} is like no actor: give it `like` on its record"))?;
+    let liked = actors
+        .iter()
+        .find(|x| x.name == liked_name)
+        .ok_or_else(|| {
+            anyhow!("actor {name} is like {liked_name}, and there is no actor {liked_name}")
+        })?;
+    if a.recolour.is_empty() {
+        bail!(
+            "actor {name} has no recolour: give its pairs on its record, `recolour = [[\"#rrggbb\", \"#rrggbb\"]]`, a colour of {liked_name}'s pictures and its own in its place"
+        );
+    }
+    let map: Vec<([u8; 3], [u8; 3])> = a
+        .recolour
+        .iter()
+        .map(|[f, t]| Ok((actor::colour(f)?, actor::colour(t)?)))
+        .collect::<Result<_, String>>()
+        .map_err(anyhow::Error::msg)?;
+    let art =
+        fs::read_to_string(&p.art).map_err(|e| anyhow!("reading {}: {e}", p.art.display()))?;
+    let skins = actor::skins(a, liked, &art);
+    let theme_dir = p.art.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut text = format!(
+        "actor {name}, a recolour of {liked_name}: {} pictures{}",
+        skins.len(),
+        if at.write {
+            ", written"
+        } else {
+            ", not written (give --write)"
+        }
+    );
+    for sk in &skins {
+        let _ = write!(text, "\n  {} (from {})", sk.line, sk.from);
+    }
+    if at.write {
+        for sk in &skins {
+            let from = theme_dir.join(&sk.from);
+            let mut img = gp_theme::pix::Rgba::load(&from).map_err(anyhow::Error::msg)?;
+            for y in 0..img.height {
+                for x in 0..img.width {
+                    let c = actor::recolour_pixel(img.get(x, y), &map);
+                    img.set(x, y, c);
+                }
+            }
+            let to = theme_dir.join(&sk.to);
+            if let Some(d) = to.parent() {
+                fs::create_dir_all(d).map_err(|e| anyhow!("creating {}: {e}", d.display()))?;
+            }
+            fs::write(&to, img.png()).map_err(|e| anyhow!("writing {}: {e}", to.display()))?;
+        }
+        // Its record as its file holds it: the skin's chunk replaced.
+        let mut rec = fs::read_to_string(actor::path(&p.src, name))
+            .map_err(|e| e.to_string())
+            .and_then(|t| actor::from_text(&t))
+            .map_err(anyhow::Error::msg)?;
+        let dir = actor::skin_dir(name);
+        rec.art.retain(|c| !is_skin_chunk(c, &dir));
+        if !skins.is_empty() {
+            rec.art.push(gp_theme_records::build::Chunk {
+                lines: skins
+                    .iter()
+                    .map(|s| s.line.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            });
+        }
+        actor::write(&p.src, &rec).map_err(anyhow::Error::msg)?;
+        let _ = write!(
+            text,
+            "\nIts record has the lines: run gp theme build {} {} --write to build art.txt with them.",
+            at.game, at.theme
+        );
+    }
+    Ok(Outcome::ok(
+        json!({
+            "actor": name,
+            "like": liked_name,
+            "written": at.write,
+            "pictures": skins.iter().map(|s| json!({"line": s.line, "from": s.from, "to": s.to})).collect::<Vec<_>>(),
+        }),
+        text,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,6 +643,59 @@ mod tests {
         assert!(
             p[0].starts_with("R02: it draws sprite-frog-1f@1, which is actor toad's"),
             "{p:?}"
+        );
+    }
+
+    #[test]
+    fn skin_recolours_the_liked_actors_pictures_onto_the_record_once() {
+        let d = tempfile::tempdir().unwrap();
+        let themes = d.path().join("frogs/themes");
+        let src = themes.join("pond-src");
+        let theme = themes.join("pond/theme");
+        fs::create_dir_all(theme.join("art")).unwrap();
+        let frog = Actor {
+            name: "frog".into(),
+            sprites: vec!["sprite-frog-1f@0".into()],
+            ..Actor::default()
+        };
+        let toad = Actor {
+            name: "toad".into(),
+            like: Some("frog".into()),
+            recolour: vec![["#20a020".into(), "#a08020".into()]],
+            sprites: vec!["sprite-frog-1f@1".into()],
+            ..Actor::default()
+        };
+        actor::write(&src, &frog).unwrap();
+        actor::write(&src, &toad).unwrap();
+        fs::write(
+            theme.join("art.txt"),
+            "gp-art 1\npic sprite-frog-1f@0 art/frog-1f.png 32 32 0 0\n",
+        )
+        .unwrap();
+        let mut img = gp_theme::pix::Rgba::new(2, 1);
+        img.set(0, 0, [0x20, 0xa0, 0x20, 255]);
+        img.set(1, 0, [0xff, 0xff, 0xff, 255]);
+        fs::write(theme.join("art/frog-1f.png"), img.png()).unwrap();
+        let at = Where {
+            game: "frogs".into(),
+            theme: "pond".into(),
+            games: Some(d.path().to_path_buf()),
+            write: true,
+        };
+        for _ in 0..2 {
+            let out = skin(&at, "toad").unwrap();
+            assert!(out.text.contains("1 pictures"), "{}", out.text);
+        }
+        let made = gp_theme::pix::Rgba::load(&theme.join("art/skins/toad/frog-1f.png")).unwrap();
+        assert_eq!(made.get(0, 0), [0xa0, 0x80, 0x20, 255]);
+        assert_eq!(made.get(1, 0), [0xff, 0xff, 0xff, 255]);
+        let rec =
+            actor::from_text(&fs::read_to_string(actor::path(&src, "toad")).unwrap()).unwrap();
+        assert_eq!(
+            rec.art,
+            [gp_theme_records::build::Chunk {
+                lines: "pic sprite-frog-1f@1 art/skins/toad/frog-1f.png 32 32 0 0".into()
+            }]
         );
     }
 }

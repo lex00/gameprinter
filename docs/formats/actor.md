@@ -8,7 +8,8 @@ An actor is anything a theme draws from the board's sprites and gives pictures t
 | `identity` | The prompt layers' character whose face and look stay the same in every pose. Left out for an actor with none (a mug) |
 | `sprites` | The board's sprites that are it, each `NAME@BANK` by the kit's names, besides those its pictures draw (a pose's `[draws]`, an element's `pic` lines) and its figures' anchors, which are its own without being listed (`actor::resolve`). A sprite in a bank is one actor's: two actors that have the same one are a problem |
 | `shares` | Sprites several actors draw (a drinking arm), each drawn by the actor whose body draws it. Each actor that draws one lists it here |
-| `like` | The actor it is a recolour of: a bank sibling that differs only in colour, with no call of its own |
+| `like` | The actor it is a recolour of: a bank sibling that differs only in colour, with no call of its own (decision 5 of issue 170) |
+| `recolour` | With `like`: pairs `["#rrggbb", "#rrggbb"]`, a colour of the liked actor's pictures and its own in its place |
 | `pictures` | Its picture records by id: the poses' cells, the elements |
 | `depth` | One number for the actor. A figure's `depth` and a [behaviour](behaviour.md)'s (such as drinking) add to it; ties fall to the board's order |
 | `[[figure]]` | A sprite of its own with nested parts: `name`, `depth`, `anchors` (the board's sprites it is drawn in place of; none for a part another figure's slot holds), `[[figure.input]]`, `[[figure.depth_on]]`, `[[figure.frame]]` (its own frames, `left` for facing left) and `[[figure.slot]]` |
@@ -19,5 +20,7 @@ art.txt's `#+ sprite` lines ([the theme format](theme.md)) are made from the act
 `gp theme actor import GAME THEME` makes the actors from a theme as it is: one for each character of its poses (the sprites its cells' `[draws]` name; a sprite two characters draw is in both one's `shares`), one for each element whose `pic` lines draw sprites no character does, and each art.txt figure on the actor that draws its anchor (a part on the one actor whose figures hold it, else on an actor of its own). Without `--write` it lists them.
 
 An actor's behaviours are records of their own, `THEME-src/behaviours/NAME.toml`, each naming its actor ([behaviour.md](behaviour.md)). `gp theme actor behaviours GAME THEME` lists them with their approval, and `gp theme actor check` holds them to their actors too.
+
+`gp theme actor skin GAME THEME --actor ACTOR` draws a recolour: for each `pic` line of art.txt drawing a sprite of the actor it is `like`, whose name less its bank is one of its own sprites with no `pic` line of its own, it makes that picture recoloured into `theme/art/skins/ACTOR/` and the same line for its own sprite (`actor::skins`). A pixel within 96 (the sum of its channels' differences) of a pair's first colour takes the nearest pair's, each channel scaled by the second over the first, so a shaded colour keeps its steps; any other pixel stays (`actor::recolour_pixel`). The lines go on the actor's record as one chunk, written again on each run, and `gp theme build GAME THEME --write` puts them in art.txt. A sprite with its own poses keeps them: where the person refused the recolour, the actor's own pictures are drawn. No paid call; without `--write` it lists the lines.
 
 `gp theme pose make --actor ACTOR` makes the actor's poses: its identity is the character, and a cell whose picture draws a sprite that is not the actor's is a problem, so a pose made for one actor can't land in another's bank.
