@@ -2465,9 +2465,19 @@ mod tests {
                 .unwrap()
                 .contains("confirmed_by_person")
         );
-        // The developer tools come last.
-        assert_eq!(groups.last().unwrap()["path"], "env");
-        assert!(groups.last().unwrap()["mark"].is_string());
+        // The developer tools come last: env and tool (tool release's
+        // group), each marked.
+        let tail: Vec<&Value> = groups.iter().rev().take(2).rev().collect();
+        assert_eq!(
+            tail.iter().map(|g| g["path"].clone()).collect::<Vec<_>>(),
+            [json!("env"), json!("tool")]
+        );
+        assert!(tail.iter().all(|g| g["mark"].is_string()), "{tail:?}");
+        assert!(
+            groups[..groups.len() - 2]
+                .iter()
+                .all(|g| g["mark"].is_null())
+        );
         let one = commands_in(
             &t,
             CommandsArgs {
