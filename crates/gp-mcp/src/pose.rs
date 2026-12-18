@@ -4016,7 +4016,7 @@ mod tests {
         assert_eq!(dry.moved, ["poses/R01.candidates.jsonl", "poses/R01.toml"]);
         assert_eq!(dry.grown, ["ledger.jsonl"]);
         assert_eq!(dry.dropped, ["plan.json"]);
-        assert_eq!(dry.pictures, [c.sha256.clone()]);
+        assert_eq!(dry.pictures, std::slice::from_ref(&c.sha256));
         assert_eq!(
             dry.unused,
             [

@@ -32,10 +32,12 @@ pub fn poses_dir(file: &Path) -> Option<PathBuf> {
 
 type Stamp = Vec<(PathBuf, u64, Option<SystemTime>)>;
 
+/// A `poses` folder as it was read: its path, its files then, its cells.
+type Read = (PathBuf, Stamp, BTreeMap<String, Vec<(String, Draws)>>);
+
 /// The cells read last from a `poses` folder, with each file's length and
 /// time then: read again only when one changed.
-static CACHE: Mutex<Option<(PathBuf, Stamp, BTreeMap<String, Vec<(String, Draws)>>)>> =
-    Mutex::new(None);
+static CACHE: Mutex<Option<Read>> = Mutex::new(None);
 
 fn record_files(poses: &Path) -> Stamp {
     let mut out: Stamp = fs::read_dir(poses)

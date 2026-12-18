@@ -281,7 +281,7 @@ pub fn parts(m: &Mask) -> Vec<Part> {
             bbox: [x0, y0, x1 - x0 + 1, y1 - y0 + 1],
         });
     }
-    out.sort_by(|a, b| b.area.cmp(&a.area));
+    out.sort_by_key(|a| std::cmp::Reverse(a.area));
     out
 }
 
@@ -540,9 +540,7 @@ mod tests {
     /// colours in smooth steps (no grid), and optionally a stick held out.
     fn figure(w: u32, h: u32, stick: bool, block: u32) -> Rgba {
         let mut img = Rgba::new(w, h);
-        for p in &mut img.pixels {
-            *p = KEY;
-        }
+        img.pixels.fill(KEY);
         let (x0, x1, y0, y1) = (w / 3, 2 * w / 3, h / 6, 5 * h / 6);
         for y in y0..y1 {
             for x in x0..x1 {

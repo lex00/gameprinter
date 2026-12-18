@@ -266,9 +266,7 @@ mod tests {
         };
         assert!(e.to_string().contains("no original frame"), "{e}");
         let mut o = Rgba::new(8, 12);
-        for p in &mut o.pixels {
-            *p = [255, 0, 255, 255];
-        }
+        o.pixels.fill([255, 0, 255, 255]);
         for y in 2..10 {
             for x in 2..6 {
                 o.set(

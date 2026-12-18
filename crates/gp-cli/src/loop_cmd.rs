@@ -2481,9 +2481,7 @@ pub(crate) fn runner_takes(
         .iter()
         .any(|st| st["touches"].as_array().is_some_and(|t| t.contains(&touch)))
     {
-        return format!(
-            "won't take it now: an open step of the game's engine touches what it claims, so the row's step waits for it (gp loop steps)."
-        );
+        return "won't take it now: an open step of the game's engine touches what it claims, so the row's step waits for it (gp loop steps).".to_string();
     }
     let workers = gp_mcp::steps::workers(home);
     let none = std::collections::BTreeSet::new();

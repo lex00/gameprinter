@@ -651,8 +651,7 @@ pub fn review_of(run: &Path, cell: &str, sha: &str) -> Value {
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|p| p["cell"].as_str() == Some(cell) && p["sha256"].as_str() == Some(sha))
-        .next_back();
+        .rfind(|p| p["cell"].as_str() == Some(cell) && p["sha256"].as_str() == Some(sha));
     let Some(p) = proposed else {
         return Value::Null;
     };
@@ -662,12 +661,11 @@ pub fn review_of(run: &Path, cell: &str, sha: &str) -> Value {
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter(|v| v["cell"].as_str() == Some(cell) && v["at_ms"].as_u64().unwrap_or(0) >= after)
-        .filter(|v| {
+        .rfind(|v| {
             v["pictures"]
                 .as_array()
                 .is_some_and(|ps| ps.iter().any(|x| x["sha256"].as_str() == Some(sha)))
-        })
-        .next_back();
+        });
     let (state, note) = match &answer {
         None => ("waiting", None),
         Some(v) if v["kind"] == "approved" => ("approved", v["words"].as_str()),

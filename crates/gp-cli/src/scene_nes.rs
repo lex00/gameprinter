@@ -162,6 +162,9 @@ fn branch_taken(instr: Instr, p: Status) -> Option<bool> {
     })
 }
 
+/// Memory as a frame left it, read by address.
+type Peek = Box<dyn Fn(u16) -> u8>;
+
 /// The window `first..=last` of one clip's input on the NES console, as a
 /// [`Trace`] of its 6502 from `before` frames before the window, and the
 /// memory as the frame before the window left it (the slots' IDs as the
@@ -172,7 +175,7 @@ pub(crate) fn nes_trace(
     inputs: &[InputFrame],
     (first, last): (u64, u64),
     before: u64,
-) -> Result<(Trace, Box<dyn Fn(u16) -> u8>)> {
+) -> Result<(Trace, Peek)> {
     let feed = |i: &InputFrame| InputFrame {
         polled: true,
         pads: i.pads,

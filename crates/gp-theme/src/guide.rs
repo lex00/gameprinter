@@ -230,9 +230,7 @@ mod tests {
     /// A made-up sprite: a shirt over trousers, outlined in a dark pen.
     fn sprite(w: u32, h: u32) -> Rgba {
         let mut img = Rgba::new(w, h);
-        for p in &mut img.pixels {
-            *p = KEY;
-        }
+        img.pixels.fill(KEY);
         for y in 2..h - 2 {
             for x in 2..w - 2 {
                 let edge = y == 2 || y == h - 3 || x == 2 || x == w - 3;

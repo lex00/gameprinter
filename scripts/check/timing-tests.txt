@@ -13,6 +13,5 @@ gp-mcp it_stops_at_the_wait_and_never_past_the_bound
 # A process started, followed and stopped.
 gp-mcp a_call_between_calls_goes_to_the_newly_published_build
 gp-cli.gp gp_serve_starts_the_games_runner_a_job_waits_on
-gp-cli.gp a_stopped_hook_leaves_no_process_running
 gp-cli.gp stop_ends_a_working_worker
 gp-cli.gp a_worker_ending_while_it_is_looked_at_can_still_be_taken_up

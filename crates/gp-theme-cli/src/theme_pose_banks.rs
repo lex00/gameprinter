@@ -445,7 +445,7 @@ pub(crate) fn write(run: &Path, plan: &Plan) -> Result<()> {
         }
     }
     let f = gp_mcp::pose::real(&sheets.join(SHEETS_FILE));
-    gp_theme_records::sheets::write_text(&f, &text).map_err(|e| anyhow::anyhow!(e))?;
+    gp_theme_records::sheets::write_text(&f, text).map_err(|e| anyhow::anyhow!(e))?;
     for m in plan.moved.iter().filter(|m| m.recut) {
         let safe = gp_mcp::pose::safe(&m.cell);
         for old in [

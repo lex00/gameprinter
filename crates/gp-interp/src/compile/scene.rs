@@ -538,7 +538,7 @@ column = [{ name = "y", region = "prg", offset = 0x5000 }]
     /// The made-up lift: the code from $C400 (PRG 0x4400 from $8000),
     /// with 16 at $C40B, 1 at $C421, 20 at $C427 and 3 at $C44D.
     fn lifted() -> Lifted {
-        let mut code = vec![0u8; 96];
+        let mut code = [0u8; 96];
         code[0x0B] = 16;
         code[0x21] = 1;
         code[0x27] = 20;

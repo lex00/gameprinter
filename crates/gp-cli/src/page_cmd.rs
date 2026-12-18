@@ -48,6 +48,7 @@ const POSTHOG_SCRIPTS: &str =
     "<script src=\"posthog.js\"></script>\n<script src=\"posthog-init.js\"></script>\n";
 
 #[derive(Subcommand, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum PageCmd {
     /// Build a page of your own from the page this gp carries: copy it to
     /// OUT and write its page.json. No checkout, cargo or ROM is needed.

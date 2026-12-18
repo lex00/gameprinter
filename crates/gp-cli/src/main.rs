@@ -263,6 +263,7 @@ pub struct Cli {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum Cmd {
     /// The work record of gp serve's clip agents and the driver: notes,
     /// attempts scored from a worktree, keep (game-printer's gp agent).

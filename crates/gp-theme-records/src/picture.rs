@@ -92,6 +92,7 @@ pub struct Picture {
 /// Where a picture's pixels came from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum Source {
     /// A paid call sent the original's frame and references (a pose).
     Enhance(Enhance),
@@ -603,7 +604,7 @@ impl Picture {
             steps: r.steps.clone(),
             outputs: r.outputs.clone(),
             shown_with: r.shown_with.clone(),
-            fit: r.fit.clone(),
+            fit: r.fit,
             approved: r.approved.as_ref().map(|a| Approval {
                 at_ms: a.at_ms,
                 gp: a.gp.clone(),
@@ -667,7 +668,7 @@ impl Picture {
             steps: self.steps.clone(),
             outputs: self.outputs.clone(),
             shown_with: self.shown_with.clone(),
-            fit: self.fit.clone(),
+            fit: self.fit,
             approved: self.approved.as_ref().map(|a| element::Approved {
                 at_ms: a.at_ms,
                 gp: a.gp.clone(),

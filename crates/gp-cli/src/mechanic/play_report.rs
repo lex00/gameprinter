@@ -194,7 +194,7 @@ pub(crate) fn row_name(a: &Value, taken: &[String]) -> String {
     let base = base.trim_end_matches('-').to_owned();
     let mut name = base.clone();
     let mut k = 2;
-    while taken.iter().any(|t| *t == name) {
+    while taken.contains(&name) {
         name = format!("{base}-{k}");
         k += 1;
     }
