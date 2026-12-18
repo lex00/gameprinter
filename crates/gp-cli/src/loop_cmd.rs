@@ -3293,7 +3293,7 @@ mod tests {
     }
 
     /// A published build whose .pages lacks the built editor is a problem
-    /// naming it, and saying a words-only landing won't publish it; with
+    /// naming it, and saying how to publish its pages; with
     /// mechanic/ and editor/dist/index.html beside it, none.
     #[cfg(unix)]
     #[test]
@@ -3308,7 +3308,7 @@ mod tests {
         let said = published_pages_problem(&link).unwrap();
         assert!(said.contains("has no editor/dist"), "{said}");
         assert!(
-            said.contains("words-only landing publishes nothing"),
+            said.contains("run `just publish` in a clean checkout of main"),
             "{said}"
         );
         std::fs::create_dir_all(pages.join("editor/dist")).unwrap();
