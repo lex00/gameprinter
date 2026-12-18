@@ -2468,7 +2468,6 @@ function queueRow(r, g, open) {
   li.append(face);
   const more = el("div", "qmore");
   more.append(el("div", "qnote qfull", r.mechanic));
-  if (r.scores) more.append(noteLine("SCORES", r.scores, "qscore"));
   // Its target closes it when the scoreboard's measure gets there.
   if (r.target_says) more.append(noteLine("TARGET", r.target_says, "qscore"));
   else if (r.measure_needed) more.append(noteLine("NO MEASURE YET", `what would measure it: ${r.measure_needed}`, "qscore"));

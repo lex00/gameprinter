@@ -2474,15 +2474,9 @@ fn row_line(r: &Value) -> String {
             .map(|w| format!(" ({w})"))
             .unwrap_or_default()
     );
-    for k in ["scores", "note"] {
-        if let Some(t) = r[k].as_str().filter(|t| !t.is_empty()) {
-            l.push_str(if k == "scores" || r["scores"].is_null() {
-                " "
-            } else {
-                "\n    "
-            });
-            l.push_str(t);
-        }
+    if let Some(t) = r["note"].as_str().filter(|t| !t.is_empty()) {
+        l.push(' ');
+        l.push_str(t);
     }
     if r["scope"] == json!("out") {
         l.push_str(&format!(
