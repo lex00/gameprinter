@@ -37,7 +37,9 @@ Four steps take you from nothing to porting a game from a ROM you own.
 
    The command copies the ROM into your ROM folder (`~/.gameprinter/roms`) and starts the game's folder. Running `/gp:port my-game` again later picks up from the next step. The ROM stays on your machine; the [ROM rules](../rom-rules/) say what may happen with it.
 
-4. Open the page. The agent runs `gp mechanic start` when it needs you to play or watch. That starts `gp serve` and opens its page at `http://127.0.0.1:7710/` in your browser. On that page you record clips of the original and watch the model beside it. A landing or a paid call shows up there as a card and waits for your YES.
+4. Open the page. The agent runs `gp mechanic start` when it needs you to play or watch. That starts `gp serve` and opens its page at `http://127.0.0.1:7710/` in your browser. On that page you record clips of the original and watch the model beside it.
+
+   When your agent lands a change, gp does it at once and doesn't ask you first, so tell the agent up front what it may change. A paid call or a publish waits for your yes. Have the agent do a dry run (`--dry-run`) of a paid call first, which prints the cost. The page also asks you about what only you can judge by watching, shown with its clip.
 
 [Bring in a game](../bring/) goes through every step of a port. `/plugin update gp` and `brew upgrade gp` keep the two up to date, and a new session says when their versions differ.
 

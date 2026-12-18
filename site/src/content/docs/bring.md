@@ -17,7 +17,7 @@ In Claude Code, install `gp` and the gp plugin as [Start here](../install/#start
 /gp:port ~/Downloads/my-game.nes
 ```
 
-The plugin's porter runs the steps below for you one at a time, and `/gp:port my-game` carries on from wherever it stopped. You play and watch on the page `gp serve` opens at `http://127.0.0.1:7710/`, and every landing waits for your YES there. With another agent, connect it [by hand](../install/#connect-your-ai-agent) and have it read [AGENTS.md](https://github.com/lex00/gameprinter/blob/main/AGENTS.md). The rest of this page is what the agent does, for when you want to follow along or run a step yourself.
+The plugin's porter runs the steps below for you one at a time, and `/gp:port my-game` carries on from wherever it stopped. You play and watch on the page `gp serve` opens at `http://127.0.0.1:7710/`. A change the agent lands goes in as soon as its checks pass, with nothing asked first. A paid call or a publish waits for your yes. With another agent, connect it [by hand](../install/#connect-your-ai-agent) and have it read [AGENTS.md](https://github.com/lex00/gameprinter/blob/main/AGENTS.md). The rest of this page is what the agent does, for when you want to follow along or run a step yourself.
 
 ## The steps, in order
 
