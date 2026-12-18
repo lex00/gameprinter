@@ -157,8 +157,16 @@ pub fn migrate(a: &MigrateArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> 
                     p.cells.iter().position(|(x, _)| gp_mcp::pose::safe(x) == c)
                 });
                 let draws = at.and_then(|i| Some(plan.as_ref()?.cells[i].1.clone()));
-                let out = gp_theme_records::picture::migrate_pose_text(&text, draws);
-                if let (Some(p), Some(i), Ok(Some(_))) = (plan, at, &out) {
+                let out = gp_theme_records::picture::migrate_pose_text(&text, draws.clone())
+                    .and_then(|m| match m {
+                        Some(m) => Ok(Some(m)),
+                        // A record at version 2 already (a write that
+                        // stopped part way, or one the new gp wrote) holds
+                        // its cell too, given the plan's draws when it has
+                        // none (GitHub issue 281).
+                        None => given_draws(&text, draws),
+                    });
+                if let (Some(p), Some(i), Ok(_)) = (plan, at, &out) {
                     p.held.insert(p.cells[i].0.clone());
                 }
                 out
@@ -309,6 +317,23 @@ pub fn migrate(a: &MigrateArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> 
         text: text.trim_end().to_owned(),
         exit: u8::from(!refused.is_empty()),
     })
+}
+
+/// A version 2 pose record's text with the plan's `draws` for its cell
+/// when it has none; None when it has its own or the plan has none.
+fn given_draws(
+    text: &str,
+    draws: Option<gp_theme_records::picture::Draws>,
+) -> Result<Option<String>, String> {
+    let Some(draws) = draws else {
+        return Ok(None);
+    };
+    let mut p = gp_theme_records::picture::read_pose_text(text)?;
+    if p.draws.is_some() {
+        return Ok(None);
+    }
+    p.draws = Some(draws);
+    gp_theme_records::picture::text(Kind::Pose, &p).map(Some)
 }
 
 /// A pose run's sheets plan in a theme's folders, split for the rewrite to
@@ -598,5 +623,42 @@ mod tests {
         let check = formats_of(d.path());
         assert_eq!(check.exit, 1);
         assert!(check.text.contains("\"gp-ledger 5\""), "{}", check.text);
+    }
+
+    /// GitHub issue 281: a run with one record at version 2 already and
+    /// one at version 1 migrates the plan whole, the version 2 record
+    /// given its cell's draws, and a second --write changes nothing and
+    /// exits 0.
+    #[test]
+    fn a_record_at_version_2_already_holds_its_cell() {
+        let d = checkout();
+        let run = d.path().join("hop/themes/moss-src/pose-run");
+        fs::create_dir_all(run.join("sheets")).unwrap();
+        fs::write(
+            run.join("poses/A02.toml"),
+            "format = \"gp-pose 2\"\nid = \"A02\"\n",
+        )
+        .unwrap();
+        let plan = json!({"format": "gp-sheets 1", "sheets": [{"id": "sheet-01", "cells": [
+            {"cell": "A01", "slot": "entity.player", "pictures": ["sprite-hop-01"], "frames": []},
+            {"cell": "A02", "slot": "entity.player", "pictures": ["sprite-hop-02"], "frames": [3]}
+        ]}]});
+        let file = run.join("sheets/sheets.json");
+        fs::write(&file, plan.to_string()).unwrap();
+        let out = migrate(&args(d.path(), true), &crate::test_paths(d.path())).unwrap();
+        assert_eq!(out.exit, 0, "{}", out.text);
+        assert_eq!(out.json["refused"], json!([]), "{}", out.text);
+        assert_eq!(out.json["sheets_plans"].as_array().unwrap().len(), 1);
+        let bare: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(bare["sheets"][0].get("cells").is_none(), "{bare}");
+        assert_eq!(gp_theme_records::sheets::read(&file).unwrap(), plan);
+        let a02 = fs::read_to_string(run.join("poses/A02.toml")).unwrap();
+        let p = gp_theme_records::picture::read_pose_text(&a02).unwrap();
+        assert!(p.draws.is_some(), "{a02}");
+        let again = migrate(&args(d.path(), true), &crate::test_paths(d.path())).unwrap();
+        assert_eq!(again.exit, 0, "{}", again.text);
+        assert_eq!(again.json["changed"], json!([]), "{}", again.text);
+        assert_eq!(again.json["pictures_added"], json!([]), "{}", again.text);
+        assert_eq!(fs::read_to_string(run.join("poses/A02.toml")).unwrap(), a02);
     }
 }
