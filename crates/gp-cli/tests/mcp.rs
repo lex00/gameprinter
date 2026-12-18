@@ -646,7 +646,7 @@ fn an_agent_asks_next_and_hears_a_hand_off() {
     let mut c = connect_cmd(cmd, &work);
     let (v, err) = c.call("next", json!({}));
     assert!(!err, "{v}");
-    assert_eq!(v["stage"]["id"], "P1", "{v}");
+    assert_eq!(v["stage"]["id"], "no_rom", "{v}");
     assert_eq!(v["stands"], "No game file is on this computer yet.");
     assert_eq!(v["next"]["who"], "person");
     assert!(v["text"].as_str().unwrap().contains("Next (you): "), "{v}");

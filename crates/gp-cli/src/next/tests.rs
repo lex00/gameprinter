@@ -204,10 +204,10 @@ impl Fx {
 }
 
 #[test]
-fn p1_no_game_and_no_rom_asks_for_the_file() {
+fn no_game_and_no_rom_asks_for_the_file() {
     let fx = Fx::new();
     let a = fx.answer(None);
-    assert_eq!((a.stage.n, a.stage.id.as_str()), (1, "P1"));
+    assert_eq!((a.stage.n, a.stage.id.as_str()), (2, "no_rom"));
     assert_eq!(a.stands, "No game file is on this computer yet.");
     assert_eq!(a.next.who, Who::Person);
     assert!(
@@ -221,11 +221,11 @@ fn p1_no_game_and_no_rom_asks_for_the_file() {
 }
 
 #[test]
-fn p2_a_rom_and_no_game_sets_it_up_or_asks_which() {
+fn a_rom_and_no_game_sets_it_up_or_asks_which() {
     let fx = Fx::new();
     fx.rom("Acme.nes", 1);
     let a = fx.answer(None);
-    assert_eq!(a.stage.n, 2);
+    assert_eq!(a.stage.id, "no_game");
     assert_eq!(
         a.stands,
         "Your game file Acme.nes is here, but no game is set up from it yet."
@@ -276,12 +276,12 @@ fn p2_a_rom_and_no_game_sets_it_up_or_asks_which() {
 }
 
 #[test]
-fn p0_two_games_and_none_opened_asks_which() {
+fn two_games_and_none_opened_asks_which() {
     let fx = Fx::new();
     fx.game("a", &[]);
     fx.game("b", &[]);
     let a = fx.answer(None);
-    assert_eq!(a.stage.n, 0);
+    assert_eq!(a.stage.id, "which_game");
     assert_eq!(a.next.says, "Say which game to work on: a and b.");
     // The page's last game is the subject.
     write(&fx.home().join("work/serve/last-game"), "b\n");
@@ -290,7 +290,7 @@ fn p0_two_games_and_none_opened_asks_which() {
 }
 
 #[test]
-fn p3_the_player_not_mapped() {
+fn the_player_not_mapped() {
     let fx = Fx::new();
     let d = fx.game("t", &[]);
     let m = fs::read_to_string(d.join("mapping.toml")).unwrap();
@@ -302,7 +302,7 @@ fn p3_the_player_not_mapped() {
     let f = fx.facts(Some("t"));
     assert!(f.rom_found && !f.player_mapped);
     let a = answer(&f);
-    assert_eq!(a.stage.n, 3);
+    assert_eq!(a.stage.id, "player");
     assert_eq!(a.next.who, Who::Agent);
     assert!(
         a.next
@@ -312,11 +312,11 @@ fn p3_the_player_not_mapped() {
 }
 
 #[test]
-fn p4_no_clips_sends_the_tools_first() {
+fn no_clips_sends_the_tools_first() {
     let fx = Fx::new();
     fx.game("t", &[]);
     let a = fx.answer(Some("t"));
-    assert_eq!(a.stage.n, 4);
+    assert_eq!(a.stage.id, "first_clips");
     assert_eq!(a.next.who, Who::Tools);
     assert_eq!(a.next.how.cli.as_deref(), Some("gp mechanic triage t"));
     // The page's LET THE TOOLS TRY starts it (serve/jobs.rs).
@@ -401,7 +401,7 @@ fn a_missing_rom_comes_first() {
 }
 
 #[test]
-fn p5_session_clips_not_in_the_tests() {
+fn session_clips_not_in_the_tests() {
     let fx = Fx::new();
     fx.game("t", &["t.walk.001"]);
     fx.session_clip("t", "walk", 1);
@@ -412,7 +412,7 @@ fn p5_session_clips_not_in_the_tests() {
     assert_eq!(f.not_kept, ["walk 2"]);
     assert_eq!((f.session_clips, f.corpus_clips), (3, 1));
     let a = answer(&f);
-    assert_eq!(a.stage.n, 5);
+    assert_eq!(a.stage.id, "keep_clips");
     assert_eq!(
         a.next.how.cli.as_deref(),
         Some("gp corpus import t --write")
@@ -420,11 +420,11 @@ fn p5_session_clips_not_in_the_tests() {
 }
 
 #[test]
-fn p6_scores_from_an_older_model_or_none() {
+fn scores_from_an_older_model_or_none() {
     let fx = Fx::new();
     fx.game("t", &["t.walk.001", "t.walk.002"]);
     let a = fx.answer(Some("t"));
-    assert_eq!(a.stage.n, 6);
+    assert_eq!(a.stage.id, "scoring");
     assert_eq!(a.next.who, Who::Tools);
     assert!(
         a.next
@@ -435,7 +435,7 @@ fn p6_scores_from_an_older_model_or_none() {
     );
     fx.gate("t", &["t.walk.001", "t.walk.002"], 1, true);
     let a = fx.answer(Some("t"));
-    assert_eq!(a.stage.n, 6);
+    assert_eq!(a.stage.id, "scoring");
     assert!(
         a.stands
             .starts_with("The model of Test Game changed since its clips were last scored"),
@@ -451,12 +451,12 @@ fn p6_scores_from_an_older_model_or_none() {
 }
 
 #[test]
-fn p7_and_p8_some_clips_differ() {
+fn some_clips_differ() {
     let fx = Fx::new();
     fx.game("t", &["t.walk.001", "t.walk.002"]);
     fx.gate("t", &["t.walk.001", "t.walk.002"], 1, false);
     let a = fx.answer(Some("t"));
-    assert_eq!(a.stage.n, 7);
+    assert_eq!(a.stage.id, "fixing");
     assert_eq!(
         a.stands,
         "On average, 70% of a clip of Test Game plays the same on the model as on the original. 1 of 2 clips play the same all the way."
@@ -478,7 +478,7 @@ fn p7_and_p8_some_clips_differ() {
                 "request": {"where": "level 4", "do": "lose a life at the far end", "stop": "the next life starts"}}}]),
     );
     let a = fx.answer(Some("t"));
-    assert_eq!(a.stage.n, 8);
+    assert_eq!(a.stage.id, "your_play");
     assert!(
         a.stands
             .ends_with("1 quest item needs you: play the tools couldn't get."),
@@ -494,12 +494,12 @@ fn p7_and_p8_some_clips_differ() {
 }
 
 #[test]
-fn p9_to_p12_the_full_run_and_online() {
+fn the_full_run_and_online() {
     let fx = Fx::new();
     fx.game("t", &["t.walk.001"]);
     fx.gate("t", &["t.walk.001"], 1, false);
     let a = fx.answer(Some("t"));
-    assert_eq!(a.stage.n, 9);
+    assert_eq!(a.stage.id, "full_run");
     assert_eq!(a.next.who, Who::Tools);
     assert_eq!(
         a.next.how.cli.as_deref(),
@@ -507,11 +507,11 @@ fn p9_to_p12_the_full_run_and_online() {
     );
     fx.whole("t", Some(300));
     let a = fx.answer(Some("t"));
-    assert_eq!(a.stage.n, 10);
+    assert_eq!(a.stage.id, "run_parts");
     assert!(a.stands.contains("300 of 1000 frames"), "{}", a.stands);
     fx.whole("t", None);
     let a = fx.answer(Some("t"));
-    assert_eq!(a.stage.n, 11);
+    assert_eq!(a.stage.id, "ready");
     assert_eq!(a.waits_for_yes.len(), 1);
     assert_eq!(a.next.who, Who::Person);
     assert!(a.next.says.starts_with("Say yes"));
@@ -520,7 +520,7 @@ fn p9_to_p12_the_full_run_and_online() {
         r#"{"link": "https://example.org/t"}"#,
     );
     let a = fx.answer(Some("t"));
-    assert_eq!(a.stage.n, 12);
+    assert_eq!(a.stage.id, "online");
     assert_eq!(a.stands, "Test Game is online at https://example.org/t.");
     assert!(a.waits_for_yes.is_empty());
     // A change to the model since the measure: measure again.
@@ -651,7 +651,7 @@ fn the_json_has_the_answers_shape() {
     assert_eq!(v["subject"], "t");
     assert_eq!(
         v["stage"],
-        json!({"id": "P4", "n": 4, "of": 12, "name": "First clips"})
+        json!({"id": "first_clips", "n": 5, "of": 13, "name": gp_mcp::ladders::ROAD.rung("first_clips").name})
     );
     assert_eq!(v["next"]["who"], "tools");
     for k in ["stands", "text"] {
@@ -1077,4 +1077,114 @@ fn the_old_gates_status_is_no_score() {
         .to_string(),
     );
     assert_eq!(fx.facts(Some("t")).scores, None);
+}
+
+/// GitHub issue 286: with every stage read from the ladders file
+/// (gp_mcp::ladders), `next` still names the next step and its exact
+/// call (`how.mcp`, the gp_run call to make unchanged) for each kind of
+/// work: a port, a theme's ladder, a character's poses (their pictures on
+/// the pending page), a level (a new game's stage) and a new game.
+#[test]
+fn next_names_the_step_and_its_call_for_each_kind_of_work() {
+    use crate::journeys::{self as j, Around, NewFacts, Origin};
+    fn call(a: &Answer, s: &Step) -> String {
+        let m = s
+            .how
+            .mcp
+            .as_ref()
+            .unwrap_or_else(|| panic!("{}: no call for {:?}", a.journey, s.says));
+        assert_eq!(m["tool"], "gp_run", "{m}");
+        assert_eq!(m["arguments"]["step"], json!(s.id), "{m}");
+        m["arguments"]["command"].as_str().unwrap().to_owned()
+    }
+    // A port, at finding the player.
+    let f = Facts {
+        game: Some("g".into()),
+        title: "G".into(),
+        games: vec!["g".into()],
+        rom_found: true,
+        ..Facts::default()
+    };
+    let a = answer(&f);
+    assert_eq!((a.journey, a.stage.id.as_str()), ("port", "player"));
+    assert_eq!(call(&a, &a.next), "model blind");
+    // A character's poses: what waits for the owner on the pending page.
+    let f = Facts {
+        verdicts: vec![VerdictsWait {
+            game: "g".into(),
+            theme: "chalk".into(),
+            poses: 2,
+            pose_pictures: 3,
+            ..VerdictsWait::default()
+        }],
+        ..Facts::default()
+    };
+    let a = answer(&f);
+    assert!(a.next.says.contains("pending page"), "{}", a.next.says);
+    assert_eq!(call(&a, &a.next), "theme pending");
+    // A theme's ladder, at its first unfinished stage.
+    use gp_theme_cli::ladder::{Ladder, Next, Stage, Who as By};
+    let first = Stage {
+        n: 1,
+        key: "catalogue".into(),
+        name: "Catalogue".into(),
+        question: "has every picture a record?".into(),
+        measured: true,
+        not_measured: String::new(),
+        done: 0,
+        total: 1,
+        unit: "pictures".into(),
+        finished: false,
+        notes: Vec::new(),
+        not_done: vec!["art/cup.png: no record".into()],
+        next: None,
+    };
+    let step = Next {
+        who: By::Agent,
+        says: "Give it a record.".into(),
+        why: "one has none.".into(),
+        cli: Some("gp theme catalogue g chalk --class pose --state none".into()),
+        page: None,
+    };
+    let l = Ladder {
+        subject: "g/chalk".into(),
+        kind: gp_mcp::ladders::ROM_THEME.kind.into(),
+        stages: vec![Stage {
+            next: Some(step.clone()),
+            ..first
+        }],
+        first_unfinished: Some("catalogue".into()),
+        next: Some(step),
+        read: Vec::new(),
+    };
+    let a = crate::theme_ladder_loop::answer(&l).unwrap();
+    assert_eq!((a.journey, a.stage.id.as_str()), ("rom theme", "catalogue"));
+    assert_eq!(call(&a, &a.next), "theme catalogue");
+    // A new game whose pictures and levels aren't made, then its stage.
+    let new_game = NewFacts {
+        name: "my_hop".into(),
+        dir: std::path::PathBuf::from("/h/work/mcp/my_hop"),
+        from: Some(Origin {
+            name: "mosshop".into(),
+            title: "Moss Hop".into(),
+            kind: "template",
+            dir: None,
+        }),
+        assets: false,
+        changed_ms: 1000,
+        built_ms: Some(2000),
+        ..NewFacts::default()
+    };
+    let a = j::answer(&j::Facts::New(new_game.clone()), &Around::default());
+    assert_eq!((a.journey, a.stage.id.as_str()), ("new", "see_play"));
+    assert_eq!(call(&a, &a.next), "template build");
+    let a = j::answer(
+        &j::Facts::New(NewFacts {
+            assets: true,
+            ..new_game
+        }),
+        &Around::default(),
+    );
+    assert_eq!(a.stage.id, "change_stage");
+    assert_eq!(call(&a, &a.next), "level show");
 }

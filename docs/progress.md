@@ -25,11 +25,11 @@ The code is `crates/gp-cli/src/progress.rs` (the ladder, from its facts alone, s
 
 It reads files and records only: the game's folder, the quest log and its sessions, the gate's scores (`$GP_HOME/work/refine/GAME/status.json`) or gp serve's background scores, the last `--measure`, and a published record (`$GP_HOME/work/published/GAME.json`, with its `link`), which `gp registry reindex` writes for each game version it newly lists in a registry others read (not a scratch folder), the link being `PAGE/p?g=NAME` on the page its `--page` (or `$GP_PAGE_ADDRESS`) names ([registry-backends.md](registry-backends.md)). It runs no score, ROM or build, so it answers in well under a second and a new conversation gets the same answer. It suggests and never starts work. Without `--template` it takes the game whose page was opened last, or the only game; with no game at all it reads the ROM folder and asks which file to bring over.
 
-The answer (`version` "next 3"; 2 added `steps` and `copies`, 3 added `open`, `halted` and each step's `id`, `touches` and `commands`):
+The answer (`version` "next 4"; 2 added `steps` and `copies`, 3 added `open`, `halted` and each step's `id`, `touches` and `commands`, 4 made a stage's `id` its rung's key):
 
 | Field | What |
 |---|---|
-| `stage` | One of twelve: P1 no game file, P2 a game file and no game, P3 finding the player, P4 first clips, P5 clips not in the game's tests yet, P6 scoring, P7 fixing the model, P8 play only the person can give, P9 a full run not checked, P10 the full run parts, P11 ready to go online, P12 online. P0 asks which game when several are here and none was opened |
+| `stage` | A rung of the port's road, `gp_mcp::ladders::ROAD` in `crates/gp-mcp/src/ladders.rs`, the one file that holds the order of work: `id` its key, `n` of `of` its place, and `name`. From `which_game` (several games here, none opened) and `no_rom` to `online` |
 | `stands` | Where the work stands, in a sentence or two of plain words |
 | `next` | The one next step: `who` (`tools`, free and unattended, which the agent starts without asking; `agent`; or `person`), `says` (to the person), `agent` (the step in one sentence to the agent), `how` (the page's button, the command, and `mcp`: the MCP call that does it, to make unchanged, `{"tool": "gp_run", "arguments": {"command", "args", "step"}}` for the first command of `how.cli` gp_run runs, or the tool `next` for `gp progress --next`; null when no command in it is one call, as `gp mechanic start`, which gp_run refuses) and `act` (what the page's button does) |
 | `also` | Up to two other steps, the person's first when `next` isn't theirs |

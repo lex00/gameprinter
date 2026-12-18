@@ -11,9 +11,9 @@
 //! never starts work.
 //!
 //! [`answer`] is the computation, from [`Facts`] alone, so the tests give it
-//! made-up inputs; [`gather`] reads the facts. The twelve stages are the
-//! porting road of the design note (guided-loop.md, section 2a), P1 (no
-//! game file) to P12 (online). The next step is chosen in this order, the
+//! made-up inputs; [`gather`] reads the facts. The stages are the port's
+//! road, gp_mcp::ladders::ROAD, from "which game" to "online"; an
+//! answer's stage id is the rung's key. The next step is chosen in this order, the
 //! first that applies: something that stops all work; a step that costs
 //! money or publishes, which waits for the person's yes; a question only
 //! the person can answer; a hand-off the agent hasn't answered; free work
@@ -30,11 +30,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::Outcome;
+use gp_mcp::ladders::ROAD;
 
 /// The answer's version: a change to its shape or stages bumps it.
-pub(crate) const VERSION: &str = "next 3";
-/// The porting stages.
-const STAGES: u8 = 12;
+pub(crate) const VERSION: &str = "next 4";
 /// How old a question on REFINE is (seconds) before it earns a clue.
 const QUESTION_CLUE_S: u64 = 600;
 /// How many other steps the answer offers.
@@ -873,80 +872,71 @@ pub(crate) fn cut(s: &str, max: usize) -> String {
     format!("{}...", head[..at].trim_end_matches([',', ';', ':', '.']))
 }
 
-fn stage_name(n: u8) -> &'static str {
-    match n {
-        0 => "Which game",
-        1 => "No game file",
-        2 => "A game file, no game yet",
-        3 => "Finding the player",
-        4 => "First clips",
-        5 => "Keeping the clips",
-        6 => "Scoring",
-        7 => "Fixing the model",
-        8 => "Play only you can give",
-        9 => "A full run",
-        10 => "The full run parts",
-        11 => "Ready to go online",
-        _ => "Online",
-    }
-}
-
-/// The stage the port is at: the first of the road not passed.
-fn stage(f: &Facts) -> u8 {
+/// The stage the port is at, by its key in the port's road
+/// (gp_mcp::ladders::ROAD): the first of the road not passed.
+fn stage(f: &Facts) -> &'static str {
     if f.game.is_none() {
         return if !f.games.is_empty() {
-            0
+            "which_game"
         } else if f.roms.is_empty() {
-            1
+            "no_rom"
         } else {
-            2
+            "no_game"
         };
     }
     if !f.player_mapped {
-        return 3;
+        return "player";
     }
     if f.session_clips == 0 && f.corpus_clips == 0 {
-        return 4;
+        return "first_clips";
     }
     if !f.not_kept.is_empty() {
-        return 5;
+        return "keep_clips";
     }
-    let Some(s) = &f.scores else { return 6 };
+    let Some(s) = &f.scores else { return "scoring" };
     if s.stale || s.to_score > 0 || s.clips == 0 {
-        return 6;
+        return "scoring";
     }
     if s.exact < s.clips {
-        return if f.you_rows().is_empty() { 7 } else { 8 };
+        return if f.you_rows().is_empty() {
+            "fixing"
+        } else {
+            "your_play"
+        };
     }
     match f.whole {
-        Whole::NotMeasured | Whole::Stale => 9,
-        Whole::Parts { .. } => 10,
-        Whole::Same if f.published.is_none() => 11,
-        Whole::Same => 12,
+        Whole::NotMeasured | Whole::Stale => "full_run",
+        Whole::Parts { .. } => "run_parts",
+        Whole::Same if f.published.is_none() => "ready",
+        Whole::Same => "online",
     }
 }
 
 /// Where the work stands, in a sentence or two.
-fn stands(f: &Facts, n: u8) -> String {
+fn stands(f: &Facts, n: &str) -> String {
     let t = &f.title;
     let mut s = match n {
-        0 => format!(
+        "which_game" => format!(
             "{} are here: {}. None was opened on the page yet.",
             n_of(f.games.len() as u64, "game", "games"),
             few(&f.games)
         ),
-        1 => "No game file is on this computer yet.".into(),
-        2 if f.roms.len() == 1 => format!(
+        "no_rom" => "No game file is on this computer yet.".into(),
+        "no_game" if f.roms.len() == 1 => format!(
             "Your game file {} is here, but no game is set up from it yet.",
             f.roms[0]
         ),
-        2 => format!(
+        "no_game" => format!(
             "{} game files are here, but no game is set up from them yet.",
             f.roms.len()
         ),
-        3 => format!("{t} is set up. The tools haven't found the player in the game's memory yet."),
-        4 => format!("The tools know where the player is in {t}. No play is recorded yet."),
-        5 => {
+        "player" => {
+            format!("{t} is set up. The tools haven't found the player in the game's memory yet.")
+        }
+        "first_clips" => {
+            format!("The tools know where the player is in {t}. No play is recorded yet.")
+        }
+        "keep_clips" => {
             let k = f.not_kept.len() as u64;
             let verb = if k == 1 { "is" } else { "are" };
             match f.scores.as_ref().filter(|s| s.clips > 0) {
@@ -966,7 +956,7 @@ fn stands(f: &Facts, n: u8) -> String {
                 ),
             }
         }
-        6 => match &f.scores {
+        "scoring" => match &f.scores {
             Some(s) if !f.background.jobs.is_empty() => format!(
                 "The tools are scoring {} of {t} on the model.",
                 n_of(s.to_score.max(1), "clip", "clips")
@@ -984,7 +974,7 @@ fn stands(f: &Facts, n: u8) -> String {
                 n_of(f.corpus_clips.max(f.session_clips), "clip", "clips")
             ),
         },
-        7 | 8 => {
+        "fixing" | "your_play" => {
             let s = f.scores.clone().unwrap_or_default();
             format!(
                 "On average, {}% of a clip of {t} plays the same on the model as on the original. {} of {} clips play the same all the way.",
@@ -993,7 +983,7 @@ fn stands(f: &Facts, n: u8) -> String {
                 s.clips
             )
         }
-        9 => format!(
+        "full_run" => format!(
             "Every clip of {t} plays the same on the model. A full run hasn't been checked {}.",
             if f.whole == Whole::Stale {
                 "since the last change"
@@ -1001,7 +991,7 @@ fn stands(f: &Facts, n: u8) -> String {
                 "yet"
             }
         ),
-        10 => match &f.whole {
+        "run_parts" => match &f.whole {
             Whole::Parts {
                 together,
                 of,
@@ -1011,7 +1001,7 @@ fn stands(f: &Facts, n: u8) -> String {
             ),
             _ => String::new(),
         },
-        11 => {
+        "ready" => {
             format!("A full run of {t} plays the same from start to end. It's ready to go online.")
         }
         _ => format!(
@@ -1020,13 +1010,14 @@ fn stands(f: &Facts, n: u8) -> String {
         ),
     };
     let you = f.you_rows().len() as u64;
-    if (3..=10).contains(&n) && you > 0 {
+    let at = ROAD.place(n);
+    if (ROAD.place("player")..=ROAD.place("run_parts")).contains(&at) && you > 0 {
         s.push_str(&format!(
             " {} {} you: play the tools couldn't get.",
             n_of(you, "quest item", "quest items"),
             if you == 1 { "needs" } else { "need" }
         ));
-    } else if n > 3 && !f.handoffs.is_empty() {
+    } else if at > ROAD.place("player") && !f.handoffs.is_empty() {
         s.push_str(&format!(
             " Your agent hasn't answered your hand-off on {} yet.",
             few(&f.handoffs)
@@ -1270,7 +1261,7 @@ pub(crate) fn answer(f: &Facts) -> Answer {
             .cli(format!("gp theme pending {} {}", v.game, v.theme)),
         );
     }
-    if n == 11 {
+    if n == "ready" {
         waits.push(Yes {
             what: "publish".into(),
             says: format!("Puts {t} online as a link. Anyone with the link can open it and play with their own copy of the game."),
@@ -1361,7 +1352,7 @@ pub(crate) fn answer(f: &Facts) -> Answer {
                 .cli(format!("gp mechanic triage {g} {}", fresh.join(" "))),
             );
         }
-        if n == 6 && !scoring_now && (to_score > 0 || f.corpus_clips > 0) {
+        if n == "scoring" && !scoring_now && (to_score > 0 || f.corpus_clips > 0) {
             let k = if to_score > 0 {
                 to_score
             } else {
@@ -1379,7 +1370,7 @@ pub(crate) fn answer(f: &Facts) -> Answer {
                 .act(Act::Tab { tab: "refine" }),
             );
         }
-        if n == 9 {
+        if n == "full_run" {
             steps.push(
                 step(
                     Who::Tools,
@@ -1391,14 +1382,14 @@ pub(crate) fn answer(f: &Facts) -> Answer {
     }
     // 5. Work for the agent.
     match n {
-        3 => steps.push(
+        "player" => steps.push(
             step(
                 Who::Agent,
                 "Your agent can find where the game keeps the player. A short walk left and right on CLIPS helps.",
             )
             .cli(format!("gp model blind DIR --rom ROM, then the player's fields into games/{g}/mapping.toml")),
         ),
-        5 => steps.push(
+        "keep_clips" => steps.push(
             step(
                 Who::Agent,
                 format!(
@@ -1410,7 +1401,7 @@ pub(crate) fn answer(f: &Facts) -> Answer {
             )
             .cli(format!("gp corpus import {g} --write")),
         ),
-        7 | 8 => {
+        "fixing" | "your_play" => {
             let s = f.scores.clone().unwrap_or_default();
             if let Some(w) = &s.first_wrong {
                 steps.push(
@@ -1426,7 +1417,7 @@ pub(crate) fn answer(f: &Facts) -> Answer {
                 );
             }
         }
-        10 => {
+        "run_parts" => {
             if let Whole::Parts { together, level, .. } = &f.whole {
                 steps.push(step(
                     Who::Agent,
@@ -1442,31 +1433,31 @@ pub(crate) fn answer(f: &Facts) -> Answer {
     }
     // 7. The stage's own step.
     match n {
-        0 => steps.push(
+        "which_game" => steps.push(
             step(
                 Who::Person,
                 format!("Say which game to work on: {}.", few(&f.games)),
             )
             .cli("gp progress --next --template GAME"),
         ),
-        1 => steps.push(step(Who::Person, BRING_YOUR_COPY)),
-        2 if f.roms.len() == 1 => steps.push(set_up_step(f)),
-        2 => steps.push(step(
+        "no_rom" => steps.push(step(Who::Person, BRING_YOUR_COPY)),
+        "no_game" if f.roms.len() == 1 => steps.push(set_up_step(f)),
+        "no_game" => steps.push(step(
             Who::Person,
             format!("Say which of them to bring over: {}.", few(&f.roms)),
         )),
-        4 => steps.push(triage_step(
+        "first_clips" => steps.push(triage_step(
             &g,
             "The tools can try to record each quest item on their own, then list the few they can't.",
         )),
-        6 if scoring_now => steps.push(step(
+        "scoring" if scoring_now => steps.push(step(
             Who::Tools,
             format!(
                 "Nothing for you right now. Look again in about {} min.",
                 running.first().map_or(1, |r| r.look_again_s.div_ceil(60))
             ),
         )),
-        12 => steps.push(step(
+        "online" => steps.push(step(
             Who::Person,
             "Share the link, or ask your agent for a new look on THEMES.",
         )),
@@ -1542,10 +1533,10 @@ pub(crate) fn answer(f: &Facts) -> Answer {
         journey: "port",
         subject: f.game.clone(),
         stage: StageId {
-            id: format!("P{n}"),
-            n,
-            of: STAGES,
-            name: stage_name(n),
+            id: n.to_owned(),
+            n: ROAD.place(n) as u8,
+            of: ROAD.rungs.len() as u8,
+            name: ROAD.rung(n).name,
         },
         stands: stands(f, n),
         next,
@@ -1583,7 +1574,7 @@ const EXPLAIN: &str = "Game Printer lets you create original games that run in y
 
 /// One clue, when one applies: what the page saw first, then what the
 /// files show.
-fn clue(f: &Facts, n: u8, next: &Step) -> Option<Clue> {
+fn clue(f: &Facts, n: &str, next: &Step) -> Option<Clue> {
     let mk = |signal, says: String| Some(Clue { signal, says });
     let you = f.you_rows();
     if let Some(p) = &f.page {
@@ -1667,7 +1658,7 @@ fn clue(f: &Facts, n: u8, next: &Step) -> Option<Clue> {
             ),
         );
     }
-    if f.background.page_open && !f.background.on && n == 6 {
+    if f.background.page_open && !f.background.on && n == "scoring" {
         return mk(
             "paused",
             "The tools are paused since the page started. Ask your agent to start them and they'll score your clips while you play.".into(),
