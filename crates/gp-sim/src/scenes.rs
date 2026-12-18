@@ -328,8 +328,18 @@ pub fn timeline(spec: &Spec, w: &mut World, i: usize, limit: u32) -> Vec<Option<
         if run.phase == 0 {
             continue;
         }
-        let to = (run.step as usize).min(s.steps.len().saturating_sub(1));
-        for slot in out.iter_mut().take(to + 1).skip(from) {
+        // The steps that ran this frame: up to the step it is at, and that
+        // one too when it is a wait that held (its count went up) or the
+        // scene ran to its end. A step it moved to as a wait ended runs on
+        // the next frame.
+        let end = if run.phase == 2 {
+            s.steps.len()
+        } else if run.wait > 0 {
+            run.step as usize + 1
+        } else {
+            run.step as usize
+        };
+        for slot in out.iter_mut().take(end).skip(from) {
             slot.get_or_insert(frame);
         }
         if run.phase == 2 {
