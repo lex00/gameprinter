@@ -487,9 +487,9 @@ pub enum MechanicCmd {
     /// line. With `--status`, adds the mechanic or changes it; without,
     /// prints the quest log. A change prints only that row, the fields it
     /// changed (with `--json`, each one's before and after) and the
-    /// runner's line. A row whose clips are in the corpus takes a
-    /// line of scores from the kept status.json, and keeps its typed
-    /// status; the typed note is shown under it. A row done for an hour is
+    /// runner's line. A row with a target takes where the scoreboard
+    /// stands on it, and keeps its typed status; the typed note is shown
+    /// under it. A row done for an hour is
     /// moved to the game's archive by gp serve's runner; `--archived` lists
     /// the archive instead (with a row's name, that row; with words, the
     /// rows that hold them).
@@ -2058,20 +2058,6 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
                 .iter_mut()
                 .find(|r| r["mechanic"] == json!(m))
                 .expect("just added");
-            // A worker doesn't close a row whose clips the gate's last scores
-            // hold short of the bars: the game isn't published until every clip
-            // is exact on state, and a closed row is one nothing takes up again.
-            if c.status == Some("done") && std::env::var_os("GP_WORKER").is_some() {
-                let short = scores::short_clips(&paths.home, game, Some(m));
-                if !short.is_empty() {
-                    let ids: Vec<&str> = short.iter().map(|(id, _)| id.as_str()).collect();
-                    bail!(
-                        "{m} can't be marked done: {} of its clips don't meet the bars on the last kept scores ({}), and {game} isn't published until every clip does. Leave it next with what is known, or park it in line with why",
-                        ids.len(),
-                        ids.join(", ")
-                    );
-                }
-            }
             if let Some(st) = c.status {
                 // A row the person wrote on the page keeps their words (asked)
                 // when the agent's note takes its place, so the page can say
@@ -3373,12 +3359,11 @@ mod tests {
         assert!(e.contains("closes itself"), "{e}");
         // Measured short: still refused, and close_rows leaves it.
         let key = |home: &std::path::Path| {
-            crate::scoreboard::key_of(home, &g, "test-hop", "hop.l1.001", &home.join("bin/gp"))
+            crate::scoreboard::key_of(&g, "hop.l1.001", &home.join("bin/gp"))
         };
         let measured = |n: u64| crate::scoreboard::Numbers {
             background: [336, 336],
             sprites: [n, 336],
-            state: None,
             own: None,
         };
         crate::scoreboard::record(

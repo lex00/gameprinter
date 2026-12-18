@@ -36,6 +36,9 @@ struct Fx {
     _d: tempfile::TempDir,
     root: PathBuf,
     paths: gp_evidence::Paths,
+    /// The clips' scores the facts carry, as gp serve's background keeps
+    /// them (`background_scores`): set by [`Fx::gate`].
+    scores: std::cell::RefCell<Option<Scores>>,
 }
 
 fn mosshop(f: &str) -> String {
@@ -64,7 +67,12 @@ impl Fx {
             store: root.join("home/store"),
             roms: root.join("roms"),
         };
-        Fx { _d: d, root, paths }
+        Fx {
+            _d: d,
+            root,
+            paths,
+            scores: std::cell::RefCell::new(None),
+        }
     }
 
     fn games(&self) -> PathBuf {
@@ -138,33 +146,22 @@ impl Fx {
         );
     }
 
-    /// The gate's scores: `exact` of the clips meet the bars, on the
-    /// game's model as it stands (or an older one).
-    fn gate(&self, g: &str, ids: &[&str], exact: usize, stale: bool) {
-        let d = self.games().join(g);
-        let mut b = fs::read(d.join("model.toml")).unwrap();
-        b.extend(fs::read(d.join("mapping.toml")).unwrap());
-        let hash = if stale {
-            "0".repeat(64)
-        } else {
-            gp_evidence::Hash::of(&b).to_string()
-        };
-        let clips: Vec<Value> = ids
-            .iter()
-            .enumerate()
-            .map(|(i, id)| {
-                let ok = i < exact;
-                json!({"id": id, "mechanic": "walk", "clip": i + 1,
-                       "straight": {"together": if ok { 10 } else { 4 }, "of": 10},
-                       "first_split": if ok { Value::Null } else { json!({"frame": 9, "clip_frame": 4, "what": "x apart"}) },
-                       "bars": {"together": ok, "longest_stretch": null}})
-            })
-            .collect();
-        write(
-            &self.home().join(format!("work/refine/{g}/status.json")),
-            &json!({"model": {"commit": "abc", "hash": hash}, "clips": clips, "rows": []})
-                .to_string(),
-        );
+    /// The clips' scores: `exact` of the clips play the same all the way
+    /// (the rest 4 of 10 frames), on the game's model as it stands (or an
+    /// older one), as the facts read them from the store they are kept in.
+    fn gate(&self, _g: &str, ids: &[&str], exact: usize, stale: bool) {
+        let wrong = ids.get(exact).map(|id| (*id).to_owned());
+        *self.scores.borrow_mut() = Some(Scores {
+            clips: ids.len() as u64,
+            exact: exact as u64,
+            first_wrong: wrong.as_ref().map(|id| format!("{id} (at its frame 4)")),
+            first_wrong_clip: wrong,
+            to_score: 0,
+            stale,
+            fidelity_permille: mean_permille(
+                (0..ids.len()).map(|i| if i < exact { 1000 } else { 400 }),
+            ),
+        });
     }
 
     /// The whole-game measure, on the model as it stands.
@@ -194,7 +191,11 @@ impl Fx {
     }
 
     fn facts(&self, g: Option<&str>) -> Facts {
-        gather(&self.paths, Some(&self.games()), g, None).unwrap()
+        let mut f = gather(&self.paths, Some(&self.games()), g, None).unwrap();
+        if let Some(s) = self.scores.borrow().clone() {
+            f.scores = Some(s);
+        }
+        f
     }
 
     fn answer(&self, g: Option<&str>) -> Answer {
@@ -1059,4 +1060,21 @@ fn a_settled_step_has_its_call_and_a_sentence_to_the_agent() {
     let v = serde_json::to_value(&steps[2]).unwrap();
     assert_eq!(v["how"]["mcp"]["arguments"]["command"], "agent brief");
     assert!(v["agent"].is_string());
+}
+
+/// #276: the old gate's status file, which nothing writes now, is no
+/// score: with none kept by gp serve's background, the facts have none.
+#[test]
+fn the_old_gates_status_is_no_score() {
+    let fx = Fx::new();
+    fx.game("t", &["t.walk.001"]);
+    write(
+        &fx.home().join("work/refine/t/status.json"),
+        &json!({"model": {"hash": "0"}, "rows": [],
+                "clips": [{"id": "t.walk.001", "mechanic": "walk", "clip": 1,
+                           "straight": {"together": 10, "of": 10},
+                           "bars": {"together": true, "longest_stretch": null}}]})
+        .to_string(),
+    );
+    assert_eq!(fx.facts(Some("t")).scores, None);
 }

@@ -286,7 +286,7 @@ pub(crate) fn run(
         }
     }
     let gp = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("gp"));
-    let keys = scoreboard::KeyBase::of(&paths.home, &game_dir, &game);
+    let keys = scoreboard::KeyBase::of(&game_dir);
     let checked = check(
         &paths.home,
         &game,

@@ -1,9 +1,10 @@
 //! A game's scoreboard (docs/loop.md, "The scoreboard"): a line for each
 //! part of the game the owner works on now, each measured on one clip of
-//! the game's corpus. A line has the game state (the gate's straight-through
-//! match for its clip, `$GP_HOME/work/refine/GAME/status.json`), the
-//! background and the sprites (frames matched of frames, from `gp picture
-//! GAME --run GAME --clip ID`), and the looks the owner approved (none yet).
+//! the game's corpus. A line has the background and the sprites (frames
+//! matched of frames, from `gp picture GAME --run GAME --clip ID`) and the
+//! looks the owner approved (none yet). Its game state has no score kept:
+//! the model gate's status file it came from is gone (GitHub issue 195),
+//! and a state target reads no number.
 //!
 //! Which parts is the game's own file, `GAME/scoreboard.toml`: each
 //! `[[line]]` has a `name` and the `clip` it is measured on, or a `level`
@@ -14,7 +15,7 @@
 //!
 //! A picture check takes about a minute a clip, so gp serve measures in the
 //! background ([`start`]): a line is measured again when its key changes
-//! (the model the gate last landed, the clip's recipe and files, the gp
+//! (the game's model and hooks, the clip's recipe and files, the gp
 //! that measures), and the result is kept in
 //! `$GP_HOME/work/scoreboard/GAME.json` with the measure before it, so each
 //! number says how it moved (up, down, same). `gp loop health` and the
@@ -188,24 +189,6 @@ fn default_lines(clips: &[toml::Table], named: &[Line]) -> Vec<Line> {
     out
 }
 
-/// The gate's status for the game, or Null.
-fn status(home: &Path, game: &str) -> Value {
-    std::fs::read(home.join("work/refine").join(game).join("status.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(Value::Null)
-}
-
-/// A clip's straight-through match in the gate's status: its percent and
-/// frames.
-fn state_of(status: &Value, clip: &str) -> Option<(f64, u64)> {
-    let c = status["clips"]
-        .as_array()?
-        .iter()
-        .find(|c| c["id"] == json!(clip))?;
-    Some((c["straight"]["pct"].as_f64()?, c["frames"].as_u64()?))
-}
-
 /// The gp that measures: the gates' published build when there is one,
 /// else this one.
 fn measuring_gp(home: &Path) -> PathBuf {
@@ -216,13 +199,13 @@ fn measuring_gp(home: &Path) -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("gp"))
 }
 
-/// What a line's measure depends on, hashed: the model the gate last
-/// landed (its hash in the status, else model.toml), the game's hook code,
+/// What a line's measure depends on, hashed: the game's model.toml, the
+/// game's hook code,
 /// the clip's recipe and
 /// the files it names, and the gp that measures (its size and time). A
 /// change to any of them makes the line out of date.
-pub(crate) fn key_of(home: &Path, game_dir: &Path, game: &str, clip: &str, gp: &Path) -> String {
-    KeyBase::of(home, game_dir, game).key(game_dir, clip, gp)
+pub(crate) fn key_of(game_dir: &Path, clip: &str, gp: &Path) -> String {
+    KeyBase::of(game_dir).key(game_dir, clip, gp)
 }
 
 /// What every line's key of one game shares: the model and hooks' hash and
@@ -236,9 +219,9 @@ pub(crate) struct KeyBase {
 }
 
 impl KeyBase {
-    pub(crate) fn of(home: &Path, game_dir: &Path, game: &str) -> Self {
+    pub(crate) fn of(game_dir: &Path) -> Self {
         let mut model = sha2::Sha256::new();
-        hash_model(&mut model, home, game_dir, game);
+        hash_model(&mut model, game_dir);
         KeyBase {
             model,
             clips: corpus_clips(game_dir).unwrap_or_default(),
@@ -265,15 +248,11 @@ fn key_rest(h: &mut sha2::Sha256, clips: &[toml::Table], game_dir: &Path, clip: 
     hash_gp(h, gp);
 }
 
-/// The model a measure is of: the one the gate last landed (its hash in
-/// the status), else model.toml; and the game's own hooks, which the
-/// picture check and `gp sealed score` build its module from.
-fn hash_model(h: &mut sha2::Sha256, home: &Path, game_dir: &Path, game: &str) {
-    let st = status(home, game);
-    match st["model"]["hash"].as_str() {
-        Some(m) => h.update(format!("model {m}\n")),
-        None => h.update(std::fs::read(game_dir.join(gp_model::MODEL_FILE)).unwrap_or_default()),
-    }
+/// The model a measure is of, model.toml as it stands, and the game's own
+/// hooks, which the picture check and `gp sealed score` build its module
+/// from.
+fn hash_model(h: &mut sha2::Sha256, game_dir: &Path) {
+    h.update(std::fs::read(game_dir.join(gp_model::MODEL_FILE)).unwrap_or_default());
     if let Ok(Some(code)) = crate::package::hook_code(game_dir) {
         h.update(format!("hooks {code}\n"));
     }
@@ -308,15 +287,9 @@ fn held_id(r: &crate::sealed::Named) -> String {
 
 /// What a held-out run's measure depends on: the model, the run's files
 /// (hashed, never shown) and the gp that measures.
-pub(crate) fn held_key(
-    home: &Path,
-    game_dir: &Path,
-    game: &str,
-    r: &crate::sealed::Named,
-    gp: &Path,
-) -> String {
+pub(crate) fn held_key(game_dir: &Path, r: &crate::sealed::Named, gp: &Path) -> String {
     let mut h = sha2::Sha256::new();
-    hash_model(&mut h, home, game_dir, game);
+    hash_model(&mut h, game_dir);
     h.update(format!("sealed {}\n", r.run));
     h.update(std::fs::read(&r.log).unwrap_or_default());
     h.update(std::fs::read(r.log.with_extension("toml")).unwrap_or_default());
@@ -353,9 +326,6 @@ pub(crate) struct HeldEntry {
 pub(crate) struct Numbers {
     pub background: [u64; 2],
     pub sprites: [u64; 2],
-    /// The game state's percent when it was measured.
-    #[serde(default)]
-    pub state: Option<f64>,
     /// An `own_draws` line's frames together straight through, of frames,
     /// with the model on its own generator.
     #[serde(default)]
@@ -486,15 +456,6 @@ pub(crate) fn moved(now: [u64; 2], before: Option<[u64; 2]>) -> &'static str {
     }
 }
 
-fn moved_pct(now: f64, before: Option<f64>) -> &'static str {
-    match before {
-        None => "",
-        Some(b) if (now - b).abs() < 0.05 => "same",
-        Some(b) if now > b => "up",
-        Some(_) => "down",
-    }
-}
-
 /// The clip being measured now in this process, as GAME/CLIP.
 static MEASURING: Mutex<Option<String>> = Mutex::new(None);
 
@@ -514,10 +475,6 @@ pub(crate) fn board(home: &Path, games: &Path, game: &str) -> Option<Value> {
     };
     let __t = std::time::Instant::now();
     let __on = std::env::var_os("GP_TIME_STEPS").is_some();
-    let st = status(home, game);
-    if __on {
-        eprintln!("board: status {:?}", __t.elapsed());
-    }
     let cache = read_cache(home, game);
     if __on {
         eprintln!("board: read_cache {:?}", __t.elapsed());
@@ -531,7 +488,7 @@ pub(crate) fn board(home: &Path, games: &Path, game: &str) -> Option<Value> {
     if __on {
         eprintln!("board: approved {:?}", __t.elapsed());
     }
-    let keys = KeyBase::of(home, &dir, game);
+    let keys = KeyBase::of(&dir);
     if __on {
         eprintln!("board: key base {:?}", __t.elapsed());
     }
@@ -560,23 +517,15 @@ pub(crate) fn board(home: &Path, games: &Path, game: &str) -> Option<Value> {
             } else {
                 (frames(|n| n.background), frames(|n| n.sprites), Value::Null)
             };
-            // The state is the gate's, read now; it moved since the last
-            // measure when it differs from the state then.
-            let state = state_of(&st, &l.clip).map(|(pct, frames)| {
-                let then = now.and_then(|n| n.state);
-                let mv = match then {
-                    Some(t) if (t - pct).abs() >= 0.05 => moved_pct(pct, Some(t)),
-                    _ => moved_pct(pct, before.and_then(|b| b.state)),
-                };
-                json!({"pct": pct, "frames": frames, "moved": mv})
-            });
             json!({
                 "name": l.name,
                 "clip": l.clip,
                 "level": l.level,
                 "own_draws": l.own_draws,
                 "confirm": l.confirm,
-                "state": state,
+                // No score of the game state is kept since the gate's
+                // status file went (#195, #276).
+                "state": Value::Null,
                 "background": background,
                 "sprites": sprites,
                 "own": own,
@@ -616,7 +565,7 @@ pub(crate) fn board(home: &Path, games: &Path, game: &str) -> Option<Value> {
                 "resync": share(|n| n.resync),
                 "longest": now.as_ref().map(|n| n.longest.clone()),
                 "measured_ms": e.map(|e| e.measured_ms),
-                "stale": e.is_none_or(|e| e.key != held_key(home, &dir, game, r, &gp)),
+                "stale": e.is_none_or(|e| e.key != held_key(&dir, r, &gp)),
                 "measuring": busy.as_deref() == Some(&format!("{game}/sealed:{id}")),
                 "error": e.and_then(|e| e.error.clone()),
             })
@@ -828,7 +777,7 @@ pub(crate) fn held_out_of_date(
         }
         let cache = read_cache(home, &g);
         for r in held_runs(home, games, &g) {
-            let key = held_key(home, &games.join(&g), &g, &r, gp);
+            let key = held_key(&games.join(&g), &r, gp);
             let due = cache.held.get(&held_id(&r)).is_none_or(|e| {
                 e.key != key || (e.error.is_some() && now.saturating_sub(e.measured_ms) > RETRY_MS)
             });
@@ -894,7 +843,6 @@ pub(crate) fn measure(
         (Some(background), Some(sprites)) => Ok(Numbers {
             background,
             sprites,
-            state: None,
             own: None,
         }),
         _ => Err(c["error"]
@@ -1011,7 +959,7 @@ pub(crate) fn out_of_date(home: &Path, games: &Path, gp: &Path) -> Vec<(String, 
             continue;
         };
         let cache = read_cache(home, &g);
-        let keys = KeyBase::of(home, &dir, &g);
+        let keys = KeyBase::of(&dir);
         let looks = crate::approved::read(&dir).unwrap_or_default();
         for l in lines {
             let key = keys.key(&dir, &l.clip, gp);
@@ -1054,10 +1002,7 @@ pub(crate) fn refresh(
         if let Ok(mut m) = MEASURING.lock() {
             *m = Some(format!("{g}/{slot}"));
         }
-        let got = run(&g, &line).map(|mut n| {
-            n.state = state_of(&status(home, &g), &line.clip).map(|s| s.0);
-            n
-        });
+        let got = run(&g, &line);
         if let Ok(mut m) = MEASURING.lock() {
             *m = None;
         }
@@ -1079,7 +1024,7 @@ pub(crate) fn short_lines(home: &Path, games: &Path, gp: &Path) -> Vec<(String, 
             if l.own_draws {
                 continue;
             }
-            let key = key_of(home, &games.join(&g), &g, &l.clip, gp);
+            let key = key_of(&games.join(&g), &l.clip, gp);
             let Some(e) = cache.lines.get(&l.slot()) else {
                 continue;
             };
@@ -1630,17 +1575,13 @@ pub(crate) fn ask_looks(home: &Path, games: &Path, game: &str) -> Vec<String> {
         {
             continue;
         }
-        let state = l["state"]["pct"]
-            .as_f64()
-            .map(|p| format!("state {p}%, "))
-            .unwrap_or_default();
         q.push(json!({
             "mechanic": row,
             "status": "asking you",
             "by": "loop",
             "from": format!("scoreboard line {name}, measured near full"),
             "note": format!(
-                "Watch {name} beside the original (LOOK AT IT). If it looks right, press CONFIRM and it stays that way: no later change can make it look worse. Measured: {state}background {} of {}, sprites {} of {}.",
+                "Watch {name} beside the original (LOOK AT IT). If it looks right, press CONFIRM and it stays that way: no later change can make it look worse. Measured: background {} of {}, sprites {} of {}.",
                 bg.0, bg.1, sp.0, sp.1
             ),
             // What the person's page shows: it never had a card.
@@ -1808,12 +1749,8 @@ level = "field"
             d.path(),
             "[[line]]\nname = \"the title\"\nclip = \"hop.title.001\"\n\n[[line]]\nname = \"level 2\"\nclip = \"hop.l2.001\"\n\n[[line]]\nname = \"own\"\nclip = \"hop.l1.001\"\nown_draws = true\n",
         );
-        let status = |m: &str| {
-            put(
-                &h.join("work/refine/hop/status.json"),
-                &format!(r#"{{"model": {{"hash": "{m}"}}, "clips": []}}"#),
-            )
-        };
+        // A landing of the model: model.toml as it stands.
+        let status = |m: &str| put(&d.path().join("hop/model.toml"), &format!("# {m}\n"));
         status("finder-1");
         let gp = h.join("bin/gp");
         put(&gp, "a gp");
@@ -1894,10 +1831,6 @@ level = "field"
             d.path(),
             "[[line]]\nname = \"the title\"\nclip = \"hop.title.001\"\n\n[[line]]\nname = \"level 1\"\nclip = \"hop.l1.001\"\n\n[[line]]\nname = \"level 2\"\nclip = \"hop.l2.001\"\n\n[[line]]\nname = \"own\"\nclip = \"hop.l1.001\"\nown_draws = true\n",
         );
-        put(
-            &h.join("work/refine/hop/status.json"),
-            r#"{"model": {"hash": "look-1"}, "clips": [{"id": "hop.l1.001", "frames": 200, "straight": {"pct": 100.0}}]}"#,
-        );
         let gp = h.join("bin/gp");
         put(&gp, "a gp");
         refresh(h, d.path(), &gp, |_, l| {
@@ -1946,7 +1879,7 @@ level = "field"
         );
         let note = r["note"].as_str().unwrap();
         assert!(note.contains("LOOK AT IT"), "{note}");
-        let measured = "state 100%, background 200 of 200, sprites 199 of 200";
+        let measured = "Measured: background 200 of 200, sprites 199 of 200";
         assert!(note.contains(measured), "{note}");
         // It never has a card: it says CONFIRM, never YES, and the page
         // shows its plain sentence.
@@ -2064,10 +1997,6 @@ level = "field"
             d.path(),
             "[[line]]\nname = \"level 1\"\nclip = \"hop.l1.001\"\n\n[[line]]\nname = \"fast pours\"\nclip = \"hop.l2.001\"\nconfirm = false\n",
         );
-        put(
-            &h.join("work/refine/hop/status.json"),
-            r#"{"model": {"hash": "test-line-1"}, "clips": []}"#,
-        );
         let gp = h.join("bin/gp");
         put(&gp, "a gp");
         refresh(h, d.path(), &gp, |_, l| {
@@ -2115,10 +2044,6 @@ level = "field"
             d.path(),
             "[[line]]\nname = \"the title\"\nclip = \"hop.title.001\"\n",
         );
-        put(
-            &h.join("work/refine/hop/status.json"),
-            r#"{"model": {"hash": "m1"}, "clips": [{"id": "hop.title.001", "frames": 100, "straight": {"pct": 98.0}}]}"#,
-        );
         let gp = h.join("bin/gp");
         put(&gp, "a gp");
         // Nothing measured: the line is out of date and has no numbers.
@@ -2144,17 +2069,23 @@ level = "field"
             l["background"],
             json!({"matched": 90, "total": 100, "moved": ""})
         );
-        assert_eq!(l["state"]["pct"], json!(98.0));
+        // No score of the game state is kept (#276): the old gate's status
+        // file, which nothing writes now, is not read.
+        assert!(l["state"].is_null(), "{l}");
+        put(
+            &h.join("work/refine/hop/status.json"),
+            r#"{"model": {"hash": "m1"}, "clips": [{"id": "hop.title.001", "frames": 100, "straight": {"pct": 98.0}}]}"#,
+        );
+        let again = board(h, d.path(), "hop").unwrap();
+        assert!(again["lines"][0]["state"].is_null());
+        assert_eq!(again["lines"][0]["stale"], json!(false));
         assert_eq!(l["approved"], json!([]));
         // The page's PROGRESS: the line's confirm row, and no lock yet.
         assert_eq!(l["confirm_row"], json!("confirm-title"));
         assert!(l["locked"].is_null());
         // A landing changes the model: measured again, and the numbers say
         // how they moved.
-        put(
-            &h.join("work/refine/hop/status.json"),
-            r#"{"model": {"hash": "m2"}, "clips": [{"id": "hop.title.001", "frames": 100, "straight": {"pct": 100.0}}]}"#,
-        );
+        put(&d.path().join("hop/model.toml"), "# m2\n");
         assert_eq!(
             board(h, d.path(), "hop").unwrap()["lines"][0]["stale"],
             json!(true)
@@ -2170,11 +2101,10 @@ level = "field"
         let l = &b["lines"][0];
         assert_eq!(l["background"]["moved"], json!("up"));
         assert_eq!(l["sprites"]["moved"], json!("down"));
-        assert_eq!(l["state"]["moved"], json!("up"));
         let t = text(&b).join("\n");
         assert!(
             t.contains(
-                "the title (hop.title.001): state 100% up, background 95 of 100 up, sprites 40 of 100 down, approved none"
+                "the title (hop.title.001): state no score kept, background 95 of 100 up, sprites 40 of 100 down, approved none"
             ),
             "{t}"
         );
@@ -2239,12 +2169,8 @@ level = "field"
         );
         let home = tempfile::tempdir().unwrap();
         let h = home.path();
-        let status = |m: &str| {
-            put(
-                &h.join("work/refine/hop/status.json"),
-                &format!(r#"{{"model": {{"hash": "{m}"}}, "clips": []}}"#),
-            )
-        };
+        // A landing of the model: model.toml as it stands.
+        let status = |m: &str| put(&d.path().join("hop/model.toml"), &format!("# {m}\n"));
         status("m1");
         let gp = h.join("bin/gp");
         put(&gp, "a gp");
@@ -2285,13 +2211,8 @@ level = "field"
             Ok(numbers(l))
         });
         assert_eq!(measured, ["far", "near", "half", "new", "own", "locked"]);
-        // A landing that changes none of the keys (the status written again
-        // on the same model, a clip added to the corpus, a look locked):
-        // nothing out of date.
-        put(
-            &h.join("work/refine/hop/status.json"),
-            r#"{"version": 2, "model": {"hash": "m1"}, "clips": [], "merges": [{"title": "a theme"}]}"#,
-        );
+        // A landing that changes none of the keys (a clip added to the
+        // corpus, a look locked): nothing out of date.
         put(
             &g.join("corpus.toml"),
             &format!("{corpus}\n[[clip]]\nid = \"hop.more.001\"\nframes = 100\nlevel = \"more\"\n"),
@@ -2442,14 +2363,14 @@ level = "field"
         // Hook code of its own: none, so picture builds it as by hand.
         let gp = h.join("bin/gp");
         put(&gp, "a gp");
-        let before = key_of(h, &g, "hop", "hop.l1.001", &gp);
+        let before = key_of(&g, "hop.l1.001", &gp);
         put(&g.join("ext/src/lib.rs"), "// hooks\n");
         assert_eq!(module_for(h, &g, "hop", &none), None);
         // And the hooks are part of the line's key.
-        let with = key_of(h, &g, "hop", "hop.l1.001", &gp);
+        let with = key_of(&g, "hop.l1.001", &gp);
         assert_ne!(before, with);
         put(&g.join("ext/src/lib.rs"), "// other hooks\n");
-        assert_ne!(with, key_of(h, &g, "hop", "hop.l1.001", &gp));
+        assert_ne!(with, key_of(&g, "hop.l1.001", &gp));
         // A module given to gp serve is always the one.
         let given: BTreeMap<String, PathBuf> =
             [("hop".to_owned(), PathBuf::from("/given.wasm"))].into();
@@ -2468,10 +2389,7 @@ level = "field"
             d.path(),
             "[[line]]\nname = \"the title\"\nclip = \"hop.title.001\"\n",
         );
-        put(
-            &h.join("work/refine/hop/status.json"),
-            r#"{"model": {"hash": "m1"}}"#,
-        );
+        put(&d.path().join("hop/model.toml"), "# m1\n");
         let gp = h.join("bin/gp");
         put(&gp, "a gp");
         // No sealed runs: the board says so.
@@ -2515,10 +2433,7 @@ level = "field"
         assert_eq!(scored, vec!["hop hop full-l2", "hop hop 1"]);
         refresh_held(h, d.path(), &gp, |_, _| panic!("scored again"));
         // A landing: scored again, and the numbers say how they moved.
-        put(
-            &h.join("work/refine/hop/status.json"),
-            r#"{"model": {"hash": "m2"}}"#,
-        );
+        put(&d.path().join("hop/model.toml"), "# m2\n");
         refresh_held(h, d.path(), &gp, |_, r| {
             if r.run == "1" {
                 Ok(Held {

@@ -1913,50 +1913,6 @@ fn typed(text: &str) -> bool {
             .any(|p| text.starts_with(p))
 }
 
-/// The gate's scores (`$GP_HOME/work/refine/GAME/status.json`), stale
-/// when the game's model or mapping changed since.
-fn gate_scores(home: &Path, game: &str, gdir: &Path) -> Option<Scores> {
-    let st = read_json(&home.join("work/refine").join(game).join("status.json"));
-    let clips = st["clips"].as_array()?;
-    if clips.is_empty() {
-        return None;
-    }
-    let meets = |c: &Value| crate::mechanic::scores::meets(c);
-    let exact = clips.iter().filter(|c| meets(c)).count() as u64;
-    let first_wrong = clips.iter().find(|c| !meets(c)).map(|c| {
-        let id = c["id"].as_str().unwrap_or("a clip");
-        match c["first_split"]["clip_frame"].as_u64() {
-            Some(f) => format!("{id} (at its frame {f})"),
-            None => id.to_owned(),
-        }
-    });
-    let mut b = std::fs::read(gdir.join(gp_model::MODEL_FILE)).unwrap_or_default();
-    b.extend(std::fs::read(gdir.join(gp_interp::mapping::MAPPING_FILE)).unwrap_or_default());
-    let now = gp_evidence::Hash::of(&b).to_string();
-    let stale = st["model"]["hash"].as_str().is_some_and(|h| h != now);
-    let fidelity_permille = mean_permille(clips.iter().map(|c| {
-        let s = &c["straight"];
-        match (s["together"].as_u64(), s["of"].as_u64()) {
-            (Some(t), Some(of)) if of > 0 => t * 1000 / of,
-            _ => 0,
-        }
-    }));
-    let first_wrong_clip = clips
-        .iter()
-        .find(|c| !meets(c))
-        .and_then(|c| c["id"].as_str())
-        .map(str::to_owned);
-    Some(Scores {
-        clips: clips.len() as u64,
-        exact,
-        first_wrong,
-        first_wrong_clip,
-        to_score: 0,
-        stale,
-        fidelity_permille,
-    })
-}
-
 /// gp serve's background scores for the run, on the model as it stands,
 /// when it has any.
 fn background_scores(paths: &gp_evidence::Paths, games: &Path, game: &str) -> Option<Scores> {
@@ -2259,7 +2215,9 @@ pub(crate) fn gather(
     }
 
     // Scores, questions, the background.
-    f.scores = background_scores(paths, &gd, &g).or_else(|| gate_scores(home, &g, &gdir));
+    // The clips' scores are gp serve's background's, the store they are
+    // kept in; none kept is no score (the old gate's status.json is gone).
+    f.scores = background_scores(paths, &gd, &g);
     let run = crate::serve::game::Run {
         name: g.clone(),
         game: gdir.clone(),
