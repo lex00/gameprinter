@@ -463,6 +463,13 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
                     // checkout of its own.
                     if crate::trouble::live_home(&home) {
                         crate::build_folders::old_objects(&checkout, true);
+                        // The build folders' sizes, owners and last builds
+                        // for gp loop health (GitHub issue 191).
+                        crate::build_folders::measure_and_keep_now(
+                            &home,
+                            Some(&checkout),
+                            gate.as_deref(),
+                        );
                     }
                 }
                 // Ended workers' trees, a few a pass with their patch

@@ -77,6 +77,15 @@ pub enum LoopCmd {
         /// List what would be cleared, with sizes, and remove nothing.
         #[arg(long)]
         dry_run: bool,
+        /// Also remove the build folders nothing has used in this many days
+        /// (GitHub issue 191): the old release checkout's target
+        /// ($GP_HOME/work/release-main/target), the deleted train's folder
+        /// ($GP_HOME/work/loop/train), the gate's builds, and the target
+        /// folder of each agent worktree under the checkout's
+        /// .claude/worktrees that nothing uses (gp loop trees clean's
+        /// checks), the tree itself kept.
+        #[arg(long, default_value_t = crate::build_folders::UNUSED_DAYS)]
+        days: u64,
     },
     /// The worktrees' build folders (docs/loop.md, "Build folders and the
     /// disk").
@@ -657,7 +666,11 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
             }
             Ok(o)
         }
-        LoopCmd::Clean { gate, dry_run } => {
+        LoopCmd::Clean {
+            gate,
+            dry_run,
+            days,
+        } => {
             let home = &paths.home;
             let none = std::collections::BTreeSet::new();
             let gate_home = if *gate {
@@ -708,6 +721,25 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
                 o.text = format!("{}\n{l}", o.text);
             }
             o.json["branches"] = json!(branches);
+            // The build folders nothing used in --days days (GitHub issue
+            // 191); the gate's are --gate's when it is given. A test's home
+            // in the temp folder has no checkout or gate of its own.
+            let live = crate::trouble::live_home(home);
+            let checkout = own_checkout(None).filter(|_| live);
+            let gate_builds = if *gate || !live {
+                None
+            } else {
+                crate::gate::gate_home(None).ok()
+            };
+            let (l, v) = crate::build_folders::clean_leftovers(
+                home,
+                checkout.as_deref(),
+                gate_builds.as_deref(),
+                *days,
+                *dry_run,
+            );
+            o.text = format!("{}\n{}", o.text, l.join("\n"));
+            o.json["unused"] = v;
             Ok(o)
         }
         LoopCmd::Trees {
@@ -1530,6 +1562,14 @@ fn usage_health_line(home: &std::path::Path, r: &gp_mcp::steps::Runner, now: u64
     }
 }
 
+/// The build folders over 5 GB as gp serve's runner last measured them
+/// (crate::build_folders::big_folders_line): a FOLDERS line, no problem
+/// (the disk under its floor is one of its own); None before a
+/// measurement.
+fn big_folders_health_line(home: &std::path::Path, now: u64) -> Option<String> {
+    crate::build_folders::big_folders_line(home, now).map(|l| format!("FOLDERS  {l}"))
+}
+
 /// How many published builds a port run may be behind before gp loop
 /// health says so (issue 176: a game's workers were pinned eight builds
 /// back).
@@ -2263,6 +2303,11 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
         Some(Ok(l)) => ok(&mut lines, l),
         Some(Err(l)) => bad(&mut lines, &mut problems, l),
         None => {}
+    }
+    // The build folders over 5 GB, with owner and last build, as gp
+    // serve's runner last measured them (GitHub issue 191).
+    if let Some(l) = big_folders_health_line(home, now) {
+        lines.push(l);
     }
     // The workers' trees and branches left (crate::trees): the runner
     // removes each once its row closes or its card settles.

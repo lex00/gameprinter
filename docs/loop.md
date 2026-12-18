@@ -191,8 +191,19 @@ On 2026-12-02 the owner's disk filled, 9.5 GB free of 926, and no shell command 
 | `$GP_HOME/work/loop/trees/ID/target` | a loop worktree's target |
 | `$GP_HOME/work/target/loop-ID` (or under `$GP_TARGET_DIR`) | a loop worker's build |
 | The gate's home's `tool/target`, `tool/target-clippy`, the older `tool/target-tests` and the `target` in each of its trees | the gate's build |
+| `$GP_HOME/work/release-main/target` | the old release checkout's target, which nothing builds in |
+| `$GP_HOME/work/loop/train` | the deleted train's folder |
+| `$GP_HOME/work/release/target` | the release's build |
 
 A folder's size is read for at most 5 s. One that takes longer is listed before the measured ones as `over 5 s, not measured`, since a folder too large to read in that time is likely among the largest; after 30 s of reading in all, the folders left are `not measured` and listed last. The checkout is the one gp was built from, or the checkout that one is a worktree of. The problem ends with the two commands that free space.
+
+Whatever the free space, health prints a FOLDERS line: each build folder gp knows over 5 GB, largest first, with its size, what it is (its owner) and its last build, and those `gp loop clean` removes named as leftovers (GitHub issue 191: on 2026-12-05 about 180 GB of build folders sat there, and health checked free space only). Measuring them takes minutes, so gp serve's runner measures every folder of the table above once an hour on its sweep's thread, each for at most 2 minutes, and keeps them in `$GP_HOME/work/loop/build-folders.json`; health reads that file and says how long ago it was measured, and prints no line before the first measurement (`measure_and_keep` and `big_folders_line` in build_folders.rs).
+
+```
+FOLDERS  3 build folder(s) over 5.0 GB, 128.0 GB in all (measured 12 min ago): CHECKOUT/target 76.0 GB (the checkout's target, last built 0 h ago), $GP_HOME/work/release-main/target 33.0 GB (the old release checkout's target, which nothing builds in, last built 12 days ago; a leftover gp loop clean removes), ...
+```
+
+`gp loop clean` also removes the build folders nothing has used in `--days N` days (7 by default; `leftovers` in build_folders.rs): the old release checkout's target and the deleted train's folder, the gate's builds (all of them with `--gate`), and the target folder of each agent worktree under the checkout's `.claude/worktrees` that `gp loop trees clean`'s checks below find unused with nothing built there in those days, its tree kept. `gp loop clean --dry-run` lists them with their sizes and days unused and removes nothing; the run looks at each once more just before it removes it, and leaves one a build holds the cargo lock of, with why.
 
 `gp loop trees clean [--write] [--repo DIR]` is for the target folders the loop does not own. It lists, with sizes, the `target` folder of each worktree under the checkout's `.claude/worktrees` and of each of the loop's trees, and with `--write` removes those nothing uses. Only the target folder goes: never a tree, its branch or another file in it, and the next build there makes the folder again. Without `--write` it lists and removes nothing. A tree is left, with why, whenever its work may not be finished or something may be using it:
 

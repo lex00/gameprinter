@@ -20,6 +20,10 @@
 //! - [`old_objects`], which clears the object files later builds replaced
 //!   from the checkout's own target: gp loop clean's and the hourly
 //!   sweep's.
+//! - The build folders over 5 GB with their owner and last build
+//!   ([`big_folders_line`]), measured by gp serve's runner every hour
+//!   ([`measure_and_keep`]), and the folders nothing used in days that `gp
+//!   loop clean` removes ([`leftovers`]; GitHub issue 191).
 //! - The runner's hold ([`runner_hold`], [`runner_hold_now`]): gp serve's
 //!   runner starts no new worker while a volume is under the floor (the
 //!   issue's point 4; serve/runner_limits.rs asks).
@@ -200,7 +204,299 @@ pub(crate) fn known(home: &Path, checkout: Option<&Path>, gate_home: Option<&Pat
             add(b, "the gate's build");
         }
     }
+    for (path, what) in leftover_places(home) {
+        add(path, what);
+    }
+    add(
+        home.join("work").join("release").join("target"),
+        "the release's build",
+    );
     out
+}
+
+/// Build folders of the home that nothing builds in any more, each with
+/// what it was (GitHub issue 191, the leftovers of 2026-12-05): the old
+/// release checkout's target (`just release` builds in
+/// `work/release/target` since GitHub issue 192) and the deleted train's
+/// folder (GitHub issue 202).
+fn leftover_places(home: &Path) -> Vec<(PathBuf, &'static str)> {
+    let work = home.join("work");
+    vec![
+        (
+            work.join("release-main").join("target"),
+            "the old release checkout's target, which nothing builds in",
+        ),
+        (
+            gp_mcp::steps::loop_dir(home).join("train"),
+            "the deleted train's folder",
+        ),
+    ]
+}
+
+/// How many days unused make a build folder a leftover `gp loop clean`
+/// removes, when it isn't given `--days`.
+pub(crate) const UNUSED_DAYS: u64 = 7;
+
+/// A build folder `gp loop clean` removes: one not used in a number of
+/// days that nothing uses.
+#[derive(Debug, Clone)]
+pub(crate) struct Leftover {
+    pub(crate) path: PathBuf,
+    pub(crate) what: &'static str,
+    /// Its last build, as [`last_built`] reads it.
+    pub(crate) last: Option<SystemTime>,
+    pub(crate) size: Size,
+}
+
+impl Leftover {
+    fn json(&self) -> Value {
+        json!({
+            "path": self.path,
+            "what": self.what,
+            "days_unused": self.last.and_then(|t| t.elapsed().ok()).map(|d| d.as_secs() / 86_400),
+            "bytes": self.size.bytes(),
+            "size": self.size.words(),
+        })
+    }
+}
+
+/// The build folders nothing has used in `unused` (GitHub issue 191): the
+/// home's leftovers ([`leftover_places`]), the gate's builds (no gate
+/// builds since the tool gate was deleted), and the target folder of each
+/// agent worktree under the checkout's `.claude/worktrees` that
+/// [`in_use`] finds unused with nothing built there in `unused`. The
+/// trees themselves stay. Each is measured for at most `limit`.
+pub(crate) fn leftovers(
+    home: &Path,
+    checkout: Option<&Path>,
+    gate_home: Option<&Path>,
+    unused: Duration,
+    limit: Duration,
+) -> Vec<Leftover> {
+    let old = |p: &Path| {
+        last_built(p)
+            .and_then(|t| t.elapsed().ok())
+            .is_none_or(|a| a >= unused)
+    };
+    let mut found: Vec<(PathBuf, &'static str)> = leftover_places(home)
+        .into_iter()
+        .chain(
+            gate_home
+                .map(crate::builds::gate_folders)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| (p, "the gate's build, which nothing builds in")),
+        )
+        .filter(|(p, _)| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) && old(p))
+        .filter(|(p, _)| held_cargo_lock(p).is_none())
+        .collect();
+    if let Some(c) = checkout {
+        for t in folders_of(&agent_trees(c)) {
+            let target = t.join("target");
+            if fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir())
+                && in_use(home, &t, unused).is_none()
+            {
+                found.push((target, "an agent worktree's target, its tree kept"));
+            }
+        }
+    }
+    let paths: Vec<PathBuf> = found.iter().map(|(p, _)| p.clone()).collect();
+    found
+        .into_iter()
+        .zip(paths.iter().map(|p| measure(p, limit)))
+        .map(|((path, what), size)| Leftover {
+            last: last_built(&path),
+            path,
+            what,
+            size,
+        })
+        .collect()
+}
+
+/// `gp loop clean`'s part for [`leftovers`]: lists them with their sizes
+/// and days unused, and unless `dry_run` removes each, looked at once more
+/// just before it goes. Says the lines and the JSON.
+pub(crate) fn clean_leftovers(
+    home: &Path,
+    checkout: Option<&Path>,
+    gate_home: Option<&Path>,
+    days: u64,
+    dry_run: bool,
+) -> (Vec<String>, Value) {
+    let unused = Duration::from_secs(days.saturating_mul(86_400));
+    let all = leftovers(home, checkout, gate_home, unused, SIZE_LIMIT);
+    let mut gone = Vec::new();
+    let mut left = Vec::new();
+    for l in all {
+        if dry_run {
+            gone.push(l);
+            continue;
+        }
+        let tree = l.path.parent().map(Path::to_path_buf);
+        let again = if l.what.starts_with("an agent worktree") {
+            tree.as_deref().and_then(|t| in_use(home, t, unused))
+        } else {
+            held_cargo_lock(&l.path)
+                .map(|p| format!("a build holds its cargo lock ({})", p.display()))
+        };
+        match again {
+            Some(why) => left.push((l, why)),
+            None => match fs::remove_dir_all(&l.path) {
+                Ok(()) => gone.push(l),
+                Err(e) => left.push((l, format!("it couldn't be removed: {e}"))),
+            },
+        }
+    }
+    let total: u64 = gone.iter().filter_map(|l| l.size.bytes()).sum();
+    let mut lines = vec![if gone.is_empty() {
+        format!("No build folder unused for {days} days or more.")
+    } else {
+        format!(
+            "{} {} build folder(s) unused for {days} days or more, {}{}:",
+            if dry_run { "Would remove" } else { "Removed" },
+            gone.len(),
+            gb(total),
+            if dry_run {
+                " (gp loop clean without --dry-run removes them)"
+            } else {
+                ""
+            }
+        )
+    }];
+    for l in &gone {
+        lines.push(format!(
+            "  {}  {} ({}, {})",
+            l.size.words(),
+            l.path.display(),
+            l.what,
+            last_words(l.last)
+        ));
+    }
+    for (l, why) in &left {
+        lines.push(format!("  left {} ({}): {why}", l.path.display(), l.what));
+    }
+    let v = json!({
+        "days": days,
+        "removed": gone.iter().map(Leftover::json).collect::<Vec<_>>(),
+        "left": left.iter().map(|(l, why)| { let mut v = l.json(); v["why"] = json!(why); v }).collect::<Vec<_>>(),
+        "bytes": total,
+    });
+    (lines, v)
+}
+
+/// A folder's last build in words: `last built N days ago`.
+fn last_words(last: Option<SystemTime>) -> String {
+    match last.and_then(|t| t.elapsed().ok()) {
+        Some(a) if a.as_secs() >= 86_400 => format!("last built {} days ago", a.as_secs() / 86_400),
+        Some(a) => format!("last built {} h ago", a.as_secs() / 3_600),
+        None => "no build time read".to_owned(),
+    }
+}
+
+/// The size over which `gp loop health` lists a build folder.
+pub(crate) const BIG_BYTES: u64 = 5 << 30;
+/// How long one folder is measured for the kept listing: the runner's
+/// hourly sweep measures them on its own thread, so it may take long.
+const KEPT_LIMIT: Duration = Duration::from_secs(120);
+
+/// The file the measured build folders are kept in for `gp loop health`.
+fn sizes_file(home: &Path) -> PathBuf {
+    gp_mcp::steps::loop_dir(home).join("build-folders.json")
+}
+
+/// Measures every build folder of [`known`], each for at most `limit`,
+/// and keeps them, with each one's owner and last build, for
+/// [`big_folders_line`]. gp serve's runner calls it from its hourly sweep.
+pub(crate) fn measure_and_keep(
+    home: &Path,
+    checkout: Option<&Path>,
+    gate_home: Option<&Path>,
+    limit: Duration,
+) {
+    let leftover: Vec<PathBuf> = leftover_places(home).into_iter().map(|(p, _)| p).collect();
+    let folders: Vec<Value> = known(home, checkout, gate_home)
+        .into_iter()
+        .map(|k| {
+            let size = measure(&k.path, limit);
+            json!({
+                "path": k.path,
+                "what": k.what,
+                "bytes": size.bytes(),
+                "size": size.words(),
+                "last_ms": last_built(&k.path)
+                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64),
+                "leftover": leftover.contains(&k.path),
+            })
+        })
+        .collect();
+    let v = json!({"at_ms": gp_mcp::asks::now_ms(), "folders": folders});
+    let f = sizes_file(home);
+    if let Some(d) = f.parent() {
+        let _ = fs::create_dir_all(d);
+    }
+    let _ = fs::write(f, serde_json::to_vec_pretty(&v).unwrap_or_default());
+}
+
+/// [`measure_and_keep`] with the hourly sweep's limit.
+pub(crate) fn measure_and_keep_now(home: &Path, checkout: Option<&Path>, gate_home: Option<&Path>) {
+    measure_and_keep(home, checkout, gate_home, KEPT_LIMIT);
+}
+
+/// `gp loop health`'s line of the build folders over [`BIG_BYTES`]
+/// (GitHub issue 191), from the kept listing at `now`: each with its
+/// size, owner and last build, largest first, a leftover named so. A
+/// folder too large to measure in time is listed too. None when nothing
+/// was measured yet.
+pub(crate) fn big_folders_line(home: &Path, now: u64) -> Option<String> {
+    let v: Value = serde_json::from_slice(&fs::read(sizes_file(home)).ok()?).ok()?;
+    let at = v["at_ms"].as_u64().unwrap_or(0);
+    let mut big: Vec<&Value> = v["folders"]
+        .as_array()?
+        .iter()
+        .filter(|f| f["bytes"].as_u64().is_none_or(|b| b >= BIG_BYTES))
+        .collect();
+    big.sort_by_key(|f| std::cmp::Reverse(f["bytes"].as_u64().unwrap_or(u64::MAX)));
+    let ago = |ms: u64| {
+        let d = now.saturating_sub(ms) / 1000;
+        if d >= 86_400 {
+            format!("{} days ago", d / 86_400)
+        } else {
+            format!("{} h ago", d / 3_600)
+        }
+    };
+    let when = format!("measured {} min ago", now.saturating_sub(at) / 60_000);
+    if big.is_empty() {
+        return Some(format!(
+            "No build folder gp knows is over {} ({when})",
+            gb(BIG_BYTES)
+        ));
+    }
+    let total: u64 = big.iter().filter_map(|f| f["bytes"].as_u64()).sum();
+    Some(format!(
+        "{} build folder(s) over {}, {} in all ({when}): {}",
+        big.len(),
+        gb(BIG_BYTES),
+        gb(total),
+        big.iter()
+            .map(|f| format!(
+                "{} {} ({}, {}{})",
+                f["path"].as_str().unwrap_or("?"),
+                f["size"].as_str().unwrap_or("?"),
+                f["what"].as_str().unwrap_or("?"),
+                f["last_ms"].as_u64().map_or_else(
+                    || "no build time read".to_owned(),
+                    |t| format!("last built {}", ago(t))
+                ),
+                if f["leftover"] == json!(true) {
+                    "; a leftover gp loop clean removes"
+                } else {
+                    ""
+                }
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
 }
 
 /// A volume's free space and where it is mounted.
@@ -880,6 +1176,81 @@ mod tests {
     }
 
     const LONG: Duration = Duration::from_secs(60);
+
+    /// GitHub issue 191: the old release checkout's target and the deleted
+    /// train's folder are leftovers once unused for the days given; a
+    /// fresh one isn't. gp loop clean's dry run lists them and removes
+    /// nothing, and the run removes them.
+    #[test]
+    fn leftovers_unused_for_days_are_listed_then_removed() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let release = home.join("work/release-main/target");
+        let train = gp_mcp::steps::loop_dir(home).join("train");
+        build(&release, 1000);
+        build(&train.join("target-web"), 500);
+        let day = Duration::from_secs(86_400);
+        assert!(
+            leftovers(home, None, None, day, LONG).is_empty(),
+            "built just now"
+        );
+        let found = leftovers(home, None, None, Duration::ZERO, LONG);
+        let paths: Vec<&Path> = found.iter().map(|l| l.path.as_path()).collect();
+        assert_eq!(paths, [release.as_path(), train.as_path()]);
+        assert_eq!(found[0].size, Size::Bytes(1000));
+
+        let (lines, v) = clean_leftovers(home, None, None, 0, true);
+        assert!(
+            lines[0].starts_with("Would remove 2 build folder(s) unused for 0 days"),
+            "{lines:?}"
+        );
+        assert_eq!(v["bytes"], 1500);
+        assert!(
+            release.is_dir() && train.is_dir(),
+            "a dry run removes nothing"
+        );
+        let (lines, _) = clean_leftovers(home, None, None, 0, false);
+        assert!(lines[0].starts_with("Removed 2"), "{lines:?}");
+        assert!(!release.exists() && !train.exists());
+        assert!(
+            home.join("work/release-main").is_dir(),
+            "only the target goes"
+        );
+    }
+
+    /// GitHub issue 191: health lists the kept folders over 5 GB, largest
+    /// first, each with its owner and last build, a leftover named so; a
+    /// folder too large to measure is listed too, and nothing is said
+    /// before a measurement.
+    #[test]
+    fn health_lists_the_big_build_folders() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let now = 100 * 86_400_000u64;
+        assert_eq!(big_folders_line(home, now), None);
+        let f = sizes_file(home);
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let v = json!({"at_ms": now - 120_000, "folders": [
+            {"path": "/c/target", "what": "the checkout's target", "bytes": 80u64 << 30, "size": "80.0 GB", "last_ms": now - 3_600_000, "leftover": false},
+            {"path": "/h/work/release-main/target", "what": "the old release checkout's target", "bytes": 33u64 << 30, "size": "33.0 GB", "last_ms": now - 12 * 86_400_000, "leftover": true},
+            {"path": "/h/small", "what": "a loop worker's build", "bytes": 1u64 << 30, "size": "1.0 GB", "last_ms": now, "leftover": false},
+            {"path": "/h/huge", "what": "the gate's build", "bytes": null, "size": "over 120 s, not measured", "last_ms": null, "leftover": false},
+        ]});
+        fs::write(&f, v.to_string()).unwrap();
+        let l = big_folders_line(home, now).unwrap();
+        assert!(
+            l.starts_with(
+                "3 build folder(s) over 5.0 GB, 113.0 GB in all (measured 2 min ago): /h/huge"
+            ),
+            "{l}"
+        );
+        assert!(
+            l.contains("/c/target 80.0 GB (the checkout's target, last built 1 h ago)"),
+            "{l}"
+        );
+        assert!(l.contains("/h/work/release-main/target 33.0 GB (the old release checkout's target, last built 12 days ago; a leftover gp loop clean removes)"), "{l}");
+        assert!(!l.contains("/h/small"), "{l}");
+    }
 
     /// GitHub issue 120: the floor is 50 GB unless the home's loop.toml
     /// names another, and `df`'s line gives the free bytes and the mount.
