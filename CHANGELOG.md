@@ -2,6 +2,10 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.18
+
+gp serve no longer starts a second games runner when it can't tell whether one is running (a `pgrep` that fails is no answer, not "none running"). A cargo build lock gp looked at, and a row's talk in the quest log, are written and let go whole, so a worker's talk is never read half-written and a build folder isn't left locked by a process another one started.
+
 ## gp 0.1.17
 
 A demo video can show a theme's scene: `node scripts/web/demo-record-scene.mjs URL SCENE THEME OUT.webm` records a scene by its name with its tune, checks the recording as a clip's is, and a cut plan places it (`[[part]] scene = "credits"` in `demo-rooms.py`, `show = "whole"` in `demo-cut.py`).
