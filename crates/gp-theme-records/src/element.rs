@@ -2964,11 +2964,9 @@ color = \"ffffff\"
     fn a_file_with_an_unknown_or_missing_field_is_refused_by_name() {
         let good = to_text(&samples()[3]).unwrap();
         let err = |text: &str| from_text(text).unwrap_err();
-        assert!(
-            err("id = \"x\"\n").contains("no `format"),
-            "{}",
-            err("id = \"x\"\n")
-        );
+        // A file with no format line is a version 1 record (issue 205), so
+        // one with an id alone is refused by the field it lacks.
+        assert_eq!(err("id = \"x\"\n"), "missing field `source`");
         let other = good.replace("gp-element 2", "gp-element 9");
         assert!(err(&other).contains("gp-element 9"), "{}", err(&other));
         let extra = good.replace("id = \"door\"", "id = \"door\"\ncolour = \"red\"");
