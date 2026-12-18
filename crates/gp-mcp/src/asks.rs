@@ -9,7 +9,7 @@
 //! |---|---|
 //! | `$GP_HOME/work/asks/ID.json` | One ask: `{id, command, argv, key, game, needs, says, line?, cost?, plan?, held?, made_ms, state, answered_ms?, words?, used_ms?}` with its format line, `format` `gp-card 1`, taken out when it is read; `line` is the card's first line where the command's words alone wouldn't tell its cards apart ([`line`]); state is `open`, `yes`, `no`, `running` (the runner runs it; `ran` says how far) or `used`. `patch` is the card's own copy of the file its `--patch` named ([`patch_copy`]); `came_back` {at_ms, said_ms, why} is on a card whose yes nothing ran, open again ([`reopen_unrun_yeses`]). `plan` is what a call that replaces data would change, from its plan; `held` is a change gp_run's net put back ([`crate::held`]); `words` is what the person wrote beside their answer. `short` is the card's short id, shown on it and taken wherever a card's id is ([`short_of`], [`resolve`]). A `no` has two marks of its own, set in the same write as the answer ([`answer_marked`]): `keep_going` (KEEP IT AND FIX THIS: nothing lands, the change is kept, and with the person's words the row goes back to a worker to fix them on top of it) and `not_needed` (NOT NEEDED ANY MORE: the card and its row are closed and no worker starts) |
 //! | `$GP_HOME/work/asks/ID.patch` | The card's own copy of its patch, made with the ask, which its yes's run reads ([`run_argv`]): the worker's tree that wrote the patch can go and the card still lands |
-//! | `$GP_HOME/work/serve/serve.json` | `{pid, port, games}`: the gp serve that answers the cards for this home and the games checkout it serves, written when it starts ([`served`]); a gp serve on a build before 2026-12-17 wrote `{pid, port}` as `page.json` in the same folder, read when there is no serve.json |
+//! | `$GP_HOME/work/serve/serve.json` | `{pid, port, games, started_ms}`: the gp serve that answers the cards for this home and the games checkout it serves, written when it starts and taken away once it has stopped ([`served`]); a gp serve on a build before 2026-12-17 wrote `{pid, port}` as `page.json` in the same folder, read when there is no serve.json and taken away when a gp serve starts |
 //!
 //!
 //! A row's question to the person is an ask too, in the same folder and
@@ -81,10 +81,20 @@ pub fn serve_files(home: &Path) -> [PathBuf; 2] {
 /// The record of the gp serve running for this home (`{pid, port, games?}`),
 /// when its process is alive: serve.json, or with none the older page.json
 /// a gp serve on an older build writes.
+///
+/// A record whose pid is gone is no server, and so is one whose pid is a
+/// later process's (the record's `started_ms` is before that process
+/// began): gp serve takes its record away when it stops, but one killed
+/// outright leaves it (GitHub issue 293).
 pub fn served(home: &Path) -> Option<Value> {
     let f = serve_files(home).into_iter().find(|f| f.is_file())?;
     let v: Value = serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok()?;
-    v["pid"].as_u64().is_some_and(alive).then_some(v)
+    let pid = v["pid"].as_u64()?;
+    let live = match v["started_ms"].as_u64() {
+        Some(at) => crate::proc::alive_since(pid, at),
+        None => alive(pid),
+    };
+    live.then_some(v)
 }
 
 /// The port of the gp serve running for this home, from its record.
@@ -128,9 +138,27 @@ pub fn mark_served(home: &Path, port: u16, games: Option<&Path>) -> std::io::Res
             "pid": std::process::id(),
             "port": port,
             "games": games.map(|g| g.to_string_lossy().into_owned()),
+            "started_ms": now_ms(),
         })
         .to_string(),
-    )
+    )?;
+    // An older build's page.json is no server now: it named a pid and a
+    // port after its gp serve had stopped (GitHub issue 293).
+    let _ = std::fs::remove_file(old_serve_file(home));
+    Ok(())
+}
+
+/// Taken by gp serve as it stops: its record, when the record names this
+/// process. A record of another process is left.
+pub fn unmark_served(home: &Path) {
+    let f = serve_file(home);
+    let ours = std::fs::read_to_string(&f)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| v["pid"].as_u64() == Some(u64::from(std::process::id())));
+    if ours {
+        let _ = std::fs::remove_file(f);
+    }
 }
 
 /// [`mark_served`] with no games checkout: a page that answers cards only.
@@ -3242,5 +3270,49 @@ mod tests {
         .unwrap();
         assert_eq!(served(home), None);
         assert_eq!(served_port(home), None);
+    }
+
+    /// GitHub issue 293: gp serve's record goes when it stops (only its
+    /// own), an older build's page.json goes when it starts, and a record
+    /// whose pid is gone, or is a later process's, is no server.
+    #[test]
+    fn a_stopped_gp_serve_s_record_is_no_server() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        std::fs::create_dir_all(home.join("work/serve")).unwrap();
+        std::fs::write(
+            old_serve_file(home),
+            json!({"pid": u32::MAX, "port": 7796}).to_string(),
+        )
+        .unwrap();
+        mark_served(home, 7801, None).unwrap();
+        assert!(!old_serve_file(home).exists(), "the older record is gone");
+        assert_eq!(served_port(home), Some(7801));
+        unmark_served(home);
+        assert!(!serve_file(home).exists());
+        assert_eq!(served(home), None);
+        // Another process's record is left.
+        let other = json!({"pid": u32::MAX, "port": 7801}).to_string();
+        std::fs::write(serve_file(home), &other).unwrap();
+        unmark_served(home);
+        assert_eq!(std::fs::read_to_string(serve_file(home)).unwrap(), other);
+        // A pid gone is no server.
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        let pid = gone.id();
+        gone.wait().unwrap();
+        std::fs::write(
+            serve_file(home),
+            json!({"pid": pid, "port": 7801, "started_ms": now_ms()}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(served(home), None);
+        // A live pid that began after the record was written is another
+        // process than the one that wrote it.
+        std::fs::write(
+            serve_file(home),
+            json!({"pid": std::process::id(), "port": 7801, "started_ms": 1}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(served(home), None);
     }
 }

@@ -1573,6 +1573,14 @@ pub(crate) fn ask_looks(home: &Path, games: &Path, game: &str) -> Vec<String> {
     let f = home.join("mechanics").join(game).join("queue.json");
     let looks = crate::approved::read(&games.join(game)).unwrap_or_default();
     crate::mechanic::session::update_queue(&f, |q| {
+    // The rows archived as done, read under the quest log's lock, which
+    // the archive's sweep holds as it moves rows (GitHub issue 293: a
+    // confirm row the owner approved was put back 6 seconds after it was
+    // archived, and its question asked again).
+    let done: Vec<Value> = crate::mechanic::archive::read_archive(home, game)
+        .into_iter()
+        .filter(|r| r["status"] == json!("done"))
+        .collect();
     let mut added = Vec::new();
     for l in b["lines"].as_array().into_iter().flatten() {
         if l["own_draws"] == json!(true)
@@ -1594,12 +1602,17 @@ pub(crate) fn ask_looks(home: &Path, games: &Path, game: &str) -> Vec<String> {
         let row = confirm_row(name);
         // A row by that name, or any row asking about this clip in the
         // game's own pictures (the owner's confirm-bonus for the first
-        // bonus round), already has the owner's look.
+        // bonus round), already has the owner's look, in the quest log or
+        // archived as done.
         let asked = |r: &Value| {
             r["mechanic"] == json!(row)
                 || (r["clip"]["id"] == l["clip"] && r["clip"]["look"] == json!("game"))
         };
-        if row == "confirm" || l["clip"].is_null() || q.iter().any(asked) {
+        if row == "confirm"
+            || l["clip"].is_null()
+            || q.iter().any(asked)
+            || done.iter().any(asked)
+        {
             continue;
         }
         // A look approved.toml has saved over all the line's frames isn't
@@ -1965,6 +1978,58 @@ level = "field"
             confirm_row("The first bonus round"),
             "confirm-first-bonus-round"
         );
+    }
+
+    /// GitHub issue 293: a confirm row archived as done (the owner said yes
+    /// in chat, so no look was saved) is not put back by the step that
+    /// asks, and the quest log does not get it again.
+    #[test]
+    fn a_confirm_row_archived_as_done_is_not_asked_again() {
+        let d = games();
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        board_file(
+            d.path(),
+            "[[line]]\nname = \"level 1\"\nclip = \"hop.l1.001\"\n",
+        );
+        put(
+            &h.join("work/refine/hop/status.json"),
+            r#"{"model": {"hash": "look-1"}, "clips": [{"id": "hop.l1.001", "frames": 200, "straight": {"pct": 100.0}}]}"#,
+        );
+        let gp = h.join("bin/gp");
+        put(&gp, "a gp");
+        refresh(h, d.path(), &gp, |_, _| {
+            Ok(Numbers {
+                background: [200, 200],
+                sprites: [200, 200],
+                ..Numbers::default()
+            })
+        });
+        let f = h.join("mechanics/hop/queue.json");
+        put(&f, "[]");
+        assert_eq!(ask_looks(h, d.path(), "hop"), vec!["confirm-level-1"]);
+        // The owner's yes: the row done, and archived an hour on.
+        crate::mechanic::session::update_queue(&f, |q| {
+            q[0]["status"] = json!("done");
+            Ok(())
+        })
+        .unwrap();
+        let now = gp_mcp::asks::now_ms() + crate::mechanic::archive::ARCHIVE_AFTER_MS;
+        let gone = crate::mechanic::archive::sweep(h, "hop", now, |_| {
+            crate::mechanic::archive::Beside::default()
+        })
+        .unwrap();
+        assert_eq!(gone, vec!["confirm-level-1"]);
+        assert!(crate::mechanic::session::read_queue(&f).is_empty());
+        // The step that asks runs again: nothing is added.
+        assert!(ask_looks(h, d.path(), "hop").is_empty());
+        assert!(crate::mechanic::session::read_queue(&f).is_empty());
+        // A row archived as anything but done is asked again.
+        let a = crate::mechanic::archive::archive_file(h, "hop");
+        let mut rows = crate::mechanic::archive::read_archive(h, "hop");
+        rows[0]["status"] = json!("dropped");
+        put(&a, &serde_json::to_string(&rows).unwrap());
+        assert_eq!(ask_looks(h, d.path(), "hop"), vec!["confirm-level-1"]);
     }
 
     /// A line marked as a test line (`confirm = false`: a loop-made clip,

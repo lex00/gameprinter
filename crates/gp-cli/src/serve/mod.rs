@@ -68,6 +68,7 @@ mod select;
 mod sounds;
 mod sprites;
 mod steps;
+mod stop;
 pub(crate) mod tell;
 mod tiles;
 mod variants;
@@ -189,6 +190,11 @@ pub(crate) fn run(opts: &ServeOpts, paths: &Paths) -> Result<Outcome> {
     // its record (serve.json: pid, port, games) is how gp_run, gp mcp and
     // the plugin's hooks find this server and its games checkout.
     let _ = gp_mcp::asks::mark_served(&ctx.paths.home, ctx.port, Some(&ctx.games));
+    // Taken away once this server has stopped (GitHub issue 293).
+    stop::remove_when_gone(
+        std::process::id(),
+        &gp_mcp::asks::serve_file(&ctx.paths.home),
+    );
     background::start_dispatcher(ctx.clone());
     // Onto a newly published gp by itself, once nothing is at work.
     reload::start(ctx.clone());
@@ -202,6 +208,7 @@ pub(crate) fn run(opts: &ServeOpts, paths: &Paths) -> Result<Outcome> {
     // queries (crate::session).
     let _sessions = crate::session::serve_in_background(paths);
     serve(listener, ctx);
+    gp_mcp::asks::unmark_served(&paths.home);
     Ok(Outcome::ok(json!({}), String::new()))
 }
 
