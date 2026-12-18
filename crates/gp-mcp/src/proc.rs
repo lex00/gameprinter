@@ -10,7 +10,9 @@ use std::time::Duration;
 /// Whether process `pid` is running. Pid 0 is none: a record without a pid
 /// reads as 0, and `kill -0 0` asks this process group, which always runs.
 pub fn alive(pid: u64) -> bool {
-    if pid == 0 {
+    // A pid past i32's range is no process: kill reads it as a negative
+    // number, and -1 asks every process, which answers yes on Linux.
+    if pid == 0 || pid > i32::MAX as u64 {
         return false;
     }
     if pid == u64::from(std::process::id()) {
