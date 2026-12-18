@@ -933,8 +933,18 @@ RECORDING, SHOWING YOUR CHOICE, FOLLOW IS OFF), and FOLLOW THE WORK in the
 header turns it off and on (kept in the browser). The report says
 `work_clip` and `follow`.
 
-A corpus clip on the screens (a followed refine's, or a row's LOOK AT IT
-on a corpus clip) has SPRITE RUNS on its bar. It lists, beside the clip,
+One level's clips side by side (GitHub issue 199): `?review=LEVEL` on the
+screen page lists the scoreboard's clips of that level (each line's `clip`
+and `level`), opens the first beside the model standing at its first frame,
+and opens any other with a click. REVIEW LEVEL N under the scoreboard opens
+each level's page (mechanic/clip-review.js).
+
+A corpus clip on the screens (a followed refine's, a row's LOOK AT IT on a
+corpus clip, or a level's review) scans its sprite runs as it opens, and a
+strip under its bar is green where the original and the model agree on
+sprites and red on the runs, with a mark where the clip stands. A click on
+the strip stands the clip at that frame, and PREVIOUS DIFF and NEXT DIFF
+jump to the run before or after. It also has SPRITE RUNS on its bar. It lists, beside the clip,
 the runs of frames where the original shows a sprite the model doesn't
 draw (missing) or the model draws one the original doesn't (extra), with
 their frames and the codes or kinds, from the scan `gp picture --sprites`

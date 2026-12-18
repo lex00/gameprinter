@@ -124,7 +124,7 @@ You can score a session's clips on the model before they're in the corpus. `gp c
 
 Next to the game, Your agent shows what the agent is up to while you play. You see its status and a log (`gp mechanic log`), pictures and clips it pins for you to look at (`gp mechanic pin`, such as a sheet of frames or the original against the model), and a table of the problems it has found and where each stands (`gp mechanic problem`). Tell it what you see in the conversation.
 
-Each clip in the list has an ON THE MODEL button. It plays the clip through the original and through the game's model, the way the score does, and shows them side by side, the model over the original, or just their differences, frame by frame. A strip under the pictures is green where they agree and red where they differ, and the DIFF buttons jump between differences. A game with custom code (hooks, Rust compiled to WebAssembly) runs as its compiled module. Start the page with `--module FILE` (`gp game build` makes it), or keep the module at `~/.gameprinter/work/modules/GAME.wasm`.
+A clip of the corpus plays through the original and through the game's model, the way the score does, and shows them side by side, the model over the original, or just their differences, frame by frame. A strip under the pictures is green where they agree on sprites and red where they differ, and PREVIOUS DIFF and NEXT DIFF jump between differences. REVIEW LEVEL under the scoreboard opens one page a level with each of its clips that way. A game with custom code (hooks, Rust compiled to WebAssembly) runs as its compiled module. Start the page with `--module FILE` (`gp game build` makes it), or keep the module at `~/.gameprinter/work/modules/GAME.wasm`.
 
 ## 4. Put the clips in the corpus
 
