@@ -162,7 +162,7 @@ export function mountJourney(box, kind, name, nav) {
     const f = v.answer.facts;
     const game = f.from?.title ?? "its game";
     switch (id) {
-      case "T1": {
+      case "style": {
         b.append(el("p", "", f.from ? `This theme is for ${game}${f.from.kind === "new" ? ", your new game" : ""}. A theme is the game's pictures drawn again in a style of your own: the game plays the same, only how it looks changes.` : "This theme doesn't say which game it is for. Tell your agent which game."));
         const t = el("textarea");
         t.id = "jr-style";
@@ -179,7 +179,7 @@ export function mountJourney(box, kind, name, nav) {
         if (errors.has("style")) b.append(el("p", "jr-err", errors.get("style")));
         break;
       }
-      case "T2": {
+      case "pictures": {
         b.append(el("p", "", f.pictures ? `Your theme has ${f.pictures} picture${f.pictures === 1 ? "" : "s"}${f.to_draw ? `, and ${f.to_draw} still to draw` : ""}.` : "Your theme has no pictures yet."));
         b.append(el("p", "", "Your agent can make them in your style with an image model. That costs money, so it asks you first, on a card at the top of this page, before it spends anything. Or bring pictures of your own."));
         b.append(say(`Make the pictures for my theme ${f.title}, in the style ${f.style ?? "I described"}.`));
@@ -188,7 +188,7 @@ export function mountJourney(box, kind, name, nav) {
         b.append(p);
         break;
       }
-      case "T3": {
+      case "check": {
         b.append(el("p", "", "The tools read your theme the way the game does: every picture there, the right size and shape, and nothing copied from the original game."));
         b.append(button("look-check", { go: true }));
         const ck = v.files.check;
@@ -217,7 +217,7 @@ export function mountJourney(box, kind, name, nav) {
         }
         break;
       }
-      case "T4": {
+      case "see": {
         b.append(el("p", "", "See your theme in the game, on this computer only. Load your own copy of the game in it and play every stage."));
         b.append(button("look-play", { go: true }));
         const pl = v.jobs?.["look-play"];
@@ -247,14 +247,14 @@ export function mountJourney(box, kind, name, nav) {
         }
         break;
       }
-      case "T5": {
+      case "change": {
         b.append(el("p", "", "Play it and tell your agent which pictures to change."));
         b.append(beside(f));
         b.append(say("Make the hero's hat bigger."));
         b.append(doneButton("pictures", "READY TO SHARE", "You like your theme as it is: on to sharing it"));
         break;
       }
-      case "T6": {
+      case "share": {
         const s = f.share ?? {};
         // One policy for sharing a theme (gp's registry_host::THEME_SHARING):
         // from a registry of the person's own, by a link that names it.
@@ -356,15 +356,15 @@ export function mountJourney(box, kind, name, nav) {
     const f = v.answer.facts;
     const from = f.from?.title ?? "a template";
     switch (id) {
-      case "N1":
+      case "start":
         b.append(el("p", "", `Your game starts from the template ${from}. A template is a game's rules without its pictures, that a new game is built on. Your copy is yours to change; the template stays as it is.`));
         break;
-      case "N2": {
+      case "name": {
         b.append(el("p", "", `Its name is ${name}. It lives in its own folder on this computer:`));
         b.append(el("pre", "jr-said", f.dir));
         break;
       }
-      case "N3": {
+      case "see_play": {
         if (!f.assets) {
           b.append(el("p", "", "Its pictures and levels aren't ready yet. They are made from your own copy of the original game, or built for a game made here."));
           b.append(say(`Get the pictures and levels of ${name} ready.`));
@@ -375,7 +375,7 @@ export function mountJourney(box, kind, name, nav) {
         if (a) b.append(a);
         break;
       }
-      case "N4": {
+      case "change_stage": {
         b.append(el("p", "", "Ask your agent for a change to the stage, in your own words. The tools check every change against the game's rules before anything is written, and keep each one so it can be undone."));
         b.append(say("Move the start a little to the right."));
         const pa = playLink();
@@ -396,7 +396,7 @@ export function mountJourney(box, kind, name, nav) {
         b.append(doneButton("stage", "DONE WITH THE STAGE", "The stage is how you want it: on to its look"));
         break;
       }
-      case "N5": {
+      case "give_look": {
         b.append(el("p", "", "Give your game pictures of its own with a theme: the same steps as making a theme for any game."));
         for (const t of f.themes ?? []) {
           const c = el("button", "btn primary jr-btn go", `CARRY ON WITH THE THEME ${t}`);
@@ -431,7 +431,7 @@ export function mountJourney(box, kind, name, nav) {
         b.append(doneButton("look", f.themes?.length ? "DONE WITH THE LOOK" : "SKIP: KEEP THE TEMPLATE'S PICTURES", "On to playing it"));
         break;
       }
-      case "N6": {
+      case "share": {
         const a = playLink("PLAY IT");
         if (a) b.append(a);
         else b.append(button("build", { go: true }));

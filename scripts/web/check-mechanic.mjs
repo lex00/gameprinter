@@ -768,10 +768,10 @@ async function journeys() {
   await page.fill("#theme-style", "night time, neon");
   await narrowToo("MAKE A THEME's form", "start-theme-form");
   await page.click("#theme-go");
-  await until("the theme's journey", async () => page.url().includes("copy=theme/moss-night") && page.isVisible('#journey li[data-step="T2"]'), 30000);
-  const steps = (prefix) => page.evaluate((p) => [...document.querySelectorAll(`#journey ol.jr-steps > li[data-step^="${p}"]`)].map((li) => [li.dataset.step, li.dataset.state, li.dataset.who]), prefix);
-  const t2 = await steps("T");
-  if (JSON.stringify(t2) !== JSON.stringify([["T1", "done", "person"], ["T2", "now", "agent"], ["T3", "later", "tools"], ["T4", "later", "person"], ["T5", "later", "person"], ["T6", "later", "person"]])) fail(`the theme's steps: ${JSON.stringify(t2)}`);
+  await until("the theme's journey", async () => page.url().includes("copy=theme/moss-night") && page.isVisible('#journey li[data-step="pictures"]'), 30000);
+  const steps = (prefix) => page.evaluate((p) => [...document.querySelectorAll(`#journey ol.jr-steps > li[data-step]${p}`)].map((li) => [li.dataset.step, li.dataset.state, li.dataset.who]), prefix);
+  const t2 = await steps("");
+  if (JSON.stringify(t2) !== JSON.stringify([["style", "done", "person"], ["pictures", "now", "agent"], ["check", "later", "tools"], ["see", "later", "person"], ["change", "later", "person"], ["share", "later", "person"]])) fail(`the theme's steps: ${JSON.stringify(t2)}`);
   if (!/NEXT, YOUR AGENT/.test(await text(page, "#jr-next"))) fail(`the theme's next step: ${await text(page, "#jr-next")}`);
   ok("MAKE A THEME makes Moss Night for Moss Hop and opens it at step 2 of 6, Make the pictures, your agent's turn");
   const theme = join(home, "work", "themes", "moss-night", "theme");
@@ -780,13 +780,13 @@ async function journeys() {
   writeFileSync(join(theme, "art.txt"), `${readFileSync(join(theme, "art.txt"), "utf8")}pic frame-0.png art/hero.png 16 16 0 0\n`);
   // Where the picture came from, which the look check asks for (made-from.txt).
   writeFileSync(join(theme, "made-from.txt"), "gp-made-from 1\nplaced frame-0.png\n");
-  await until("the look check is next", async () => page.isVisible('#journey li[data-step="T3"][data-state="now"]'), 15000);
+  await until("the look check is next", async () => page.isVisible('#journey li[data-step="check"][data-state="now"]'), 15000);
   await page.click('#journey [data-act="look-check"] button');
-  await until("SEE IT IN THE GAME is next", async () => page.isVisible('#journey li[data-step="T4"][data-state="now"]'), 60000);
-  const t4 = await steps("T");
+  await until("SEE IT IN THE GAME is next", async () => page.isVisible('#journey li[data-step="see"][data-state="now"]'), 60000);
+  const t4 = await steps("");
   if (t4[3][2] !== "person" || !/NEXT, YOU/.test(await text(page, "#jr-next")) || !/SEE IT IN THE GAME/.test(await text(page, "#jr-next"))) fail(`after the look check: ${JSON.stringify(t4)} ${await text(page, "#jr-next")}`);
-  await page.click('#journey li[data-step="T3"] .jr-step-head');
-  if (!/no problems/.test(await text(page, '#journey li[data-step="T3"]'))) fail(`the look check's words: ${await text(page, '#journey li[data-step="T3"]')}`);
+  await page.click('#journey li[data-step="check"] .jr-step-head');
+  if (!/no problems/.test(await text(page, '#journey li[data-step="check"]'))) fail(`the look check's words: ${await text(page, '#journey li[data-step="check"]')}`);
   ok("with a picture in it, CHECK MY THEME finds no problems and the theme moves to step 4, See it in the game, the person's turn");
   await shot(page, "journey-theme-1400");
   await narrowToo("the theme's journey", "journey-theme");
@@ -802,12 +802,12 @@ async function journeys() {
   await page.fill("#new-name", "check_hop");
   await narrowToo("MAKE A NEW GAME's form", "start-new-form");
   await page.click("#new-go");
-  await until("the new game's journey", async () => page.url().includes("copy=new/check_hop") && page.isVisible('#journey li[data-step="N3"]'), 120000);
-  const n3 = await steps("N");
+  await until("the new game's journey", async () => page.url().includes("copy=new/check_hop") && page.isVisible('#journey li[data-step="see_play"]'), 120000);
+  const n3 = await steps("");
   if (JSON.stringify(n3.map((s) => s[1])) !== JSON.stringify(["done", "done", "now", "later", "later", "later"]) || n3[2][2] !== "tools") fail(`the new game's steps: ${JSON.stringify(n3)}`);
   if (!/NEXT, THE TOOLS/.test(await text(page, "#jr-next")) || !(await page.isVisible('#jr-next button:text("BUILD IT TO PLAY")'))) fail(`the new game's next step: ${await text(page, "#jr-next")}`);
   ok("MAKE A NEW GAME copies the Moss Hop template as check_hop and opens it at step 3 of 6, See it play, the tools' turn, with BUILD IT TO PLAY");
-  await page.click('#journey li[data-step="N4"] .jr-step-head');
+  await page.click('#journey li[data-step="change_stage"] .jr-step-head');
   await page.click('#journey [data-act="render"] button');
   const stage = await until("the stage drawn", () => page.evaluate(() => { const i = document.querySelector("#journey img.jr-stage"); return i?.complete && i.naturalWidth ? i.naturalWidth : 0; }), 60000);
   ok(`SHOW THE STAGE draws check_hop's stage by kind (${stage} px wide)`);
@@ -815,7 +815,7 @@ async function journeys() {
   // the burrow with the slugs in (the reach search and the playthrough).
   await page.click('#journey [data-act="verify"] button');
   const checked = await until("CHECK THE STAGE's answer", async () => {
-    const t = await text(page, '#journey li[data-step="N4"] .jr-body');
+    const t = await text(page, '#journey li[data-step="change_stage"] .jr-body');
     return /The last check/.test(t) ? t : null;
   }, 180000);
   if (!/the stage follows the rules and can be finished/.test(checked) || /couldn't check this stage/.test(checked)) fail(`CHECK THE STAGE on check_hop: ${checked}`);
@@ -824,8 +824,8 @@ async function journeys() {
   await narrowToo("the new game's journey", "journey-new");
   const agent = mcpClient();
   const told = await agent.call("next", { copy: "check_hop" });
-  if (told.stage?.id !== "N3" || told.next?.who !== "tools" || told.steps?.length !== 6 || !told.copies?.some((c) => c.name === "moss-night")) fail(`the MCP next tool for the copy: ${JSON.stringify(told).slice(0, 400)}`);
-  ok("the MCP tool next on the copy gives step N3, the tools' turn, the six steps and the person's copies");
+  if (told.stage?.id !== "see_play" || told.next?.who !== "tools" || told.steps?.length !== 6 || !told.copies?.some((c) => c.name === "moss-night")) fail(`the MCP next tool for the copy: ${JSON.stringify(told).slice(0, 400)}`);
+  ok("the MCP tool next on the copy gives step see_play, the tools' turn, the six steps and the person's copies");
 
   // The copies, and CARRY ON.
   await page.click("#journey .jr-head button");
@@ -837,7 +837,7 @@ async function journeys() {
   await shot(page, "copies-1400");
   await narrowToo("the copies list", "copies");
   await page.click('#copies li[data-copy="theme/moss-night"] button');
-  await until("CARRY ON opens the theme at its step", async () => page.url().includes("copy=theme/moss-night") && page.isVisible('#journey li[data-step="T4"][data-state="now"] .jr-body'), 15000);
+  await until("CARRY ON opens the theme at its step", async () => page.url().includes("copy=theme/moss-night") && page.isVisible('#journey li[data-step="see"][data-state="now"] .jr-body'), 15000);
   ok(`the first screen lists the copies (${listed.join(", ")}) with where each came from, when it changed and its step, nothing to delete, and CARRY ON opens one at its step`);
   // The root opens the copy opened last, at its step.
   await page.goto(base);
@@ -882,7 +882,7 @@ async function seeItInTheGame() {
 
   // Moss Night: the page that plays any game by name, the ROM loaded.
   await page.goto(`${base}start/?copy=theme/moss-night`);
-  await until("Moss Night at SEE IT IN THE GAME", () => now("T4"), 30000);
+  await until("Moss Night at SEE IT IN THE GAME", () => now("see"), 30000);
   const t = await seeIt("Moss Night");
   const game = await browser.newPage();
   game.on("pageerror", (e) => errors.push(`the game: ${e}`));
@@ -911,28 +911,28 @@ async function seeItInTheGame() {
     stop(t.pid);
   }
   await page.reload();
-  await until("Moss Night moves on to step 5", () => now("T5"), 30000);
+  await until("Moss Night moves on to step 5", () => now("change"), 30000);
   ok("seen in the game, Moss Night moves on to step 5, Change pictures");
 
   // check_hop's look step: a theme of a copy of the Moss Hop template.
   await page.goto(`${base}start/?copy=new/check_hop`);
-  await until("check_hop at BUILD IT TO PLAY", () => now("N3"), 30000);
+  await until("check_hop at BUILD IT TO PLAY", () => now("see_play"), 30000);
   await page.click('#journey [data-act="build"] button');
-  await until("check_hop built to play", () => now("N4"), 900000);
+  await until("check_hop built to play", () => now("change_stage"), 900000);
   await page.click('#journey [data-done="stage"]');
-  await until("check_hop's look step", () => now("N5"), 30000);
+  await until("check_hop's look step", () => now("give_look"), 30000);
   await page.fill("#jr-look-title", "Hop Night");
   await page.click('#journey button:text("MAKE A THEME FOR IT")');
-  await until("Hop Night's journey", async () => page.url().includes("copy=theme/hop-night") && page.isVisible('#journey li[data-step="T1"]'), 30000);
+  await until("Hop Night's journey", async () => page.url().includes("copy=theme/hop-night") && page.isVisible('#journey li[data-step="style"]'), 30000);
   const said = await page.evaluate(async (u) => (await fetch(u, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ style: "night, moss" }) })).status, `${base}api/journeys/theme/hop-night/set`);
   if (said !== 200) fail(`Hop Night's style: HTTP ${said}`);
   const look = join(home, "work", "themes", "hop-night", "theme");
   writeFileSync(join(look, "art", "hero.png"), discPng(96, 96, [60, 40, 200]));
   writeFileSync(join(look, "art.txt"), `${readFileSync(join(look, "art.txt"), "utf8")}pic frame-0-0.png art/hero.png 16 16 0 0\npic frame-1-0.png art/hero.png 16 16 0 0\n`);
   await page.reload();
-  await until("Hop Night's look check is next", () => now("T3"), 30000);
+  await until("Hop Night's look check is next", () => now("check"), 30000);
   await page.click('#journey [data-act="look-check"] button');
-  await until("Hop Night at SEE IT IN THE GAME", () => now("T4"), 120000);
+  await until("Hop Night at SEE IT IN THE GAME", () => now("see"), 120000);
   const h = await seeIt("Hop Night");
   const hop = await browser.newPage();
   hop.on("pageerror", (e) => errors.push(`check_hop: ${e}`));
@@ -951,9 +951,9 @@ async function seeItInTheGame() {
     stop(h.pid);
   }
   await page.goto(`${base}start/?copy=new/check_hop`);
-  await until("check_hop back at its look step", () => now("N5"), 30000);
+  await until("check_hop back at its look step", () => now("give_look"), 30000);
   await page.click('#journey [data-done="look"]');
-  await until("check_hop's look step finished", () => now("N6"), 30000);
+  await until("check_hop's look step finished", () => now("share"), 30000);
   ok("DONE WITH THE LOOK finishes check_hop's look step: step 6, Play and share");
 
   // Play and share: MAKE A SHARE LINK publishes check_hop into the
@@ -1059,7 +1059,7 @@ async function copyTabs() {
   await until("the copies listed", () => page.isVisible('#copies li[data-copy="theme/moss-night"] button'));
   await page.click('#copies li[data-copy="theme/moss-night"] button');
   // Its journey's step doesn't matter here (check-web-theme-journey).
-  await until("CARRY ON opens Moss Night at THEMES", async () => tabIs("themes") && page.isVisible('#journey li[data-step="T1"]'), 30000);
+  await until("CARRY ON opens Moss Night at THEMES", async () => tabIs("themes") && page.isVisible('#journey li[data-step="style"]'), 30000);
   const themeTabs = await shown();
   if (themeTabs !== "PLAY THEMES*") fail(`Moss Night's tabs: ${themeTabs}`);
   if (!(await page.isHidden("#tab-clips")) || !(await page.isHidden("#tab-work"))) fail("CLIPS or REFINE shows for a theme");
@@ -1101,7 +1101,7 @@ async function copyTabs() {
   await page.check('#new-start input[name="template"][data-empty="1"]');
   await page.fill("#new-name", "check_blank");
   await page.click("#new-go");
-  await until("check_blank at STEPS", async () => page.url().includes("copy=new/check_blank") && tabIs("steps") && page.isVisible('#journey li[data-step="N1"]'), 120000);
+  await until("check_blank at STEPS", async () => page.url().includes("copy=new/check_blank") && tabIs("steps") && page.isVisible('#journey li[data-step="start"]'), 120000);
   const newTabs = await shown();
   if (newTabs !== "PLAY STEPS*") fail(`check_blank's tabs: ${newTabs}`);
   if (!/started from nothing/.test(await text(page, "#journey h2"))) fail(`check_blank's heading: ${await text(page, "#journey h2")}`);
@@ -1152,7 +1152,7 @@ async function besideTheOriginal() {
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.goto(`${base}start/?copy=theme/moss-night`);
-  await until("Moss Night at step 5", () => page.isVisible('#journey li[data-step="T5"][data-state="now"] #jr-beside'), 30000);
+  await until("Moss Night at step 5", () => page.isVisible('#journey li[data-step="change"][data-state="now"] #jr-beside'), 30000);
   await page.click('#journey [data-act="compare"] button');
   const api = `${base}api/journeys/theme/moss-night`;
   const job = await until("BESIDE THE ORIGINAL's run", async () => {
