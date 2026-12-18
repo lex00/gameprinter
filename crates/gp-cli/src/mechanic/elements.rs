@@ -808,7 +808,8 @@ pub(crate) fn route_in(
                 Ok(o) => match element::read(&f.src, id) {
                     Ok(r) => {
                         let mut v = show(paths, f, game, theme, &r);
-                        v["uploaded_now"] = json!({"candidate": o.json["candidate"], "says": o.text});
+                        v["uploaded_now"] =
+                            json!({"candidate": o.json["candidate"], "says": o.text});
                         Response::json(&v)
                     }
                     Err(e) => Response::error(409, &e),
