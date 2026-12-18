@@ -3670,7 +3670,7 @@ mod tests {
             Err(e) => format!("{e}"),
         };
         let e = refused(&of_card);
-        assert!(e.contains("raise the change's card first"), "{e}");
+        assert!(e.contains("commit the change first"), "{e}");
         let now = gp_mcp::asks::now_ms();
         crate::serve::runner::test_card(
             &p.home,

@@ -5334,10 +5334,10 @@ pub(crate) mod tests {
     }
 
     /// LAND IT on a row marked iterating takes the mark off and sends it to
-    /// next to be gated as one patch; a row iterating on the same working
+    /// next to be landed as one commit; a row iterating on the same working
     /// copy waits on it, its mark off too; a row not marked is refused.
     #[test]
-    fn land_it_sends_an_iterating_row_to_be_gated_as_one_patch() {
+    fn land_it_sends_an_iterating_row_to_be_landed_as_one_commit() {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("queue.json");
         let copy = json!(["rooftop/themes/night"]);
@@ -5357,7 +5357,7 @@ pub(crate) mod tests {
         assert!(r.get("iterating").is_none() && r.get("parked").is_none());
         let note = r["note"].as_str().unwrap();
         assert!(
-            note.contains("one patch (all of rooftop/themes/night) with the work of tip-money"),
+            note.contains("as one commit (all of rooftop/themes/night) with the work of tip-money"),
             "{note}"
         );
         let q = read_queue(&f);
