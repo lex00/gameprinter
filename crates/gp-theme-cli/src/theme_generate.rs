@@ -2278,6 +2278,10 @@ struct Runner<'a> {
     results: BTreeMap<String, PathBuf>,
     /// Tasks of calls done, for a fresh URL when a file is too big.
     tasks: BTreeMap<String, String>,
+    /// What the snap step (GitHub issues 181 and 288) recorded of each
+    /// pose call's result this run downloaded, by the call's id: its `raw`
+    /// and `snap` settings.
+    snapped: BTreeMap<String, BTreeMap<String, String>>,
     log: Vec<String>,
 }
 
@@ -2389,6 +2393,16 @@ impl Runner<'_> {
                 "{}: the result isn't a PNG; gp theme fit reads PNG only",
                 c.id
             ));
+        }
+        // A pose's result, a whole frame or a section or box of one, is
+        // snapped to the theme's palette and grid before it is pasted,
+        // stitched or kept, its raw output kept (GitHub issues 181, 288).
+        if let Some(cell) = c.id.strip_prefix("enhance:") {
+            let mut settings = BTreeMap::new();
+            if let Some(l) = crate::theme_snap::after_call(&self.run, cell, &to, &mut settings) {
+                self.say(l);
+            }
+            self.snapped.insert(c.id.clone(), settings);
         }
         if let Some(p) = &c.paste {
             match unpasted(c, p) {
@@ -4990,6 +5004,7 @@ pub(crate) fn item_run(r: ItemRun, paths: &Paths, service: Option<&Client>) -> R
             poll: Duration::from_millis(r.poll_ms.max(1)),
             results: BTreeMap::new(),
             tasks: BTreeMap::new(),
+            snapped: BTreeMap::new(),
             log: Vec::new(),
         };
         let pass = runner.pass(&r.calls, &BTreeSet::new())?;
@@ -5146,6 +5161,7 @@ pub fn paid_run(
         poll: Duration::from_millis(a.poll_ms.max(1)),
         results: BTreeMap::new(),
         tasks: BTreeMap::new(),
+        snapped: BTreeMap::new(),
         log: Vec::new(),
     };
     let first = runner.pass(&calls, again)?;
@@ -5294,10 +5310,9 @@ pub fn paid_run(
                 let mut sent = sent_with(run, cell, c, a.try_layer.as_deref(), &key, &task);
                 sent.attempt = attempt;
                 sent.origin = a.origin.clone().unwrap_or_default();
-                if let Some(l) =
-                    crate::theme_snap::after_call(run, cell, &c.out, &mut sent.settings)
-                {
-                    runner.say(l);
+                // The snap step ran when the result came down.
+                if let Some(s) = runner.snapped.get(&c.id) {
+                    sent.settings.extend(s.clone());
                 }
                 if let Err(e) =
                     gp_mcp::pose::add_candidate_sent(run, cell, &c.out, &made, Some(&sent))
@@ -7828,6 +7843,99 @@ mod tests {
             refused_slots(&v),
             (vec!["entity.player".to_owned()], "warn".to_owned())
         );
+    }
+
+    /// GitHub issue 288: a section or box of a frame (`CELL#...`) goes
+    /// through the snap step when it comes down, before it is pasted or
+    /// stitched: the model's own output is kept under its frame's raw
+    /// folder and the file is the snapped picture. The service is a
+    /// stand-in on this machine.
+    #[test]
+    fn a_sub_cells_result_is_snapped_and_its_raw_kept() {
+        let game = tempfile::tempdir().unwrap();
+        let sheets = manifest_dir();
+        let home = tempfile::tempdir().unwrap();
+        let run_dir = home.path().join("run");
+        fs::create_dir_all(run_dir.join("pieces")).unwrap();
+        // The theme's source sets a palette of one red.
+        let src = home.path().join("src");
+        fs::create_dir_all(src.join("run")).unwrap();
+        fs::write(
+            src.join("theme.toml"),
+            "format = \"gp-theme 1\"\npalette = [\"ff0000\"]\n",
+        )
+        .unwrap();
+        gp_mcp::pose::link_source(&run_dir, &src.join("run")).unwrap();
+        let brown = [120, 70, 30, 255];
+        let made = crate::theme_element_item::tests::result(16, 16, [4, 4, 8, 8], brown);
+        let (client, said, _) = crate::theme_element_item::tests::service_heard(vec![made.clone()]);
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            a: GenerateArgs,
+        }
+        let mut a = <Cli as clap::Parser>::parse_from([
+            "gp",
+            game.path().to_str().unwrap(),
+            "--style",
+            "paper",
+            "--enhance",
+            "--no-fit",
+            "--yes",
+        ])
+        .a;
+        a.api.clone_from(&client.api);
+        a.poll_ms = 1;
+        a.concurrency = 1;
+        let pf = run_dir.join("pieces").join("R01.b0.png");
+        fs::write(&pf, Rgba::new(16, 16).png()).unwrap();
+        let out = run_dir.join("R01.b0.png");
+        let call = Call {
+            id: "enhance:R01#b0".into(),
+            kind: "cell".into(),
+            model: "seedream5.5".into(),
+            ratio: "auto_1k".into(),
+            quality: None,
+            background: None,
+            prompt: "Redraw @orig.".into(),
+            seed: None,
+            refs: vec![("orig".into(), Source::File(pf))],
+            out: out.clone(),
+            paste: None,
+            credits: 2,
+            slots: Vec::new(),
+            cells: vec!["R01".into()],
+        };
+        let manifest = Manifest::read(sheets.path(), "high").unwrap();
+        let ledger = Ledger::open(&run_dir.join("ledger.jsonl")).unwrap();
+        let o = paid_run(
+            &a,
+            game.path(),
+            &run_dir,
+            sheets.path(),
+            &manifest,
+            vec![call],
+            ledger,
+            10,
+            "",
+            2,
+            &BTreeSet::new(),
+            &client,
+        )
+        .unwrap();
+        assert_eq!(said.try_iter().filter(|l| l.starts_with("POST")).count(), 1);
+        assert!(
+            o.text
+                .contains("R01#b0: snapped (palette 1 colours (theme)"),
+            "{}",
+            o.text
+        );
+        let raw =
+            crate::theme_snap::raw_path(&run_dir, "R01", &gp_theme::format::sha256_hex(&made));
+        assert_eq!(fs::read(&raw).unwrap(), made, "the raw output is kept");
+        let now = Rgba::load(&out).unwrap();
+        assert_eq!(now.get(6, 6), [255, 0, 0, 255], "the art is the palette's");
+        assert_eq!(now.get(0, 0), [255, 0, 255, 255], "the ground stays");
     }
 
     /// GitHub issue 114: a pose's candidate made by a paid run keeps what

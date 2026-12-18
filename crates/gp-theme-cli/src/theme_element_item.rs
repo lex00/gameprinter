@@ -1329,10 +1329,18 @@ pub fn generate(
     }
     let mut made: Vec<Candidate> = Vec::new();
     for c in calls.iter().filter(|c| pass.done.contains(&c.id)) {
+        // The snap to the theme's palette and grid, the model's own output
+        // kept in the run (GitHub issue 288).
+        let mut settings = BTreeMap::new();
+        if let Some(l) =
+            crate::theme_snap::after_element_call(&run, &f.src, id, &c.out, &mut settings)
+        {
+            text.push_str(&l);
+            text.push('\n');
+        }
         let bytes = fs::read(&c.out).with_context(|| c.out.display().to_string())?;
         let sha = element::sha_of(&bytes);
         let (key, task, _) = pass.made.get(&c.id).cloned().unwrap_or_default();
-        let mut settings = BTreeMap::new();
         settings.insert("ratio".to_owned(), c.ratio.clone());
         if let Some(q) = &c.quality {
             settings.insert("quality".to_owned(), q.clone());
@@ -2541,6 +2549,53 @@ pub mod tests {
     /// with every field of the recipe, the picture by its hash and the
     /// outputs its steps built beside it; the record and the theme are as
     /// they were.
+    /// GitHub issue 288: an element's call goes through the snap step:
+    /// the model's own output is kept in the run, the candidate's picture
+    /// is snapped to the theme's palette, and its settings name both. A
+    /// theme that sets nothing to snap to says so on the candidate.
+    #[test]
+    fn an_elements_call_is_snapped_and_its_raw_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let (f, run) = made_up(d.path());
+        fs::write(
+            f.src.join("theme.toml"),
+            "format = \"gp-theme 1\"\npalette = [\"ff0000\"]\n",
+        )
+        .unwrap();
+        let sent = result(200, 200, [20, 30, 60, 90], BROWN);
+        let (client, said) = service(vec![sent.clone()]);
+        let o = generate(&f, &ask(&run, 1, false), &paths(d.path()), Some(&client)).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(posts(&said), 1);
+        assert!(
+            o.text
+                .contains("barrel: snapped (palette 1 colours (theme)"),
+            "{}",
+            o.text
+        );
+        let c = &element::candidates(&f.src, "barrel")[0];
+        let raw = element::sha_of(&sent);
+        assert_eq!(c.settings[crate::theme_snap::RAW], raw);
+        assert!(c.settings[crate::theme_snap::STEP].starts_with("palette 1 colours"));
+        let kept = crate::theme_snap::element_raw_dir(&run, "barrel").join(format!("{raw}.png"));
+        assert_eq!(fs::read(&kept).unwrap(), sent, "the raw output is kept");
+        assert_ne!(c.sha256, raw, "the candidate is the snapped picture");
+        let pic =
+            Rgba::from_png(&fs::read(element::kept_path(&f.src, &c.sha256)).unwrap()).unwrap();
+        assert_eq!(pic.get(30, 50), [255, 0, 0, 255]);
+        // No palette and no grid: the candidate is the model's own, and
+        // its setting says why.
+        fs::remove_file(f.src.join("theme.toml")).unwrap();
+        let o = generate(&f, &ask(&run, 1, false), &paths(d.path()), Some(&client)).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        let c = element::candidates(&f.src, "barrel").pop().unwrap();
+        assert_eq!(
+            c.settings[crate::theme_snap::STEP],
+            crate::theme_snap::NOTHING
+        );
+        assert_eq!(c.sha256, raw);
+    }
+
     #[test]
     fn generate_keeps_a_candidate_with_what_its_call_sent_and_builds_it_beside() {
         let d = tempfile::tempdir().unwrap();

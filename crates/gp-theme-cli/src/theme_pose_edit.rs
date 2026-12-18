@@ -422,7 +422,12 @@ fn keep(p: &Plan, result: &Rgba) -> Result<Kept> {
                 "off (--no-snap)".to_owned(),
             );
         }
-        None => {}
+        None => {
+            settings.insert(
+                crate::theme_snap::STEP.to_owned(),
+                crate::theme_snap::NOTHING.to_owned(),
+            );
+        }
     }
     if let Some(t) = p.element {
         return keep_element(p, t, &pasted, settings, put_back, snapped);

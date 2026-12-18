@@ -22,6 +22,12 @@
 //! - `GP_SNAP=off` turns it off for one call; the candidate's `snap`
 //!   setting says so. `gp theme pose edit --no-snap` does the same for an
 //!   edit, where only the region's pixels are snapped.
+//! - Every call that returns a picture goes through it (GitHub issue 288):
+//!   a pose's whole frame, a section or box of a frame (`CELL#...`, kept
+//!   under its frame's raw folder before it is stitched or pasted), an
+//!   element's call (raw kept as `elements/ID/raw/SHA.png` of the run) and
+//!   a region edit. When the theme sets nothing to snap to, the `snap`
+//!   setting says so and the candidate's picture is the model's own.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -249,28 +255,40 @@ pub(crate) fn for_run(run: &Path, cell: &str) -> Result<Option<Snap>, String> {
 
 /// Keeps a picture's raw bytes in the home's run and gives their sha256.
 pub(crate) fn keep_raw(run: &Path, cell: &str, png: &[u8]) -> Result<String, String> {
-    let raw = gp_theme::format::sha256_hex(png);
-    let keep = raw_path(run, cell, &raw);
-    if let Some(d) = keep.parent() {
-        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-    }
-    fs::write(&keep, png).map_err(|e| format!("{}: {e}", keep.display()))?;
-    Ok(raw)
+    keep_raw_in(&pose_raw_dir(run, cell), png)
 }
 
 /// Where a candidate's raw picture is kept in the home's run.
 pub fn raw_path(run: &Path, cell: &str, sha: &str) -> PathBuf {
-    run.join("poses")
-        .join(gp_mcp::pose::safe(cell))
-        .join("raw")
-        .join(format!("{sha}.png"))
+    pose_raw_dir(run, cell).join(format!("{sha}.png"))
 }
 
+/// Where an element's call keeps its raw pictures in the home's run.
+pub(crate) fn element_raw_dir(run: &Path, id: &str) -> PathBuf {
+    run.join("elements")
+        .join(gp_mcp::pose::safe(id))
+        .join("raw")
+}
+
+/// Where a pose's raw pictures are kept: a section or box of a frame
+/// (`CELL#...`) under its frame's.
+fn pose_raw_dir(run: &Path, cell: &str) -> PathBuf {
+    let frame = cell.split('#').next().unwrap_or(cell);
+    run.join("poses")
+        .join(gp_mcp::pose::safe(frame))
+        .join("raw")
+}
+
+/// The `snap` setting of a picture the theme snaps nothing of.
+pub(crate) const NOTHING: &str =
+    "none: the theme sets no palette or pixel_scale, so the picture is the model's own";
+
 /// The step after an image call, run once on its downloaded output `out`
-/// before it is kept as a candidate of `cell`: keeps the raw picture,
-/// writes the snapped one over `out`, and records both in `settings`.
-/// Gives a line to say, or None when the theme sets nothing to snap to.
-/// A failure leaves the picture as the model made it and says why.
+/// before it is kept as a candidate of `cell` (or pasted, for a section or
+/// box of a frame): keeps the raw picture, writes the snapped one over
+/// `out`, and records both in `settings`. Gives a line to say, or None
+/// when the theme sets nothing to snap to (the `snap` setting says so). A
+/// failure leaves the picture as the model made it and says why.
 pub(crate) fn after_call(
     run: &Path,
     cell: &str,
@@ -287,6 +305,26 @@ pub(crate) fn after_call(
     )
 }
 
+/// [`after_call`] for an element's call: its theme source is `src`, its
+/// raw picture goes under [`element_raw_dir`] of `run`.
+pub(crate) fn after_element_call(
+    run: &Path,
+    src: &Path,
+    id: &str,
+    out: &Path,
+    settings: &mut BTreeMap<String, String>,
+) -> Option<String> {
+    let s = settings_for(src, id, gp_mcp::layers::GROUNDS[0].1);
+    snap_out(
+        &element_raw_dir(run, id),
+        id,
+        out,
+        settings,
+        s,
+        std::env::var_os(OFF_VAR),
+    )
+}
+
 fn after_call_with(
     run: &Path,
     cell: &str,
@@ -295,11 +333,34 @@ fn after_call_with(
     src: Option<PathBuf>,
     switch: Option<std::ffi::OsString>,
 ) -> Option<String> {
-    let src = src?;
-    let ground = gp_mcp::layers::ground_of(run, cell).unwrap_or(gp_mcp::layers::GROUNDS[0].1);
-    let s = match settings_for(&src, cell, ground) {
+    let s = match src {
+        Some(src) => {
+            let frame = cell.split('#').next().unwrap_or(cell);
+            let ground =
+                gp_mcp::layers::ground_of(run, frame).unwrap_or(gp_mcp::layers::GROUNDS[0].1);
+            settings_for(&src, frame, ground)
+        }
+        None => Ok(None),
+    };
+    snap_out(&pose_raw_dir(run, cell), cell, out, settings, s, switch)
+}
+
+/// The step on `out` with what the theme snaps to (`s`), the raw picture
+/// kept in `raw_dir`.
+fn snap_out(
+    raw_dir: &Path,
+    cell: &str,
+    out: &Path,
+    settings: &mut BTreeMap<String, String>,
+    s: Result<Option<Snap>, String>,
+    switch: Option<std::ffi::OsString>,
+) -> Option<String> {
+    let s = match s {
         Ok(Some(s)) => s,
-        Ok(None) => return None,
+        Ok(None) => {
+            settings.insert(STEP.to_owned(), NOTHING.to_owned());
+            return None;
+        }
         Err(e) => return Some(format!("{cell}: not snapped: {e}")),
     };
     if off(switch) {
@@ -309,7 +370,7 @@ fn after_call_with(
     let snapped = (|| -> Result<String, String> {
         let bytes = fs::read(out).map_err(|e| format!("{}: {e}", out.display()))?;
         let img = Rgba::from_png(&bytes).map_err(|e| format!("{}: {e}", out.display()))?;
-        let raw = keep_raw(run, cell, &bytes)?;
+        let raw = keep_raw_in(raw_dir, &bytes)?;
         let (img, done) = snap(&img, &s, None);
         fs::write(out, img.png()).map_err(|e| format!("{}: {e}", out.display()))?;
         let line = s.line(&done);
@@ -321,6 +382,15 @@ fn after_call_with(
         Ok(l) => format!("{cell}: snapped ({l})"),
         Err(e) => format!("{cell}: not snapped: {e}"),
     })
+}
+
+/// Keeps a picture's raw bytes in `dir` and gives their sha256.
+fn keep_raw_in(dir: &Path, png: &[u8]) -> Result<String, String> {
+    let raw = gp_theme::format::sha256_hex(png);
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let keep = dir.join(format!("{raw}.png"));
+    fs::write(&keep, png).map_err(|e| format!("{}: {e}", keep.display()))?;
+    Ok(raw)
 }
 
 #[cfg(test)]
@@ -502,11 +572,14 @@ mod tests {
         assert!(set[STEP].starts_with("off"));
         assert_eq!(fs::read(&out).unwrap(), raw_png);
 
+        // Unlinked, nothing snaps, and the setting says the picture is the
+        // model's own.
         let mut set = BTreeMap::new();
         assert_eq!(
             after_call_with(run.path(), "Y01", &out, &mut set, None, None),
             None
         );
-        assert!(set.is_empty());
+        assert_eq!(set[STEP], NOTHING);
+        assert!(!set.contains_key(RAW));
     }
 }
