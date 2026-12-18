@@ -1,0 +1,35 @@
+# The format line of gp's records
+
+Every record gp reads and writes says what it is and which version of that, in a format line: `format = "KIND N"` as the first line of a TOML record, and `"format":"KIND N"` as the first field of a JSON record or of each line of a JSON-lines file. The kinds and their versions are in one place, `gp_theme::record_format` (crates/gp-theme/src/record_format.rs).
+
+| Kind | Version | Where |
+|---|---|---|
+| `gp-pose` | 1 | A pose's record, `pose-run/poses/CELL.toml` (or the home's run folder) |
+| `gp-pose-candidate` | 1 | Each line of a pose's candidates, `poses/CELL.candidates.jsonl` |
+| `gp-element` | 1 | An element's record, `GAME/themes/THEME-src/elements/ID.toml` ([element.md](element.md)) |
+| `gp-element-candidate` | 1 | Each line of an element's candidates, `elements/ID.candidates.jsonl` |
+| `gp-ledger` | 1 | Each line of a run's ledger of paid calls, `ledger.jsonl` and its parts `ledger-*.jsonl` |
+| `gp-card` | 1 | A card (an ask), `$GP_HOME/work/asks/ID.json` |
+| `gp-row` | 1 | Each row of a game's quest log, `$GP_HOME/mechanics/GAME/queue.json` |
+| `gp-actor` | 1 | An actor's record, once there is one |
+| `gp-room` | 1 | A room's record, once there is one |
+
+## Reading
+
+A record with no format line is version 1 of its kind, so a file written before the line reads as it did. A record whose line names another kind, a version this gp does not read (0, or past the newest it knows) or anything that is not `KIND N` is refused, with what it says: `its format is "gp-pose 7", a version this gp does not read (it reads gp-pose 1 to 1): a newer gp wrote it`. A refused record is never read as something it is not. Where the reader gives no reason (a list of poses, the open cards), it is left out and the refusal is said on stderr.
+
+The line is taken out before the rest is read, so a record type that refuses unknown fields reads a record with it.
+
+## Writing
+
+gp writes the line on every record it writes, so an old record gets it the next time it is written.
+
+## Moving a theme on
+
+`gp theme migrate GAME THEME` takes every record file of a theme (GAME/themes/THEME and GAME/themes/THEME-src in the games checkout) one version on. Today that is from version 1 with no line to version 1 with it: the line is put first and no other byte changes. Without `--write` it lists what it would change and writes nothing. A file with a record this gp refuses is named and left as it is, and the exit is 1. A line of a JSON-lines file that does not parse (two lines run together by a run cut off while it wrote) is no record: it is left as it is and named.
+
+A later version of a kind is one more number in `record_format` and one step in its `migrate_text`.
+
+## The check
+
+`gp theme formats GAME [THEME]` lists every record file of the game's folder (or of that theme's two folders) with a record that has no line or one this gp refuses, and exits 1 when there is one. It writes nothing.

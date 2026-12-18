@@ -7,7 +7,7 @@
 //!
 //! | File | What |
 //! |---|---|
-//! | `$GP_HOME/work/asks/ID.json` | One ask: `{id, command, argv, key, game, needs, says, line?, cost?, plan?, held?, made_ms, state, answered_ms?, words?, used_ms?}`; `line` is the card's first line where the command's words alone wouldn't tell its cards apart ([`line`]); state is `open`, `yes`, `no`, `running` (the runner runs it; `ran` says how far) or `used`. `patch` is the card's own copy of the file its `--patch` named ([`patch_copy`]); `came_back` {at_ms, said_ms, why} is on a card whose yes nothing ran, open again ([`reopen_unrun_yeses`]). `plan` is what a call that replaces data would change, from its plan; `held` is a change gp_run's net put back ([`crate::held`]); `words` is what the person wrote beside their answer. `short` is the card's short id, shown on it and taken wherever a card's id is ([`short_of`], [`resolve`]). A `no` has two marks of its own, set in the same write as the answer ([`answer_marked`]): `keep_going` (KEEP IT AND FIX THIS: nothing lands, the change is kept, and with the person's words the row goes back to a worker to fix them on top of it) and `not_needed` (NOT NEEDED ANY MORE: the card and its row are closed and no worker starts) |
+//! | `$GP_HOME/work/asks/ID.json` | One ask: `{id, command, argv, key, game, needs, says, line?, cost?, plan?, held?, made_ms, state, answered_ms?, words?, used_ms?}` with its format line, `format` `gp-card 1`, taken out when it is read; `line` is the card's first line where the command's words alone wouldn't tell its cards apart ([`line`]); state is `open`, `yes`, `no`, `running` (the runner runs it; `ran` says how far) or `used`. `patch` is the card's own copy of the file its `--patch` named ([`patch_copy`]); `came_back` {at_ms, said_ms, why} is on a card whose yes nothing ran, open again ([`reopen_unrun_yeses`]). `plan` is what a call that replaces data would change, from its plan; `held` is a change gp_run's net put back ([`crate::held`]); `words` is what the person wrote beside their answer. `short` is the card's short id, shown on it and taken wherever a card's id is ([`short_of`], [`resolve`]). A `no` has two marks of its own, set in the same write as the answer ([`answer_marked`]): `keep_going` (KEEP IT AND FIX THIS: nothing lands, the change is kept, and with the person's words the row goes back to a worker to fix them on top of it) and `not_needed` (NOT NEEDED ANY MORE: the card and its row are closed and no worker starts) |
 //! | `$GP_HOME/work/asks/ID.patch` | The card's own copy of its patch, made with the ask, which its yes's run reads ([`run_argv`]): the worker's tree that wrote the patch can go and the card still lands |
 //! | `$GP_HOME/work/serve/serve.json` | `{pid, port, games}`: the gp serve that answers the cards for this home and the games checkout it serves, written when it starts ([`served`]); a gp serve on a build before 2026-12-17 wrote `{pid, port}` as `page.json` in the same folder, read when there is no serve.json |
 //!
@@ -19,6 +19,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use sha2::Digest as _;
+
+use gp_theme::record_format::{self, Kind};
 
 use crate::policy::Ask;
 
@@ -161,9 +163,22 @@ fn file(home: &Path, id: &str) -> Option<PathBuf> {
 }
 
 /// One ask by its id.
+/// Its `format` line is taken out (gp_theme::record_format: none is
+/// version 1); one this gp does not read makes it none, said on stderr.
 pub fn read(home: &Path, id: &str) -> Option<Value> {
     let t = std::fs::read_to_string(file(home, id)?).ok()?;
-    serde_json::from_str(&t).ok()
+    lined(id, serde_json::from_str(&t).ok()?)
+}
+
+/// A card as read, its format line checked and taken out.
+fn lined(id: &str, mut v: Value) -> Option<Value> {
+    match record_format::take(Kind::Card, &mut v) {
+        Ok(_) => Some(v),
+        Err(e) => {
+            eprintln!("ask {id}: {e}");
+            None
+        }
+    }
 }
 
 fn write(home: &Path, v: &Value) -> Result<(), String> {
@@ -171,7 +186,9 @@ fn write(home: &Path, v: &Value) -> Result<(), String> {
     let f = file(home, id).ok_or_else(|| format!("{id:?} isn't an ask's id"))?;
     std::fs::create_dir_all(dir(home)).map_err(|e| format!("making the asks' folder: {e}"))?;
     let tmp = f.with_extension("partial");
-    std::fs::write(&tmp, serde_json::to_string_pretty(v).expect("JSON"))
+    let mut v = v.clone();
+    record_format::stamp(Kind::Card, &mut v);
+    std::fs::write(&tmp, serde_json::to_string_pretty(&v).expect("JSON"))
         .and_then(|()| std::fs::rename(&tmp, &f))
         .map_err(|e| format!("writing {}: {e}", f.display()))
 }
@@ -216,6 +233,10 @@ pub fn all(home: &Path) -> Vec<Value> {
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .filter_map(|e| std::fs::read_to_string(e.path()).ok())
         .filter_map(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter_map(|v| {
+            let id = v["id"].as_str().unwrap_or_default().to_owned();
+            lined(&id, v)
+        })
         .collect();
     out.sort_by_key(|v| std::cmp::Reverse(v["made_ms"].as_u64().unwrap_or(0)));
     out

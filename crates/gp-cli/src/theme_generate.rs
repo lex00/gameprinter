@@ -1885,7 +1885,10 @@ fn ledger_lines(text: &str) -> (Vec<Entry>, Vec<usize>, bool) {
         if line.trim().is_empty() {
             continue;
         }
-        match serde_json::from_str::<Entry>(line) {
+        match gp_theme::record_format::read_json::<Entry>(
+            gp_theme::record_format::Kind::Ledger,
+            line,
+        ) {
             Ok(e) => good.push(e),
             Err(_) => bad.push(n + 1),
         }
@@ -1992,7 +1995,10 @@ impl Ledger {
             .append(true)
             .open(&self.file)?;
         let mut line = String::from(if self.unfinished { "\n" } else { "" });
-        line.push_str(&serde_json::to_string(&e)?);
+        line.push_str(
+            &gp_theme::record_format::json_line(gp_theme::record_format::Kind::Ledger, &e)
+                .map_err(|e| anyhow!(e))?,
+        );
         line.push('\n');
         f.write_all(line.as_bytes())?;
         self.unfinished = false;

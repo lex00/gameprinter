@@ -32,6 +32,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use gp_theme::record_format::{self, Kind};
+
 use crate::{Config, Reply};
 
 /// How a picked candidate becomes the game's pictures, as settings gp
@@ -1668,7 +1670,9 @@ pub(crate) fn cells_of(run: &Path) -> Vec<String> {
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
-        .filter_map(|e| toml::from_str::<Record>(&fs::read_to_string(e.path()).ok()?).ok())
+        .filter_map(|e| {
+            record_format::read_toml::<Record>(Kind::Pose, &fs::read_to_string(e.path()).ok()?).ok()
+        })
         .map(|r| r.cell)
         .filter(|c| !c.is_empty())
         .collect();
@@ -2385,9 +2389,21 @@ pub fn picture(run: &Path, cell: &str, sha: &str) -> PathBuf {
         .join(format!("{}.png", safe(sha)))
 }
 
-/// The pose's record, when it has one.
+/// The pose's record, when it has one. A record whose format line this gp
+/// does not read is none, and says so on stderr (gp_theme::record_format;
+/// a record with no line is version 1).
 pub fn read(run: &Path, cell: &str) -> Option<Record> {
-    toml::from_str(&fs::read_to_string(record_path(run, cell)).ok()?).ok()
+    let f = record_path(run, cell);
+    record_format::read_toml(Kind::Pose, &fs::read_to_string(&f).ok()?)
+        .inspect_err(|e| refused(&f, e))
+        .ok()
+}
+
+/// Says on stderr that a record was not read because of its format line.
+fn refused(f: &Path, e: &str) {
+    if e.starts_with("its format is") {
+        eprintln!("{}: {e}", f.display());
+    }
 }
 
 pub fn write(run: &Path, r: &Record) -> Result<(), String> {
@@ -2395,7 +2411,7 @@ pub fn write(run: &Path, r: &Record) -> Result<(), String> {
     if let Some(d) = f.parent() {
         fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
-    let text = toml::to_string(r).map_err(|e| e.to_string())?;
+    let text = record_format::toml_text(Kind::Pose, r)?;
     fs::write(&f, text).map_err(|e| format!("writing {}: {e}", f.display()))
 }
 
@@ -2406,10 +2422,15 @@ pub fn approved(run: &Path, cell: &str) -> bool {
 
 /// Every result made for the pose, oldest first.
 pub fn candidates(run: &Path, cell: &str) -> Vec<Candidate> {
-    fs::read_to_string(candidates_path(run, cell))
+    let f = candidates_path(run, cell);
+    fs::read_to_string(&f)
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter_map(|l| {
+            record_format::read_json(Kind::PoseCandidate, l)
+                .inspect_err(|e| refused(&f, e))
+                .ok()
+        })
         .collect()
 }
 
@@ -2521,7 +2542,7 @@ pub fn add_candidate_sent(
         .map_err(|e| format!("{}: {e}", f.display()))?;
     // The line and its newline in one write, so a line another process
     // appends at the same time is never inside it (local file systems).
-    let line = serde_json::to_string(&c).map_err(|e| e.to_string())? + "\n";
+    let line = record_format::json_line(Kind::PoseCandidate, &c)? + "\n";
     out.write_all(line.as_bytes())
         .map_err(|e| format!("writing {}: {e}", f.display()))?;
     Ok(c)
@@ -3389,6 +3410,7 @@ fn mark_pruned(run: &Path, cell: &str, shas: &[String], on: bool) -> Result<(), 
                 } else if let Some(o) = v.as_object_mut() {
                     o.remove("pruned");
                 }
+                record_format::stamp(Kind::PoseCandidate, &mut v);
                 out.push_str(&v.to_string());
             }
             _ => out.push_str(l),

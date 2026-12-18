@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use gp_theme::record_format::{self, Kind};
+
 use crate::layers::LayerVersion;
 
 /// The record format this reads and writes, the file's first line.
@@ -1040,16 +1042,11 @@ pub fn to_text(r: &Record) -> Result<String, String> {
 }
 
 /// A record from its file's text. An unknown field, a missing one, an
-/// unknown source kind or step is an error naming it.
+/// unknown source kind or step is an error naming it, and so is a format
+/// line this gp does not read; a record with none is version 1
+/// (gp_theme::record_format).
 pub fn from_text(text: &str) -> Result<Record, String> {
-    let mut t: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
-    match t.remove("format") {
-        Some(toml::Value::String(f)) if f == FORMAT => {}
-        Some(f) => return Err(format!("its format is {f}, and this reads `{FORMAT}`")),
-        None => return Err(format!("it has no `format = \"{FORMAT}\"` line")),
-    }
-    t.try_into::<Record>()
-        .map_err(|e| e.to_string().trim_end().to_owned())
+    record_format::read_toml(Kind::Element, text)
 }
 
 /// A record's text with a `[kept]` table added at its end, where the
@@ -1771,7 +1768,7 @@ pub fn candidates(src: &Path, id: &str) -> Vec<Candidate> {
     fs::read_to_string(candidates_path(src, id))
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter_map(|l| record_format::read_json(Kind::ElementCandidate, l).ok())
         .collect()
 }
 
@@ -1787,7 +1784,7 @@ pub fn set_built(src: &Path, id: &str, new: &[Candidate]) -> Result<usize, Strin
     let mut changed = 0;
     let mut out = String::with_capacity(text.len());
     for line in text.lines() {
-        let now = serde_json::from_str::<Candidate>(line)
+        let now = record_format::read_json::<Candidate>(Kind::ElementCandidate, line)
             .ok()
             .and_then(|was| {
                 let n = new.iter().find(|n| n.sha256 == was.sha256)?;
@@ -1801,7 +1798,7 @@ pub fn set_built(src: &Path, id: &str, new: &[Candidate]) -> Result<usize, Strin
         match now {
             Some(c) => {
                 changed += 1;
-                out.push_str(&serde_json::to_string(&c).map_err(|e| e.to_string())?);
+                out.push_str(&record_format::json_line(Kind::ElementCandidate, &c)?);
             }
             None => out.push_str(line),
         }
@@ -1830,14 +1827,14 @@ pub fn set_nudge(
     let mut out = String::with_capacity(text.len());
     let mut found = None;
     for line in text.lines() {
-        match serde_json::from_str::<Candidate>(line) {
+        match record_format::read_json::<Candidate>(Kind::ElementCandidate, line) {
             Ok(was) if was.sha256 == sha && found.is_none() => {
                 let mut c = was;
                 c.nudge = nudge;
                 c.outputs.clone_from(&built.outputs);
                 c.not_built.clone_from(&built.not_built);
                 c.fit.clone_from(&built.fit);
-                out.push_str(&serde_json::to_string(&c).map_err(|e| e.to_string())?);
+                out.push_str(&record_format::json_line(Kind::ElementCandidate, &c)?);
                 found = Some(c);
             }
             _ => out.push_str(line),
@@ -1876,7 +1873,7 @@ pub fn add_candidate(
     let f = candidates_path(src, id);
     // The line and its newline in one write, so a line another process
     // appends at the same time is never inside it (local file systems).
-    let line = serde_json::to_string(&c).map_err(|e| e.to_string())? + "\n";
+    let line = record_format::json_line(Kind::ElementCandidate, &c)? + "\n";
     let mut out = fs::OpenOptions::new()
         .create(true)
         .append(true)

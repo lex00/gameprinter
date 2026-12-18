@@ -556,6 +556,9 @@ pub const TABLE: &[Row] = &[
     r("theme element show", J, Read),
     r("theme fetch", O, Write),
     r("theme fit", J, Write),
+    // Reads the record files of a game or a theme in the games checkout
+    // and writes nothing.
+    r("theme formats", J, Read),
     r("theme generate", J, Rule::Ask(Ask::Spend, DRY_RUN)),
     r("theme kit", J, Write),
     r("theme list", O, Read),
@@ -586,6 +589,10 @@ pub const TABLE: &[Row] = &[
     r("theme look starts", J, Read),
     r("theme look take", J, Write),
     r("theme look where", J, Write),
+    // With --write rewrites a theme's record files in the games checkout
+    // (GAME/themes/THEME and THEME-src), adding the format line to each
+    // record with none and changing no other byte; without it, a list only.
+    r("theme migrate", J, Write),
     r("theme paint", J, Write),
     // Reads the poses' records and candidates in the home's theme run and
     // the element records in the theme's source folder, and lists what

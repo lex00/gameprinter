@@ -18,6 +18,7 @@ pub mod paint;
 pub mod particles;
 pub mod pix;
 pub mod readability;
+pub mod record_format;
 pub mod same_as;
 pub mod sfx;
 pub mod slots;

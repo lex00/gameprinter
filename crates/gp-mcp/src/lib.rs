@@ -301,6 +301,8 @@ mod asset_edit_tests;
 #[cfg(test)]
 mod place_tests;
 #[cfg(test)]
+mod record_format_tests;
+#[cfg(test)]
 mod sound_tests;
 #[cfg(test)]
 mod tests;

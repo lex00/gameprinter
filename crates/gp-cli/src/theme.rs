@@ -510,6 +510,21 @@ pub enum ThemeCmd {
     /// theme with none there, from its run folder in the home, and the
     /// output says so. Writes nothing.
     Catalogue(crate::theme_catalogue::CatalogueArgs),
+    /// Take a theme's record files one format version on: today, give
+    /// every record with no format line this gp's (`format = "KIND N"`, the
+    /// first line of a TOML record, the first field of a JSON record or
+    /// line), no other byte changed. The record files are the poses'
+    /// records and candidates, the elements' records and candidates and
+    /// the ledgers in GAME/themes/THEME and GAME/themes/THEME-src. Without
+    /// --write it lists what it would change and writes nothing. A file
+    /// with a record of a kind or version this gp does not read is named
+    /// with it and left as it is, and the exit is 1.
+    Migrate(crate::theme_migrate::MigrateArgs),
+    /// Check that every record file of a game (or of one of its themes)
+    /// has a format line this gp reads on every record in it: lists each
+    /// file with records that have none, and each record refused with its
+    /// kind and version. Exits 1 when there is one. Writes nothing.
+    Formats(crate::theme_migrate::FormatsArgs),
     /// The records of a theme's pictures that are not a pose's
     /// (docs/theme-kit.md, "Elements"): which pictures have one, one
     /// record, a record for a picture kept as it ships, and the decision
@@ -1009,6 +1024,8 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
         ThemeCmd::Words { cmd } => crate::theme_frame_words::run(cmd, paths),
         ThemeCmd::Prompts { cmd } => crate::theme_prompts::run(cmd, paths),
         ThemeCmd::Catalogue(args) => crate::theme_catalogue::run(args, paths),
+        ThemeCmd::Migrate(args) => crate::theme_migrate::migrate(args, paths),
+        ThemeCmd::Formats(args) => crate::theme_migrate::formats(args, paths),
         ThemeCmd::Element { cmd } => crate::theme_element::run(cmd, paths),
         ThemeCmd::Models => Ok(crate::theme_models::run()),
         ThemeCmd::Pose { cmd } => crate::theme_pose::run(cmd, paths),

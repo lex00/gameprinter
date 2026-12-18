@@ -47,12 +47,20 @@ pub(crate) fn try_read_queue(f: &Path) -> Result<Vec<Value>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e).with_context(|| format!("reading {}", f.display())),
     };
-    serde_json::from_str(&t).with_context(|| {
+    let mut rows: Vec<Value> = serde_json::from_str(&t).with_context(|| {
         format!(
             "{} doesn't parse as a quest log; it is left as it is",
             f.display()
         )
-    })
+    })?;
+    // Each row's format line (gp-row N, gp_theme::record_format; none is
+    // version 1) is checked and taken out, so the rows read as before it.
+    for r in &mut rows {
+        let row = r["mechanic"].as_str().unwrap_or_default().to_owned();
+        gp_theme::record_format::take(gp_theme::record_format::Kind::Row, r)
+            .map_err(|e| anyhow::anyhow!("{} row {row}: {e}", f.display()))?;
+    }
+    Ok(rows)
 }
 
 /// The lock file beside a quest log: `queue.json.lock`.
@@ -172,6 +180,7 @@ fn write_rows(f: &Path, old: &[Value], q: &[Value]) -> Result<()> {
             {
                 o.insert("parked_ms".into(), json!(now));
             }
+            gp_theme::record_format::stamp(gp_theme::record_format::Kind::Row, &mut r);
             r
         })
         .collect();
@@ -975,6 +984,37 @@ mod tests {
             a.join().unwrap();
         }
         assert_eq!(read_queue(&f).len(), 400);
+    }
+
+    #[test]
+    fn a_row_gets_its_format_line_and_one_of_an_unknown_version_is_refused_by_name() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("mechanics/rooftop/queue.json");
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        // A row written before the line reads as version 1.
+        fs::write(&f, r#"[{"mechanic": "jump", "status": "next"}]"#).unwrap();
+        assert_eq!(
+            read_queue(&f),
+            vec![json!({"mechanic": "jump", "status": "next"})]
+        );
+        update_queue(&f, |q| {
+            q[0]["status"] = json!("done");
+            Ok(())
+        })
+        .unwrap();
+        let raw: Vec<Value> = serde_json::from_str(&fs::read_to_string(&f).unwrap()).unwrap();
+        assert_eq!(raw[0]["format"], "gp-row 1");
+        assert!(read_queue(&f)[0].get("format").is_none());
+        // A newer gp's row is refused with its name, and nothing is written.
+        let newer = r#"[{"format": "gp-row 9", "mechanic": "jump", "status": "next"}]"#;
+        fs::write(&f, newer).unwrap();
+        let e = update_queue(&f, |q| {
+            q.clear();
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(format!("{e:#}").contains("\"gp-row 9\""), "{e:#}");
+        assert_eq!(fs::read_to_string(&f).unwrap(), newer);
     }
 
     #[test]
