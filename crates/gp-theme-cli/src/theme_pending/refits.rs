@@ -238,7 +238,9 @@ pub fn verdict(run: &Path, id: &str, kind: &str, words: &str, by: &str) -> Resul
                 let now = std::fs::read(art.join(&c.file))
                     .map(|b| sha(&b))
                     .unwrap_or_default();
-                if now != c.old {
+                // A file that is the new picture already was written by an
+                // approval that failed after it: taken as written.
+                if now != c.old && now != c.new {
                     return Err(format!(
                         "{}: the theme's picture changed since the round was put, so nothing was approved. The page shows it as it is now.",
                         c.file
@@ -251,10 +253,7 @@ pub fn verdict(run: &Path, id: &str, kind: &str, words: &str, by: &str) -> Resul
                     ));
                 }
             }
-            for c in &r.line.files {
-                std::fs::copy(picture(run, &c.new), art.join(&c.file))
-                    .map_err(|e| format!("writing {}: {e}", art.join(&c.file).display()))?;
-            }
+            write_all(run, &art, &r.line.files)?;
         }
         "sent_back" => {
             if words.trim().is_empty() {
@@ -305,6 +304,32 @@ pub fn verdict(run: &Path, id: &str, kind: &str, words: &str, by: &str) -> Resul
         gp_theme_records::verdict::append(&src, &vs)?;
     }
     Ok(line)
+}
+
+/// Writes each file's new picture into the theme: all to temp names beside
+/// their files first, then each renamed over its file. A temp that can't
+/// be written takes the others away, and the theme is as it was.
+fn write_all(run: &Path, art: &Path, files: &[Change]) -> Result<(), String> {
+    let mut temps: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for c in files {
+        let to = art.join(&c.file);
+        let tmp = to.with_extension("png.refit");
+        if let Err(e) = std::fs::copy(picture(run, &c.new), &tmp) {
+            let _ = std::fs::remove_file(&tmp);
+            for (t, _) in &temps {
+                let _ = std::fs::remove_file(t);
+            }
+            return Err(format!(
+                "writing {}: {e}; nothing was approved",
+                to.display()
+            ));
+        }
+        temps.push((tmp, to));
+    }
+    for (tmp, to) in &temps {
+        std::fs::rename(tmp, to).map_err(|e| format!("writing {}: {e}", to.display()))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -418,6 +443,53 @@ mod tests {
                 .unwrap_err()
                 .contains("approved already")
         );
+    }
+
+    /// GitHub issue 247: an approval whose second file can't be written
+    /// writes neither and no verdict, and can be given again; one cut off
+    /// after its first file was written takes that file as written.
+    #[cfg(unix)]
+    #[test]
+    fn an_approval_is_written_whole_or_not_at_all() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = tempfile::tempdir().unwrap();
+        let (run, art, new) = made_up(d.path());
+        std::fs::create_dir_all(art.join("other")).unwrap();
+        std::fs::write(art.join("other/guest-b.png"), png(4)).unwrap();
+        let new_b = d.path().join("refit-b.png");
+        std::fs::write(&new_b, png(5)).unwrap();
+        let files = [
+            ("sprites/guest-a.png".to_owned(), new),
+            ("other/guest-b.png".to_owned(), new_b),
+        ];
+        let r = put(&run, &art, "Y02", &files, "both").unwrap();
+        let other = art.join("other");
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let e = verdict(&run, &r.line.id, "approved", "", "page");
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(e.unwrap_err().contains("guest-b.png"));
+        assert_eq!(
+            std::fs::read(art.join("sprites/guest-a.png")).unwrap(),
+            png(1)
+        );
+        assert_eq!(
+            std::fs::read(art.join("other/guest-b.png")).unwrap(),
+            png(4)
+        );
+        assert!(!art.join("sprites/guest-a.png.refit").exists());
+        assert_eq!(waiting(&run).len(), 1, "no verdict written");
+        // Cut off after the first file: the retry goes through.
+        std::fs::write(art.join("sprites/guest-a.png"), png(2)).unwrap();
+        verdict(&run, &r.line.id, "approved", "", "page").unwrap();
+        assert_eq!(
+            std::fs::read(art.join("sprites/guest-a.png")).unwrap(),
+            png(2)
+        );
+        assert_eq!(
+            std::fs::read(art.join("other/guest-b.png")).unwrap(),
+            png(5)
+        );
+        assert!(waiting(&run).is_empty());
     }
 
     /// The pending list carries a waiting round in its pose's character's
