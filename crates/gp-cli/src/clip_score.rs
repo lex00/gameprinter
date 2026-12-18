@@ -157,6 +157,46 @@ pub enum ClipCmd {
         #[arg(long)]
         accept: bool,
     },
+    /// Play the original from a start by the game's own counters and write
+    /// the input from power-on as a log: before each move, every sequence
+    /// of moves tried a short way ahead, valued by the goal, the lives, the
+    /// level, the frames survived and the score (read through the mapping);
+    /// after a life lost it backs up and looks deeper. The game's own parts
+    /// (the counters, the moves, the search's sizes) are GAME/player.toml.
+    /// With --write ID, saved as a corpus clip as `gp clip presses` does.
+    Play {
+        /// The game's package folder (games/GAME).
+        game: PathBuf,
+        /// Start where this corpus clip starts.
+        #[arg(long, conflicts_with = "start")]
+        from: Option<String>,
+        /// Start at the end of this .presses file from power-on.
+        #[arg(long)]
+        start: Option<PathBuf>,
+        /// Frames to play, at most.
+        #[arg(long, default_value_t = 1800)]
+        frames: u64,
+        /// Play to a goal: a condition on the original as `gp query` reads
+        /// it (`ram[0x0400] == 3`). Exits 1 when it isn't reached.
+        #[arg(long)]
+        until: Option<String>,
+        /// The settings (default: GAME/player.toml, else the defaults).
+        #[arg(long)]
+        settings: Option<PathBuf>,
+        /// Where to write the log (default:
+        /// $GP_HOME/work/clip-play/GAME-ID.log).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Save the play as this corpus clip.
+        #[arg(long)]
+        write: Option<String>,
+        /// With --write: the clip's name in the plan (default: its ID).
+        #[arg(long, requires = "write")]
+        name: Option<String>,
+        /// The ROM; by default the one in $GP_ROM_DIR the package names.
+        #[arg(long)]
+        rom: Option<PathBuf>,
+    },
     /// Score corpus clips on a model: each clip's lockstep from its start,
     /// straight through and with resync, both with the original's random
     /// draws when the state mapping sets `score_draws`. Prints the frames
@@ -219,6 +259,32 @@ pub(crate) fn run(cmd: &ClipCmd, paths: &Paths) -> Result<Outcome> {
             rom,
         } => log_cmd(paths, game, clip, out.as_deref(), rom.as_deref()),
         ClipCmd::Feasible { game, clips } => crate::feasible::run(game, clips),
+        ClipCmd::Play {
+            game,
+            from,
+            start,
+            frames,
+            until,
+            settings,
+            out,
+            write,
+            name,
+            rom,
+        } => crate::clip_play::run(
+            paths,
+            &crate::clip_play::Args {
+                game,
+                from: from.as_deref(),
+                start: start.as_deref(),
+                frames: *frames,
+                until: until.as_deref(),
+                settings: settings.as_deref(),
+                out: out.as_deref(),
+                write: write.as_deref(),
+                name: name.as_deref(),
+                rom: rom.as_deref(),
+            },
+        ),
         ClipCmd::Check {
             game,
             since,

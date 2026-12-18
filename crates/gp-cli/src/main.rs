@@ -34,6 +34,7 @@ mod cli_doc;
 mod cli_tree;
 mod clip;
 mod clip_check;
+mod clip_play;
 mod clip_presses;
 mod clip_score;
 mod clip_screen;

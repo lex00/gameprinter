@@ -37,3 +37,28 @@ Each game can name the RAM bytes that say where the player is, in a definition n
 ## Human play
 
 Human play fills in what TAS runs skip. On the mechanic page ([mechanic-page.md](mechanic-page.md)) a person plays the original and records clips, kept as presses in the game's mechanic sessions. A run of a person's play goes into the store with `gp record --provenance human-play`, into a scratch store (`GP_HOME` set to a temporary folder) unless the person chose the real one.
+
+## Clips gp plays itself
+
+`gp clip play GAME --from CLIP --frames N` plays the original from a corpus clip's start (or `--start FILE`, the end of a `.presses` file from power-on) with no person and no player written for the game (crates/gp-cli/src/clip_play.rs). Before each move it tries every sequence of `depth` moves, each followed by `horizon` frames of its last move, and values each by the game's own counters read through its mapping: whether the `--until` goal holds, the lives left, the level, the frames played before a life was lost, the score. The best sequence's first move is played; ties keep the moves' order, so a run gives the same presses every time. After a life is lost it backs up `back` frames and searches that stretch again one move deeper, `tries` times at most, before it keeps the loss.
+
+What is the game's own is in its settings, `GAME/player.toml`:
+
+```toml
+[player]
+lives = "counters.lives"   # a mapped path, or a selector such as "ram[0x0400]"
+level = "counters.stage"
+score = "counters.score"
+step = 8                   # frames a default move is held
+horizon = 120
+depth = 1                  # 1 to 3
+back = 150
+tries = 3
+
+[[move]]
+name = "jump right"
+press = "right+a"          # the platform's button names, + between; "" for none
+frames = 12
+```
+
+With no file, the counters are the mapped fields whose paths end in `lives`, `level` and `score`, and the moves are no buttons and each of the platform's play buttons alone for `step` frames. The input from power-on is written as a log (`--out`, default `$GP_HOME/work/clip-play/GAME-ID.log`). `--write ID` saves it as a corpus clip as `gp clip presses` does, with source `generated` and a `why` that says how it was made: the player, the settings' hash, the start, the search's sizes and the goal. Given `--until`, it exits 1 when the goal wasn't reached.
