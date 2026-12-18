@@ -310,7 +310,7 @@ The older way to make a theme comes from game-printer, the tool before this one.
 | `gp theme video GAME --input LOG --theme THEME -o FILE.png` | The model played on an input, drawn with the theme |
 | `gp theme publish THEME --game GAME --dry-run` | Every check and the package scan, and what would be published |
 
-`GAME` is the game's folder (`~/games/donkey-kong`) or its name in your games checkout. The page's THEMES tab does all of this for the game it's on. It shows the kit and the checks, lists the game's themes and any folder you link, and runs the commands in the background. It never makes a paid call: generate and publish are dry runs there. Its clip review plays a clip with the theme on beside the same clip in the original's art, frame for frame. Click the theme's side to mark what's wrong. A refinement round fits the theme again from its art, checks it, and tells you what happened to each mark. The repo's docs on this are `docs/theme-kit.md` and `docs/theme-publishing.md`.
+`GAME` is the game's folder (`~/games/donkey-kong`) or its name in your games checkout. The page's THEMES tab does all of this for the game it's on. It shows the kit and the checks, lists the game's themes and any folder you link, and runs the commands in the background. It never makes a paid call: generate and publish are dry runs there. The clip review is on the game's screen page: SEE IT IN THE GAME opens it with your theme picked under PICTURES, and a clip there plays the original beside the model in your theme, frame for frame. A large-art theme is reviewed the same way, its pictures fitted to the screen. POINT AND TELL (T) holds the game and takes a click or a box on the model's side with your words, kept as a report your agent reads. The repo's docs on this are `docs/theme-kit.md` and `docs/theme-publishing.md`.
 
 ## Make a level
 
@@ -325,7 +325,3 @@ gp level measure --template ~/my-donkey-kong --level main \
 ```
 
 Lay out a stage of your own rather than copying the original's. The `module.wasm` of Donkey Kong 1.0.5 (its custom code, compiled) can only measure the sloped stage, `main`. The flat stages need a module built with a newer `gp`.
-
-## Not built yet
-
-A large-art theme (like Turnips) in the THEMES tab's clip review, and new levels a player can pick.
