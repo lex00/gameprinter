@@ -1181,3 +1181,156 @@ pub const HINTS: &[Hint] = &[
     ),
     h("game share", &NEW, "share", ""),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+
+    /// Every `.rs` file of the workspace's crates but this one, with its
+    /// test code cut off: a file named tests.rs or under a tests/ folder
+    /// is left out, and a file's text stops at its first `#[cfg(test)]`.
+    fn sources() -> Vec<(PathBuf, String)> {
+        fn walk(d: &Path, out: &mut Vec<PathBuf>) {
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                let p = e.path();
+                let name = e.file_name();
+                if p.is_dir() {
+                    if name != "target" && name != "tests" {
+                        walk(&p, out);
+                    }
+                } else if p.extension().is_some_and(|x| x == "rs") && name != "tests.rs" {
+                    out.push(p);
+                }
+            }
+        }
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let me = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ladders.rs");
+        let mut files = Vec::new();
+        walk(&crates, &mut files);
+        files
+            .into_iter()
+            .filter(|p| !p.ends_with("gp-mcp/src/ladders.rs") && *p != me)
+            .map(|p| {
+                let t = std::fs::read_to_string(&p).unwrap_or_default();
+                let code = t.split("#[cfg(test)]").next().unwrap_or("").to_owned();
+                (p, code)
+            })
+            .collect()
+    }
+
+    /// A step table: a `const` named ..STEPS, ..STAGES, ..FLOW(S) or
+    /// ..LADDER(S) that is a list of names or of tuples (`[(&str, ..)]`,
+    /// `&[&str]`), a struct literal's `steps`, `stages` or `rungs` given
+    /// as a list in place (`steps: &[` ending its line, or `&["`), or a
+    /// function named `stage_name`.
+    fn step_tables(code: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for line in code.lines().map(str::trim) {
+            if line.starts_with("//") {
+                continue;
+            }
+            if line.contains("fn stage_name") {
+                out.push(line.to_owned());
+                continue;
+            }
+            // A struct literal's list of steps (the hints' old `Flow`).
+            let inline = ["steps: &[", "stages: &[", "rungs: &["]
+                .iter()
+                .any(|f| line == *f || line.starts_with(&format!("{f}\"")));
+            if inline {
+                out.push(line.to_owned());
+                continue;
+            }
+            let Some(rest) = line
+                .strip_prefix("pub(crate) const ")
+                .or_else(|| line.strip_prefix("pub const "))
+                .or_else(|| line.strip_prefix("const "))
+            else {
+                continue;
+            };
+            let Some((name, ty)) = rest.split_once(':') else {
+                continue;
+            };
+            let named = ["STEPS", "STAGES", "FLOW", "FLOWS", "LADDER", "LADDERS"]
+                .iter()
+                .any(|s| name.trim().ends_with(s));
+            let ty = ty.trim_start().trim_start_matches('&').trim_start();
+            let list = ty.starts_with("[(") || ty.starts_with("[&") || ty.starts_with("['");
+            if named && list {
+                out.push(line.to_owned());
+            }
+        }
+        out
+    }
+
+    /// The names of the rungs that are more than one word, each a string
+    /// of its own in code (a comment may name one): a one-word name
+    /// ("Look", "Sound") is an ordinary word and is not looked for.
+    fn names_in(code: &str) -> Vec<&'static str> {
+        let code: String = code
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        ALL.iter()
+            .flat_map(|l| l.rungs.iter())
+            .map(|r| r.name)
+            .filter(|n| n.contains(' '))
+            .filter(|n| code.contains(&format!("\"{n}\"")))
+            .collect()
+    }
+
+    /// GitHub issues 116 and 286: this file is the one place that defines
+    /// the order of work. The test reads every other `.rs` file of the
+    /// crates, less its test code (see [`sources`]), and fails when one
+    /// holds a step table ([`step_tables`]: a const list named for steps,
+    /// stages, flows or ladders, or a `stage_name`) or spells out a
+    /// rung's name of more than one word as a string ([`names_in`]): a
+    /// reader takes a rung's name from here by its key.
+    #[test]
+    fn no_other_module_defines_steps() {
+        let mut bad = Vec::new();
+        for (p, code) in sources() {
+            for t in step_tables(&code) {
+                bad.push(format!("{} holds a step table: {t}", p.display()));
+            }
+            for n in names_in(&code) {
+                bad.push(format!(
+                    "{} spells out the rung {n:?}: take it from gp_mcp::ladders",
+                    p.display()
+                ));
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// The guard sees what it looks for: the tables and names the old
+    /// lists were made of.
+    #[test]
+    fn the_guard_finds_a_step_table_and_a_rung_name() {
+        let old = "pub(crate) const THEME_STEPS: [(&str, Who); 6] = [\n    (\"Pick the game and a style\", Who::Person),\n];\nconst STAGES: [(&str, &str); 12] = [];\nconst STEPS: usize = 400;\nfn stage_name(n: u8) -> &'static str {\n        1 => \"No game file\",\n";
+        assert_eq!(step_tables(old).len(), 3, "{:?}", step_tables(old));
+        let flow = "pub const PORT: Flow = Flow {\n    steps: &[\n        \"copy the ROM in\",\n    ],\n};\nfn f(steps: &[Step]) {}\n";
+        assert_eq!(step_tables(flow), ["steps: &["]);
+        assert_eq!(names_in(old), ["No game file", "Pick the game and a style"]);
+        assert!(names_in("/// \"No game file\" in words\n").is_empty());
+        assert!(step_tables("const STEPS: usize = 400;").is_empty());
+    }
+
+    /// Every ladder's kind and every rung's key are its own: no two
+    /// ladders of one kind, no two rungs of one key in a ladder.
+    #[test]
+    fn kinds_and_keys_are_one_each() {
+        let mut kinds = BTreeSet::new();
+        for l in ALL {
+            assert!(kinds.insert(l.kind), "two ladders {}", l.kind);
+            let mut keys = BTreeSet::new();
+            for r in l.rungs {
+                assert!(keys.insert(r.key), "{} has two rungs {}", l.kind, r.key);
+            }
+            assert_eq!(of(l.kind), Some(*l));
+        }
+    }
+}
