@@ -311,7 +311,10 @@ pub(crate) fn contributors(dir: &Path, files: &BTreeMap<String, Vec<u8>>) -> Vec
     let mut out = Vec::new();
     let mut add = |n: &str| {
         let n = n.trim();
-        if !NOT_A_NAME.contains(&n.to_lowercase().as_str()) && seen.insert(n.to_owned()) {
+        if !n.starts_with("check:")
+            && !NOT_A_NAME.contains(&n.to_lowercase().as_str())
+            && seen.insert(n.to_owned())
+        {
             out.push(n.to_owned());
         }
     };

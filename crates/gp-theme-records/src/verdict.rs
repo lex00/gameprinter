@@ -680,6 +680,7 @@ mod tests {
                 at_ms: 5,
                 picture: h('a'),
                 outputs: Vec::new(),
+                gp: String::new(),
             }),
             turned_down: vec![TurnedDown {
                 by: "owner".into(),
