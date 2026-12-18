@@ -141,7 +141,7 @@ test("the page has the parts pending.js draws into; APPROVE on a round and KEEP 
   assert.equal((code.match(/button\(`APPROVE \$\{r\.label\}`/g) ?? []).length, 2, "one APPROVE on a pose's round, one on an element's");
   assert.ok(code.includes('if (kind === "element" && r.there && !r.notBuilt) {'), "an element's APPROVE only on a round its steps built");
   assert.equal((code.match(/approveRound\(p, r, f, box, key\)/g) ?? []).length, 2, "both through the one press, in flight and redrawn alike");
-  assert.equal((code.match(/button\("KEEP APPROVED"/g) ?? []).length, 1, "one KEEP APPROVED, on a pose or element approved and made again");
+  assert.equal((code.match(/button\("KEEP"/g) ?? []).length, 1, "one KEEP (the verdict kind keep, GitHub issue 209), on a pose or element approved and made again");
   const screen = readFileSync(new URL("./screen.js", import.meta.url), "utf8");
   assert.ok(screen.includes('from "./pending.js"'), "screen.js loads it");
   const css = readFileSync(new URL("./screen.css", import.meta.url), "utf8");
@@ -343,7 +343,7 @@ test("an element's APPROVE posts to the elements panel's own route as the page's
 
 test("an element's round that can't be built says why, with no APPROVE", () => {
   const [burst, sign] = groupParts(keepReply, "last-call").elements;
-  assert.equal(burst.rounds[0].notBuilt, "CAN'T BE BUILT: step 20 (cut): object 19 is asked for and the picture has 18. IT CAN'T BE APPROVED AS IT IS; KEEP APPROVED TURNS IT DOWN, OR YOUR AGENT FIXES THE RECORD'S STEPS OR MAKES IT AGAIN.");
+  assert.equal(burst.rounds[0].notBuilt, "CAN'T BE BUILT: step 20 (cut): object 19 is asked for and the picture has 18. IT CAN'T BE APPROVED AS IT IS; KEEP TURNS IT DOWN, OR YOUR AGENT FIXES THE RECORD'S STEPS OR MAKES IT AGAIN.");
   assert.equal(sign.rounds[0].notBuilt, null);
   assert.equal(notBuiltWords(""), null);
   const js = readFileSync(new URL("./pending.js", import.meta.url), "utf8");

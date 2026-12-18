@@ -18,6 +18,8 @@
 //!   (GitHub issue 208).
 //! - [`sound`]: a sound's record, of the picture record's shape (GitHub
 //!   issue 179); the format alone.
+//! - [`verdict`]: the one verdict type, every approval-like fact of a
+//!   theme by the person or a check (GitHub issue 209).
 
 pub mod actor;
 pub mod build;
@@ -28,3 +30,4 @@ pub mod room;
 pub mod sheets;
 pub mod sound;
 pub mod theme;
+pub mod verdict;

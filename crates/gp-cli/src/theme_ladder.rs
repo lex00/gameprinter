@@ -984,8 +984,25 @@ pub(crate) fn derive(
         );
     }
     let v = crate::theme_catalogue::read(paths, g, t, &theme_dir, &src, run)?;
-    let cat: Cat = serde_json::from_value(v).context("reading the catalogue's JSON")?;
+    let mut cat: Cat = serde_json::from_value(v).context("reading the catalogue's JSON")?;
+    // Approvals are read from the theme's verdicts when it has them
+    // (GitHub issue 209), and Played is the owner's verdict on the theme.
+    let vs = verdicts::apply(&mut cat, &src);
     let mut l = ladder(g, t, &cat);
+    if let Some(vs) = &vs {
+        let mut stages = std::mem::take(&mut l.stages);
+        for s in &mut stages {
+            if s.key == "played" {
+                *s = verdicts::played(g, t, &theme_dir.join("art.txt"), vs);
+            }
+        }
+        let mut read = std::mem::take(&mut l.read);
+        read.push(format!(
+            "the verdicts of {}: a pose or element is approved when a verdict that stands approves it",
+            gp_theme_records::verdict::path(&src).display()
+        ));
+        l = Ladder::of(&l.subject, KIND, stages, read);
+    }
     // The home's run when it is not linked to the theme's source (GitHub
     // issues 129 and 141). A note only: no stage's count reads it.
     let home = pose::run_dir(&paths.home, g, t);
@@ -1280,3 +1297,4 @@ pub(crate) fn run(paths: &Paths, g: &str, t: &str, next: bool) -> Result<Outcome
 
 #[cfg(test)]
 mod tests;
+mod verdicts;

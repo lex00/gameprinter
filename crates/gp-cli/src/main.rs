@@ -273,6 +273,7 @@ mod theme_steps;
 mod theme_style;
 mod theme_take;
 mod theme_template;
+mod theme_verdict;
 mod theme_verdicts;
 mod theme_where;
 mod theme_words;

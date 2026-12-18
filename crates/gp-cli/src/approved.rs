@@ -584,6 +584,22 @@ pub(crate) fn approve(
     }
     let file = dir.join(FILE);
     fs::write(&file, text(&looks))?;
+    // The lock is the person's verdict too (GitHub issue 209): on the
+    // look by its clip and frames, in the game's verdicts.jsonl.
+    {
+        use gp_theme_records::verdict;
+        let version = verdict::sha256_hex(format!("{id} {from} {to} {look}").as_bytes());
+        let v = verdict::Verdict::new(
+            &verdict::look(row),
+            &version,
+            verdict::Kind::Lock,
+            "",
+            verdict::OWNER,
+            gp_mcp::asks::now_ms(),
+        )
+        .given("chat");
+        verdict::append(&dir, &[v]).map_err(anyhow::Error::msg)?;
+    }
     let how = match was {
         Some(_) => "approved again",
         None => "approved",

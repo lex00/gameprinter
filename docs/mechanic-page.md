@@ -1751,7 +1751,7 @@ ships.
 Its one control on a picture is APPROVE under each waiting round of a
 pose or of an element (the owner, 2026-12-08: "it's not too bad opening a character from
 pending, maybe it does not need many controls, a single approve might be
-ok"); KEEP APPROVED, below, is the other answer. A
+ok"); KEEP, below, is the other answer. A
 line under the counts (`#pending-how`) says once what it does: "APPROVE
 fits the picture into the theme here. Your agent lands it in the games
 repo and commits."
@@ -1841,7 +1841,7 @@ waiting is opened by its label in the line under the page's head (EDIT A
 REGION OF: A04, OPEN), which marks its picked picture.
 
 A pose or an element approved, with rounds made since its approval that
-wait (MADE AGAIN SINCE ITS APPROVAL), has KEEP APPROVED in its head: the
+wait (MADE AGAIN SINCE ITS APPROVAL), has KEEP in its head: the
 owner's answer "keep what is approved" (2026-12-08, break-burst of Last
 Call: R1 approved, R2 made 50 minutes later and never judged, "i cant
 seem to do anything with it"). It approves nothing and changes no
@@ -1870,7 +1870,7 @@ picture.
 
 An element's round its record's steps could not build (its candidates
 line's `not_built`) says so in red under its picture: CAN'T BE BUILT: the
-reason. IT CAN'T BE APPROVED AS IT IS; KEEP APPROVED TURNS IT DOWN, OR
+reason. IT CAN'T BE APPROVED AS IT IS; KEEP TURNS IT DOWN, OR
 YOUR AGENT FIXES THE RECORD'S STEPS OR MAKES IT AGAIN. It has no APPROVE.
 A reason saved when the record had other steps (the line's `steps_sha` is
 not the record's steps now, or the line has none and the record was written
@@ -2600,7 +2600,7 @@ page's do not yet.
 | `POST /api/elements/ID/approve?look=THEME` | `{sha256}` (default the newest built): `gp theme element approve --write`, written into the games checkout; the reply has `landed` and `card: null`. 409 with no candidate. The pending page adds `"by": "page"` and `seen_approved`: 409 with nothing changed for a picture that is no candidate, can't be built, is approved already, or an element approved meanwhile with another; a press that goes through is kept as a `RUN/verdicts.jsonl` line naming the element (`verdict` in the reply) |
 | `GET /api/pending?look=THEME` | [The pending page](#the-pending-page)'s list: `gp theme pending`'s JSON (`counts`; `groups`, the newest first, each with `kind`, `name`, `bank`, `newest_ms`, `poses`, `elements` and `approved`, the character's approved cells), with each pose's `original` and `game_size`, each item's `picture` and `cut` (`figure`, `pockets`, `pocket_share`, `ground_left`, `large`, and the cut's `picture` when large), the approved picture's address, each element item's `built`, each element's `approve` route, each group's `context` (each approved pose's cell and `thumb.png`), each pose's `approve` route, the owner's verdicts (an item's `sent_back` and `approved_said`, a pose's `sent_back_before`, each group's `judged` with each one's `picture`, `entered` and `landed`, the counts' `sent_back` and `approved_not_landed`, and `verdicts`, what the agent acts on). Reads only |
 | `GET /api/pending/cut/CELL/SHA.png?look=THEME` | What an approval's paste would cut from a candidate: the figure on grey with the pixels cleared inside it in yellow |
-| `POST /api/pending/keep-approved?look=THEME` | KEEP APPROVED: `{"cell" or "element", "sha256s", "seen_approved", "words"}`, the owner keeps what is approved and turns down those rounds made since: a `[[turned_down]]` table in the record and a `kept_approved` line of `RUN/verdicts.jsonl` with `by: "page"`; refused with nothing written when the approved picture is not `seen_approved`, a round named no longer waits, or nothing is named. Approves nothing |
+| `POST /api/pending/keep-approved?look=THEME` | KEEP: `{"cell" or "element", "sha256s", "seen_approved", "words"}`, the owner keeps what is approved and turns down those rounds made since: a `[[turned_down]]` table in the record and a `kept_approved` line of `RUN/verdicts.jsonl` with `by: "page"`; refused with nothing written when the approved picture is not `seen_approved`, a round named no longer waits, or nothing is named. Approves nothing |
 | `POST /api/pending/sent-back?look=THEME` | `{"cell" or "element", "sha256s", "words"}`: a send-back of those candidates with the owner's words, a line of `RUN/verdicts.jsonl` with `by: "page"`; refused with no words or a picture that is no candidate. No call is made. The page has no button for it |
 | `GET /api/paths/SHA` | A stored path's log, for PLAY FROM HERE |
 | `POST /api/video/piece?name=NAME&at=BYTES[&type=TYPE]`, `POST /api/video/done` | [A video of your play](#a-video-of-your-play): a piece of the recording written at `at`, the file's length so far (409 for a piece sent again or out of order, or a name used already; 400 for a name that isn't small letters, digits, `-` and `_`); and its end, `{name, type, frames, about}`, which writes the file again with its length and `NAME.frames` and `NAME.json` beside it, answering `{path, bytes, seconds}` (404 for no such recording) |

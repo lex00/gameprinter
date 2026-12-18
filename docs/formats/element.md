@@ -366,7 +366,7 @@ A candidate under them is marked and kept, never dropped: the mark is for the pe
 
 ### `[[turned_down]]`
 
-The owner's answer "keep what is approved" on an approved prompt record with candidates made after its approval that nobody judged: `by` (owner), `given` (`chat` or `page`), `at` (`YYYY-MM-DD`), `at_ms`, `words` (left out when empty), `kept` (the sha256 of the approved result) and `pictures` (the sha256 of each candidate turned down). `gp theme pending say --keep-approved ID` and the pending page's KEEP APPROVED add one at the end of the file, no other byte changed; one is added for each such answer. It approves nothing: the pending list no longer shows those candidates as waiting, and a candidate made after it waits as before ([the theme kit](../theme-kit.md#keeping-what-is-approved)).
+The owner's answer "keep what is approved" on an approved prompt record with candidates made after its approval that nobody judged: `by` (owner), `given` (`chat` or `page`), `at` (`YYYY-MM-DD`), `at_ms`, `words` (left out when empty), `kept` (the sha256 of the approved result) and `pictures` (the sha256 of each candidate turned down). `gp theme pending say --keep-approved ID` and the pending page's KEEP add one at the end of the file, no other byte changed; one is added for each such answer. It approves nothing: the pending list no longer shows those candidates as waiting, and a candidate made after it waits as before ([the theme kit](../theme-kit.md#keeping-what-is-approved)).
 
 ## A record with closed steps
 

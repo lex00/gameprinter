@@ -779,6 +779,17 @@ pub const TABLE: &[Row] = &[
     r("theme style list", J, Read),
     r("theme style new", J, Write),
     r("theme style show", J, Read),
+    // Reads a theme's verdicts and records in the games checkout (GitHub
+    // issue 209); writes nothing.
+    r("theme verdict check", J, Read),
+    // Adds one verdict line to THEME-src/verdicts.jsonl in the games
+    // checkout: the person's word as they gave it, or an agent's. No call,
+    // no picture.
+    r("theme verdict give", J, Write),
+    r("theme verdict list", J, Read),
+    // With --write adds the verdicts the older stores hold to
+    // THEME-src/verdicts.jsonl, each once; without it, a list only.
+    r("theme verdict migrate", J, Write),
     r("theme video", J, Write),
     r("theme words frame", J, Write),
     // Research, tests and the workflow's own tools (the lab set).

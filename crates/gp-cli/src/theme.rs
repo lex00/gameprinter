@@ -529,6 +529,14 @@ pub enum ThemeCmd {
     /// file with records that have none, and each record refused with its
     /// kind and version. Exits 1 when there is one. Writes nothing.
     Formats(crate::theme_migrate::FormatsArgs),
+    /// A theme's verdicts (GitHub issue 209): the one type every
+    /// approval-like fact is, the person's or a check's, in
+    /// THEME-src/verdicts.jsonl. Give one, list them, migrate the stores
+    /// before it, and check that every approval-like fact is one.
+    Verdict {
+        #[command(subcommand)]
+        cmd: crate::theme_verdict::VerdictCmd,
+    },
     /// The records of a theme's pictures that are not a pose's
     /// (docs/theme-kit.md, "Elements"): which pictures have one, one
     /// record, a record for a picture kept as it ships, and the decision
@@ -1049,6 +1057,7 @@ pub(crate) fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Resul
         ThemeCmd::Catalogue(args) => crate::theme_catalogue::run(args, paths),
         ThemeCmd::Migrate(args) => crate::theme_migrate::migrate(args, paths),
         ThemeCmd::Formats(args) => crate::theme_migrate::formats(args, paths),
+        ThemeCmd::Verdict { cmd } => crate::theme_verdict::run(cmd, paths),
         ThemeCmd::Element { cmd } => crate::theme_element::run(cmd, paths),
         ThemeCmd::Actor { cmd } => crate::theme_actor::run(cmd, paths),
         ThemeCmd::Build(args) => crate::theme_build::run(args, paths),

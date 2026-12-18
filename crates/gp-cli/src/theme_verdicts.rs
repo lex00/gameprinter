@@ -125,10 +125,19 @@ pub(crate) fn read(run: &Path) -> Vec<Verdict> {
         .collect()
 }
 
-/// Adds a verdict at the end of the file, made when it is not there.
+/// Adds a verdict at the end of the file, made when it is not there, and
+/// the same as the one verdict type (GitHub issue 209) in the theme's
+/// source, `THEME-src/verdicts.jsonl`, when the run has one on this
+/// machine (crate::theme_verdict::src_of_run).
 pub(crate) fn append(run: &Path, v: &Verdict) -> Result<()> {
     gp_evidence::jsonl::append_value(&path(run), v)
-        .with_context(|| format!("writing {}", path(run).display()))
+        .with_context(|| format!("writing {}", path(run).display()))?;
+    if let Some(src) = crate::theme_verdict::src_of_run(run) {
+        let line = serde_json::to_value(v)?;
+        gp_theme_records::verdict::append(&src, &gp_theme_records::verdict::of_run_line(&line))
+            .map_err(anyhow::Error::msg)?;
+    }
+    Ok(())
 }
 
 /// What a press on the pending page approves, checked against the run as

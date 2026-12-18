@@ -30,7 +30,7 @@
 // the JUDGED strip says the approval was taken off.
 //
 // A pose or an element approved, with rounds made since that nobody judged,
-// has KEEP APPROVED: the owner's answer "keep what is approved" (the owner,
+// has KEEP: the owner's answer "keep what is approved" (the owner,
 // 2026-12-08, of break-burst R2: "i cant seem to do anything with it"). It
 // posts to api/pending/keep-approved with the rounds shown and the approved
 // picture shown; it approves nothing, and those rounds go to the JUDGED
@@ -129,7 +129,7 @@ export function refusedWords(status, v, what = "NOT APPROVED") {
   return `${what}: ${why}`;
 }
 
-/** What the body of a KEEP APPROVED press says: the pose or element, every
+/** What the body of a KEEP press says: the pose or element, every
  *  round the page showed waiting (what it turns down), the approved picture
  *  it showed (what it keeps) and that it is the page's. */
 export function keepBody(item) {
@@ -137,7 +137,7 @@ export function keepBody(item) {
   return { ...body, sha256s: item.rounds.map((r) => r.sha256), seen_approved: item.seenApproved ?? null, by: "page" };
 }
 
-/** The mark a KEEP APPROVED leaves before the strip takes it: what was kept
+/** The mark a KEEP leaves before the strip takes it: what was kept
  *  and what was turned down. */
 export function keptMark(item, at) {
   const rounds = item.rounds.map((r) => r.label).join(", ");
@@ -148,7 +148,7 @@ export function keptMark(item, at) {
  *  not build it. Null for a reason from an older record of it
  *  (`not_built_old`), which is no present fact: notBuiltOldWords says it. */
 export function notBuiltWords(reason, old = false) {
-  return reason && !old ? `CAN'T BE BUILT: ${reason}. IT CAN'T BE APPROVED AS IT IS; KEEP APPROVED TURNS IT DOWN, OR YOUR AGENT FIXES THE RECORD'S STEPS OR MAKES IT AGAIN.` : null;
+  return reason && !old ? `CAN'T BE BUILT: ${reason}. IT CAN'T BE APPROVED AS IT IS; KEEP TURNS IT DOWN, OR YOUR AGENT FIXES THE RECORD'S STEPS OR MAKES IT AGAIN.` : null;
 }
 
 /** A not-built reason saved when the element's record had other steps
@@ -501,7 +501,7 @@ async function approveRound(item, r, f, box, key) {
   }
 }
 
-/** KEEP APPROVED on a pose or an element: the press, the mark it leaves,
+/** KEEP on a pose or an element: the press, the mark it leaves,
  *  and the redraw, as APPROVE has them. */
 async function keepApproved(item, box, key) {
   setBusy(true);
@@ -579,7 +579,7 @@ function drawItem(p, kind) {
   link.title = "In the pose workspace, where it is made again or approved. Opening changes nothing";
   head.append(el("span", "pend-cell", p.cell ?? p.id), el("span", "tag", p.why), link);
   if (p.keep && p.rounds.length) {
-    head.append(button("KEEP APPROVED", `Keeps ${p.approved?.label ?? "what is approved"} and turns down ${p.rounds.map((r) => r.label).join(", ")}. It approves nothing and changes no picture; a round made after it waits as usual`,
+    head.append(button("KEEP", `Keeps ${p.approved?.label ?? "what is approved"} and turns down ${p.rounds.map((r) => r.label).join(", ")}. It approves nothing and changes no picture; a round made after it waits as usual`,
       () => void keepApproved(p, box, key), "pend-keep"));
   }
   box.append(head);

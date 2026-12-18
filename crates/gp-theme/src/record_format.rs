@@ -48,6 +48,10 @@ pub enum Kind {
     Theme,
     /// A sound's record, `THEME-src/sounds/ID.toml` (GitHub issue 179).
     Sound,
+    /// A line of the person's and the checks' verdicts,
+    /// `THEME-src/verdicts.jsonl` (and a game's `verdicts.jsonl`, its
+    /// locked looks'; GitHub issue 209).
+    Verdict,
 }
 
 impl Kind {
@@ -64,6 +68,7 @@ impl Kind {
         Kind::Row,
         Kind::Theme,
         Kind::Sound,
+        Kind::Verdict,
     ];
 
     /// The kind's name, the format line's first word.
@@ -80,6 +85,7 @@ impl Kind {
             Kind::Row => "gp-row",
             Kind::Theme => "gp-theme",
             Kind::Sound => "gp-sound",
+            Kind::Verdict => "gp-verdict",
         }
     }
 
@@ -113,7 +119,7 @@ impl Kind {
     pub fn is_lines(self) -> bool {
         matches!(
             self,
-            Kind::PoseCandidate | Kind::ElementCandidate | Kind::Ledger
+            Kind::PoseCandidate | Kind::ElementCandidate | Kind::Ledger | Kind::Verdict
         )
     }
 }
@@ -262,7 +268,8 @@ fn with_json_format(kind: Kind, line: &str) -> String {
 /// candidates in a `poses` folder, an element's record or candidates in an
 /// `elements` folder, an actor's record in an `actors` folder, a room's
 /// in a `rooms` folder, a theme's
-/// settings (`theme.toml` in a `-src` folder), and a ledger
+/// settings (`theme.toml` in a `-src` folder), a theme's verdicts
+/// (`verdicts.jsonl` in a `-src` folder), and a ledger
 /// (`ledger.jsonl`, `ledger-*.jsonl`).
 /// None for any other file.
 pub fn kind_of(path: &Path) -> Option<Kind> {
@@ -286,6 +293,7 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
         "rooms" if record => Some(Kind::Room),
         "sounds" if record => Some(Kind::Sound),
         p if name == "theme.toml" && p.ends_with("-src") => Some(Kind::Theme),
+        p if name == "verdicts.jsonl" && p.ends_with("-src") => Some(Kind::Verdict),
         _ => None,
     }
 }
@@ -558,6 +566,8 @@ mod tests {
         assert_eq!(k("x-src/pose-run/poses/characters/hero.toml"), None);
         assert_eq!(k("x-src/elements/proved/tap.jsonl"), None);
         assert_eq!(k("x/package.toml"), None);
+        assert_eq!(k("x-src/verdicts.jsonl"), Some(Kind::Verdict));
+        assert_eq!(k("x-src/pose-run/verdicts.jsonl"), None);
     }
 
     #[test]

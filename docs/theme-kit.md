@@ -1411,7 +1411,7 @@ gp theme pending say GAME THEME --sent-back FL02 "a weird target in his mouth"
 
 #### Keeping what is approved
 
-A pose or an element approved long ago can have a round made after the approval that nobody judged (break-burst of Last Call: R1 approved on 2026-12-03, R2 made 50 minutes later and never built). It waits on the pending list for good unless the owner answers. "Keep what is approved" is that answer: KEEP APPROVED on the page (docs/mechanic-page.md, "The pending page"), or the owner's word in chat entered with
+A pose or an element approved long ago can have a round made after the approval that nobody judged (break-burst of Last Call: R1 approved on 2026-12-03, R2 made 50 minutes later and never built). It waits on the pending list for good unless the owner answers. "Keep what is approved" is that answer: KEEP on the page (docs/mechanic-page.md, "The pending page"), or the owner's word in chat entered with
 
 ```sh
 gp theme pending say GAME THEME --keep-approved break-burst --words "R1 stays"
