@@ -21,7 +21,7 @@ import subprocess
 import sys
 
 LIMIT = 72
-FLOOR = "0f1acde8"
+FLOOR = "16c3ecdd"
 HERE = "scripts/check/commit-subjects.py"
 
 
