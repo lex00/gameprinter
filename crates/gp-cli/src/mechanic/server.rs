@@ -2040,7 +2040,8 @@ fn poses_route(
         }
         // The pose's open request for changes (gp theme picture mark;
         // GitHub issue 142): its marks and the words its next call adds.
-        v["marks"] = crate::theme_picture_hand::open_view(&run, cell);
+        // Not `marks`, which are the kept prompt's shared sentences.
+        v["mark_request"] = crate::theme_picture_hand::open_view(&run, cell);
         v
     };
     match (method, parts.as_slice()) {

@@ -56,8 +56,8 @@ test("a click is a point and a drag a box, in the candidate's pixels", () => {
 });
 
 test("the open request says what the next call adds", () => {
-  assert.equal(openSays({ marks: null }), "");
-  const v = { marks: { request: { marks: [{ n: 1 }], pictures: [{ round: 3 }] }, words: "\n1. at the top: x.\n" } };
+  assert.equal(openSays({ mark_request: null }), "");
+  const v = { mark_request: { request: { marks: [{ n: 1 }], pictures: [{ round: 3 }] }, words: "\n1. at the top: x.\n" } };
   assert.match(openSays(v), /^THE NEXT CALL ALSO SENDS 1 MARK FROM ROUND 3:/);
 });
 

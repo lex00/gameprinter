@@ -95,9 +95,9 @@ export function markWords(m, i) {
 }
 
 /** The line that says what the pose's next call adds, from its open
- *  request (the route's `marks`), or "". */
+ *  request (the route's `mark_request`), or "". */
 export function openSays(v) {
-  const m = v?.marks;
+  const m = v?.mark_request;
   if (!m?.request) return "";
   const n = m.request.marks?.length ?? 0;
   return `THE NEXT CALL ALSO SENDS ${n} MARK${n === 1 ? "" : "S"} FROM ROUND ${m.request.pictures?.[0]?.round ?? "?"}:${m.words}`;
