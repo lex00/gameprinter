@@ -4144,13 +4144,26 @@ fn estimate(calls: &[(Call, bool)], paid: u32, cap: u32, retries: u32) -> (Strin
 /// The run folder's lock: the process id of the run using it. A second
 /// run on the same folder would pay for the same calls, so it is refused
 /// while the first is alive.
+///
+/// gp serve makes every GENERATE and remake inside its one process, so
+/// the lock counts the holders in this process (GitHub issue 280): each
+/// [`lock`] is one more, each [`unlock`] one less, and the file says
+/// `free` only when the last one ends. An unlock with no holder here
+/// writes nothing, so it never frees another process's lock.
 pub(crate) fn lock(run: &Path) -> Result<()> {
+    let mut held = holders();
+    let key = lock_key(run);
     let f = run.join("run.lock");
+    let me = std::process::id().to_string();
+    if let Some(n) = held.get_mut(&key) {
+        *n += 1;
+        return Ok(());
+    }
     if let Ok(text) = fs::read_to_string(&f) {
         let pid = text.trim();
         if !pid.is_empty()
             && pid != "free"
-            && pid != std::process::id().to_string()
+            && pid != me
             && pid.parse::<u64>().is_ok_and(gp_mcp::proc::alive)
         {
             bail!(
@@ -4159,12 +4172,39 @@ pub(crate) fn lock(run: &Path) -> Result<()> {
             );
         }
     }
-    fs::write(&f, std::process::id().to_string())?;
+    fs::write(&f, &me)?;
+    held.insert(key, 1);
     Ok(())
 }
 
 pub(crate) fn unlock(run: &Path) {
-    let _ = fs::write(run.join("run.lock"), "free");
+    let mut held = holders();
+    let key = lock_key(run);
+    match held.get_mut(&key) {
+        Some(n) if *n > 1 => *n -= 1,
+        Some(_) => {
+            held.remove(&key);
+            let f = run.join("run.lock");
+            let me = std::process::id().to_string();
+            if fs::read_to_string(&f).is_ok_and(|t| t.trim() == me) {
+                let _ = fs::write(f, "free");
+            }
+        }
+        None => {}
+    }
+}
+
+/// The holders of each run folder's lock in this process.
+fn holders() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, usize>> {
+    static HELD: std::sync::Mutex<BTreeMap<PathBuf, usize>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    HELD.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A run folder as the lock's table names it: the same folder by any path.
+fn lock_key(run: &Path) -> PathBuf {
+    fs::canonicalize(run).unwrap_or_else(|_| run.to_owned())
 }
 
 /// gp itself, for the steps that are other gp commands.
@@ -4809,7 +4849,6 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
     let res = paid_run(
         a, &tdir, &run, &sheets, &manifest, calls, ledger, cap, &text, total, &again, &client,
     );
-    unlock(&run);
     res.map_err(|e| anyhow!("{}", client.redact(&format!("{e:#}"))))
 }
 
@@ -5127,8 +5166,33 @@ pub(crate) fn spend_gate(yes: bool, person: Person) -> Result<Spend> {
     Ok(Spend::Ask(person))
 }
 
+/// The paid pass of a run, under the run folder's lock, which it takes
+/// and gives back.
 #[allow(clippy::too_many_arguments)]
 pub fn paid_run(
+    a: &GenerateArgs,
+    tdir: &Path,
+    run: &Path,
+    sheets: &Path,
+    manifest: &Manifest,
+    calls: Vec<Call>,
+    ledger: Ledger,
+    cap: u32,
+    text: &str,
+    total: u32,
+    again: &BTreeSet<String>,
+    client: &Client,
+) -> Result<Outcome> {
+    lock(run)?;
+    let res = paid_run_locked(
+        a, tdir, run, sheets, manifest, calls, ledger, cap, text, total, again, client,
+    );
+    unlock(run);
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paid_run_locked(
     a: &GenerateArgs,
     tdir: &Path,
     run: &Path,
@@ -5148,7 +5212,6 @@ pub fn paid_run(
     for c in &mut calls {
         c.seed = seed_for(&c.model, c.seed);
     }
-    lock(run)?;
     // The balance, a free call, before asking.
     confirm_spend(client, spend_gate(a.yes, Person::here())?, text, cap, total)?;
     let mut runner = Runner {
@@ -6464,6 +6527,37 @@ mod tests {
         );
         let (calls, _) = hold_anchors(vec![call("R02"), call("R03")], &run, false, false).unwrap();
         assert_eq!(calls.len(), 2);
+    }
+
+    /// GitHub issue 280: the run lock counts its holders in this process.
+    /// The first of two to end leaves the lock held, so another process is
+    /// still refused; the last frees it. An unlock with no holder here
+    /// never frees another process's lock.
+    #[test]
+    fn the_run_lock_counts_its_holders_in_one_process() {
+        let d = tempfile::tempdir().unwrap();
+        let run = d.path();
+        let file = run.join("run.lock");
+        let me = std::process::id().to_string();
+        lock(run).unwrap();
+        // A second holder in this process, by another path to the folder.
+        lock(&run.join(".")).unwrap();
+        unlock(run);
+        assert_eq!(fs::read_to_string(&file).unwrap(), me, "one holder left");
+        unlock(run);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "free");
+        // Another process's lock: refused, and an unlock here leaves it.
+        let mut other = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        fs::write(&file, other.id().to_string()).unwrap();
+        let e = lock(run).unwrap_err().to_string();
+        assert!(e.contains("another gp theme generate"), "{e}");
+        unlock(run);
+        assert_eq!(fs::read_to_string(&file).unwrap(), other.id().to_string());
+        other.kill().unwrap();
+        other.wait().unwrap();
     }
 
     /// GitHub issue 287: a model that takes a seed gets one, a kept seed
