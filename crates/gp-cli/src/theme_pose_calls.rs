@@ -37,7 +37,12 @@ pub(crate) fn pose_of_call(call: &str) -> Option<&str> {
     let cell = call
         .strip_prefix("enhance:")
         .or_else(|| call.strip_prefix("edit:"))?;
-    (!cell.is_empty() && !cell.contains('#')).then_some(cell)
+    if cell.contains('#') {
+        return None;
+    }
+    // CELL+MODEL is one of a pose's calls on several models at once.
+    let cell = cell.split('+').next().unwrap_or(cell);
+    (!cell.is_empty()).then_some(cell)
 }
 
 /// One paid call of a pose that ended, as the ledger says it.
@@ -296,10 +301,19 @@ pub(crate) fn backfill(run: &Path, write: bool) -> Result<Backfill> {
             })
         };
         for f in calls {
-            if named(&lines, &f.key, f.attempt) {
-                continue;
-            }
+            // A call that made pictures is found by them, not by its
+            // name: an older line names the call with no attempt.
             if !f.made() {
+                // Only a line with no picture can be this call's: an
+                // older made line names a later attempt with none.
+                let unmade_named = lines.iter().any(|v| {
+                    v["sha256"].as_str().is_none_or(str::is_empty)
+                        && v["call"].as_str() == Some(f.key.as_str())
+                        && v["attempt"].as_u64().unwrap_or(0) as u32 == f.attempt
+                });
+                if unmade_named {
+                    continue;
+                }
                 let mut v = json!({
                     "sha256": "",
                     "round": 0,
@@ -344,7 +358,10 @@ pub(crate) fn backfill(run: &Path, write: bool) -> Result<Backfill> {
                         if v["call"].as_str().is_none_or(str::is_empty) {
                             v["call"] = json!(f.key);
                         }
-                        if v["call"].as_str() == Some(f.key.as_str()) && f.attempt > 0 {
+                        if v["call"].as_str() == Some(f.key.as_str())
+                            && f.attempt > 0
+                            && v["attempt"].as_u64().unwrap_or(0) == 0
+                        {
                             v["attempt"] = json!(f.attempt);
                         }
                         if v["task"].as_str().is_none_or(str::is_empty) && !f.task.is_empty() {
@@ -400,7 +417,7 @@ pub(crate) fn backfill(run: &Path, write: bool) -> Result<Backfill> {
                 any = true;
             }
             // Succeeded with no picture downloaded: failed to fetch.
-            if !any {
+            if !any && !named(&lines, &f.key, f.attempt) {
                 let mut v = json!({
                     "sha256": "",
                     "round": 0,
@@ -420,6 +437,24 @@ pub(crate) fn backfill(run: &Path, write: bool) -> Result<Backfill> {
                 b.unmade
                     .push(format!("{cell} {} attempt {}", f.key, f.attempt));
             }
+        }
+        // Every line with a picture is a made one, whatever the ledger
+        // still has of its call.
+        for v in lines.iter_mut() {
+            if v["sha256"].as_str().is_none_or(str::is_empty)
+                || !v["outcome"].as_str().is_none_or(str::is_empty)
+            {
+                continue;
+            }
+            let call = v["call"].as_str().unwrap_or("").to_owned();
+            v["outcome"] = json!(pose::OUTCOME_MADE);
+            if v["origin"].as_str().is_none_or(str::is_empty) {
+                v["origin"] = json!(pose::origin_of_call(&call));
+            }
+            b.filled.push(format!(
+                "{cell} {}",
+                pose::sha12(v["sha256"].as_str().unwrap_or(""))
+            ));
         }
         if write && lines != before {
             let mut out = String::new();
@@ -485,6 +520,49 @@ mod tests {
         )
         .unwrap();
         d
+    }
+
+    /// An older line names its call with no attempt: the call's failed
+    /// first attempt still gets its own line, the line its picture is
+    /// gets the attempt that made it, and a call on several models at once
+    /// (`CELL+MODEL`) is the pose's.
+    #[test]
+    fn backfill_finds_a_made_call_by_its_picture_not_its_name() {
+        let d = tempfile::tempdir().unwrap();
+        let run = d.path();
+        fs::create_dir_all(run.join("poses/R01")).unwrap();
+        let a = "a".repeat(64);
+        let c = "c".repeat(64);
+        let ledger = [
+            line(json!({"event": "ended", "call": "enhance:R01", "key": "enhance:R01@1", "attempt": 0, "task": "t1", "status": "FAILED", "failure_code": "SAFETY.OUTPUT", "note": "refused", "credits": 0})),
+            line(json!({"event": "ended", "call": "enhance:R01", "key": "enhance:R01@1", "attempt": 1, "task": "t2", "status": "SUCCEEDED", "credits": 2})),
+            line(json!({"event": "downloaded", "call": "enhance:R01", "key": "enhance:R01@1", "attempt": 1, "note": a})),
+            line(json!({"event": "ended", "call": "enhance:R01+other", "key": "enhance:R01+other@2", "attempt": 0, "task": "t3", "status": "SUCCEEDED", "credits": 2})),
+            line(json!({"event": "downloaded", "call": "enhance:R01+other", "key": "enhance:R01+other@2", "attempt": 0, "note": c})),
+        ]
+        .concat();
+        fs::write(run.join("ledger.jsonl"), ledger).unwrap();
+        fs::write(run.join(format!("poses/R01/{a}.png")), b"png").unwrap();
+        fs::write(
+            run.join("poses/R01.candidates.jsonl"),
+            line(json!({"sha256": a, "round": 1, "call": "enhance:R01@1", "prompt": "Draw him."})),
+        )
+        .unwrap();
+        let done = backfill(run, true).unwrap();
+        assert_eq!(
+            (done.filled.len(), done.added.len(), done.unmade.len()),
+            (1, 1, 1)
+        );
+        let lines = pose::call_lines(run, "R01");
+        assert_eq!((lines[0].attempt, lines[0].outcome.as_str()), (1, "made"));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.call == "enhance:R01@1" && l.attempt == 0 && l.outcome == "refused")
+        );
+        assert!(lines.iter().any(|l| l.call == "enhance:R01+other@2"));
+        assert!(!run.join("poses/R01+other.candidates.jsonl").exists());
+        assert!(check(run).holds());
     }
 
     #[test]
