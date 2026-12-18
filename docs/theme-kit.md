@@ -1368,6 +1368,14 @@ No model gp calls holds a palette. `--palette` holds the changed region to one a
 
 `gp theme models` lists the image models gp calls and what each takes: whether it changes a region by a mask, how many results one call gives, how many references and how long a prompt, its qualities, and what paid calls have shown of it. A command reads that table, so `gp theme pose edit` offers the models with a mask and refuses a `--count` above what the model gives.
 
+### The snap after a call
+
+No image model holds a palette or a pixel grid, so gp does it after every image call (GitHub issue 181). The theme's settings in `THEME-src/theme.toml` say what to: `palette`, a list of `RRGGBB` colours, and `pixel_scale`, how many of a picture's pixels make one pixel of the art. An actor's record may set a narrower `palette` of its own (`actors/NAME.toml`), which its pictures (its `pictures` list) are held to in place of the theme's. A theme with no palette gets no palette snap, and one with no `pixel_scale` no grid snap; with neither nothing changes.
+
+The steps, in order (`crates/gp-cli/src/theme_snap.rs`): every solid pixel that is not the ground goes to the palette's nearest colour; each `pixel_scale` square becomes one colour, the ground when half of it or more is ground, else its commonest colour; and a lone art pixel whose eight neighbours are all one other colour takes theirs. `gp theme generate` runs it on each output it keeps as a pose's candidate, after the outline score is measured on the model's own picture. `gp theme pose edit` runs it inside the region alone, after the paste and any `--palette`.
+
+The model's own output is kept in the home's run as `poses/CELL/raw/SHA.png` and named by the candidate's `raw` setting, so an earlier candidate can be snapped again later. The candidate's `snap` setting is the step that ran and how many pixels each part moved, and the approved recipe keeps it. The pose workspace's picked tile has a toggle on its caption between the snapped picture and the raw one, and the MCP tool `candidate_show` returns both. `GP_SNAP=off` turns the snap off for one call and `gp theme pose edit --no-snap` for one edit; the candidate's `snap` setting then says it was off.
+
 ### Approvals given in words
 
 An approval is the owner's pick of one candidate of a pose. They give it in the pose editor with APPROVE, or in words to whoever showed them the poses ("X01 and B02 are good, take the second X03"). `gp theme pose approve` enters the second kind. It decides nothing and needs the owner's word for every cell it is given.

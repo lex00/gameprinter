@@ -117,6 +117,10 @@ pub enum PoseCmd {
         /// The owner said to make this approved pose again.
         #[arg(long)]
         redo: bool,
+        /// Leave the region as the model made it: no snap to the theme's
+        /// palette and pixel grid after the call. The candidate says so.
+        #[arg(long)]
+        no_snap: bool,
         /// A picture a call already made, taken in with no call.
         #[arg(long, value_name = "FILE", requires = "task")]
         result: Option<PathBuf>,
@@ -1746,6 +1750,7 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             count,
             palette,
             redo,
+            no_snap,
             result,
             task,
             credits,
@@ -1770,6 +1775,7 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
                 count: *count,
                 palette: palette.as_deref(),
                 redo: *redo,
+                snap: !*no_snap,
                 result: result.as_deref(),
                 task: task.as_deref(),
                 credits: *credits,

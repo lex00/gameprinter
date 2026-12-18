@@ -270,6 +270,7 @@ mod theme_script;
 mod theme_serve;
 mod theme_sheet;
 mod theme_slots;
+mod theme_snap;
 mod theme_sound;
 mod theme_steps;
 mod theme_style;

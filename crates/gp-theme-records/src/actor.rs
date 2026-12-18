@@ -20,6 +20,8 @@
 //!   colour is a recolour of that actor's pictures (the owner's decision,
 //!   2026-12-05), with no call of its own.
 //! - `pictures`: its picture records (the poses' cells, the elements).
+//! - `palette`: the colours its pictures are snapped to, when narrower
+//!   than the theme's (GitHub issue 181).
 //! - `depth`: one number for the actor. A figure's own `depth` (a
 //!   behaviour such as drinking) adds to it, and ties fall to the board's
 //!   order. A room's planes later sort with it by the same number.
@@ -64,6 +66,11 @@ pub struct Actor {
     /// Its pictures' records, by id (a pose's cell, an element's name).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<String>,
+    /// The colours its pictures are held to after an image call, each
+    /// `RRGGBB`, narrower than the theme's palette (GitHub issue 181).
+    /// Empty: the theme's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palette: Vec<String>,
     /// Its depth against the others; ties fall to the board's order.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub depth: i64,

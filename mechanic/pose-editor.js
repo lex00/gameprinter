@@ -333,6 +333,32 @@ function stageK(v) {
   return stageFit(w, h, n, stage.clientWidth, parseFloat(css.getPropertyValue("--stage-h")), parseFloat(css.columnGap) || 12);
 }
 
+/** Whether the picked tile shows the model's raw output in place of the
+ *  picture gp snapped to the theme's palette and grid (GitHub issue 181). */
+let showRaw = false;
+
+/** The toggle on the picked tile's caption, for a candidate gp snapped: RAW
+ *  shows the model's own output, SNAPPED what gp kept. One button on the
+ *  caption's line, so the stage keeps its size. */
+function rawToggle(v, sha) {
+  const cap = $("pose-result").querySelector("figcaption");
+  cap?.querySelector("#pose-raw")?.remove();
+  const c = (v.candidates ?? []).find((x) => x.sha256 === sha);
+  const raw = c?.settings?.raw;
+  if (!cap || !raw) return null;
+  const b = document.createElement("button");
+  b.id = "pose-raw";
+  b.type = "button";
+  b.textContent = showRaw ? "RAW (SHOW SNAPPED)" : "SNAPPED (SHOW RAW)";
+  b.title = c.settings.snap ?? "";
+  b.onclick = () => {
+    showRaw = !showRaw;
+    drawResult(v);
+  };
+  cap.append(" ", b);
+  return showRaw ? raw : null;
+}
+
 /** The picked candidate drawn at the game's size, standing on the bottom. */
 function drawResult(v) {
   const box = $("pose-result");
@@ -359,6 +385,7 @@ function drawResult(v) {
   // blank until the pose was approved).
   const sha = picked || v.picked || withPicture(v).at(-1)?.sha256;
   if (!sha) return;
+  const raw = rawToggle(v, sha);
   const img = new Image();
   img.onload = () => {
     const g = c.getContext("2d");
@@ -368,7 +395,9 @@ function drawResult(v) {
     g.drawImage(img, (w - dw) / 2, h - dh, dw, dh);
     drawParts(v, img, box);
   };
-  img.src = api(`/${encodeURIComponent(v.cell)}/${sha}.png`);
+  img.src = raw
+    ? api(`/${encodeURIComponent(v.cell)}/raw/${raw}.png`)
+    : api(`/${encodeURIComponent(v.cell)}/${sha}.png`);
 }
 
 /** The picked candidate beside itself as the game will draw it: cut into

@@ -77,6 +77,9 @@ pub(crate) struct Edit<'a> {
     pub palette: Option<&'a str>,
     /// The owner said to make an approved pose again.
     pub redo: bool,
+    /// Snap the region to the theme's palette and pixel grid after the
+    /// call (GitHub issue 181); false is `--no-snap`.
+    pub snap: bool,
     /// A picture a call already made, taken in with no call.
     pub result: Option<&'a Path>,
     pub task: Option<&'a str>,
@@ -324,6 +327,9 @@ struct Plan<'a> {
     each: u32,
     palette: Option<&'a [[u8; 3]]>,
     palette_said: &'a str,
+    /// The theme's snap, and whether `--no-snap` turned it off.
+    snap: Option<&'a crate::theme_snap::Snap>,
+    snap_off: bool,
     key: &'a str,
     task: &'a str,
 }
@@ -335,6 +341,16 @@ fn keep(p: &Plan, result: &Rgba) -> Result<Kept> {
     let snapped = p
         .palette
         .map(|pal| crate::theme_models::snap(&mut pasted, pal, Some(p.mask)));
+    // The theme's palette and grid, inside the region alone (GitHub issue
+    // 181); the picture before it is kept as the candidate's raw one.
+    let mut theme_snap = None;
+    if let Some(s) = p.snap.filter(|_| !p.snap_off) {
+        let raw =
+            crate::theme_snap::keep_raw(p.run, p.cell, &pasted.png()).map_err(|e| anyhow!(e))?;
+        let (img, done) = crate::theme_snap::snap(&pasted, s, Some(p.mask));
+        pasted = img;
+        theme_snap = Some((raw, s.line(&done)));
+    }
     let tmp = p.run.join("poses").join(format!(
         ".edit-{}-{}.png",
         pose::safe(p.cell),
@@ -370,6 +386,19 @@ fn keep(p: &Plan, result: &Rgba) -> Result<Kept> {
         settings.insert("palette".to_owned(), p.palette_said.to_owned());
         settings.insert("palette_colours".to_owned(), pal.len().to_string());
         settings.insert("palette_snapped".to_owned(), n.to_string());
+    }
+    match theme_snap {
+        Some((raw, line)) => {
+            settings.insert(crate::theme_snap::RAW.to_owned(), raw);
+            settings.insert(crate::theme_snap::STEP.to_owned(), line);
+        }
+        None if p.snap.is_some() => {
+            settings.insert(
+                crate::theme_snap::STEP.to_owned(),
+                "off (--no-snap)".to_owned(),
+            );
+        }
+        None => {}
     }
     let sent = pose::Sent {
         settings,
@@ -565,6 +594,7 @@ pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<O
         Some(p) => Some(crate::theme_models::palette(p)?),
     };
     let boxes: Vec<[u32; 4]> = e.boxes.iter().map(|b| box_of(b)).collect::<Result<_>>()?;
+    let theme_snap = crate::theme_snap::for_run(&run, e.cell).map_err(|x| anyhow!(x))?;
     let ground = gp_mcp::layers::ground_of(&run, e.cell).unwrap_or(gp_mcp::layers::GROUNDS[0].1);
     let mask = match e.mask {
         Some(f) => {
@@ -696,6 +726,8 @@ pub(crate) fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<O
         each,
         palette: palette.as_deref(),
         palette_said: e.palette.unwrap_or_default(),
+        snap: theme_snap.as_ref(),
+        snap_off: !e.snap,
         key: &key,
         task: &task,
     };
@@ -869,6 +901,7 @@ mod tests {
             count: 2,
             palette: None,
             redo: false,
+            snap: true,
             result: Some(&result),
             task: Some("t-1"),
             credits: Some(6),

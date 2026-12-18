@@ -2506,6 +2506,7 @@ fn poses_route(
                 count: v["count"].as_u64().map_or(2, |n| n.min(8) as u32),
                 palette: v["palette"].as_str().filter(|p| !p.trim().is_empty()),
                 redo: v["redo"] == true,
+                snap: v["snap"] != false,
                 result: None,
                 task: None,
                 credits: None,
@@ -2703,6 +2704,18 @@ fn poses_route(
                     Response::json(&out)
                 }
                 Err(e) => Response::error(409, &format!("{e:#}")),
+            }
+        }
+        // A candidate's raw picture, the model's own before gp snapped it
+        // (GitHub issue 181), by the sha256 its `raw` setting names.
+        ("GET" | "HEAD", [cell, "raw", file]) if file.ends_with(".png") => {
+            let sha = file.trim_end_matches(".png");
+            if sha.is_empty() || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Response::error(400, "a raw picture is named by its sha256");
+            }
+            match fs::read(crate::theme_snap::raw_path(&run, cell, sha)) {
+                Ok(b) => Response::bytes("image/png", b),
+                Err(_) => Response::error(404, &format!("{cell} keeps no raw picture {sha}")),
             }
         }
         ("GET" | "HEAD", [cell, file]) if file.ends_with(".png") => {

@@ -10,8 +10,8 @@
 //!   and of the side facts in order, and the theme's own lines no record
 //!   makes yet (crate::build; GitHub issue 208).
 //!
-//! Nothing snaps to the palette or the scale yet: issue 181's step after
-//! a call reads them.
+//! The step after every image call snaps a picture to them (gp-cli's
+//! `theme_snap`, GitHub issue 181). An actor may set a narrower palette.
 
 use std::fs;
 use std::path::{Path, PathBuf};

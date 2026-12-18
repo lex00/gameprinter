@@ -5212,6 +5212,11 @@ pub(crate) fn paid_run(
                 let mut sent = sent_with(run, cell, c, a.try_layer.as_deref(), &key, &task);
                 sent.attempt = attempt;
                 sent.origin = a.origin.clone().unwrap_or_default();
+                if let Some(l) =
+                    crate::theme_snap::after_call(run, cell, &c.out, &mut sent.settings)
+                {
+                    runner.say(l);
+                }
                 if let Err(e) =
                     gp_mcp::pose::add_candidate_sent(run, cell, &c.out, &made, Some(&sent))
                 {
