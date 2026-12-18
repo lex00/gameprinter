@@ -1775,8 +1775,8 @@ fn drift_line(
 }
 
 /// The release worktree `r` against `origin` (a commit), in words, and
-/// whether it drifts: its HEAD (its branch named) ahead of origin/main,
-/// or files changed and not committed.
+/// whether it drifts: its HEAD (its branch named) ahead or behind, or
+/// files changed and not committed.
 fn release_drift(r: &std::path::Path, origin: &str) -> (String, bool) {
     let git = |args: &[&str]| crate::git::git(r, args).ok();
     let what = format!("the release worktree {}", r.display());
@@ -1792,15 +1792,11 @@ fn release_drift(r: &std::path::Path, origin: &str) -> (String, bool) {
     let mut drift = false;
     match ahead_behind(r, "HEAD", origin) {
         Some((0, 0)) => parts.push(format!("its {on} is origin/main")),
-        // Behind alone is how it stands between releases: `just release`
-        // brings it up itself.
-        Some((0, b)) => parts.push(format!(
-            "its {on} is {b} behind, which the next release brings up"
-        )),
         Some((a, b)) => {
             drift = true;
             parts.push(match (a, b) {
                 (a, 0) => format!("its {on} is {a} ahead"),
+                (0, b) => format!("its {on} is {b} behind"),
                 (a, b) => format!("its {on} is {a} ahead and {b} behind"),
             });
         }
@@ -3164,11 +3160,8 @@ mod tests {
         let three = git(&release, &["rev-parse", "HEAD"]);
         git(&repo, &["update-ref", "refs/remotes/origin/main", &three]);
         git(&release, &["reset", "-q", "--hard", &one]);
-        let p = line(&release).unwrap_or_else(|e| e);
-        assert!(
-            p.contains("its main is 1 behind, which the next release brings up, clean"),
-            "{p}"
-        );
+        let p = line(&release).unwrap_err();
+        assert!(p.contains("its main is 1 behind, clean"), "{p}");
         // Without it the line says nothing of it.
         let l = drift_line("gameprinter", &repo, None, None);
         assert!(!format!("{l:?}").contains("release worktree"), "{l:?}");
