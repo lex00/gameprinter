@@ -19,9 +19,12 @@ work=${1:-$(mktemp -d "${TMPDIR:-/tmp}/test-publish-game.XXXXXX")}
 mkdir -p "$work"
 work=$(mktemp -d "$(cd "$work" && pwd)/run.XXXXXX")
 fail() { echo "test-publish-game: $*" >&2; exit 1; }
-export GP_HOME="$work/home" GIT_TERMINAL_PROMPT=0 GP_PUBLISH_WAIT=30
+# gp refuses a home inside a git work tree, and the folder given may be
+# under this checkout's target/, so the home is a folder of its own.
+home=$(mktemp -d "${TMPDIR:-/tmp}/test-publish-game-home.XXXXXX")
+trap 'rm -rf "$home"' EXIT
+export GP_HOME="$home" GIT_TERMINAL_PROMPT=0 GP_PUBLISH_WAIT=30
 unset GP_GAMES_DIR GP_PAGE_ADDRESS
-mkdir -p "$GP_HOME"
 github=https://github.com/test/made-up-registry.git
 raw=https://raw.githubusercontent.com/test/made-up-registry/main
 
