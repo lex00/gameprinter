@@ -457,6 +457,9 @@ pub fn list() -> Vec<ToolDef> {
             idempotent: false,
         },
     ]
+    .into_iter()
+    .chain(crate::scene_tools::list())
+    .collect()
 }
 
 /// Calls a tool. `None` for a tool that doesn't exist; arguments that
@@ -641,7 +644,7 @@ fn call_tool(config: &Config, name: &str, args: Value) -> Option<Reply> {
         "search" => with(args, |a| crate::search::find(config, a)),
         "gp_commands" => with(args, |a| crate::run::commands(config, a)),
         "gp_run" => with(args, |a| crate::run::run(config, a)),
-        _ => return None,
+        _ => return crate::scene_tools::call(config, name, args),
     })
 }
 

@@ -56,6 +56,7 @@ pub mod resize;
 pub mod run;
 pub mod scenario;
 pub mod scene;
+pub mod scene_tools;
 pub mod screen;
 pub mod search;
 pub mod server;

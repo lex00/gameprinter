@@ -212,7 +212,9 @@ fn every_tool_takes_an_object() {
             "pose_approve",
             "search",
             "gp_commands",
-            "gp_run"
+            "gp_run",
+            "scene_find",
+            "scene_check"
         ]
     );
 }
