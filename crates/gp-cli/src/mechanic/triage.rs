@@ -1503,6 +1503,75 @@ mod tests {
         }
     }
 
+    /// A made-up NROM (no game's bytes) that strobes the pad and keeps
+    /// whether A is held at $10, over and over.
+    fn pad_rom() -> Vec<u8> {
+        let mut rom = b"NES\x1a\x01\x01\x00\x00".to_vec();
+        rom.resize(16, 0);
+        let mut prg = vec![0u8; 0x4000];
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0xA9, 0x01, 0x8D, 0x16, 0x40, // C000 LDA #1; STA $4016
+            0xA9, 0x00, 0x8D, 0x16, 0x40, // C005 LDA #0; STA $4016
+            0xAD, 0x16, 0x40,             // C00A LDA $4016 (A)
+            0x29, 0x01,                   // C00D AND #1
+            0x85, 0x10,                   // C00F STA $10
+            0x4C, 0x00, 0xC0,             // C011 JMP $C000
+        ];
+        prg[..code.len()].copy_from_slice(code);
+        prg[0x3FFA..].copy_from_slice(&[0x00, 0xC0, 0x00, 0xC0, 0x00, 0xC0]);
+        rom.extend(prg);
+        rom.extend(vec![0u8; 0x2000]);
+        rom
+    }
+
+    /// GitHub issue 289 (issue 155's main path): a handed-off clip is
+    /// played against its row's goal, and one in which the goal never
+    /// comes to hold is a miss, with the goal in words; the same clip with
+    /// the press the goal waits for meets it.
+    #[test]
+    fn a_handed_clip_that_misses_its_rows_goal_is_a_miss() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let paths = Paths {
+            store: home.join("store"),
+            roms: home.join("roms"),
+            home,
+        };
+        let game_dir = d.path().join("moss-hop");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::write(
+            game_dir.join("triage.toml"),
+            "[watch]\nheld = 0x10\n[[item]]\nrow = \"hop\"\ngoal = \"held == 1\"\n",
+        )
+        .unwrap();
+        let rom = pad_rom();
+        let log = |press_from: Option<usize>| {
+            let mut s = String::from("gp-input-log 1\ncontrollers 1\n");
+            for i in 0..40 {
+                s.push_str(if press_from.is_some_and(|p| i >= p) {
+                    "P .......A\n"
+                } else {
+                    "P ........\n"
+                });
+            }
+            InputLog::parse(&s).unwrap().frames
+        };
+        let missed = clip_goal(&paths, &game_dir, "moss-hop", "hop", &rom, &log(None), 10).unwrap();
+        assert_eq!(missed, Some((false, "held == 1".to_owned())));
+        let met = clip_goal(
+            &paths,
+            &game_dir,
+            "moss-hop",
+            "hop",
+            &rom,
+            &log(Some(20)),
+            10,
+        )
+        .unwrap();
+        assert_eq!(met, Some((true, "held == 1".to_owned())));
+    }
+
     fn names() -> Names {
         Names {
             watch: [("lives".to_owned(), 0xE4A7u16)].into_iter().collect(),
