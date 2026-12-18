@@ -616,7 +616,7 @@ def main():
             elif "test" in r and (got[0] + got[1] + got[2] + got[3] != 1):
                 why = (f"it was given 1 test by name and ran {got[0]} passed, {got[1]} failed, "
                        f"{got[2]} ignored, {got[3]} measured")
-            elif "skip" in r and (got[4] != r["skipped"] or got[0] + got[1] + got[2] + got[3] != r["want"]):
+            elif "skip" in r and "test" not in r and (got[4] != r["skipped"] or got[0] + got[1] + got[2] + got[3] != r["want"]):
                 why = (f"it lists {r['lists']} tests, {r['skipped']} of them for the timing lane, and ran "
                        f"{got[0]} passed, {got[1]} failed, {got[2]} ignored, {got[3]} measured, "
                        f"{got[4]} filtered out")
