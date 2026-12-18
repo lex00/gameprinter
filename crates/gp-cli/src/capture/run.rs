@@ -19,8 +19,8 @@
 //!
 //! The queue's on and off live in the running `gp serve` (it starts every
 //! queue paused), so `background --start` and `--stop`, and `events`, ask
-//! the server at `--server` (default `$GP_SERVE_URL`, else
-//! http://127.0.0.1:7710).
+//! the server at `--server` (default `$GP_SERVE_URL`, else the address the
+//! gp serve running for the home records in `$GP_HOME/work/serve/serve.json`).
 
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
@@ -40,8 +40,8 @@ use crate::serve::game::{Run, run_named};
 /// Where `gp serve` is, for what only the running server holds.
 #[derive(Args, Clone, Default)]
 pub struct Server {
-    /// The running `gp serve` (default: $GP_SERVE_URL, else
-    /// http://127.0.0.1:7710).
+    /// The running `gp serve` (default: $GP_SERVE_URL, else the one running
+    /// for this home, by its record $GP_HOME/work/serve/serve.json).
     #[arg(long)]
     pub server: Option<String>,
 }
@@ -173,21 +173,33 @@ pub(crate) fn schema() -> Outcome {
     )
 }
 
-/// The server's address, as `host:port`.
-fn server_addr(s: &Server) -> String {
-    let url = s
-        .server
-        .clone()
-        .or_else(|| std::env::var("GP_SERVE_URL").ok())
-        .unwrap_or_else(|| "http://127.0.0.1:7710".into());
-    url.trim_start_matches("http://")
+/// The server's address, as `host:port`: `--server`, else
+/// $GP_SERVE_URL, else the port the gp serve running for `home` records
+/// (serve.json). Refused, saying so, when none of them names one.
+pub(crate) fn server_addr(s: &Server, home: &Path) -> Result<String> {
+    let url = match s.server.clone().or_else(|| {
+        std::env::var("GP_SERVE_URL")
+            .ok()
+            .filter(|u| !u.trim().is_empty())
+    }) {
+        Some(u) => u,
+        None => match gp_mcp::asks::served_port(home) {
+            Some(port) => format!("http://127.0.0.1:{port}"),
+            None => bail!(
+                "no gp serve runs for this home ({} records none): start it with gp serve, or name one with --server",
+                gp_mcp::asks::serve_file(home).display()
+            ),
+        },
+    };
+    Ok(url
+        .trim_start_matches("http://")
         .trim_end_matches('/')
-        .to_owned()
+        .to_owned())
 }
 
 /// One request to `gp serve`, its JSON reply.
-fn ask(s: &Server, method: &str, path: &str, body: &Value) -> Result<Value> {
-    let addr = server_addr(s);
+fn ask(s: &Server, home: &Path, method: &str, path: &str, body: &Value) -> Result<Value> {
+    let addr = server_addr(s, home)?;
     let sock = addr
         .parse::<std::net::SocketAddr>()
         .or_else(|_| {
@@ -232,9 +244,10 @@ fn ask(s: &Server, method: &str, path: &str, body: &Value) -> Result<Value> {
 
 /// `gp capture events RUN --after N`: the run's events from the running
 /// `gp serve`, one JSON object a line.
-pub(crate) fn events(run: &str, after: u64, s: &Server) -> Result<Outcome> {
+pub(crate) fn events(run: &str, after: u64, s: &Server, home: &Path) -> Result<Outcome> {
     let v = ask(
         s,
+        home,
         "GET",
         &format!("/api/capture/{run}/events?after={after}"),
         &Value::Null,
@@ -253,6 +266,11 @@ pub(crate) fn events(run: &str, after: u64, s: &Server) -> Result<Outcome> {
 
 /// `gp capture background RUN`.
 pub(crate) fn background(paths: &Paths, a: &BackgroundArgs) -> Result<Outcome> {
+    // The server first: with no gp serve to turn the queue on or off,
+    // nothing else is changed.
+    if a.start || a.stop {
+        server_addr(&a.server, &paths.home)?;
+    }
     let ctx = ctx_of(paths, &a.games)?;
     let r = run_of(&ctx, &a.run)?;
     let mut lines: Vec<String> = Vec::new();
@@ -285,6 +303,7 @@ pub(crate) fn background(paths: &Paths, a: &BackgroundArgs) -> Result<Outcome> {
         let what = if a.start { "start" } else { "stop" };
         served = Some(ask(
             &a.server,
+            &paths.home,
             "POST",
             &format!("/api/capture/{}/background/{what}", a.run),
             &json!({}),

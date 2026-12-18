@@ -134,7 +134,7 @@ pub fn run(cmd: &CaptureCmd, paths: &Paths) -> Result<Outcome> {
         CaptureCmd::Dense(a) => dense::cli(paths, a),
         CaptureCmd::Carry(a) => carry::cli(paths, a),
         CaptureCmd::List { games } => run::list(paths, games),
-        CaptureCmd::Events { run, after, server } => run::events(run, *after, server),
+        CaptureCmd::Events { run, after, server } => run::events(run, *after, server, &paths.home),
         CaptureCmd::Schema => Ok(run::schema()),
         CaptureCmd::Background(a) => run::background(paths, a),
         CaptureCmd::Fidelity(a) => {

@@ -210,6 +210,8 @@ fn written(run: &str, set: &str, dir: &Path, clips: &[SetClip], hash: &str) -> O
 pub struct StartArgs {
     pub run: String,
     #[command(flatten)]
+    pub games: Games,
+    #[command(flatten)]
     pub server: Server,
 }
 
@@ -220,7 +222,7 @@ pub(crate) fn start(paths: &Paths, a: &StartArgs) -> Result<Outcome> {
         paths,
         &super::run::BackgroundArgs {
             run: a.run.clone(),
-            games: Games::default(),
+            games: a.games.clone(),
             server: a.server.clone(),
             steps: 0,
             start: true,
@@ -254,7 +256,7 @@ pub(crate) fn watch(paths: &Paths, a: &WatchArgs) -> Result<Outcome> {
     let mut after = a.after;
     let mut seen = 0usize;
     loop {
-        let o = super::run::events(&a.run, after, &a.server)?;
+        let o = super::run::events(&a.run, after, &a.server, &paths.home)?;
         for e in o.json["events"].as_array().into_iter().flatten() {
             println!("{e}");
             seen += 1;
@@ -896,6 +898,106 @@ pub(crate) fn add_to_plan(from: &Path, ids: &[String], to: &Path) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A made-up gp serve on a free port that answers every request with
+    /// `reply`, and the request lines it was sent.
+    fn fake_serve(reply: &'static str) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = seen.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                let mut r = BufReader::new(&c);
+                let mut first = String::new();
+                r.read_line(&mut first).unwrap();
+                s.lock().unwrap().push(first.trim().to_owned());
+                let mut line = String::new();
+                while r.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                    line.clear();
+                }
+                let mut c = &c;
+                let _ = write!(
+                    c,
+                    "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{reply}"
+                );
+            }
+        });
+        (port, seen)
+    }
+
+    /// #276: gp capture start and watch find gp serve by the home's
+    /// serve.json when no --server is given, and with none say plainly
+    /// that no gp serve runs. A temp home; never the real one.
+    #[test]
+    fn start_and_watch_find_gp_serve_by_the_homes_record() {
+        assert!(
+            std::env::var("GP_SERVE_URL").is_err(),
+            "GP_SERVE_URL is set, so the home's record isn't what is read"
+        );
+        let d = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: d.path().join("home"),
+            store: d.path().join("home/store"),
+            roms: d.path().join("roms"),
+        };
+        let games = d.path().join("games");
+        fs::create_dir_all(games.join("moss-hop")).unwrap();
+        fs::write(
+            games.join("moss-hop/package.toml"),
+            "[package]\nname = \"test/moss-hop\"\nversion = \"0.1.0\"\nkind = \"game\"\ntitle = \"Moss Hop\"\n",
+        )
+        .unwrap();
+        fs::write(games.join("moss-hop/roms.toml"), "").unwrap();
+        let start_args = || StartArgs {
+            run: "moss-hop".into(),
+            games: Games {
+                games: Some(games.clone()),
+            },
+            server: Server::default(),
+        };
+        let watch_args = WatchArgs {
+            run: "moss-hop".into(),
+            after: 0,
+            seconds: Some(0),
+            server: Server::default(),
+        };
+        // No record: both say no gp serve runs, and nothing is asked.
+        for e in [
+            start(&paths, &start_args()).err().unwrap().to_string(),
+            watch(&paths, &watch_args).err().unwrap().to_string(),
+        ] {
+            assert!(e.contains("no gp serve runs"), "{e}");
+            assert!(e.contains("serve.json"), "{e}");
+        }
+        assert!(!paths.home.join("work/serve/moss-hop").exists());
+        // A record of a gp serve on another port: both ask it there.
+        let (port, seen) = fake_serve(r#"{"ok": true, "events": [], "says": "on"}"#);
+        let file = gp_mcp::asks::serve_file(&paths.home);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(
+            &file,
+            json!({"pid": std::process::id(), "port": port}).to_string(),
+        )
+        .unwrap();
+        let o = start(&paths, &start_args()).unwrap();
+        assert!(
+            o.text.contains("The queue is on in gp serve."),
+            "{}",
+            o.text
+        );
+        let o = watch(&paths, &watch_args).unwrap();
+        assert!(o.text.starts_with("0 events."), "{}", o.text);
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            [
+                "POST /api/capture/moss-hop/background/start HTTP/1.0",
+                "GET /api/capture/moss-hop/events?after=0 HTTP/1.0"
+            ]
+        );
+    }
 
     fn caught(v: &[(&str, u64, &[&str])]) -> BTreeMap<String, (u64, BTreeSet<String>)> {
         v.iter()
