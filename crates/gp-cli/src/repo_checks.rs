@@ -538,15 +538,15 @@ spec.loader.exec_module(tb)
 names = ["a::one", "a::two", "ab::one", "b::one", "b::c::two", "one", "zz"]
 prefixes = ["a::", "a", "b::", "b::c::", "one", "q::", ""]
 for n in range(0, 4):
-for chosen in itertools.permutations(prefixes, n):
-    parts = tb.cut(names, list(chosen))
-    assert len(parts) == n + 1, (chosen, parts)
-    assert tb.held(parts, names), (chosen, parts)
-    for i, part in enumerate(parts[:-1]):
-        for name in part:
-            assert name.startswith(chosen[i]), (chosen, parts)
-            assert not any(name.startswith(p) for p in chosen[:i]), (chosen, parts)
-    assert not any(name.startswith(p) for name in parts[-1] for p in chosen), (chosen, parts)
+    for chosen in itertools.permutations(prefixes, n):
+        parts = tb.cut(names, list(chosen))
+        assert len(parts) == n + 1, (chosen, parts)
+        assert tb.held(parts, names), (chosen, parts)
+        for i, part in enumerate(parts[:-1]):
+            for name in part:
+                assert name.startswith(chosen[i]), (chosen, parts)
+                assert not any(name.startswith(p) for p in chosen[:i]), (chosen, parts)
+        assert not any(name.startswith(p) for name in parts[-1] for p in chosen), (chosen, parts)
 assert tb.cut(names, ["a::", "b::"]) == [["a::one", "a::two"], ["b::one", "b::c::two"], ["ab::one", "one", "zz"]]
 print("held")
 "#;
