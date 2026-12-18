@@ -2447,10 +2447,11 @@ fn claim_row(
         crate::claims::Claim::new(&asset, &holder, 0, now + crate::claims::SESSION_FOR_MS, now);
     match crate::claims::take(home, &claim) {
         Ok(()) => Ok(Some(holder)),
-        Err(c) => bail!(
+        Err(crate::claims::NotTaken::Held(c)) => bail!(
             "{m} is claimed: {}. Two writers don't work one row at once; take another row, or wait until its claim ends",
             c.words()
         ),
+        Err(e) => bail!("{m} was not claimed: {}", e.words()),
     }
 }
 

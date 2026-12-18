@@ -127,15 +127,40 @@ pub(crate) fn of(home: &Path, asset: &str, now: u64) -> Option<Claim> {
     None
 }
 
+/// Why a claim wasn't taken: another holder's claim holds the asset, or
+/// the claim could not be written (a full disk, a folder that can't be
+/// written, a file system with no hard links). Either way the caller
+/// doesn't hold the asset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NotTaken {
+    /// Another holder's claim holds it.
+    Held(Claim),
+    /// The claim could not be written, and why.
+    Unwritten(String),
+}
+
+impl NotTaken {
+    /// Why, in words: "loop-s1 holds row:g/r (...)" or "its claim could
+    /// not be written: ...".
+    pub(crate) fn words(&self) -> String {
+        match self {
+            NotTaken::Held(c) => c.words(),
+            NotTaken::Unwritten(why) => format!("its claim could not be written: {why}"),
+        }
+    }
+}
+
 /// Takes `claim`: Ok when its asset was free, held by a stale claim, or
 /// held by the same holder already (then it is taken again, with this
-/// process and time); Err with the claim that holds it when another
-/// holder's does.
-pub(crate) fn take(home: &Path, claim: &Claim) -> Result<(), Claim> {
+/// process and time); Err [`NotTaken::Held`] with the claim that holds it
+/// when another holder's does, and [`NotTaken::Unwritten`] when the claim
+/// could not be written.
+pub(crate) fn take(home: &Path, claim: &Claim) -> Result<(), NotTaken> {
     let f = file_of(home, &claim.asset);
-    if fs::create_dir_all(dir(home)).is_err() {
-        return Ok(());
-    }
+    let unwritten = |what: &str, e: std::io::Error| {
+        NotTaken::Unwritten(format!("{what} {}: {e}", dir(home).display()))
+    };
+    fs::create_dir_all(dir(home)).map_err(|e| unwritten("making", e))?;
     let text = serde_json::to_string(claim).expect("a claim serializes");
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let tmp = dir(home).join(format!(
@@ -146,8 +171,9 @@ pub(crate) fn take(home: &Path, claim: &Claim) -> Result<(), Claim> {
         std::process::id(),
         N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    if fs::write(&tmp, &text).is_err() {
-        return Ok(());
+    if let Err(e) = fs::write(&tmp, &text) {
+        let _ = fs::remove_file(&tmp);
+        return Err(unwritten("writing in", e));
     }
     let out = (|| {
         // Twice at most: once over a stale claim taken away.
@@ -157,15 +183,14 @@ pub(crate) fn take(home: &Path, claim: &Claim) -> Result<(), Claim> {
             match fs::hard_link(&tmp, &f) {
                 Ok(()) => return Ok(()),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(_) => return Ok(()),
+                Err(e) => return Err(unwritten("linking in", e)),
             }
             match read_file(&f) {
                 Some(c) if c.holder == claim.holder => {
                     // Its own claim, taken again: a write over it.
-                    let _ = fs::rename(&tmp, &f);
-                    return Ok(());
+                    return fs::rename(&tmp, &f).map_err(|e| unwritten("renaming in", e));
                 }
-                Some(c) if c.holds(claim.at_ms) => return Err(c),
+                Some(c) if c.holds(claim.at_ms) => return Err(NotTaken::Held(c)),
                 Some(c) => release_stale(&f, &c),
                 // A claim is made whole by its link, so one that doesn't
                 // read is damaged: taken away.
@@ -174,8 +199,9 @@ pub(crate) fn take(home: &Path, claim: &Claim) -> Result<(), Claim> {
                 }
             }
         }
-        Err(read_file(&f)
-            .unwrap_or_else(|| Claim::new(&claim.asset, "another writer", 0, 0, claim.at_ms)))
+        Err(NotTaken::Held(read_file(&f).unwrap_or_else(|| {
+            Claim::new(&claim.asset, "another writer", 0, 0, claim.at_ms)
+        })))
     })();
     let _ = fs::remove_file(&tmp);
     out
@@ -278,7 +304,9 @@ mod tests {
         let home = d.path();
         let a = row_asset("moss-hop", "jump");
         assert_eq!(take(home, &mine(&a, "loop-s1")), Ok(()));
-        let refused = take(home, &mine(&a, "a-session")).unwrap_err();
+        let Err(NotTaken::Held(refused)) = take(home, &mine(&a, "a-session")) else {
+            panic!("another holder's claim is refused");
+        };
         assert_eq!(refused.holder, "loop-s1");
         assert!(
             refused
@@ -338,6 +366,41 @@ mod tests {
             .map(|t| usize::from(t.join().unwrap()))
             .sum();
         assert_eq!(won, 1);
+    }
+
+    /// A claim that could not be written is not taken: the caller sees
+    /// an error of its own, apart from another holder's claim (GitHub
+    /// issue 282).
+    #[test]
+    fn a_claim_that_could_not_be_written_is_not_taken() {
+        let d = tempfile::tempdir().unwrap();
+        let a = row_asset("moss-hop", "jump");
+        // A file where the claims folder goes: no folder can be made.
+        let home = d.path().join("file-home");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(dir(&home), "not a folder").unwrap();
+        let out = take(&home, &mine(&a, "loop-s1"));
+        let Err(NotTaken::Unwritten(why)) = &out else {
+            panic!("a claims path that can't be written is an error: {out:?}");
+        };
+        assert!(why.contains("claims"), "{why}");
+        assert!(
+            out.unwrap_err()
+                .words()
+                .starts_with("its claim could not be written")
+        );
+        // A claims folder that can't be written to.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let home = d.path().join("read-only");
+            fs::create_dir_all(dir(&home)).unwrap();
+            fs::set_permissions(dir(&home), fs::Permissions::from_mode(0o555)).unwrap();
+            let out = take(&home, &mine(&a, "loop-s1"));
+            fs::set_permissions(dir(&home), fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(matches!(out, Err(NotTaken::Unwritten(_))), "{out:?}");
+            assert!(of(&home, &a, NOW).is_none());
+        }
     }
 
     /// A row shows its claim.

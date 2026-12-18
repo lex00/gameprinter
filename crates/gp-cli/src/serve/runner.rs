@@ -3058,9 +3058,13 @@ fn watched(setup: Setup, mut rec: Value, resume: bool) -> std::thread::JoinHandl
         // again from the server before, whose process ended.
         let claim = claim_row(&setup.home, &rec["step"], &id);
         match &claim {
-            Err(held) => {
+            Err(crate::claims::NotTaken::Held(held)) => {
                 rec["state"] = json!("stopped");
                 rec["why"] = json!(format!("its row is claimed: {}", held.words()));
+            }
+            Err(e @ crate::claims::NotTaken::Unwritten(_)) => {
+                rec["state"] = json!("stopped");
+                rec["why"] = json!(e.words());
             }
             Ok(_) => {
                 if let Err(e) = work(&setup, &live, &mut rec, resume) {
@@ -3197,12 +3201,12 @@ fn landing_words(rec: &Value) -> String {
 
 /// Claims the quest-log row of `step` for its worker `loop-ID` and this
 /// server's process: Ok with the asset claimed (None for a step of no
-/// row), Err with the claim that holds it.
+/// row), Err with the claim that holds it or why it could not be written.
 fn claim_row(
     home: &Path,
     step: &Value,
     id: &str,
-) -> std::result::Result<Option<String>, crate::claims::Claim> {
+) -> std::result::Result<Option<String>, crate::claims::NotTaken> {
     let Some((game, row)) = row_of(step) else {
         return Ok(None);
     };
