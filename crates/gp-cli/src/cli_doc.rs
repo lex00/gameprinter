@@ -45,7 +45,7 @@ const LAB_DETECTORS: &[&str] = &["coverage", "gaps", "sound", "sprites", "track"
 
 /// Lab commands of the code reading (wave 3b of the port from
 /// game-printer), on a line of their own as wave 3a's are.
-const LAB_CODE: &[&str] = &["code", "cycles", "element", "reach"];
+const LAB_CODE: &[&str] = &["code", "cycles", "element", "reach", "scene"];
 
 /// Lab commands of gp serve's clip agents (game-printer's gp agent), on a
 /// line of their own as the waves' are.

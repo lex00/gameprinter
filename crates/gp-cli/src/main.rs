@@ -172,6 +172,7 @@ mod runrec;
 mod scenario;
 mod scenario_refine;
 mod scenarios_cmd;
+mod scene_find;
 mod schemas;
 mod scoreboard;
 mod scorecard;
@@ -579,6 +580,12 @@ enum Cmd {
     Roms {
         #[command(subcommand)]
         cmd: roms_cmd::RomsCmd,
+    },
+    /// Scripted scenes: draft one from the code a clip ran
+    /// (docs/scripted-scenes.md).
+    Scene {
+        #[command(subcommand)]
+        cmd: scene_find::SceneCmd,
     },
     /// Sealed runs: held-out play scored by the coordinator alone
     /// (docs/sealed.md).
@@ -2028,6 +2035,7 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
         }
         Cmd::Roms { cmd } => roms_cmd::run(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Labels { cmd } => labels::run(cmd),
+        Cmd::Scene { cmd } => scene_find::run(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Sealed { cmd } => sealed::run(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Theme { cmd } => theme::run(
             cmd,
