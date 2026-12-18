@@ -8,7 +8,7 @@ description = "Plays lobby from its start to its goal; found by gp interp reach 
 recorded = "search"
 frames = 445
 holds = ["a@1-40", "left@1-8", "a@42-81", "b@42-81", "right@42-81", "a@83-118", "b@83-118", "right@83-118", "a@120-163", "b@120-163", "right@120-163", "a@165-227", "b@165-227", "right@165-227", "a@229-268", "b@229-268", "right@229-268", "a@270-290", "right@270-290", "a@292-331", "b@292-331", "right@292-331", "a@333-384", "b@333-384", "right@333-384", "a@386-414", "b@386-414", "right@386-414"]
-digest = "38cd15b1377884dc7ae9dea90d1b2bc002cb10b2679829ce6babc4d4ac3873cc"
+digest = "033b2c9224b0ad0376721eb7455ac31caa394d3810655d73f21f12b2a2db5bcc"
 
 [[expect]]
 frame = 445
