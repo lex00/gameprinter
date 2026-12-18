@@ -11,7 +11,7 @@
 //! | `actor_make` | `gp theme pose make`, a paid call: a dry run unless `dry_run` is false, and then it asks the person first (policy `Ask::Spend`) |
 //! | `picture_edit` | `gp theme pose edit`, one region of a picture, a paid call the same way, with the region tinted on the picture |
 //! | `candidate_propose` | The agent's proposed candidate, for the person's review: Approve, Request changes (with a note) or Reject |
-//! | `candidate_review` | The person's answer to a review, entered through the verdict path (`gp theme pending say`, `RUN/verdicts.jsonl`) |
+//! | `candidate_review` | The person's answer to a review, entered through the verdict path (`gp theme pending say`, `RUN/verdicts.jsonl`); a reject also as a refuse verdict (`gp theme verdict give`) |
 //! | `picture_approve` (`pose_approve`) | Approves a pose with a candidate, as before |
 //!
 //! The paid and writing tools run their command through `gp_run`
@@ -33,6 +33,8 @@ use gp_theme::pix::Rgba;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+
+use gp_theme_records::verdict;
 
 use crate::pose::{self, Candidate};
 use crate::run::RunArgs;
@@ -853,7 +855,21 @@ pub fn review_commands(a: &ReviewArgs, sha: &str) -> Result<Vec<RunArgs>, String
                 format!("{}: {note}", pose::REJECTED)
             };
             set(&mut say, "sent-back", json!([a.cell, words]));
-            vec![run_args("theme pending say", say)]
+            // The verdict type's own kind for it (GitHub issue 276): a
+            // refusal of this version, with the person's words. The
+            // send-back line before it keeps the pending list and the
+            // next call's words as they read it.
+            let mut refuse = Map::new();
+            base(&mut refuse);
+            set(&mut refuse, "kind", verdict::Kind::Refuse.name());
+            set(&mut refuse, "asset", format!("pose/{}", a.cell));
+            set(&mut refuse, "sha", sha.to_owned());
+            set(&mut refuse, "reason", words);
+            set(&mut refuse, "given", "chat");
+            vec![
+                run_args("theme pending say", say),
+                run_args("theme verdict give", refuse),
+            ]
         }
     })
 }
@@ -1059,6 +1075,33 @@ mod tests {
         assert!(review_commands(&review_args(Answer::RequestChanges, None), "abcd").is_err());
         let x = review_commands(&review_args(Answer::Reject, None), "abcd").unwrap();
         assert_eq!(x[0].args["sent-back"], json!(["R01", "rejected."]));
+    }
+
+    /// GitHub issue 276: a reject is a refusal verdict of the candidate's
+    /// version, with the person's words, given in chat: the verdict
+    /// type's own kind, not a send-back alone.
+    #[test]
+    fn a_reject_gives_a_refuse_verdict_on_the_candidate() {
+        let sha = "ab".repeat(32);
+        let x = review_commands(&review_args(Answer::Reject, Some("not him")), &sha).unwrap();
+        assert_eq!(
+            x.iter().map(|c| c.command.as_str()).collect::<Vec<_>>(),
+            ["theme pending say", "theme verdict give"]
+        );
+        let g = &x[1].args;
+        assert_eq!(
+            (&g["game"], &g["theme"], &g["kind"], &g["asset"]),
+            (
+                &json!("agame"),
+                &json!("alook"),
+                &json!("refuse"),
+                &json!("pose/R01")
+            )
+        );
+        assert_eq!(g["sha"], json!(sha));
+        assert_eq!(g["reason"], json!("rejected: not him"));
+        assert_eq!(g["given"], json!("chat"));
+        assert_eq!(verdict::Kind::named("refuse"), Some(verdict::Kind::Refuse));
     }
 
     #[test]

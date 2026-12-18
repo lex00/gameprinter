@@ -405,7 +405,7 @@ pub fn list() -> Vec<ToolDef> {
         ToolDef {
             name: "candidate_review",
             title: "Enter the person's answer to a review",
-            description: "Enter what the person answered in chat about a candidate: approve (kept as their verdict, then approved with gp theme pose approve, which fits it and makes the patch for the games checkout; needs gp serve), request_changes (their note, kept as a send-back; the next paid call for the picture adds it to its words) or reject (a send-back that starts \"rejected\"). Through gp theme pending say, the verdicts the page writes too. Enter only what the person said, in their words.",
+            description: "Enter what the person answered in chat about a candidate: approve (kept as their verdict, then approved with gp theme pose approve, which fits it and makes the patch for the games checkout; needs gp serve), request_changes (their note, kept as a send-back; the next paid call for the picture adds it to its words) or reject (a send-back that starts \"rejected\", and a refuse verdict on the candidate through gp theme verdict give). Through gp theme pending say, the verdicts the page writes too. Enter only what the person said, in their words.",
             input_schema: schema::<crate::picture_tools::ReviewArgs>(),
             read_only: false,
             destructive: false,

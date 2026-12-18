@@ -424,6 +424,33 @@ mod tests {
         src
     }
 
+    /// GitHub issue 276: candidate_review's reject gives this: a refusal
+    /// of the candidate's version, its words kept, which stands as a
+    /// refusal and approves nothing.
+    #[test]
+    fn a_reject_from_candidate_review_is_a_refuse_verdict_on_the_candidate() {
+        let d = tempfile::tempdir().unwrap();
+        let src = src_with_art(d.path());
+        let sha = "ab".repeat(32);
+        let v = give(
+            &src,
+            "refuse",
+            "pose/R01",
+            Some(&sha),
+            "rejected: not him",
+            "owner",
+            "chat",
+            None,
+        )
+        .unwrap();
+        let vs = verdict::read(&src).unwrap();
+        assert_eq!(vs, vec![v]);
+        assert_eq!(vs[0].kind, Kind::Refuse);
+        assert_eq!(vs[0].what.asset, "pose/R01");
+        assert_eq!(vs[0].reason, "rejected: not him");
+        assert!(!verdict::approved(&vs, "pose/R01", &sha));
+    }
+
     #[test]
     fn give_checks_the_kind_the_asset_and_the_words_before_it_writes() {
         let d = tempfile::tempdir().unwrap();
