@@ -1598,3 +1598,54 @@ fn a_mask_sprites_edge_by_art_is_the_rooms_top_piece() {
         assert!(r.mask_sprite.is_empty() && r.mask_edge.is_empty(), "{bad}");
     }
 }
+
+/// `frame board` (issue 169, step 4): a slot drawn as the body its sprite
+/// claimed, where the board draws that body and turned as it is, in its
+/// parent's order: its sprite's frame 1, placed as a `pic` line places its
+/// art, or with no frames the theme's own picture for that body. The
+/// claimed body draws nothing else; with nothing claimed, nothing of it.
+#[test]
+fn a_slot_framed_by_the_board_is_drawn_as_the_body_it_claimed() {
+    let p = present();
+    let text = "gp-art 1\n\
+        pic ball.png a/ball-own.png 16 16 0 0\n\
+        #+ sprite hand\n#+ sprite_frame hand 1 a/hand.png 16 16 1 2\n\
+        #+ sprite plain\n\
+        #+ sprite hero\n#+ sprite_anchor hero hero.png\n\
+        #+ sprite_input hero held claim ball.png at 16 0..0\n\
+        #+ sprite_slot hero mitt hand on held frame board\n\
+        #+ sprite_slot hero own plain under on held frame board\n";
+    let rules = ArtRules::read(text).unwrap();
+    assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+    assert!(sprite::problems(&rules.sprites).is_empty());
+    let a = Art::new(rules, &p).unwrap();
+    let file = |n: &str| a.files.iter().position(|f| f == n).unwrap() as u32;
+    let mut ball = draw(5, 26, 100).unwrap();
+    ball.flip_x = true;
+    let f = framed(Scene {
+        bodies: vec![draw(1, 10, 100), Some(ball)],
+        ..Scene::default()
+    });
+    let fr = Painter::new().frame(&a, &p, &f, 224);
+    assert_eq!(
+        arts(&fr),
+        [
+            (file("a/ball-own.png"), 26, 92),
+            (file("a/hand.png"), 27, 94)
+        ]
+    );
+    // In the hero's order: the `under` one before him, the other after,
+    // each turned as the ball is.
+    let own = fr.draws.iter().position(|d| d.src == Src::Own(1)).unwrap();
+    assert_eq!(fr.draws[own - 1].src, Src::Art(file("a/ball-own.png")));
+    assert_eq!(fr.draws[own + 1].src, Src::Art(file("a/hand.png")));
+    assert!(fr.draws[own + 1].flip_x);
+    assert_eq!(fr.draws.len(), 3, "the ball draws nothing of its own");
+    // The ball elsewhere: not claimed, drawn by its own line, no hand.
+    let f = framed(Scene {
+        bodies: vec![draw(1, 10, 100), draw(5, 60, 100)],
+        ..Scene::default()
+    });
+    let fr = Painter::new().frame(&a, &p, &f, 224);
+    assert_eq!(arts(&fr), [(file("a/ball-own.png"), 60, 92)]);
+}

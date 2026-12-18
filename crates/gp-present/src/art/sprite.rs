@@ -37,13 +37,18 @@
 //!   mirrored would be, so a figure whose left side isn't its right side
 //!   mirrored draws true. Without one, frame K is mirrored.
 //! - `#+ sprite_slot PATH SLOT CHILD [under] [at DX DY] [on IN|IN...]
-//!   [frame IN|K]`: a slot named SLOT on PATH holding the sprite CHILD.
+//!   [frame IN|K|board]`: a slot named SLOT on PATH holding the sprite
+//!   CHILD.
 //!   PATH is a sprite, or a slot of one (`guest/mug`, `guest/mug/beer`):
 //!   a slot added on a slot is that slot's alone, so one guest's mug can
 //!   hold a beer the shared mug hasn't got. The child's point is its
 //!   parent's plus `at`; it is drawn while any input `on` names is not 0
 //!   (always without `on`), in frame IN's value or frame K (frame 1
 //!   without `frame`). Inputs are those of the anchored sprite at the top.
+//!   With `frame board` the slot is drawn as the body the first of its
+//!   `on` inputs that finds bodies found: where the board draws that body,
+//!   turned as it is, by CHILD's frame 1 (or with no frames, the theme's
+//!   own picture for that body), in its parent's order.
 //!
 //! Inside a sprite the order is its `under` slots, then its own picture,
 //! then its other slots, each in the order of its lines and each drawn
@@ -52,7 +57,7 @@
 //! mirrored), every part is mirrored with it about the anchor's own
 //! picture, as an `also` picture is.
 
-use super::{Holds, Placed, Sized, inside, region_name};
+use super::{ART_SUB, Holds, Placed, Sized, inside, region_name};
 use crate::{Draw, Present, Scene};
 
 /// Nesting deeper than this draws nothing more: a sprite that holds
@@ -132,6 +137,12 @@ pub struct Slot {
 pub enum FrameBy {
     Fixed(u32),
     Input(String),
+    /// `frame board`: the body the slot's first `on` input that finds
+    /// bodies (`claim` or `count`) found, drawn where the board draws it
+    /// and turned as it is: its sprite's frame 1, or with no frames the
+    /// picture the theme's own rules draw for that body (a pose the
+    /// original shows).
+    Board,
 }
 
 impl InputKind {
@@ -343,6 +354,7 @@ pub(crate) fn line(sprites: &mut Vec<SpriteRule>, w: &[&str], line: usize) -> Re
                     ("frame", [f, more @ ..]) => {
                         slot.frame = match f.parse::<u32>() {
                             Ok(k) => FrameBy::Fixed(k),
+                            Err(_) if *f == "board" => FrameBy::Board,
                             Err(_) if region_name(f) => FrameBy::Input((*f).to_owned()),
                             Err(_) => return Err(()),
                         };
@@ -435,6 +447,29 @@ pub fn problems(rules: &[SpriteRule]) -> Vec<(usize, String)> {
                     format!(
                         "slot {} takes its frame from input {i}, which sprite {} (its anchored sprite) hasn't got",
                         slot.name, top.name
+                    ),
+                )),
+                FrameBy::Board
+                    if !slot.on.iter().any(|i| {
+                        top.inputs.iter().any(|x| {
+                            &x.name == i
+                                && matches!(x.kind, InputKind::Claim(_) | InputKind::Count(_))
+                        })
+                    }) =>
+                {
+                    out.push((
+                        slot.line,
+                        format!(
+                            "slot {} takes its frame from the board, and none of its `on` inputs finds a body (`claim` or `count`), so it is never drawn",
+                            slot.name
+                        ),
+                    ));
+                }
+                FrameBy::Board if !child.frames.is_empty() && !has_frame(1) => out.push((
+                    slot.line,
+                    format!(
+                        "slot {} takes its frame from the board, and sprite {} has no frame 1",
+                        slot.name, child.name
                     ),
                 )),
                 FrameBy::Input(i) if !has_frame(1) && !child.frames.is_empty() => out.push((
@@ -530,16 +565,20 @@ pub(super) struct SpritesAt {
 }
 
 /// A frame's sprites: by body, the sprite anchored on it and its inputs'
-/// values; by body, whether a sprite claims it.
+/// values; by body, whether a sprite claims it; by body, for each of its
+/// sprite's inputs, the first body a `claim` or `count` found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Live {
     pub(super) at: Vec<Option<(usize, Vec<i64>)>>,
     pub(super) claimed: Vec<bool>,
+    pub(super) found: Vec<Vec<Option<usize>>>,
 }
 
-/// One picture of a sprite's parts: its point from the anchor's, and
-/// whether it is a frame's own picture facing left, drawn as it is.
-pub(super) type Part = ([i64; 2], Placed, bool);
+/// One picture of a sprite's parts: its point from the anchor's, its
+/// picture (None: the theme's own for the body it stands for), whether it
+/// is a frame's own picture facing left, drawn as it is, and for a `frame
+/// board` part the body it is drawn as, at that body's place.
+pub(super) type Part = ([i64; 2], Option<Placed>, bool, Option<usize>);
 
 /// The value of counter `c`, by `holds`' answers: the largest V for which
 /// `c >= V` holds, 0 for a counter it holds nothing of.
@@ -632,6 +671,7 @@ impl SpritesAt {
         let mut live = Live {
             at: vec![None; n],
             claimed: vec![false; n],
+            found: vec![Vec::new(); n],
         };
         if self.inputs.is_empty() {
             return live;
@@ -643,7 +683,9 @@ impl SpritesAt {
                 continue;
             };
             let mut values = Vec::new();
+            let mut found = Vec::new();
             for input in &self.inputs[k] {
+                let mut first = None;
                 let v = match input {
                     InputAt::Pose(v) => i64::from(is(v, d.pic)),
                     InputAt::Counter(c) => counter_value(c, counters),
@@ -667,6 +709,7 @@ impl SpritesAt {
                                 continue;
                             }
                             live.claimed[j] = true;
+                            first.get_or_insert(j);
                             ys.push(o.y);
                         }
                         ys.sort_unstable();
@@ -679,8 +722,10 @@ impl SpritesAt {
                     }
                 };
                 values.push(v);
+                found.push(first);
             }
             live.at[i] = Some((k, values));
+            live.found[i] = found;
         }
         live
     }
@@ -710,25 +755,27 @@ impl SpritesAt {
     /// values `values`), each with its point from the anchor's: its
     /// `under` slots' (with `under`), or its other slots' (without), each
     /// slot drawn whole, in order.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn parts(
         &self,
         rules: &[SpriteRule],
         k: usize,
         values: &[i64],
+        found: &[Option<usize>],
         under: bool,
         left: bool,
     ) -> Vec<Part> {
-        let value = |name: &str| {
-            rules[k]
-                .inputs
-                .iter()
-                .position(|i| i.name == name)
-                .and_then(|j| values.get(j).copied())
-                .unwrap_or(0)
+        let at = |name: &str| rules[k].inputs.iter().position(|i| i.name == name);
+        let value = |name: &str| at(name).and_then(|j| values.get(j).copied()).unwrap_or(0);
+        // The body a `frame board` slot is drawn as: the first its `on`
+        // inputs found.
+        let body = |on: &[String]| {
+            on.iter()
+                .find_map(|i| at(i).and_then(|j| found.get(j).copied().flatten()))
         };
         let mut shown = Vec::new();
         for slot in rules[k].slots.iter().filter(|s| s.under == under) {
-            self.slot_parts(rules, slot, [0, 0], &value, 1, &mut shown);
+            self.slot_parts(rules, slot, [0, 0], &value, &body, 1, &mut shown);
         }
         // Each sprite in its frame: facing left, the frame's own left
         // picture if it has one, else the frame's.
@@ -739,10 +786,20 @@ impl SpritesAt {
         };
         shown
             .into_iter()
-            .filter_map(|(at, child, frame)| {
+            .filter_map(|(at, child, frame, board)| {
+                if let Some(b) = board {
+                    // Where the board draws it, turned as it is: its
+                    // frame 1 is placed as a `pic` line places its art.
+                    let p = pick(&self.frames[child], 1);
+                    if p.is_none() && !self.frames[child].is_empty() {
+                        return None;
+                    }
+                    return Some((at, p, false, Some(b)));
+                }
                 let own = left.then(|| pick(&self.lefts[child], frame)).flatten();
-                own.map(|p| (at, p, true))
-                    .or_else(|| pick(&self.frames[child], frame).map(|p| (at, p, false)))
+                own.map(|p| (at, Some(p), true, None)).or_else(|| {
+                    pick(&self.frames[child], frame).map(|p| (at, Some(p), false, None))
+                })
             })
             .collect()
     }
@@ -750,14 +807,16 @@ impl SpritesAt {
     /// One slot drawn whole from its parent's point `at`: its sprite's
     /// `under` slots and the slot's own, its sprite in its frame, its other
     /// slots.
+    #[allow(clippy::too_many_arguments)]
     fn slot_parts(
         &self,
         rules: &[SpriteRule],
         slot: &Slot,
         at: [i64; 2],
         value: &dyn Fn(&str) -> i64,
+        body: &dyn Fn(&[String]) -> Option<usize>,
         depth: usize,
-        out: &mut Vec<([i64; 2], usize, i64)>,
+        out: &mut Vec<([i64; 2], usize, i64, Option<usize>)>,
     ) {
         if depth > MAX_DEPTH || (!slot.on.is_empty() && slot.on.iter().all(|i| value(i) == 0)) {
             return;
@@ -765,25 +824,31 @@ impl SpritesAt {
         let Some(child) = rules.iter().position(|s| s.name == slot.child) else {
             return;
         };
-        let frame = match &slot.frame {
-            FrameBy::Fixed(k) => i64::from(*k),
-            FrameBy::Input(i) => value(i),
+        let (frame, board) = match &slot.frame {
+            FrameBy::Fixed(k) => (i64::from(*k), None),
+            FrameBy::Input(i) => (value(i), None),
+            FrameBy::Board => match body(&slot.on) {
+                Some(b) => (1, Some(b)),
+                // Found nothing to be drawn as: nothing of it.
+                None => return,
+            },
         };
         let here = [at[0] + slot.at[0], at[1] + slot.at[1]];
         let inner = || rules[child].slots.iter().chain(&slot.slots);
         for s in inner().filter(|s| s.under) {
-            self.slot_parts(rules, s, here, value, depth + 1, out);
+            self.slot_parts(rules, s, here, value, body, depth + 1, out);
         }
-        out.push((here, child, frame));
+        out.push((here, child, frame, board));
         for s in inner().filter(|s| !s.under) {
-            self.slot_parts(rules, s, here, value, depth + 1, out);
+            self.slot_parts(rules, s, here, value, body, depth + 1, out);
         }
     }
 }
 
 /// A part's draw for a body drawn at `[ax, ay]` (window pixels) whose own
-/// picture is `bw` wide, mirrored with it when `flip_x`, in [`super::ART_SUB`]
-/// parts. A frame's left picture takes the mirrored place unmirrored.
+/// picture is `bw` wide, mirrored with it when `flip_x`, in [`ART_SUB`]
+/// parts. A frame's left picture takes the mirrored place unmirrored. None
+/// for a `frame board` part, which the caller draws as its body.
 pub(super) fn part_draw(
     part: &Part,
     d: &Draw,
@@ -791,9 +856,12 @@ pub(super) fn part_draw(
     ay: i64,
     bw: i64,
     flip_x: bool,
-) -> super::ArtDraw {
-    let u = super::ART_SUB;
-    let ([lx, ly], p, as_is) = *part;
+) -> Option<super::ArtDraw> {
+    let u = ART_SUB;
+    let ([lx, ly], p, as_is, None) = *part else {
+        return None;
+    };
+    let p = p?;
     let x = if flip_x {
         ax + bw - lx - p.offset[0] - p.size[0]
     } else {
@@ -808,7 +876,7 @@ pub(super) fn part_draw(
     );
     e.flip_x = flip_x && !as_is;
     e.flip_y = d.flip_y;
-    e
+    Some(e)
 }
 
 #[cfg(test)]

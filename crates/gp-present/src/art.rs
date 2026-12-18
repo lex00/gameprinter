@@ -2826,16 +2826,37 @@ impl Painter {
             // body's own picture, its other slots after its `also` ones,
             // each turned with the body about the body's own picture.
             let anchored = live.at.get(i).and_then(Option::as_ref);
+            let found = live.found.get(i).map_or(&[][..], Vec::as_slice);
             let parts = |under: bool| {
                 anchored.map_or_else(Vec::new, |(k, values)| {
-                    art.sprites.parts(sprites, *k, values, under, flip_x)
+                    art.sprites.parts(sprites, *k, values, found, under, flip_x)
                 })
             };
             let bw = own(d.pic)[0];
-            for part in &parts(true) {
-                let mut e = sprite::part_draw(part, d, ax, ay, bw, flip_x);
-                e.alpha = alpha;
+            // A part drawn as a body its sprite found (`frame board`):
+            // where the board draws that body, turned as it is, by its
+            // frame's picture or the theme's own for that body.
+            let part = |out: &mut ArtFrame, part: &sprite::Part| {
+                if let Some(e) = sprite::part_draw(part, d, ax, ay, bw, flip_x) {
+                    out.draws.push(ArtDraw { alpha, ..e });
+                    return;
+                }
+                let (_, p, _, Some(j)) = *part else {
+                    return;
+                };
+                let Some(Some(dj)) = s.bodies.get(j) else {
+                    return;
+                };
+                let src = p.or_else(|| self.shown(art, s, j, dj, counters).0);
+                let mut e = placed(src, dj.pic, dj.x + ox, dj.y + oy);
+                e.flip_x = dj.flip_x;
+                e.flip_y = dj.flip_y;
+                e.alpha = f.alpha.get(j).copied().unwrap_or(255);
+                e.of = Of::Body(j);
                 out.draws.push(e);
+            };
+            for p in &parts(true) {
+                part(out, p);
             }
             out.draws.push(a);
             let age = self.age(i, d.pic);
@@ -2864,10 +2885,8 @@ impl Painter {
                 e.alpha = alpha;
                 out.draws.push(e);
             }
-            for part in &parts(false) {
-                let mut e = sprite::part_draw(part, d, ax, ay, bw, flip_x);
-                e.alpha = alpha;
-                out.draws.push(e);
+            for p in &parts(false) {
+                part(out, p);
             }
         };
         // A sprite's depth (`#+ sprite NAME depth N`) orders its body among
