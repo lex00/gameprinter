@@ -439,6 +439,9 @@ struct Who<'a> {
     /// Whose a name is by the lines of art.txt that draw it (a cut's
     /// [`Cut::named`]).
     hints: &'a BTreeMap<String, String>,
+    /// Each rule line an actor's art chunks hold now, by its text: the
+    /// actor, or None for a line two actors hold.
+    held: BTreeMap<&'a str, Option<&'a str>>,
 }
 
 impl<'a> Who<'a> {
@@ -459,7 +462,23 @@ impl<'a> Who<'a> {
             code: BTreeMap::new(),
             rooms,
             hints,
+            held: BTreeMap::new(),
         };
+        for a in actors {
+            for l in a.art.iter().flat_map(|c| c.lines.split('\n')) {
+                if is_note(l) {
+                    continue;
+                }
+                w.held
+                    .entry(l)
+                    .and_modify(|h| {
+                        if *h != Some(a.name.as_str()) {
+                            *h = None;
+                        }
+                    })
+                    .or_insert(Some(a.name.as_str()));
+            }
+        }
         for a in actors {
             for s in a.sprites.iter().chain(&a.shares) {
                 w.exact.entry(s.as_str()).or_insert(a.name.as_str());
@@ -617,6 +636,17 @@ fn art_owners<'t>(lines: &[&'t str], who: &Who) -> (Vec<Option<Owner>>, Vec<Opti
             .or_else(|| files_of(lines[i]).find_map(|f| by_file.get(f)));
         if let Some(o) = found {
             out[i] = Some(o.clone());
+        }
+    }
+    // A line an actor's record holds stays in it (GitHub issue 276): a
+    // `#+ recolor` line names the board's sprite with no bank, which no
+    // record may list, and went to the theme's own lines, or to the first
+    // actor of another bank.
+    for (i, o) in out.iter_mut().enumerate() {
+        if let Some(o @ (Owner::Theme | Owner::Actor(_))) = o
+            && let Some(Some(h)) = who.held.get(lines[i])
+        {
+            *o = Owner::Actor((*h).to_owned());
         }
     }
     (out, about)
@@ -958,6 +988,72 @@ stage_piece door pieces/door.png 64 64
         // A figure's lines are made from its actor: its depth moves them.
         a[0].depth = 3;
         assert!(build(&plan, &a, &rooms, Stream::Art).contains("#+ sprite hero-whole depth 3\n"));
+    }
+
+    /// GitHub issue 276: `gp theme build --take` cuts art.txt again; a
+    /// recolour line an actor's record holds, of a sprite named with no
+    /// bank that no record lists, stays in that record and does not go to
+    /// the theme's own lines (nor to another actor that draws the sprite
+    /// in a bank). A line no record held is placed as before.
+    #[test]
+    fn a_recolour_line_stays_in_the_record_it_came_from() {
+        let mut a = actors();
+        a.push(Actor {
+            name: "toad".into(),
+            sprites: vec!["sprite-hero-02@1".into()],
+            ..Actor::default()
+        });
+        a[1].art.push(Chunk {
+            lines: "#+ recolor sprite-cup-dd 2=- 4=-\n#+ recolor sprite-hero-02 9=-".into(),
+        });
+        let art = ART.replace(
+            "pic sprite-mug-0e art/mug.png 32 32 0 0\n",
+            "pic sprite-mug-0e art/mug.png 32 32 0 0\n#+ recolor sprite-cup-dd 2=- 4=-\n#+ recolor sprite-hero-02 9=-\n",
+        );
+        let c = cut(
+            Stream::Art,
+            &art,
+            &a,
+            &[],
+            BTreeSet::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            c.held["actor mug"][0].lines,
+            "# the mug\npic sprite-mug-0e art/mug.png 32 32 0 0\n#+ recolor sprite-cup-dd 2=- 4=-\n#+ recolor sprite-hero-02 9=-",
+            "{:?}",
+            c.held
+        );
+        assert!(
+            c.held["theme"]
+                .iter()
+                .all(|ch| !ch.lines.contains("recolor")),
+            "{:?}",
+            c.held["theme"]
+        );
+        // Taken onto the records, they make the same bytes again.
+        let (mut plan, mut rooms) = (Plan::default(), Vec::new());
+        apply(&[(Stream::Art, c)], &mut plan, &mut a, &mut rooms);
+        assert_eq!(build(&plan, &a, &rooms, Stream::Art), art);
+        // A line no record held: the theme's, as before.
+        let fresh = actors();
+        let c = cut(
+            Stream::Art,
+            &art,
+            &fresh,
+            &[],
+            BTreeSet::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(
+            c.held["theme"]
+                .iter()
+                .any(|ch| ch.lines.contains("#+ recolor sprite-cup-dd")),
+            "{:?}",
+            c.held
+        );
     }
 
     #[test]
