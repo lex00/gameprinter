@@ -1170,7 +1170,8 @@ mod tests {
     /// loads a wait of 8 frames ($C411) into $E010; then it counts $E010
     /// down and returns while it isn't 0 ($C42A taken) until frame 18,
     /// where it falls through and copies slot 0's x into slot 1's ($C440),
-    /// and writes a sound byte $E800 the mapping doesn't name.
+    /// and writes a sound byte $E800 the mapping doesn't name. On frames 19
+    /// and 20 the byte goes on down past 0, as a byte does ($FF, $FE).
     fn made_up() -> (Trace, BTreeMap<u16, SlotField>) {
         let mut frames = Vec::new();
         for n in 1..=20u64 {
@@ -1181,7 +1182,7 @@ mod tests {
                     f.push(write(0xc40c, 0xe100, 0x20, From::Rom(0xc40b)));
                     f.push(write(0xc412, 0xe010, 8, From::Rom(0xc411)));
                 } else {
-                    f.push(write(0xc420, 0xe010, (18 - n) as u8, From::Add(-1)));
+                    f.push(write(0xc420, 0xe010, (18 - n as i64) as u8, From::Add(-1)));
                     f.push(call(0xc425, 0x0300));
                     // A routine it calls writes a field: not the scene's.
                     f.push(write(0x0302, 0xe101, 1, From::Unknown));
