@@ -1407,6 +1407,22 @@ mod tests {
         held.lock().unwrap();
         old.push(paged.clone());
 
+        // Another test that starts a process while a call here holds a
+        // profile's lock gives the child a copy of it until the child execs,
+        // so a call can find its own lock held a moment after the last
+        // call let it go (one run in three of the whole suite). Each call
+        // waits until no one else holds the profiles it should clear.
+        let settle = || {
+            for lock in [debug.join(".cargo-lock"), page.join(".cargo-lock")] {
+                for _ in 0..200 {
+                    let f = fs::File::open(&lock).unwrap();
+                    if f.try_lock().is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        };
         // u1 of two builds, and u2 once; u3 has a link that stays.
         let freed = if cfg!(unix) { 2200 } else { 2450 };
         let want = vec![
@@ -1426,6 +1442,7 @@ mod tests {
             busy.join("deps").display()
         )];
         // Listed, and nothing removed.
+        settle();
         assert_eq!(old_objects(&co, false), (want.clone(), skip.clone()));
         assert!(old.iter().chain(&kept).all(|p| p.is_file()));
         assert_eq!(
@@ -1437,6 +1454,7 @@ mod tests {
             )
         );
         // Removed, and nothing more to remove.
+        settle();
         assert_eq!(old_objects(&co, true), (want, skip.clone()));
         for p in &old {
             assert!(!p.exists(), "{}", p.display());
@@ -1444,9 +1462,11 @@ mod tests {
         for p in &kept {
             assert!(p.is_file(), "{}", p.display());
         }
+        settle();
         assert_eq!(old_objects(&co, true), (Vec::new(), skip));
         // The build over, its old set goes too.
         drop(held);
+        settle();
         let (gone, skipped) = old_objects(&co, true);
         assert_eq!((gone.len(), gone[0].bytes), (1, 10));
         assert!(skipped.is_empty(), "{skipped:?}");
