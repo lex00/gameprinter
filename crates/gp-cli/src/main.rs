@@ -30,6 +30,7 @@ mod chrome;
 mod chunks;
 mod claims;
 mod cli_doc;
+mod cli_reach;
 mod cli_tree;
 mod clip;
 mod clip_check;

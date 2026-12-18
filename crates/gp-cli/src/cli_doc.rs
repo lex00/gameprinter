@@ -171,6 +171,20 @@ fn render_of(cli: &clap::Command) -> Result<String> {
         };
         rows(c, &format!("gp {name}"), set);
     }
+    // Every command says what reaches it (issue 204).
+    let mut unreached = Vec::new();
+    walk(cli, "", &mut |w, c, leaf| {
+        if !w.is_empty() && crate::cli_tree::runnable(c, leaf) && crate::cli_reach::of(w).is_empty()
+        {
+            unreached.push(w.to_owned());
+        }
+    });
+    if !unreached.is_empty() {
+        bail!(
+            "commands with no row in crates/gp-cli/src/cli_reach.rs REACH (say what reaches each): {}",
+            unreached.join(", ")
+        );
+    }
     if !unplaced.is_empty() {
         bail!(
             "commands in neither set: {} (put each in PUBLIC or LAB in crates/gp-cli/src/cli_doc.rs)",

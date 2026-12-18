@@ -106,7 +106,7 @@ fn own_args(cmd: &clap::Command) -> Vec<&clap::Arg> {
 
 /// Whether a command runs by itself: a leaf, or one whose subcommand is
 /// optional and that takes arguments of its own (`gp bench FILES`).
-fn runnable(cmd: &clap::Command, leaf: bool) -> bool {
+pub(crate) fn runnable(cmd: &clap::Command, leaf: bool) -> bool {
     leaf || (!cmd.is_subcommand_required_set() && !own_args(cmd).is_empty())
 }
 
@@ -151,6 +151,8 @@ pub(crate) fn tree(cli: &clap::Command) -> Value {
                 "args": own_args(c).into_iter().map(arg_json).collect::<Vec<_>>(),
                 // gp mcp speaks JSON-RPC on stdout, so it takes no --json.
                 "json": w != "mcp",
+                // What reaches it (crate::cli_reach, issue 204).
+                "reach": crate::cli_reach::of(w),
             }));
         }
     });
