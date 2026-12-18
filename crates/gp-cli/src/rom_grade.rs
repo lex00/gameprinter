@@ -637,11 +637,12 @@ pub(crate) fn run_romset(set: &gp_arcade::Romset, paths: &Paths) -> Result<Ran> 
     let mut changed: BTreeSet<u32> = BTreeSet::new();
     let mut frames = 0u64;
     for c in &clips {
-        let mut t = gp_arcade::Mcr::power_on(set);
+        let mut t = gp_arcade::board::power_on(set);
         let mut w = gp_arcade::levels::Watcher::new(false);
-        let ram =
-            |t: &gp_arcade::Mcr| -> Vec<u8> { (RAM_BASE..RAM_END).map(|a| t.peek(a)).collect() };
-        let mut before = ram(&t);
+        let ram = |t: &dyn gp_arcade::Board| -> Vec<u8> {
+            (RAM_BASE..RAM_END).map(|a| t.peek(a)).collect()
+        };
+        let mut before = ram(&*t);
         for f in &c.inputs {
             let bits = f.buttons_word();
             if bits > 0xff || f.reset {
@@ -650,8 +651,8 @@ pub(crate) fn run_romset(set: &gp_arcade::Romset, paths: &Paths) -> Result<Ran> 
                     c.id
                 );
             }
-            w.step_quiet(&mut t, gp_arcade::Controls::from_bits(bits));
-            let now = ram(&t);
+            w.step_quiet(&mut *t, gp_arcade::Controls::from_bits(bits));
+            let now = ram(&*t);
             for (k, (x, y)) in before.iter().zip(&now).enumerate() {
                 if x != y {
                     changed.insert(u32::from(RAM_BASE) + k as u32);

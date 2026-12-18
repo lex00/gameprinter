@@ -6,7 +6,9 @@
 //! game's roms.toml, as `[[source.chip]]` rows under the arcade
 //! `[[source]]` (docs/sources.md, "Arcade chips"), and comes in through
 //! [`add_roms_toml`] or [`add_games_dir`], or from the games checkout
-//! `$GP_GAMES_DIR` names ([`known`]). With none, every zip is refused with
+//! `$GP_GAMES_DIR` names ([`known`]), or from MAME's own list, a
+//! `mame -listxml` output `$GP_MAME_LIST` names ([`crate::mamelist`]):
+//! each set there a board of gp's runs. With none, every zip is refused with
 //! [`NO_SETS`]. The SSIO board's PROM comes from MAME's
 //! src/mame/midway/midway.cpp, `ROM_START( midway_ssio )`:
 //! license:BSD-3-Clause, copyright-holders:Aaron Giles.
@@ -124,14 +126,26 @@ pub const GAMES_DIR_ENV: &str = "GP_GAMES_DIR";
 
 fn from_env() {
     FROM_ENV.call_once(|| {
-        let Some(dir) = std::env::var_os(GAMES_DIR_ENV).filter(|v| !v.is_empty()) else {
-            return;
-        };
-        match games_dir_sets(Path::new(&dir)) {
-            Ok(sets) => {
-                insert(sets);
+        if let Some(dir) = std::env::var_os(GAMES_DIR_ENV).filter(|v| !v.is_empty()) {
+            match games_dir_sets(Path::new(&dir)) {
+                Ok(sets) => {
+                    insert(sets);
+                }
+                Err(e) => eprintln!("gp-arcade: ${GAMES_DIR_ENV}: {e}"),
             }
-            Err(e) => eprintln!("gp-arcade: ${GAMES_DIR_ENV}: {e}"),
+        }
+        // MAME's own list, when the person has one: every set a board of
+        // gp's runs (crate::mamelist).
+        match crate::mamelist::from_env() {
+            Some(Ok(sets)) => {
+                insert(
+                    sets.iter()
+                        .filter_map(crate::mamelist::MameSet::set_info)
+                        .collect(),
+                );
+            }
+            Some(Err(e)) => eprintln!("gp-arcade: {e}"),
+            None => {}
         }
     });
 }
@@ -148,7 +162,7 @@ pub fn set(name: &str) -> Option<&'static SetInfo> {
 }
 
 /// What to say when no set is known: where the sets come from.
-pub const NO_SETS: &str = "no arcade romset is known: the chip lists come from a game's roms.toml ([[source.chip]] rows); point --games or $GP_GAMES_DIR at a games checkout, or work in the game's folder";
+pub const NO_SETS: &str = "no arcade romset is known: the chip lists come from a game's roms.toml ([[source.chip]] rows); point --games or $GP_GAMES_DIR at a games checkout, or work in the game's folder, or point $GP_MAME_LIST at a `mame -listxml` output";
 
 /// Adds sets to those known, each once (by name and identity). Returns how
 /// many were new.

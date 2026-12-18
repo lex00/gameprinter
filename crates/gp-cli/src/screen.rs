@@ -340,7 +340,7 @@ impl Shows for crate::original::OriginalRuntime {
 
 /// An arcade original's frame: its picture, from its pens and the
 /// palette they were drawn with.
-pub(crate) fn arcade_frame(t: &gp_arcade::Mcr) -> Frame {
+pub(crate) fn arcade_frame(t: &dyn gp_arcade::Board) -> Frame {
     let (pens, palette) = t.pens();
     let rgb: Vec<[u8; 3]> = palette
         .iter()

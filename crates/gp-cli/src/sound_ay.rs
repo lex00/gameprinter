@@ -563,12 +563,12 @@ mod tests {
 
     /// On a made-up set whose sound program writes the AYs: the log made
     /// from the event stream holds the same register writes, frame by
-    /// frame, as milestone 3's AY write list (Mcr::ay_writes, held to
+    /// frame, as milestone 3's AY write list (Board::ay_writes, held to
     /// MAME's).
     #[test]
     fn the_events_give_milestone_3s_writes() {
         let set = gp_arcade::testrom::sounding();
-        let mut t = gp_arcade::Mcr::power_on(&set);
+        let mut t = gp_arcade::board::power_on(&set);
         t.set_events(true);
         let mut latch = [None::<u8>; 2];
         let (mut checked, mut writes) = (0, 0);

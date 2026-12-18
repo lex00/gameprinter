@@ -330,7 +330,7 @@ pub(crate) fn play(
     max: usize,
 ) -> Compared {
     let frames = cap.rows.len().min(log.frames.len() + 1);
-    let mut t = gp_arcade::Mcr::power_on(set);
+    let mut t = gp_arcade::board::power_on(set);
     let mut c = Compared {
         frames,
         differ: 0,
@@ -345,7 +345,7 @@ pub(crate) fn play(
         if n > 0 {
             t.step(log.controls(n));
         }
-        let d = compare(&t, cap, n);
+        let d = compare(&*t, cap, n);
         if d.is_empty() {
             continue;
         }

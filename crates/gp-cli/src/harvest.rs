@@ -1151,7 +1151,7 @@ fn replay_arcade(
     known: &BTreeSet<u16>,
 ) -> Result<Replay> {
     let set = gp_arcade::Romset::from_zip(rom)?;
-    let mut t = gp_arcade::Mcr::power_on(&set);
+    let mut t = gp_arcade::board::power_on(&set);
     let n = log.frames.len();
     let mut out = Replay {
         ram: Vec::with_capacity(n),
@@ -1171,13 +1171,13 @@ fn replay_arcade(
                 i + 1
             );
         }
-        let trace = crate::covered::frame_trace(&mut t, gp_arcade::Controls::from_bits(bits));
+        let trace = crate::covered::frame_trace(&mut *t, gp_arcade::Controls::from_bits(bits));
         let entered: Vec<u32> = crate::arcade_stage0::entries(&trace, known)
             .into_iter()
             .map(u32::from)
             .collect();
         let mut this_frame: BTreeSet<u16> = BTreeSet::new();
-        let main: Vec<&gp_arcade::mcr::Trace> = trace
+        let main: Vec<&gp_arcade::board::Trace> = trace
             .iter()
             .filter(|e| e.cpu == 0 && e.interrupt.is_none())
             .collect();

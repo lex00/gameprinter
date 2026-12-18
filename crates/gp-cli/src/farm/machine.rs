@@ -127,7 +127,7 @@ pub(crate) fn rom_sha256(bytes: &[u8]) -> Result<String> {
 #[derive(Clone)]
 pub(crate) enum Machine {
     Nes(gp_nes::Nes),
-    Arcade(Box<gp_arcade::Mcr>),
+    Arcade(Box<dyn gp_arcade::Board>),
 }
 
 impl Machine {
@@ -141,7 +141,7 @@ impl Machine {
             }
             crate::original::Platform::Arcade => {
                 let set = gp_arcade::Romset::from_zip(bytes).map_err(|e| anyhow!("{e}"))?;
-                Machine::Arcade(Box::new(gp_arcade::Mcr::power_on(&set)))
+                Machine::Arcade(gp_arcade::board::power_on(&set))
             }
         })
     }
@@ -186,7 +186,7 @@ impl Machine {
     pub(crate) fn wram(&self) -> &[u8] {
         match self {
             Machine::Nes(n) => &n.wram()[..0x800],
-            Machine::Arcade(t) => &t.board.nvram[..],
+            Machine::Arcade(t) => t.work_ram(),
         }
     }
 
@@ -221,7 +221,7 @@ impl Machine {
     pub(crate) fn boxes(&self) -> Vec<[i32; 4]> {
         match self {
             Machine::Nes(n) => m::sprite_boxes(&n.oam(), if n.tall_sprites() { 16 } else { 8 }),
-            Machine::Arcade(t) => m::arcade_boxes(&t.board.spriteram),
+            Machine::Arcade(t) => m::arcade_boxes(t.sprite_ram()),
         }
     }
 
@@ -236,7 +236,7 @@ impl Machine {
                 .filter(|e| e[0] < 0xEF)
                 .map(|e| [i64::from(e[3]), i64::from(e[0]) + 1, 8, 8])
                 .collect(),
-            Machine::Arcade(t) => gp_arcade::video::sprite_list(&t.board.spriteram)
+            Machine::Arcade(t) => gp_arcade::video::sprite_list(t.sprite_ram())
                 .iter()
                 .map(|s| [i64::from(s.x), i64::from(s.y), 16, 16])
                 .collect(),

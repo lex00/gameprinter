@@ -30,9 +30,9 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
+use gp_arcade::board::{Access, AccessKind, Trace};
 use gp_arcade::dasm::{self, Addr, Alu, Flow, Insn, Op, Ptr, reg};
-use gp_arcade::mcr::{Access, AccessKind, Trace};
-use gp_arcade::{Controls, Mcr, Romset};
+use gp_arcade::{Board, Controls, Romset};
 use gp_evidence::input_log::InputFrame;
 
 use crate::draws_find::{ByteStats, Found, Kind, Register, Site};
@@ -67,7 +67,7 @@ struct Step<'a> {
 /// Runs one frame with the trace and access log on, and gives the main
 /// CPU's instructions in order, each with its accesses, and interrupts as
 /// entries of their own (`insn` unread).
-pub(crate) fn frame(t: &mut Mcr, c: Controls) -> (Vec<Trace>, Vec<Access>) {
+pub(crate) fn frame(t: &mut dyn Board, c: Controls) -> (Vec<Trace>, Vec<Access>) {
     t.set_trace(true);
     t.set_accesses(true);
     t.step(c);
@@ -242,7 +242,7 @@ impl Scan {
         self.calls.after(s);
     }
 
-    fn frame_end(&mut self, t: &Mcr) {
+    fn frame_end(&mut self, t: &dyn Board) {
         for (a, b) in self.bytes.iter_mut().enumerate() {
             let v = t.peek(RAM + a as u16);
             b.seen[usize::from(v >> 6)] |= 1 << (v & 63);
@@ -693,7 +693,7 @@ impl Readers {
 /// random registers, once to follow their reads. Frames up to `from` run
 /// unwatched.
 pub(crate) fn find(set: &Romset, inputs: &[InputFrame], from: u64) -> Result<Found> {
-    let mut t = Mcr::power_on(set);
+    let mut t = gp_arcade::board::power_on(set);
     let mut scan = Scan {
         bytes: vec![ByteStats::default(); RAM_LEN],
         calls: Calls::default(),
@@ -707,7 +707,7 @@ pub(crate) fn find(set: &Romset, inputs: &[InputFrame], from: u64) -> Result<Fou
             t.step(controls(input));
             continue;
         }
-        let (trace, accesses) = frame(&mut t, controls(input));
+        let (trace, accesses) = frame(&mut *t, controls(input));
         for s in steps(&trace, &accesses) {
             if s.e.interrupt.is_some() {
                 scan.calls.interrupt(s.e.pc);
@@ -715,19 +715,19 @@ pub(crate) fn find(set: &Romset, inputs: &[InputFrame], from: u64) -> Result<Fou
                 scan.instruction(&s);
             }
         }
-        scan.frame_end(&t);
+        scan.frame_end(&*t);
     }
     let registers = scan.registers();
     let mut sites = Vec::new();
     if !registers.is_empty() {
-        let mut t = Mcr::power_on(set);
+        let mut t = gp_arcade::board::power_on(set);
         let mut readers = Readers::new(&registers);
         for (n, input) in inputs.iter().enumerate() {
             if (n as u64) < from {
                 t.step(controls(input));
                 continue;
             }
-            let (trace, accesses) = frame(&mut t, controls(input));
+            let (trace, accesses) = frame(&mut *t, controls(input));
             for s in steps(&trace, &accesses) {
                 if s.e.interrupt.is_some() {
                     readers.interrupt(s.e.pc);

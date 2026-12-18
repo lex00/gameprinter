@@ -1409,9 +1409,9 @@ fn nes_frame(
 fn arcade_frame(rom: &[u8], log: &gp_evidence::InputLog, of: u64) -> Result<OrigFrame> {
     use gp_arcade::video;
     let set = gp_arcade::Romset::from_zip(rom)?;
-    let mut t = gp_arcade::Mcr::power_on(&set);
+    let mut t = gp_arcade::board::power_on(&set);
     let mut before: Option<(Vec<u8>, Vec<u8>)> = None;
-    let ram_of = |t: &gp_arcade::Mcr| -> (Vec<u8>, Vec<u8>) {
+    let ram_of = |t: &dyn gp_arcade::Board| -> (Vec<u8>, Vec<u8>) {
         (
             (0xE800..0xEA00u16).map(|a| t.peek(a)).collect(),
             (0xF000..0xF800u16).map(|a| t.peek(a)).collect(),
@@ -1419,12 +1419,12 @@ fn arcade_frame(rom: &[u8], log: &gp_evidence::InputLog, of: u64) -> Result<Orig
     };
     for (k, f) in log.frames.iter().enumerate().take(of as usize) {
         if k + 1 == of as usize {
-            before = Some(ram_of(&t));
+            before = Some(ram_of(&*t));
         }
         t.step(gp_arcade::Controls::from_bits(f.buttons_word() & 0xff));
     }
     let mem: Vec<u8> = (0..=0xFFFFu16).map(|a| t.peek(a)).collect();
-    let after = ram_of(&t);
+    let after = ram_of(&*t);
     let drawn = t.pens().0.to_vec();
     let gfx = video::Gfx::decode(&set.gfx1, &set.gfx2);
     let draws = |(sprites, tiles): &(Vec<u8>, Vec<u8>)| {

@@ -14,7 +14,7 @@
 //!   a call there can have the CTC's handler in the middle); that
 //!   handler's accesses aren't the call's either.
 //! - The frame's handler is the first interrupt the main CPU takes in the
-//!   frame (the CTC's, [`gp_arcade::mcr::Trace::interrupt`]), from its
+//!   frame (the CTC's, [`gp_arcade::board::Trace::interrupt`]), from its
 //!   acknowledge to the first instruction after it whose stack pointer is
 //!   back above the return address the interrupt pushed. The board raises
 //!   it near the frame's start, so a handler may end in the next frame,
@@ -39,10 +39,10 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
+use gp_arcade::board::{Access, AccessKind, Trace};
 use gp_arcade::dasm::{self, Addr, Flow};
-use gp_arcade::mcr::{Access, AccessKind, Trace};
 use gp_arcade::z80::{Z80, Z80Bus};
-use gp_arcade::{Controls, Mcr, Romset};
+use gp_arcade::{Board, Controls, Romset};
 use gp_evidence::{Hash, InputLog};
 use serde_json::json;
 
@@ -112,9 +112,9 @@ fn frames(
     set: &Romset,
     log: &InputLog,
     (from, to): (u64, u64),
-    each: &mut dyn FnMut(&Frame, &Mcr) -> Result<()>,
+    each: &mut dyn FnMut(&Frame, &dyn Board) -> Result<()>,
 ) -> Result<()> {
-    let mut t = Mcr::power_on(set);
+    let mut t = gp_arcade::board::power_on(set);
     for (i, fr) in log.frames.iter().enumerate().take(to as usize) {
         let n = i as u64 + 1;
         let c = controls(fr).with_context(|| format!("frame {n}"))?;
@@ -122,8 +122,11 @@ fn frames(
             t.step(c);
             continue;
         }
-        let start = Box::new(Flat::of(&t));
-        let main = t.main.clone();
+        let start = Box::new(Flat::of(&*t));
+        let main = t
+            .z80(0)
+            .context("the board's main CPU isn't a Z80")?
+            .clone();
         t.set_trace(true);
         t.set_accesses(true);
         t.step(c);
@@ -161,7 +164,7 @@ fn frames(
             start,
             main,
         };
-        each(&f, &t)?;
+        each(&f, &*t)?;
     }
     Ok(())
 }
@@ -213,7 +216,7 @@ fn fold(a: u16) -> Option<usize> {
 }
 
 impl Flat {
-    fn of(t: &Mcr) -> Self {
+    fn of(t: &dyn Board) -> Self {
         let mut mem = vec![0xff; 0x1_0000];
         for (a, b) in mem.iter_mut().enumerate() {
             if fold(a as u16) == Some(a) {

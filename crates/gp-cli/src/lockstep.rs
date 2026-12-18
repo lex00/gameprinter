@@ -287,7 +287,7 @@ pub(crate) fn record_draws(
     }
     if crate::original::Platform::of_file(rom) == crate::original::Platform::Arcade {
         let set = gp_arcade::Romset::from_zip(rom)?;
-        return record_draws_arcade(gp_arcade::Mcr::power_on(&set), mapping, inputs, from);
+        return record_draws_arcade(gp_arcade::board::power_on(&set), mapping, inputs, from);
     }
     let nes = gp_nes::Nes::power_on(rom, PowerOn::default()).map_err(anyhow::Error::msg)?;
     record_draws_on(nes, mapping, inputs, from)
@@ -303,7 +303,7 @@ pub(crate) fn record_draws_saved(
 ) -> Result<gp_sim::DrawScript> {
     if crate::original::Platform::of_file(rom) == crate::original::Platform::Arcade {
         let set = gp_arcade::Romset::from_zip(rom)?;
-        let mut t = gp_arcade::Mcr::power_on(&set);
+        let mut t = gp_arcade::board::power_on(&set);
         t.restore(&saved.snap).map_err(anyhow::Error::msg)?;
         return record_draws_arcade(t, mapping, inputs, from);
     }
@@ -319,7 +319,7 @@ pub(crate) fn record_draws_saved(
 /// instruction reads. A draw is in the frame it completes in. Frames are
 /// counted on from the machine's own count.
 pub(crate) fn record_draws_arcade(
-    mut t: gp_arcade::Mcr,
+    mut t: Box<dyn gp_arcade::Board>,
     mapping: &Mapping,
     inputs: &[gp_evidence::input_log::InputFrame],
     from: u64,
@@ -338,7 +338,7 @@ pub(crate) fn record_draws_arcade(
         ..gp_sim::DrawScript::default()
     };
     let mut rec =
-        gp_arcade::draws::Recorder::new(arcade_sites(mapping), &t).map_err(anyhow::Error::msg)?;
+        gp_arcade::draws::Recorder::new(arcade_sites(mapping), &*t).map_err(anyhow::Error::msg)?;
     for (i, input) in inputs.iter().enumerate() {
         let frame = first + i as u64 + 1;
         let bits = input.buttons_word();
@@ -350,9 +350,9 @@ pub(crate) fn record_draws_arcade(
             t.step(c);
             continue;
         }
-        rec.arm(&mut t);
+        rec.arm(&mut *t);
         t.step(c);
-        for (site, value) in rec.take(&mut t) {
+        for (site, value) in rec.take(&mut *t) {
             script
                 .draws
                 .push(gp_sim::draws::Draw { frame, site, value });
@@ -362,7 +362,7 @@ pub(crate) fn record_draws_arcade(
 }
 
 /// Where a forced draw at each of an arcade mapping's sites lands
-/// ([`gp_arcade::mcr::Force`]): the instruction after the site's `call` of
+/// ([`gp_arcade::board::Force`]): the instruction after the site's `call` of
 /// the random routine (the site's own address when it is that instruction,
 /// as [`record_draws_arcade`] reads it), or after an `ld a,r` or `ld a,i`
 /// site, where A holds the number the caller tests. A site that reads its
@@ -940,14 +940,14 @@ mod arcade_tests {
         .unwrap();
         let inputs = vec![gp_evidence::input_log::InputFrame::default(); 3];
         let script = crate::lockstep::record_draws_arcade(
-            gp_arcade::Mcr::power_on(&set),
+            gp_arcade::board::power_on(&set),
             &mapping,
             &inputs,
             1,
         )
         .unwrap();
         // What A was at 0006 and what 0010 read, from the trace itself.
-        let mut t = gp_arcade::Mcr::power_on(&set);
+        let mut t = gp_arcade::board::power_on(&set);
         t.step(gp_arcade::Controls::default());
         let mut want = Vec::new();
         // A call made before the first frame watched isn't a draw of it.
@@ -1007,13 +1007,13 @@ mod arcade_tests {
         .unwrap();
         let inputs = vec![gp_evidence::input_log::InputFrame::default(); 3];
         let script = crate::lockstep::record_draws_arcade(
-            gp_arcade::Mcr::power_on(&set),
+            gp_arcade::board::power_on(&set),
             &mapping,
             &inputs,
             1,
         )
         .unwrap();
-        let mut t = gp_arcade::Mcr::power_on(&set);
+        let mut t = gp_arcade::board::power_on(&set);
         t.step(gp_arcade::Controls::default());
         let mut want = Vec::new();
         for f in 2..=3 {

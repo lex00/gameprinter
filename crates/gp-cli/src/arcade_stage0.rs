@@ -91,7 +91,7 @@ pub(crate) fn extract(set: &Romset, runs: usize, seed: u64) -> Result<Dataset> {
             roles.frame_end(&ram);
             for a in w.accesses.iter().filter(|a| {
                 a.cpu == 0
-                    && a.kind == gp_arcade::mcr::AccessKind::Read
+                    && a.kind == gp_arcade::board::AccessKind::Read
                     && (RAM_BASE..RAM_END).contains(&a.addr)
             }) {
                 read_by.entry(a.addr).or_default().insert(a.pc);
@@ -384,7 +384,7 @@ pub(crate) fn rom_bytes(set: &Romset) -> Vec<u8> {
 /// The routine entries a frame's main-CPU trace ran, in order, once each:
 /// an instruction a call or restart went to, an interrupt handler's first,
 /// or an address in `known` (a dataset's routines).
-pub(crate) fn entries(trace: &[gp_arcade::mcr::Trace], known: &BTreeSet<u16>) -> Vec<u16> {
+pub(crate) fn entries(trace: &[gp_arcade::board::Trace], known: &BTreeSet<u16>) -> Vec<u16> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     let mut via_call = false;
@@ -455,8 +455,8 @@ mod tests {
         )
         .unwrap();
         // A frame's entries: the reset routine's first, then what it calls.
-        let mut t = gp_arcade::Mcr::power_on(&set);
-        let trace = crate::covered::frame_trace(&mut t, gp_arcade::Controls::default());
+        let mut t = gp_arcade::board::power_on(&set);
+        let trace = crate::covered::frame_trace(&mut *t, gp_arcade::Controls::default());
         assert!(!entries(&trace, &dataset_routines(Some(&d))).is_empty());
     }
 

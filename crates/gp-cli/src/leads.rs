@@ -72,7 +72,7 @@ fn replay_arcade(
 ) -> Result<()> {
     use crate::arcade_stage0::{RAM_BASE, RAM_END};
     let set = gp_arcade::Romset::from_zip(rom)?;
-    let mut t = gp_arcade::Mcr::power_on(&set);
+    let mut t = gp_arcade::board::power_on(&set);
     for (i, f) in log.frames.iter().enumerate() {
         let bits = f.buttons_word();
         anyhow::ensure!(
@@ -99,7 +99,7 @@ fn replay_arcade(
                 .iter()
                 .filter(|a| {
                     a.cpu == 0
-                        && a.kind == gp_arcade::mcr::AccessKind::Write
+                        && a.kind == gp_arcade::board::AccessKind::Write
                         && (RAM_BASE..RAM_END).contains(&a.addr)
                 })
                 .map(|a| a.addr - RAM_BASE),

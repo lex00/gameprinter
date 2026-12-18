@@ -32,7 +32,7 @@ use anyhow::{Context as _, Result, bail};
 use gp_arcade::dasm::{self, Flow, Insn};
 use gp_arcade::levels::{CpuLevels, EdgeKind, Levels, Watcher};
 use gp_arcade::romset::{self, Region};
-use gp_arcade::{Controls, Mcr, Romset};
+use gp_arcade::{Board, Controls, Romset};
 use gp_evidence::input_log::InputFrame;
 use serde_json::{Value, json};
 
@@ -93,7 +93,7 @@ pub(crate) fn insn_at(set: &Romset, cpu: usize, pc: u16) -> Option<Insn> {
 pub(crate) fn run_clips(set: &Romset, clips: &[ClipInput], window: (u64, u64)) -> Result<Levels> {
     let mut levels = Levels::default();
     for clip in clips {
-        let mut t = Mcr::power_on(set);
+        let mut t = gp_arcade::board::power_on(set);
         let mut w = Watcher::new(false);
         for (i, f) in clip.inputs.iter().enumerate() {
             let c = controls(f).with_context(|| format!("clip {}, frame {}", clip.id, i + 1))?;
@@ -101,7 +101,7 @@ pub(crate) fn run_clips(set: &Romset, clips: &[ClipInput], window: (u64, u64)) -
             if frame < window.0 || frame > window.1 {
                 t.step(c);
             } else {
-                w.step_quiet(&mut t, c);
+                w.step_quiet(&mut *t, c);
             }
         }
         merge(&mut levels, w.finish());
@@ -119,13 +119,13 @@ pub(crate) fn run_input(set: &Romset, inputs: &[InputFrame]) -> Result<Levels> {
 pub(crate) fn run_input_with(
     set: &Romset,
     inputs: &[InputFrame],
-    each: &mut dyn FnMut(&gp_arcade::levels::Watched, &Mcr),
+    each: &mut dyn FnMut(&gp_arcade::levels::Watched, &dyn Board),
 ) -> Result<Levels> {
-    let mut t = Mcr::power_on(set);
+    let mut t = gp_arcade::board::power_on(set);
     let mut w = Watcher::new(false);
     for f in inputs {
-        let seen = w.step_quiet(&mut t, controls(f)?);
-        each(&seen, &t);
+        let seen = w.step_quiet(&mut *t, controls(f)?);
+        each(&seen, &*t);
     }
     Ok(w.finish())
 }
@@ -1381,9 +1381,9 @@ pub(crate) fn coverage(set: &Romset, levels: &Levels) -> Value {
 /// index byte's value, found by following its reads through a run, as
 /// tables with their entry size and the entry each value read.
 pub(crate) fn tables(set: &Romset, inputs: &[InputFrame], index: u16) -> Result<(String, Value)> {
+    use gp_arcade::board::AccessKind;
     use gp_arcade::dasm::{Addr, Ptr, reg};
-    use gp_arcade::mcr::AccessKind;
-    let mut t = Mcr::power_on(set);
+    let mut t = gp_arcade::board::power_on(set);
     // (reader pc) -> index value -> addresses read
     let mut reads: BTreeMap<u16, BTreeMap<u8, BTreeSet<u16>>> = BTreeMap::new();
     for f in inputs {

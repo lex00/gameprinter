@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gp_arcade::events::{BoardEvent, Happened};
-use gp_arcade::{Controls, Mcr, Romset};
+use gp_arcade::{Board, Controls, Romset};
 use gp_evidence::chunk;
 use gp_evidence::events::{self, Event, EventKind, Geometry};
 use gp_evidence::frame_hashes::{self, FrameHash};
@@ -55,14 +55,14 @@ fn stored(frame: u64, e: &BoardEvent) -> Event {
     }
 }
 
-fn frame_hash(t: &Mcr) -> FrameHash {
+fn frame_hash(t: &dyn Board) -> FrameHash {
     FrameHash {
         state: Hash::of(&t.recorded_state()),
         ram: Hash::of(&t.ram_record()),
     }
 }
 
-fn compare(t: &Mcr, hashes: &[FrameHash], frame: u64) -> Option<DivergenceKind> {
+fn compare(t: &dyn Board, hashes: &[FrameHash], frame: u64) -> Option<DivergenceKind> {
     let want = hashes[frame as usize];
     let have = frame_hash(t);
     if have.ram != want.ram {
@@ -132,13 +132,13 @@ fn replay(
     set: &Romset,
 ) -> Result<(u64, Option<Divergence>), String> {
     let (input, hashes) = load(store, m)?;
-    let mut t = Mcr::power_on(set);
+    let mut t = gp_arcade::board::power_on(set);
     let recorded = match &m.events {
         Some(_) => Some(events_by_frame(store, m)?),
         None => None,
     };
     t.set_events(recorded.is_some());
-    if let Some(what) = compare(&t, &hashes, 0) {
+    if let Some(what) = compare(&*t, &hashes, 0) {
         return Ok((0, Some(Divergence { frame: 0, what })));
     }
     let mut checked = 0;
@@ -147,7 +147,7 @@ fn replay(
         checked += 1;
         let frame = f + 1;
         let happened: Vec<Event> = t.take_events().iter().map(|e| stored(frame, e)).collect();
-        let what = compare(&t, &hashes, frame).or_else(|| {
+        let what = compare(&*t, &hashes, frame).or_else(|| {
             recorded
                 .as_ref()
                 .is_some_and(|by| by[frame as usize] != happened)
@@ -166,13 +166,13 @@ fn verify_checkpoints(
     set: &Romset,
 ) -> Result<Option<Divergence>, String> {
     let (_, hashes) = load(store, m)?;
-    let mut t = Mcr::power_on(set);
+    let mut t = gp_arcade::board::power_on(set);
     for cp in &m.checkpoints {
         let snap = store.get(&cp.snapshot).map_err(|e| e.to_string())?;
         let what = if t.restore(&snap).is_err() || t.snapshot() != snap {
             Some(DivergenceKind::Snapshot)
         } else {
-            compare(&t, &hashes, cp.frame)
+            compare(&*t, &hashes, cp.frame)
         };
         if let Some(what) = what {
             return Ok(Some(Divergence {

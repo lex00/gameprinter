@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::joystick::FourWay;
-use crate::mcr::{Controls, Mcr, RAM_RECORD};
+use crate::mcr::{Controls, RAM_RECORD};
 
 /// The oracle's input log: one entry per frame from frame 1, as bits in
 /// the order of its `columns` line: CSRLDUT for the MCR board, or CSRLDUTX with
@@ -295,7 +295,7 @@ impl FrameDiff {
 }
 
 /// Compares our machine, at the end of frame `n`, with the capture's.
-pub fn compare(t: &Mcr, cap: &Capture, n: usize) -> FrameDiff {
+pub fn compare(t: &dyn crate::Board, cap: &Capture, n: usize) -> FrameDiff {
     let ours = t.ram_record();
     let theirs = cap.ram(n);
     let ram = ours

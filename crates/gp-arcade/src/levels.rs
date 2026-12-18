@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use crate::dasm::{self, Flow};
 use crate::events::BoardEvent;
 use crate::mcr::{AccessKind, Trace};
-use crate::{Controls, Mcr};
+use crate::{Board, Controls};
 
 /// How control went from one instruction to another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -227,7 +227,7 @@ impl Watcher {
 
     /// Runs one frame of `t` with `controls`, watched. Returns the frame's
     /// trace and accesses for a caller that wants them too.
-    pub fn step(&mut self, t: &mut Mcr, controls: Controls) -> Watched {
+    pub fn step(&mut self, t: &mut dyn Board, controls: Controls) -> Watched {
         let w = self.step_quiet(t, controls);
         for c in 0..2 {
             self.levels.cpus[c] = self.dense[c].levels();
@@ -238,7 +238,7 @@ impl Watcher {
     /// [`Watcher::step`] without bringing [`Watcher::levels`]'s per-CPU
     /// levels up to date: for a long run, call [`Watcher::finish`] at its
     /// end.
-    pub fn step_quiet(&mut self, t: &mut Mcr, controls: Controls) -> Watched {
+    pub fn step_quiet(&mut self, t: &mut dyn Board, controls: Controls) -> Watched {
         t.set_trace(true);
         t.set_accesses(true);
         t.set_events(true);
@@ -392,8 +392,8 @@ mod tests {
     #[test]
     fn the_busy_program_has_its_levels() {
         let set = crate::testrom::busy();
-        let mut plain = Mcr::power_on(&set);
-        let mut t = Mcr::power_on(&set);
+        let mut plain = crate::Mcr::power_on(&set);
+        let mut t = crate::Mcr::power_on(&set);
         let mut w = Watcher::new(true);
         for i in 0..6 {
             let c = Controls {

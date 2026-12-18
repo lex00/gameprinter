@@ -17,9 +17,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result, bail};
-use gp_arcade::Mcr;
+use gp_arcade::board::AccessKind;
 use gp_arcade::dasm::{self, Flow};
-use gp_arcade::mcr::AccessKind;
 use gp_evidence::Paths;
 use gp_gaps::{CellChange, Code, Ent, FrameFacts, LatchWrite, Object, RamWrite, Run};
 use gp_runtime::select::Condition;
@@ -177,7 +176,7 @@ pub(crate) fn build(args: &GapsArgs, t: &Template, paths: &Paths, opened: Opened
     if let Some(set) = &set {
         run.prg = set.maincpu[..0xe000].to_vec();
         // The routines: the code map of a watched run of these frames.
-        let mut t0 = Mcr::power_on(set);
+        let mut t0 = gp_arcade::board::power_on(set);
         let mut w = gp_arcade::levels::Watcher::new(false);
         let mut kept = Vec::new();
         for (i, f) in log.frames.iter().enumerate().take((range.end - 1) as usize) {
@@ -186,7 +185,7 @@ pub(crate) fn build(args: &GapsArgs, t: &Template, paths: &Paths, opened: Opened
             if frame < range.start {
                 t0.step(c);
             } else {
-                kept.push((frame, w.step_quiet(&mut t0, c)));
+                kept.push((frame, w.step_quiet(&mut *t0, c)));
             }
         }
         run.known.stack = gp_gaps::Stack::of_sp(

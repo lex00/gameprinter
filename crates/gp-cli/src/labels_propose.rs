@@ -27,9 +27,9 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
+use gp_arcade::board::AccessKind;
 use gp_arcade::levels::{EdgeKind, Watcher};
-use gp_arcade::mcr::AccessKind;
-use gp_arcade::{Controls, Mcr, Romset};
+use gp_arcade::{Controls, Romset};
 use gp_evidence::input_log::InputFrame;
 use serde_json::{Value, json};
 
@@ -100,7 +100,7 @@ pub(crate) fn propose(
     inputs: &[InputFrame],
     names: &BTreeMap<u16, String>,
 ) -> Result<(String, Value)> {
-    let mut t = Mcr::power_on(set);
+    let mut t = gp_arcade::board::power_on(set);
     let mut w = Watcher::new(false);
     // By RAM address: writers and readers by PC; and each byte's frames
     // changed and frames up by one.
@@ -115,7 +115,7 @@ pub(crate) fn propose(
         if bits > 0xff || f.reset {
             bail!("an arcade input frame holds bits 0 to 7 and no reset; this one holds {bits:#x}");
         }
-        let watched = w.step_quiet(&mut t, Controls::from_bits(bits));
+        let watched = w.step_quiet(&mut *t, Controls::from_bits(bits));
         for a in watched.accesses.iter().filter(|a| a.cpu == 0) {
             match a.kind {
                 AccessKind::Write if RAM.contains(&a.addr) => {

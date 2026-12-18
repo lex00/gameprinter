@@ -23,9 +23,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, bail};
+use gp_arcade::board::{Access, AccessKind, Trace};
 use gp_arcade::dasm::{self, Flow, Insn, reg};
-use gp_arcade::mcr::{Access, AccessKind, Trace};
-use gp_arcade::{Controls, Mcr, Romset};
+use gp_arcade::{Board, Controls, Romset};
 use gp_evidence::input_log::InputFrame;
 use serde_json::{Value, json};
 
@@ -45,7 +45,7 @@ pub(crate) struct Ran {
     pub(crate) accesses: Vec<Vec<Access>>,
 }
 
-pub(crate) fn run_frame(t: &mut Mcr, c: Controls) -> Ran {
+pub(crate) fn run_frame(t: &mut dyn Board, c: Controls) -> Ran {
     let (trace, acc) = crate::draws_find_z80::frame(t, c);
     let mut accesses = Vec::with_capacity(trace.len());
     let mut j = 0;
@@ -317,13 +317,13 @@ pub(crate) fn inputs(
             inputs.len() - start
         );
     }
-    let mut t = Mcr::power_on(set);
+    let mut t = gp_arcade::board::power_on(set);
     for f in &inputs[..start] {
         t.step(controls(f));
     }
     let mut last: Vec<Option<(u64, Value)>> = vec![None; addrs.len()];
     for (n, input) in inputs.iter().enumerate().take(of as usize).skip(start) {
-        let ran = run_frame(&mut t, controls(input));
+        let ran = run_frame(&mut *t, controls(input));
         let f = n as u64 + 1;
         for (k, &a) in addrs.iter().enumerate() {
             if let Some(v) = slice(&ran, a, names) {

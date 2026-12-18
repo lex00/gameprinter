@@ -40,6 +40,11 @@
 //! # let _ = (ram, t.picture_hash(), t.state_hash());
 //! ```
 //!
+//! The tools outside the emulator see a board through the [`Board`]
+//! trait ([`board`]), powered on by [`board::power_on`], so a second
+//! board is a second case of it; [`mamelist`] reads MAME's own list to
+//! know a set and the board it needs.
+//!
 //! [`Mcr`] has what gp_runtime::Runtime needs, in the shape gp-nes's
 //! `Nes` gives it to `NesRuntime`: `step` runs one frame (one 30 Hz video
 //! frame, ending where MAME's does, at the start of VBLANK) with a frame's
@@ -62,6 +67,7 @@
 //! them. The MCR board itself is one module, `mcr`.
 
 pub mod attotime;
+pub mod board;
 pub mod canonical;
 pub mod checks;
 pub mod cpm;
@@ -74,6 +80,7 @@ pub mod inp;
 pub mod irq;
 pub mod joystick;
 pub mod levels;
+pub mod mamelist;
 pub mod mcr;
 pub mod oracle;
 pub mod protocol;
@@ -87,6 +94,7 @@ pub mod testrom;
 pub mod video;
 pub mod z80;
 
+pub use board::Board;
 pub use joystick::FourWay;
 pub use mcr::{Controls, Mcr};
 

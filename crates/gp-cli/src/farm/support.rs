@@ -152,7 +152,7 @@ fn arcade_frames(rom: &[u8], clip: &crate::reach::ClipInput) -> Result<gp_track:
         let super::machine::Machine::Arcade(t) = &mc else {
             bail!("an arcade romset runs on the board")
         };
-        let list = crate::track::arcade_sprites(&t.board.spriteram);
+        let list = crate::track::arcade_sprites(t.sprite_ram());
         let mut table = vec![0xFFu8; 256];
         for (k, s) in list.iter().take(64).enumerate() {
             table[k * 4] = s.y.clamp(0, 0xEE) as u8;

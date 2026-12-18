@@ -501,7 +501,7 @@ enum Kind {
     Other,
 }
 
-fn kind_of(e: &gp_arcade::mcr::Trace) -> Kind {
+fn kind_of(e: &gp_arcade::board::Trace) -> Kind {
     use gp_arcade::dasm::{self, Alu, Op};
     let i = dasm::decode(&e.bytes, e.pc);
     if i.flow.conditional() {
@@ -538,7 +538,7 @@ fn kind_of(e: &gp_arcade::mcr::Trace) -> Kind {
 }
 
 /// An eight-bit register's value before `e` ran.
-fn z80_reg(e: &gp_arcade::mcr::Trace, r: u32) -> u8 {
+fn z80_reg(e: &gp_arcade::board::Trace, r: u32) -> u8 {
     use gp_arcade::dasm::reg;
     let w = match r {
         reg::A => return (e.af >> 8) as u8,
@@ -571,12 +571,12 @@ impl Z80Flips {
     fn frame(&mut self, w: &gp_arcade::levels::Watched, out: &mut BTreeMap<Va, u16>) {
         for c in 0..2u8 {
             let cu = usize::from(c);
-            let trace: Vec<&gp_arcade::mcr::Trace> =
+            let trace: Vec<&gp_arcade::board::Trace> =
                 w.trace.iter().filter(|e| e.cpu == c).collect();
-            let acc: Vec<&gp_arcade::mcr::Access> = w
+            let acc: Vec<&gp_arcade::board::Access> = w
                 .accesses
                 .iter()
-                .filter(|a| a.cpu == c && a.kind == gp_arcade::mcr::AccessKind::Read)
+                .filter(|a| a.cpu == c && a.kind == gp_arcade::board::AccessKind::Read)
                 .collect();
             let mut j = 0;
             for (i, e) in trace.iter().enumerate() {
@@ -951,7 +951,7 @@ fn count_arcade(
         |_, _, &k| -> std::result::Result<Vec<ArcadeSeg>, String> {
             let (_, first, last, i) = &runs[k];
             let c = &inputs[*i];
-            let mut t = gp_arcade::Mcr::power_on(set);
+            let mut t = gp_arcade::board::power_on(set);
             let mut by: BTreeMap<u8, Watcher> = BTreeMap::new();
             let mut log = Z80Flips::default();
             let mut flips: BTreeMap<u8, BTreeMap<Va, u16>> = BTreeMap::new();
@@ -975,7 +975,7 @@ fn count_arcade(
                     let w = by
                         .entry(v)
                         .or_insert_with(|| Watcher::new(false))
-                        .step_quiet(&mut t, ctl);
+                        .step_quiet(&mut *t, ctl);
                     if values {
                         log.frame(&w, flips.entry(v).or_default());
                     }

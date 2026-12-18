@@ -39,7 +39,7 @@ use gp_runtime::{
     input_at,
 };
 
-use crate::{Controls, Mcr, Romset};
+use crate::{Board, Controls, Romset};
 
 /// The kind of the events that carry the AY writes.
 pub const AY_KIND: &str = "ay-write";
@@ -47,10 +47,10 @@ pub const AY_KIND: &str = "ay-write";
 /// The kind of the events that carry the main CPU's sound latch writes.
 pub const LATCH_KIND: &str = "latch-write";
 
-/// An MCR machine behind the runtime protocol.
+/// An arcade board behind the runtime protocol.
 #[derive(Clone)]
 pub struct ArcadeRuntime {
-    mcr: Mcr,
+    mcr: Box<dyn Board>,
     /// Whether a step gives `ay-write` events.
     ay_events: bool,
     /// Whether a step gives `latch-write` events.
@@ -60,7 +60,7 @@ pub struct ArcadeRuntime {
 impl ArcadeRuntime {
     /// Powers the set on.
     pub fn load(rom: &Romset) -> Self {
-        Self::new(Mcr::power_on(rom))
+        Self::new(crate::board::power_on(rom))
     }
 
     /// Powers on the set in a MAME zip's bytes.
@@ -71,7 +71,7 @@ impl ArcadeRuntime {
     }
 
     /// Wraps a machine already running, such as one restored from a start.
-    pub fn new(mcr: Mcr) -> Self {
+    pub fn new(mcr: Box<dyn Board>) -> Self {
         Self {
             mcr,
             ay_events: false,
@@ -79,17 +79,17 @@ impl ArcadeRuntime {
         }
     }
 
-    pub fn mcr(&self) -> &Mcr {
-        &self.mcr
+    pub fn mcr(&self) -> &dyn Board {
+        &*self.mcr
     }
 
     /// The machine, for a caller that steps it watched (its trace or
     /// access log on), as gp-cli's covered steps do.
-    pub fn mcr_mut(&mut self) -> &mut Mcr {
-        &mut self.mcr
+    pub fn mcr_mut(&mut self) -> &mut dyn Board {
+        &mut *self.mcr
     }
 
-    pub fn into_mcr(self) -> Mcr {
+    pub fn into_mcr(self) -> Box<dyn Board> {
         self.mcr
     }
 
@@ -162,22 +162,22 @@ impl ArcadeRuntime {
 
     /// Reads a parsed selector.
     pub fn read(&self, sel: &Selector) -> Result<Vec<Entry>, String> {
-        read_board(&self.mcr, sel)
+        read_board(&*self.mcr, sel)
     }
 
     fn holds(&self, cond: &Condition) -> Result<bool, String> {
-        holds_on(&self.mcr, cond)
+        holds_on(&*self.mcr, cond)
     }
 }
 
 /// Whether `cond` holds on the board as it stands, its selectors read as
 /// [`read_board`] reads them: what `run_until` stops on, and the goal
 /// a game's auto-player's `--until` plays to.
-pub fn holds_on(t: &Mcr, cond: &Condition) -> Result<bool, String> {
+pub fn holds_on(t: &dyn Board, cond: &Condition) -> Result<bool, String> {
     cond.eval(&mut |sel| read_one(t, sel))
 }
 
-fn read_one(t: &Mcr, sel: &Selector) -> Result<i64, String> {
+fn read_one(t: &dyn Board, sel: &Selector) -> Result<i64, String> {
     match read_board(t, sel)?.as_slice() {
         [Entry { value, .. }] => value
             .as_int()
@@ -190,7 +190,7 @@ fn read_one(t: &Mcr, sel: &Selector) -> Result<i64, String> {
 }
 
 /// Reads a parsed selector on the board ([`ArcadeRuntime::read`]).
-pub fn read_board(t: &Mcr, sel: &Selector) -> Result<Vec<Entry>, String> {
+pub fn read_board(t: &dyn Board, sel: &Selector) -> Result<Vec<Entry>, String> {
     {
         let name = sel.name();
         let index = sel.last_index()?;
@@ -213,8 +213,8 @@ pub fn read_board(t: &Mcr, sel: &Selector) -> Result<Vec<Entry>, String> {
             ("sound_ram", Some(index)) => indexed(&name, index, t.sound_ram()),
             ("palette", Some(index)) => indexed(&name, index, t.palette_ram()),
             ("ports", Some(index)) => indexed(&name, index, &t.ports()),
-            ("cpu.pc", None) => Ok(vec![int(name, t.main.pc.into())]),
-            ("sound_cpu.pc", None) => Ok(vec![int(name, t.ssio.pc.into())]),
+            ("cpu.pc", None) => Ok(vec![int(name, t.cpu_pc(0).into())]),
+            ("sound_cpu.pc", None) => Ok(vec![int(name, t.cpu_pc(1).into())]),
             ("ram" | "bus" | "sound_ram" | "palette" | "ports", None) => Err(format!(
                 "{name} takes an index: one ({name}[0x10]), a range ({name}[0..16]) or all ({name}[*])"
             )),
@@ -535,7 +535,7 @@ mod tests {
     #[test]
     fn latch_events_carry_the_main_cpus_latch_writes() {
         let rom = crate::testrom::sounding();
-        let mut logged = Mcr::power_on(&rom);
+        let mut logged = crate::Mcr::power_on(&rom);
         logged.set_latch_log(true);
         let mut rt = ArcadeRuntime::load(&rom);
         rt.set("latch_events", Value::Flag(true)).unwrap();

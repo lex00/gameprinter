@@ -13,7 +13,7 @@
 //! | `repeat K: STEP, STEP` | The steps, K times |
 //! | `replay_until COND [max N]` | Plays the base's own inputs on until the condition holds |
 //! | `mark` | Measures start here, not at the probe's start |
-//! | `draw SITE V` | The game's next random draw at SITE (a `[[draws]]` site of its mapping.toml) is V, on an arcade original: A is set to V where the site's call of the random routine comes back ([`gp_arcade::mcr::Force`]). The run says the frame each set draw landed in; `--save` keeps no clip of such a cell |
+//! | `draw SITE V` | The game's next random draw at SITE (a `[[draws]]` site of its mapping.toml) is V, on an arcade original: A is set to V where the site's call of the random routine comes back ([`gp_arcade::board::Force`]). The run says the frame each set draw landed in; `--save` keeps no clip of such a cell |
 //!
 //! A sweep names variables and their values, and `rows` names an asset
 //! whose rows (lifted from the ROM by the template's asset map) give more:
@@ -148,7 +148,7 @@ impl Board {
         }
         let romset =
             gp_arcade::romset::Romset::from_zip(rom).map_err(|e| anyhow::anyhow!("{e}"))?;
-        let t = gp_arcade::Mcr::power_on(&romset);
+        let t = gp_arcade::board::power_on(&romset);
         self.draws = crate::lockstep::force_pcs(&mapping, |a| t.peek(a));
         Ok(self)
     }
@@ -969,7 +969,7 @@ pub(crate) fn play(
                     bail!("{s}: a forced draw needs an arcade original");
                 };
                 r.mcr_mut()
-                    .force_draws([gp_arcade::mcr::Force { pc, value }]);
+                    .force_draws(&[gp_arcade::board::Force { pc, value }]);
             }
             Some("replay_until") => {
                 let c = cond(names, &t[1..])?;
@@ -1688,7 +1688,7 @@ mod tests {
     #[test]
     fn a_draw_step_sets_the_number_the_game_draws() {
         let set = gp_arcade::testrom::drawing();
-        let t = gp_arcade::Mcr::power_on(&set);
+        let t = gp_arcade::board::power_on(&set);
         let mapping = gp_interp::mapping::Mapping::parse(
             "platform = \"arcade\"\nschema = 22\nmodel = \"m\"\nsource = \"m\"\n\
              description = \"made up\"\nalign = \"polled\"\nfield = []\n\

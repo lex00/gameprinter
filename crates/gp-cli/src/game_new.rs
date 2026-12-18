@@ -256,6 +256,12 @@ pub fn run(a: &New<'_>, paths: &Paths) -> Result<Outcome> {
     // The ROM, by its hash, in $GP_ROM_DIR, and named by no game yet.
     let rom_path = rom_file(a.rom, &paths.roms)?;
     let bytes = fs::read(&rom_path).with_context(|| format!("reading {}", rom_path.display()))?;
+    // An arcade set: whether a board of gp's runs it, said at once.
+    let board_line = if gp_arcade::romset::looks_like_zip(&bytes) {
+        Some(board_line(&bytes, gp_arcade::mamelist::from_env()).map_err(anyhow::Error::msg)?)
+    } else {
+        None
+    };
     let rom = crate::roms::Rom::of_bytes(bytes)
         .map_err(|e| anyhow::anyhow!("{}: {e:#}", rom_path.display()))?;
     let sha = rom.sha256.clone();
@@ -355,6 +361,9 @@ pub fn run(a: &New<'_>, paths: &Paths) -> Result<Outcome> {
             }
         ),
         format!("  assets   {}", about.assets),
+    ];
+    text.extend(board_line.map(|l| format!("  board    {l}")));
+    text.extend([
         format!("  draws    {}", about.draws_line),
         "  corpus   no clips yet".into(),
         format!(
@@ -365,7 +374,7 @@ pub fn run(a: &New<'_>, paths: &Paths) -> Result<Outcome> {
         ),
         String::new(),
         "Wrote:".into(),
-    ];
+    ]);
     text.extend(files.iter().map(|(f, _)| format!("  {game}/{f}")));
     text.push(format!("  {game}/{}/", crate::level_kit::DIR));
     text.extend([
@@ -384,6 +393,55 @@ pub fn run(a: &New<'_>, paths: &Paths) -> Result<Outcome> {
         }),
         text.join("\n"),
     ))
+}
+
+/// Whether a board of gp's runs an arcade romset zip, in one line: Ok
+/// names the board, Err says the set's board isn't one gp emulates, or
+/// that the set is known to neither the games checkout nor MAME's list.
+/// With MAME's list (`$GP_MAME_LIST`, [`gp_arcade::mamelist`]) the set is
+/// found there by its chips, and a set a board runs is added to the sets
+/// the tools know, its chip list MAME's own, so no list is written by hand.
+pub(crate) fn board_line(
+    zip: &[u8],
+    mame: Option<std::result::Result<Vec<gp_arcade::mamelist::MameSet>, String>>,
+) -> std::result::Result<String, String> {
+    let gp_emulates = || {
+        gp_arcade::board::boards()
+            .iter()
+            .map(|b| b.name)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if let Some(list) = mame {
+        let list = list?;
+        let have = gp_arcade::mamelist::zip_sha1s(zip)?;
+        if let Some(set) = gp_arcade::mamelist::find(&list, &have) {
+            return match set.board() {
+                Ok(b) => {
+                    gp_arcade::mamelist::add_supported(std::slice::from_ref(set));
+                    Ok(format!(
+                        "{} ({}) runs on {}: supported",
+                        set.name, set.description, b.name
+                    ))
+                }
+                Err(why) => Err(format!(
+                    "{} ({}) isn't supported: {why}; gp emulates {}",
+                    set.name,
+                    set.description,
+                    gp_emulates()
+                )),
+            };
+        }
+    }
+    match gp_arcade::Romset::from_zip(zip) {
+        Ok(set) => {
+            let b = gp_arcade::board::spec_of_set(&set);
+            Ok(format!("{} runs on {}: supported", set.name, b.name))
+        }
+        Err(e) => Err(format!(
+            "this romset's board isn't known: {e}; point $GP_MAME_LIST at a `mame -listxml` output to say which board it needs"
+        )),
+    }
 }
 
 /// What `run` says of the files a platform's skeleton has.
@@ -1172,6 +1230,72 @@ pub fn date_of_days(days: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A made-up romset's zip and a MAME list naming it, its CPUs' clock
+    /// given: two chips of program, one of sound, one of each graphics.
+    fn made_up_listed(set: &str, clock: u32) -> (Vec<u8>, String) {
+        let regions = [
+            ("maincpu", 0x2000),
+            ("ssio:cpu", 0x1000),
+            ("gfx1", 0x2000),
+            ("gfx2", 0x8000),
+        ];
+        let mut files = Vec::new();
+        let mut xml = format!(
+            "<?xml version=\"1.0\"?>\n<mame build=\"0.276\">\n\t<machine name=\"{set}\" sourcefile=\"midway/mcr.cpp\">\n\t\t<description>Made Up ({set})</description>\n"
+        );
+        let salt = set
+            .bytes()
+            .fold(0u8, |a, b| a.wrapping_mul(31).wrapping_add(b));
+        for (i, (region, size)) in regions.iter().enumerate() {
+            let data: Vec<u8> = (0..*size)
+                .map(|k: usize| (k as u8) ^ (k >> 8) as u8 ^ (i as u8 * 31) ^ salt)
+                .collect();
+            let sha1: String = gp_arcade::sha1::sha1(&data)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let name = format!("{set}.{i}");
+            xml += &format!(
+                "\t\t<rom name=\"{name}\" size=\"{size}\" sha1=\"{sha1}\" region=\"{region}\" offset=\"0\"/>\n"
+            );
+            files.push((name, data));
+        }
+        xml += &format!(
+            "\t\t<chip type=\"cpu\" tag=\"maincpu\" name=\"Zilog Z80\" clock=\"{clock}\"/>\n\t\t<chip type=\"cpu\" tag=\"ssio:cpu\" name=\"Zilog Z80\" clock=\"2000000\"/>\n\t</machine>\n</mame>\n"
+        );
+        (gp_arcade::testrom::zip(&files), xml)
+    }
+
+    #[test]
+    fn game_new_says_in_one_line_whether_a_sets_board_is_supported() {
+        let (zip, xml) = made_up_listed("madeupq", 5_000_000);
+        let list = gp_arcade::mamelist::parse(&xml).unwrap();
+        let line = board_line(&zip, Some(Ok(list))).unwrap();
+        assert_eq!(
+            line,
+            "madeupq (Made Up (madeupq)) runs on Midway MCR (91490 CPU board, 90913 SSIO sound board): supported"
+        );
+        // Found by MAME's list, the set is known to the tools now.
+        assert!(gp_arcade::romset::set("madeupq").is_some());
+
+        let (zip, xml) = made_up_listed("madeupr", 2_496_000);
+        let list = gp_arcade::mamelist::parse(&xml).unwrap();
+        let e = board_line(&zip, Some(Ok(list))).unwrap_err();
+        assert!(!e.contains('\n'), "{e}");
+        assert!(
+            e.starts_with("madeupr (Made Up (madeupr)) isn't supported: "),
+            "{e}"
+        );
+        assert!(e.contains("2496000 Hz"), "{e}");
+        assert!(gp_arcade::romset::set("madeupr").is_none());
+
+        // Without MAME's list, a set no roms.toml lists is said to be unknown.
+        let (zip, _) = made_up_listed("madeups", 5_000_000);
+        let e = board_line(&zip, None).unwrap_err();
+        assert!(e.starts_with("this romset's board isn't known: "), "{e}");
+        assert!(e.contains("$GP_MAME_LIST"), "{e}");
+    }
 
     #[test]
     fn the_date_agrees_with_the_truncating_form_sealed_and_corpus_score_used() {

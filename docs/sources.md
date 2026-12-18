@@ -124,6 +124,20 @@ Each row is one chip of MAME's `ROM_START` list, with nothing from the ROM but i
 
 The tools read the rows from a games checkout: `--games DIR` where a command takes it, else `$GP_GAMES_DIR`, else the game folder or checkout the current folder is in, else a `games` folder beside it. The library reads `$GP_GAMES_DIR` itself (`gp_arcade::romset::known`). In the browser, the page's lift reads the game's `roms.toml`, which the page build copies in as `sources.toml`, and the board player takes it through `gp_sets_load` before a zip. With none of these the tools know no set and say so, and `gp roms sets` lists none. The ROM-blocking hook reads the same rows ([below](#rom-bytes-in-text)).
 
+### Sets from MAME's own list
+
+A new game's chip rows needn't be written by hand. Point `$GP_MAME_LIST` at a `mame -listxml` output you have (the whole list, or `mame -listxml SET` for one set), and the tools know every set in it that a board of gp's runs, with MAME's own chip list (`gp_arcade::mamelist`). gp carries no copy of the list, and the list holds no ROM bytes. `gp game new` finds the zip's set in it by its chips and says in one line whether its board is supported:
+
+```
+  board    madeup (Made Up (rev A)) runs on Midway MCR (91490 CPU board, 90913 SSIO sound board): supported
+```
+
+or stops with why not: `madeupc (Made Up (90010)) isn't supported: its maincpu runs at 2496000 Hz, not 5000000 Hz; gp emulates Midway MCR (91490 CPU board, 90913 SSIO sound board)`. A set runs on a board when it comes from the board's MAME source file, its CPUs are the board's by tag, kind and clock with none more, and its chips fit the board's ROM regions. That is all the list can say of a board; the proof that a set runs is still `gp oracle board`. The roms.toml `gp game new` writes holds MAME's rows.
+
+### Boards
+
+Each board gp emulates is a case of one trait, `gp_arcade::board::Board`: its CPUs (a frame's step, the instruction trace, the access log, forced draws), its memory map, its video (the picture, the pens, the sprite mask), its sound and its inputs, and its state (snapshot, restore, hash). What doesn't change while it runs is its `BoardSpec`: its CPUs and clocks, its memory map, its ROM regions, its screen, its input columns, and how a sprite is named (`sprite-ENTITY-CODE`) and what a colour bank is. The kit and every theme record take sprite names from there, so a second board changes no theme record. The tools outside the emulator power a set on with `gp_arcade::board::power_on` and never name the board's own type. The first board is Midway MCR with the 91490 CPU board (`mcr-91490`).
+
 ## Patched sources
 
 A ROM hack is a base source plus a patch its author hands out, usually an IPS or BPS file. Game Printer never holds either, and the game's `roms.toml` holds only hashes and URLs.

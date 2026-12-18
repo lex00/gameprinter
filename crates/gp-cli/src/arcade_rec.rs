@@ -13,7 +13,7 @@
 //!   `gp record` reports come from the board's own input port reads.
 //! - Each frame's state is [`gp_arcade::canonical`]'s recorded state: named
 //!   fields, then the whole machine. Its hash is the frame hash's `state`,
-//!   and the hash of the oracle's RAM record ([`gp_arcade::Mcr::ram_record`],
+//!   and the hash of the oracle's RAM record ([`gp_arcade::Board::ram_record`],
 //!   the five RAMs) its `ram`.
 //! - The event stream holds the board's events ([`gp_arcade::events`]):
 //!   `irq` (the main CPU's CTC interrupts, with the handler and vector),
@@ -28,7 +28,7 @@ use std::time::Instant;
 
 use anyhow::{Result, bail};
 use gp_arcade::events::{BoardEvent, Happened};
-use gp_arcade::{Controls, Mcr, Romset};
+use gp_arcade::{Board, Controls, Romset};
 use gp_evidence::chunk;
 use gp_evidence::events::{self, Event, EventKind, EventWriter, Geometry};
 use gp_evidence::frame_hashes::{self, FrameHash};
@@ -112,7 +112,7 @@ pub(crate) fn stored(frame: u64, e: &BoardEvent) -> Event {
 }
 
 /// The frame hashes of a machine's state.
-fn frame_hash(t: &Mcr) -> FrameHash {
+fn frame_hash(t: &dyn Board) -> FrameHash {
     FrameHash {
         state: Hash::of(&t.recorded_state()),
         ram: Hash::of(&t.ram_record()),
@@ -170,7 +170,7 @@ pub(crate) fn record(store: &Store, req: Request<'_>) -> Result<Recorded> {
         bail!("the checkpoint interval must be at least 1 frame");
     }
     let interval = u64::from(req.checkpoint_interval);
-    let mut t = Mcr::power_on(req.set);
+    let mut t = gp_arcade::board::power_on(req.set);
     let mut hashes = Vec::with_capacity(req.input.frames.len() + 1);
     let mut checkpoints = Vec::new();
     let (mut bytes, mut new_bytes) = (0u64, 0u64);
@@ -352,7 +352,7 @@ pub(crate) fn made_by_this_runtime(manifest: &RecordingManifest) -> bool {
     manifest.runtime == runtime_ref()
 }
 
-fn compare(t: &Mcr, hashes: &[FrameHash], frame: u64) -> Option<DivergenceKind> {
+fn compare(t: &dyn Board, hashes: &[FrameHash], frame: u64) -> Option<DivergenceKind> {
     let want = hashes[frame as usize];
     let have = frame_hash(t);
     if have.ram != want.ram {
@@ -365,7 +365,7 @@ fn compare(t: &Mcr, hashes: &[FrameHash], frame: u64) -> Option<DivergenceKind> 
 }
 
 /// Restores a checkpoint, refusing a snapshot that doesn't load.
-fn restore(t: &mut Mcr, store: &Store, cp: &Checkpoint) -> Result<()> {
+fn restore(t: &mut dyn Board, store: &Store, cp: &Checkpoint) -> Result<()> {
     t.restore(&store.get(&cp.snapshot)?)
         .map_err(|e| anyhow::anyhow!("the checkpoint at frame {}: {e}", cp.frame))
 }
@@ -421,7 +421,7 @@ pub(crate) fn replay(
     from_checkpoint: Option<u64>,
 ) -> Result<ReplayReport> {
     let (input, hashes) = load(store, manifest)?;
-    let mut t = Mcr::power_on(set);
+    let mut t = gp_arcade::board::power_on(set);
     let recorded_events = match &manifest.events {
         Some(_) => Some(events_by_frame(store, manifest)?),
         None => None,
@@ -448,7 +448,7 @@ pub(crate) fn replay(
                         .join(", ")
                 );
             };
-            restore(&mut t, store, cp)?;
+            restore(&mut *t, store, cp)?;
             f
         }
     };
@@ -459,7 +459,7 @@ pub(crate) fn replay(
         frames_per_second: checked as f64 / start.elapsed().as_secs_f64().max(1e-9),
         divergence,
     };
-    if let Some(what) = compare(&t, &hashes, from) {
+    if let Some(what) = compare(&*t, &hashes, from) {
         return Ok(report(0, Some(Divergence { frame: from, what })));
     }
     let mut checked = 0;
@@ -468,7 +468,7 @@ pub(crate) fn replay(
         checked += 1;
         let frame = f + 1;
         let happened: Vec<Event> = t.take_events().iter().map(|e| stored(frame, e)).collect();
-        let what = compare(&t, &hashes, frame).or_else(|| {
+        let what = compare(&*t, &hashes, frame).or_else(|| {
             recorded_events
                 .as_ref()
                 .is_some_and(|by_frame| by_frame[frame as usize] != happened)
@@ -489,13 +489,13 @@ pub(crate) fn verify_checkpoints(
     set: &Romset,
 ) -> Result<Option<Divergence>> {
     let (_, hashes) = load(store, manifest)?;
-    let mut t = Mcr::power_on(set);
+    let mut t = gp_arcade::board::power_on(set);
     for cp in &manifest.checkpoints {
         let snap = store.get(&cp.snapshot)?;
         let what = if t.restore(&snap).is_err() || t.snapshot() != snap {
             Some(DivergenceKind::Snapshot)
         } else {
-            compare(&t, &hashes, cp.frame)
+            compare(&*t, &hashes, cp.frame)
         };
         if let Some(what) = what {
             return Ok(Some(Divergence {
@@ -510,7 +510,7 @@ pub(crate) fn verify_checkpoints(
 /// A machine positioned in an arcade recording, as gp-nes's seek cursor.
 #[derive(Clone)]
 pub(crate) struct Cursor {
-    mcr: Mcr,
+    mcr: Box<dyn Board>,
     input: InputLog,
     hashes: Vec<FrameHash>,
     /// The checkpoint it started from, or `None` for power-on.
@@ -555,7 +555,7 @@ pub(crate) fn open_with(
             manifest.frames
         );
     }
-    let mut mcr = Mcr::power_on(set);
+    let mut mcr = gp_arcade::board::power_on(set);
     let usable = made_by_this_runtime(manifest);
     let checkpoint = manifest
         .checkpoints
@@ -563,7 +563,7 @@ pub(crate) fn open_with(
         .filter(|c| usable && c.frame <= frame)
         .max_by_key(|c| c.frame);
     if let Some(cp) = checkpoint {
-        restore(&mut mcr, store, cp)?;
+        restore(&mut *mcr, store, cp)?;
     }
     let mut cursor = Cursor {
         mcr,
@@ -578,16 +578,16 @@ pub(crate) fn open_with(
 }
 
 impl Cursor {
-    pub fn mcr(&self) -> &Mcr {
-        &self.mcr
+    pub fn mcr(&self) -> &dyn Board {
+        &*self.mcr
     }
 
     /// The machine, to turn its event log on and take its events.
-    pub fn mcr_mut(&mut self) -> &mut Mcr {
-        &mut self.mcr
+    pub fn mcr_mut(&mut self) -> &mut dyn Board {
+        &mut *self.mcr
     }
 
-    pub fn into_mcr(self) -> Mcr {
+    pub fn into_mcr(self) -> Box<dyn Board> {
         self.mcr
     }
 
@@ -639,13 +639,13 @@ impl Cursor {
 
     /// Whether the machine is in the state recorded for its frame.
     pub fn matches_recording(&self) -> bool {
-        matches(&self.mcr, &self.hashes) != Some(false)
+        matches(&*self.mcr, &self.hashes) != Some(false)
     }
 }
 
 /// Whether `t` is in the state `hashes` recorded for its frame, or `None`
 /// past the last frame.
-pub(crate) fn matches(t: &Mcr, hashes: &[FrameHash]) -> Option<bool> {
+pub(crate) fn matches(t: &dyn Board, hashes: &[FrameHash]) -> Option<bool> {
     let want = hashes.get(t.frame() as usize)?;
     Some(frame_hash(t) == *want)
 }
@@ -756,7 +756,7 @@ pub(crate) fn trace_instructions(
 
 /// One instruction's line ([`trace_instructions`]).
 pub(crate) fn trace_line(
-    e: &gp_arcade::mcr::Trace,
+    e: &gp_arcade::board::Trace,
     frame_start: gp_arcade::attotime::Attotime,
 ) -> String {
     let (line, dot) = gp_arcade::events::position(frame_start, e.time);
@@ -970,7 +970,7 @@ mod tests {
         let rec = record(&store, request(&set, &input)).unwrap();
         let r = replay(&store, &rec.manifest, &set, None).unwrap();
         assert_eq!((r.frames_checked, r.divergence), (900, None));
-        let mut t = Mcr::power_on(&set);
+        let mut t = gp_arcade::board::power_on(&set);
         let (_, hashes) = load(&store, &rec.manifest).unwrap();
         for (i, f) in input.frames.iter().enumerate() {
             t.step(controls(f).unwrap());

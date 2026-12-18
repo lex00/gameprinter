@@ -102,14 +102,15 @@ pub(crate) fn copy_source(
                     a.cpu == 0
                         && matches!(
                             a.kind,
-                            gp_arcade::mcr::AccessKind::Read | gp_arcade::mcr::AccessKind::Write
+                            gp_arcade::board::AccessKind::Read
+                                | gp_arcade::board::AccessKind::Write
                         )
                 })
                 .collect();
             let idx = |addr: u16| cands.iter().position(|&c| c + base == usize::from(addr));
             let mut seen_first = false;
             for (i, a) in acc.iter().enumerate() {
-                if a.kind != gp_arcade::mcr::AccessKind::Write {
+                if a.kind != gp_arcade::board::AccessKind::Write {
                     continue;
                 }
                 let Some(to) = idx(a.addr) else { continue };
@@ -118,7 +119,7 @@ pub(crate) fn copy_source(
                     seen_first = true;
                 }
                 for b in acc[i.saturating_sub(8)..i].iter().rev() {
-                    if b.kind == gp_arcade::mcr::AccessKind::Read
+                    if b.kind == gp_arcade::board::AccessKind::Read
                         && let Some(from) = idx(b.addr)
                     {
                         if from != to && b.value == a.value {
@@ -511,7 +512,7 @@ pub(crate) fn system_order(
             let first = |set: &[usize]| {
                 acc.iter().position(|a| {
                     a.cpu == 0
-                        && a.kind == gp_arcade::mcr::AccessKind::Write
+                        && a.kind == gp_arcade::board::AccessKind::Write
                         && usize::from(a.addr) >= base
                         && set.contains(&(usize::from(a.addr) - base))
                 })
@@ -581,13 +582,13 @@ fn score_writes(
         t.set_accesses(true);
         for &(pad, k) in p {
             for _ in 0..k {
-                let before = t.board.nvram[a..a + n].to_vec();
+                let before = t.work_ram()[a..a + n].to_vec();
                 t.step(gp_arcade::Controls::from_bits(u32::from(pad)));
                 let acc = t.take_accesses();
-                let changed = t.board.nvram[a..a + n] != before[..];
+                let changed = t.work_ram()[a..a + n] != before[..];
                 for x in acc.iter().filter(|x| {
                     x.cpu == 0
-                        && x.kind == gp_arcade::mcr::AccessKind::Write
+                        && x.kind == gp_arcade::board::AccessKind::Write
                         && usize::from(x.addr) >= base + lo
                         && usize::from(x.addr) < base + hi
                 }) {

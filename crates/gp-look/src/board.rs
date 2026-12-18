@@ -446,9 +446,10 @@ pub struct CellDrawn {
 /// draws with those bits inverted ([`BoardArt::sprite_rgba`]'s colour
 /// `!flags & 3`); every banked name, `gp theme fit --bank` and
 /// `[[art.cast]] bank` go by this number, never by the inverted one.
+/// The board's own rule ([`gp_arcade::board::BoardSpec::bank_of`]).
 #[must_use]
 pub fn bank_of(flags: u8) -> u8 {
-    flags & 3
+    gp_arcade::board::MCR_91490.bank_of(flags)
 }
 
 /// The name of a board sprite's picture in one colour bank,
@@ -458,7 +459,7 @@ pub fn bank_of(flags: u8) -> u8 {
 /// else the plain [`sprite_name`].
 #[must_use]
 pub fn banked_name(entity: &str, code: u16, bank: u8) -> String {
-    format!("{}@{}", sprite_name(entity, code), bank & 3)
+    gp_arcade::board::MCR_91490.banked_name(entity, code, bank)
 }
 
 /// [`banked_name`] of a sprite drawn with these flags.
@@ -468,10 +469,12 @@ pub fn banked_sprite_name(entity: &str, code: u16, flags: u8) -> String {
 }
 
 /// The name a theme gives a sprite of the board: its entity and its
-/// picture code (0 to 511) in hex, `sprite-mug-4d`.
+/// picture code (0 to 511) in hex, `sprite-mug-4d`: the board's own
+/// naming ([`gp_arcade::board::BoardSpec::sprite_name`]), which the kit
+/// and every theme record go by.
 #[must_use]
 pub fn sprite_name(entity: &str, code: u16) -> String {
-    format!("sprite-{entity}-{code:02x}")
+    gp_arcade::board::MCR_91490.sprite_name(entity, code)
 }
 
 /// By body: the figure it is part of on this frame ([`gp_present::Scene`]'s

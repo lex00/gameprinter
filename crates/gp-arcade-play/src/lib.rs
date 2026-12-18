@@ -24,7 +24,7 @@
 use gp_arcade::attotime::Attotime;
 use gp_arcade::ssio::{FRAME, SoundBoard};
 use gp_arcade::video::{HEIGHT, WIDTH};
-use gp_arcade::{Controls, FourWay, Mcr, Romset};
+use gp_arcade::{Board, Controls, FourWay, Romset};
 use gp_evidence::Hash;
 use gp_evidence::input_log::{InputFrame, InputLog};
 
@@ -67,7 +67,7 @@ fn text<E: std::fmt::Display>(e: E) -> String {
 
 /// One machine being played, and what was played on it.
 pub struct Player {
-    mcr: Mcr,
+    mcr: Box<dyn Board>,
     /// The frames played so far; `frames.len()` is the machine's frame.
     log: InputLog,
     /// Every frame's picture hash from frame 0 (the oracle's).
@@ -97,7 +97,7 @@ impl Player {
     /// Powers on a set already read (a test's made-up one,
     /// gp_arcade::testrom).
     pub fn from_romset(rom: &Romset) -> Self {
-        let mcr = Mcr::power_on(rom);
+        let mcr = gp_arcade::board::power_on(rom);
         let pictures = vec![mcr.picture_hash()];
         Self {
             mcr,
@@ -129,7 +129,7 @@ impl Player {
         self.draws = if sites.is_empty() {
             None
         } else {
-            Some(gp_arcade::draws::Recorder::new(sites, &self.mcr)?)
+            Some(gp_arcade::draws::Recorder::new(sites, &*self.mcr)?)
         };
         Ok(())
     }
@@ -212,12 +212,12 @@ impl Player {
     /// One frame with these bits on the board as they are.
     fn play(&mut self, bits: u32) {
         if let Some(r) = &self.draws {
-            r.arm(&mut self.mcr);
+            r.arm(&mut *self.mcr);
         }
         self.mcr.step(Controls::from_bits(bits));
         self.last_draws.clear();
         if let Some(r) = &mut self.draws {
-            self.last_draws = r.take(&mut self.mcr);
+            self.last_draws = r.take(&mut *self.mcr);
         }
         self.audio.clear();
         self.audio

@@ -20,7 +20,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::Mcr;
+use crate::Board;
 use crate::dasm::{self, Flow};
 use crate::mcr::{AccessKind, Trace};
 
@@ -110,7 +110,7 @@ impl Recorder {
     /// A recorder for `sites` on the code `t` runs (read to tell a call
     /// site from one after a call). A register site's register is checked
     /// here, so a frame's recording never fails.
-    pub fn new(sites: Vec<Site>, t: &Mcr) -> Result<Self, String> {
+    pub fn new(sites: Vec<Site>, t: &dyn Board) -> Result<Self, String> {
         let decode = |at: u16| {
             let bytes: Vec<u8> = (0..4).map(|k| t.peek(at.wrapping_add(k))).collect();
             dasm::decode(&bytes, at)
@@ -164,7 +164,7 @@ impl Recorder {
 
     /// Turns on the trace and the access log, kept to the sites, for the
     /// next frame.
-    pub fn arm(&self, t: &mut Mcr) {
+    pub fn arm(&self, t: &mut dyn Board) {
         t.set_watch(Some(&self.watch));
         t.set_trace(true);
         t.set_accesses(true);
@@ -172,7 +172,7 @@ impl Recorder {
 
     /// The draws of the frame run since [`Recorder::arm`], site and byte
     /// in order, and the trace and the log off again.
-    pub fn take(&mut self, t: &mut Mcr) -> Vec<(String, u8)> {
+    pub fn take(&mut self, t: &mut dyn Board) -> Vec<(String, u8)> {
         let mut trace: Vec<Trace> = t.take_trace().into_iter().filter(|e| e.cpu == 0).collect();
         trace.sort_by_key(|e| e.time);
         let acc: Vec<_> = t

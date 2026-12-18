@@ -33,9 +33,9 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Result, bail};
+use gp_arcade::board::AccessKind;
 use gp_arcade::dasm::{self, Addr, Alu, Flow, Insn, Op, reg};
-use gp_arcade::mcr::AccessKind;
-use gp_arcade::{Controls, Mcr, Romset};
+use gp_arcade::{Controls, Romset};
 use serde_json::{Value, json};
 
 use crate::Outcome;
@@ -260,7 +260,7 @@ fn reg_of(name: &str) -> Option<u32> {
 }
 
 /// An eight-bit register's value before the instruction `e` ran.
-fn value_of(e: &gp_arcade::mcr::Trace, r: u32) -> u8 {
+fn value_of(e: &gp_arcade::board::Trace, r: u32) -> u8 {
     let hi = |w: u16| (w >> 8) as u8;
     let lo = |w: u16| w as u8;
     match r {
@@ -290,7 +290,7 @@ fn immediate(text: &str) -> Option<u8> {
 /// lives, its value, the other's value, the constant if the other is one).
 fn operands(
     i: &Insn,
-    e: &gp_arcade::mcr::Trace,
+    e: &gp_arcade::board::Trace,
     mem: Option<u8>,
 ) -> Option<(Loc, u8, u8, Option<u8>)> {
     let arg = i.text.split_whitespace().nth(1).unwrap_or("");
@@ -639,7 +639,7 @@ impl Board {
 
     /// The player's place now, in the board's units, with `mem` (64 KB,
     /// by the CPU's addresses) filled from the board's RAM.
-    fn player(&self, t: &Mcr, mem: &mut [u8]) -> (i64, i64) {
+    fn player(&self, t: &dyn gp_arcade::Board, mem: &mut [u8]) -> (i64, i64) {
         for a in RAM..=0xffff {
             mem[usize::from(a)] = t.peek(a);
         }
@@ -726,11 +726,11 @@ pub(crate) fn places(
     // (source, frame)}.
     let mut grid_seen: BTreeMap<u16, BTreeMap<u8, (usize, usize)>> = BTreeMap::new();
     for (si, s) in srcs.iter().enumerate() {
-        let mut t = Mcr::power_on(set);
+        let mut t = gp_arcade::board::power_on(set);
         let mut n = 0usize;
         for (fi, f) in s.frames.iter().enumerate() {
             t.step(controls(f));
-            if level_of(&t, level, &mut mem).is_some_and(|l| l == name) {
+            if level_of(&*t, level, &mut mem).is_some_and(|l| l == name) {
                 if n.is_multiple_of(8) {
                     for &base in &gr.pages {
                         for i in 0..gr.cols * gr.rows {
@@ -770,16 +770,16 @@ pub(crate) fn places(
         }
         for (si, frames) in &need {
             let last = *frames.iter().max().expect("a frame");
-            let mut t = Mcr::power_on(set);
+            let mut t = gp_arcade::board::power_on(set);
             let mut ys: Vec<i64> = Vec::new();
             for (k, f) in srcs[*si].frames[..=last].iter().enumerate() {
                 if !frames.contains(&k) {
                     t.step(controls(f));
-                    ys.push(board.player(&t, &mut mem).1);
+                    ys.push(board.player(&*t, &mut mem).1);
                     continue;
                 }
-                let ran = run_frame(&mut t, controls(f));
-                let (px, py) = board.player(&t, &mut mem);
+                let ran = run_frame(&mut *t, controls(f));
+                let (px, py) = board.player(&*t, &mut mem);
                 ys.push(py);
                 let vy = py - ys.get(k.saturating_sub(2)).copied().unwrap_or(py);
                 let insns: Vec<Option<Insn>> = ran
@@ -865,7 +865,7 @@ fn controls(f: &gp_evidence::input_log::InputFrame) -> Controls {
 
 /// The level the board's RAM is in: the work RAM and the key's bytes, by
 /// the CPU's addresses.
-fn level_of(t: &Mcr, level: &LevelKey, mem: &mut [u8]) -> Option<String> {
+fn level_of(t: &dyn gp_arcade::Board, level: &LevelKey, mem: &mut [u8]) -> Option<String> {
     if level.ram.is_empty() && level.when.is_none() {
         return level.of(mem);
     }
@@ -889,15 +889,15 @@ pub(crate) fn scan(set: &Romset, srcs: &[Src], level: &LevelKey, name: &str) -> 
     let mut flows: Vec<Option<([u8; 4], Flow, u8)>> = vec![None; 0x10000];
     let mut mem = vec![0u8; 0x10000];
     for (si, s) in srcs.iter().enumerate() {
-        let mut t = Mcr::power_on(set);
-        let mut in_level = level_of(&t, level, &mut mem).is_some_and(|l| l == name);
+        let mut t = gp_arcade::board::power_on(set);
+        let mut in_level = level_of(&*t, level, &mut mem).is_some_and(|l| l == name);
         for (fi, f) in s.frames.iter().enumerate() {
             if !in_level {
                 t.step(controls(f));
-                in_level = level_of(&t, level, &mut mem).is_some_and(|l| l == name);
+                in_level = level_of(&*t, level, &mut mem).is_some_and(|l| l == name);
                 continue;
             }
-            let trace = crate::covered::frame_trace(&mut t, controls(f));
+            let trace = crate::covered::frame_trace(&mut *t, controls(f));
             frames_in += 1;
             let mut prev: Option<(u16, Flow, u16)> = None;
             for e in trace.iter().filter(|e| e.cpu == 0) {
@@ -930,7 +930,7 @@ pub(crate) fn scan(set: &Romset, srcs: &[Src], level: &LevelKey, name: &str) -> 
                 };
                 prev = Some((e.pc, flow, e.pc.wrapping_add(u16::from(len))));
             }
-            in_level = level_of(&t, level, &mut mem).is_some_and(|l| l == name);
+            in_level = level_of(&*t, level, &mut mem).is_some_and(|l| l == name);
         }
     }
     Scan {
@@ -972,14 +972,14 @@ pub(crate) fn guards(
     }
     let mut out = HashMap::new();
     for (si, frames) in &want {
-        let mut t = Mcr::power_on(set);
+        let mut t = gp_arcade::board::power_on(set);
         let last = *frames.keys().max().expect("a frame");
         for (fi, f) in srcs[*si].frames.iter().enumerate().take(last + 1) {
             let Some(pcs) = frames.get(&fi) else {
                 t.step(controls(f));
                 continue;
             };
-            let ran = run_frame(&mut t, controls(f));
+            let ran = run_frame(&mut *t, controls(f));
             let insns: Vec<Option<Insn>> = ran
                 .trace
                 .iter()
@@ -1469,7 +1469,7 @@ mod tests {
     /// over: its context differs from the jump's.
     #[test]
     fn a_handler_is_its_own_context() {
-        use gp_arcade::mcr::Trace;
+        use gp_arcade::board::Trace;
         let at = |pc: u16, sp: u16, irq: Option<u8>, bytes: [u8; 4]| Trace {
             cpu: 0,
             time: Default::default(),
