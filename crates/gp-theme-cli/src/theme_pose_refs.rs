@@ -984,6 +984,16 @@ fn has_rules(t: &Path) -> bool {
     t.join("theme").join("art.txt").is_file()
 }
 
+/// The options the run's last enhance call was made with, as every reader
+/// reads them (crate::theme_pose_editor::enhance_args_in: a source's
+/// `$GP_HOME` and relative paths made whole); null when it kept none.
+fn last_args(records: &Path, home: &Path) -> Value {
+    crate::theme_pose_editor::enhance_args_in(records, Some(home))
+        .ok()
+        .and_then(|a| serde_json::to_value(a).ok())
+        .unwrap_or(Value::Null)
+}
+
 /// `gp theme pose refs`.
 pub(crate) fn run(a: &RefsArgs, paths: &Paths) -> Result<Outcome> {
     let home_run = pose::run_dir(&paths.home, a.game, a.theme);
@@ -1006,10 +1016,7 @@ pub(crate) fn run(a: &RefsArgs, paths: &Paths) -> Result<Outcome> {
     }
     // What the run's last enhance call was made with, where the folders
     // it names are on this machine.
-    let last: Value = fs::read_to_string(crate::theme_generate::enhance_args_path(&records))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(Value::Null);
+    let last = last_args(&records, &paths.home);
     let dir_of = |k: &str| last[k].as_str().map(PathBuf::from);
     let mut sheets: Vec<Option<PathBuf>> = Vec::new();
     let mut themes: Vec<Option<PathBuf>> = Vec::new();
@@ -1086,6 +1093,38 @@ pub(crate) fn run(a: &RefsArgs, paths: &Paths) -> Result<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub issue 276: a source's kept options in the new form (a path
+    /// in the home as `$GP_HOME/REST`, one in the checkout from the
+    /// source) read as real paths.
+    #[test]
+    fn the_last_options_of_a_source_read_as_real_paths() {
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            a: crate::theme_generate::GenerateArgs,
+        }
+        let d = tempfile::tempdir().unwrap();
+        let d = fs::canonicalize(d.path()).unwrap();
+        let game = d.join("games/agame");
+        let run = game.join("themes/alook-src/pose-run");
+        fs::create_dir_all(run.join("poses")).unwrap();
+        let mut v = serde_json::to_value(
+            <Cli as clap::Parser>::parse_from(["gp", "../..", "--style", "paper", "--enhance"]).a,
+        )
+        .unwrap();
+        v["game"] = serde_json::json!("../..");
+        v["theme"] = serde_json::json!("../alook");
+        v["sheet"] = serde_json::json!("$GP_HOME/work/theme-runs/agame/alook/sheet");
+        fs::write(run.join("poses/enhance.json"), v.to_string()).unwrap();
+        let home = d.join("home");
+        let last = last_args(&run, &home);
+        assert_eq!(
+            last["sheet"].as_str(),
+            home.join("work/theme-runs/agame/alook/sheet").to_str()
+        );
+        assert_eq!(last["theme"].as_str(), game.join("themes/alook").to_str());
+    }
 
     /// A stand-in for `gp theme look piece`: a figure on flat magenta whose
     /// size follows the least size and the scale, whose colour follows the

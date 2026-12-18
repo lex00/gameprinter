@@ -656,11 +656,22 @@ pub fn keep_frame(
 /// sheets, for cutting `cell`'s original with no call. The error says in
 /// words why none can be cut.
 fn original_setup(run: &Path, cell: &str) -> Result<(GenerateArgs, PathBuf, Manifest), String> {
+    let home = gp_evidence::Paths::from_env().ok().map(|p| p.home);
+    original_setup_in(run, cell, home.as_deref())
+}
+
+/// [`original_setup`] with `home` the folder a source's `$GP_HOME` names.
+/// The options are read as every reader reads them
+/// (crate::theme_pose_editor::enhance_args_in): a source's `$GP_HOME` and
+/// relative paths made whole, a linked run's folders put in.
+fn original_setup_in(
+    run: &Path,
+    cell: &str,
+    home: Option<&Path>,
+) -> Result<(GenerateArgs, PathBuf, Manifest), String> {
     let f = enhance_args_path(run);
-    let a: GenerateArgs = fs::read_to_string(&f)
+    let a: GenerateArgs = crate::theme_pose_editor::enhance_args_in(run, home)
         .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .map(|a| in_linked_folders(run, a))
         .ok_or_else(|| {
             format!(
                 "{cell}: its original can't be cut yet. The run keeps no options of an enhance run ({}), which say the game and the theme the piece is cut through: make a first round of this theme with gp theme generate --enhance",
@@ -8722,6 +8733,31 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(home.join("poses/enhance.json")).unwrap())
                 .unwrap();
         assert_eq!(v["game"], json!(a.game));
+    }
+
+    /// GitHub issue 276: the original of a cell is cut from the sheets a
+    /// source's options name as `$GP_HOME/REST`, in the home: the path is
+    /// made whole before the sheets are read.
+    #[test]
+    fn an_original_is_cut_through_a_sources_options_in_the_new_form() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, home, a) = source_args(d.path());
+        fs::write(a.game.join("template.toml"), "").unwrap();
+        fs::write(a.game.join("roms.toml"), "").unwrap();
+        let gp_home = fs::canonicalize(d.path()).unwrap().join("home");
+        keep_enhance_args(&a, &a.game, &run, &home.join("sheets"), &gp_home).unwrap();
+        let text = fs::read_to_string(run.join("poses/enhance.json")).unwrap();
+        assert!(text.contains("$GP_HOME/"), "{text}");
+        let Err(e) = original_setup_in(&run, "R01", Some(&gp_home)) else {
+            panic!("no sheets to read");
+        };
+        // Past the game's folder, at the sheets, named whole in the home.
+        let sheets = home.join("sheets");
+        assert!(
+            e.contains(&format!("The run's sheets ({})", sheets.display())),
+            "{e}"
+        );
+        assert!(!e.contains("$GP_HOME"), "{e}");
     }
 
     /// GitHub issue 276: a source's options written with `../` chains into
