@@ -220,7 +220,15 @@ fn a_recording_is_retired_and_unretired() {
     assert_eq!(listed["retired_hidden"], 1);
     let only = json(home, &["recordings", "list", "--only-retired"]);
     assert_eq!(only["recordings"][0]["id"], id.as_str());
-    assert_eq!(json(home, &["replay", "--all"])["matched"], 0);
+    // With every recording retired nothing is checked, and a check that
+    // checked nothing doesn't pass: exit 1, and the one retired counted.
+    let all = gp(home, &["replay", "--all"]);
+    assert_eq!(all.status.code(), Some(1), "{all:?}");
+    let all: Value = serde_json::from_slice(&all.stdout).unwrap();
+    assert_eq!(
+        (all["matched"].clone(), all["retired"].clone()),
+        (0.into(), 1.into())
+    );
     assert_eq!(
         json(home, &["recordings", "show", short])["recording"]["frames"],
         120
