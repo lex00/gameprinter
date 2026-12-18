@@ -42,3 +42,8 @@ crates/gp-mcp/src/prompts.rs
 crates/gp-mcp/src/tests.rs
 crates/gp-mcp/src/tools.rs
 crates/gp-present/src/scene/tests.rs
+crates/gp-cli/src/cli_reach.rs
+crates/gp-cli/src/index_cmd.rs
+crates/gp-cli/src/registry_host/tests.rs
+crates/gp-mcp/src/pose.rs
+crates/gp-mcp/src/server.rs
