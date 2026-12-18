@@ -18,7 +18,7 @@ const read = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), "ut
 test("a video's name is the time it began and the theme, in a name the home takes", () => {
   const d = new Date(2026, 11, 17, 9, 5, 7);
   assert.equal(videoName(d, "game"), "play-20261217-090507");
-  assert.equal(videoName(d, "Last Call!"), "play-20261217-090507-last-call");
+  assert.equal(videoName(d, "Moss Dusk!"), "play-20261217-090507-moss-dusk");
   const long = videoName(d, "x".repeat(80));
   assert.ok(long.length <= 64 && /^[a-z0-9_-]+$/.test(long), long);
 });

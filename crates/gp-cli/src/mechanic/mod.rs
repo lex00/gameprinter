@@ -623,7 +623,7 @@ pub enum MechanicCmd {
         )]
         iterating: Option<String>,
         /// A folder the iterating row's work is in (a working copy:
-        /// rooftop/themes/last-call), repeat for each: commits of any row
+        /// mosshop/themes/dusk), repeat for each: commits of any row
         /// that change a file under it are held too.
         #[arg(long, value_name = "PATH", requires = "iterating")]
         iterating_on: Vec<String>,
