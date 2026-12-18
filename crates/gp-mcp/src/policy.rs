@@ -475,8 +475,20 @@ pub const TABLE: &[Row] = &[
     r("template font", D, Read),
     r("template pack", J, Write),
     r("template served", J, Read),
+    // An actor's records in THEME-src/actors (#169): import and skin
+    // write them, and skin its pictures, only with --write; lines, check
+    // and behaviours read the theme and write nothing.
+    r("theme actor behaviours", J, Read),
+    r("theme actor check", J, Read),
+    r("theme actor import", J, Write),
+    r("theme actor lines", J, Read),
+    r("theme actor skin", J, Write),
     // Copies a picture and its record into the run's approved/ folder.
     r("theme approve", J, Write),
+    // Writes the theme's art.txt and look.txt from its records only with
+    // --write (and the records with --take --write); else says what
+    // would change.
+    r("theme build", J, Write),
     // Reads what theme element check and theme pose recipe-check read
     // (the theme's art.txt, made-from.txt, pictures and element records,
     // and the poses' records in the run folder) and runs the records'
@@ -820,15 +832,40 @@ pub const TABLE: &[Row] = &[
     r("capture dense", S, Write),
     r("capture events", S, Read),
     r("capture fidelity", S, Write),
+    // Grid, generate and steer write a clip set and prune its scores in
+    // the run's folder under $GP_HOME/work/capture; the game's own folder
+    // is unchanged.
+    r("capture generate", S, Read),
+    r("capture grid", S, Read),
     r("capture impact", S, Read),
     r("capture list", S, Read),
+    r("capture prune", S, Read),
     r("capture regenerate", S, Write),
     r("capture schema", D, Read),
+    // Turns the run's background queue on in the running gp serve, as
+    // capture background --start does, with no agents.
+    r("capture start", S, Write),
+    r("capture steer", S, Read),
     r("capture verify", S, Write),
+    r(
+        "capture watch",
+        S,
+        Rule::RefuseUnless(
+            &["seconds"],
+            "without --seconds it follows the run's events until stopped. Give --seconds N, and call it again with --after the last event's sequence number.",
+            Base::Read,
+        ),
+    ),
     r("catalog", S, Read),
     r("chunks", J, Write),
+    // Keeps each clip's measure that held or rose as the board's (a fall
+    // too with --accept), in the game's scoreboard.
+    r("clip check", S, Write),
     r("clip feasible", S, Read),
     r("clip log", S, Write),
+    // Writes the log in its --out folder; with --write ID saves it as a
+    // corpus clip of the game, as clip presses does.
+    r("clip play", S, Write),
     r("clip presses", J, Write),
     r("clip score", S, Read),
     r("clip screen", S, Read),
@@ -970,7 +1007,10 @@ pub const TABLE: &[Row] = &[
     r("reach", S, Write),
     r("record", S, Write),
     r("recordings list", S, Read),
+    // A retired or unretired mark in the home's recordings log.
+    r("recordings retire", S, Write),
     r("recordings show", S, Read),
+    r("recordings unretire", S, Write),
     r("replay", S, Read),
     r("rule jump", S, Write),
     r("rule lane", S, Write),
