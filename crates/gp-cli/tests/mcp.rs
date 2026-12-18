@@ -696,6 +696,31 @@ fn an_agent_asks_next_and_hears_a_hand_off() {
     finish(c);
 }
 
+/// GitHub issue 253: the tool `next` on a theme (a GAME/THEME subject)
+/// answers with the line that sends a picture ask to the pending page
+/// first, as it does on a port.
+#[test]
+fn next_on_a_theme_sends_a_picture_ask_to_the_pending_page_first() {
+    let m = gp_theme_cli::theme_ladder::tests::made();
+    let work = m.paths.home.join("../work");
+    let mut cmd = gp(&m.paths.home);
+    cmd.env("GP_GAMES_DIR", &m.games);
+    let mut c = connect_cmd(cmd, &work);
+    let theme = format!(
+        "{}/{}",
+        gp_theme_cli::theme_ladder::tests::G,
+        gp_theme_cli::theme_ladder::tests::T
+    );
+    let (v, err) = c.call("next", json!({"theme": theme}));
+    assert!(!err, "{v}");
+    assert_eq!(
+        v["text"].as_str().unwrap().lines().next(),
+        Some(gp_mcp::server::PICTURE_ASK),
+        "{v}"
+    );
+    finish(c);
+}
+
 /// gp_commands and gp_run reach any gp command: the list comes from this
 /// gp's own tree, a read runs for real, a release's dry run runs, a paid
 /// command runs at once with no yes, and a wrong flag is refused with the

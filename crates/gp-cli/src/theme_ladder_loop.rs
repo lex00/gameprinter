@@ -233,7 +233,12 @@ fn derivations(paths: &Paths, games: &Path, g: &str, t: &str) -> u64 {
 pub(crate) fn run(paths: &Paths, g: &str, t: &str, next: bool) -> Result<Outcome> {
     let games = crate::roms_cmd::games_dir(None)
         .context("no games checkout found: run it there, or set GP_GAMES_DIR")?;
-    let l = derive(paths, &games, g, t, None)?;
+    run_in(paths, &games, g, t, next)
+}
+
+/// [`run`] on the games checkout `games`.
+fn run_in(paths: &Paths, games: &Path, g: &str, t: &str, next: bool) -> Result<Outcome> {
+    let l = derive(paths, games, g, t, None)?;
     if !next {
         return Ok(Outcome::ok(
             serde_json::to_value(&l)?,
@@ -242,7 +247,13 @@ pub(crate) fn run(paths: &Paths, g: &str, t: &str, next: bool) -> Result<Outcome
     }
     // The step as the loop lists it, so the id here is the one gp loop
     // steps and gp_run's `step` know.
-    let text = crate::ladder::next_text(&l);
+    // The first line, as next's for a port (GitHub issue 253): where an
+    // ask about a picture goes, read again after a context summary.
+    let text = format!(
+        "{}\n{}",
+        gp_mcp::server::PICTURE_ASK,
+        crate::ladder::next_text(&l)
+    );
     let mut v: Value = match answer(&l) {
         Some(mut a) => {
             crate::wrong::apply_home(&paths.home, &mut a);
@@ -363,6 +374,25 @@ mod tests {
         assert_eq!(
             mine[0]["how"]["page"],
             "gp serve's page for mosshop with the theme hilltop picked: POSES, pose R02"
+        );
+    }
+
+    /// GitHub issue 253: `next` on a theme (gp progress GAME/THEME --next,
+    /// which the MCP tool `next` runs for a theme) says first where an ask
+    /// about a picture goes, in its text and its JSON's.
+    #[test]
+    fn next_on_a_theme_sends_a_picture_ask_to_the_pending_page_first() {
+        let m = made();
+        let o = run_in(&m.paths, &m.games, G, T, true).unwrap();
+        assert_eq!(o.text.lines().next(), Some(gp_mcp::server::PICTURE_ASK));
+        assert_eq!(
+            o.json["text"].as_str().unwrap().lines().next(),
+            Some(gp_mcp::server::PICTURE_ASK)
+        );
+        assert!(
+            o.text.lines().nth(1).is_some_and(|l| !l.is_empty()),
+            "{}",
+            o.text
         );
     }
 
