@@ -691,3 +691,20 @@ fn the_shards_are_every_test_run_each_in_exactly_one() {
     let why = split_names(&few, 0, None).unwrap_err();
     assert!(why.contains("no parts"), "{why}");
 }
+
+/// The commit-subject rule (GitHub issue 194) runs in the hook, in `just
+/// check`'s Rust lane and in GitHub's check with the push's base, and its
+/// floor keeps old history out.
+#[test]
+fn commit_subjects_are_checked_by_the_hook_just_check_and_ci() {
+    let root = repo_root();
+    let hook = fs::read_to_string(root.join(".githooks/commit-msg")).unwrap();
+    assert!(hook.contains("scripts/check/commit-subjects.py\" --message"));
+    let justfile = fs::read_to_string(root.join("justfile")).unwrap();
+    assert!(justfile.contains("python3 -I -B scripts/check/commit-subjects.py\n"));
+    let ci = fs::read_to_string(root.join(".github/workflows/check.yml")).unwrap();
+    assert_eq!(ci.matches("GP_COMMIT_BASE: ").count(), 2, "check.yml");
+    let check = fs::read_to_string(root.join("scripts/check/commit-subjects.py")).unwrap();
+    assert!(check.contains("LIMIT = 72\n"));
+    assert!(check.contains("FLOOR = \""));
+}

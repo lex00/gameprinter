@@ -148,9 +148,19 @@ jobs:
       # The lane: just check-rust, or just check-tests with the job's
       # shard, which together run what `just check` runs (the justfile, and
       # tool_preflight.rs's test of this file).
+      # The rust lane checks the subjects of the commits the push adds
+      # (scripts/check/commit-subjects.py, GitHub issue 194): as a step of
+      # just check-rust on a full push, and as its own step otherwise.
       - name: just check-${{ matrix.lane }} ${{ matrix.shard }}
         if: steps.changed.outputs.kind == 'full'
+        env:
+          GP_COMMIT_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: just check-${{ matrix.lane }} ${{ matrix.shard }}
+      - name: Commit subjects
+        if: steps.changed.outputs.kind != 'full' && matrix.lane == 'rust'
+        env:
+          GP_COMMIT_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -I -B scripts/check/commit-subjects.py
       # Words alone: the tests that read the repo's words in the tests lane's
       # first shard (scripts/check/doc-readers.txt, held to what crates/
       # reads by a test), the prose lint and the words lint in the rust lane.

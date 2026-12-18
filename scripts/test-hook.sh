@@ -164,4 +164,32 @@ else
   failures=$((failures + 1))
 fi
 
+# commit-msg: a subject of 72 characters or fewer, the detail in the body
+# (GitHub issue 194).
+subject_case() {
+  local want="$1" label="$2" msg="$3"
+  if git commit -q --allow-empty -m "$msg" >/dev/null 2>&1; then got=accept; else got=reject; fi
+  if [ "$got" = "$want" ]; then
+    echo "ok    $label ($got)"
+  else
+    echo "FAIL  $label: wanted $want, got $got"
+    failures=$((failures + 1))
+  fi
+}
+s72=$(printf 'a%.0s' $(seq 72))
+subject_case accept "a subject of 72 characters" "$s72"
+subject_case reject "a subject of 73 characters" "${s72}b"
+subject_case accept "a short subject with a long body" "$(printf 'short subject\n\n%s%s%s' "$s72" "$s72" "$s72")"
+subject_case accept "72 characters that are not all one byte" "$(printf 'é%.0s' $(seq 72))"
+
+# The range check over a push's commits: only commits after the floor.
+checker="$(dirname "$hook")/../scripts/check/commit-subjects.py"
+git commit -q --allow-empty --no-verify -m "${s72}b" >/dev/null
+old=$(git rev-parse HEAD)
+git commit -q --allow-empty -m "a short subject" >/dev/null
+if python3 -I -B "$checker" "$old" >/dev/null 2>&1; then got=accept; else got=reject; fi
+[ "$got" = accept ] && echo "ok    a push whose commits are short ($got)" || { echo "FAIL  a push whose commits are short: got $got"; failures=$((failures + 1)); }
+if python3 -I -B "$checker" "$old^" >/dev/null 2>&1; then got=accept; else got=reject; fi
+[ "$got" = reject ] && echo "ok    a push that adds a long subject ($got)" || { echo "FAIL  a push that adds a long subject: got $got"; failures=$((failures + 1)); }
+
 [ "$failures" -eq 0 ] || { echo "$failures hook checks failed"; exit 1; }

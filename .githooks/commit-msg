@@ -1,0 +1,8 @@
+#!/bin/bash
+# Refuse a commit whose subject (the message's first line) is over 72
+# characters: a short subject, a blank line, then the detail in the body
+# (GitHub issue 194). The rule is scripts/check/commit-subjects.py, which
+# `just check` and GitHub's check also run over the commits a push adds.
+# Never bypass it with --no-verify.
+hooks="$(CDPATH='' cd -- "$(dirname -- "$0")" >/dev/null && pwd)"
+exec python3 -I -B "$hooks/../scripts/check/commit-subjects.py" --message "$1"

@@ -263,9 +263,13 @@ check-web: build mosshop
 # check's lanes. The Rust lane: the words lint (scripts/check/words.sh:
 # no ported game named in the tools, every gp command the docs name is
 # gp's, the skills' rules), clippy, the generated files, Moss Hop's
-# baselines and model, the originals and the repo's own script checks.
+# baselines and model, the originals and the repo's own script checks, and
+# that each commit after the commit-subject rule's floor has a subject of
+# 72 characters or fewer (scripts/check/commit-subjects.py; GitHub's check
+# gives it the push's base as GP_COMMIT_BASE).
 _check-rust:
     scripts/check/step.sh words bash scripts/check/words.sh
+    scripts/check/step.sh commit-subjects python3 -I -B scripts/check/commit-subjects.py
     CARGO_TARGET_DIR={{quote(clippy_target)}} scripts/check/step.sh clippy cargo clippy -q --workspace --all-targets --profile {{profile}} -- -D warnings
     scripts/check/step.sh cli-docs {{gp}} self docs --check CLI.md
     scripts/check/step.sh schemas {{gp}} self schemas --check schema

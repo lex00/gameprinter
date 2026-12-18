@@ -150,6 +150,7 @@ pub(crate) const RULES: &[&str] = &[
     "No rm in any form, not even on a temp file or /dev/null, and no moving files to the Trash. List what should be deleted in your report.",
     "Remove a worktree with `git worktree remove`, and empty a build folder with `cargo clean --target-dir DIR`.",
     "Never commit with --no-verify, and never push.",
+    "A commit's subject is 72 characters or fewer and ends with its issue or row; the detail goes in the body after a blank line (.githooks/commit-msg refuses a longer subject).",
     "Never open $GP_HOME/sealed or a sealed run's session; those are scored only by the coordinator.",
     "ROMs stay in $GP_ROM_DIR. Nothing made from a ROM (bytes, lifted files, a built game) goes into a commit or leaves this machine.",
     "A game change lands through `gp model gate PACKAGE --patch FILE --onto main -m MSG`. A change to the tool lands as a commit on your worktree's branch, once the tests of the code it touches pass (docs/gate.md, \"A commit lands it\"). Never commit on main.",
@@ -614,6 +615,7 @@ mod tests {
         assert!(sh.contains("export CARGO_BUILD_JOBS=6\n"));
         assert!(sh.contains("renice -n 15 -p $$"));
         assert!(sh.contains("# No rm in any form"));
+        assert!(sh.contains("72 characters or fewer"));
         assert!(sh.contains("gp model gate"));
         assert!(sh.contains("A commit lands it"));
         assert!(sh.contains("export GP='/h/gp home/bin/gp'"));
