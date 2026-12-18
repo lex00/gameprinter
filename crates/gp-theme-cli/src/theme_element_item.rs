@@ -1007,7 +1007,10 @@ pub fn generate(
                 quality: quality.clone(),
                 background: (model == "gpt_image_2").then(|| "opaque".into()),
                 prompt: prompt.clone(),
-                seed: g.seed,
+                // A regenerate's recorded seed, else a new one on a model
+                // that takes a seed, kept on the candidate (GitHub issue
+                // 287).
+                seed: crate::theme_generate::seed_for(model, g.seed),
                 refs: found
                     .iter()
                     .map(|x| (x.tag.clone(), RefSource::File(x.file.clone())))

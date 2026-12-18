@@ -774,6 +774,9 @@ pub(crate) fn sent_with(
     if let Some((w, h)) = png_size(&c.out) {
         settings.insert("size".to_owned(), format!("{w}x{h}"));
     }
+    if let Some(seed) = c.seed.filter(|_| seeded(&c.model)) {
+        settings.insert("seed".to_owned(), seed.to_string());
+    }
     let figure_box = gp_mcp::pose::read(run, cell).and_then(|r| r.figure_box);
     let references = c
         .refs
@@ -913,6 +916,31 @@ pub(crate) fn seeded(model: &str) -> bool {
     model.starts_with("gen4_image")
 }
 
+/// A new seed for a call on a model that takes one, from the clock, the
+/// process and a count, in the service's range (0 to 2^32 - 1). gp picks
+/// it rather than the service so the candidate can keep it, and a
+/// regenerate sends it again (GitHub issue 287).
+pub(crate) fn pick_seed() -> u64 {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let h = blake3::hash(format!("{now}/{}/{n}", std::process::id()).as_bytes());
+    u64::from(u32::from_le_bytes(
+        h.as_bytes()[..4].try_into().unwrap_or_default(),
+    ))
+}
+
+/// `seed`, or a new one on a model that takes a seed; None on one that
+/// takes none.
+pub(crate) fn seed_for(model: &str, seed: Option<u64>) -> Option<u64> {
+    if !seeded(model) {
+        return seed;
+    }
+    Some(seed.unwrap_or_else(pick_seed))
+}
+
 /// One call to make.
 #[derive(Debug, Clone, Serialize)]
 pub struct Call {
@@ -927,7 +955,8 @@ pub struct Call {
     pub background: Option<String>,
     pub prompt: String,
     /// The seed to send, on a model that takes one ([`seeded`]): a
-    /// regenerate's, from the record (GitHub issue 179). None sends none.
+    /// regenerate's, from the record (GitHub issue 179), else one gp
+    /// picked ([`seed_for`]; GitHub issue 287). None sends none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
     pub refs: Vec<(String, Source)>,
@@ -5098,6 +5127,12 @@ pub fn paid_run(
     again: &BTreeSet<String>,
     client: &Client,
 ) -> Result<Outcome> {
+    // A call on a model that takes a seed sends one gp picked, and its
+    // candidate keeps it (GitHub issue 287).
+    let mut calls = calls;
+    for c in &mut calls {
+        c.seed = seed_for(&c.model, c.seed);
+    }
     lock(run)?;
     // The balance, a free call, before asking.
     confirm_spend(client, spend_gate(a.yes, Person::here())?, text, cap, total)?;
@@ -6414,6 +6449,17 @@ mod tests {
         );
         let (calls, _) = hold_anchors(vec![call("R02"), call("R03")], &run, false, false).unwrap();
         assert_eq!(calls.len(), 2);
+    }
+
+    /// GitHub issue 287: a model that takes a seed gets one, a kept seed
+    /// stays, and a model that takes none gets none picked.
+    #[test]
+    fn a_seed_is_picked_for_a_model_that_takes_one() {
+        let a = seed_for("gen4_image", None).unwrap();
+        assert!(a <= u64::from(u32::MAX));
+        assert_ne!(Some(a), seed_for("gen4_image", None), "each call its own");
+        assert_eq!(seed_for("gen4_image", Some(7)), Some(7));
+        assert_eq!(seed_for("seedream5.5", None), None);
     }
 
     #[test]
@@ -7878,6 +7924,8 @@ mod tests {
         assert_eq!(c.settings["quality"], "high");
         assert_eq!(c.settings["size"], "8x8", "the stand-in's picture");
         assert!(!c.settings.contains_key("background"));
+        // seedream takes no seed: none is picked or kept.
+        assert!(!c.settings.contains_key("seed"));
         assert_eq!(c.gp, gp_mcp::pose::GP_VERSION);
         assert_eq!(c.task, "t1");
         assert!(c.call.starts_with("enhance:R01@"), "{}", c.call);

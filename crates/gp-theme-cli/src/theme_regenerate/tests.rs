@@ -265,3 +265,68 @@ fn a_pose_regenerate_asks_at_a_terminal_and_a_no_makes_no_call() {
     assert_eq!(o.exit, 0, "{}", o.text);
     assert_eq!(heard.0.borrow().len(), 2);
 }
+
+/// GitHub issue 287: a call on a model that takes a seed picks one, sends
+/// it and keeps it on the candidate; the approval keeps it in the record,
+/// and a regenerate sends the same seed.
+#[test]
+fn a_seed_is_picked_sent_kept_and_sent_again_by_a_regenerate() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, run) = made_up(d.path());
+    let mut r = element::read(&f.src, "barrel").unwrap();
+    let Source::Prompt(p) = &mut r.source else {
+        panic!("a prompt record")
+    };
+    p.model = "gen4_image".into();
+    p.seed = None;
+    element::write(&f.src, &r).unwrap();
+    let (client, said, bodies) = service_heard(vec![result(200, 200, [20, 30, 60, 90], BROWN)]);
+    let paths = paths(d.path());
+    let models = vec!["gen4_image".to_owned()];
+    let o = generate(
+        &f,
+        &Generate {
+            game: "mosshop",
+            theme: "hilltop",
+            id: "barrel",
+            models: &models,
+            count: 1,
+            dry_run: false,
+            yes: true,
+            budget: None,
+            run: Some(&run),
+            api: "http://127.0.0.1:9",
+            poll_ms: 1,
+            seed: None,
+        },
+        &paths,
+        Some(&client),
+    )
+    .unwrap();
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert_eq!(said.try_iter().filter(|l| l.starts_with("POST")).count(), 1);
+    let body: Value = serde_json::from_str(&bodies.try_iter().next().unwrap()).unwrap();
+    let sent = body["seed"].as_u64().expect("a seed sent");
+    let all = element::candidates(&f.src, "barrel");
+    assert_eq!(all[0].settings["seed"], sent.to_string());
+    crate::theme_element_item::approve(&f, "barrel", Some(&all[0].sha256), true).unwrap();
+    let r = element::read(&f.src, "barrel").unwrap();
+    let Source::Prompt(p) = &r.source else {
+        panic!("a prompt record")
+    };
+    assert_eq!(p.seed, Some(sent), "the record keeps the seed");
+    // The regenerate sends the recorded seed.
+    let o = regenerate(
+        &f,
+        &regen(&run, "barrel", false),
+        &paths,
+        Some(&client),
+        None,
+    )
+    .unwrap();
+    assert_eq!(o.exit, 0, "{}", o.text);
+    let body: Value = serde_json::from_str(&bodies.try_iter().next().unwrap()).unwrap();
+    assert_eq!(body["seed"].as_u64(), Some(sent), "{body}");
+    let all = element::candidates(&f.src, "barrel");
+    assert_eq!(all.last().unwrap().settings["seed"], sent.to_string());
+}
