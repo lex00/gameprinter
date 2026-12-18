@@ -13,7 +13,7 @@ Every record gp reads and writes says what it is and which version of that, in a
 | `gp-row` | 1 | Each row of a game's quest log, `$GP_HOME/mechanics/GAME/queue.json` |
 | `gp-actor` | 1 | An actor's record, `GAME/themes/THEME-src/actors/NAME.toml` ([actor.md](actor.md)) |
 | `gp-theme` | 1 | A theme's settings, `GAME/themes/THEME-src/theme.toml` ([picture.md](picture.md)), with its build plan in `[build]` ([theme-build.md](theme-build.md)) |
-| `gp-room` | 1 | A room's record, `GAME/themes/THEME-src/rooms/NAME.toml` ([theme-build.md](theme-build.md)) |
+| `gp-room` | 1 | A room's record, `GAME/themes/THEME-src/rooms/NAME.toml` ([room.md](room.md)) |
 
 ## Reading
 
