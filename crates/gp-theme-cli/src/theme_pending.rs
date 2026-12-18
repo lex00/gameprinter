@@ -1107,7 +1107,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
         // An approval taken off, then entered again with no verdict line
         // (the pose editor's APPROVE, or gp theme pose approve): the strip
         // says it was approved again and keeps the taking off it undid, its
-        // why with it. Last Call's W02 and W03 on 2026-12-08 were taken off
+        // why with it. A ported game theme's W02 and W03 on 2026-12-08 were taken off
         // at 18:41, approved again in the pose editor at 18:42, and listed
         // nowhere, so the owner's why was lost from the page.
         if r.approved

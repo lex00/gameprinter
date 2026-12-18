@@ -63,7 +63,7 @@ test("a room painted short is painted again later, and later still while it stay
   assert.equal(roomAgainAfter(40), ROOM_AGAIN_MAX_MS);
 });
 
-// A look's rules as the page check's made-up themes and Turnips write
+// A look's rules as the page check's made-up themes and a ported game's theme write
 // them: each build picture (frame-0-1.png and so on) drawn as one of the
 // look's files, and a room's `stage_holes` naming part of a level's name,
 // so most names artFiles takes are not the look's files.

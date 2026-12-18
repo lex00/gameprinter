@@ -175,7 +175,7 @@ fi
 
 # The page's name: GP_PAGE_TITLE, else the game package's title. The page
 # plays a visitor's ROM, so it is named for the game, and GP_PAGE_CONTENT
-# names a theme package installed with the game (lex00/turnips, say).
+# names a theme package installed with the game (you/dusk, say).
 title="${GP_PAGE_TITLE:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["package"]["title"])' "$game/package.toml")}"
 # page.json is the page's: its source, its own game and theme, and that
 # game's facts. OUT.play/page.json is the game's (docs/web.md, "What the

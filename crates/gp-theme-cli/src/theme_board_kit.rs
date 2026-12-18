@@ -3082,7 +3082,7 @@ screen = "stage"
     }
 
     /// GitHub issue 218: two poses of one figure share a part (Q02 and Q03
-    /// of Last Call's alien, e2@3 beside e7@3 and beside e6@3). The part is
+    /// of a ported game theme's alien, e2@3 beside e7@3 and beside e6@3). The part is
     /// the first pose's; the second's picture of it is held to its own
     /// other part by a `#+ with` line of its own, so the game draws each
     /// pose whole, where it drew the second as the first's half beside its

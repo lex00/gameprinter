@@ -328,7 +328,7 @@ async function installGame(resolved) {
   }
   const settings = linkSettings(link, names);
   if (settings.dropped.length) notices.push(`This game has no setting ${settings.dropped.join(", ")}, so the link's ${settings.dropped.length === 1 ? "is" : "are"} left out.`);
-  // The themes: the link's (the page's own, Turnips say), which the game
+  // The themes: the link's (the page's own, say), which the game
   // opens in, and every other theme the source offers for the game, each
   // a choice in Settings, Theme. A theme that won't install is named and
   // left out; the rest still play. A theme the link names must be on the
@@ -872,7 +872,7 @@ let linked = null;
 function play(mode, found = null, skipped = [], partial = []) {
   if (mode === "own") return playOwn();
   const romMode = mode === "rom";
-  // A linked theme (the page's own, Turnips say) opens the game in it; a
+  // A linked theme (the page's own, say) opens the game in it; a
   // ROM with none starts in its own art (own-look), whatever look an
   // earlier visit kept.
   // A look the link names (`look=`, the original's or one of the ROM's own

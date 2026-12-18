@@ -2,7 +2,7 @@
 //! one picture an image model returned for a large-art theme, cut out of
 //! its backdrop and shrunk to a picture's size, with its line in
 //! theme/made-from.txt. Each theme maker had a script of their own for
-//! this (Last Call's object16.py, build.py, objects.py and others); this
+//! this (a ported game theme's object16.py, build.py, objects.py and others); this
 //! is the one they all were, on `gp theme fit`'s own code.
 //!
 //! | Step | What |

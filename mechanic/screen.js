@@ -1126,7 +1126,7 @@ async function openWorkClip(id, lo, hi, name, lead = 0) {
 // screens: the original beside the model, in that theme, at those frames
 // (played in a loop, or stood still on one frame).
 
-/** The words for a row's clip: "CLIP 1, FRAMES 200 TO 230, IN LAST-CALL". */
+/** The words for a row's clip: "CLIP 1, FRAMES 200 TO 230, IN DUSK". */
 function judgeWords(r) {
   const c = r.clip;
   let s = c.id ? `CLIP ${c.id}` : c.mechanic && c.mechanic !== r.mechanic ? `CLIP ${c.n} OF ${c.mechanic}` : `CLIP ${c.n}`;

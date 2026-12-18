@@ -1232,16 +1232,16 @@ mod tests {
             std::fs::write(dir.join("theme/look.txt"), format!("gp-look 1\nid {id}\n")).unwrap();
         };
         let game = d.path().join("games/rooftop");
-        look(&game.join("themes/last-call"), "last-call");
+        look(&game.join("themes/dusk"), "dusk");
         look(&game.join("themes/kit"), "kit");
         std::fs::create_dir_all(game.join("themes/half-made")).unwrap();
         let ids = |v: &[(String, PathBuf)]| v.iter().map(|(i, _)| i.clone()).collect::<Vec<_>>();
         let found = themes_of(&p, "rooftop", Some(&game));
-        assert_eq!(ids(&found), ["last-call"]);
-        assert_eq!(found[0].1, game.join("themes/last-call/theme"));
+        assert_eq!(ids(&found), ["dusk"]);
+        assert_eq!(found[0].1, game.join("themes/dusk/theme"));
 
-        let work = d.path().join("work/last-call");
-        look(&work, "last-call");
+        let work = d.path().join("work/dusk");
+        look(&work, "dusk");
         let other = d.path().join("elsewhere/neon");
         look(&other, "neon");
         let q = super::super::session::queue_file(&p, "rooftop").unwrap();
@@ -1249,7 +1249,7 @@ mod tests {
         std::fs::write(
             &q,
             serde_json::to_vec(&json!([
-                {"mechanic": "a", "clip": {"n": 1, "look": "last-call", "look_dir": work}},
+                {"mechanic": "a", "clip": {"n": 1, "look": "dusk", "look_dir": work}},
                 {"mechanic": "b", "clip": {"n": 2, "look": "neon", "look_dir": other}},
                 {"mechanic": "c", "clip": {"n": 3, "look": "game"}},
             ]))
@@ -1257,7 +1257,7 @@ mod tests {
         )
         .unwrap();
         let found = themes_of(&p, "rooftop", Some(&game));
-        assert_eq!(ids(&found), ["last-call", "neon"]);
+        assert_eq!(ids(&found), ["dusk", "neon"]);
         assert_eq!(found[0].1, work.join("theme"));
         assert_eq!(found[1].1, other.join("theme"));
     }

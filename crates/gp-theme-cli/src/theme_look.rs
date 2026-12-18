@@ -1,5 +1,5 @@
 //! `gp theme look`: a large-art theme in a repo of its own (`package.toml`,
-//! `theme/look.txt`, `theme/art.txt` and the pictures; lex00/turnips is the
+//! `theme/look.txt`, `theme/art.txt` and the pictures; a finished theme is the
 //! pattern). `check` reads one the way the page does and reports what is
 //! wrong, what is missing against the game's theme kit, how the pictures
 //! sit on the game's boxes, names the kit denies, and the ROM-data check of
@@ -1939,7 +1939,7 @@ fn check_package(folder: &Folder, r: &mut Report) -> Option<Pkg> {
     let name = get("name");
     match &name {
         None => bad("name", "has no name. Add `name = \"NAMESPACE/NAME\"` (your GitHub name and the theme's, lowercase)".into()),
-        Some(n) if !valid_package_name(n) => bad("name", format!("name `{n}` isn't NAMESPACE/NAME in lowercase letters, digits, - and _ (like lex00/turnips). Change it")),
+        Some(n) if !valid_package_name(n) => bad("name", format!("name `{n}` isn't NAMESPACE/NAME in lowercase letters, digits, - and _ (like you/dusk). Change it")),
         _ => {}
     }
     match get("version") {
@@ -4158,7 +4158,7 @@ fn new(
     }
     if !new_theme_name_ok(name) {
         bail!(
-            "`{name}` isn't a theme name a registry takes; use `{}`: NAMESPACE/NAME in lowercase letters, digits and -, the part after the slash starting with a letter (like lex00/turnips)",
+            "`{name}` isn't a theme name a registry takes; use `{}`: NAMESPACE/NAME in lowercase letters, digits and -, the part after the slash starting with a letter (like you/dusk)",
             fixed_theme_name(name)
         );
     }

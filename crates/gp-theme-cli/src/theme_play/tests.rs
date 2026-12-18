@@ -563,7 +563,7 @@ fn a_game_the_registry_hasnt_got_is_published_into_the_scratch_registry_alone() 
 fn a_theme_is_served_under_a_name_a_registry_takes_and_drawn_by_its_look_id() {
     assert_eq!(registry_name("local/moss_night"), "local/moss-night");
     assert_eq!(registry_name("Me/My_Theme"), "me/my-theme");
-    assert_eq!(registry_name("lex00/turnips"), "lex00/turnips");
+    assert_eq!(registry_name("lex00/paper"), "lex00/paper");
     assert_eq!(registry_name("solo"), "local/solo");
     let d = tempfile::tempdir().unwrap();
     let root = theme_folder(d.path(), "local/moss_night", "0.1.0");

@@ -867,7 +867,7 @@ fn a_recolour_under_the_fits_file_is_fitted_and_a_picture_of_the_themes_own_is_s
 }
 
 /// GitHub issue 231. A pose drawn whole (no parts) whose picture the theme
-/// draws from a file of its own, as Last Call draws its tap's
+/// draws from a file of its own, as a ported game's theme draws its tap's
 /// sprite-tap-09 from art/obj/tap-09.png: a fit with --only, as an
 /// approval runs it, keeps the theme's `pic` line and file and says the
 /// picture was not written and why, as a part's fit does. The fit's own

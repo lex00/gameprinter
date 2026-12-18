@@ -409,7 +409,7 @@ fn drop_old_picks(wt: &Path, src_rel: &str, base: &str, cell: &str, sha: &str) -
 /// The pose record's files, each as (its path below the run folder, its
 /// path below the repo's `pose-run`). The picked picture goes to
 /// `kept/SHA.png`, where the repo keeps every approved pose's picture
-/// (row last-call-pose-cards-keep-picked-picture), from the run's `kept/`
+/// (a quest-log row on pose cards), from the run's `kept/`
 /// when the run kept it there, else from the pose's candidates.
 fn record_files(run: &Path, cell: &str, sha: &str) -> Vec<(String, String)> {
     let c = gp_mcp::pose::safe(cell);
@@ -1652,7 +1652,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(rec.approved);
-        // Row last-call-pose-cards-keep-picked-picture: the picked picture
+        // A quest-log row on pose cards: the picked picture
         // is kept where the repo keeps every approved pose's, kept/SHA.png,
         // and not a second time among the pose's candidates.
         assert_eq!(

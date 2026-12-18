@@ -444,7 +444,7 @@ pub enum ThemeCmd {
         retry: Vec<String>,
     },
     /// Large-art themes, in a repo of their own (package.toml, theme/look.txt,
-    /// theme/art.txt and the pictures; lex00/turnips is the pattern): check
+    /// theme/art.txt and the pictures; a finished theme is the pattern): check
     /// one against a game the way the page reads it, or start one from the
     /// game's kit.
     Look {

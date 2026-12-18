@@ -560,7 +560,7 @@ mod tests {
             h.path(),
             "rooftop",
             &json!({"applied": 1, "clip": 1, "mechanic": "move", "frame": 9,
-                    "view": "top", "opacity": 0.5, "pictures": "last-call", "by": "person"}),
+                    "view": "top", "opacity": 0.5, "pictures": "dusk", "by": "person"}),
         )
         .unwrap();
         let v = show_at(
@@ -573,7 +573,7 @@ mod tests {
         assert_eq!(v["applied"], true);
         assert_eq!(
             v["said"],
-            "The screen shows clip 1 of move at frame 9, the model over the original at 50%, in the theme last-call (the person's choice)."
+            "The screen shows clip 1 of move at frame 9, the model over the original at 50%, in the theme dusk (the person's choice)."
         );
         assert!(report(h.path(), "rooftop", &json!([1])).is_err());
     }
@@ -586,11 +586,11 @@ mod tests {
         let at = |step: Value, steps: Value, asked: Value, error: Value| {
             said_of(
                 &json!({"work_clip": "rooftop.climb.001", "frame": 719, "view": "side",
-                "pictures": "last-call", "by": "person", "model_step": step,
+                "pictures": "dusk", "by": "person", "model_step": step,
                 "model_steps": steps, "model_asked": asked, "model_error": error}),
             )
         };
-        let plain = "The screen shows the clip your refine works on, rooftop.climb.001, at frame 719, side by side, in the theme last-call (the person's choice).";
+        let plain = "The screen shows the clip your refine works on, rooftop.climb.001, at frame 719, side by side, in the theme dusk (the person's choice).";
         assert_eq!(at(json!(700), json!(1400), json!(702), Value::Null), plain);
         assert_eq!(
             at(Value::Null, Value::Null, Value::Null, Value::Null),

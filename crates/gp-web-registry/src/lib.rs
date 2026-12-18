@@ -94,7 +94,7 @@ impl Offer {
 }
 
 /// The name a content package's theme takes on the page: the part of its
-/// package name after the namespace (`lex00/turnips` is `turnips`). The
+/// package name after the namespace (`lex00/paper` is `paper`). The
 /// page keeps its files under that name and Settings, Theme lists one theme
 /// of each name.
 pub fn theme_id(name: &str) -> &str {
@@ -469,8 +469,8 @@ mod tests {
     #[test]
     fn a_list_is_the_latest_of_each_theme_offered_for_the_game() {
         let lines = by_game(&[
-            ("a/turnips", "1.0.9", "t9", "Turnips"),
-            ("a/turnips", "1.0.10", "t10", "Turnips"),
+            ("a/paper", "1.0.9", "t9", "Paper"),
+            ("a/paper", "1.0.10", "t10", "Paper"),
             ("a/clay", "2.0.0", "c2", "Clay"),
             ("a/bad", "1.0.0", "b1", "Bad"),
         ]);
@@ -498,7 +498,7 @@ mod tests {
             got,
             [
                 ("a/clay".into(), "2.0.0".into()),
-                ("a/turnips".into(), "1.0.10".into())
+                ("a/paper".into(), "1.0.10".into())
             ]
         );
     }
@@ -510,8 +510,8 @@ mod tests {
     #[test]
     fn a_theme_left_out_of_the_list_is_named_with_why() {
         let lines = by_game(&[
-            ("a/turnips", "1.0.0", "t1", "Turnips"),
-            ("b/turnips", "2.0.0", "u2", "A Turnips copy"),
+            ("a/paper", "1.0.0", "t1", "Paper"),
+            ("b/paper", "2.0.0", "u2", "A Paper copy"),
             ("b/8bit", "1.0.0", "e1", "Eight"),
             ("b/night.v2", "1.0.0", "n1", "Night"),
             ("b/original", "1.0.0", "o1", "Plain"),
@@ -531,7 +531,7 @@ mod tests {
                 .map(|o| o["name"].as_str().unwrap().to_owned())
                 .collect()
         };
-        assert_eq!(names("ok"), ["b/clay", "a/turnips"], "{v}");
+        assert_eq!(names("ok"), ["b/clay", "a/paper"], "{v}");
         let why = |n: &str| -> String {
             v["left_out"]
                 .as_array()
@@ -551,8 +551,8 @@ mod tests {
             "its name is the one Settings, Theme gives the game's own art"
         );
         assert_eq!(
-            why("b/turnips"),
-            "another theme, Turnips, has the same name here, and Settings, Theme lists one of each name"
+            why("b/paper"),
+            "another theme, Paper, has the same name here, and Settings, Theme lists one of each name"
         );
         let detail = |n: &str| -> String {
             v["left_out"]
@@ -570,7 +570,7 @@ mod tests {
             "{v}"
         );
         assert!(
-            detail("b/turnips").contains("the game's own namespace"),
+            detail("b/paper").contains("the game's own namespace"),
             "{v}"
         );
         // An empty list offers nothing and leaves nothing out.

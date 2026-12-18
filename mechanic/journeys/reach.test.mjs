@@ -23,8 +23,8 @@ function server(reply) {
   return { fetch, sent };
 }
 
-const COPY = "/api/journeys/theme/last-call";
-const PLAYING = { jobs: { "look-play": { state: "done", serving: true, json: { links: ["/mechanic/rooftop/?theme=last-call"] } } } };
+const COPY = "/api/journeys/theme/dusk";
+const PLAYING = { jobs: { "look-play": { state: "done", serving: true, json: { links: ["/mechanic/rooftop/?theme=dusk"] } } } };
 
 test("a copy's PLAY read while gp serve moves shows a waiting line, then the game", async () => {
   // Three 503s while it moves (the owner's 2026-11-23 paste), then the copy.

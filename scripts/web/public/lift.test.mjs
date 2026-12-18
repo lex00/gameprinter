@@ -107,11 +107,11 @@ test("the themes given are listed in the order given", () => {
     themes: [
       { id: "clay", title: "Clay" },
       { id: "harbor-lights", title: "Harbor Lights" },
-      { id: "turnips", title: "Turnips" },
+      { id: "paper", title: "Paper" },
     ],
   });
-  const got = JSON.parse(themesInOrder(index, ["turnips", "harbor-lights"]));
-  assert.deepEqual(got.themes.map((t) => t.id), ["clay", "turnips", "harbor-lights"]);
+  const got = JSON.parse(themesInOrder(index, ["paper", "harbor-lights"]));
+  assert.deepEqual(got.themes.map((t) => t.id), ["clay", "paper", "harbor-lights"]);
 });
 
 test("a ROM of no game of the folder is refused, naming the ones the page knows", { skip }, async () => {

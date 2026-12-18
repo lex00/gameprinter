@@ -658,7 +658,7 @@ mod tests {
         fs::write(&f, text(&looks)).unwrap();
         assert_eq!(read(d.path()), Ok(looks));
         let mut theme = look();
-        theme.look = "last-call".into();
+        theme.look = "dusk".into();
         fs::write(&f, text(&[theme])).unwrap();
         let e = read(d.path()).unwrap_err();
         assert!(e.contains("only the game's own"), "{e}");
@@ -678,7 +678,7 @@ mod tests {
         assert!(asking(json!({"n": 1, "look": "game"})));
         assert!(asking(json!({"id": "t.l1.001", "look": "game"})));
         assert!(!confirmable(&row("next", json!({"n": 1, "look": "game"}))));
-        assert!(!asking(json!({"n": 1, "look": "last-call"})));
+        assert!(!asking(json!({"n": 1, "look": "dusk"})));
         assert!(!asking(json!({"n": 1})));
         assert!(!asking(Value::Null));
     }

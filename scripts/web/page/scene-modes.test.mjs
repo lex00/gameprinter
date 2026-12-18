@@ -1,7 +1,7 @@
 // node --test scripts/web/page/scene-modes.test.mjs
 //
 // Where a theme's scenes play (scene-play.js's PAGE_MODES, controlScenes
-// and screenScenes). On 2026-12-08 the owner played Last Call on the
+// and screenScenes). On 2026-12-08 the owner played a ported game's theme on the
 // screen page (mechanic/screen.html, MODEL ONLY) through the space bar's
 // bonus round and watched the attract loop whole, and no credits rolled:
 // the screen page runs the model in control mode, where preview.js gave
@@ -210,7 +210,7 @@ test("every word preview.js reads from its address is a way to run or another wo
     assert.ok(m.why.length > 20, `${mode} says why`);
     if (mode !== "play") assert.equal(pageMode(new URLSearchParams(`${mode}=1`)), mode);
   }
-  assert.equal(pageMode(new URLSearchParams("files=here&theme=last-call")), "play");
+  assert.equal(pageMode(new URLSearchParams("files=here&theme=dusk")), "play");
 });
 
 test("preview.js decides its scenes by the table, and control mode hands them to the page around", () => {

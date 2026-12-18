@@ -1274,7 +1274,7 @@ mod tests {
         let look = json!({"mechanic": "lights", "status": "asking you",
             "note": "Each bar pulses blue and white. Not landed: it waits for the look.",
             "plain": "Is this the look you want?",
-            "clip": {"id": "test-hop.l10.001", "frames": [0, 900], "look": "/themes/last-call"},
+            "clip": {"id": "test-hop.l10.001", "frames": [0, 900], "look": "/themes/dusk"},
             "iterating": "the owner is looking at the lights"});
         write_queue(
             &qf,

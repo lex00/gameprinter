@@ -60,8 +60,8 @@ const reply = {
 };
 
 test("the page's address names the page and the theme, and is read back", () => {
-  assert.equal(pendingAddress("last-call"), "?page=pending&look=last-call");
-  assert.deepEqual(pendingRoute("?page=pending&look=last-call"), { page: true, look: "last-call" });
+  assert.equal(pendingAddress("dusk"), "?page=pending&look=dusk");
+  assert.deepEqual(pendingRoute("?page=pending&look=dusk"), { page: true, look: "dusk" });
   assert.deepEqual(pendingRoute("?page=poses&look=x"), { page: false, look: "x" });
   assert.equal(EVERY_MS, 3000, "it asks again every 3 seconds");
 });
@@ -276,7 +276,7 @@ test("an approval taken off is sent back with the owner's why and no APPROVE, an
 });
 
 test("a pose approved again in the editor after its approval was taken off keeps the taking off and its why in the strip", () => {
-  // Last Call's W02 and W03, 2026-12-08: taken off in chat at 18:41,
+  // A ported game's theme's W02 and W03, 2026-12-08: taken off in chat at 18:41,
   // approved again in the pose editor at 18:42, with no verdict line.
   const at = new Date(2026, 11, 8, 18, 42).getTime();
   const j = { of: "W02", what: "pose", label: "W02 R3", round: 3, sha256: SHA("c"), at_ms: at, by: "", entered: true, landed: false,
@@ -298,7 +298,7 @@ const keepReply = {
   kind: "elements", name: "", newest_ms: 5, approved: [], context: [], poses: [],
   elements: [
     { id: "break-burst", why: "remade",
-      approved: { sha256: SHA("a"), round: 1, at_ms: 1, picture: "api/elements/break-burst/shipped.png?look=last-call" },
+      approved: { sha256: SHA("a"), round: 1, at_ms: 1, picture: "api/elements/break-burst/shipped.png?look=dusk" },
       items: [{ label: "break-burst R2", round: 2, sha256: SHA("2"), made_ms: 3, there: true, picture: "p2", built: "b2",
         not_built: "step 20 (cut): object 19 is asked for and the picture has 18" }] },
     { id: "sign", why: "open", items: [{ label: "sign R1", round: 1, sha256: SHA("1"), made_ms: 2, there: true, picture: "p1", built: "b1" }] },
@@ -312,9 +312,9 @@ const keepReply = {
 };
 
 test("KEEP APPROVED is offered on what is approved and made again, and names what it keeps and turns down", () => {
-  const g = groupParts(keepReply, "last-call");
+  const g = groupParts(keepReply, "dusk");
   const [burst, sign] = g.elements;
-  assert.equal(burst.keep, "api/pending/keep-approved?look=last-call");
+  assert.equal(burst.keep, "api/pending/keep-approved?look=dusk");
   assert.equal(sign.keep, null, "an element never approved has nothing to keep");
   assert.deepEqual(keepBody(burst), { element: "break-burst", sha256s: [SHA("2")], seen_approved: SHA("a"), by: "page" });
   const y02 = groupParts(judgedReply, "alook").poses[1];
@@ -330,8 +330,8 @@ test("KEEP APPROVED is offered on what is approved and made again, and names wha
 });
 
 test("an element's APPROVE posts to the elements panel's own route as the page's press", () => {
-  const [burst, sign] = groupParts(keepReply, "last-call").elements;
-  assert.equal(sign.approve, "api/elements/sign/approve?look=last-call", "the panel's route: one way to approve");
+  const [burst, sign] = groupParts(keepReply, "dusk").elements;
+  assert.equal(sign.approve, "api/elements/sign/approve?look=dusk", "the panel's route: one way to approve");
   assert.deepEqual(approveBody(sign, sign.rounds[0]), { sha256: SHA("1"), by: "page", seen_approved: null });
   assert.deepEqual(approveBody(burst, { sha256: SHA("2") }), { sha256: SHA("2"), by: "page", seen_approved: SHA("a") });
   assert.equal(groupParts({ ...keepReply, elements: [{ id: "x", approve: "api/elements/x/approve?look=l", items: [] }] }, "l").elements[0].approve, "api/elements/x/approve?look=l");
@@ -342,7 +342,7 @@ test("an element's APPROVE posts to the elements panel's own route as the page's
 });
 
 test("an element's round that can't be built says why, with no APPROVE", () => {
-  const [burst, sign] = groupParts(keepReply, "last-call").elements;
+  const [burst, sign] = groupParts(keepReply, "dusk").elements;
   assert.equal(burst.rounds[0].notBuilt, "CAN'T BE BUILT: step 20 (cut): object 19 is asked for and the picture has 18. IT CAN'T BE APPROVED AS IT IS; KEEP TURNS IT DOWN, OR YOUR AGENT FIXES THE RECORD'S STEPS OR MAKES IT AGAIN.");
   assert.equal(sign.rounds[0].notBuilt, null);
   assert.equal(notBuiltWords(""), null);
@@ -351,7 +351,7 @@ test("an element's round that can't be built says why, with no APPROVE", () => {
 });
 
 test("the JUDGED strip says what was kept, where, and what was turned down", () => {
-  const g = groupParts(keepReply, "last-call");
+  const g = groupParts(keepReply, "dusk");
   assert.equal(g.judged.head, "JUDGED: 0 APPROVED · 2 KEPT APPROVED");
   const [keg, y02] = g.judged.items;
   assert.match(keg.said, /^KEPT APPROVED DEC 31 1969 \d\d:\d\d ON THE PAGE · TURNED DOWN R2, R3$|^KEPT APPROVED JAN 1 1970 \d\d:\d\d ON THE PAGE · TURNED DOWN R2, R3$/);
@@ -378,11 +378,11 @@ test("a time of another day says its day, and the group head never gives a verdi
 test("a can't-be-built reason from an older record of the element says so and keeps APPROVE", () => {
   const reason = "step 20 (cut): object 19 is asked for and the picture has 18";
   const old = { ...keepReply, elements: [{ ...keepReply.elements[0], items: [{ ...keepReply.elements[0].items[0], not_built_old: true }] }] };
-  const r = groupParts(old, "last-call").elements[0].rounds[0];
+  const r = groupParts(old, "dusk").elements[0].rounds[0];
   assert.equal(r.notBuilt, null, "not shown as a present fact, and APPROVE is drawn");
   assert.equal(r.notBuiltOld, `ITS RECORD'S STEPS WHEN IT WAS BUILT COULDN'T BUILD IT (${reason}). THEY HAVE CHANGED SINCE, SO THAT MAY NO LONGER HOLD: APPROVE BUILDS IT FROM THE STEPS AS THEY ARE, AND gp theme element candidates GAME THEME break-burst --rebuild --write BUILDS IT AGAIN.`);
   assert.equal(notBuiltOldWords(reason, false, "x"), null);
-  assert.equal(groupParts(keepReply, "last-call").elements[0].rounds[0].notBuiltOld, null);
+  assert.equal(groupParts(keepReply, "dusk").elements[0].rounds[0].notBuiltOld, null);
   const js = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
   assert.ok(js.includes('if (r.notBuiltOld) f.append(el("p", "pend-mark", r.notBuiltOld));'), "drawn on its round");
 });

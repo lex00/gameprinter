@@ -3337,7 +3337,7 @@ fn enhance_calls(
         // The owner, 2026-11-28: the reference and a short ask, nothing
         // else. Longer prompts (style, silhouette, framing) made each model
         // redraw the figure its own way.
-        // The owner's words, 2026-11-28, tried on Last Call's first guest:
+        // The owner's words, 2026-11-28, tried on a ported game theme's first guest:
         // with Seedream 5.5, the piece turned 90 degrees and the approved
         // frame as --character, the character, pose and outline hold.
         call.prompt = words.unwrap_or("@orig is 8-bit art. Enhance it into 64-bit art, in the style of popular artwork on the SNES with smoother lines and shading. Preserve the original anatomical structure and outlines. Keep the figure the same size, filling the picture exactly as @orig does. Take the face's expression from @orig, not from the character reference. Light every frame the same way: a soft warm key light from the upper left, highlights inside the shapes, soft shadows falling to the lower right. Keep @orig's flat magenta background exactly as it is: the figure's edge against it is a hard, dark outline, with no anti-aliasing, no background color blended into the figure, and no glow, halo or light rim along the outline.").to_owned();

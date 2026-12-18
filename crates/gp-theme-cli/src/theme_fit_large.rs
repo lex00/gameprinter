@@ -1,6 +1,6 @@
 //! `gp theme fit --large` (docs/theme-kit.md, "Fitting a large-art
 //! theme"): the filled grids of `gp theme sheet`, fitted into a large-art
-//! theme folder (the one `gp theme look new` writes, the Turnips shape):
+//! theme folder (the one `gp theme look new` writes, a finished theme's shape):
 //! one picture for each game picture a cell stands for, at the theme's
 //! `scale`, placed by the original's body in that frame from the kit's
 //! local part, a `pic` line for each in theme/art.txt, and
@@ -2678,7 +2678,7 @@ fn fit_large_locked(
             let mut line = format!("cell {} {}", s.id, c.cell);
             for (name, frame) in &names {
                 // A picture the theme draws from a file of its own stays,
-                // as a part's does above: Last Call draws its tap from
+                // as a part's does above: a ported game's theme draws its tap from
                 // art/obj/tap-09.png, a script's picture that goes with
                 // the pulled frames tap-06 and tap-03, and an approval of
                 // AV02 (sprite-tap-09) put the fit's `pic` line in the

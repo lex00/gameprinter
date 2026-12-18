@@ -557,8 +557,8 @@ pub enum MechanicCmd {
         /// in a loop) or A (stood still there).
         #[arg(long, requires = "clip")]
         frames: Option<String>,
-        /// The pictures to judge it in: a theme of the game (last-call), a
-        /// theme's folder (rooftop/themes/last-call, ~/my-theme: gp serve's
+        /// The pictures to judge it in: a theme of the game (dusk), a
+        /// theme's folder (rooftop/themes/dusk, ~/my-theme: gp serve's
         /// screen draws it as it is on disk, no other server), or game for
         /// the game's own.
         #[arg(long, requires = "clip")]
@@ -1863,7 +1863,7 @@ fn id_char(c: char) -> bool {
 }
 
 /// A row's clip in words: "clip 1 of get-ready-screen, frames 200 to 230,
-/// in last-call".
+/// in dusk".
 fn clip_words(cl: &Value) -> String {
     let mut s = match (cl["id"].as_str(), cl["n"].as_u64()) {
         (Some(id), _) => format!("corpus clip {id}"),
@@ -3539,19 +3539,19 @@ mod tests {
     #[test]
     fn a_rows_look_can_be_a_theme_folder() {
         let d = tempfile::tempdir().unwrap();
-        let pkg = d.path().join("Last Call");
+        let pkg = d.path().join("Moss Dusk");
         std::fs::create_dir_all(pkg.join("theme")).unwrap();
-        std::fs::write(pkg.join("theme/look.txt"), "gp-look 1\nid last-call\n").unwrap();
+        std::fs::write(pkg.join("theme/look.txt"), "gp-look 1\nid moss-dusk\n").unwrap();
         let abs = std::fs::canonicalize(&pkg).unwrap();
         for given in [pkg.clone(), pkg.join("theme")] {
             let v = row_clip("3", Some("0-10"), Some(given.to_str().unwrap())).unwrap();
-            assert_eq!(v["look"], json!("last-call"), "{}", given.display());
+            assert_eq!(v["look"], json!("moss-dusk"), "{}", given.display());
             let kept = std::path::PathBuf::from(v["look_dir"].as_str().unwrap());
             assert_eq!(crate::journeys::look_dir(&kept), Some(abs.join("theme")));
         }
         assert_eq!(
             clip_words(&row_clip("3", None, Some(pkg.to_str().unwrap())).unwrap()),
-            "clip 3, in last-call"
+            "clip 3, in moss-dusk"
         );
         let bare = d.path().join("no-look");
         std::fs::create_dir_all(&bare).unwrap();
@@ -3568,8 +3568,8 @@ mod tests {
     #[test]
     fn a_row_carries_the_clip_to_judge_on() {
         assert_eq!(
-            row_clip("3", Some("200-230"), Some("last-call")).unwrap(),
-            json!({"n": 3, "from": 200, "to": 230, "look": "last-call"})
+            row_clip("3", Some("200-230"), Some("moss-dusk")).unwrap(),
+            json!({"n": 3, "from": 200, "to": 230, "look": "moss-dusk"})
         );
         assert_eq!(
             row_clip("get-ready-screen/1", Some("40"), None).unwrap(),
@@ -3581,8 +3581,8 @@ mod tests {
         assert!(row_clip("a b", None, None).is_err());
         assert!(row_clip("2", Some("9-3"), None).is_err());
         assert!(row_clip("2", Some("x"), None).is_err());
-        let other = row_clip("get-ready-screen/1", Some("200-230"), Some("last-call")).unwrap();
-        let words = "clip 1 of get-ready-screen, frames 200 to 230, in last-call";
+        let other = row_clip("get-ready-screen/1", Some("200-230"), Some("moss-dusk")).unwrap();
+        let words = "clip 1 of get-ready-screen, frames 200 to 230, in moss-dusk";
         assert_eq!(clip_words(&other), words);
         assert_eq!(clip_words(&id), "corpus clip rooftop.l1.001");
         let d = tempfile::tempdir().unwrap();

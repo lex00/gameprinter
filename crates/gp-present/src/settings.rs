@@ -1408,7 +1408,7 @@ mod tests {
     fn a_scale_line_lists_the_scales_of_the_look_shown() {
         let themes = vec![
             ("original".to_owned(), "Original".to_owned()),
-            ("last-call".to_owned(), "Last Call".to_owned()),
+            ("dusk".to_owned(), "Dusk".to_owned()),
         ];
         // No scales, or one: no line, and nothing chosen.
         let s = Screen::open(catalog(), RETRO);
@@ -1419,7 +1419,7 @@ mod tests {
         assert_eq!(s.scale_chosen(), None);
         // Under the Theme line, at the scale drawn.
         let mut s = Screen::open(catalog(), RETRO)
-            .with_themes(themes, "last-call")
+            .with_themes(themes, "dusk")
             .with_scales(vec![8, 4, 2, 1], 8);
         assert_eq!(&s.rows()[..3], &[Row::Mode, Row::Theme, Row::Scale]);
         assert_eq!(s.text(Row::Scale), "Scale     < 8x >");
@@ -1450,7 +1450,7 @@ mod tests {
             Outcome::Closed {
                 profile: RETRO.into(),
                 restart: false,
-                theme: Some("last-call".into()),
+                theme: Some("dusk".into()),
             }
         );
         assert_eq!(s.scale_chosen(), Some(1));

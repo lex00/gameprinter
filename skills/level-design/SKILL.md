@@ -7,7 +7,7 @@ description: Design a new stage for a game in Game Printer by hand from its leve
 
 A stage is data the game's model reads: floors, ladders, things and where they start. The level kit says, for one game, what is data and what the game's code fixes, the limits with numbers, the play measures a stage of its kind should land near, the originality rules and how to verify. [docs/level-kit.md](../../../docs/level-kit.md) is the reference. Everything here works by hand, and the `gp level` commands below do the same on a person's copy: read a stage, change it a named operation at a time with the kit's rules checked before anything is written, draw it and verify it.
 
-This skill came from game-printer. GAME below is a game's folder in the games checkout (`$GP_GAMES_DIR`, or `games` beside the tool repo), such as `games/donkey-kong`. That folder is the game's template: `template.toml`, the model (the game's rules and numbers as text, `model.toml`, where the stages live) and no ROM data, and T is the folder of your stage's game. Moss Hop's kit is in this repo, `templates/mosshop/level-kit/`. Tapper has no kit yet.
+This skill came from game-printer. GAME below is a game's folder in the games checkout (`$GP_GAMES_DIR`, or `games` beside the tool repo). That folder is the game's template: `template.toml`, the model (the game's rules and numbers as text, `model.toml`, where the stages live) and no ROM data, and T is the folder of your stage's game. Moss Hop's kit is in this repo, `templates/mosshop/level-kit/`. Some ported games have no kit yet.
 
 The rules hold at every step:
 
@@ -18,14 +18,14 @@ The rules hold at every step:
 
 ## 1. Read the kit
 
-The kit is in the game's folder: `GAME/level-kit/level-kit.md`, `kit.toml` and `rules.toml`. `gp level kit GAME` writes the first two from the model, the asset map and `rules.toml`, so after a change to `rules.toml`, run it again. Donkey Kong's kit still names the game by its old id, `donkey-kong-oe`.
+The kit is in the game's folder: `GAME/level-kit/level-kit.md`, `kit.toml` and `rules.toml`. `gp level kit GAME` writes the first two from the model, the asset map and `rules.toml`, so after a change to `rules.toml`, run it again. A kit may still name its game by an old id.
 
 Read `level-kit.md` top to bottom. Note:
 
 | Section | What to take from it |
 |---|---|
 | The levels | The screen and level size in pixels, where a body falls out, the goal, what starts where |
-| What's data and what's fixed in code | The parts you lay out (data) and the places and numbers you must keep (code). For Donkey Kong: one run a girder row above the bottom, so each girder slopes end to end; the fires' four ladders and the barrels' third ladder stay where the code has them |
+| What's data and what's fixed in code | The parts you lay out (data) and the places and numbers you must keep (code). For a girder game: one run a girder row above the bottom, so each girder slopes end to end; the fires' four ladders and the barrels' third ladder stay where the code has them |
 | Limits | Counts and bytes: runs, shapes, ladders, broken ladders, tops, hammers, the space for the stage's picture |
 | The hero and the things | How high and far the hero jumps, how fast it walks and climbs, the fatal drop, each thing's size and touch box. A gap wider than the jump carries, or a step higher than it rises, can't be crossed |
 | Play measures | The targets and tolerances your stage should land within |
@@ -50,14 +50,14 @@ gp level undo COPY                                  # the newest edit back
 gp level verify COPY                                # rules, can it be finished, the measures, apart from the original
 ```
 
-The operations are `move girder N ...`, `move ladder N ...` (moved across only, it is fitted to its girders, and its top or stop moves with it), `move spawn ENTITY[#K] x=.. y=..`, `make ladder N full|broken` and `set row SLOT ROW V,V,..`; `--from FILE` replaces the level's data whole (`gp level show --data` gives it). Several operations in one edit are checked and written together, so move a girder and the ladders that stand on it in one edit. A refusal names the kit's rule and the piece, and nothing is written. The ladders and runs are fixed-size lists, so a stage keeps their number: "remove that ladder" is a move. An edit that moves pieces redraws the stage picture's play tiles, since the model climbs by them. A game with no kit (Tapper) is answered in words.
+The operations are `move girder N ...`, `move ladder N ...` (moved across only, it is fitted to its girders, and its top or stop moves with it), `move spawn ENTITY[#K] x=.. y=..`, `make ladder N full|broken` and `set row SLOT ROW V,V,..`; `--from FILE` replaces the level's data whole (`gp level show --data` gives it). Several operations in one edit are checked and written together, so move a girder and the ladders that stand on it in one edit. A refusal names the kit's rule and the piece, and nothing is written. The ladders and runs are fixed-size lists, so a stage keeps their number: "remove that ladder" is a move. An edit that moves pieces redraws the stage picture's play tiles, since the model climbs by them. A game with no kit is answered in words.
 
 ## 2. Lay the stage out on a grid
 
-Draw the screen at the level's tile size (Donkey Kong: 32 by 30 cells of 8 px). Place, in this order:
+Draw the screen at the level's tile size (a girder game: 32 by 30 cells of 8 px). Place, in this order:
 
 1. What the code fixes: the goal's platform, the start, the places code holds (fires' ladders, a thrower's girder, a drum).
-2. The floors, inside the format's rules (Donkey Kong: the bottom row flat then sloped, each other girder one slope of 24 px pieces a pixel apart, the slope places from the shared slope list), about the target gaps apart.
+2. The floors, inside the format's rules (a girder game: the bottom row flat then sloped, each other girder one slope of 24 px pieces a pixel apart, the slope places from the shared slope list), about the target gaps apart.
 3. The ladders: full ones joining each floor to the next, broken ones as stubs, each where its foot is level (clear of a piece's step). Count against the limits.
 4. The things: hammers, pickups, foes' paths, at heights near the targets.
 

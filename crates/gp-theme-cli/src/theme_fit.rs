@@ -552,7 +552,7 @@ fn hue_apart(a: i32, b: i32) -> i32 {
 /// it), the pose's own when it names none; their opaque pixels with the
 /// key left out, as `gp theme pose make` reads them to propose a ground.
 /// Every pose's: a model paints a pose in colours the original shows only
-/// in another (Last Call's plummop, 2026-12-08: DR02's original has none
+/// in another (a ported game theme's plummop, 2026-12-08: DR02's original has none
 /// of the light blue his lids are painted in on a cyan ground).
 pub fn own_colours(run: &Path, cell: &str) -> Vec<[u8; 3]> {
     let character = gp_mcp::pose::read(run, cell)

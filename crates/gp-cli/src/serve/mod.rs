@@ -940,7 +940,7 @@ pub(crate) mod tests {
                 &[("accept", HTML), ("sec-fetch-dest", "iframe")],
             ),
             req(
-                "/api/journeys/theme/last-call/look/index.html",
+                "/api/journeys/theme/dusk/look/index.html",
                 &[("accept", HTML), ("sec-fetch-dest", "iframe")],
             ),
             req(
@@ -959,10 +959,10 @@ pub(crate) mod tests {
         }
         for call in [
             req(
-                "/api/journeys/theme/last-call",
+                "/api/journeys/theme/dusk",
                 &[("accept", "*/*"), ("sec-fetch-dest", "empty")],
             ),
-            req("/api/journeys/theme/last-call", &[("accept", "*/*")]),
+            req("/api/journeys/theme/dusk", &[("accept", "*/*")]),
             req(
                 "/start/journeys/tabs.js",
                 &[("accept", "*/*"), ("sec-fetch-dest", "script")],

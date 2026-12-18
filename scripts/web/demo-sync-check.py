@@ -21,7 +21,7 @@ For a window near each part's start and one near its end, the script finds
 where the video's picture sits in the recording and where the video's sound
 sits in the recording. The picture must be the place the plan says and the
 sound SOUND_LATE after it, within a frame and a half (0.05 s). A cut that moves the picture and not the sound (the
-Last Call longplay of 2026-12-10: 0.62 s at every level) fails here.
+a ported game theme's longplay of 2026-12-10: 0.62 s at every level) fails here.
 
 Needs ffmpeg and numpy. Exits 1 when a window fails.
 """

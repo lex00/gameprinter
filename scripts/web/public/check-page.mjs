@@ -2,7 +2,7 @@
 // with no ROM nothing plays and the page says so (its title, the
 // how-to-play panel), a wrong ROM gets a message naming the right one, the
 // visitor's own ROM (read from $GP_ROM_DIR by the browser, never copied)
-// plays in the page's theme (Turnips, large art drawn by the game's
+// plays in the page's theme (page.json's `content`, large art drawn by the game's
 // module) and in the original's look and layout, through every stage in
 // the real game's order, each shot in the ROM's art and in the theme, the
 // settings screen's theme and mode changes play on, and "Unload ROM"
@@ -147,6 +147,11 @@ const headersFor = (path) => {
 
 // The accepted ROM, found by its headerless SHA-256 in $GP_ROM_DIR.
 const page = JSON.parse(readFileSync(join(dist, "page.json"), "utf8"));
+// The theme the page installs with the game (page.json's `content`, as
+// NAMESPACE/NAME), a large-art look; --art-theme names another. PAGE_THEME
+// is its id, the name after the slash.
+const ART_THEME = opt("art-theme") ?? page.content ?? "";
+const PAGE_THEME = ART_THEME.split("/")[1]?.split("@")[0] ?? "";
 function findRom(sha) {
   const root = process.env.GP_ROM_DIR ?? join(homedir(), ".gameprinter", "roms");
   const stack = [root];
@@ -1249,10 +1254,10 @@ async function wrongRom(S) {
 
 // The visitor's own ROM, read by the browser where it lies: lifted with
 // every asset found (a ROM loaded only to play, with the counts LOADS
-// gives) and every ROM theme offered, opened in the page's theme (Turnips,
+// gives) and every ROM theme offered, opened in the page's theme (its
 // its large art drawn by the module), the title, sound from Start and with
 // the context held 4 s, the settings screen and its button, then Theme to
-// Original, Normal and back to Retro, and Theme back to Turnips, each
+// Original, Normal and back to Retro, and Theme back to the page's, each
 // closed with the game playing on. (A theme change failed with "present
 // text doesn't start with `gp-present 15`" and the next restart froze the
 // game, 2026-11-04.)
@@ -1286,13 +1291,13 @@ async function romPlay(S, { name, sha, rom }) {
   await S.shot(`rom-${tag}-title.png`);
   // The page's theme, with its large art (gp_present::art): a finished look
   // the lift passed through, opened by the page.
-  const kept = await p.evaluate(async (game) => {
+  const kept = await p.evaluate(async ([game, id]) => {
     const files = await (await import("./game/lift.js")).loadStored(game);
     const text = (n) => (files?.get(n) ? new TextDecoder().decode(files.get(n)) : "");
-    return { look: text("themes/turnips/look.txt"), art: text("themes/turnips/art.txt").slice(0, 8) };
-  }, page.rom.game);
-  check(/^art art\.txt$/m.test(kept.look) && kept.art === "gp-art 1", `${name}: the lifted game holds the page's theme, Turnips, as a finished look`);
-  check((await gp(() => window.__gp.theme)) === "turnips", `${name}: the ROM opens in it`);
+    return { look: text(`themes/${id}/look.txt`), art: text(`themes/${id}/art.txt`).slice(0, 8) };
+  }, [page.rom.game, PAGE_THEME]);
+  check(/^art art\.txt$/m.test(kept.look) && kept.art === "gp-art 1", `${name}: the lifted game holds the page's theme, ${PAGE_THEME}, as a finished look`);
+  check((await gp(() => window.__gp.theme)) === PAGE_THEME, `${name}: the ROM opens in it`);
   const scale = await S.artScale();
   check(scale > 1, `${name}: drawn in its large art, ${scale} canvas pixels to a game pixel (rom-${tag}-title.png)`);
   check((await p.title()) === page.title, `with a ROM loaded the page is still titled ${page.title}`);
@@ -1348,7 +1353,7 @@ async function romPlay(S, { name, sha, rom }) {
   await p.locator("#settings").click();
   await p.waitForTimeout(300);
   check(!(await gp(() => window.__gp.settingsOpen)), "the Settings button pressed again closes the screen");
-  // Theme: Original and Turnips, and nothing else.
+  // Theme: Original and the page's theme, and nothing else.
   const lookWas = await gp(() => window.__gp.theme);
   const offered = await gp(() => window.__gp.looks?.() ?? null).catch(() => null);
   // Steps along the theme line to one theme: with more themes offered,
@@ -1384,13 +1389,13 @@ async function romPlay(S, { name, sha, rom }) {
   rs = await settings(["ArrowLeft"], "Escape", [["profile", "retro"]]);
   check(rs.profile === "retro" && rs.theme === "original" && rs.steps > 30 && !rs.error, `${name}: then back to Retro, closed: the game plays (${runs_(rs)})`);
   await S.shot(`rom-${tag}-retro-again.png`);
-  rs = await toTheme("turnips", "ArrowRight");
-  check(rs.theme === "turnips" && rs.steps > 30 && !rs.error && (await S.artScale()) > 1, `${name}: and Theme back to Turnips, in its large art (${runs_(rs)})`);
-  await S.shot(`rom-${tag}-turnips-again.png`);
+  rs = await toTheme(PAGE_THEME, "ArrowRight");
+  check(rs.theme === PAGE_THEME && rs.steps > 30 && !rs.error && (await S.artScale()) > 1, `${name}: and Theme back to ${PAGE_THEME}, in its large art (${runs_(rs)})`);
+  await S.shot(`rom-${tag}-theme-again.png`);
   // The theme line offers Original and every theme the source offers for
   // the game (its by-game list), and nothing else: stepped right until a
   // theme comes round again.
-  const seen = new Set(["turnips"]);
+  const seen = new Set([PAGE_THEME]);
   for (let i = 0; i <= want.length; i++) {
     rs = await step("ArrowRight");
     if (seen.has(rs.theme)) break;
@@ -1409,8 +1414,8 @@ async function romPlay(S, { name, sha, rom }) {
 // The ROM's game from power-on through every stage it has, in the real
 // game's order (ROUTES' `plays`): the lifted model's stages list plays
 // that order, and a run clears each stage in turn. Each stage starts with
-// the player at its start, is shown in the ROM's art and in Turnips with
-// what it has about (rom-TAG-STAGE.png, rom-TAG-STAGE-turnips.png) and is
+// the player at its start, is shown in the ROM's art and in the page's
+// theme with what it has about (rom-TAG-STAGE.png, rom-TAG-STAGE-theme.png) and is
 // cleared; the level played after each clear is the next of `plays`, so a
 // stage that plays another level fails. After the last stage, its ending
 // (rom-TAG-ending.png) and the next loop's first stage. Until 2026-11-07
@@ -1485,9 +1490,9 @@ async function romRoute(S, { name, sha, rom }) {
   const where = (st) => `level ${st?.level ?? "none"}, the player at ${player(st)?.slice(1, 3) ?? "none"}`;
   // The page's theme drawn over this ROM's art, at a fixed frame of
   // the same run, so the picture compares with an earlier page's.
-  const paper = await shot(c.stages[0].clear - 120, `rom-${tag}-turnips.png`, "&theme=turnips");
+  const paper = await shot(c.stages[0].clear - 120, `rom-${tag}-theme.png`, `&theme=${PAGE_THEME}`);
   const look = await gp(() => window.__gp.theme);
-  check(!!paper && look === "turnips", `${name}: the page's theme, Turnips, is drawn over its art (look ${look}, frame ${paper?.frame})`);
+  check(!!paper && look === PAGE_THEME, `${name}: the page's theme, ${PAGE_THEME}, is drawn over its art (look ${look}, frame ${paper?.frame})`);
   for (const [i, st] of c.stages.entries()) {
     const want = c.plays[i];
     const what = `${name}, stage ${i + 1} (${st.name})`;
@@ -1498,9 +1503,9 @@ async function romRoute(S, { name, sha, rom }) {
     const mid = await shot(st.shot, `rom-${tag}-${st.name}.png`);
     const missing = st.kinds.filter((k) => !kinds(mid).includes(k));
     check(mid?.level === want && missing.length === 0, `${what} in the ROM's art at frame ${st.shot}: ${st.kinds.join(", ")} there${missing.length ? ` (missing: ${missing.join(", ")})` : ""} (level ${mid?.level}, rom-${tag}-${st.name}.png)`);
-    const midPaper = await shot(st.shot, `rom-${tag}-${st.name}-turnips.png`, "&theme=turnips");
+    const midPaper = await shot(st.shot, `rom-${tag}-${st.name}-theme.png`, `&theme=${PAGE_THEME}`);
     const lookNow = await gp(() => window.__gp.theme);
-    check(midPaper?.level === want && lookNow === "turnips", `${what}: and in Turnips (level ${midPaper?.level}, look ${lookNow}, rom-${tag}-${st.name}-turnips.png)`);
+    check(midPaper?.level === want && lookNow === PAGE_THEME, `${what}: and in ${PAGE_THEME} (level ${midPaper?.level}, look ${lookNow}, rom-${tag}-${st.name}-theme.png)`);
     const done = await at(st.clear + 1);
     check(done?.level === want && player(done)?.[2] <= st.top, `${what}: the run finishes it at frame ${st.clear} (${where(done)})`);
     if (i === 0) {
@@ -1518,8 +1523,8 @@ async function romRoute(S, { name, sha, rom }) {
   const end = await shot(c.ending.frame, `rom-${tag}-ending.png`);
   const gone = c.ending.kinds.filter((k) => !kinds(end).includes(k));
   check(end?.level === last && gone.length === 0, `${name}: ${c.stages.at(-1)?.name}'s ending plays at frame ${c.ending.frame}: ${c.ending.kinds.join(", ")} there${gone.length ? ` (missing: ${gone.join(", ")})` : ""} (level ${end?.level}, rom-${tag}-ending.png)`);
-  const endPaper = await shot(c.ending.frame, `rom-${tag}-ending-turnips.png`, "&theme=turnips");
-  check(endPaper?.level === last, `${name}: and in Turnips (level ${endPaper?.level}, rom-${tag}-ending-turnips.png)`);
+  const endPaper = await shot(c.ending.frame, `rom-${tag}-ending-theme.png`, `&theme=${PAGE_THEME}`);
+  check(endPaper?.level === last, `${name}: and in ${PAGE_THEME} (level ${endPaper?.level}, rom-${tag}-ending-theme.png)`);
   const again = await shot(c.again.frame, `rom-${tag}-loop-2.png`);
   const [ax, ay] = player(again)?.slice(1, 3) ?? [];
   check(again?.level === c.plays[0] && ax === c.again.player[0] && ay === c.again.player[1], `${name}: then the game goes round, the next loop's first stage played by ${c.plays[0]} with the player at its start ${c.again.player} at frame ${c.again.frame} (${where(again)}, rom-${tag}-loop-2.png)`);
@@ -1764,7 +1769,7 @@ async function keptLook(S, { name, rom }) {
   await g.waitForFunction(() => window.__gp && window.__gp.theme !== undefined && window.__gp.hashes?.length > 30, null, { timeout: 60000 });
   const theme = await g.evaluate(() => window.__gp.theme);
   await S.shot("kept-look.png");
-  check(theme === "turnips", `${name}: with Paper kept from an earlier visit, a ROM picked opens in the page's theme, Turnips (theme ${JSON.stringify(theme)}, kept-look.png)`);
+  check(theme === PAGE_THEME, `${name}: with Paper kept from an earlier visit, a ROM picked opens in the page's theme, ${PAGE_THEME} (theme ${JSON.stringify(theme)}, kept-look.png)`);
 }
 
 // Theme picks that overlap. A look's pictures are decoded before it is
@@ -1783,15 +1788,15 @@ async function themePicks(S, { name, sha, rom }) {
   const { p, check, gp, key, until } = S;
   await p.goto(`${S.origin}/${entry}`);
   await S.loadRom(rom);
-  check((await S.waitFrames(30)) && (await gp(() => window.__gp.theme)) === "turnips", `${name}: the ROM opens in Turnips`);
+  check((await S.waitFrames(30)) && (await gp(() => window.__gp.theme)) === PAGE_THEME, `${name}: the ROM opens in ${PAGE_THEME}`);
   const index = await p.evaluate(async (game) => {
     const t = (await (await import("./game/lift.js")).loadStored(game))?.get("themes/index.json");
     return t ? JSON.parse(new TextDecoder().decode(t)).themes : [];
   }, page.rom.game);
   const titles = new Map([["original", "Original"], ...index.map((x) => [x.id, x.title])]);
-  const others = index.map((x) => x.id).filter((id) => id !== "turnips");
+  const others = index.map((x) => x.id).filter((id) => id !== PAGE_THEME);
   if (others.length < 2) {
-    S.lines.push(`skip  ${name}: overlapping theme picks need two themes besides Turnips; the lift offers ${[...titles.keys()].join(", ")} (scripts/web/test-registry.sh adds two made-up ones to the registry folder)`);
+    S.lines.push(`skip  ${name}: overlapping theme picks need two themes besides ${PAGE_THEME}; the lift offers ${[...titles.keys()].join(", ")} (scripts/web/test-registry.sh adds two made-up ones to the registry folder)`);
     return;
   }
   const [late, slow] = others.slice(-2);
@@ -1885,16 +1890,16 @@ async function themePicks(S, { name, sha, rom }) {
   ok = await picked(slow);
   check(ok && (await holding(first)), `${name}: ${titles.get(slow)} picked, its pictures held`);
   const second = await hold();
-  ok = await picked("turnips");
-  check(ok && (await holding(second)), `${name}: then Turnips, its pictures held too`);
+  ok = await picked(PAGE_THEME);
+  check(ok && (await holding(second)), `${name}: then ${PAGE_THEME}, its pictures held too`);
   await release(second);
-  n = await settle("turnips");
-  check(n.theme === "turnips", `${name}: Turnips, picked last, is drawn first (theme ${n.theme})`);
+  n = await settle(PAGE_THEME);
+  check(n.theme === PAGE_THEME, `${name}: ${PAGE_THEME}, picked last, is drawn first (theme ${n.theme})`);
   await release(first);
   for (let i = 0; i < 20; i++) await turns();
   n = await now();
   await S.shot(`theme-picks-${sha.slice(0, 8)}.png`);
-  check(n.theme === "turnips" && n.scale > 1 && !failed(n.said).length, `${name}: and stays drawn when ${titles.get(slow)}'s pictures come in after it (theme ${n.theme}, scale ${n.scale}, the bar said ${told(n.said)}, theme-picks-${sha.slice(0, 8)}.png)`);
+  check(n.theme === PAGE_THEME && n.scale > 1 && !failed(n.said).length, `${name}: and stays drawn when ${titles.get(slow)}'s pictures come in after it (theme ${n.theme}, scale ${n.scale}, the bar said ${told(n.said)}, theme-picks-${sha.slice(0, 8)}.png)`);
 
   // The screen opened each time on the theme drawn.
   const off = opened.filter((o) => o.shown !== titles.get(o.drawn));
@@ -1952,7 +1957,7 @@ async function laterVisit(S, { rom }) {
 // repo holds no pictures). A moment with `pending` is played and its
 // picture written out, but not compared: its reference is recorded once
 // the reason is gone (remove the line and accept). A moment with `look`
-// is played in that look (`&theme=`, the Turnips look a player picks in
+// is played in that look (`&theme=`, the page's theme a player picks in
 // Settings), and fails if the frame shows another. A ROM moment with
 // `press` plays the route with those holds added (`a@1512-1513`, more
 // apart by spaces), for a moment the route itself doesn't have. `--accept-pictures`
@@ -2149,9 +2154,6 @@ async function romPictures(S, { name, sha, rom }) {
 // ---- The registry: the deep link, the install, and what is refused ----
 
 const LINK = `p?g=${page.game}`;
-// The theme the page installs with the game (page.json's `content`), a
-// large-art look; --art-theme names another.
-const ART_THEME = opt("art-theme") ?? page.content ?? "lex00/turnips";
 const installedOf = (p, name = page.game, v = null) => p.evaluate(async ([n, ver]) => (await import("./game/install.js")).installed(n, ver), [name, v]);
 const romPlaying = (p) => p.waitForFunction(() => document.getElementById("game").src.includes("files=idb:"), null, { timeout: 60000 }).then(() => true, () => false);
 

@@ -635,9 +635,10 @@ web-page *args: build
     WEB_TOOLS=$(scripts/web/fetch-tools.sh {{quote(gp_home)}})
     export WEB_TOOLS
     out={{quote(gp_home / "work" / "page")}}
-    # The deployed page's theme, as the release check builds it.
-    export GP_PAGE_CONTENT="${GP_PAGE_CONTENT-lex00/turnips}"
     game=$(scripts/web/page-game.sh)
+    # The deployed page's theme, as the release check builds it: the games
+    # checkout's page.toml names it (`content = "NAMESPACE/NAME"`), none if not.
+    export GP_PAGE_CONTENT="${GP_PAGE_CONTENT-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb")).get("content", ""))' "$(dirname "$game")/page.toml")}"
     GP={{quote(gp)}} scripts/web/build-page.sh "$game" "$out"
     [ -n "{{args}}" ] || exit 0
     browser=$(scripts/inspector/fetch-browser.sh {{quote(gp_home)}})

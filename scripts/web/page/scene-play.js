@@ -12,7 +12,7 @@ export const SCENE_WAIT_MS = 2000;
 
 /** How long a scene that started by itself (a `#+ scene_when` rule) plays
  * before a key or a button can end it, from its first frame painted. A
- * player is pressing as the game gets there: the owner won Last Call's
+ * player is pressing as the game gets there: the owner won a ported game theme's
  * last bonus round on a gamepad on 2026-12-08 and the credits it started
  * were over on their first frames, by a press of the round's own button. */
 export const SCENE_CALM_MS = 2000;

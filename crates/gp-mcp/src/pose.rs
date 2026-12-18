@@ -874,7 +874,7 @@ pub fn followers(run: &Path, cell: &str) -> Vec<String> {
 /// pose's record and references are read once, the prompt layers and each
 /// character's record once for all. A caller that asks of many poses
 /// asks this once: [`followers`] for each pose of a run of 1200 read the
-/// layers' 44 files 1200 times a pose, and the catalogue of Last Call
+/// layers' 44 files 1200 times a pose, and the catalogue of a ported game's theme
 /// took over a minute (GitHub issue 230).
 pub fn followers_all(run: &Path) -> std::collections::BTreeMap<String, Vec<String>> {
     links_read_once(|| {

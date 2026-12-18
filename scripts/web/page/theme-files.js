@@ -5,7 +5,7 @@
 // .png, .jpg, .jpeg or .webp on a line the rules read. A line whose first
 // word starts with `#` is a comment, unless that word is `#+` (the lines
 // added since `gp-art 1` began, as gp_present::art reads them). Before, the
-// whole text was split on blanks, and the 15 names in Last Call's comments
+// whole text was split on blanks, and the 15 names in a ported game theme's comments
 // (`# TO DRAW the screen screen_X: ... art/screen_X.png ...`) were asked
 // for on every load and answered 404 (GitHub issue 236).
 export function artFiles(text) {
@@ -28,7 +28,7 @@ export const PIECE_WAIT_MS = 400;
 // refused by Chrome (net::ERR_INSUFFICIENT_RESOURCES, status 0) on each
 // load, a different file each time, and one picture missing leaves the
 // whole theme undrawn: the page played the game's own pictures
-// (2026-12-09, Last Call after its drink and hand pictures were added).
+// (2026-12-09, a ported game's theme after its drink and hand pictures were added).
 export const READS_AT_ONCE = 32;
 
 // Each of a room's pieces `want` read with `read(i)`, a piece that fails

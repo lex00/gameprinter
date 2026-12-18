@@ -33,7 +33,7 @@
 //! for the games repo holds the theme's earlier approvals and the pose
 //! records as well, so reversing a patch would undo more than this one
 //! approval, and the theme may have been changed by hand since (W02 and W03
-//! of Last Call: their art.txt lines were put back by hand). So the command
+//! of a ported game's theme: their art.txt lines were put back by hand). So the command
 //! only reads: for each pose, every `pic` line of the page's copy of the
 //! theme and of the games checkout's that draws one of its pictures, the
 //! file it draws, and whether that is the pose's fitted picture. A line

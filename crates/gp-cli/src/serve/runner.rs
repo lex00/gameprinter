@@ -6177,7 +6177,7 @@ mod tests {
         let q = vec![
             json!({"mechanic": "l1", "status": "asking you", "note": "Does level 1 look right?", "clip": clip}),
             json!({"mechanic": "demo", "status": "asking you", "note": "And the demo?", "clip": {"n": 1, "look": "game"}}),
-            json!({"mechanic": "theme", "status": "asking you", "note": "The mug?", "clip": {"n": 1, "look": "last-call"}}),
+            json!({"mechanic": "theme", "status": "asking you", "note": "The mug?", "clip": {"n": 1, "look": "dusk"}}),
         ];
         crate::mechanic::session::write_queue(&f, &q).unwrap();
         let row = |m: &str| {

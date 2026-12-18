@@ -2,7 +2,7 @@
 # A registry in a folder on this machine, and the page built to install from
 # it. Rebuilt whole each run: the game comes from the games repo (the folder
 # its page.toml names, the page's game), the page's theme from its own repo
-# (lex00/turnips beside this one, or THEME_DIR: its package.toml gives the
+# (a theme package beside this one, or THEME_DIR: its package.toml gives the
 # name, title and version it is published under).
 #   scripts/web/local-registry.sh [GAMES_DIR] [THEME_DIR]
 # Then: target/debug/gp registry serve "$GP_HOME/registry" --page target/page-local

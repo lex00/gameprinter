@@ -1069,7 +1069,7 @@ pub fn steps_sha(r: &Record) -> String {
 /// stands: the line has one and was built with the record's steps as they
 /// are now ([`steps_sha`]), or, a line from before the stamp, the record's
 /// file has not changed since the line was made. A reason from steps since
-/// changed is the older record's: Last Call's break-burst round 2 kept
+/// changed is the older record's: a ported game theme's break-burst round 2 kept
 /// `step 20 (cut): object 19 is asked for and the picture has 18` from its
 /// 22 steps of 2026-12-03 after the record became 3 steps, and the page
 /// refused its APPROVE (GitHub issue 244).

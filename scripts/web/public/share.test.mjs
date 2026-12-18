@@ -41,9 +41,9 @@ test("names and versions are held to their shape", () => {
 });
 
 test("a link's keys are read, unknown or misshapen ones left out by name only", () => {
-  const l = readLink("?g=lex00/made-up-game&c=lex00/turnips&mode=normal&on=smooth_walk,quick_restart&rom=AAAA&g2=x");
+  const l = readLink("?g=lex00/made-up-game&c=lex00/paper&mode=normal&on=smooth_walk,quick_restart&rom=AAAA&g2=x");
   assert.deepEqual(l.game, { name: "lex00/made-up-game", version: null });
-  assert.deepEqual(l.content, { name: "lex00/turnips", version: null });
+  assert.deepEqual(l.content, { name: "lex00/paper", version: null });
   assert.equal(l.mode, "normal");
   assert.deepEqual(l.on, ["smooth_walk", "quick_restart"]);
   assert.deepEqual(l.ignored, ["an unknown key"]);
@@ -74,8 +74,8 @@ test("the settings a link asks for are held to the game's own", () => {
 test("a share link carries the game, the theme or look and the settings, and reads back the same", () => {
   const n = profileNames(PROFILES);
   const base = "https://play.example/p?g=old/game&rom=x#saves";
-  const a = shareLink(base, { game: "lex00/made-up-game", content: "lex00/turnips", profile: "normal", names: n });
-  assert.equal(a, "https://play.example/p?g=lex00/made-up-game&c=lex00/turnips&mode=normal");
+  const a = shareLink(base, { game: "lex00/made-up-game", content: "lex00/paper", profile: "normal", names: n });
+  assert.equal(a, "https://play.example/p?g=lex00/made-up-game&c=lex00/paper&mode=normal");
   const b = shareLink(base, { game: "lex00/made-up-game", look: "original", profile: "smooth_walk+quick_restart", names: n });
   assert.equal(b, "https://play.example/p?g=lex00/made-up-game&look=original&on=smooth_walk,quick_restart");
   // A switch the game hasn't, or a profile that isn't one, is left out.

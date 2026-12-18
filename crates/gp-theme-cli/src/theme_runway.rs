@@ -157,7 +157,7 @@ pub fn secrets_file(home: &Path) -> PathBuf {
 }
 
 /// What the reference pictures a call sends add to its credits:
-/// seedream5.5 charges one more a picture (the last-call ledger,
+/// seedream5.5 charges one more a picture (a ported game theme's ledger,
 /// 2026-12-04: 178 enhance calls at 1K were charged 3, 4, 5 and 6 credits
 /// for 1, 2, 3 and 4 references, where [`credits`] says 2). Nothing for
 /// the other models.
