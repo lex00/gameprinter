@@ -415,7 +415,9 @@ fn last_built(target: &Path) -> Option<SystemTime> {
 }
 
 /// A cargo lock file of `target` that a process holds now: cargo locks
-/// `.cargo-lock` in a profile's folder while it builds there.
+/// `.cargo-lock` in a profile's folder while it builds there. A lock it
+/// could take it lets go with an unlock: one only dropped stays held while
+/// a child started in that moment, which has a copy, hasn't exec'd yet.
 fn held_cargo_lock(target: &Path) -> Option<PathBuf> {
     let mut locks = vec![target.join(".cargo-lock")];
     for profile in folders_of(target) {
@@ -428,8 +430,13 @@ fn held_cargo_lock(target: &Path) -> Option<PathBuf> {
         );
     }
     locks.into_iter().find(|l| {
-        fs::File::open(l)
-            .is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+        fs::File::open(l).is_ok_and(|f| match f.try_lock() {
+            Ok(()) => {
+                let _ = f.unlock();
+                false
+            }
+            Err(e) => matches!(e, fs::TryLockError::WouldBlock),
+        })
     })
 }
 
@@ -794,17 +801,19 @@ pub(crate) fn old_objects(checkout: &Path, write: bool) -> (Vec<OldObjects>, Vec
     }
     for profile in profiles(&target) {
         let deps = profile.join("deps");
-        let held = fs::File::open(profile.join(".cargo-lock"))
+        let Some(held) = fs::File::open(profile.join(".cargo-lock"))
             .ok()
-            .filter(|f| f.try_lock().is_ok());
-        if held.is_none() {
+            .filter(|f| f.try_lock().is_ok())
+        else {
             skipped.push(format!("{}: a build holds its cargo lock", deps.display()));
             continue;
-        }
+        };
         let mut files = old_object_files(&deps);
         if write {
             files.retain(|(p, _)| fs::remove_file(p).is_ok());
         }
+        // Unlocked, not only dropped ([`held_cargo_lock`]).
+        let _ = held.unlock();
         if !files.is_empty() {
             gone.push(OldObjects {
                 deps,
@@ -1331,7 +1340,7 @@ mod tests {
         // tree goes too.
         let o = clean(&home, Some(&co), true, Duration::ZERO, LONG);
         assert_eq!(removed(&o), Vec::<PathBuf>::new());
-        drop(held);
+        held.unlock().unwrap();
         let o = clean(&home, Some(&co), true, Duration::ZERO, LONG);
         assert_eq!(removed(&o), [building.join("target")]);
         assert!(building.join("a.txt").is_file());
@@ -1407,29 +1416,6 @@ mod tests {
         held.lock().unwrap();
         old.push(paged.clone());
 
-        // Another test that starts a process while a call here holds a
-        // profile's lock gives the child a copy of it until the child execs,
-        // so a call can find its own lock held a moment after the last
-        // call let it go (one run in three of the whole suite). Each call
-        // waits until no one else holds the profiles it should clear, the
-        // last one the busy profile too
-        // (old-objects-test-skips-the-held-profiles-lock). The wait unlocks
-        // what it locked itself: that frees a child's copy too, where a drop
-        // leaves it held.
-        let settle = |profiles: &[&Path]| {
-            for profile in profiles {
-                let f = fs::File::open(profile.join(".cargo-lock")).unwrap();
-                let free = (0..1000).any(|_| {
-                    let got = f.try_lock().is_ok();
-                    if !got {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    got
-                });
-                assert!(free, "{} is still locked", profile.display());
-                f.unlock().unwrap();
-            }
-        };
         // u1 of two builds, and u2 once; u3 has a link that stays.
         let freed = if cfg!(unix) { 2200 } else { 2450 };
         let want = vec![
@@ -1449,7 +1435,6 @@ mod tests {
             busy.join("deps").display()
         )];
         // Listed, and nothing removed.
-        settle(&[&debug, &page]);
         assert_eq!(old_objects(&co, false), (want.clone(), skip.clone()));
         assert!(old.iter().chain(&kept).all(|p| p.is_file()));
         assert_eq!(
@@ -1461,7 +1446,6 @@ mod tests {
             )
         );
         // Removed, and nothing more to remove.
-        settle(&[&debug, &page]);
         assert_eq!(old_objects(&co, true), (want, skip.clone()));
         for p in &old {
             assert!(!p.exists(), "{}", p.display());
@@ -1469,18 +1453,9 @@ mod tests {
         for p in &kept {
             assert!(p.is_file(), "{}", p.display());
         }
-        settle(&[&debug, &page]);
         assert_eq!(old_objects(&co, true), (Vec::new(), skip));
-        // The build over, its old set goes too, though a child another test
-        // started has a copy of the lock for a moment more.
-        let copy = held.try_clone().unwrap();
-        let child = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            drop(copy);
-        });
-        drop(held);
-        settle(&[&debug, &page, &busy]);
-        child.join().unwrap();
+        // The build over, its old set goes too.
+        held.unlock().unwrap();
         let (gone, skipped) = old_objects(&co, true);
         assert_eq!((gone.len(), gone[0].bytes), (1, 10));
         assert!(skipped.is_empty(), "{skipped:?}");
@@ -1490,6 +1465,40 @@ mod tests {
             old_objects(&t.path().join("none"), true),
             (Vec::new(), Vec::new())
         );
+    }
+
+    /// Row tests-that-let-a-lock-go-fail-beside-forks: a child started
+    /// while a cargo lock is looked at has a copy of the open file until it
+    /// execs, and a lock only dropped stays held by that copy, so the next
+    /// look said a build held it. Here nothing else takes the lock while
+    /// other threads start processes: every look finds it free.
+    #[test]
+    fn a_cargo_lock_looked_at_is_free_again_beside_forks() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let t = tempfile::tempdir().unwrap();
+        let co = t.path().join("checkout");
+        let debug = co.join("target/debug");
+        fs::create_dir_all(debug.join("deps")).unwrap();
+        fs::write(debug.join(".cargo-lock"), "").unwrap();
+        let over = AtomicBool::new(false);
+        let (mut looks, mut held) = (0, 0);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    while !over.load(Ordering::SeqCst) {
+                        let _ = Command::new("true").output();
+                    }
+                });
+            }
+            let began = std::time::Instant::now();
+            while began.elapsed() < Duration::from_millis(500) {
+                looks += 2;
+                held += usize::from(held_cargo_lock(&co.join("target")).is_some());
+                held += old_objects(&co, false).1.len();
+            }
+            over.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(held, 0, "of {looks} looks");
     }
 
     /// GitHub issue 120: as a loop worker ends, the target folder inside

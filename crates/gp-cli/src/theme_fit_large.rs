@@ -3530,7 +3530,9 @@ mod tests {
             .open(t.path().join(".look.fit.lock"))
             .unwrap();
         assert!(other.try_lock().is_err(), "a second fit must wait");
-        drop(held);
+        // Unlocked, not dropped: a child another test started in this moment
+        // has a copy of the open file, and a dropped lock stays held by it.
+        held.unlock().unwrap();
         assert!(other.try_lock().is_ok());
     }
 
