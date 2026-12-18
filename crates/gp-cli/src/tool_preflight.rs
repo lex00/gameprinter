@@ -5,7 +5,9 @@
 //!
 //! Why it exists. A release ships origin's main: `just release` dispatches
 //! the workflow from there, and on 2026-12-01 local main was 13 landings
-//! ahead of it. A landing that left the slow tests (`GP_SLOW_TESTS=1`)
+//! ahead of it. So `just release` now runs the preflight in a throwaway
+//! worktree of a fresh fetch of origin's main, and never reads local main
+//! (GitHub issue 192). A landing that left the slow tests (`GP_SLOW_TESTS=1`)
 //! out and never ran `just check-web` first failed on GitHub, after the
 //! push. And the release's own refusals (the
 //! commit's checks on GitHub are green, CHANGELOG.md has the version's
@@ -16,9 +18,9 @@
 //!
 //! The checks, in order, the quick ones first ([`checks`]):
 //!
-//! - `tree`: nothing tracked is changed, and for a release HEAD is main;
-//! - `origin`: main is origin's main (asked with `git ls-remote`, which
-//!   writes nothing);
+//! - `tree`: nothing tracked is changed;
+//! - `origin`: HEAD is origin's main (asked with `git ls-remote`, which
+//!   writes nothing), so the checks run on the commit that ships;
 //! - `cut-plan`: `scripts/release/plan.sh LABEL`, chant's dry run of the
 //!   cut: the commit is pushed and green on GitHub and CHANGELOG.md has the
 //!   version's section;
@@ -66,10 +68,9 @@ pub struct ToolPreflightArgs {
 /// How a check is made.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum How {
-    /// Read from git here: nothing tracked is changed, and for a release
-    /// HEAD is main.
+    /// Read from git here: nothing tracked is changed.
     Tree,
-    /// Read from git and origin: main is origin's main.
+    /// Read from git and origin: HEAD is origin's main.
     Origin,
     /// A command run in the checkout, its output kept in a log.
     Run(Vec<String>),
@@ -116,14 +117,14 @@ pub(crate) fn checks(label: &str) -> Vec<Check> {
     vec![
         Check {
             name: "tree",
-            about: "nothing tracked is changed and, for a release, HEAD is main, so the checks run on the commit that ships",
+            about: "nothing tracked is changed, so the checks run on a tree a commit holds",
             how: How::Tree,
             needs: &["git"],
             after_push: false,
         },
         Check {
             name: "origin",
-            about: "main is origin's main: a release ships origin's main, never local landings",
+            about: "HEAD is origin's main: a release ships origin's main, so the checks run on the commit that ships, never on local main",
             how: How::Origin,
             needs: &["git"],
             after_push: true,
@@ -237,11 +238,11 @@ fn short(sha: &str) -> &str {
 }
 
 /// The tree check: Err when a tracked file has an uncommitted change (the
-/// checks would run on a tree no commit holds) or, for a release, when
-/// HEAD isn't main's commit (the checks would run on another commit than
-/// the one that ships). Files git doesn't track are left alone: they
-/// reach neither a push nor a release.
-pub(crate) fn tree_state(top: &Path, release: bool) -> std::result::Result<String, String> {
+/// checks would run on a tree no commit holds). Files git doesn't track
+/// are left alone: they reach neither a push nor a release. Which commit
+/// HEAD is, a release's origin check holds ([`origin_state`]); local main
+/// is never read (GitHub issue 192).
+pub(crate) fn tree_state(top: &Path) -> std::result::Result<String, String> {
     let say = |e: anyhow::Error| e.to_string();
     // Not through `git()`: it trims, and a status line starts with a space.
     let status = Command::new("git")
@@ -279,35 +280,19 @@ pub(crate) fn tree_state(top: &Path, release: bool) -> std::result::Result<Strin
         ));
     }
     let head = git(top, &["rev-parse", "HEAD"]).map_err(say)?;
-    if !release {
-        return Ok(format!("at {}, nothing uncommitted", short(&head)));
-    }
-    let main = git(
-        top,
-        &["rev-parse", "--verify", "--quiet", "refs/heads/main"],
-    )
-    .map_err(|_| "there is no branch main here, and a release is of main".to_owned())?;
-    if head != main {
-        return Err(format!(
-            "this checkout is at {}, and main is at {}: a release is of main, so the checks would run on another commit than the one that ships. Run it in the checkout that has main checked out",
-            short(&head),
-            short(&main)
-        ));
-    }
-    Ok(format!("main at {}, nothing uncommitted", short(&main)))
+    Ok(format!("at {}, nothing uncommitted", short(&head)))
 }
 
-/// The origin check: Err unless main is the commit origin's main is at.
-/// Origin is asked with `git ls-remote`, which changes nothing here. When
-/// main is ahead, the words say by how many commits and to push; a
-/// release would otherwise ship origin's commit without them, as on
-/// 2026-12-01 (GitHub issue 85).
+/// The origin check: Err unless HEAD is the commit origin's main is at, so
+/// the checks run on the commit the release ships. Origin is asked with
+/// `git ls-remote`, which changes nothing here, and local main is never
+/// read: `just release` runs this in a throwaway worktree of a fresh fetch
+/// of origin's main (GitHub issue 192), where it holds unless origin's main
+/// moved since. Run by hand in a checkout of its own, HEAD ahead of
+/// origin's main is refused with the count and to push, as on 2026-12-01
+/// (GitHub issue 85), when local main was 13 landings ahead.
 pub(crate) fn origin_state(top: &Path) -> std::result::Result<String, String> {
-    let main = git(
-        top,
-        &["rev-parse", "--verify", "--quiet", "refs/heads/main"],
-    )
-    .map_err(|_| "there is no branch main here, and a release is of main".to_owned())?;
+    let head = git(top, &["rev-parse", "HEAD"]).map_err(|e| e.to_string())?;
     let said = git(top, &["ls-remote", "origin", "refs/heads/main"]).map_err(|e| {
         format!(
             "origin couldn't be asked for its main ({e}): a release ships origin's main, so it has to be reachable"
@@ -316,33 +301,33 @@ pub(crate) fn origin_state(top: &Path) -> std::result::Result<String, String> {
     let Some(theirs) = said.split_whitespace().next().filter(|s| !s.is_empty()) else {
         return Err("origin has no branch main, and a release ships origin's main".into());
     };
-    if theirs == main {
+    if theirs == head {
         return Ok(format!(
-            "main and origin's main are both at {}",
-            short(&main)
+            "HEAD and origin's main are both at {}",
+            short(&head)
         ));
     }
     let within = |a: &str, b: &str| git(top, &["merge-base", "--is-ancestor", a, b]).is_ok();
     let count = |range: String| git(top, &["rev-list", "--count", &range]).unwrap_or_default();
-    if within(theirs, &main) {
+    if within(theirs, &head) {
         return Err(format!(
-            "main is {} commit(s) ahead of origin's main (main {}, origin {}): a release ships origin's main, which lacks them. Check them with gp tool preflight --before-push, git push origin main, wait for GitHub's checks of it, then run it again",
-            count(format!("{theirs}..{main}")),
-            short(&main),
+            "HEAD is {} commit(s) ahead of origin's main (HEAD {}, origin {}): a release ships origin's main, which lacks them. Check them with gp tool preflight --before-push, push them to origin's main, wait for GitHub's checks of it, then run it again",
+            count(format!("{theirs}..{head}")),
+            short(&head),
             short(theirs)
         ));
     }
-    if within(&main, theirs) {
+    if within(&head, theirs) {
         return Err(format!(
-            "origin's main is {} commit(s) ahead of main (main {}, origin {}): the checks here would run on an older commit than the one that ships. Bring main up to origin's (git merge --ff-only origin/main after a fetch), then run it again",
-            count(format!("{main}..{theirs}")),
-            short(&main),
+            "origin's main is {} commit(s) ahead of HEAD (HEAD {}, origin {}): the checks here would run on an older commit than the one that ships. Run just release again: it starts from a fresh fetch of origin's main",
+            count(format!("{head}..{theirs}")),
+            short(&head),
             short(theirs)
         ));
     }
     Err(format!(
-        "main ({}) and origin's main ({}) each have commits the other lacks, or origin's commit was never fetched: fetch, merge origin/main into main, push, then run it again",
-        short(&main),
+        "HEAD ({}) and origin's main ({}) each have commits the other lacks, or origin's commit was never fetched: run just release again, which starts from a fresh fetch of origin's main",
+        short(&head),
         short(theirs)
     ))
 }
@@ -563,7 +548,7 @@ pub(crate) fn run(a: &ToolPreflightArgs, paths: &gp_evidence::Paths) -> Result<O
     }
     let logs = paths.home.join("work").join("preflight");
     let mut run = |c: &Check| match &c.how {
-        How::Tree => tree_state(&top, !a.before_push),
+        How::Tree => tree_state(&top),
         How::Origin => origin_state(&top),
         How::Run(argv) => run_command(&top, &logs, c.name, argv),
     };
@@ -643,12 +628,12 @@ mod tests {
 
     /// GitHub issue 85: on 2026-12-01 `just release` would have shipped
     /// origin's main while local main was 13 landings ahead. The origin
-    /// check passes when the two are one commit and refuses when main is
+    /// check passes when HEAD is origin's main and refuses when HEAD is
     /// ahead, saying by how many and to push; the preflight stops there, so
     /// no later check (the cut's dry run, the long ones) runs. Before a
     /// push the same tree is not refused for it.
     #[test]
-    fn a_release_is_refused_while_main_is_ahead_of_origin() {
+    fn a_release_is_refused_while_head_is_ahead_of_origin() {
         let d = tempfile::tempdir().unwrap();
         let repo = pushed(d.path());
         let said = origin_state(&repo).unwrap();
@@ -658,16 +643,16 @@ mod tests {
         commit(&repo, "two.txt", "two\n");
         let why = origin_state(&repo).unwrap_err();
         assert!(
-            why.contains("main is 2 commit(s) ahead of origin's main"),
+            why.contains("HEAD is 2 commit(s) ahead of origin's main"),
             "{why}"
         );
-        assert!(why.contains("git push origin main"), "{why}");
+        assert!(why.contains("push them to origin's main"), "{why}");
 
         let mut ran: Vec<&'static str> = Vec::new();
         let mut run = |c: &Check| {
             ran.push(c.name);
             match c.how {
-                How::Tree => tree_state(&repo, true),
+                How::Tree => tree_state(&repo),
                 How::Origin => origin_state(&repo),
                 How::Run(_) => Ok("ran".into()),
             }
@@ -692,7 +677,7 @@ mod tests {
         let mut run = |c: &Check| {
             ran.push(c.name);
             match c.how {
-                How::Tree => tree_state(&repo, false),
+                How::Tree => tree_state(&repo),
                 How::Origin => origin_state(&repo),
                 How::Run(_) => Ok("ran".into()),
             }
@@ -710,20 +695,36 @@ mod tests {
         );
     }
 
-    /// Origin ahead of main, and the two apart, are refused too, each with
-    /// its own way on; so is an origin that can't be asked.
+    /// Origin ahead of HEAD, and the two apart, are refused too, each with
+    /// its own way on; so is an origin that can't be asked. Local main is
+    /// never read (GitHub issue 192): a detached HEAD at origin's main in a
+    /// checkout whose own main is behind passes, and so does one with no
+    /// branch main at all.
     #[test]
-    fn a_release_is_refused_while_origin_has_what_main_lacks() {
+    fn a_release_is_refused_while_origin_has_what_head_lacks() {
         let d = tempfile::tempdir().unwrap();
         let repo = pushed(d.path());
         commit(&repo, "one.txt", "one\n");
         git_ok(&repo, &["push", "-q", "origin", "main"]);
+        let pushed_head = git(&repo, &["rev-parse", "HEAD"]).unwrap();
         git_ok(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
         let why = origin_state(&repo).unwrap_err();
         assert!(
-            why.contains("origin's main is 1 commit(s) ahead of main"),
+            why.contains("origin's main is 1 commit(s) ahead of HEAD"),
             "{why}"
         );
+        assert!(why.contains("fresh fetch of origin's main"), "{why}");
+        // Local main stays behind; a detached HEAD at origin's commit is
+        // what ships, and passes.
+        git_ok(&repo, &["checkout", "-q", "--detach", &pushed_head]);
+        let said = origin_state(&repo).unwrap();
+        assert!(said.contains("both at"), "{said}");
+        git_ok(&repo, &["branch", "-q", "-D", "main"]);
+        let said = origin_state(&repo).unwrap();
+        assert!(said.contains("both at"), "no branch main: {said}");
+        assert!(tree_state(&repo).is_ok());
+        // Apart.
+        git_ok(&repo, &["checkout", "-q", "-b", "side", "HEAD~1"]);
         commit(&repo, "other.txt", "other\n");
         let why = origin_state(&repo).unwrap_err();
         assert!(why.contains("each have commits the other lacks"), "{why}");
@@ -736,25 +737,23 @@ mod tests {
     }
 
     /// The tree check: an uncommitted change to a tracked file is refused
-    /// by its name, a file git doesn't track is not, and for a release a
-    /// checkout that isn't at main's commit is refused, though before a
-    /// push it is not.
+    /// by its name, and a file git doesn't track is not. Which commit HEAD
+    /// is, the origin check holds, so a checkout on another branch passes
+    /// here.
     #[test]
-    fn the_checks_run_only_on_a_committed_tree_at_main() {
+    fn the_checks_run_only_on_a_committed_tree() {
         let d = tempfile::tempdir().unwrap();
         let repo = pushed(d.path());
-        assert!(tree_state(&repo, true).is_ok());
+        assert!(tree_state(&repo).is_ok());
         fs::write(repo.join("notes.txt"), "not tracked\n").unwrap();
-        assert!(tree_state(&repo, true).is_ok(), "untracked files are left");
+        assert!(tree_state(&repo).is_ok(), "untracked files are left");
         fs::write(repo.join("tool.txt"), "changed\n").unwrap();
-        let why = tree_state(&repo, false).unwrap_err();
+        let why = tree_state(&repo).unwrap_err();
         assert!(why.contains("uncommitted changes (tool.txt)"), "{why}");
         git_ok(&repo, &["checkout", "-q", "tool.txt"]);
         git_ok(&repo, &["checkout", "-q", "-b", "side"]);
         commit(&repo, "side.txt", "side\n");
-        let why = tree_state(&repo, true).unwrap_err();
-        assert!(why.contains("a release is of main"), "{why}");
-        assert!(tree_state(&repo, false).is_ok());
+        assert!(tree_state(&repo).is_ok());
     }
 
     /// What the preflight runs is what GitHub's two workflows run (`just

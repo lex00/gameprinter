@@ -64,17 +64,19 @@ release-build OUT *ARGS:
 release-check ARCHIVE *ARGS:
     bash scripts/release/check-archive.sh {{quote(ARCHIVE)}} {{ARGS}}
 
-# Start a release of gp (chant.config.ts, docs/release.md): after the
-# preflight, dispatch .github/workflows/release.yml from main. The preflight
-# is `gp tool preflight LABEL` (crates/gp-cli/src/tool_preflight.rs), run
-# from a copy of this checkout's gp, since its `just check` builds gp again
-# in target/: the tree is committed and at main, main is origin's main, the
-# dry run of the cut passes (the commit is green on GitHub and CHANGELOG.md
-# has the version's section, which the workflow checks only after every
-# build), then `just check` with the slow tests and `just check-web`. When
-# it refuses, nothing is dispatched. The
-# workflow takes main's head once its
-# checks on GitHub are green, builds gp on each platform's runner, cuts the
+# Start a release of gp (chant.config.ts, docs/release.md), from any
+# checkout of gameprinter: it never reads local main (GitHub issue 192). It
+# fetches origin's main and makes a throwaway worktree of that commit in
+# $GP_HOME/work/release/tree, builds gp there and runs `gp tool preflight
+# LABEL` (crates/gp-cli/src/tool_preflight.rs) from a copy of it, since its
+# `just check` builds gp again: nothing uncommitted, HEAD is origin's main,
+# the dry run of the cut passes (the commit is green on GitHub and
+# CHANGELOG.md has the version's section, which the workflow checks only
+# after every build), then `just check` with the slow tests and `just
+# check-web`. When it refuses, nothing is dispatched. When origin's main
+# moved during the preflight, nothing is dispatched either. Otherwise it
+# dispatches .github/workflows/release.yml from main and removes the
+# worktree. The workflow builds gp on each platform's runner, cuts the
 # release v<version>, stamps the version into crates/gp-cli/Cargo.toml and
 # the plugin's manifests, and publishes the GitHub release (notes from
 # CHANGELOG.md's "## gp VERSION" section, which must be there) and the
@@ -82,21 +84,50 @@ release-check ARCHIVE *ARGS:
 # commits since the last release) or a version such as 0.2.0. It then waits
 # for the run and, once it has passed, puts the released version on main
 # (just release-on-main), since Claude Code's plugin marketplace reads the
-# plugin from main. A failed run leaves main as it was. The owner's to run:
-# in an agent's shell it is refused unless GP_RELEASE_ASK names the person's
-# yes (scripts/release/person-only.sh).
+# plugin from main, and publishes gp at the released commit (`just publish`
+# in $GP_HOME/work/release/published, a worktree kept for the published
+# build's files). A failed run leaves main as it was. Builds go to
+# $GP_HOME/work/release/target, kept between releases.
 #   just release
 #   just release 0.2.0
 release label="auto":
     #!/usr/bin/env bash
     set -euo pipefail
     bash scripts/release/person-only.sh "just release"
-    just --no-deps build
-    mkdir -p {{quote(target / "preflight-bin")}}
-    cp {{quote(gp)}} {{quote(target / "preflight-bin" / "gp")}}
-    {{quote(target / "preflight-bin" / "gp")}} tool preflight {{quote(label)}}
+    label={{quote(label)}}
+    src="$(git rev-parse --show-toplevel)"
+    work={{quote(gp_home / "work" / "release")}}
+    tree="$work/tree"
+    mkdir -p "$work"
+    export CARGO_TARGET_DIR="$work/target"
+    # Origin's main, fetched now: local main is never read.
+    git -C "$src" fetch -q origin main
+    commit="$(git -C "$src" rev-parse FETCH_HEAD)"
+    git -C "$src" worktree prune
+    if [ -e "$tree" ]; then
+      echo "release: $tree is there: another release is running, or one was cut off. If none runs: git worktree remove --force $tree" >&2
+      exit 1
+    fi
+    gone() { git -C "$src" worktree remove --force "$tree" >/dev/null 2>&1 || true; }
+    trap gone EXIT
+    git -C "$src" worktree add -q --detach "$tree" "$commit"
+    echo "release: the preflight runs in a throwaway worktree of origin's main at ${commit:0:12}"
+    (
+      cd "$tree"
+      just --no-deps build
+      mkdir -p "$CARGO_TARGET_DIR/preflight-bin"
+      cp "$(just --evaluate gp)" "$CARGO_TARGET_DIR/preflight-bin/gp"
+      "$CARGO_TARGET_DIR/preflight-bin/gp" tool preflight "$label"
+    )
+    theirs="$(git -C "$src" ls-remote origin refs/heads/main | cut -f1)"
+    if [ "$theirs" != "$commit" ]; then
+      echo "release: origin's main moved to ${theirs:0:12} while the preflight checked ${commit:0:12}; nothing dispatched. Run just release again" >&2
+      exit 1
+    fi
     before="$(gh run list --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId // ""')"
-    gh workflow run release.yml --ref main -f label={{quote(label)}}
+    gh workflow run release.yml --ref main -f label="$label"
+    gone
+    trap - EXIT
     run=""
     for _ in $(seq 30); do
       run="$(gh run list --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId // ""')"
@@ -110,15 +141,30 @@ release label="auto":
     echo "release: run $run; waiting for it (Ctrl-C leaves it running; then just release-on-main latest)"
     gh run watch "$run" --exit-status --interval 30 >/dev/null
     bash scripts/release/version-on-main.sh latest
+    # gp published at the released commit, or at the stamp commit on it,
+    # which carries its version; nothing else origin's main got since.
+    git -C "$src" fetch -q origin main
+    at="$(git -C "$src" rev-parse FETCH_HEAD)"
+    if [ "$at" != "$commit" ] && [ "$(git -C "$src" rev-parse -q --verify "$at^" || true)" != "$commit" ]; then
+      at="$commit"
+    fi
+    pub="$work/published"
+    if [ -e "$pub/.git" ]; then
+      git -C "$pub" fetch -q origin main
+      git -C "$pub" checkout -q --detach "$at"
+    else
+      git -C "$src" worktree add -q --detach "$pub" "$at"
+    fi
+    echo "release: publishing gp at ${at:0:12}"
+    (cd "$pub" && just publish)
 
 # Put a released version on main (scripts/release/version-on-main.sh): stamp
 # it into the files release.version names on a fresh worktree of origin/main
 # and push that commit, so /plugin install gp@gameprinter gives the plugin of
-# the gp just released. Local main follows it and is never rebased: with
-# landings origin/main lacks, the commit goes on local main after them and
-# nothing is pushed. LABEL is the version or latest; a version with no
-# GitHub release is refused. `just release` runs it after a run passes. The
-# owner's to run: refused in an agent's shell as `just release` is.
+# the gp just released. Local main is never read for it; it follows by a
+# fast-forward when it can, and is left as it is when it has commits
+# origin/main lacks. LABEL is the version or latest; a version with no
+# GitHub release is refused. `just release` runs it after a run passes.
 #   just release-on-main latest
 #   just release-on-main 0.1.3
 release-on-main label="latest":

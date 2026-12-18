@@ -1,15 +1,19 @@
 //! `gp tool release [LABEL]`: a release of gp on the person's yes, from a
-//! card on their page (release-ask-has-no-card). `just release` is the
-//! person's to run (scripts/release/person-only.sh); in an agent's shell
-//! it goes on only with GP_RELEASE_ASK naming an ask for a release the
-//! person said yes to. This command is that ask: gp_run refuses it for want
-//! of the person's yes and puts it on the page as a card, and on their YES
-//! the loop's runner (or gp_run, called again with the ask's id) runs it
-//! with the ask's id in [`gp_mcp::asks::ASK_ENV`]. It then runs `just
-//! release LABEL` in the gameprinter checkout it is run in, with
-//! GP_RELEASE_ASK set to that id, so person-only.sh finds the yes. `just
-//! release` runs `gp tool preflight LABEL` (crate::tool_preflight) before
-//! it dispatches anything, and stops when that refuses.
+//! card on their page (release-ask-has-no-card). gp_run asks for the
+//! person's yes and puts it on the page as a card, and on their YES the
+//! loop's runner (or gp_run, called again with the ask's id) runs it with
+//! the ask's id in [`gp_mcp::asks::ASK_ENV`]. It then runs `just release
+//! LABEL` in the gameprinter checkout it is run in, any checkout, with
+//! GP_RELEASE_ASK set to that id. scripts/release/person-only.sh, which
+//! `just release` runs first, refuses no one since 2026-12-03.
+//!
+//! `just release` never reads local main (GitHub issue 192): it fetches
+//! origin's main, makes a throwaway worktree of that commit, builds gp and
+//! runs `gp tool preflight LABEL` (crate::tool_preflight) there, dispatches
+//! the release workflow only when that passes and origin's main is still
+//! the commit it checked, and removes the worktree. Once the run passes it
+//! puts the version on main and publishes gp at the released commit. The
+//! test below holds that order in the justfile.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -149,5 +153,51 @@ mod tests {
         for l in ["", "--yes", "a b", "0.2.0;x"] {
             assert!(!label_ok(l), "{l}");
         }
+    }
+
+    /// `just release` works from any checkout and never reads local main
+    /// (GitHub issue 192): it fetches origin's main and makes a throwaway
+    /// worktree of that commit, runs the preflight there, dispatches only
+    /// when origin's main is still the commit it checked, removes the
+    /// worktree before it waits for the run, and once the run passed puts
+    /// the version on main and publishes gp at the released commit.
+    #[test]
+    fn a_release_starts_from_a_fresh_origin_main_and_never_reads_local_main() {
+        let justfile = include_str!("../../../justfile");
+        let recipe = justfile
+            .split("\nrelease label=\"auto\":\n")
+            .nth(1)
+            .expect("the justfile has the recipe release")
+            .split("\n\n")
+            .next()
+            .unwrap();
+        let at = |what: &str| {
+            recipe
+                .find(what)
+                .unwrap_or_else(|| panic!("just release has no {what}:\n{recipe}"))
+        };
+        for never in [
+            "rev-parse main",
+            "--verify main",
+            "checkout main",
+            "origin/main",
+            "merge-base",
+        ] {
+            assert!(!recipe.contains(never), "just release reads {never}");
+        }
+        assert!(at("fetch -q origin main") < at("rev-parse FETCH_HEAD"));
+        assert!(at("rev-parse FETCH_HEAD") < at("worktree add -q --detach \"$tree\" \"$commit\""));
+        assert!(at("worktree add -q --detach \"$tree\"") < at("cd \"$tree\""));
+        assert!(at("cd \"$tree\"") < at("tool preflight"));
+        assert!(at("tool preflight") < at("ls-remote origin refs/heads/main"));
+        assert!(at("ls-remote origin refs/heads/main") < at("gh workflow run release.yml"));
+        assert!(at("gh workflow run release.yml") < at("\n    gone\n"));
+        assert!(at("\n    gone\n") < at("gh run watch"));
+        assert!(at("gh run watch") < at("version-on-main.sh latest"));
+        assert!(at("version-on-main.sh latest") < at("just publish"));
+        assert!(
+            recipe.contains("trap gone EXIT"),
+            "a refusal removes the worktree"
+        );
     }
 }
