@@ -35,17 +35,38 @@ export function levelsOf(lines) {
   });
 }
 
-/** The scoreboard's name of the level a review asks for (`?review=`): the
- *  level of that name, else, for a number N, the Nth level in order
- *  (levelsOf), so ?review=1 opens the first level when the levels are
- *  named 02, 05, bar1 and so on; null when it names neither. */
+/** The scoreboard's name of the level a review asks for (`?review=`), or
+ *  null; levelPick says why when null. */
 export function levelOf(lines, asked) {
-  if (asked === null || asked === undefined) return null;
+  return levelPick(lines, asked).level;
+}
+
+/** The level a review asks for, `{level, why}`: the level of that name;
+ *  for a whole number N, the level named N (`02` for 2) when the levels
+ *  are named by numbers, else the Nth level in order (levelsOf: bar1,
+ *  street, title). A number is never read both ways, so ?review=4 opens
+ *  no other level when the levels are 1, 2, 10 and title. Out of range,
+ *  a name none has, or two levels that read as the same number: `level`
+ *  null and `why` says so, and nothing opens. */
+export function levelPick(lines, asked) {
+  if (asked === null || asked === undefined) return { level: null, why: null };
   const a = String(asked).trim();
   const levels = levelsOf(lines);
-  if (levels.includes(a)) return a;
-  const n = /^[0-9]+$/.test(a) ? Number(a) : NaN;
-  return n >= 1 && n <= levels.length ? levels[n - 1] : null;
+  const listed = levels.length ? `its levels are ${levels.join(", ")}` : "it has no level yet";
+  if (levels.includes(a)) return { level: a, why: null };
+  if (!/^[0-9]+$/.test(a)) return { level: null, why: `The scoreboard has no level named ${a}: ${listed}.` };
+  const n = Number(a);
+  const numbered = levels.filter((l) => /^[0-9]+$/.test(l));
+  if (numbered.length) {
+    const same = numbered.filter((l) => Number(l) === n);
+    if (same.length === 1) return { level: same[0], why: null };
+    if (same.length > 1) return { level: null, why: `Levels ${same.join(" and ")} both read as ${a}, so neither opens: ask for one by its name.` };
+    return { level: null, why: `The scoreboard has no level ${a}, and its levels are named by numbers, so ${a} is read as a name, not as a place in order: ${listed}.` };
+  }
+  if (n >= 1 && n <= levels.length) return { level: levels[n - 1], why: null };
+  return { level: null, why: levels.length
+    ? `The scoreboard has no level named ${a}, and ${a} is not a number from 1 to ${levels.length}: ${listed}.`
+    : `The scoreboard has no clip of any level yet, so there is no level ${a} to review.` };
 }
 
 /** A level's clips, one each, in the scoreboard's order; an own-draws

@@ -462,9 +462,19 @@ fn copies_are_found_where_the_tools_make_them() {
         text.lines().nth(1) == Some("your new game my_hop, step 3 of 6: See it play"),
         "{text}"
     );
+    // GitHub issue 276: the theme copy with no ladder is listed, with no
+    // step, in next's text; its line stays in the JSON the page reads.
     assert!(
-        text.contains("theme neon (from Moss Hop): step 3 of 6"),
+        text.contains("  theme neon (from Moss Hop): no step of the loop's"),
         "{text}"
+    );
+    assert!(!text.contains("theme neon (from Moss Hop): step"), "{text}");
+    assert!(
+        a.copies
+            .iter()
+            .any(|c| c.journey == "theme" && c.name == "neon"),
+        "{:?}",
+        a.copies
     );
     // GitHub issue 276: the theme copy has no ladder (no games checkout
     // folder holds it), so the loop lists no step for it; the new game's

@@ -51,6 +51,7 @@ const arcadeRom = opt("arcade-rom"), arcadeWasm = opt("arcade-wasm");
 // --only journeys: the first screen, the copies and their tabs alone.
 // --only poses: the pose editor's reference controls, its prompt box and
 // its prompts in layers alone.
+// --only review: the own server's root and its ?review= alone.
 const only = process.argv.includes("--only") ? process.argv[process.argv.indexOf("--only") + 1] : null;
 // --arcade-game DIR: the arcade game's folder (the games repo's justfile
 // passes it): its name and roms.toml say what to play.
@@ -298,6 +299,36 @@ async function main() {
   const root = await (await fetch(url)).text();
   if (!root.includes('id="views"')) fail(`gp mechanic start --own-server's root isn't the screen page: ${root.slice(0, 200)}`);
   ok("gp mechanic start --own-server's root is the screen page");
+  await page.close();
+  await reviewOnTheOwnServer(url);
+}
+
+/** The screen page at ?review=LEVEL on gp mechanic start --own-server's
+ * own answers (GitHub issue 276): it answers the asks, the steps and the
+ * scoreboard the page asks for, and the review box says what the board
+ * has; a scoreboard the server can't give is said in the box
+ * (screen.js reviewCannot), and no review opens. */
+async function reviewOnTheOwnServer(url) {
+  for (const p of ["api/asks", "api/steps", `api/scoreboard/${GAME}`]) {
+    const r = await fetch(`${url}${p}`);
+    if (!r.ok) fail(`the own server answered ${r.status} for ${p}: ${(await r.text()).slice(0, 200)}`);
+  }
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  const box = async () => (await page.isHidden("#review")) ? "" : `${await text(page, "#review-head")} | ${await text(page, "#review-clips")}`;
+  await page.goto(`${url}?review=nine`);
+  const board = await until("the review box on the own server's scoreboard", async () => { const b = await box(); return /NOT ON THE SCOREBOARD|EACH CLIP/.test(b) && b; }, 60000)
+    .catch(async (e) => fail(`${e.message}; the box: "${await box()}"; the page ${await pageSays(page)}${errors.length ? `; it threw ${errors.join("; ")}` : ""}`));
+  if (/NO REVIEW/.test(board)) fail(`?review=nine on the own server says it has no scoreboard: ${board}`);
+  // The scoreboard can't be had: the box says why and opens nothing.
+  await page.route(/\/api\/scoreboard\//, (r) => r.fulfill({ status: 500, body: "the board is down" }));
+  await page.goto(`${url}?review=1`);
+  const cannot = await until("the review box saying it can't review", async () => { const b = await box(); return b.startsWith("LEVEL 1: NO REVIEW") && b; }, 60000)
+    .catch(async (e) => fail(`${e.message}; the box: "${await box()}"; the page ${await pageSays(page)}`));
+  if (!cannot.includes("the server answered 500 for the scoreboard: the board is down")) fail(`the box at ?review=1 with no scoreboard: ${cannot}`);
+  if (errors.length) fail(`the review on the own server threw: ${errors.join("; ")}`);
+  ok(`?review= on gp mechanic start --own-server: its asks, steps and scoreboard answer, the box reads "${board}", and with no scoreboard to read it says "${cannot}"`);
   await page.close();
 }
 
@@ -3002,6 +3033,7 @@ try {
     browser = await chromium.launch({ executablePath: browserPath, args: ["--no-sandbox"] });
     await arcade();
   } else if (only === "journeys") await journeysOnly();
+  else if (only === "review") await main();
   else if (only === "poses") {
     await main();
     await poseReferences();

@@ -7,7 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { reviewRoute, reviewAddress, levelsOf, levelOf, clipsOfLevel, stripOf, differing, jumpTo, frameAt, stripWords, clipWords } from "./clip-review.js";
+import { reviewRoute, reviewAddress, levelsOf, levelOf, levelPick, clipsOfLevel, stripOf, differing, jumpTo, frameAt, stripWords, clipWords } from "./clip-review.js";
 
 const read = (name) => readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
 
@@ -42,27 +42,41 @@ test("the levels and a level's clips come from the scoreboard", () => {
 });
 
 test("a review finds a level by its scoreboard name or by its number in order", () => {
-  // Levels named as words and numbers with a leading zero, as a game's
-  // scoreboard may name them (GitHub issue 276: ?review=1 found none).
+  // Levels named as words: a number is the Nth level in order.
+  const words = [
+    { name: "bar one", clip: "mosshop.bar-1.001", level: "bar1" },
+    { name: "street", clip: "mosshop.street.001", level: "street" },
+    { name: "the title", clip: "mosshop.title.001", level: "title" },
+  ];
+  assert.deepEqual(levelsOf(words), ["bar1", "street", "title"]);
+  assert.equal(levelOf(words, "street"), "street", "by its name");
+  assert.equal(levelOf(words, "1"), "bar1", "by its number in order");
+  assert.equal(levelOf(words, "3"), "title");
+  assert.deepEqual(clipsOfLevel(words, levelOf(words, "2")).map((c) => c.clip), ["mosshop.street.001"]);
+  for (const none of ["0", "4", "bar2", "-1", "1.5", null]) assert.equal(levelOf(words, none), null, String(none));
+  assert.match(levelPick(words, "4").why, /4 is not a number from 1 to 3: its levels are bar1, street, title/);
+  assert.match(levelPick(words, "bar2").why, /no level named bar2/);
+  // Levels named by numbers (some with a leading zero, GitHub issue 276):
+  // a number is a level's name, never a place in order.
   const named = [
     { name: "bar one", clip: "mosshop.bar-1.001", level: "bar1" },
     { name: "second", clip: "mosshop.two.001", level: "02" },
     { name: "fifth", clip: "mosshop.five.001", level: "05" },
-    { name: "street", clip: "mosshop.street.001", level: "street" },
   ];
-  assert.deepEqual(levelsOf(named), ["02", "05", "bar1", "street"]);
-  assert.equal(levelOf(named, "bar1"), "bar1", "by its name");
-  assert.equal(levelOf(named, "street"), "street");
   assert.equal(levelOf(named, "05"), "05");
-  assert.equal(levelOf(named, "1"), "02", "by its number in order");
-  assert.equal(levelOf(named, "3"), "bar1");
-  assert.equal(levelOf(named, "4"), "street");
-  assert.deepEqual(clipsOfLevel(named, levelOf(named, "3")).map((c) => c.clip), ["mosshop.bar-1.001"]);
-  for (const none of ["0", "5", "bar2", "-1", "1.5", null]) assert.equal(levelOf(named, none), null, String(none));
-  // A name that is a number is found by name first.
+  assert.equal(levelOf(named, "2"), "02", "the level named 2");
+  assert.equal(levelOf(named, "bar1"), "bar1");
+  assert.equal(levelOf(named, "1"), null, "not the first in order");
+  assert.match(levelPick(named, "1").why, /no level 1, and its levels are named by numbers/);
+  // With levels 1, 2, 10 and title: ?review=4 opens nothing, and says so.
   assert.equal(levelOf(lines, "10"), "10");
   assert.equal(levelOf(lines, "2"), "2");
-  assert.equal(levelOf(lines, "4"), "title");
+  assert.equal(levelOf(lines, "4"), null);
+  assert.match(levelPick(lines, "4").why, /no level 4/);
+  // Two levels read as one number: neither opens.
+  const twice = [{ clip: "a", level: "2" }, { clip: "b", level: "02" }, { clip: "c", level: "x" }];
+  assert.equal(levelOf(twice, "002"), null);
+  assert.match(levelPick(twice, "002").why, /Levels 2 and 02 both read as 002/);
 });
 
 test("the strip is green where they agree and red on the runs", () => {

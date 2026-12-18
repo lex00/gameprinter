@@ -229,12 +229,19 @@ fn open_named(log: &str, q: &[Value], row: &str) -> Option<String> {
 /// the tools log) refuses it, naming the open row, so two writers don't
 /// file one piece of work twice. `gp mechanic propose` and the trouble
 /// filer go through it. Reads the logs as they are on disk.
+/// A log this gp can't read (one a newer gp wrote) refuses it too, with
+/// why: read as empty, it would let the row through unchecked.
 pub(crate) fn no_open_row(paths: &Paths, logs: &[&str], row: &str) -> Result<()> {
     for log in logs {
         let Ok(f) = queue_file(paths, log) else {
             continue;
         };
-        if let Some(open) = open_named(log, &crate::mechanic::session::read_queue(&f), row) {
+        let q = crate::mechanic::session::try_read_queue(&f).map_err(|e| {
+            anyhow::anyhow!(
+                "{row} can't be checked against {log}'s open rows, so it isn't filed: {e:#}"
+            )
+        })?;
+        if let Some(open) = open_named(log, &q, row) {
             anyhow::bail!(
                 "a row named {row} is open already: {open}. Add to that row (gp mechanic show {log} {row}) or file this under another name"
             );
@@ -1056,6 +1063,28 @@ mod tests {
         let r = row_name(&a);
         assert!(r.starts_with("trouble-card-failed-in-the-last-hour"), "{r}");
         assert!(crate::mechanic::session::name_ok(&r), "{r}");
+    }
+
+    /// Issue 276: a quest log this gp can't read (a row a newer gp wrote)
+    /// refuses a new row with why, not as an empty log that passes.
+    #[test]
+    fn a_log_a_newer_gp_wrote_refuses_a_new_row() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let g = queue_file(&p, "moss-hop").unwrap();
+        std::fs::create_dir_all(g.parent().unwrap()).unwrap();
+        std::fs::write(
+            &g,
+            r#"[{"format": "gp-row 9", "mechanic": "jump", "status": "next"}]"#,
+        )
+        .unwrap();
+        let e = format!("{:#}", no_open_row(&p, &["moss-hop"], "walk").unwrap_err());
+        assert!(
+            e.contains("walk can't be checked against moss-hop's open rows")
+                && e.contains("gp-row 9"),
+            "{e}"
+        );
+        assert!(no_open_row(&p, &["rooftop"], "walk").is_ok(), "no log yet");
     }
 
     /// Issue 276 (from 215): the trouble filer files no new row whose

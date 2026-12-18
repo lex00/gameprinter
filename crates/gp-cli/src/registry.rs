@@ -1738,6 +1738,14 @@ pub(crate) fn online(target: &str) -> bool {
     Repo::at(target).is_some() || target.starts_with("s3://") || target.starts_with("https://")
 }
 
+/// `home`/work/published/GAME.json, a game's published record, which a
+/// publish and gp registry reindex write.
+fn published_file(home: &Path, game: &str) -> PathBuf {
+    home.join("work")
+        .join("published")
+        .join(format!("{game}.json"))
+}
+
 /// Writes a game's published record, `home`/work/published/GAME.json (GAME
 /// is the package name's last part, its folder in the games checkout): its
 /// name, version and registry, the link that plays it on `page`
@@ -1753,10 +1761,11 @@ pub(crate) fn write_published(
     let link = page.map(|p| format!("{}/p?g={name}", p.trim_end_matches('/')));
     let record = json!({"name": name, "version": version, "registry": registry,
         "link": link, "at": utc(0)?});
-    let dir = home.join("work").join("published");
-    fs::create_dir_all(&dir)?;
-    let file = dir.join(format!("{game}.json"));
-    fs::write(&file, serde_json::to_string_pretty(&record)? + "\n")
+    let file = published_file(home, game);
+    if let Some(d) = file.parent() {
+        fs::create_dir_all(d)?;
+    }
+    gp_mcp::whole::write(&file, serde_json::to_string_pretty(&record)? + "\n")
         .with_context(|| format!("writing {}", file.display()))?;
     Ok((file, record))
 }

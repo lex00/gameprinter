@@ -418,6 +418,17 @@ async function fetchKept(rec, f) {
   return b;
 }
 
+// What the page says stays in this browser while a game is got. A game
+// that plays from its own files gets its own themes' pictures as the frame
+// draws them (lazyPlay), so offline it plays in its own pictures and in
+// each theme shown here before; a ROM game gets them all first (the lift
+// takes them), so every theme plays offline (GitHub issue 276).
+export function offlineWords(ownFiles) {
+  return ownFiles
+    ? "It stays in this browser so it plays offline, in its own pictures and in each of its themes once it has been shown here."
+    : "It stays in this browser so it plays offline, in every theme it has.";
+}
+
 // The play files `kept` (a Map of name under play/ to bytes) as the frame
 // reads them: `get(name)` gives a kept file, and a picture of one of the
 // game's own themes that the record names but this browser hasn't got

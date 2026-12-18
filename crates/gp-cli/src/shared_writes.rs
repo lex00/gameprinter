@@ -43,6 +43,12 @@ mod tests {
         ("crates/gp-cli/src/mechanic/server.rs", "choice_file"),
         // $GP_HOME/claims/, made whole by a hard link.
         ("crates/gp-cli/src/claims.rs", "file_of"),
+        // mechanics/GAME/current, the mechanic the page has open.
+        ("crates/gp-cli/src/mechanic/session.rs", "current_file"),
+        // work/runs/*.json, the calls running now.
+        ("crates/gp-mcp/src/activity.rs", "runs_dir"),
+        // work/published/GAME.json, a game's published record.
+        ("crates/gp-cli/src/registry.rs", "published_file"),
     ];
 
     fn root() -> PathBuf {
@@ -109,6 +115,77 @@ mod tests {
             .into_owned()
     }
 
+    /// The value a `let` passes a name on as, when it is that name itself:
+    /// `f`, `&f`, `f.clone()`, `f.to_owned()` or `f.to_path_buf()`. A name
+    /// made from it (`f.with_extension("tmp")`) is another file.
+    fn alias_of(expr: &str) -> Option<&str> {
+        let e = expr.trim().trim_start_matches('&');
+        let e = [".clone()", ".to_owned()", ".to_path_buf()"]
+            .iter()
+            .find_map(|s| e.strip_suffix(s))
+            .unwrap_or(e);
+        (!e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then_some(e)
+    }
+
+    /// The names `body` passes any of `vars` on as, through `let x = f;`
+    /// or a tuple, `let (a, x) = (g, f.clone());`, until no new one comes.
+    fn aliases(body: &str, vars: &[String]) -> Vec<String> {
+        let mut all: Vec<String> = vars.to_vec();
+        loop {
+            let mut more = Vec::new();
+            // Each statement on one line: a tuple's `let` spans several.
+            for st in body.split(';') {
+                let l = st.split_whitespace().collect::<Vec<_>>().join(" ");
+                // The statement's last `let` (one inside a closure follows
+                // the closure's own start).
+                let Some(at) = l
+                    .match_indices("let ")
+                    .map(|(i, _)| i)
+                    .filter(|&i| {
+                        i == 0 || !l[..i].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                    })
+                    .last()
+                else {
+                    continue;
+                };
+                let rest = &l[at + "let ".len()..];
+                let Some((lhs, rhs)) = rest.split_once('=') else {
+                    continue;
+                };
+                let rhs = rhs.trim();
+                let lhs = lhs.trim().trim_start_matches("mut ").trim();
+                let pairs: Vec<(&str, &str)> = match (
+                    lhs.strip_prefix('(').and_then(|x| x.strip_suffix(')')),
+                    rhs.strip_prefix('(').and_then(|x| x.strip_suffix(')')),
+                ) {
+                    (Some(a), Some(b)) => a.split(',').zip(b.split(',')).collect(),
+                    _ => vec![(lhs, rhs)],
+                };
+                for (a, b) in pairs {
+                    let a = a.trim().trim_start_matches("mut ").trim();
+                    if alias_of(b).is_some_and(|b| all.iter().any(|v| v == b))
+                        && !all.iter().any(|v| v == a)
+                        && !more.iter().any(|v: &String| v == a)
+                    {
+                        more.push(a.to_owned());
+                    }
+                }
+            }
+            if more.is_empty() {
+                return all.split_off(vars.len());
+            }
+            all.extend(more);
+        }
+    }
+
+    /// The test's own reading of a path passed on through names.
+    #[test]
+    fn a_shared_path_passed_on_is_followed() {
+        let body = "let record = runs_dir(home).join(x);\nlet (h, r) = (\n    home.to_owned(),\n    record.clone(),\n);\nlet t = spawn(move || {\n    let q = &r;\n    let tmp = q.with_extension(\"tmp\");\n});\n";
+        let vars = vec!["record".to_owned()];
+        assert_eq!(aliases(body, &vars), ["r", "q"]);
+    }
+
     /// Issue 276: no fn writes a shared file with a plain `fs::write`: the
     /// path it writes is one of [`SHARED`]'s calls, or a name bound to
     /// one in the fn (a temp file beside it, then renamed, is another
@@ -159,14 +236,16 @@ mod tests {
                 if named.is_empty() {
                     continue;
                 }
-                // The names bound to one: `let f = queue_file(..)`.
-                let vars: Vec<&str> = body
+                // The names bound to one: `let f = queue_file(..)`, and the
+                // names those are passed on as (aliases).
+                let mut vars: Vec<String> = body
                     .lines()
                     .filter(|l| named.iter().any(|n| calls(l, n)))
                     .filter_map(|l| l.trim().strip_prefix("let "))
                     .filter_map(|l| l.split(['=', ':']).next())
-                    .map(|v| v.trim().trim_start_matches("mut ").trim())
+                    .map(|v| v.trim().trim_start_matches("mut ").trim().to_owned())
                     .collect();
+                vars.extend(aliases(body, &vars));
                 for (i, _) in body.match_indices("fs::write(") {
                     let arg = body[i + "fs::write(".len()..]
                         .split([',', ')'])
@@ -174,7 +253,8 @@ mod tests {
                         .unwrap_or("")
                         .trim()
                         .trim_start_matches('&');
-                    let to_shared = vars.contains(&arg) || named.iter().any(|n| calls(arg, n));
+                    let to_shared =
+                        vars.iter().any(|v| v == arg) || named.iter().any(|n| calls(arg, n));
                     if to_shared {
                         let line = body[i..].lines().next().unwrap_or("");
                         bad.push(format!("{rel}: fs::write({arg} ... ({line})"));

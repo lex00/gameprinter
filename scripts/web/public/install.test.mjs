@@ -5,7 +5,8 @@
 // of a record kept before only what plays was downloaded, every file.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { keptFiles, lazyPlay, namedPictures, playsFirst, themePicture } from "./install.js";
+import { readFileSync } from "node:fs";
+import { keptFiles, lazyPlay, namedPictures, offlineWords, playsFirst, themePicture } from "./install.js";
 
 const f = (path, role) => ({ path, hash: path, size: 1, ...(role ? { role } : {}) });
 
@@ -76,4 +77,15 @@ test("the frame fetches a theme's pictures as it draws them, each once, and neve
   await assert.rejects(again.get("themes/paper/a.png"));
   fail = false;
   assert.equal((await again.get("themes/paper/a.png"))[0], 3);
+});
+
+test("the page says which themes play offline", () => {
+  // A game of its own files: a theme plays offline once shown (lazyPlay).
+  assert.match(offlineWords(true), /plays offline, in its own pictures and in each of its themes once it has been shown here\.$/);
+  // A ROM game's themes come with the lift: all of them.
+  assert.match(offlineWords(false), /plays offline, in every theme it has\.$/);
+  // The page says it with these words, not a plain "plays offline."
+  const page = readFileSync(new URL("./page.js", import.meta.url), "utf8");
+  assert.ok(page.includes("x.offlineWords(KINDS[facts.rom.kind].own)"));
+  assert.ok(!page.includes("so it plays offline.`"));
 });

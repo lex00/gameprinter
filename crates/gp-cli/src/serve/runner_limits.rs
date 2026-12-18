@@ -197,7 +197,7 @@ pub(crate) fn give_up(home: &Path, rec: &mut Value, now: u64) -> Result<Option<S
     );
     let paths = gp_evidence::Paths::resolve(Some(home.to_path_buf()), None, None)?;
     let from = format!("gp serve's runner, worker loop-{id}");
-    let filed = crate::trouble::file(
+    let filed = match crate::trouble::file(
         &paths,
         &crate::trouble::Trouble {
             game: &game,
@@ -206,7 +206,25 @@ pub(crate) fn give_up(home: &Path, rec: &mut Value, now: u64) -> Result<Option<S
             from: &from,
         },
         now,
-    )?;
+    ) {
+        Ok(f) => f,
+        Err(e) => {
+            // A refused filing (a row of its name open already, a log this
+            // gp can't read) still gives up: the row is parked, its why the
+            // refusal, and the refusal is logged, so no worker starts on it
+            // again and again (GitHub issue 276).
+            let e = format!("{e:#}");
+            eprintln!(
+                "runner: {game}/{row} gave up at step {id}, and its trouble row was not filed: {e}"
+            );
+            park_refused(home, &game, &row, &e)?;
+            crate::worker_runs::append(
+                &ledger,
+                &json!({"at_ms": now, "step": id, "row": format!("{game}/{row}"), "gave_up": true, "trouble_refused": e}),
+            );
+            anyhow::bail!("{game}/{row} is parked; its trouble row was not filed: {e}");
+        }
+    };
     let trouble = filed["row"].as_str().unwrap_or("").to_owned();
     park_on(home, &game, &row, &trouble)?;
     crate::worker_runs::append(
@@ -215,6 +233,31 @@ pub(crate) fn give_up(home: &Path, rec: &mut Value, now: u64) -> Result<Option<S
     );
     rec["trouble_row"] = json!(trouble);
     Ok(Some(trouble))
+}
+
+/// Parks `row` of `game` in line, waiting on nothing, when its trouble
+/// row could not be filed: `why` is the refusal.
+fn park_refused(home: &Path, game: &str, row: &str, why: &str) -> Result<()> {
+    if !crate::mechanic::session::name_ok(game) {
+        return Ok(());
+    }
+    let f = home.join("mechanics").join(game).join("queue.json");
+    crate::mechanic::session::update_queue(&f, |q| {
+        if let Some(r) = q
+            .iter_mut()
+            .find(|r| r["mechanic"] == json!(row) && r["status"] != json!("done"))
+        {
+            crate::mechanic::park_row(
+                r,
+                &format!(
+                    "its workers failed too many tries; their trouble row was not filed: {}",
+                    crate::next::cut(why, 300)
+                ),
+                None,
+            );
+        }
+        Ok(())
+    })
 }
 
 /// Parks `row` of `game` in line waiting on trouble row `trouble`: the
@@ -518,6 +561,50 @@ mod tests {
         assert_eq!(q.iter().filter(|r| r["trouble"].is_object()).count(), 1);
         // 0 is no limit.
         assert_eq!(not_given_up(vec![step()], &lines, 0).len(), 1);
+    }
+
+    /// Issue 276: a give-up whose trouble row is refused (here the tools
+    /// log is a newer gp's) still parks the step's row, with the refusal
+    /// as its why, logs a give-up line, and says the refusal.
+    #[test]
+    fn a_refused_trouble_row_still_parks_the_row() {
+        let home = home_with_row();
+        let tools = home.path().join("mechanics/tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::write(
+            tools.join("queue.json"),
+            r#"[{"format": "gp-row 9", "mechanic": "x", "status": "next"}]"#,
+        )
+        .unwrap();
+        let ledger = crate::worker_runs::ledger(home.path());
+        for n in 1..=3 {
+            crate::worker_runs::append(&ledger, &try_line(n, "stopped", "exit 1"));
+        }
+        let mut rec = json!({"step": step(), "state": "stopped", "why": "exit 1"});
+        let e = format!("{:#}", give_up(home.path(), &mut rec, 3_000).unwrap_err());
+        assert!(
+            e.contains("rooftop/jump-height is parked; its trouble row was not filed"),
+            "{e}"
+        );
+        let q =
+            crate::mechanic::session::read_queue(&home.path().join("mechanics/rooftop/queue.json"));
+        let row = q.iter().find(|r| r["mechanic"] == "jump-height").unwrap();
+        assert_eq!(row["status"], "in line", "{row}");
+        assert!(
+            row["parked"]
+                .as_str()
+                .unwrap()
+                .contains("their trouble row was not filed"),
+            "{row}"
+        );
+        let lines = crate::worker_runs::lines_of(&ledger);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l["gave_up"] == true && l["trouble_refused"].is_string())
+        );
+        // The count starts again from the give-up.
+        assert_eq!(not_given_up(vec![step()], &lines, 3).len(), 1);
     }
 
     /// A day's ledger over the cap starts no worker and says why; runs of

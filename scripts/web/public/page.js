@@ -302,7 +302,9 @@ let installed_ = null;
 const installing = () => (installed_ ??= resolving.then(installGame));
 async function installGame(resolved) {
   const x = await install();
-  const progress = (n, of) => say(`Getting the game: ${n} of ${of} files. It stays in this browser so it plays offline.`);
+  // Which themes play offline (install.js offlineWords): a game of its
+  // own files keeps a theme's pictures once the frame has drawn them.
+  const progress = (n, of) => say(`Getting the game: ${n} of ${of} files. ${x.offlineWords(KINDS[facts.rom.kind].own)}`);
   const g = await x.ensure(source, { name: link.game.name, version: link.game.version }, progress, resolved);
   // A game's own themes' pictures come as the frame draws them
   // (install.js lazyPlay). A ROM game's reach the frame through the lift,

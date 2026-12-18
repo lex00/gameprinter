@@ -446,7 +446,7 @@ pub fn start_by(home: &Path, game: Option<String>, cmd: String, by: By) -> Watch
         {
             rec["step"] = json!(st.trim());
         }
-        let _ = std::fs::write(&r, rec.to_string());
+        let _ = crate::whole::write(&r, rec.to_string());
         if let Some(g) = &g {
             let mut d = s.doing.clone();
             if let Some(f) = d.get_mut(..1) {

@@ -53,7 +53,7 @@ import { answerBody, answeredNote, argOf, boxHint, boxKey, canSend, cardAge, car
 import { watch as themeWatch, changed as themeChanged, reset as themeReset } from "./theme-change.js";
 // One level's clips side by side, and a corpus clip's strip of where the
 // original and the model differ (GitHub issues 199 and 156).
-import { reviewRoute, reviewAddress, levelsOf, levelOf, clipsOfLevel, stripOf, jumpTo, frameAt, stripWords, clipWords } from "./clip-review.js";
+import { reviewRoute, reviewAddress, levelsOf, levelPick, clipsOfLevel, stripOf, jumpTo, frameAt, stripWords, clipWords } from "./clip-review.js";
 // The controls are read as the public page reads them: controls.js hands
 // the keys and gamepads to gp_controls.wasm (crates/gp-controls), which
 // decides the buttons each game frame reads (docs/controls.md). The server
@@ -1533,14 +1533,16 @@ function jumpDiff(dir) {
 
 // `asked`, the level the address names; `level`, the scoreboard's name of
 // it (levelOf), or null while the scoreboard has none of that name or number.
-const review = { asked: reviewRoute(location.search), level: null, lines: [], opened: false, key: "" };
+const review = { asked: reviewRoute(location.search), level: null, why: null, lines: [], opened: false, key: "" };
 
 /** The REVIEW LEVEL links under the scoreboard and, at ?review=LEVEL, the
  *  level's clips. The first clip opens by itself once. */
 function drawReview(lines) {
   review.lines = lines ?? [];
   const levels = levelsOf(review.lines);
-  review.level = levelOf(review.lines, review.asked);
+  const pick = levelPick(review.lines, review.asked);
+  review.level = pick.level;
+  review.why = pick.why;
   const key = JSON.stringify([levels, review.asked, review.level, review.lines.map((l) => [l.clip, l.level, l.sprites])]);
   if (key === review.key) return;
   review.key = key;
@@ -1587,10 +1589,7 @@ function reviewCannot(why) {
 function drawReviewClips() {
   if (review.asked === null) return;
   if (review.level === null) {
-    const levels = levelsOf(review.lines);
-    $("review-clips").replaceChildren(el("li", "", levels.length
-      ? `The scoreboard has no level named ${review.asked}, and ${review.asked} is not a number from 1 to ${levels.length}: its levels are ${levels.join(", ")}.`
-      : `The scoreboard has no clip of any level yet, so there is no level ${review.asked} to review.`));
+    $("review-clips").replaceChildren(el("li", "", review.why ?? `The scoreboard has no level ${review.asked}.`));
     return;
   }
   const clips = clipsOfLevel(review.lines, review.level);

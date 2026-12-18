@@ -305,9 +305,15 @@ fn said_beside_card(r: &mut Value, words: &str) {
     }
 }
 
+/// `mechanics/GAME/current`: the mechanic the page has open, which the
+/// page's server and a session's gp both write.
+fn current_file(paths: &Paths, game: &str) -> Result<PathBuf> {
+    Ok(game_dir(paths, game)?.join("current"))
+}
+
 /// The mechanic the person has open in the page.
 pub(crate) fn current(paths: &Paths, game: &str) -> Result<String> {
-    let f = game_dir(paths, game)?.join("current");
+    let f = current_file(paths, game)?;
     Ok(fs::read_to_string(&f)
         .with_context(|| format!("no mechanic open for {game}: start one with gp mechanic start"))?
         .trim()
@@ -315,9 +321,9 @@ pub(crate) fn current(paths: &Paths, game: &str) -> Result<String> {
 }
 
 pub(crate) fn set_current(paths: &Paths, game: &str, mechanic: &str) -> Result<()> {
-    let d = game_dir(paths, game)?;
-    fs::create_dir_all(&d)?;
-    fs::write(d.join("current"), mechanic)?;
+    let f = current_file(paths, game)?;
+    fs::create_dir_all(game_dir(paths, game)?)?;
+    gp_mcp::whole::write(&f, mechanic)?;
     Ok(())
 }
 

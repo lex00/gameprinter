@@ -1759,18 +1759,24 @@ pub(crate) fn text_of(a: &Answer) -> String {
         out.push(String::new());
         out.push("Your copies (gp progress --next --copy NAME for one):".into());
         for c in &a.copies {
+            let from = c
+                .from
+                .as_ref()
+                .map(|f| format!(" (from {})", f.title))
+                .unwrap_or_default();
+            // A theme copy listed here has no ladder (one with a ladder is
+            // the ladder's): it is no step, here or in the loop's list
+            // (GitHub issue 276). The JSON keeps its line for the page.
+            if c.journey == "theme" {
+                out.push(format!(
+                    "  theme {}{from}: no step of the loop's, as no games checkout folder holds its ladder; gp progress --next --copy {} answers for it",
+                    c.name, c.name
+                ));
+                continue;
+            }
             out.push(format!(
-                "  {} {}{}: step {} of {}, {}; next ({}): {}",
-                if c.journey == "theme" {
-                    "theme"
-                } else {
-                    "new game"
-                },
+                "  new game {}{from}: step {} of {}, {}; next ({}): {}",
                 c.name,
-                c.from
-                    .as_ref()
-                    .map(|f| format!(" (from {})", f.title))
-                    .unwrap_or_default(),
                 c.stage.n,
                 c.stage.of,
                 c.stage.name,
