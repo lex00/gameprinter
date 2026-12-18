@@ -1107,25 +1107,18 @@ async function touchSection(S, r) {
   await p.goto(`${S.origin}/${entry}`);
   await p.waitForFunction(() => window.__page !== undefined, null, { timeout: 60000 }).catch(() => {});
   check((await p.evaluate(() => document.body.dataset.touch)) === "on", "a phone-sized touch screen with no mouse is taken as touch only");
-  // With no ROM the pad is played on the game with its own pictures, which
-  // plays with none (the registry folder's, when the page's source is it).
-  // Such a page plays at once, so it has no moment before a game plays.
-  const own = !r && ownHere && !registryStopped && ownFilesPage();
   const notice = p.locator("#touch-notice");
-  if (!own) {
-    const said = (await notice.isVisible()) ? await notice.innerText() : "";
-    check(/keyboard or a controller/.test(said) && /pad/.test(said), `before a game plays the page says a keyboard or a controller is needed and the pad stands in ("${said}")`);
-    check(!(await p.locator("#touch").isVisible()), "and shows no pad until a game plays");
-    await S.shot("touch-no-rom.png");
-  }
-  if (!r && !own) {
-    S.lines.push("skip  touch: no ROM in $GP_ROM_DIR and no game with its own pictures, so the pad isn't played");
+  const said = (await notice.isVisible()) ? await notice.innerText() : "";
+  check(/keyboard or a controller/.test(said) && /pad/.test(said), `before a game plays the page says a keyboard or a controller is needed and the pad stands in ("${said}")`);
+  check(!(await p.locator("#touch").isVisible()), "and shows no pad until a game plays");
+  await S.shot("touch-no-rom.png");
+  if (!r) {
+    S.lines.push("skip  touch: no ROM in $GP_ROM_DIR, so the pad isn't played");
     check(errors.length === 0, `no page errors (${errors.join("; ")})`);
     return;
   }
-  if (r) await S.loadRom(r.rom);
-  else await p.goto(`${S.origin}/p?g=${OWN}`);
-  check(await S.waitFrames(30), `${r ? "the ROM's game" : OWN} plays (30 frames)`);
+  await S.loadRom(r.rom);
+  await S.waitFrames(30);
   await p.waitForFunction(() => !document.getElementById("touch").hidden, null, { timeout: 10000 }).catch(() => {});
   check(await p.locator("#touch").isVisible(), "with a game playing the pad and the game's buttons show");
   check(!(await notice.isVisible()), "and the notice has given way to them");

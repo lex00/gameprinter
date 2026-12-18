@@ -71,12 +71,7 @@ fn read(f: &Path) -> Value {
 fn write(f: &Path, v: &Value) -> Result<(), String> {
     let parent = f.parent().ok_or("no folder")?;
     std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    // Its own name for each write: two of the page's reports at once
-    // shared one name by the process alone, and the second's move found
-    // the file already moved (the page got a 400).
-    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = f.with_extension(format!("json.{}.{n}", std::process::id()));
+    let tmp = f.with_extension(format!("json.{}", std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec_pretty(v).unwrap_or_default())
         .and_then(|()| std::fs::rename(&tmp, f))
         .map_err(|e| format!("{}: {e}", f.display()))
