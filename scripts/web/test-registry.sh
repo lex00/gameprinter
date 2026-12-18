@@ -213,7 +213,7 @@ if [ -f "$home/work/assets/mosshop/assets.toml" ]; then
     echo "test-registry.sh: build-page.sh couldn't build test/own-hop (its log: $stage/own-page.log)" >&2
     exit 2
   fi
-  GP="$gp" "$real/scripts/web/publish-game.sh" "$own" "$stage/own-page.play" "$out" >/dev/null
+  GP="$gp" "$real/scripts/web/publish-game.sh" "$own" "$stage/own-page.play" "$out" --no-check >/dev/null
   added+=(test/own-hop@0.1.0)
 else
   echo "test-registry.sh: no Moss Hop pictures in $home/work/assets/mosshop, so test/own-hop (a game with its own pictures) is left out" >&2

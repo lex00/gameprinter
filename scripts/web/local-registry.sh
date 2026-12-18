@@ -39,7 +39,7 @@ GP_PAGE_SOURCE=local GP_PAGE_CONTENT="$theme_name" GP_HOME="$home" WEB_TOOLS="${
 rm -rf "$reg"
 mkdir -p "$reg"
 "$gp" registry init "$reg" --name gp-local --root-key "$keys/root" --signing-key "$keys/signing" "${namespaces[@]}"
-scripts/web/publish-game.sh "$game" "$out.play" "$reg" "$keys/lex00"
+GP="$gp" scripts/web/publish-game.sh "$game" "$out.play" "$reg" "$keys/lex00" --list-key "$keys/signing" --no-check
 # The theme's package: its folder less git's files.
 stage="$real/target/theme-stage"
 rm -rf "$stage"

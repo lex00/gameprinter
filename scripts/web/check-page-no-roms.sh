@@ -57,8 +57,7 @@ built "lifting Moss Hop's pictures" "$w/lift.log" "$gp" assets lift "$rom" --map
 built "making Own Hop" "$w/own-hop.log" bash "$real/scripts/web/own-hop.sh" "$w/own-hop"
 built "build-page.sh" "$w/page.log" env GP="$gp" GP_PAGE_SOURCE=folder bash "$real/scripts/web/build-page.sh" "$w/own-hop" "$w/page"
 built "gp registry init" "$w/registry.log" "$gp" registry init "$w/registry" --name gp-folder --namespace test
-built "publish-game.sh" "$w/publish.log" env GP="$gp" bash "$real/scripts/web/publish-game.sh" "$w/own-hop" "$w/page.play" "$w/registry"
-built "gp registry reindex" "$w/reindex.log" "$gp" registry reindex "$w/registry" --keep test/own-hop@0.1.0
+built "publish-game.sh" "$w/publish.log" env GP="$gp" bash "$real/scripts/web/publish-game.sh" "$w/own-hop" "$w/page.play" "$w/registry" --no-check
 built "mosshop-hud.sh" "$w/mosshop-hud.log" env GP="$gp" bash "$real/scripts/web/mosshop-hud.sh" "$w/page.mosshop"
 built "mosshop-takes.sh" "$w/mosshop-takes.log" env GP="$gp" bash "$real/scripts/web/mosshop-takes.sh" "$w/page.mosshop-takes"
 say "Own Hop's page in $w/page, its registry in $w/registry"

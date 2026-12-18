@@ -3756,14 +3756,9 @@ mod publish_script_tests {
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
 
-    /// scripts/web/publish-game.sh, after its publish, prints one line naming
-    /// the two checks a publish into the page's registry needs, since the
-    /// live page serves it with no deploy: gp registry check on the
-    /// registry's address from sources.toml, and the games checkout's just
-    /// page-live arcade (row publish-says-the-live-page-check). It runs
-    /// neither: the stub gp it is given is called once, for the publish.
-    #[test]
-    fn publishing_a_game_names_the_live_checks_to_run_next() {
+    /// Runs scripts/web/publish-game.sh from a made-up repo (its own
+    /// sources.toml) with a stub gp that writes each call to `calls`.
+    fn publish(extra: &[&str]) -> (std::process::Output, String, tempfile::TempDir) {
         let d = tempfile::tempdir().unwrap();
         let repo = d.path().join("repo");
         let web = repo.join("scripts/web");
@@ -3776,7 +3771,7 @@ mod publish_script_tests {
         .unwrap();
         fs::write(
             web.join("sources.toml"),
-            "[registry]\nname = \"made-up\"\nurl = \"https://registry.example/rooftop\"\n",
+            "[registry]\nname = \"made-up\"\nurl = \"https://raw.githubusercontent.com/test/rooftop-registry/main\"\n",
         )
         .unwrap();
         let calls = d.path().join("calls");
@@ -3802,25 +3797,70 @@ mod publish_script_tests {
             .arg(&game)
             .arg(&play)
             .arg(d.path().join("registry"))
+            .args(extra)
             .env("GP", &gp)
+            .env("GP_HOME", d.path().join("home"))
+            .env("TMPDIR", d.path())
+            .env_remove("GP_GAMES_DIR")
             .output()
             .unwrap();
+        let calls = fs::read_to_string(&calls).unwrap_or_default();
+        (o, calls, d)
+    }
+
+    /// scripts/web/publish-game.sh publishes, lists the version with
+    /// reindex --keep and checks a registry that isn't the page's with gp
+    /// registry check on itself; the published record carries the checks
+    /// and their results (#172).
+    #[test]
+    fn publishing_a_game_lists_it_and_checks_it() {
+        let (o, calls, d) = publish(&[]);
         let out = String::from_utf8_lossy(&o.stdout);
         assert!(o.status.success(), "{o:?}");
-        let last = out.lines().last().unwrap_or_default();
-        assert!(last.starts_with("published test/rooftop 0.1.0;"), "{out}");
+        let lines: Vec<&str> = calls.lines().collect();
+        assert_eq!(lines.len(), 3, "{calls}");
+        assert!(lines[0].starts_with("registry publish "), "{calls}");
         assert!(
-            last.contains("gp registry check https://registry.example/rooftop ("),
-            "{out}"
+            lines[1].contains("registry reindex ")
+                && lines[1].contains("--keep test/rooftop@0.1.0"),
+            "{calls}"
         );
-        assert!(last.contains("CORS, every file by its hash"), "{out}");
+        assert!(lines[2].starts_with("registry check "), "{calls}");
+        assert!(out.contains("every check passed"), "{out}");
+        let record: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(d.path().join("home/work/published/rooftop.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(record["version"], "0.1.0");
+        let checks = record["checks"].as_array().unwrap();
         assert!(
-            last.contains("from the games checkout, just page-live arcade ("),
-            "{out}"
+            checks
+                .iter()
+                .any(|c| c["check"] == "registry check" && c["result"] == "ok"),
+            "{record}"
         );
-        assert!(last.contains("live page's own address"), "{out}");
-        let calls = fs::read_to_string(&calls).unwrap();
-        assert_eq!(calls.lines().count(), 1, "{calls}");
-        assert!(calls.starts_with("registry publish "), "{calls}");
+        assert!(
+            checks
+                .iter()
+                .any(|c| c["check"] == "live page check" && c["result"] == "skipped"),
+            "{record}"
+        );
+    }
+
+    /// A --version or --name that disagrees with package.toml is refused
+    /// before anything is published (#172, #212).
+    #[test]
+    fn publishing_refuses_a_version_package_toml_does_not_say() {
+        let (o, calls, _d) = publish(&["--version", "0.1.1"]);
+        assert_eq!(o.status.code(), Some(2), "{o:?}");
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(err.contains("package.toml says 0.1.0"), "{err}");
+        assert!(calls.is_empty(), "{calls}");
+        let (o, calls, _d) = publish(&["--name", "test/other"]);
+        assert_eq!(o.status.code(), Some(2), "{o:?}");
+        assert!(calls.is_empty(), "{calls}");
+        let (o, calls, _d) = publish(&["--version", "0.1.0", "--no-check"]);
+        assert!(o.status.success(), "{o:?}");
+        assert_eq!(calls.lines().count(), 2, "{calls}");
     }
 }
