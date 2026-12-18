@@ -23,9 +23,16 @@
       <p id="drop-hint">or drop the ROM file here</p>
       <div id="rom-help"></div>
       <p id="rom-notice" hidden></p>
+      <p id="touch-notice" role="note" hidden></p>
     </section>
     <iframe id="game" title="The game" allow="gamepad; autoplay; fullscreen" hidden></iframe>
   </main>
+  <!-- On a touch screen with no keyboard (keys.js touchOnly), while a game
+       plays: a pad and the game's buttons, pressing its own keys. -->
+  <section id="touch" aria-label="Touch controls" hidden>
+    <div id="pad" role="group" aria-label="Move: touch and slide"><span class="up"></span><span class="left"></span><span class="right"></span><span class="down"></span></div>
+    <div id="touch-buttons"></div>
+  </section>
   <section id="legend" aria-label="The game's keys" hidden>
     <h2 class="label">Play</h2>
     <div id="legend-rows"></div>

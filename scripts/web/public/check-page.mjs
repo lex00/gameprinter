@@ -425,7 +425,8 @@ async function session(browser, name, opts = {}) {
   });
   await new Promise((r) => S.server.listen(0, "127.0.0.1", r));
   S.origin = live ?? `http://127.0.0.1:${S.server.address().port}`;
-  const context = (S.context = await browser.newContext({ viewport: { width: 1366, height: 768 } }));
+  // A phone (the touch section): a phone-sized screen with touch and no mouse.
+  const context = (S.context = await browser.newContext(opts.touch ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width: 1366, height: 768 } }));
   if (live) {
     const type = (f) => types[extname(f)] ?? "application/octet-stream";
     await context.route((u) => u.origin === live && u.pathname.startsWith("/__check/play/"), (route) => {
@@ -1096,6 +1097,52 @@ async function noRomFetch(S) {
   }
   check(errors.length === 0, `no page errors (${errors.join("; ")})`);
 }
+// Phones (GitHub issue 189; docs/web.md, "Phones"): on a phone-sized
+// touch screen with no mouse the page says before a game plays that a
+// keyboard or a controller is needed and the pad stands in, shows no pad
+// until a game plays, and then the pad and the game's buttons press the
+// game's own keys, as the frame hears them.
+async function touchSection(S, r) {
+  const { p, check, errors } = S;
+  await p.goto(`${S.origin}/${entry}`);
+  await p.waitForFunction(() => window.__page !== undefined, null, { timeout: 60000 }).catch(() => {});
+  check((await p.evaluate(() => document.body.dataset.touch)) === "on", "a phone-sized touch screen with no mouse is taken as touch only");
+  const notice = p.locator("#touch-notice");
+  const said = (await notice.isVisible()) ? await notice.innerText() : "";
+  check(/keyboard or a controller/.test(said) && /pad/.test(said), `before a game plays the page says a keyboard or a controller is needed and the pad stands in ("${said}")`);
+  check(!(await p.locator("#touch").isVisible()), "and shows no pad until a game plays");
+  await S.shot("touch-no-rom.png");
+  if (!r) {
+    S.lines.push("skip  touch: no ROM in $GP_ROM_DIR, so the pad isn't played");
+    check(errors.length === 0, `no page errors (${errors.join("; ")})`);
+    return;
+  }
+  await S.loadRom(r.rom);
+  await S.waitFrames(30);
+  await p.waitForFunction(() => !document.getElementById("touch").hidden, null, { timeout: 10000 }).catch(() => {});
+  check(await p.locator("#touch").isVisible(), "with a game playing the pad and the game's buttons show");
+  check(!(await notice.isVisible()), "and the notice has given way to them");
+  await S.gp(() => {
+    window.__pressed = [];
+    addEventListener("message", (e) => e.data?.gp === "press" && window.__pressed.push([e.data.code, e.data.down]));
+  });
+  const pad = await p.locator("#pad").boundingBox();
+  await p.touchscreen.tap(pad.x + pad.width * 0.92, pad.y + pad.height / 2);
+  await p.waitForTimeout(400);
+  const moved = await S.gp(() => window.__pressed);
+  check(moved.some(([c, d]) => c === "ArrowRight" && d) && moved.some(([c, d]) => c === "ArrowRight" && !d) && !moved.some(([c]) => c !== "ArrowRight"), `a tap on the pad's right side presses and lets go of the game's right key alone (${JSON.stringify(moved)})`);
+  const buttons = p.locator("#touch-buttons button");
+  check((await buttons.count()) >= 2, `the game's buttons are there (${(await buttons.allInnerTexts()).join(", ")})`);
+  await S.gp(() => (window.__pressed = []));
+  const first = await buttons.first().boundingBox();
+  await p.touchscreen.tap(first.x + first.width / 2, first.y + first.height / 2);
+  await p.waitForTimeout(400);
+  const pressed = await S.gp(() => window.__pressed);
+  check(pressed.length >= 2 && pressed[0][1] === true && pressed.at(-1)[1] === false, `a tap on ${await buttons.first().innerText()} presses its key and lets it go (${JSON.stringify(pressed)})`);
+  await S.shot("touch-playing.png");
+  check(errors.length === 0, `no page errors (${errors.join("; ")})`);
+}
+
 // Whether the page's own game plays from its own files (no ROM).
 const ownFilesPage = () => page.rom?.kind === "none";
 
@@ -3699,6 +3746,7 @@ if (!registryStopped) {
 }
 if (byAddressFolder && !registryStopped) add("registry-by-address", 25, registryByAddress);
 else if (!registryStopped) skips.push("skip  registry-by-address: no registry folder to serve as a registry by its address (give --registry-folder DIR)");
+add("touch", 15, (S) => touchSection(S, roms[0] ?? null), roms.length ? { rom: roms[0].sha, touch: true } : { touch: true });
 add("share-link", 25, (S) => shareSection(S, roms[0] ?? null), roms.length ? { rom: roms[0].sha } : {});
 // The game with its own pictures (own-game*): it plays with no ROM, and a
 // tampered play/ file or manifest is refused.

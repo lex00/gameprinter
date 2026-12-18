@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LAYOUTS } from "../page/controls.js";
-import { capOf, capsOf, legendOf, playGroup } from "./keys.js";
+import { TOUCH_NOTICE, capOf, capsOf, legendOf, padDirs, playGroup, touchOnly, touchPadOf } from "./keys.js";
 
 const row = (rows, id) => rows.find((r) => r.id === id);
 
@@ -72,4 +72,36 @@ test("the play group lists every key of each button", () => {
   assert.deepEqual(g.rows.map((r) => r.name), ["Coin", "Start", "Right", "Left", "Down", "Up", "Action"]);
   assert.equal(g.rows.at(-1).keys, "KeyX, Space");
   assert.equal(playGroup(LAYOUTS.nes).rows[0].name, "A");
+});
+
+test("the touch pad presses the layout's own keys: the arrows and each button the legend presses", () => {
+  const nes = touchPadOf(LAYOUTS.nes);
+  assert.deepEqual(nes.dirs, { up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight" });
+  assert.deepEqual(nes.buttons.map((b) => [b.id, b.code]), [["start", "Enter"], ["select", "ShiftRight"], ["a", "KeyX"], ["b", "KeyZ"]]);
+  const arcade = touchPadOf(LAYOUTS.arcade);
+  assert.deepEqual(arcade.buttons.map((b) => [b.id, b.code]), [["coin", "Digit5"], ["start", "Digit1"], ["button", "KeyX"]]);
+  for (const layout of Object.values(LAYOUTS)) {
+    const keys = new Set(layout.keys.flat());
+    const t = touchPadOf(layout);
+    for (const k of [...Object.values(t.dirs), ...t.buttons.map((b) => b.code)]) assert.ok(keys.has(k), k);
+  }
+});
+
+test("the pad holds eight directions, none near its middle", () => {
+  assert.deepEqual(padDirs(0, 0, 50), []);
+  assert.deepEqual(padDirs(5, 5, 50), []);
+  assert.deepEqual(padDirs(40, 0, 50), ["right"]);
+  assert.deepEqual(padDirs(-40, 0, 50), ["left"]);
+  assert.deepEqual(padDirs(0, -40, 50), ["up"]);
+  assert.deepEqual(padDirs(0, 40, 50), ["down"]);
+  assert.deepEqual(padDirs(30, 30, 50), ["down", "right"]);
+  assert.deepEqual(padDirs(-30, -30, 50), ["up", "left"]);
+});
+
+test("a touch screen with no mouse is touch only, and the notice says what stands in for the keys", () => {
+  const mq = (on) => (q) => on.includes(q);
+  assert.equal(touchOnly(mq(["(any-pointer: coarse)"]), 5), true);
+  assert.equal(touchOnly(mq(["(any-pointer: coarse)", "(any-pointer: fine)"]), 10), false, "a laptop with a touch screen has a trackpad");
+  assert.equal(touchOnly(mq(["(any-pointer: fine)"]), 0), false);
+  assert.match(TOUCH_NOTICE, /keyboard or a controller/);
 });

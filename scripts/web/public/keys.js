@@ -83,3 +83,46 @@ export function playGroup(layout) {
   const title = (n) => (n === "button" ? "Action" : n.charAt(0).toUpperCase() + n.slice(1));
   return { name: "Play", rows: names.map((n, i) => ({ name: title(n), keys: (layout?.keys?.[i] ?? []).join(", "), how: "" })).filter((r) => r.keys) };
 }
+
+// The touch pad (GitHub issue 189; docs/web.md, "Phones"): on a touch
+// screen with no keyboard the page draws a pad and buttons that press the
+// game's own keys, as the legend's rows do. `dirs` the key each direction
+// presses (up, down, left, right), `buttons` each button the legend's rows
+// press (the coin, Start, Select, the game's buttons) with its key.
+export function touchPadOf(layout) {
+  const names = layout?.names ?? PAD;
+  const keyOf = (n) => (layout?.keys?.[names.indexOf(n)] ?? [])[0] ?? null;
+  const dirs = {};
+  for (const d of ["up", "down", "left", "right"]) {
+    const k = keyOf(d);
+    if (k) dirs[d] = k;
+  }
+  const buttons = legendOf(layout)
+    .filter((r) => r.press)
+    .map((r) => ({ id: r.id, label: r.label, color: r.color, code: r.press }));
+  return { dirs, buttons };
+}
+
+// The directions a touch holds on the pad, eight ways: `dx` and `dy` from
+// the pad's middle (y down), `r` its radius. Nothing near the middle (the
+// `dead` part of the radius), so a thumb resting there holds no direction.
+export function padDirs(dx, dy, r, dead = 0.25) {
+  if (Math.hypot(dx, dy) < r * dead) return [];
+  const a = (Math.atan2(dy, dx) * 180) / Math.PI;
+  const out = [];
+  if (a < -22.5 && a > -157.5) out.push("up");
+  if (a > 22.5 && a < 157.5) out.push("down");
+  if (a > 112.5 || a < -112.5) out.push("left");
+  if (a > -67.5 && a < 67.5) out.push("right");
+  return out;
+}
+
+// Whether the device is touch only: it has touch, and nothing that points
+// finely (a mouse, a trackpad, a pen). `mq(query)` answers a media query.
+export function touchOnly(mq, maxTouchPoints = 0) {
+  return (maxTouchPoints > 0 || mq("(any-pointer: coarse)")) && !mq("(any-pointer: fine)");
+}
+
+// What a touch-only visitor is told before a game plays.
+export const TOUCH_NOTICE =
+  "This game is played with a keyboard or a controller. On this touch screen the pad and the buttons under the game stand in for them, pressing the same keys; a controller paired with this device works too.";

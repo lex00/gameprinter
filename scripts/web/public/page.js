@@ -25,7 +25,7 @@
 
 import { gamePageOf, linkSettings, profileNames, readLink, shareLink, themesSource, versionsText } from "./share.js";
 import { whatIsThis } from "./what-is-this.js";
-import { capOf, capsOf, legendOf, playGroup } from "./keys.js";
+import { TOUCH_NOTICE, capOf, capsOf, legendOf, padDirs, playGroup, touchOnly, touchPadOf } from "./keys.js";
 
 const $ = (id) => document.getElementById(id);
 const frame = $("game");
@@ -572,11 +572,79 @@ async function showLegend(name) {
   const rows = legendOf(all[name]);
   $("legend-rows").replaceChildren(...rows.map(legendRow));
   $("legend").hidden = !rows.length;
+  drawTouch(all[name]);
 }
-// The rows that press the game work while one plays.
+// The rows that press the game work while one plays, and on a touch
+// screen the pad shows while one plays.
 function legendPlays(on) {
   legendOn = on;
   for (const b of $("legend-rows").querySelectorAll("button")) b.disabled = !on;
+  $("touch").hidden = !(TOUCH && on);
+}
+
+// Phones (GitHub issue 189; docs/web.md, "Phones"): on a touch screen with
+// nothing that points finely, the page says first that the game is played
+// with a keyboard or a controller and that the pad stands in for them,
+// and while a game plays it draws the pad and the game's buttons under it.
+// Each presses the game's own keys as the legend's rows do ({gp: "press"}),
+// so the frame reads them as it reads the keyboard. The pad holds eight
+// directions as the thumb slides (keys.js padDirs).
+const TOUCH = touchOnly((q) => matchMedia(q).matches, navigator.maxTouchPoints ?? 0);
+document.body.dataset.touch = TOUCH ? "on" : "off";
+if (TOUCH) {
+  $("touch-notice").textContent = TOUCH_NOTICE;
+  $("touch-notice").hidden = false;
+}
+let padKeys = {};
+function drawTouch(layout) {
+  if (!TOUCH) return;
+  const t = touchPadOf(layout);
+  padKeys = t.dirs;
+  $("touch-buttons").replaceChildren(
+    ...t.buttons.map((b) => {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = `tube ${b.color}`;
+      el.textContent = b.label;
+      el.setAttribute("aria-label", `${b.label}, as key ${capOf(b.code).say}`);
+      pressable(el, b.code);
+      return el;
+    }),
+  );
+}
+{
+  const pad = $("pad");
+  const held = new Map(); // direction to when it was pressed
+  const send = (code, down) => code && frame.contentWindow?.postMessage({ gp: "press", code, down }, location.origin);
+  const hold = (dirs) => {
+    for (const [d, at] of held) {
+      if (dirs.includes(d)) continue;
+      held.delete(d);
+      pad.querySelector(`.${d}`)?.classList.remove("on");
+      const code = padKeys[d];
+      setTimeout(() => send(code, false), Math.max(0, PRESS_MS - (performance.now() - at)));
+    }
+    for (const d of dirs) {
+      if (held.has(d)) continue;
+      held.set(d, performance.now());
+      pad.querySelector(`.${d}`)?.classList.add("on");
+      send(padKeys[d], true);
+    }
+  };
+  const at = (e) => {
+    const b = pad.getBoundingClientRect();
+    return padDirs(e.clientX - (b.left + b.width / 2), e.clientY - (b.top + b.height / 2), b.width / 2);
+  };
+  pad.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    pad.setPointerCapture?.(e.pointerId);
+    hold(at(e));
+  });
+  pad.addEventListener("pointermove", (e) => {
+    if (pad.hasPointerCapture?.(e.pointerId)) hold(at(e));
+  });
+  for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) pad.addEventListener(ev, () => hold([]));
+  pad.addEventListener("contextmenu", (e) => e.preventDefault());
 }
 addEventListener("message", (e) => {
   const m = e.data;
