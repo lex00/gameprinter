@@ -710,7 +710,7 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
 
 /// Every answer the home has: each game's port, each theme of a game that
 /// has a source folder in the games checkout, and each of the person's
-/// copies.
+/// new games.
 pub(crate) fn answers(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec<Answer> {
     let mut out = Vec::new();
     let dir = crate::roms_cmd::games_dir(games);
@@ -742,9 +742,14 @@ pub(crate) fn answers(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec<A
             eprintln!("answers: theme ladders {:?}", t.elapsed());
         }
     }
+    // Each new game of the person's. A theme copy has steps only through
+    // its theme's ladder, above: one with no ladder (a theme under
+    // $GP_HOME/work/themes that no games checkout folder holds) is no
+    // step of the loop's (GitHub issue 276, found in #184). `next --copy`
+    // still answers for it when asked.
     use crate::journeys as j;
     let copies = j::list(&paths.home, games);
-    for c in copies.iter().filter(|c| !j::ladder_answers(c)) {
+    for c in copies.iter().filter(|c| c.kind != j::Kind::Theme) {
         out.push(j::answer(
             &j::gather(paths, &copies, c),
             &j::around(&paths.home, c),

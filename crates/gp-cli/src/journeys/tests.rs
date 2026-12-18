@@ -466,6 +466,21 @@ fn copies_are_found_where_the_tools_make_them() {
         text.contains("theme neon (from Moss Hop): step 3 of 6"),
         "{text}"
     );
+    // GitHub issue 276: the theme copy has no ladder (no games checkout
+    // folder holds it), so the loop lists no step for it; the new game's
+    // step stays.
+    let listed: Vec<(&str, Option<String>)> = crate::steps::answers(&paths, Some(&games))
+        .into_iter()
+        .map(|a| (a.journey, a.subject))
+        .collect();
+    assert!(
+        !listed.iter().any(|(_, s)| s.as_deref() == Some("neon")),
+        "{listed:?}"
+    );
+    assert!(
+        listed.contains(&("new", Some("my_hop".into()))),
+        "{listed:?}"
+    );
     // A game named answers for the game, never a copy.
     assert!(
         crate::next::copy_answer(&paths, Some(&games), Some("moss-hop"), None)
