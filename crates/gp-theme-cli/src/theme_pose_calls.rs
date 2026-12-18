@@ -15,7 +15,9 @@
 //!
 //! - [`check`]: the ledger's finished calls against the lines: the count
 //!   of each, the calls no line names, and the lines that name a call the
-//!   ledger has not finished.
+//!   ledger has not finished or name none. Such a line made before gp
+//!   kept every call ([`CALLS_KEPT_MS`]) is listed apart, as made before
+//!   calls were kept, and fails nothing (GitHub issue 289).
 //! - [`backfill`]: the lines the ledger says were owed and are not there,
 //!   from its `downloaded` lines (a made picture's sha256) and its
 //!   `ended` lines with no picture. A line that is there and lacks its
@@ -30,6 +32,13 @@ use anyhow::Result;
 use gp_mcp::pose;
 use serde::Serialize;
 use serde_json::{Value, json};
+
+/// When gp began to keep every paid call of a pose as a line that names
+/// it: the landing of GitHub issue 177 (f99803e5, 2026-12-18 05:58 UTC),
+/// in ms since the epoch. A line made before it, or with no time, that
+/// names no call or a call the ledger never finished, is from before
+/// calls were kept.
+pub(crate) const CALLS_KEPT_MS: u64 = 1_797_573_490_000;
 
 /// The pose a call of the ledger is of, by its id: `enhance:CELL` or
 /// `edit:CELL`, never a section of a frame (`#sK`).
@@ -150,11 +159,16 @@ pub(crate) struct Count {
     pub(crate) refusals: usize,
     /// Each finished call no line names, as `CELL KEY attempt N (status)`.
     pub(crate) unaccounted: Vec<String>,
-    /// The lines that name a call the ledger has not finished, as `CELL
-    /// KEY attempt N`.
+    /// The lines made after calls were kept that name a call the ledger
+    /// has not finished, as `CELL KEY attempt N`.
     pub(crate) strays: Vec<String>,
-    /// The lines that name no call: from before calls were kept.
-    pub(crate) unnamed: usize,
+    /// The lines made after calls were kept that name no call, as `CELL
+    /// SHA12`.
+    pub(crate) unnamed: Vec<String>,
+    /// The lines made before calls were kept ([`CALLS_KEPT_MS`]) that name
+    /// no call or one the ledger has not finished: counted apart, no
+    /// failure.
+    pub(crate) before: Vec<String>,
 }
 
 impl Count {
@@ -162,6 +176,7 @@ impl Count {
         self.finished == self.candidates + self.refusals
             && self.unaccounted.is_empty()
             && self.strays.is_empty()
+            && self.unnamed.is_empty()
     }
 
     pub(crate) fn text(&self) -> String {
@@ -177,11 +192,19 @@ impl Count {
                 "a line of a call the ledger has not finished: {s}\n"
             ));
         }
-        if self.unnamed > 0 {
+        for u in &self.unnamed {
             t.push_str(&format!(
-                "{} candidate line(s) name no call: made before calls were kept\n",
-                self.unnamed
+                "a line made after calls were kept that names no call: {u}\n"
             ));
+        }
+        if !self.before.is_empty() {
+            t.push_str(&format!(
+                "{} candidate line(s) before calls were kept, counted apart:\n",
+                self.before.len()
+            ));
+            for b in &self.before {
+                t.push_str(&format!("  {b}\n"));
+            }
         }
         t.push_str(if self.holds() {
             "the count holds: finished calls = candidates + refusals\n"
@@ -204,14 +227,29 @@ pub(crate) fn check(run: &Path) -> Count {
     let ended: BTreeSet<(String, u32)> = calls.iter().map(|f| (f.key.clone(), f.attempt)).collect();
     for cell in cells(run, &calls) {
         for l in pose::call_lines(run, &cell) {
+            let old = l.made_ms < CALLS_KEPT_MS;
+            let sha = if l.sha256.is_empty() {
+                "(no picture)".to_owned()
+            } else {
+                pose::sha12(&l.sha256).to_owned()
+            };
             if l.call.is_empty() {
-                c.unnamed += 1;
+                if old {
+                    c.before.push(format!("{cell} {sha}: names no call"));
+                } else {
+                    c.unnamed.push(format!("{cell} {sha}"));
+                }
                 continue;
             }
             let k = (l.call.clone(), l.attempt);
             if !ended.contains(&k) {
                 let s = format!("{cell} {} attempt {}", l.call, l.attempt);
-                if !c.strays.contains(&s) {
+                if old {
+                    c.before.push(format!(
+                        "{cell} {sha}: names {} attempt {}, which the ledger never finished",
+                        l.call, l.attempt
+                    ));
+                } else if !c.strays.contains(&s) {
                     c.strays.push(s);
                 }
                 continue;
@@ -577,8 +615,66 @@ mod tests {
         assert_eq!(c.finished, 3);
         assert_eq!((c.candidates, c.refusals), (0, 0));
         assert_eq!(c.unaccounted.len(), 3);
-        assert_eq!(c.unnamed, 1);
+        // Its line with no call and no time is from before calls were kept.
+        assert!(c.unnamed.is_empty());
+        assert_eq!(c.before, [format!("R01 {}: names no call", "a".repeat(12))]);
         assert!(!c.holds());
+    }
+
+    /// GitHub issue 289: an old edit's line whose call the ledger never
+    /// finished and an old line that names no call are listed as before
+    /// calls were kept and fail nothing; the same lines made after calls
+    /// were kept fail.
+    #[test]
+    fn lines_from_before_calls_were_kept_are_counted_apart() {
+        let d = tempfile::tempdir().unwrap();
+        let run = d.path();
+        fs::create_dir_all(run.join("poses")).unwrap();
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let c = "c".repeat(64);
+        let ledger = [
+            line(json!({"event": "ended", "call": "enhance:R01", "key": "enhance:R01@1", "attempt": 0, "task": "t1", "status": "SUCCEEDED", "credits": 2})),
+            line(json!({"event": "downloaded", "call": "enhance:R01", "key": "enhance:R01@1", "attempt": 0, "note": c})),
+        ]
+        .concat();
+        fs::write(run.join("ledger.jsonl"), ledger).unwrap();
+        let lines = |at: u64| {
+            [
+                line(json!({"sha256": a, "round": 1, "model": "seedream5.5", "credits": 2, "made_ms": at})),
+                line(json!({"sha256": b, "round": 2, "model": "seedream5.5", "credits": 2, "made_ms": at, "call": "edit:R01@9", "task": "t9", "origin": "edit"})),
+                line(json!({"sha256": c, "round": 3, "model": "seedream5.5", "credits": 2, "made_ms": CALLS_KEPT_MS + 5, "call": "enhance:R01@1", "outcome": "made"})),
+            ]
+            .concat()
+        };
+        let file = run.join("poses/R01.candidates.jsonl");
+        fs::write(&file, lines(CALLS_KEPT_MS - 1)).unwrap();
+        let n = check(run);
+        assert_eq!((n.finished, n.candidates, n.refusals), (1, 1, 0));
+        assert!(n.strays.is_empty() && n.unnamed.is_empty(), "{n:?}");
+        assert_eq!(
+            n.before,
+            [
+                "R01 aaaaaaaaaaaa: names no call".to_owned(),
+                "R01 bbbbbbbbbbbb: names edit:R01@9 attempt 0, which the ledger never finished"
+                    .to_owned()
+            ]
+        );
+        assert!(n.holds(), "{}", n.text());
+        assert!(
+            n.text()
+                .contains("2 candidate line(s) before calls were kept, counted apart:\n"),
+            "{}",
+            n.text()
+        );
+
+        // Made after calls were kept, the same lines fail.
+        fs::write(&file, lines(CALLS_KEPT_MS + 1)).unwrap();
+        let n = check(run);
+        assert!(n.before.is_empty(), "{n:?}");
+        assert_eq!(n.unnamed, ["R01 aaaaaaaaaaaa"]);
+        assert_eq!(n.strays, ["R01 edit:R01@9 attempt 0"]);
+        assert!(!n.holds());
     }
 
     #[test]
