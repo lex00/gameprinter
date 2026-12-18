@@ -36,7 +36,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -862,6 +861,23 @@ pub(crate) fn prompt_of(words: &str, tags: &[String], note: Option<&str>) -> Str
 }
 
 pub fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<Outcome> {
+    run_as(
+        paths,
+        e,
+        dry_run,
+        yes,
+        crate::theme_generate::Person::here(),
+    )
+}
+
+/// [`run`], asking `person` for the yes when `yes` is false.
+pub(crate) fn run_as(
+    paths: &Paths,
+    e: &Edit,
+    dry_run: bool,
+    yes: bool,
+    person: crate::theme_generate::Person,
+) -> Result<Outcome> {
     let run = e
         .run
         .cloned()
@@ -1128,9 +1144,15 @@ pub fn run(paths: &Paths, e: &Edit, dry_run: bool, yes: bool) -> Result<Outcome>
         None => {
             // The reference rule before anything is paid for.
             rule.as_ref().map_err(|r| anyhow!("{r}"))?;
-            crate::theme_generate::may_ask(yes, std::io::stdin().is_terminal(), &|k| {
-                std::env::var_os(k)
-            })?;
+            // Without --yes the person at the terminal is asked, after the
+            // plan and its cost; nothing is sent before their yes.
+            crate::theme_generate::spend_gate(yes, person)?.confirm(
+                &text,
+                &format!(
+                    "Spend about {est} credits ({})?",
+                    crate::theme_generate::dollars(est)
+                ),
+            )?;
             let client = Client::new(e.api, rw::load_key(&paths.home)?);
             crate::theme_generate::lock(&run)?;
             let sent_mask = mask_for(e.model, &mask, src.width, src.height).png();
@@ -1414,6 +1436,66 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(err.contains("--redo"), "{err}");
+    }
+
+    /// GitHub issue 279: without --yes, a person at a terminal is shown
+    /// the cost and asked; an answer other than yes sends nothing.
+    #[test]
+    fn an_edit_asks_at_a_terminal_and_a_no_makes_no_call() {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        fs::create_dir_all(run.join("poses")).unwrap();
+        let first = run.join("first.png");
+        fs::write(&first, figure().png()).unwrap();
+        let made = pose::Made {
+            model: "seedream5.5",
+            credits: 4,
+            outline: None,
+            prompt: "whole",
+            refs: vec![],
+        };
+        pose::add_candidate(&run, "R01", &first, &made).unwrap();
+        let (client, heard, _) = crate::theme_element_item::tests::service_heard(vec![]);
+        let boxes = vec!["10,10,5,5".to_owned()];
+        let paths = Paths::resolve(Some(home.path().to_owned()), None, None).unwrap();
+        let e = Edit {
+            game: "agame",
+            theme: "alook",
+            cell: "R01",
+            from: None,
+            boxes: &boxes,
+            mask: None,
+            keep_ground: true,
+            words: "a green square",
+            model: "ideogram_4_6",
+            quality: "medium",
+            count: 1,
+            palette: None,
+            redo: false,
+            snap: true,
+            parts: &[],
+            colours: &[],
+            element: false,
+            result: None,
+            task: None,
+            credits: None,
+            preview: None,
+            run: Some(&run),
+            api: &client.api,
+            poll_ms: 1,
+        };
+        let person = crate::theme_generate::Person {
+            terminal: true,
+            var: |_| None,
+            answer: || Ok("no\n".to_owned()),
+        };
+        let err = run_as(&paths, &e, false, false, person)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("not confirmed"), "{err}");
+        assert!(heard.try_recv().is_err(), "the service was called");
+        assert_eq!(pose::candidates(&run, "R01").len(), 1);
     }
 
     fn run_edit(paths: &Paths, e: &Edit, dry: bool) -> Outcome {

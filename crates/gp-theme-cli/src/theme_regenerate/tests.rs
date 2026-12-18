@@ -18,6 +18,7 @@ fn regen<'a>(run: &'a Path, id: &'a str, dry_run: bool) -> Regen<'a> {
         run: Some(run),
         api: "http://127.0.0.1:9",
         poll_ms: 1,
+        person: crate::theme_generate::Person::here(),
     }
 }
 
@@ -225,4 +226,42 @@ fn an_approved_pose_is_unlocked_and_made_again_on_its_model() {
     assert!(said[0].starts_with("POST hop-1/unlock"), "{said:?}");
     assert!(said[1].starts_with("POST hop-1/generate"), "{said:?}");
     assert!(said[1].contains("\"models\":[\"gen4_image\"]"), "{said:?}");
+}
+
+/// GitHub issue 279: without --yes, a person at a terminal is shown the
+/// cost and asked; an answer other than yes unlocks nothing and asks the
+/// pose editor for nothing.
+#[test]
+fn a_pose_regenerate_asks_at_a_terminal_and_a_no_makes_no_call() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, run) = made_up(d.path());
+    let p = paths(d.path());
+    let mut rec = gp_mcp::pose::Record {
+        cell: "hop-1".into(),
+        model: "gen4_image".into(),
+        prompt: "A frog mid-hop.".into(),
+        approved: true,
+        ..Default::default()
+    };
+    rec.approved_ms = 1;
+    gp_mcp::pose::write(&run, &rec).unwrap();
+    let heard = Heard(RefCell::new(Vec::new()));
+    let mut g = regen(&run, "hop-1", false);
+    g.yes = false;
+    g.person = crate::theme_generate::Person {
+        terminal: true,
+        var: |_| None,
+        answer: || Ok("no\n".to_owned()),
+    };
+    let e = regenerate(&f, &g, &p, None, Some(&heard))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(e.contains("not confirmed"), "{e}");
+    assert!(heard.0.borrow().is_empty(), "{:?}", heard.0.borrow());
+    // The person's yes makes it.
+    g.person.answer = || Ok("yes\n".to_owned());
+    let o = regenerate(&f, &g, &p, None, Some(&heard)).unwrap();
+    assert_eq!(o.exit, 0, "{}", o.text);
+    assert_eq!(heard.0.borrow().len(), 2);
 }

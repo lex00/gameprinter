@@ -83,13 +83,13 @@
 //! the command fails before it writes when no gp serve runs for the home.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{IsTerminal as _, Read as _, Write as _};
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use gp_evidence::Paths;
 use gp_mcp::{layers, pose};
 use serde::{Deserialize, Serialize};
@@ -1889,9 +1889,7 @@ pub fn run(paths: &Paths, m: &Make, dry_run: bool, yes: bool) -> Result<Outcome>
         return Ok(go(&run, m, None));
     }
     // A paid run: the yes first, as gp theme generate holds it.
-    crate::theme_generate::may_ask(yes, std::io::stdin().is_terminal(), &|k| {
-        std::env::var_os(k)
-    })?;
+    let spend = crate::theme_generate::spend_gate(yes, crate::theme_generate::Person::here())?;
     let Some(port) = serve_port(&paths.home) else {
         bail!(
             "no gp serve runs for this home ({}), and a pose's call is made by the running gp serve: it keeps the table of the poses being made and the run folder's lock. Start gp serve and run this again. Nothing was written and nothing was sent",
@@ -1907,26 +1905,21 @@ pub fn run(paths: &Paths, m: &Make, dry_run: bool, yes: bool) -> Result<Outcome>
         game: m.game.to_owned(),
         theme: m.theme.to_owned(),
     };
-    if !yes {
+    if let crate::theme_generate::Spend::Ask(_) = spend {
         // A person at a terminal: the plan, then their yes.
         let dry = go(&run, m, None);
-        eprint!("{}", dry.text);
         if dry.exit != 0 {
+            eprint!("{}", dry.text);
             bail!("the plan has problems, and nothing was sent");
         }
-        eprint!(
-            "Spend about {} credits ({})? Type yes: ",
-            dry.json["credits"],
-            crate::theme_generate::dollars(dry.json["credits"].as_u64().unwrap_or(0) as u32)
-        );
-        let _ = std::io::stderr().flush();
-        let mut line = String::new();
-        std::io::stdin()
-            .read_line(&mut line)
-            .context("reading the yes")?;
-        if line.trim() != "yes" {
-            bail!("not confirmed; nothing was written and nothing was spent");
-        }
+        spend.confirm(
+            &dry.text,
+            &format!(
+                "Spend about {} credits ({})?",
+                dry.json["credits"],
+                crate::theme_generate::dollars(dry.json["credits"].as_u64().unwrap_or(0) as u32)
+            ),
+        )?;
     }
     let mut o = go(
         &run,

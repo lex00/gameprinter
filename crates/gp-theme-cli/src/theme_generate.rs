@@ -4756,9 +4756,8 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
     // A paid run from here on. Without --yes it asks on the terminal, so
     // never when an agent runs it: an agent's shell may have a terminal,
     // and nobody would answer.
-    may_ask(a.yes, std::io::stdin().is_terminal(), &|k| {
-        std::env::var_os(k)
-    })?;
+    // The refusal before the key is read; paid_run asks the person.
+    drop(spend_gate(a.yes, Person::here())?);
     let key = rw::load_key(&paths.home)?;
     if a.enhance && !a.leave_args {
         keep_enhance_args(a, &tdir, &run, &sheets)?;
@@ -4811,8 +4810,9 @@ pub(crate) struct ItemRan {
 }
 
 /// Before a paid pass: the account's balance (a free call) held against
-/// the plan's `total`, then the person's yes on the terminal unless `yes`.
-fn confirm_spend(client: &Client, yes: bool, text: &str, cap: u32, total: u32) -> Result<()> {
+/// the plan's `total`, then the person's yes on the terminal unless
+/// `--yes` gave it.
+fn confirm_spend(client: &Client, spend: Spend, text: &str, cap: u32, total: u32) -> Result<()> {
     let org = client.request("GET", "/v1/organization", None)?;
     if org.status == 401 {
         bail!("Runway refused the key (HTTP 401): {}", org.body);
@@ -4823,27 +4823,21 @@ fn confirm_spend(client: &Client, yes: bool, text: &str, cap: u32, total: u32) -
     {
         bail!("the account has {b} credits and the plan needs {total}; nothing was spent");
     }
-    if !yes {
-        eprintln!("{text}");
-        if let Some(b) = balance {
-            eprintln!("The account has {b} credits.");
-        }
-        eprint!("Spend up to {cap} credits ({})? Type yes: ", dollars(cap));
-        let _ = std::io::stderr().flush();
-        let mut line = String::new();
-        std::io::stdin().lock().read_line(&mut line)?;
-        if line.trim() != "yes" {
-            bail!("not confirmed; nothing was spent");
-        }
-    }
-    Ok(())
+    let plan = match balance {
+        Some(b) => format!("{text}\nThe account has {b} credits."),
+        None => text.to_owned(),
+    };
+    spend.confirm(
+        &plan,
+        &format!("Spend up to {cap} credits ({})?", dollars(cap)),
+    )
 }
 
 /// An item's calls through a pose call's own path: the same checks before
 /// anything is paid ([`validate`], with [`forbidden`] for each reference,
 /// and the denied words of an original game), the run folder's ledger (a
 /// call it already has is not paid again), the cap, the refusal without
-/// `--yes` when no person is at a terminal ([`may_ask`]), the key, the
+/// `--yes` when no person is at a terminal ([`spend_gate`]), the key, the
 /// run's lock, and the pass that submits, polls and downloads. A dry run
 /// and a plan with problems make no call and read no key. `service` is a
 /// client to use in place of one made from the home's key (a test's
@@ -4945,9 +4939,7 @@ pub(crate) fn item_run(r: ItemRun, paths: &Paths, service: Option<&Client>) -> R
     if r.dry_run || !ran.problems.is_empty() {
         return Ok(ran);
     }
-    may_ask(r.yes, std::io::stdin().is_terminal(), &|k| {
-        std::env::var_os(k)
-    })?;
+    let spend = spend_gate(r.yes, Person::here())?;
     let made;
     let client = match service {
         Some(c) => c,
@@ -4958,7 +4950,7 @@ pub(crate) fn item_run(r: ItemRun, paths: &Paths, service: Option<&Client>) -> R
     };
     lock(r.run)?;
     let res = (|| -> Result<(Pass, Vec<String>)> {
-        confirm_spend(client, r.yes, &ran.text, cap, total)?;
+        confirm_spend(client, spend, &ran.text, cap, total)?;
         let mut runner = Runner {
             client,
             run: r.run.to_owned(),
@@ -5023,17 +5015,72 @@ fn agent_caller(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<&'st
         .find(|k| var(k).is_some_and(|v| !v.is_empty() && v != "0"))
 }
 
-/// Ok when a paid run may go on: with --yes, or to ask for the yes on a
-/// terminal a person is at; else the refusal that names --yes.
-pub(crate) fn may_ask(
-    yes: bool,
-    terminal: bool,
-    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
-) -> Result<()> {
-    if !yes && (!terminal || agent_caller(var).is_some()) {
+/// Who a paid call asks: whether a person is at a terminal, the
+/// environment that says an agent runs gp, and where the person's answer
+/// is read. [`Person::here`] is this process's; a test makes its own.
+#[derive(Clone, Copy)]
+pub(crate) struct Person {
+    pub terminal: bool,
+    pub var: fn(&str) -> Option<std::ffi::OsString>,
+    /// One line the person typed.
+    pub answer: fn() -> std::io::Result<String>,
+}
+
+impl Person {
+    /// This process: its stdin, its environment.
+    pub(crate) fn here() -> Self {
+        Self {
+            terminal: std::io::stdin().is_terminal(),
+            var: |k| std::env::var_os(k),
+            answer: || {
+                let mut line = String::new();
+                std::io::stdin().lock().read_line(&mut line)?;
+                Ok(line)
+            },
+        }
+    }
+}
+
+/// How a paid call gets its yes, as [`spend_gate`] found it. It is not the
+/// yes: only [`Spend::confirm`] says the call may be made.
+#[must_use = "a paid call is made only after Spend::confirm"]
+pub(crate) enum Spend {
+    /// `--yes`: the person agreed before gp ran.
+    Given,
+    /// A person at a terminal, to be asked.
+    Ask(Person),
+}
+
+impl Spend {
+    /// `--yes`, or the person's typed yes after `plan` and `question` on
+    /// the terminal. Anything but `yes` refuses, and nothing is spent.
+    pub(crate) fn confirm(self, plan: &str, question: &str) -> Result<()> {
+        let Spend::Ask(p) = self else {
+            return Ok(());
+        };
+        if !plan.is_empty() {
+            eprintln!("{}", plan.trim_end());
+        }
+        eprint!("{question} Type yes: ");
+        let _ = std::io::stderr().flush();
+        let line = (p.answer)().context("reading the yes")?;
+        if line.trim() != "yes" {
+            bail!("not confirmed; nothing was sent and nothing was spent");
+        }
+        Ok(())
+    }
+}
+
+/// Before anything of a paid run: `--yes`, or a person at a terminal to
+/// ask later ([`Spend::confirm`]); else the refusal that names `--yes`.
+pub(crate) fn spend_gate(yes: bool, person: Person) -> Result<Spend> {
+    if yes {
+        return Ok(Spend::Given);
+    }
+    if !person.terminal || agent_caller(&person.var).is_some() {
         bail!("{NEEDS_YES}");
     }
-    Ok(())
+    Ok(Spend::Ask(person))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5053,7 +5100,7 @@ pub fn paid_run(
 ) -> Result<Outcome> {
     lock(run)?;
     // The balance, a free call, before asking.
-    confirm_spend(client, a.yes, text, cap, total)?;
+    confirm_spend(client, spend_gate(a.yes, Person::here())?, text, cap, total)?;
     let mut runner = Runner {
         client,
         run: run.to_owned(),
@@ -6371,24 +6418,62 @@ mod tests {
 
     #[test]
     fn a_paid_run_never_waits_for_a_yes_an_agent_would_have_to_type() {
-        let none = |_: &str| None;
+        fn none(_: &str) -> Option<std::ffi::OsString> {
+            None
+        }
+        let person = |terminal, var: fn(&str) -> Option<std::ffi::OsString>| Person {
+            terminal,
+            var,
+            answer: || Ok("no\n".to_owned()),
+        };
+        let asked = spend_gate(false, person(true, none)).unwrap();
         assert!(
-            may_ask(false, true, &none).is_ok(),
+            matches!(asked, Spend::Ask(_)),
             "a person at a terminal is asked"
         );
-        assert!(may_ask(true, false, &none).is_ok());
-        let e = may_ask(false, false, &none).unwrap_err().to_string();
+        // The gate's Ok is not the yes: the person's no refuses.
+        let e = asked.confirm("plan", "Spend?").unwrap_err().to_string();
+        assert!(e.contains("not confirmed"), "{e}");
+        assert!(matches!(
+            spend_gate(true, person(false, none)).unwrap(),
+            Spend::Given
+        ));
+        let e = spend_gate(false, person(false, none))
+            .err()
+            .unwrap()
+            .to_string();
         assert_eq!(e, NEEDS_YES);
         // An agent's shell can have a terminal; nobody would answer it.
-        for k in ["GP_CALLER", "AI_AGENT", "CLAUDECODE"] {
-            let agent = |v: &str| (v == k).then(|| std::ffi::OsString::from("1"));
+        fn gp_caller(v: &str) -> Option<std::ffi::OsString> {
+            (v == "GP_CALLER").then(|| "1".into())
+        }
+        fn ai_agent(v: &str) -> Option<std::ffi::OsString> {
+            (v == "AI_AGENT").then(|| "1".into())
+        }
+        fn claudecode(v: &str) -> Option<std::ffi::OsString> {
+            (v == "CLAUDECODE").then(|| "1".into())
+        }
+        for (k, agent) in [
+            (
+                "GP_CALLER",
+                gp_caller as fn(&str) -> Option<std::ffi::OsString>,
+            ),
+            ("AI_AGENT", ai_agent),
+            ("CLAUDECODE", claudecode),
+        ] {
             assert_eq!(agent_caller(&agent), Some(k));
-            let e = may_ask(false, true, &agent).unwrap_err().to_string();
+            let e = spend_gate(false, person(true, agent))
+                .err()
+                .unwrap()
+                .to_string();
             assert!(
                 e.contains("--yes") && e.contains("the person paying must agree to the cost"),
                 "{e}"
             );
-            assert!(may_ask(true, true, &agent).is_ok(), "--yes still runs");
+            assert!(
+                matches!(spend_gate(true, person(true, agent)).unwrap(), Spend::Given),
+                "--yes still runs"
+            );
         }
         let off = |v: &str| (v == "AI_AGENT").then(|| std::ffi::OsString::from("0"));
         assert_eq!(agent_caller(&off), None);

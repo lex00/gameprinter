@@ -91,6 +91,7 @@ pub(crate) fn run(cmd: &PictureCmd, paths: &Paths) -> Result<Outcome> {
                     run: run.as_deref(),
                     api,
                     poll_ms: *poll_ms,
+                    person: crate::theme_generate::Person::here(),
                 },
                 paths,
                 None,

@@ -32,7 +32,6 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -44,6 +43,7 @@ use serde_json::{Value, json};
 use crate::Outcome;
 use crate::theme_element::{Build, Folders};
 use crate::theme_element_item::{Generate, generate, model_version};
+use crate::theme_generate::{Person, dollars, spend_gate};
 use crate::theme_runway::{self as rw, Client};
 
 /// What `gp theme picture regenerate` is asked.
@@ -56,6 +56,8 @@ pub(crate) struct Regen<'a> {
     pub run: Option<&'a Path>,
     pub api: &'a str,
     pub poll_ms: u64,
+    /// Who is asked for the yes without `--yes`.
+    pub person: Person,
 }
 
 /// The pose editor of the running gp serve, as a regenerate asks it: a
@@ -494,9 +496,12 @@ fn pose_again(
             exit: 0,
         });
     }
-    crate::theme_generate::may_ask(g.yes, std::io::stdin().is_terminal(), &|k| {
-        std::env::var_os(k)
-    })?;
+    // Without --yes the person at the terminal is asked, after the plan
+    // and its cost; nothing is unlocked or sent before their yes.
+    spend_gate(g.yes, g.person)?.confirm(
+        &text,
+        &format!("Spend about {credits} credits ({})?", dollars(credits)),
+    )?;
     let own;
     let serve: &dyn PoseServe = match serve {
         Some(s) => s,
