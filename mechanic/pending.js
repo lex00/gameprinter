@@ -47,6 +47,9 @@
 // pose with nothing waiting is opened by its label in the line under the
 // page's head (EDIT A REGION OF: A04).
 //
+// A pose's or an element's earlier rounds fold under its newest, in a strip
+// the owner opens (GitHub issue 247).
+//
 // The agent's one-line note on a picture (`gp theme pending say --note`) is
 // under it, marked YOUR AGENT SAYS: it is the agent's claim, not a verdict
 // (GitHub issue 247).
@@ -316,6 +319,15 @@ export function agentNoteWords(note) {
   return n ? `YOUR AGENT SAYS: ${n}` : null;
 }
 
+/** The fold under a pose's or an element's newest round: how many earlier
+ *  rounds it holds, or null when there are none (GitHub issue 247). */
+export function earlierHead(rounds) {
+  const folded = (rounds ?? []).filter((r) => r.folded);
+  const newest = (rounds ?? []).find((r) => !r.folded);
+  if (!folded.length) return null;
+  return `${plural(folded.length, "EARLIER ROUND")}, FOLDED UNDER ${newest?.label ?? "THE NEWEST"}`;
+}
+
 /** What a remade pose's newest round answers. */
 function beforeOf(s, now) {
   if (!s) return null;
@@ -333,7 +345,7 @@ function beforeOf(s, now) {
 export function groupParts(g, theme, now = Date.now()) {
   const keepRoute = `api/pending/keep-approved?look=${encodeURIComponent(theme)}`;
   const approvedOf = (a, label) => a?.picture ? { label: a.round ? `${label} APPROVED (R${a.round})` : `${label} APPROVED`, picture: a.picture } : null;
-  return {
+  const parts = {
     key: groupKey(g),
     head: groupHead(g, now),
     poses: (g.poses ?? []).map((p) => ({
@@ -356,6 +368,7 @@ export function groupParts(g, theme, now = Date.now()) {
         takenOff: i.sent_back?.taken_off === true,
         approvedSaid: i.approved_said ? `APPROVED ${saidWords(i.approved_said, now)}, NOT ENTERED YET` : null,
         note: agentNoteWords(i.note),
+        folded: i.folded_under != null,
       })),
       approved: approvedOf(p.approved, p.cell),
       seenApproved: p.approved?.sha256 ?? null,
@@ -380,6 +393,7 @@ export function groupParts(g, theme, now = Date.now()) {
         notBuilt: notBuiltWords(i.not_built, i.not_built_old),
         notBuiltOld: notBuiltOldWords(i.not_built, i.not_built_old, e.id),
         note: agentNoteWords(i.note),
+        folded: i.folded_under != null,
       })),
       approved: approvedOf(e.approved, e.id),
       seenApproved: e.approved?.sha256 ?? null,
@@ -392,6 +406,8 @@ export function groupParts(g, theme, now = Date.now()) {
       poses: g.context.map((c) => ({ cell: c.cell, picture: c.picture, editor: poseAddress(theme, c.cell) })),
     },
   };
+  for (const x of [...parts.poses, ...parts.elements]) x.earlier = earlierHead(x.rounds);
+  return parts;
 }
 
 // The page ---------------------------------------------------------------
@@ -605,6 +621,14 @@ function drawItem(p, kind) {
     original = picture(p.original, `${p.cell}, the original`, "on-key");
     row.append(figure("pend-original", `${p.cell} ORIGINAL`, original));
   }
+  // The earlier rounds fold under the newest, opened by the owner.
+  const fold = el("details", "pend-earlier");
+  const foldKey = `${key}:earlier`;
+  fold.open = opened.has(foldKey);
+  fold.addEventListener("toggle", () => { if (fold.open) opened.add(foldKey); else opened.delete(foldKey); });
+  if (p.earlier) fold.append(el("summary", null, p.earlier));
+  const foldRow = el("div", "pend-row");
+  fold.append(foldRow);
   for (const r of p.rounds) {
     const f = figure("pend-round", r.label);
     f.dataset.sha = r.sha256;
@@ -636,8 +660,9 @@ function drawItem(p, kind) {
       f.append(button(`APPROVE ${r.label}`, `Approves ${r.label} as the elements panel's APPROVE does: its record's steps build it again and write it into the games repo's theme with the record. Your agent commits it`,
         () => void approveRound(p, r, f, box, key), "pend-approve"));
     }
-    row.append(f);
+    (r.folded ? foldRow : row).append(f);
   }
+  if (p.earlier) row.append(fold);
   if (p.approved) {
     const img = picture(p.approved.picture, p.approved.label, "on-key");
     const f = figure("pend-approved", p.approved.label, img);

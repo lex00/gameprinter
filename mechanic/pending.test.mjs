@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { pendingRoute, pendingAddress, countWords, whyWords, cutWords, gameSize, groupHead, groupKey, groupParts, EVERY_MS,
   APPROVE_SAYS, CUT_CAPTION, approveBody, refusedWords, notWrittenWords, judgedParts, judgedHead, saidWords,
-  keepBody, keptMark, notBuiltWords, notBuiltOldWords, unshippedWords, stamp, agentNoteWords } from "./pending.js";
+  keepBody, keptMark, notBuiltWords, notBuiltOldWords, unshippedWords, stamp, agentNoteWords, earlierHead } from "./pending.js";
 
 const SHA = (c) => c.repeat(64);
 
@@ -405,4 +405,17 @@ test("the agent's note is under its picture, marked as the agent's, and a pictur
   assert.equal(agentNoteWords(undefined), null);
   const src = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
   assert.match(src, /if \(r\.note\) f\.append\(el\("p", "pend-said pend-agent", r\.note\)\)/, "the page draws it beside the picture");
+});
+
+test("earlier rounds of a pose fold under its newest, and a pose of one round folds nothing", () => {
+  const g = structuredClone(reply.groups[0]);
+  g.poses[0].items[0].folded_under = 2;
+  const [y01, y02] = groupParts(g, "alook").poses;
+  assert.deepEqual(y01.rounds.map((r) => [r.label, r.folded]), [["Y01 R1", true], ["Y01 R2", false]]);
+  assert.equal(y01.earlier, "1 EARLIER ROUND, FOLDED UNDER Y01 R2");
+  assert.equal(y02.earlier, null);
+  assert.deepEqual(keepBody({ cell: "Y01", rounds: y01.rounds }).sha256s, [SHA("1"), SHA("2")], "KEEP still turns down every round, folded or not");
+  assert.equal(earlierHead([{ label: "keg R3", folded: false }, { label: "keg R1", folded: true }, { label: "keg R2", folded: true }]), "2 EARLIER ROUNDS, FOLDED UNDER keg R3");
+  const src = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
+  assert.match(src, /\(r\.folded \? foldRow : row\)\.append\(f\)/, "a folded round is drawn in the fold");
 });

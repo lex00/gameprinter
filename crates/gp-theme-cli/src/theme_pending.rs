@@ -212,6 +212,19 @@ pub struct Item {
     /// --note`): its claim, not the owner's word.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// An earlier round of its pose or element: the round of the newest
+    /// waiting, which it is folded under on the list and the page (GitHub
+    /// issue 247).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folded_under: Option<u32>,
+}
+
+/// Marks every round of `items` but the newest as folded under it.
+fn fold(items: &mut [Item]) {
+    let newest = items.iter().map(|i| i.round).max();
+    for i in items.iter_mut() {
+        i.folded_under = newest.filter(|n| *n != i.round);
+    }
 }
 
 /// The approved picture of a pose or an element that waits again.
@@ -933,6 +946,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
             not_built: String::new(),
             not_built_old: false,
             note: note_of(&cell, &c.sha256),
+            folded_under: None,
         };
         let (why, mut items, approved) = if r.approved {
             approved_of
@@ -1138,6 +1152,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                 not_built: c.not_built.clone(),
                 not_built_old: !c.not_built.is_empty() && !element::not_built_holds(src, &r, c),
                 note: note_of(&r.id, &c.sha256),
+                folded_under: None,
             };
             let (why, mut items, approved) = match &r.approved {
                 None => (Why::Open, cands.iter().map(item).collect::<Vec<_>>(), None),
@@ -1200,9 +1215,11 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
     for g in &mut out {
         for p in &mut g.poses {
             p.items.sort_by_key(|i| i.round);
+            fold(&mut p.items);
         }
         for e in &mut g.elements {
             e.items.sort_by_key(|i| i.round);
+            fold(&mut e.items);
         }
         g.poses.sort_by(|a, b| a.cell.cmp(&b.cell));
         g.elements.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1268,9 +1285,9 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
         p.groups.len(),
         s(p.groups.len()),
     );
-    let line = |t: &mut String, i: &Item| {
+    let line = |t: &mut String, i: &Item, pad: &str| {
         t.push_str(&format!(
-            "    {}  made {}{}  {}{}\n",
+            "{pad}    {}  made {}{}  {}{}\n",
             i.label,
             when(i.made_ms),
             i.outline
@@ -1285,7 +1302,7 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
         ));
         if let Some(b) = &i.sent_back {
             t.push_str(&format!(
-                "      {} {}{}\n",
+                "{pad}      {} {}{}\n",
                 if b.taken_off {
                     "approval taken off"
                 } else {
@@ -1297,25 +1314,46 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
         }
         if let Some(a) = &i.approved_said {
             t.push_str(&format!(
-                "      approved {}{}, not entered yet\n",
+                "{pad}      approved {}{}, not entered yet\n",
                 said(a),
                 quoted(&a.words)
             ));
         }
         if !i.note.is_empty() {
-            t.push_str(&format!("      the agent's note: \"{}\"\n", i.note));
+            t.push_str(&format!("{pad}      the agent's note: \"{}\"\n", i.note));
         }
         if i.not_built_old {
             t.push_str(&format!(
-                "      said it couldn't be built when its record's steps were others ({}); they have changed since, so that may no longer hold: `gp theme element candidates {game} {theme} {} --rebuild --write` builds it again, and an approval builds it from the steps as they are\n",
+                "{pad}      said it couldn't be built when its record's steps were others ({}); they have changed since, so that may no longer hold: `gp theme element candidates {game} {theme} {} --rebuild --write` builds it again, and an approval builds it from the steps as they are\n",
                 i.not_built,
                 i.label.split(' ').next().unwrap_or_default()
             ));
         } else if !i.not_built.is_empty() {
             t.push_str(&format!(
-                "      can't be built: {}; it can't be approved as it is\n",
+                "{pad}      can't be built: {}; it can't be approved as it is\n",
                 i.not_built
             ));
+        }
+    };
+    // The newest round, then the earlier ones folded under it.
+    let rounds = |t: &mut String, items: &[Item]| {
+        for i in items.iter().filter(|i| i.folded_under.is_none()) {
+            line(t, i, "");
+        }
+        let earlier: Vec<&Item> = items
+            .iter()
+            .filter(|i| i.folded_under.is_some())
+            .rev()
+            .collect();
+        if let Some(n) = earlier.first().and_then(|i| i.folded_under) {
+            t.push_str(&format!(
+                "      {} earlier round{}, folded under R{n}:\n",
+                earlier.len(),
+                if earlier.len() == 1 { "" } else { "s" }
+            ));
+            for i in earlier {
+                line(t, i, "    ");
+            }
         }
     };
     let before = |b: &Option<Said>| match b {
@@ -1358,9 +1396,7 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
                 approved(&x.approved),
                 before(&x.sent_back_before)
             ));
-            for i in &x.items {
-                line(&mut t, i);
-            }
+            rounds(&mut t, &x.items);
         }
         for x in &g.elements {
             t.push_str(&format!(
@@ -1370,9 +1406,7 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
                 approved(&x.approved),
                 before(&x.sent_back_before)
             ));
-            for i in &x.items {
-                line(&mut t, i);
-            }
+            rounds(&mut t, &x.items);
         }
         if !g.judged.is_empty() {
             t.push_str("  judged:\n");
@@ -1978,6 +2012,60 @@ pub mod tests {
         let off = check_notes(&run, Some(&src), &[pair("Y01", "")]).unwrap();
         write_notes(&run, &off).unwrap();
         assert_eq!(list(&run, Some(&src)).groups[2].poses[0].items[1].note, "");
+    }
+
+    /// The earlier rounds of one pose fold under its newest: each is
+    /// marked with the newest's round, and the text says the newest first
+    /// with the earlier ones under it, newest of them first; a pose with
+    /// one round folds nothing (GitHub issue 247).
+    #[test]
+    fn earlier_rounds_fold_under_the_newest() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, src) = made_up(d.path());
+        made(&run, "Y01", 2700);
+        let p = list(&run, Some(&src));
+        let y01 = &p.groups[2].poses[0];
+        let folded: Vec<(u32, Option<u32>)> = y01
+            .items
+            .iter()
+            .map(|i| (i.round, i.folded_under))
+            .collect();
+        assert_eq!(folded, [(1, Some(3)), (2, Some(3)), (3, None)]);
+        assert_eq!(
+            p.groups[2].poses[1].items[0].folded_under, None,
+            "one round folds nothing"
+        );
+        assert_eq!(p.groups[0].elements[0].items[0].folded_under, None);
+        let v = to_json(&p, "agame", "alook");
+        assert_eq!(v["groups"][2]["poses"][0]["items"][0]["folded_under"], 3);
+        assert!(
+            v["groups"][2]["poses"][0]["items"][2]
+                .get("folded_under")
+                .is_none()
+        );
+        let t = text(&p, "agame", "alook");
+        let at = t.find("  Y01: not approved\n").unwrap();
+        let shown: Vec<&str> = t[at..].lines().skip(1).take(4).collect();
+        let sha = |k: usize| y01.items[k].sha256.as_str();
+        assert_eq!(
+            shown,
+            [
+                format!(
+                    "    Y01 R3  made 1970-01-01 00:00 UTC  outline 0.90  {}",
+                    sha(2)
+                ),
+                "      2 earlier rounds, folded under R3:".to_owned(),
+                format!(
+                    "        Y01 R2  made 1970-01-01 00:00 UTC  outline 0.90  {}",
+                    sha(1)
+                ),
+                format!(
+                    "        Y01 R1  made 1970-01-01 00:00 UTC  outline 0.90  {}",
+                    sha(0)
+                ),
+            ],
+            "{t}"
+        );
     }
 
     /// With every pose approved and nothing newer, and no source folder,
