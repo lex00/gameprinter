@@ -392,6 +392,20 @@ beside the original, a clip of the play up to it (the row's `clip`, and
 as `$GP_HOME/reports/GAME/ROW.frames` (`play`). Nothing is sent to an agent;
 the loop takes the row.
 
+On the quest log a report's row says REPORT OPEN, or REPORT CLOSED once the
+row is done, and the report file closes with it (`state = "closed"` and
+`closed_ms`, written by the page's server within half a minute:
+play_report.rs `close_with_rows`). When the pictures reported were a
+theme's, OPEN ITS WORKSPACE opens the theme's pose workspace with the
+actor's poses unfolded when the report names one; a report on the game's
+own pictures has no workspace.
+
+Beside REPORT IT, WHAT IS THIS? asks the agent what is in the box, as the
+editor's point and tell asks it: gp serve's `POST
+/api/capture/GAME/input` makes it the person's turn in the open row's talk
+with `point.ask` `explain` and the `gp element explain` call that answers
+it (serve/edits.rs). The page on a server of its own has no such route.
+
 ### A video of your play
 
 RECORD VIDEO (or V, unless the game plays on it) records what the person

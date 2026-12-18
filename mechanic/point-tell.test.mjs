@@ -9,7 +9,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { CHOICES, CLICK, LEAD_FRAMES, POINT_KEY, boxFrom, choiceWords, clipStart, modelFraction, reportBody, screenPoint, sideOf, underThings, underWords } from "./point-tell.js";
+import { ASK_WORDS, CHOICES, CLICK, LEAD_FRAMES, POINT_KEY, askInput, boxFrom, choiceWords, clipStart, modelFraction, reportBody, reportState, reportWorkspace, screenPoint, sideOf, underThings, underWords } from "./point-tell.js";
 
 const read = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), "utf8");
 
@@ -88,4 +88,48 @@ test("the screen page holds the game while pointing, takes the box and posts the
   assert.deepEqual(under.map((x) => x.file), ["art/fly.png", "art/frog.png"], "topmost first, the stage and what is outside left out");
   assert.equal(mostOver(under, [0.25, 0.25, 0.125, 0.13]), "art/frog.png");
   assert.equal(mostOver([], [0, 0, 1, 1]), null);
+});
+
+// GitHub issue 276 (from 211): a report opens the workspace of what it
+// names, closes with its row, and the editor's "what is this?" ask is on
+// the screen page.
+test("a report's link opens the workspace of the theme's pictures it names, the actor's poses unfolded", () => {
+  const row = { mechanic: "report-frog", status: "next", report: "mosshop/themes/moss-paper-src/reports/001.toml", look: "moss-paper", asset: { kind: "frog", actor: "hopper" } };
+  assert.equal(reportWorkspace(row), "screen.html?page=poses&look=moss-paper&actor=hopper");
+  assert.equal(reportWorkspace({ ...row, asset: { kind: "frog", art: "art/frog.png" } }), "screen.html?page=poses&look=moss-paper");
+  assert.equal(reportWorkspace({ ...row, look: undefined }), null, "the game's own pictures have no workspace");
+  assert.equal(reportWorkspace({ mechanic: "walk", look: "moss-paper" }), null, "a row that is no report");
+  const page = read("screen.js");
+  assert.match(page, /const ws = reportWorkspace\(r\);[\s\S]{0,200}a\.href = ws;/);
+});
+
+test("a report shows as closed once its row is done", () => {
+  const row = { mechanic: "report-frog", status: "next", report: "mosshop/reports/001.toml" };
+  assert.equal(reportState(row), "open");
+  assert.equal(reportState({ ...row, status: "agent working" }), "open");
+  assert.equal(reportState({ ...row, status: "done" }), "closed");
+  assert.equal(reportState({ mechanic: "walk", status: "done" }), null);
+  const page = read("screen.js");
+  assert.match(page, /const rs = reportState\(r\);[\s\S]{0,300}"REPORT CLOSED" : "REPORT OPEN"/);
+});
+
+test("WHAT IS THIS? is on the screen page and asks as the editor asks", () => {
+  const b = askInput({ recording: "mosshop.walk.001", frame: 412, box: { x: 96, y: 120, w: 16, h: 16 }, side: "model", things: [{ what: "body", kind: "frog" }], modelFrame: 410 });
+  assert.equal(ASK_WORDS, "what is this?");
+  assert.deepEqual(b, {
+    v: 1, actor: "person", kind: "request", text: "what is this?",
+    data: { ask: "explain", side: "model", frame: 412, recording: "mosshop.walk.001", choice: null, label: null,
+      rect: { x: 96, y: 120, w: 16, h: 16 },
+      point: { rect: { x: 96, y: 120, w: 16, h: 16 }, things: [{ what: "body", kind: "frog" }], model_frame: 410 } },
+  });
+  assert.equal(askInput({ recording: null, frame: NaN, box: { x: 0, y: 0, w: 1, h: 1 }, side: "both" }).data.frame, null);
+  // The editor's question is the same turn (editor/src/point.ts questionInput).
+  const editor = read("../editor/src/point.ts");
+  assert.match(editor, /ask: "explain"/);
+  assert.match(editor, /export const ASK_WORDS = "what is this\?";/);
+  const html = read("screen.html");
+  const page = read("screen.js");
+  assert.match(html, /id="point-ask"[^>]*>WHAT IS THIS\?</);
+  assert.match(page, /\$\("point-ask"\)\.addEventListener\("click"[^\n]*sendAsk\(\)/);
+  assert.match(page, /api\(`\/api\/capture\/\$\{encodeURIComponent\(game\)\}\/input`, body\)/);
 });

@@ -307,6 +307,80 @@ pub(crate) fn row(name: &str, report: &Value, file: &str) -> Value {
     r
 }
 
+/// Every report file of the game's checkout folder `game_dir`: the game's
+/// own and each theme's.
+pub(crate) fn report_files(game_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![game_dir.join("reports")];
+    if let Ok(rd) = fs::read_dir(game_dir.join("themes")) {
+        let mut themes: Vec<PathBuf> = rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("-src")))
+            .map(|p| p.join("reports"))
+            .collect();
+        themes.sort();
+        dirs.extend(themes);
+    }
+    let mut out = Vec::new();
+    for d in dirs {
+        let mut files: Vec<PathBuf> = fs::read_dir(&d)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+            .collect();
+        files.sort();
+        out.extend(files);
+    }
+    out
+}
+
+/// Closes each open report of `game_dir` whose row is done: `done` holds
+/// the names of the game's rows done (in its quest log or its archive).
+/// The report's `state` becomes `closed`, with `closed_ms` `now`. The
+/// files closed.
+pub(crate) fn close_done(game_dir: &Path, done: &[String], now: u64) -> Result<Vec<PathBuf>> {
+    let mut closed = Vec::new();
+    for f in report_files(game_dir) {
+        let Ok(t) = fs::read_to_string(&f) else {
+            continue;
+        };
+        let Ok(r) = toml::from_str::<toml::Value>(&t) else {
+            continue;
+        };
+        let mut r: Value = serde_json::to_value(r)?;
+        let row = r["row"].as_str().unwrap_or("");
+        if r["state"] != json!("open") || !done.iter().any(|d| d == row) {
+            continue;
+        }
+        r["state"] = json!("closed");
+        r["closed_ms"] = json!(now);
+        let tmp = f.with_extension("toml.tmp");
+        fs::write(&tmp, text(&r)?).with_context(|| format!("writing {}", tmp.display()))?;
+        fs::rename(&tmp, &f).with_context(|| format!("writing {}", f.display()))?;
+        closed.push(f);
+    }
+    Ok(closed)
+}
+
+/// [`close_done`] for game `game` of the home: its rows done in the quest
+/// log and its archive.
+pub(crate) fn close_with_rows(
+    paths: &gp_evidence::Paths,
+    game: &str,
+    game_dir: &Path,
+) -> Result<Vec<PathBuf>> {
+    let q = super::session::queue_file(paths, game)
+        .map(|f| super::session::read_queue(&f))
+        .unwrap_or_default();
+    let done: Vec<String> = q
+        .iter()
+        .filter(|r| r["status"] == json!("done"))
+        .chain(super::archive::read_archive(&paths.home, game).iter())
+        .filter_map(|r| r["mechanic"].as_str().map(str::to_owned))
+        .collect();
+    close_done(game_dir, &done, gp_mcp::asks::now_ms())
+}
+
 /// The row's `frames` for a clip starting at `start` whose pointed frame
 /// is `frame`: the last two seconds up to it.
 pub(crate) fn frames_to(start: u64, frame: u64) -> String {
@@ -381,6 +455,54 @@ mod tests {
         assert!(checked(&json!({"box": [1, 2, 3, 4]})).is_err());
         assert!(checked(&json!({"choice": "taste", "box": [1, 2, 3, 4]})).is_err());
         assert!(checked(&json!({"words": "x", "box": [1, 2]})).is_err());
+    }
+
+    /// GitHub issue 276: a report closes with its row. Once the row is
+    /// done (in the quest log or the archive) the report's state is
+    /// closed; a report whose row is not done stays open.
+    #[test]
+    fn a_report_closes_when_its_row_is_done() {
+        let d = game();
+        let home = tempfile::tempdir().unwrap();
+        let paths = crate::test_paths(home.path());
+        let r = |row: &str| {
+            json!({"words": "cut off", "state": "open", "row": row, "theme": "moss-paper",
+                "box": [1, 2, 3, 4], "asset": {"kind": "frog"}})
+        };
+        let theme = reports_dir(d.path(), Some("moss-paper"));
+        let game_dir = reports_dir(d.path(), None);
+        let (_, a) = write(&theme, &r("report-frog")).unwrap();
+        let (_, b) = write(&game_dir, &r("report-fly")).unwrap();
+        let (_, c) = write(&game_dir, &r("report-old")).unwrap();
+        let state = |f: &Path| -> Value {
+            let t = fs::read_to_string(f).unwrap();
+            assert!(t.starts_with("# gp-report 1\n"), "{t}");
+            serde_json::to_value(toml::from_str::<toml::Value>(&t).unwrap()).unwrap()
+        };
+        let q = crate::mechanic::session::queue_file(&paths, "mosshop").unwrap();
+        crate::mechanic::session::write_queue(
+            &q,
+            &[
+                json!({"mechanic": "report-frog", "status": "done"}),
+                json!({"mechanic": "report-fly", "status": "next"}),
+            ],
+        )
+        .unwrap();
+        let closed = close_with_rows(&paths, "mosshop", d.path()).unwrap();
+        assert_eq!(closed, vec![a.clone()]);
+        assert_eq!(state(&a)["state"], "closed");
+        assert!(state(&a)["closed_ms"].is_number());
+        assert_eq!(state(&a)["words"], "cut off", "the person's words stay");
+        assert_eq!(state(&b)["state"], "open");
+        assert_eq!(state(&c)["state"], "open");
+        // Done again: nothing more to close.
+        assert!(close_with_rows(&paths, "mosshop", d.path()).unwrap().is_empty());
+        // A row done and archived since is done too.
+        assert_eq!(
+            close_done(d.path(), &["report-old".into()], 7).unwrap(),
+            vec![c.clone()]
+        );
+        assert_eq!(state(&c)["closed_ms"], 7);
     }
 
     /// Reports are numbered in their folder and written as TOML under the

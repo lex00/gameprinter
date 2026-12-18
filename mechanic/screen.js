@@ -68,7 +68,7 @@ import { screenScenes } from "./scene-play.js";
 import { pendingRoute, start as startPending, wireLink as wirePending } from "./pending.js";
 // Point and tell (GitHub issue 211): a report from play naming the asset
 // under the pointer, ported from the editor's point.ts.
-import { CHOICES, POINT_KEY, boxFrom, clipStart, modelFraction, reportBody, screenPoint, sideOf, underThings, underWords } from "./point-tell.js";
+import { CHOICES, POINT_KEY, askInput, boxFrom, clipStart, modelFraction, reportBody, reportState, reportWorkspace, screenPoint, sideOf, underThings, underWords } from "./point-tell.js";
 // RECORD VIDEO and FULL SCREEN (GitHub issue 257).
 import { FULL_KEY, RECORD_IN_SOLO, VIDEO_KEY, audioKeeper, clock, pieceSender, startVideo, videoEnding, videoName, videoType } from "./video-record.js";
 
@@ -2024,6 +2024,7 @@ function drawPointChoices() {
 function pointSendable() {
   const p = pointing;
   $("point-send").disabled = !p || !p.box || p.sending || (!p.choice && !$("point-text").value.trim());
+  $("point-ask").disabled = !p || !p.box || p.sending;
 }
 
 /** The canvas pixels to a game pixel on a screen: more for a theme drawn
@@ -2063,6 +2064,7 @@ function wirePointing() {
   $("point").addEventListener("click", (e) => { e.currentTarget.blur(); if (pointing) stopPointing(); else startPointing(); });
   $("point-cancel").addEventListener("click", (e) => { e.currentTarget.blur(); stopPointing(); });
   $("point-send").addEventListener("click", (e) => { e.currentTarget.blur(); void sendReport(); });
+  $("point-ask").addEventListener("click", (e) => { e.currentTarget.blur(); void sendAsk(); });
   $("point-text").addEventListener("input", pointSendable);
   for (const id of ["a", "b"]) {
     const c = $(id);
@@ -2138,6 +2140,28 @@ async function sendReport() {
   } catch (e) {
     if (pointing === p) { p.sending = false; pointSendable(); }
     fault(`Your report wasn't kept: ${e.message ?? e}`, 10000);
+  }
+}
+
+/** WHAT IS THIS?: the person's question about the box, as the editor
+ * asks it, to the open row's talk through gp serve (askInput). */
+async function sendAsk() {
+  const p = pointing;
+  const game = session?.game ?? URL_GAME;
+  if (!p?.box || p.sending || !game) return;
+  p.sending = true;
+  pointSendable();
+  try {
+    const [fx, fy, fw, fh] = pointFraction(p);
+    const box = { x: Math.round(fx * W), y: Math.round(fy * H), w: Math.max(1, Math.round(fw * W)), h: Math.max(1, Math.round(fh * H)) };
+    const body = askInput({ recording: p.clip?.work ?? null, frame: p.frame, box, side: p.side ?? sideOf(p.view, p.canvas), things: p.things, modelFrame: p.modelFrame ?? model.at });
+    const r = await api(`/api/capture/${encodeURIComponent(game)}/input`, body);
+    stopPointing();
+    note(`Asked your agent what ${underWords(body.data.point.things)} is, in ${r.mechanic}'s talk${r.explain ? `; it answers with ${r.explain}` : ""}.`, 15000);
+    await refreshLists(true);
+  } catch (e) {
+    if (pointing === p) { p.sending = false; pointSendable(); }
+    fault(`Your question wasn't sent: ${e.message ?? e}`, 10000);
   }
 }
 
@@ -2415,6 +2439,22 @@ function queueRow(r, g, open) {
   li.append(head);
   const what = plainLine(r);
   if (what) li.append(el("div", "qline", what));
+  // A report from play: open or closed with its row, and a link to the
+  // workspace of what it names (point-tell.js).
+  const rs = reportState(r);
+  if (rs) {
+    const rep = el("div", "qline qreport");
+    rep.append(el("span", `tag ${rs === "closed" ? "ok" : "warn"}`, rs === "closed" ? "REPORT CLOSED" : "REPORT OPEN"), ` ${r.report} `);
+    const ws = reportWorkspace(r);
+    if (ws) {
+      const a = el("a", "btn s link", "OPEN ITS WORKSPACE");
+      a.href = ws;
+      a.title = `The poses of ${r.look}${r.asset?.actor ? `, ${r.asset.actor}'s unfolded` : ""}: where the reported picture is made`;
+      a.addEventListener("click", (e) => e.stopPropagation());
+      rep.append(a);
+    }
+    li.append(rep);
+  }
   const judge = rowToJudge(r);
   const yes = confirmButton(r);
   const land = landItButton(r);

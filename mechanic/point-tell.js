@@ -7,6 +7,8 @@
 // picture the words are about. The DOM-free parts are here so node tests
 // them (point-tell.test.mjs).
 
+import { poseAddress } from "./pose-refs.js";
+
 /** T starts pointing; Esc puts it away. */
 export const POINT_KEY = "KeyT";
 
@@ -129,4 +131,52 @@ export function reportBody({ words, choice, box, under, view, side, pictures, fr
     model_frame: Number.isFinite(modelFrame) ? modelFrame : null,
     ...link,
   };
+}
+
+/** The words of the ask beside REPORT IT, as the editor's point and tell
+ * has them (editor/src/point.ts ASK_WORDS). */
+export const ASK_WORDS = "what is this?";
+
+/** WHAT IS THIS?: the person's question about the box, as the editor's
+ * point and tell asks it (editor/src/point.ts questionInput), for gp
+ * serve's `POST /api/capture/GAME/input`. It becomes the person's turn in
+ * the open mechanic's talk with `point.ask` "explain", and the server
+ * names the `gp element explain` call that answers it (serve/edits.rs).
+ * `recording` is the corpus clip shown, else null; `box` is in game pixels. */
+export function askInput({ recording, frame, box, side, things, modelFrame }) {
+  const rect = { x: box.x, y: box.y, w: box.w, h: box.h };
+  return {
+    v: 1,
+    actor: "person",
+    kind: "request",
+    text: ASK_WORDS,
+    data: {
+      ask: "explain",
+      side,
+      frame: Number.isFinite(frame) ? frame : null,
+      recording: recording ?? null,
+      choice: null,
+      label: null,
+      rect,
+      point: { rect, things: things ?? [], model_frame: Number.isFinite(modelFrame) ? modelFrame : null },
+    },
+  };
+}
+
+/** A report row's workspace (a quest-log row with `report`): the pose
+ * workspace of the theme whose pictures were reported (the row's `look`),
+ * with the actor's poses unfolded when the report names one. Null for a
+ * report on the game's own pictures, which no workspace edits. */
+export function reportWorkspace(row) {
+  if (!row?.report || !row.look) return null;
+  const actor = row.asset?.actor ?? null;
+  return `screen.html${poseAddress(row.look, null, false, actor ? { actor } : {})}`;
+}
+
+/** Whether a report row's report is open or closed: closed once its row
+ * is done (play_report.rs closes the report file then too); null for a
+ * row that is no report. */
+export function reportState(row) {
+  if (!row?.report) return null;
+  return row.status === "done" ? "closed" : "open";
 }

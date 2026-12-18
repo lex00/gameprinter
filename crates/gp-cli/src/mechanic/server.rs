@@ -504,6 +504,10 @@ pub(crate) fn prepare(paths: &Paths, a: &Start, port: u16) -> Result<(Arc<Server
                     // plays it.
                     rb.follow(&s.paths);
                     super::live::refresh(&s.paths, &s.repo, &s.game, rb, &s.rom);
+                    // The reports from play whose rows are done close.
+                    if let Err(e) = super::play_report::close_with_rows(&s.paths, &s.game, &rb.game) {
+                        eprintln!("gp mechanic: the done rows' reports couldn't be closed: {e:#}");
+                    }
                     // The open gate cards' looks, so LOOK AT IT plays
                     // their change without a wait.
                     super::ask_look::refresh(&s.paths, &s.repo, &s.game, rb, &s.rom);
