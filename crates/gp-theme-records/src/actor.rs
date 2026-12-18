@@ -411,6 +411,12 @@ pub fn problems(actors: &[Actor]) -> Vec<String> {
 
 /// A figure's `#+` lines, its depths added to `base` (its actor's).
 pub fn figure_lines(f: &Figure, base: i64) -> Vec<String> {
+    figure_lines_with(f, base, &[])
+}
+
+/// A figure's `#+` lines with the depths its actor's behaviours add
+/// (crate::behaviour::depths_of) after its own `sprite_depth` lines.
+pub fn figure_lines_with(f: &Figure, base: i64, behaviours: &[DepthOn]) -> Vec<String> {
     let n = &f.name;
     let mut out = Vec::new();
     let depth = base + f.depth;
@@ -439,7 +445,7 @@ pub fn figure_lines(f: &Figure, base: i64) -> Vec<String> {
         };
         out.push(format!("#+ sprite_input {n} {} {rest}", i.name));
     }
-    for d in &f.depths_on {
+    for d in f.depths_on.iter().chain(behaviours) {
         out.push(format!(
             "#+ sprite_depth {n} {} on {}",
             base + d.depth,

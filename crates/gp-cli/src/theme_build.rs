@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
 use gp_theme_records::actor::{self, Actor};
+use gp_theme_records::behaviour::{self, Behaviour};
 use gp_theme_records::build::{self, Records, Stream};
 use gp_theme_records::room::{self, Room};
 use gp_theme_records::theme::{self, Settings};
@@ -102,6 +103,9 @@ pub(crate) struct Loaded {
     /// sprite is.
     pub resolved: Vec<Actor>,
     pub rooms: Vec<Room>,
+    /// The actors' behaviours (`THEME-src/behaviours`): their lines are
+    /// made from them.
+    pub behaviours: Vec<Behaviour>,
 }
 
 pub(crate) fn load(src: &Path) -> Result<Loaded> {
@@ -116,11 +120,16 @@ pub(crate) fn load(src: &Path) -> Result<Loaded> {
     if let Some(b) = bad.first() {
         bail!("{b}");
     }
+    let (behaviours, bad) = behaviour::read_all(src);
+    if let Some(b) = bad.first() {
+        bail!("{b}");
+    }
     Ok(Loaded {
         settings,
         actors,
         resolved,
         rooms,
+        behaviours,
     })
 }
 
@@ -134,6 +143,7 @@ impl Loaded {
                 plan: &self.settings.build,
                 actors: &self.actors,
                 rooms: &self.rooms,
+                behaviours: &self.behaviours,
             },
         )
         .map_err(|p| {
@@ -246,6 +256,7 @@ pub(crate) fn take(f: &Folders, write: bool) -> Result<Taken> {
         Stream::Art,
         &art,
         &l.resolved,
+        &l.behaviours,
         have.clone(),
         &Default::default(),
     )
@@ -260,7 +271,7 @@ pub(crate) fn take(f: &Folders, write: bool) -> Result<Taken> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => bail!("{e}"),
         };
-        let c = build::cut(s, &text, &l.resolved, have.clone(), &named)
+        let c = build::cut(s, &text, &l.resolved, &l.behaviours, have.clone(), &named)
             .map_err(|e| anyhow!("{}: {e}", s.file()))?;
         cuts.push((s, c));
         texts.push((s, text));
@@ -275,6 +286,7 @@ pub(crate) fn take(f: &Folders, write: bool) -> Result<Taken> {
         actors,
         resolved: Vec::new(),
         rooms,
+        behaviours: l.behaviours.clone(),
     };
     for ((s, text), (_, c)) in texts.iter().zip(&cuts) {
         let made = after.built(*s)?.unwrap_or_default();

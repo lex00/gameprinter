@@ -37,6 +37,9 @@ pub enum Kind {
     Ledger,
     /// An actor's record.
     Actor,
+    /// A behaviour's record, `THEME-src/behaviours/NAME.toml` (GitHub
+    /// issue 169).
+    Behaviour,
     /// A room's record.
     Room,
     /// A card: an ask the page shows with its buttons,
@@ -63,6 +66,7 @@ impl Kind {
         Kind::ElementCandidate,
         Kind::Ledger,
         Kind::Actor,
+        Kind::Behaviour,
         Kind::Room,
         Kind::Card,
         Kind::Row,
@@ -80,6 +84,7 @@ impl Kind {
             Kind::ElementCandidate => "gp-element-candidate",
             Kind::Ledger => "gp-ledger",
             Kind::Actor => "gp-actor",
+            Kind::Behaviour => "gp-behaviour",
             Kind::Room => "gp-room",
             Kind::Card => "gp-card",
             Kind::Row => "gp-row",
@@ -290,6 +295,7 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
         "elements" if cand => Some(Kind::ElementCandidate),
         "elements" if record => Some(Kind::Element),
         "actors" if record => Some(Kind::Actor),
+        "behaviours" if record => Some(Kind::Behaviour),
         "rooms" if record => Some(Kind::Room),
         "sounds" if record => Some(Kind::Sound),
         p if name == "theme.toml" && p.ends_with("-src") => Some(Kind::Theme),

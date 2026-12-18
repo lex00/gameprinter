@@ -5,7 +5,10 @@
 //! Each line of a built file is one record's:
 //!
 //! - an actor's figure's `#+ sprite*` lines are made from the figure
-//!   ([`crate::actor::figure_lines`]);
+//!   with the depths its behaviours add
+//!   ([`crate::actor::figure_lines_with`]);
+//! - a behaviour's `timed` or `#+ also` lines are made from it
+//!   ([`crate::behaviour::lines`]);
 //! - a room's lines (crate::room): a screen's `#+ room` section, the
 //!   stage's `stage` and `stage_piece` lines, and the letters' and digits'
 //!   lines in the room `text`;
@@ -18,9 +21,11 @@
 //! A note (`#` or a blank line) is the record's whose line follows it. A
 //! record holds its lines in chunks ([`Chunk`]); the plan ([`Plan`]) keeps
 //! the order: one entry a chunk, `KIND NAME`, the record's next chunk (or
-//! for `figure NAME`, the figure's lines). A chunk a record has past its
-//! entries goes after its last one, and a figure no entry names after the
-//! last figure, so a line added to a record lands beside its others.
+//! for `figure NAME` and `behaviour NAME`, the lines made from it). A
+//! chunk a record has past its entries goes after its last one, a figure
+//! no entry names after the last figure, and a behaviour no entry names
+//! after the last behaviour (else the last figure), so a line added to a
+//! record lands beside its others.
 //!
 //! [`cut`] reads a built file into its records' chunks and the order;
 //! [`assemble`] makes it again. A cut that does not assemble to the same
@@ -31,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::actor::{self, Actor, Figure};
+use crate::behaviour::{self, Behaviour};
 use crate::room::{self, Room};
 
 /// A built file of a theme made from its records.
@@ -163,6 +169,7 @@ pub struct Records<'a> {
     pub plan: &'a Plan,
     pub actors: &'a [Actor],
     pub rooms: &'a [Room],
+    pub behaviours: &'a [Behaviour],
 }
 
 const THEME: &str = "theme";
@@ -205,6 +212,17 @@ impl Records<'_> {
             .iter()
             .find_map(|a| a.figures.iter().find(|f| f.name == name).map(|f| (a, f)))
     }
+
+    /// A figure's lines, with the depths its actor's behaviours add.
+    fn figure_lines(&self, a: &Actor, f: &Figure) -> Vec<String> {
+        figure_lines(a, f, self.behaviours)
+    }
+}
+
+/// Figure `f` of actor `a`'s lines, with the depths `behaviours` add.
+fn figure_lines(a: &Actor, f: &Figure, behaviours: &[Behaviour]) -> Vec<String> {
+    let extra = behaviour::depths_of(behaviours, &a.name, &f.name);
+    actor::figure_lines_with(f, a.depth, &extra)
 }
 
 /// A stream made from the records, as the plan orders it; None when the
@@ -220,15 +238,33 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
     let mut last: BTreeMap<String, usize> = BTreeMap::new();
     let mut placed: BTreeSet<&str> = BTreeSet::new();
     let mut last_figure: Option<usize> = None;
+    let mut placed_b: BTreeSet<&str> = BTreeSet::new();
+    let mut last_behaviour: Option<usize> = None;
     for (i, e) in order.iter().enumerate() {
         let e = e.trim();
+        if let Some(name) = e.strip_prefix("behaviour ") {
+            match r.behaviours.iter().find(|b| b.name == name) {
+                Some(b) if s == Stream::Art => {
+                    if !placed_b.insert(b.name.as_str()) {
+                        problems.push(format!("entry {}: behaviour {name} is placed twice", i + 1));
+                    }
+                    segments.push(behaviour::lines(b));
+                    last_behaviour = Some(i);
+                }
+                _ => {
+                    problems.push(format!("entry {}: no behaviour {name}", i + 1));
+                    segments.push(Vec::new());
+                }
+            }
+            continue;
+        }
         if let Some(name) = e.strip_prefix("figure ") {
             match r.figure(name) {
                 Some((a, f)) if s == Stream::Art => {
                     if !placed.insert(f.name.as_str()) {
                         problems.push(format!("entry {}: figure {name} is placed twice", i + 1));
                     }
-                    segments.push(actor::figure_lines(f, a.depth));
+                    segments.push(r.figure_lines(a, f));
                     last_figure = Some(i);
                 }
                 _ => {
@@ -285,11 +321,20 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
                 if placed.contains(f.name.as_str()) {
                     continue;
                 }
-                let lines = actor::figure_lines(f, a.depth);
+                let lines = r.figure_lines(a, f);
                 match last_figure {
                     Some(i) => after.entry(i).or_default().extend(lines),
                     None => tail.extend(lines),
                 }
+            }
+        }
+        for b in r.behaviours {
+            if placed_b.contains(b.name.as_str()) || !behaviour::has_lines(b) {
+                continue;
+            }
+            match last_behaviour.or(last_figure) {
+                Some(i) => after.entry(i).or_default().extend(behaviour::lines(b)),
+                None => tail.extend(behaviour::lines(b)),
             }
         }
     }
@@ -311,6 +356,7 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Owner {
     Figure(String),
+    Behaviour(String),
     Actor(String),
     Room(String),
     Theme,
@@ -329,6 +375,7 @@ impl Owner {
     fn key(&self) -> String {
         match self {
             Owner::Figure(n) => format!("figure {n}"),
+            Owner::Behaviour(n) => format!("behaviour {n}"),
             Owner::Actor(n) => format!("actor {n}"),
             Owner::Room(n) => format!("room {n}"),
             Owner::Theme => THEME.to_owned(),
@@ -347,6 +394,10 @@ struct Who<'a> {
     exact: BTreeMap<&'a str, &'a str>,
     base: BTreeMap<&'a str, &'a str>,
     figure: BTreeMap<&'a str, &'a str>,
+    /// Each behaviour's actor, by the behaviour's name.
+    behaviour: BTreeMap<&'a str, &'a str>,
+    /// Each line a behaviour makes, by its text: the behaviour's name.
+    behaviour_line: BTreeMap<String, &'a str>,
     /// By the board's sprite code and bank (`1f@0`, and `1f`), the last
     /// part of a kit name: another entity's sprite of the same code draws
     /// the same picture of the board's.
@@ -362,6 +413,7 @@ impl<'a> Who<'a> {
     /// the rooms' names.
     fn of(
         actors: &'a [Actor],
+        behaviours: &'a [Behaviour],
         rooms: BTreeSet<String>,
         hints: &'a BTreeMap<String, String>,
     ) -> Self {
@@ -369,6 +421,8 @@ impl<'a> Who<'a> {
             exact: BTreeMap::new(),
             base: BTreeMap::new(),
             figure: BTreeMap::new(),
+            behaviour: BTreeMap::new(),
+            behaviour_line: BTreeMap::new(),
             code: BTreeMap::new(),
             rooms,
             hints,
@@ -385,6 +439,12 @@ impl<'a> Who<'a> {
             for f in &a.figures {
                 w.figure.insert(f.name.as_str(), a.name.as_str());
                 w.exact.entry(f.name.as_str()).or_insert(a.name.as_str());
+            }
+        }
+        for b in behaviours {
+            w.behaviour.insert(b.name.as_str(), b.actor.as_str());
+            for l in behaviour::lines(b) {
+                w.behaviour_line.entry(l).or_insert(b.name.as_str());
             }
         }
         w
@@ -437,6 +497,11 @@ fn art_owners<'t>(lines: &[&'t str], who: &Who) -> (Vec<Option<Owner>>, Vec<Opti
     for l in lines {
         if is_note(l) {
             out.push(None);
+            about.push(None);
+            continue;
+        }
+        if let Some(b) = who.behaviour_line.get(*l) {
+            out.push(Some(Owner::Behaviour((*b).to_owned())));
             about.push(None);
             continue;
         }
@@ -570,6 +635,7 @@ pub fn cut(
     s: Stream,
     text: &str,
     actors: &[Actor],
+    behaviours: &[Behaviour],
     rooms: BTreeSet<String>,
     named: &BTreeMap<String, String>,
 ) -> Result<Cut, String> {
@@ -578,7 +644,7 @@ pub fn cut(
         return Ok(Cut::default());
     }
     let lines: Vec<&str> = body.split('\n').collect();
-    let who = Who::of(actors, rooms, named);
+    let who = Who::of(actors, behaviours, rooms, named);
     let mut c = Cut::default();
     let rule = match s {
         Stream::Art => {
@@ -592,12 +658,20 @@ pub fn cut(
         }
         _ => side_owners(s, &lines, &who),
     };
-    // A note is the record's whose line follows it (a figure's notes are
-    // its actor's); the notes at the end are the last line's.
+    // A note is the record's whose line follows it (a figure's and a
+    // behaviour's notes are its actor's); the notes at the end are the
+    // last line's.
     let held_by = |o: &Owner| match o {
         Owner::Figure(f) => {
             Owner::Actor(who.figure.get(f.as_str()).copied().unwrap_or("").to_owned())
         }
+        Owner::Behaviour(b) => Owner::Actor(
+            who.behaviour
+                .get(b.as_str())
+                .copied()
+                .unwrap_or("")
+                .to_owned(),
+        ),
         o => o.clone(),
     };
     let mut owners: Vec<Owner> = vec![Owner::Theme; lines.len()];
@@ -630,11 +704,12 @@ pub fn cut(
     }
     let mut seen_figures = BTreeSet::new();
     for &(i, _) in &runs {
-        if let Owner::Figure(name) = &owners[i]
-            && !seen_figures.insert(name.clone())
+        if let o @ (Owner::Figure(_) | Owner::Behaviour(_)) = &owners[i]
+            && !seen_figures.insert(o.key())
         {
             return Err(format!(
-                "figure {name}: its lines are in two places of {} (again at line {}); a figure's lines are made together",
+                "{}: its lines are in two places of {} (again at line {}); they are made together",
+                o.key(),
                 s.file(),
                 i + 1
             ));
@@ -650,7 +725,7 @@ pub fn cut(
             else {
                 return Err(format!("figure {name}: no actor has it"));
             };
-            let made = actor::figure_lines(f, a.depth);
+            let made = figure_lines(a, f, behaviours);
             let have: Vec<String> = lines[i..j].iter().map(|l| (*l).to_owned()).collect();
             if made != have {
                 let at = made
@@ -665,6 +740,21 @@ pub fn cut(
                     have.get(at).map_or("", String::as_str),
                     a.name,
                     made.get(at).map_or("", String::as_str)
+                ));
+            }
+        } else if let Owner::Behaviour(name) = o {
+            let b = behaviours
+                .iter()
+                .find(|b| &b.name == name)
+                .ok_or_else(|| format!("behaviour {name}: not there"))?;
+            let made = behaviour::lines(b);
+            let have: Vec<String> = lines[i..j].iter().map(|l| (*l).to_owned()).collect();
+            if made != have {
+                return Err(format!(
+                    "behaviour {name}: its lines at line {} of {} are not the {} it makes, in its order",
+                    i + 1,
+                    s.file(),
+                    made.len()
                 ));
             }
         } else {
@@ -781,6 +871,7 @@ stage_piece door pieces/door.png 64 64
                 plan,
                 actors: a,
                 rooms: r,
+                behaviours: &[],
             },
         )
         .unwrap()
@@ -790,7 +881,7 @@ stage_piece door pieces/door.png 64 64
     #[test]
     fn a_cut_of_art_txt_puts_each_line_on_its_record_and_assembles_to_the_same_bytes() {
         let mut a = actors();
-        let c = cut(Stream::Art, ART, &a, BTreeSet::new(), &BTreeMap::new()).unwrap();
+        let c = cut(Stream::Art, ART, &a, &[], BTreeSet::new(), &BTreeMap::new()).unwrap();
         assert_eq!(
             c.order,
             vec![
@@ -839,7 +930,7 @@ stage_piece door pieces/door.png 64 64
     #[test]
     fn a_line_added_to_a_record_lands_after_its_last_chunk_and_a_new_figure_after_the_last() {
         let mut a = actors();
-        let c = cut(Stream::Art, ART, &a, BTreeSet::new(), &BTreeMap::new()).unwrap();
+        let c = cut(Stream::Art, ART, &a, &[], BTreeSet::new(), &BTreeMap::new()).unwrap();
         let (mut plan, mut rooms) = (Plan::default(), Vec::new());
         apply(&[(Stream::Art, c)], &mut plan, &mut a, &mut rooms);
         a[1].art.push(Chunk {
@@ -866,13 +957,29 @@ stage_piece door pieces/door.png 64 64
     fn a_figure_whose_lines_differ_from_its_actors_or_are_apart_is_refused() {
         let a = actors();
         let edited = ART.replace("hero-whole depth 2", "hero-whole depth 9");
-        let e = cut(Stream::Art, &edited, &a, BTreeSet::new(), &BTreeMap::new()).unwrap_err();
+        let e = cut(
+            Stream::Art,
+            &edited,
+            &a,
+            &[],
+            BTreeSet::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
         assert!(e.contains("its actor hero makes"), "{e}");
         let apart = ART.replace(
             "#+ sprite_anchor hero-whole sprite-hero-01@0\n",
             "# between\n#+ sprite_anchor hero-whole sprite-hero-01@0\n",
         );
-        let e = cut(Stream::Art, &apart, &a, BTreeSet::new(), &BTreeMap::new()).unwrap_err();
+        let e = cut(
+            Stream::Art,
+            &apart,
+            &a,
+            &[],
+            BTreeSet::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
         assert!(e.contains("two places"), "{e}");
     }
 
@@ -895,6 +1002,7 @@ fit model nothing-known
             Stream::MadeFrom,
             made,
             &a,
+            &[],
             rooms_named.clone(),
             &BTreeMap::new(),
         )
@@ -914,6 +1022,7 @@ fit model nothing-known
             Stream::FrameChecks,
             checks,
             &a,
+            &[],
             rooms_named,
             &BTreeMap::new(),
         )
@@ -934,6 +1043,7 @@ fit model nothing-known
             plan: &plan,
             actors: &a,
             rooms: &rooms,
+            behaviours: &[],
         };
         assert_eq!(assemble(Stream::Art, &r), Ok(None));
     }
@@ -953,11 +1063,106 @@ fit model nothing-known
                 plan: &plan,
                 actors: &[],
                 rooms: &[],
+                behaviours: &[],
             },
         )
         .unwrap_err();
         assert_eq!(e.len(), 2, "{e:?}");
         assert!(e[0].contains("no record actor ghost"), "{e:?}");
         assert!(e[1].contains("holds 1 chunk of art.txt"), "{e:?}");
+    }
+
+    #[test]
+    fn a_behaviours_lines_are_made_from_it_and_cut_back_to_it() {
+        use crate::actor::{DepthOn, Input};
+        use crate::behaviour::{Behaviour, Frame};
+        let mut a = actors();
+        a[0].figures[0].inputs.push(Input {
+            name: "waving".into(),
+            kind: "pose".into(),
+            builds: vec!["sprite-hero-01@0".into()],
+            ..Input::default()
+        });
+        let wave = Behaviour {
+            name: "hero-wave".into(),
+            actor: "hero".into(),
+            sprite: "sprite-hero-02@0".into(),
+            frames: vec![Frame {
+                art: "art/wave.png".into(),
+                size: [32, 32],
+                at: [0, 0],
+                from: Some(0),
+                to: Some(8),
+            }],
+            figure: "hero-whole".into(),
+            on: vec!["waving".into()],
+            depth: 1,
+            ..Behaviour::default()
+        };
+        let bs = vec![wave];
+        assert!(crate::behaviour::problems(&bs, &a).is_empty());
+        let fig = actor::figure_lines_with(
+            &a[0].figures[0],
+            2,
+            &[DepthOn {
+                depth: 1,
+                on: vec!["waving".into()],
+            }],
+        );
+        let art = format!(
+            "gp-art 1\n# the hero waves\ntimed sprite-hero-02@0 0 8 art/wave.png 32 32 0 0\n{}\n",
+            fig.join("\n")
+        );
+        assert!(
+            art.contains("#+ sprite_depth hero-whole 3 on waving\n"),
+            "{art}"
+        );
+        let c = cut(
+            Stream::Art,
+            &art,
+            &a,
+            &bs,
+            BTreeSet::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            c.order,
+            [
+                "theme",
+                "actor hero",
+                "behaviour hero-wave",
+                "figure hero-whole"
+            ]
+        );
+        let (mut plan, mut rooms) = (Plan::default(), Vec::new());
+        apply(&[(Stream::Art, c)], &mut plan, &mut a, &mut rooms);
+        let made = assemble(
+            Stream::Art,
+            &Records {
+                plan: &plan,
+                actors: &a,
+                rooms: &rooms,
+                behaviours: &bs,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(made, art);
+        // A change to the behaviour changes the built lines.
+        let mut moved = bs.clone();
+        moved[0].frames[0].to = Some(9);
+        let made = assemble(
+            Stream::Art,
+            &Records {
+                plan: &plan,
+                actors: &a,
+                rooms: &rooms,
+                behaviours: &moved,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert!(made.contains("timed sprite-hero-02@0 0 9 "), "{made}");
     }
 }

@@ -14,7 +14,11 @@
 //!   `gp_theme_records::actor::art_lines`.
 //! - `check GAME THEME`: the actors' problems (a sprite in a bank two
 //!   actors list, an anchor its actor does not draw, a slot holding no
-//!   figure).
+//!   figure) and their behaviours'.
+//! - `behaviours GAME THEME`: the actors' behaviours
+//!   (`THEME-src/behaviours`, gp-theme-records' `behaviour`), each with
+//!   its actor, its trigger, its frames, its approval and the hash a
+//!   verdict names.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -24,6 +28,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, anyhow, bail};
 use clap::{Args, Subcommand};
 use gp_theme_records::actor::{self, Actor, Figure};
+use gp_theme_records::behaviour;
 use serde_json::json;
 
 use crate::Outcome;
@@ -49,8 +54,14 @@ pub enum ActorCmd {
     },
     /// The theme's actors and their problems: a sprite in a bank two
     /// actors list as theirs, a figure's anchor its actor does not draw, a
-    /// slot holding a figure no actor has. Exit 1 when there is one.
+    /// slot holding a figure no actor has, a behaviour of no actor or on a
+    /// sprite its actor does not draw. Exit 1 when there is one.
     Check(Where),
+    /// The actors' behaviours (THEME-src/behaviours/NAME.toml): each one's
+    /// actor, the sprite that shows it, its frames, the depth it adds,
+    /// whether the person approved it (a verdict's id) and the record's
+    /// hash a verdict names. Exit 1 when one has a problem.
+    Behaviours(Where),
 }
 
 #[derive(Args)]
@@ -370,11 +381,63 @@ pub fn run(cmd: &ActorCmd, _paths: &gp_evidence::Paths) -> Result<Outcome> {
                 exit: u8::from(!d.is_empty()),
             })
         }
+        ActorCmd::Behaviours(w) => {
+            let p = places(w)?;
+            let (actors, mut problems) = actor::read_resolved(&p.src);
+            let (bs, bad) = behaviour::read_all(&p.src);
+            problems.extend(bad);
+            problems.extend(behaviour::problems(&bs, &actors));
+            // The verdict record (GitHub issue 209) is not read here yet:
+            // a verdict named holds as given.
+            let none = |_: &str| None;
+            let mut rows = Vec::new();
+            let mut text = format!("{} behaviours of {}/{}", bs.len(), w.game, w.theme);
+            for b in &bs {
+                let a = behaviour::approval(b, &none);
+                let h = behaviour::hash(b);
+                let _ = write!(
+                    text,
+                    "\n  {}: actor {}, on {}, {} frames{}, {}{}, hash {}",
+                    b.name,
+                    b.actor,
+                    if b.sprite.is_empty() { "-" } else { &b.sprite },
+                    b.frames.len(),
+                    if b.on.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", depth +{} on {}", b.depth, b.on.join("|"))
+                    },
+                    a.word(),
+                    b.verdict
+                        .as_ref()
+                        .map(|v| format!(" (verdict {v})"))
+                        .unwrap_or_default(),
+                    &h[..12.min(h.len())]
+                );
+                rows.push(json!({
+                    "name": b.name, "actor": b.actor, "sprite": b.sprite,
+                    "frames": b.frames.len(), "figure": b.figure, "on": b.on,
+                    "depth": b.depth, "approval": a.word(), "verdict": b.verdict,
+                    "hash": h,
+                }));
+            }
+            for x in &problems {
+                let _ = write!(text, "\n  problem: {x}");
+            }
+            Ok(Outcome {
+                json: json!({"behaviours": rows, "problems": problems}),
+                text,
+                exit: u8::from(!problems.is_empty()),
+            })
+        }
         ActorCmd::Check(w) => {
             let p = places(w)?;
             let (actors, bad) = actor::read_resolved(&p.src);
             let mut problems = bad;
             problems.extend(actor::problems(&actors));
+            let (bs, bad) = behaviour::read_all(&p.src);
+            problems.extend(bad);
+            problems.extend(behaviour::problems(&bs, &actors));
             let text = if problems.is_empty() {
                 format!("{} actors, no problem", actors.len())
             } else {

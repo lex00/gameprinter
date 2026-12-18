@@ -6,7 +6,8 @@ A theme's art.txt is built from its records, and the built file is committed, so
 
 | Lines | Record |
 |---|---|
-| A figure's `#+ sprite`, `#+ sprite_anchor`, `#+ sprite_input`, `#+ sprite_depth`, `#+ sprite_frame` and `#+ sprite_slot` lines | Made from the figure on its [actor](actor.md) (`actor::figure_lines`) |
+| A figure's `#+ sprite`, `#+ sprite_anchor`, `#+ sprite_input`, `#+ sprite_depth`, `#+ sprite_frame` and `#+ sprite_slot` lines | Made from the figure on its [actor](actor.md), with the depths its behaviours add (`actor::figure_lines_with`) |
+| A behaviour's `timed` or `#+ also` lines | Made from the [behaviour](behaviour.md) (`behaviour::lines`), found in art.txt by their text |
 | A screen's `#+ room` line and every `#+ room_*`, `stage_piece` and `#+ on` line after it; `stage` and `stage_piece` lines before any room; the letters' and digits' `pic letter-*` and `pic counter-*` lines and the `#+ text_*` and `#+ counter_*` lines | Held by a [room](room.md): the screen's, `stage`, `text` (the letters and digits) |
 | A sprite's `pic`, `timed`, `also`, `#+ with`, `#+ recolor`, `#+ also`, `#+ on`, `#+ when` and `#+ mask_sprite` lines | Held by the actor that draws the sprite: by name, by the name less its bank, by the board's sprite code and bank (`1f@0`, the same picture under another entity), else by the actor whose lines draw the same sprite or picture file |
 | Every other line | The theme's own, in its settings' `[build]` (`THEME-src/theme.toml`): the exceptions, lines no record makes yet (on Last Call, 7: the file's head `gp-art 1`, `scale 8`, `#+ draw_scale 4`, `limit off`, and the credits scene's three lines) |
@@ -17,9 +18,9 @@ A note (a `#` line or a blank one) is the record's whose line comes after it; th
 
 ## Chunks and the order
 
-A record holds its lines of each file in chunks, one after another: `[[art]]`, `[[made_from]]` and `[[frame_checks]]`, each with `lines`, a multi-line string. The theme's settings' `[build]` keeps the order of each file, `art_order`, `made_from_order` and `frame_checks_order`, one entry a line: `theme`, `actor NAME` or `room NAME` (the record's next chunk), or `figure NAME` (the figure's lines). The theme's own chunks are `[[build.art]]`, `[[build.made_from]]` and `[[build.frame_checks]]`.
+A record holds its lines of each file in chunks, one after another: `[[art]]`, `[[made_from]]` and `[[frame_checks]]`, each with `lines`, a multi-line string. The theme's settings' `[build]` keeps the order of each file, `art_order`, `made_from_order` and `frame_checks_order`, one entry a line: `theme`, `actor NAME` or `room NAME` (the record's next chunk), or `figure NAME` and `behaviour NAME` (the lines made from it). The theme's own chunks are `[[build.art]]`, `[[build.made_from]]` and `[[build.frame_checks]]`.
 
-A chunk a record has past its entries goes after its last one, and a figure no entry names goes after the last figure, so a line added to a record lands beside its others with no edit of the order.
+A chunk a record has past its entries goes after its last one, a figure no entry names goes after the last figure, and a behaviour no entry names after the last behaviour (else the last figure), so a line added to a record lands beside its others with no edit of the order.
 
 ## The commands
 
