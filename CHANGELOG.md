@@ -10,6 +10,8 @@ The demo recorder starts the picture and the sound together on the clip's first 
 
 A board's one-frame sprite lag is a setting a game can change, `[present] board.sprites_lag` (0 or 1, default 1, so nothing changes unless a game sets it), and a run stepped from power-on hands over the frame before its start only in the start's scene, loaded as the start is.
 
+`gp loop clean` and gp serve's hourly sweep clear the object files that later incremental builds replaced in the checkout's own target folder (they had grown to tens of GB), keeping each crate's newest set and leaving a folder a build holds.
+
 A clip that starts before the game is in play (in the boot) no longer shows an error on the screen page: the model joins where the game is and stands still till the clip reaches it.
 
 ## gp 0.1.16
