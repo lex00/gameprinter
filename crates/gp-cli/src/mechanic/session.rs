@@ -640,10 +640,15 @@ impl Session {
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_owned();
-        update_queue(&qf, |q| {
+        let row = update_queue(&qf, |q| {
             self.row_follows_turn(q, me, &game, by_player, &words);
-            Ok(())
+            Ok(q.iter().find(|r| r["mechanic"] == json!(me)).cloned())
         })?;
+        // The row's question is its one ask (GitHub issue 210): the
+        // person's turn answers it, the agent's asking with a clip is it.
+        if let (Some(home), Some(r)) = (self.home(), row) {
+            super::row_asks::after_turn(home, &game, &r, by_player, &words);
+        }
         Ok(n)
     }
 
@@ -673,6 +678,11 @@ impl Session {
             }
             let st = if by_player {
                 Some("agent working")
+            } else if gp_mcp::asks::question::invisible(words).is_some() {
+                // A question about the work, not about what the person can
+                // see, doesn't set the row asking them: the agent or a check
+                // decides it (GitHub issue 199).
+                None
             } else {
                 let mut asked = r.clone();
                 asked["status"] = json!("asking you");

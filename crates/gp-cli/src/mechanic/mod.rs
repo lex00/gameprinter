@@ -64,6 +64,7 @@ pub(crate) mod pending;
 pub(crate) mod probe;
 pub(crate) mod propose;
 pub(crate) mod review;
+pub(crate) mod row_asks;
 pub(crate) mod scores;
 pub(crate) mod server;
 pub(crate) mod session;
@@ -627,6 +628,15 @@ pub enum MechanicCmd {
         /// a worker's (the person's LAND IT on the row does it).
         #[arg(long, requires = "mechanic")]
         no_iterating: bool,
+        /// The person's LATER on the row's question: it leaves YOUR TURN for
+        /// the folded LATER list and waits there, still the row's, until
+        /// they bring it back (--ask-now) or the row moves on. The row is
+        /// not changed.
+        #[arg(long, requires = "mechanic", conflicts_with_all = ["status", "ask_now"])]
+        later: bool,
+        /// Bring the row's question put off with --later back to YOUR TURN.
+        #[arg(long, requires = "mechanic", conflicts_with = "status")]
+        ask_now: bool,
     },
     /// A sweep of one mechanic: a grid of clips from one spot, each played
     /// on the original and on a rebuilt model in lockstep. `jump` (the
@@ -1260,7 +1270,30 @@ pub(crate) fn run(cmd: &MechanicCmd, paths: &Paths) -> Result<Outcome> {
             iterating_on,
             no_iterating,
             archived,
+            later,
+            ask_now,
         } => {
+            if let (true, Some(m)) = (*later || *ask_now, mechanic.as_deref()) {
+                if !name_ok(game) || !name_ok(m) {
+                    bail!(
+                        "a game or row name is lower-case letters, digits and dashes: {game} {m}"
+                    );
+                }
+                let a =
+                    row_asks::put_off(&paths.home, game, m, *later).map_err(anyhow::Error::msg)?;
+                let text = if *later {
+                    format!(
+                        "{m}'s question waits under LATER: {}",
+                        a["says"].as_str().unwrap_or("")
+                    )
+                } else {
+                    format!(
+                        "{m}'s question is back under YOUR TURN: {}",
+                        a["says"].as_str().unwrap_or("")
+                    )
+                };
+                return Ok(Outcome::ok(json!({"ask": a}), text));
+            }
             if *archived {
                 if !name_ok(game) {
                     bail!("a game name is lower-case letters, digits and dashes: {game}");
@@ -1959,6 +1992,45 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
             bail!("a mechanic name is lower-case letters, digits and dashes: {m}");
         }
         let measure_required = gp_mcp::steps::settings(&paths.home).runner.measure_required;
+        // A row set asking the person with a clip asks a question they can
+        // read and answer by watching: none in words is refused (the page
+        // would have nothing to list under YOUR TURN, GitHub issue 125), and
+        // so is one about the work (GitHub issue 199).
+        if c.status == Some("asking you") {
+            let mut after = read_queue(&f)
+                .into_iter()
+                .find(|r| r["mechanic"] == json!(m))
+                .unwrap_or_else(|| json!({"mechanic": m}));
+            after["status"] = json!("asking you");
+            if let Some(cl) = c.clip {
+                after["clip"] = cl.clone();
+            }
+            if c.no_clip
+                && let Some(o) = after.as_object_mut()
+            {
+                o.remove("clip");
+            }
+            if let Some(p) = c.plain {
+                after["plain"] = json!(p);
+            }
+            if let Some(n) = c.note {
+                after["note"] = json!(n);
+            }
+            if after.get("clip").is_some_and(Value::is_object) {
+                match row_asks::words_of(&after) {
+                    None => bail!(
+                        "{m} would ask the person with a clip and no question in words, so YOUR TURN would have nothing to list: give the row its sentence with the status (--plain WORDS: what to watch for in the clip)"
+                    ),
+                    Some(w) => {
+                        if let Some(word) = gp_mcp::asks::question::invisible(&w) {
+                            bail!(
+                                "{m}: its question asks about the work (\"{word}\"), which the person can't see: decide it yourself or with a check, and ask them only about what the clip shows"
+                            );
+                        }
+                    }
+                }
+            }
+        }
         // A row taken to work on is claimed for its worker (crate::claims,
         // GitHub issue 215), and refused while another writer holds it.
         let took = claim_row(&paths.home, game, m, c.status, c.worker)?;
@@ -2208,6 +2280,13 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
                 "{m} asks the person with a clip and no question in its talk, so the page doesn't list it under YOUR TURN: give the row its sentence (--plain WORDS) with the status, or ask with gp mechanic say {game} {m} WORDS"
             ));
         }
+        // The row's question is its one ask: raised while it asks, closed
+        // once it doesn't (GitHub issue 210).
+        let now_row = read_queue(&f)
+            .into_iter()
+            .find(|r| r["mechanic"] == json!(m))
+            .unwrap_or(Value::Null);
+        let ask = row_asks::sync_row(&paths.home, game, &now_row);
         // On filing or changing a row: whether the loop's runner takes it,
         // and if not exactly why (crate::loop_cmd::runner_takes, by the
         // runner's own notion of open and taken).
@@ -2252,6 +2331,14 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
             }
         }
         let mut v = json!({"row": row, "changed": changed, "runner": runner_says, "hint": hint});
+        if let Some(a) = &ask {
+            text.push_str(&format!(
+                "\nask {}: {}",
+                gp_mcp::asks::short_of(a),
+                a["says"].as_str().unwrap_or("")
+            ));
+            v["ask"] = a.clone();
+        }
         if let Asked::Turn(n) = asked {
             text.push_str(&format!(
                 "\nasked: the row's sentence is turn {n} of its talk, the question the page lists under YOUR TURN"
@@ -3892,5 +3979,58 @@ mod tests {
         for m in ["ledge", "chimney", "gutter", "eaves"] {
             assert!(o.text.contains(&format!("{m}: in line.")), "{}", o.text);
         }
+    }
+
+    /// GitHub issues 210 and 125: a row set asking you with a clip has its
+    /// question as one ask, raised by the same write; one with no words
+    /// for it is refused and writes nothing, so a row asking with a clip
+    /// and nothing for YOUR TURN to list can't be made; a question about
+    /// the work is refused; and the row set next closes its question.
+    #[test]
+    fn a_row_asking_with_a_clip_has_its_one_ask() {
+        use gp_mcp::asks::question;
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let clip = json!({"n": 1, "from": 10, "to": 40, "look": "game"});
+        let bare = RowChange {
+            status: Some("asking you"),
+            clip: Some(&clip),
+            measure_needed: Some("the person's yes on the look"),
+            ..RowChange::blank()
+        };
+        let Err(e) = queue(&p, "test-hop", Some("hop"), &bare) else {
+            panic!("a row asking with a clip and no words was taken");
+        };
+        assert!(format!("{e}").contains("--plain"), "{e}");
+        assert!(read_queue(&queue_file(&p, "test-hop").unwrap()).is_empty());
+        let work = RowChange {
+            plain: Some("Should the clip start at frame 40?"),
+            ..bare
+        };
+        assert!(queue(&p, "test-hop", Some("hop"), &work).is_err());
+        let asking = RowChange {
+            plain: Some("Does the hop land on the ledge?"),
+            ..bare
+        };
+        let o = queue(&p, "test-hop", Some("hop"), &asking).unwrap();
+        assert_eq!(o.json["ask"]["says"], "Does the hop land on the ledge?");
+        assert_eq!(o.json["ask"]["look"]["clip"], clip);
+        let a = question::of_row(&p.home, "test-hop", "hop").expect("its question");
+        assert_eq!(a["id"], o.json["ask"]["id"]);
+        // Asked again in the same words: the same ask, still one.
+        queue(&p, "test-hop", Some("hop"), &asking).unwrap();
+        assert_eq!(question::all(&p.home).len(), 1);
+        // LATER and back, through the command the page's buttons call.
+        assert_eq!(
+            row_asks::put_off(&p.home, "test-hop", "hop", true).unwrap()["state"],
+            "later"
+        );
+        let next = RowChange {
+            status: Some("next"),
+            ..RowChange::blank()
+        };
+        queue(&p, "test-hop", Some("hop"), &next).unwrap();
+        assert!(question::of_row(&p.home, "test-hop", "hop").is_none());
+        assert_eq!(question::all(&p.home)[0]["state"], "closed");
     }
 }

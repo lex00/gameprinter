@@ -952,14 +952,28 @@ answered a card is under WHAT THE AGENTS ARE DOING), the
 loop's steps for this game that are the person's and have a button (PLAY
 FROM HERE: the row opens, its request's path plays to its frame, the model
 starts there and RECORD records into the row, so the clip goes to the step's
-row), and the rows' questions, each with a box for words and SEND open beside it and
-the clip it is about. A question is a worker's newest turn in the row's
-talk when it asks something and waits on the person (`gp mechanic say`;
-the clip it shows gets LOOK AT IT), its status line when that asks
-(`gp mechanic busy`; `api/screen/clips` gives each row's `busy` and
-`waiting_for`), or the note of a row asking the person. The answer goes
-into the row's talk, which the waiting worker hears. With none of these it
-says NOTHING NEEDS YOU.
+row), and the rows' questions, each with a box for words and SEND open beside it,
+the clip it is about (LOOK AT IT) and LATER. A row's question is one
+record, an ask beside the yes cards (`$GP_HOME/work/asks/ID.json`, `of`
+`question`: gp_mcp::asks::question; GitHub issue 210), and YOUR TURN
+lists those asks (`api/asks` gives them after the cards, `kind`
+`QUESTION`), not the rows' talk, status lines or notes. What sets a row
+asking the person with a clip raises it: `gp mechanic queue` with the
+status (its `--plain`, else its note), the agent's turn in the row's talk
+(`gp mechanic say`), and, for the rows nothing else reaches (the
+scoreboard's confirm rows), `api/asks` itself, which brings every game's
+quest log in step before it lists them (crate::mechanic::row_asks). The
+person's turn in the row's talk answers it; a row that moves on closes
+it. A question asks only what the person can see (GitHub issue 199): it
+names the clip (and its frames) or the picture that shows it, and one
+about the work (a gate, a lock, a worktree, a patch, how a clip starts,
+RAM) is refused, so it stays the agent's or a check's to decide; such a
+turn in the talk doesn't set the row asking. LATER puts a question off: it
+leaves the list for the folded LATER (N) at its foot, with ASK ME NOW to
+bring it back, and stays its row's until the row moves on (`POST
+api/asks/ID` with `later` or `now`; `gp mechanic queue GAME ROW --later`
+or `--ask-now`). The answer goes into the row's talk, which the waiting
+worker hears. With none of these it says NOTHING NEEDS YOU.
 
 A row that says to press YES shows only beside its card: `api/asks` gives
 each card its row (`row`, GAME/ROW, from its step's worker record). Once
@@ -1022,7 +1036,7 @@ row's clip, or `{"id": ID}` for a corpus clip, with `from`, `to` and
 `look`; `--no-clip` takes it off). A row set asking with no clip is
 refused unless its newest card is in play, from a loop step or not (the
 session is an agent too: worker-ask-needs-a-clip-everywhere), and one
-with a card in play gets a hint to give it the clip. YOUR TURN lists a row's question from its talk, so a row set asking with a clip and no turn in its talk gets one from the same call: its session is made from the row when it has none, and its plain sentence (`--plain`) is the question, as `gp mechanic say GAME ROW SENTENCE` writes it (the reply says `asked:` and the turn). With no plain sentence nothing is asked and the reply's hint says to give one or to ask with `gp mechanic say` (GitHub issue 125). The row in the quest log, its item in YOUR TURN, its card and its
+with a card in play gets a hint to give it the clip. A row set asking with a clip and no turn in its talk gets one from the same call: its session is made from the row when it has none, and its plain sentence (`--plain`) is the question, as `gp mechanic say GAME ROW SENTENCE` writes it (the reply says `asked:` and the turn), and the row's question ask is raised (the reply's `ask` line, with its short id). A row set asking with a clip and no words for a question (no `--plain` and no note) is refused and nothing is written, so YOUR TURN always has the question to list (GitHub issue 125). The row in the quest log, its item in YOUR TURN, its card and its
 button in NOW then have LOOK AT IT with the clip in words, and a click on
 any of them (or on the row itself) sets it up on the screens: the original
 beside the model, in that theme (game for the game's own pictures), at

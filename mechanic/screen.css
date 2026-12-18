@@ -336,6 +336,11 @@ body.loop-page main:has(#clipbar[hidden]) #screens { display: none; }
 body.loop-page #your-turn { width: 100%; margin: 0 0 8px; padding: 6px 8px; }
 body.loop-page #your-turn h2 { font-size: 13px; }
 #turn .turn-item.turn-focus { border-color: var(--fg); }
+/* The questions put off with LATER, folded at the foot of YOUR TURN. */
+#turn .turn-item.turn-later { border-style: dashed; background: none; }
+#turn .turn-later details { flex: 1 1 auto; }
+#turn .turn-later summary { cursor: pointer; font: bold 11px var(--mono); color: var(--gold); }
+#turn .turn-later-row { display: flex; align-items: center; gap: 2px 8px; padding: 2px 0; }
 /* Everything the agents do, folded under one heading with counts. */
 #agents { border-top: 2px solid var(--line); padding-top: 6px; }
 #agents summary { cursor: pointer; }

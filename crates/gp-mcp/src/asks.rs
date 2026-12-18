@@ -11,6 +11,12 @@
 //! | `$GP_HOME/work/asks/ID.patch` | The card's own copy of its patch, made with the ask, which its yes's run reads ([`run_argv`]): the worker's tree that wrote the patch can go and the card still lands |
 //! | `$GP_HOME/work/serve/serve.json` | `{pid, port, games}`: the gp serve that answers the cards for this home and the games checkout it serves, written when it starts ([`served`]); a gp serve on a build before 2026-12-17 wrote `{pid, port}` as `page.json` in the same folder, read when there is no serve.json |
 //!
+//!
+//! A row's question to the person is an ask too, in the same folder and
+//! format, with `of` `question` ([`question`]): one record for the row's
+//! question wherever it shows (YOUR TURN, the pending page, `next`).
+//! [`all`] lists the yes cards alone, [`every`] both.
+//!
 //! The yes guards against a careless agent, not a hostile one: a program
 //! that can write the home can write a yes (PRODUCT-REVIEW.md, "the yes").
 
@@ -23,6 +29,8 @@ use sha2::Digest as _;
 use gp_theme::record_format::{self, Kind};
 
 use crate::policy::Ask;
+
+pub mod question;
 
 /// How long an open ask waits for an answer before it no longer shows: a
 /// week, so a card the loop raised while the person is away waits for
@@ -224,8 +232,17 @@ pub fn update<R>(
     Ok(r)
 }
 
-/// Every ask, newest first.
+/// Every yes card, newest first: every ask but the questions of rows
+/// ([`question`]), which have no command to run and no yes.
 pub fn all(home: &Path) -> Vec<Value> {
+    every(home)
+        .into_iter()
+        .filter(|v| !question::is_question(v))
+        .collect()
+}
+
+/// Every ask, the yes cards and the rows' questions, newest first.
+pub fn every(home: &Path) -> Vec<Value> {
     let mut out: Vec<Value> = std::fs::read_dir(dir(home))
         .into_iter()
         .flatten()

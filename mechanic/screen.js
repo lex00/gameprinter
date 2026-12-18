@@ -2162,6 +2162,9 @@ let asksDrawn = "";
 let asksShown = 0; // the yes cards in YOUR TURN now
 let asksNow = []; // those cards, as /api/asks last gave them
 let asksGiven = []; // every card /api/asks last gave, before any is left out
+// The rows' questions /api/asks last gave (`of` "question": the one ask
+// record of a row's question, GitHub issue 210), open or put off (later).
+let questionsNow = [];
 
 /** The quest-log row card `a` is for: the server's `row` (GAME/ROW, from
  * the step's worker record, even after the step closed), else its open
@@ -2303,7 +2306,11 @@ function groupHead(g, members) {
 async function refreshAsks() {
   try {
     const r = await fetch("/api/asks");
-    if (r.ok) asksGiven = (await r.json()).asks ?? [];
+    if (r.ok) {
+      const all = (await r.json()).asks ?? [];
+      asksGiven = all.filter((a) => a.of !== "question");
+      questionsNow = all.filter((a) => a.of === "question");
+    }
   } catch (e) {
     // The last list stays (gp serve restarts onto each new build): a card
     // being answered, its open box and its words don't blink away.
@@ -2630,58 +2637,64 @@ function moreOf(a, c, o) {
 // button that does it: the yes cards still asking (#asks; one answered is
 // under WHAT THE AGENTS ARE DOING, #asks-said), the loop's steps for
 // this game that are the person's and have a button (PLAY FROM HERE: the
-// row's start point, recording into the row), and the questions of the
-// rows (askOf: a worker's question in the talk or its status line, or a
-// row asking them), each with its clip and an ANSWER box open, whose words
-// go to the row's talk. A row that says to press YES shows only with its
-// card; once the card is gone the row follows it (serve/runner.rs,
-// settle_card_rows). With none of them, NOTHING NEEDS YOU.
+// row's start point, recording into the row), and the rows' questions,
+// each the one ask record of it (/api/asks, `of` "question": GitHub
+// issues 210 and 125) with the clip that shows it, LATER and an ANSWER box
+// open, whose words go to the row's talk. A question put off with LATER
+// waits folded under LATER at the foot, with ASK ME NOW. A question with
+// nothing to look at, or about the work and not what the person sees, is
+// never raised (issue 199): it stays in the row's talk for its agent. A
+// row that says to press YES shows only with its card; once the card is
+// gone the row follows it (serve/runner.rs, settle_card_rows). With none
+// of them, NOTHING NEEDS YOU.
 
 /** Whether words ask something: a `?` ending a sentence. */
 const isQuestion = (t) => /\?(?=$|[\s"')*_])/.test(String(t ?? ""));
-/** Whether a row's note speaks of its card (press YES, the card is up). */
-const ofCard = (t) => /\bcards?\b/i.test(String(t ?? "")) || /\bYES\b/.test(String(t ?? ""));
 
-/** The cards (asksNow) for row `m` of the open game. */
-function cardsOf(m) {
+/** The question ask of row `m` of the open game in state `state`, or null. */
+function questionOf(m, state = "open") {
   const game = session?.game ?? "";
-  return asksNow.filter((a) => a.row === `${game}/${m}`);
+  return questionsNow.find((a) => a.row === `${game}/${m}` && a.state === state) ?? null;
 }
 
-/** What a row asks the person now, or null: the question its agent said in
- * the talk (its newest turn, waiting on the person), its status line when
- * that asks, or its note when it is asking the person. A row whose note
- * talks of a card asks nothing: its card does. */
+/** What row `r` asks the person now, or null: its question ask, open. Its
+ * clip is the row's (LOOK AT IT), else the one the ask names. */
 function askOf(r) {
   if (!r.mechanic || r.status === "done") return null;
-  const g = clipsBy.find((x) => x.mechanic === r.mechanic);
-  const last = (g?.talk ?? []).at(-1);
-  if (last && last.by === "agent" && g.waiting_for === "player" && isQuestion(last.text)) {
-    const n = typeof last.show === "number" ? last.show : (last.clips ?? [])[0];
-    return { says: last.text, from: "talk", clip: typeof n === "number" ? { n, frame: typeof last.frame === "number" ? last.frame : 0 } : null };
-  }
-  if (g?.busy && isQuestion(g.busy)) return { says: g.busy, from: "busy", clip: null };
-  if (r.status !== "asking you") return null;
-  // A look to confirm never had a card: it asks in its own words, with
-  // LOOK AT IT, CONFIRM and the answer box (its note may say YES).
-  if (confirmable(r)) return { says: confirmSays(r), from: "confirm", clip: null };
-  // A row asking about its card asks nothing of its own: the card, while
-  // it is here, has YES and NO in YOUR TURN; once it is gone, gp serve's
-  // runner moves the row as the card went (landed: done; else next), and
-  // the page asks no open question meanwhile
-  // (trouble-rows-dont-ask-the-person-open-questions).
-  if (ofCard(r.note)) return null;
-  return { says: r.note || "Your agent asks you about this row.", from: "note", clip: null };
+  const a = questionOf(r.mechanic);
+  if (!a) return null;
+  const c = a.look?.clip;
+  const n = typeof c?.n === "number" && !c.mechanic ? c.n : null;
+  return { id: a.id, says: a.says, from: confirmable(r) ? "confirm" : "ask", clip: n === null ? null : { n, frame: typeof c.from === "number" ? c.from : 0 } };
 }
 
-/** What a look to confirm asks: its plain sentence, else "Watch PART beside
- * the original. ..." with PART the scoreboard line it came from (a
- * confirm-LINE row's from) or its name. */
-function confirmSays(r) {
-  if (r.plain) return r.plain;
-  const line = /^scoreboard line (.+), measured\b/.exec(String(r.from ?? ""))?.[1];
-  const part = line ?? (cardTitle(r.mechanic).replace(/^confirm\s+/i, "") || "it");
-  return `Watch ${part} beside the original. If it looks right, press CONFIRM; if not, say what is wrong.`;
+/** Puts question `a` off (LATER) or brings it back (`now`): the route the
+ * command gp mechanic queue GAME ROW --later / --ask-now is the twin of. */
+async function putOff(a, answer) {
+  try {
+    const r = await fetch(`/api/asks/${encodeURIComponent(a.id)}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ answer }),
+    });
+    const out = await r.json().catch(() => ({}));
+    if (!r.ok) { fault(`That didn't save: ${out.error ?? r.status}`, 8000); return; }
+    note(answer === "later" ? "Put off: it waits under LATER, below." : "Back in YOUR TURN.", 4000);
+  } catch (err) {
+    fault("The page's server didn't answer (it may be restarting): try again in a minute", 8000);
+    return;
+  }
+  turnDrawn = "";
+  await refreshAsks();
+}
+
+/** A LATER button on question `a`: it leaves YOUR TURN and waits, folded. */
+function laterButton(a) {
+  const b = el("button", "btn s turn-later-btn", "LATER");
+  b.type = "button";
+  b.title = "Not now: this question waits under LATER at the foot of YOUR TURN until you bring it back, or its row moves on";
+  b.addEventListener("click", (e) => { e.stopPropagation(); e.currentTarget.blur(); void putOff(a, "later"); });
+  return b;
 }
 
 /** What is typed in a words box not sent yet, by its row (and kind), kept
@@ -2764,7 +2777,8 @@ function drawYourTurn() {
     && (!game || (s.touches ?? []).includes(`row:${game}/${s.act.row}`)));
   const played = new Set(plays.map((s) => s.act.row));
   const asking = rows.filter((r) => !played.has(r.mechanic)).map((r) => [r, askOf(r)]).filter(([, q]) => q);
-  const key = JSON.stringify([plays.map((s) => [s.id, s.says]), asking.map(([r, q]) => [r.mechanic, q, r.clip ?? null]), asksShown, turnFocus]);
+  const later = questionsNow.filter((a) => a.state === "later" && a.row?.startsWith(`${game}/`));
+  const key = JSON.stringify([plays.map((s) => [s.id, s.says]), asking.map(([r, q]) => [r.mechanic, q, r.clip ?? null]), later.map((a) => [a.id, a.says]), asksShown, turnFocus]);
   if (key === turnDrawn) return;
   turnDrawn = key;
   list.textContent = "";
@@ -2802,7 +2816,27 @@ function drawYourTurn() {
       li.append(lookButton(r.mechanic, q.clip));
       clips = [q.clip.n];
     }
+    const a = questionOf(r.mechanic);
+    if (a) li.append(laterButton(a));
     li.append(answerBox(r.mechanic, clips, q.from === "confirm" ? { placeholder: "Not right? Say what is wrong" } : {}));
+    list.append(li);
+  }
+  // The questions put off, folded at the foot, each with ASK ME NOW.
+  if (later.length) {
+    const li = el("li", "turn-item turn-later");
+    const fold = el("details");
+    fold.append(el("summary", "", `LATER (${later.length})`));
+    for (const a of later) {
+      const row = el("div", "turn-later-row");
+      const m = String(a.row).split("/").slice(1).join("/");
+      const back = el("button", "btn s", "ASK ME NOW");
+      back.type = "button";
+      back.title = "Brings this question back to YOUR TURN";
+      back.addEventListener("click", (e) => { e.stopPropagation(); e.currentTarget.blur(); void putOff(a, "now"); });
+      row.append(el("span", "turn-row", cardTitle(m).toUpperCase()), shortText("turn-says", a.says), back);
+      fold.append(row);
+    }
+    li.append(fold);
     list.append(li);
   }
   $("turn-none").hidden = asksShown + plays.length + asking.length > 0;
