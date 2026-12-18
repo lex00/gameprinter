@@ -505,7 +505,8 @@ pub(crate) fn prepare(paths: &Paths, a: &Start, port: u16) -> Result<(Arc<Server
                     rb.follow(&s.paths);
                     super::live::refresh(&s.paths, &s.repo, &s.game, rb, &s.rom);
                     // The reports from play whose rows are done close.
-                    if let Err(e) = super::play_report::close_with_rows(&s.paths, &s.game, &rb.game) {
+                    if let Err(e) = super::play_report::close_with_rows(&s.paths, &s.game, &rb.game)
+                    {
                         eprintln!("gp mechanic: the done rows' reports couldn't be closed: {e:#}");
                     }
                     // The open gate cards' looks, so LOOK AT IT plays
@@ -4789,7 +4790,9 @@ fn post_clip(s: &Server, v: &Value) -> Result<Response> {
             rb.game.clone(),
         );
         crate::deep_thread::spawn(move || {
-            if let Err(e) = goal_of_handed_clip(&paths, &dir, &game, &session, &rom, n) {
+            if let Err(e) =
+                super::triage::goal_of_handed_clip(&paths, &dir, &game, &session, &rom, n)
+            {
                 eprintln!("clip {n}: its row's goal wasn't checked: {e:#}");
             }
         });
@@ -4797,43 +4800,6 @@ fn post_clip(s: &Server, v: &Value) -> Result<Response> {
     Ok(Response::json(
         &json!({"n": n, "again": again, "mechanic": session.mechanic()}),
     ))
-}
-
-/// Checks clip `n` the person handed off to `session`'s row against the
-/// row's goal (super::triage::clip_goal) and keeps the outcome on the clip
-/// (`goal` met or missed, `goal_test`). A clip that misses it is trouble:
-/// filed as the page's (crate::trouble::from_page), and the page marks the
-/// clip MISSED ITS GOAL. A row with no goal is left as it is.
-fn goal_of_handed_clip(
-    paths: &Paths,
-    game_dir: &std::path::Path,
-    game: &str,
-    session: &Session,
-    rom: &[u8],
-    n: u64,
-) -> Result<()> {
-    let row = session.mechanic().to_owned();
-    let (log, start) = clip_paths::full_log(&paths.home, &session.dir, n)?;
-    let log = gp_evidence::input_log::InputLog::parse(&log)
-        .map_err(|e| anyhow::anyhow!("clip {n}: {e}"))?;
-    let Some((met, test)) =
-        super::triage::clip_goal(paths, game_dir, game, &row, rom, &log.frames, start)?
-    else {
-        return Ok(());
-    };
-    session.set_clip_field(n, "goal", if met { "met" } else { "missed" }.into())?;
-    session.set_clip_field(n, "goal_test", test.clone().into())?;
-    if !met {
-        crate::trouble::from_page(
-            paths,
-            game,
-            &format!(
-                "Clip {n} handed off to {row} doesn't show what the row is after: its goal ({test}) never came to hold in the clip's frames"
-            ),
-            "on a clip the person handed off",
-        )?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -7495,7 +7461,10 @@ pub(crate) mod tests {
         assert!(v["lines"].is_array() && v["done_ms"].is_array(), "{v}");
         let (s, body) = get(&srv, "/api/scoreboard/nogame");
         assert_eq!(s, 404, "{body}");
-        assert!(body.contains("no game nogame in the games checkout"), "{body}");
+        assert!(
+            body.contains("no game nogame in the games checkout"),
+            "{body}"
+        );
         // Only the reads: a write to them is not this server's.
         let (s, _) = post(&srv, "/api/steps/s1/wrong", json!({"why": "x"}));
         assert_eq!(s, 404);

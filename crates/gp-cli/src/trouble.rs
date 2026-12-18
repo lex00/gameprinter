@@ -48,9 +48,9 @@ use gp_evidence::Paths;
 use serde_json::{Value, json};
 
 use crate::mechanic::propose::{MARK, slug};
-use crate::mechanic::session::{queue_file, read_queue, update_queue};
 #[cfg(test)]
 use crate::mechanic::session::write_queue;
+use crate::mechanic::session::{queue_file, read_queue, update_queue};
 
 /// Where a trouble was seen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

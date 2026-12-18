@@ -314,7 +314,11 @@ pub(crate) fn report_files(game_dir: &Path) -> Vec<PathBuf> {
     if let Ok(rd) = fs::read_dir(game_dir.join("themes")) {
         let mut themes: Vec<PathBuf> = rd
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("-src")))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with("-src"))
+            })
             .map(|p| p.join("reports"))
             .collect();
         themes.sort();
@@ -496,7 +500,11 @@ mod tests {
         assert_eq!(state(&b)["state"], "open");
         assert_eq!(state(&c)["state"], "open");
         // Done again: nothing more to close.
-        assert!(close_with_rows(&paths, "mosshop", d.path()).unwrap().is_empty());
+        assert!(
+            close_with_rows(&paths, "mosshop", d.path())
+                .unwrap()
+                .is_empty()
+        );
         // A row done and archived since is done too.
         assert_eq!(
             close_done(d.path(), &["report-old".into()], 7).unwrap(),

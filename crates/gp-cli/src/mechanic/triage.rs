@@ -257,6 +257,41 @@ pub(crate) fn clip_goal(
     Ok(Some((met, item.goal)))
 }
 
+/// Checks clip `n` the person handed off to `session`'s row against the
+/// row's goal ([`clip_goal`]) and keeps the outcome on the clip (`goal`
+/// met or missed, `goal_test`). A clip that misses it is trouble: filed as
+/// the page's (crate::trouble::from_page), and the page marks the clip
+/// MISSED ITS GOAL. A row with no goal is left as it is. Whether the clip
+/// met the goal; None for a row with none.
+pub(crate) fn goal_of_handed_clip(
+    paths: &Paths,
+    game_dir: &Path,
+    game: &str,
+    session: &Session,
+    rom: &[u8],
+    n: u64,
+) -> Result<Option<bool>> {
+    let row = session.mechanic().to_owned();
+    let (log, start) = full_log(&paths.home, &session.dir, n)?;
+    let log = InputLog::parse(&log).map_err(|e| anyhow::anyhow!("clip {n}: {e}"))?;
+    let Some((met, test)) = clip_goal(paths, game_dir, game, &row, rom, &log.frames, start)? else {
+        return Ok(None);
+    };
+    session.set_clip_field(n, "goal", if met { "met" } else { "missed" }.into())?;
+    session.set_clip_field(n, "goal_test", test.clone().into())?;
+    if !met {
+        crate::trouble::from_page(
+            paths,
+            game,
+            &format!(
+                "Clip {n} handed off to {row} doesn't show what the row is after: its goal ({test}) never came to hold in the clip's frames"
+            ),
+            "on a clip the person handed off",
+        )?;
+    }
+    Ok(Some(met))
+}
+
 fn one() -> usize {
     1
 }
@@ -1503,73 +1538,98 @@ mod tests {
         }
     }
 
-    /// A made-up NROM (no game's bytes) that strobes the pad and keeps
-    /// whether A is held at $10, over and over.
-    fn pad_rom() -> Vec<u8> {
+    /// A made-up 16KB NROM, no game's bytes: its NMI counts the frames
+    /// in RAM $10 (the main loop turns the NMI on and waits).
+    fn ticking_rom() -> Vec<u8> {
         let mut rom = b"NES\x1a\x01\x01\x00\x00".to_vec();
         rom.resize(16, 0);
         let mut prg = vec![0u8; 0x4000];
-        #[rustfmt::skip]
-        let code: &[u8] = &[
-            0xA9, 0x01, 0x8D, 0x16, 0x40, // C000 LDA #1; STA $4016
-            0xA9, 0x00, 0x8D, 0x16, 0x40, // C005 LDA #0; STA $4016
-            0xAD, 0x16, 0x40,             // C00A LDA $4016 (A)
-            0x29, 0x01,                   // C00D AND #1
-            0x85, 0x10,                   // C00F STA $10
-            0x4C, 0x00, 0xC0,             // C011 JMP $C000
-        ];
-        prg[..code.len()].copy_from_slice(code);
-        prg[0x3FFA..].copy_from_slice(&[0x00, 0xC0, 0x00, 0xC0, 0x00, 0xC0]);
+        // C000 SEI; C001 LDA #$80; STA $2000; JMP $C001; C009 INC $10; RTI
+        prg[..12].copy_from_slice(&[
+            0x78, 0xA9, 0x80, 0x8D, 0x00, 0x20, 0x4C, 0x01, 0xC0, 0xE6, 0x10, 0x40,
+        ]);
+        prg[0x3FFA..].copy_from_slice(&[0x09, 0xC0, 0x00, 0xC0, 0x00, 0xC0]);
         rom.extend(prg);
         rom.extend(vec![0u8; 0x2000]);
         rom
     }
 
-    /// GitHub issue 289 (issue 155's main path): a handed-off clip is
-    /// played against its row's goal, and one in which the goal never
-    /// comes to hold is a miss, with the goal in words; the same clip with
-    /// the press the goal waits for meets it.
+    /// GitHub issue 289 (#155's): a clip handed off to a row whose goal it
+    /// misses is marked missed and filed as trouble in the tools log; one
+    /// that meets it is marked met and files nothing. The goal, `tick >
+    /// 40`, holds from about frame 40 of the made-up ROM's play.
     #[test]
     fn a_handed_clip_that_misses_its_rows_goal_is_a_miss() {
         let d = tempfile::tempdir().unwrap();
-        let home = d.path().join("home");
-        let paths = Paths {
-            store: home.join("store"),
-            roms: home.join("roms"),
-            home,
-        };
-        let game_dir = d.path().join("moss-hop");
+        let paths = crate::test_paths(&d.path().join("home"));
+        let (game, row) = ("made-up-ticks", "tick-on");
+        let game_dir = d.path().join(game);
         fs::create_dir_all(&game_dir).unwrap();
         fs::write(
             game_dir.join("triage.toml"),
-            "[watch]\nheld = 0x10\n[[item]]\nrow = \"hop\"\ngoal = \"held == 1\"\n",
+            format!("[watch]\ntick = 0x10\n[[item]]\nrow = \"{row}\"\ngoal = \"tick > 40\"\n"),
         )
         .unwrap();
-        let rom = pad_rom();
-        let log = |press_from: Option<usize>| {
-            let mut s = String::from("gp-input-log 1\ncontrollers 1\n");
-            for i in 0..40 {
-                s.push_str(if press_from.is_some_and(|p| i >= p) {
-                    "P .......A\n"
-                } else {
-                    "P ........\n"
-                });
-            }
-            InputLog::parse(&s).unwrap().frames
-        };
-        let missed = clip_goal(&paths, &game_dir, "moss-hop", "hop", &rom, &log(None), 10).unwrap();
-        assert_eq!(missed, Some((false, "held == 1".to_owned())));
-        let met = clip_goal(
+        let rom = ticking_rom();
+        let board = Board::of_rom(&rom).unwrap();
+        let idle = |k: usize| vec![InputFrame::default(); k];
+        let short = save_clip(
             &paths,
-            &game_dir,
-            "moss-hop",
-            "hop",
-            &rom,
-            &log(Some(20)),
-            10,
+            game,
+            "ab",
+            &board,
+            row,
+            &[],
+            &idle(20),
+            "short",
+            "test",
         )
         .unwrap();
-        assert_eq!(met, Some((true, "held == 1".to_owned())));
+        let long = save_clip(
+            &paths,
+            game,
+            "ab",
+            &board,
+            row,
+            &[],
+            &idle(120),
+            "long",
+            "test",
+        )
+        .unwrap();
+        let s = Session::open(&paths, game, row).unwrap();
+        let trouble = || {
+            read_queue(&crate::trouble::tools_log_file(&paths).unwrap())
+                .into_iter()
+                .filter(|r| r["trouble"].is_object())
+                .collect::<Vec<_>>()
+        };
+        let field = |n: u64, k: &str| -> Value {
+            s.clips()
+                .unwrap()
+                .into_iter()
+                .find(|c| c["n"] == json!(n))
+                .unwrap()[k]
+                .clone()
+        };
+
+        let met = goal_of_handed_clip(&paths, &game_dir, game, &s, &rom, long).unwrap();
+        assert_eq!(met, Some(true));
+        assert_eq!(field(long, "goal"), "met");
+        assert_eq!(field(long, "goal_test"), "tick > 40");
+        assert!(trouble().is_empty(), "{:?}", trouble());
+
+        let met = goal_of_handed_clip(&paths, &game_dir, game, &s, &rom, short).unwrap();
+        assert_eq!(met, Some(false));
+        assert_eq!(field(short, "goal"), "missed");
+        let filed = trouble();
+        assert_eq!(filed.len(), 1, "{filed:?}");
+        let says = filed[0].to_string();
+        assert!(
+            says.contains(&format!("Clip {short} handed off to {row}"))
+                && says.contains("tick > 40"),
+            "{says}"
+        );
     }
 
     fn names() -> Names {
