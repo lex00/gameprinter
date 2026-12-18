@@ -988,13 +988,6 @@ mod tests {
         let _ = fs::remove_dir_all(&home);
     }
 
-    /// GitHub issue 85: an ended worker's tree and branch go some hours
-    /// after it ended, a few a pass, and the patch files at its top are
-    /// kept first. A tree stays while a worker is live on it, the runner
-    /// has its step, a card that waits names a file in it, a quest-log row
-    /// points into it, its branch holds a tools worker's commit main
-    /// doesn't, or it ended a minute ago. On 2026-12-01 three cards'
-    /// patches were lost with their trees.
     /// A tree of gameprinter whose branch holds a commit, in a checkout
     /// with no `main` ref: git can't say whether the commit is merged, so
     /// the sweep keeps the tree and its branch and names it (GitHub issue
@@ -1071,6 +1064,13 @@ mod tests {
         let _ = fs::remove_dir_all(&home);
     }
 
+    /// GitHub issue 85: an ended worker's tree and branch go some hours
+    /// after it ended, a few a pass, and the patch files at its top are
+    /// kept first. A tree stays while a worker is live on it, the runner
+    /// has its step, a card that waits names a file in it, a quest-log row
+    /// points into it, its branch holds a tools worker's commit main
+    /// doesn't, or it ended a minute ago. On 2026-12-01 three cards'
+    /// patches were lost with their trees.
     #[test]
     fn an_ended_workers_tree_is_removed_and_its_patches_kept() {
         if std::env::var_os("GP_TARGET_DIR").is_some_and(|v| !v.is_empty()) {

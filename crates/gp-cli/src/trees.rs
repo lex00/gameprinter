@@ -62,15 +62,31 @@ pub(crate) fn branches(repo: &Path) -> Vec<String> {
     .collect()
 }
 
-/// How many commits branch `branch` of checkout `repo` holds that main
-/// lacks; a commit main holds by another hash (a cherry-pick, a rebase)
-/// counts as merged (git cherry). Err with git's answer when git can't say
-/// (no `main` ref, a damaged repo): the caller keeps the branch then
-/// (GitHub issue 283, as crate::builds::unmerged_commits does for a tree).
-pub(crate) fn commits_main_lacks(repo: &Path, branch: &str) -> Result<usize, String> {
-    let out = git(repo, &["cherry", "main", branch])
-        .map_err(|e| e.lines().next().unwrap_or("").trim().to_owned())?;
-    Ok(out.lines().filter(|l| l.starts_with('+')).count())
+/// How many commits branch `branch` of checkout `repo` holds that neither
+/// main nor the home's in-progress branch (crate::in_progress, when the
+/// checkout has it) holds, as crate::builds::unmerged_commits counts a
+/// tree's; a commit one of them holds by another hash (a cherry-pick, a
+/// rebase) counts as merged (git cherry). Err with git's answer when git
+/// can't say (no `main` ref, a damaged repo): the caller keeps the branch
+/// then (GitHub issue 283).
+pub(crate) fn commits_main_lacks(home: &Path, repo: &Path, branch: &str) -> Result<usize, String> {
+    let lacks = |upstream: &str| -> Result<std::collections::BTreeSet<String>, String> {
+        let out = git(repo, &["cherry", upstream, branch])
+            .map_err(|e| e.lines().next().unwrap_or("").trim().to_owned())?;
+        Ok(out
+            .lines()
+            .filter_map(|l| l.strip_prefix("+ "))
+            .map(|c| c.trim().to_owned())
+            .collect())
+    };
+    let mut left = lacks("main")?;
+    if let Some(b) =
+        crate::in_progress::branch(home).filter(|b| crate::in_progress::has_branch(repo, b))
+    {
+        let theirs = lacks(&b)?;
+        left.retain(|c| theirs.contains(c));
+    }
+    Ok(left.len())
 }
 
 /// What [`prune_branches`] did: the branches deleted (or, dry, to be
@@ -109,7 +125,7 @@ pub(crate) fn prune_branches(home: &Path, repos: &[PathBuf], now: u64, dry_run: 
             if kept(&id) {
                 continue;
             }
-            match commits_main_lacks(repo, &branch_of(&id)) {
+            match commits_main_lacks(home, repo, &branch_of(&id)) {
                 Ok(0) => {}
                 Ok(n) => {
                     out.kept.push(json!({"repo": repo, "id": id,
@@ -166,12 +182,16 @@ pub(crate) fn words(p: &Pruned, dry_run: bool) -> Option<String> {
 /// cherry-pick, a rebase) counts as merged (git cherry). Nothing merges a
 /// tools worker's branch into main by itself since the tool gate went
 /// (issue 202): the person's session does, so health names each.
-pub(crate) fn unmerged(repo: &Path, at_work: impl Fn(&str) -> bool) -> Vec<(String, usize)> {
+pub(crate) fn unmerged(
+    home: &Path,
+    repo: &Path,
+    at_work: impl Fn(&str) -> bool,
+) -> Vec<(String, usize)> {
     branches(repo)
         .into_iter()
         .filter(|id| !at_work(id))
         .filter_map(|id| {
-            let n = commits_main_lacks(repo, &branch_of(&id)).ok()?;
+            let n = commits_main_lacks(home, repo, &branch_of(&id)).ok()?;
             (n > 0).then_some((id, n))
         })
         .collect()
@@ -455,7 +475,8 @@ mod tests {
         // aaaaaa is merged, bbbbbb's two commits are cherry-picked.
         git_t(&repo, &["merge", "-q", "--no-edit", &branch_of(ids[0])]);
         git_t(&repo, &["cherry-pick", "main..loop/sbbbbbbbbbbbb"]);
-        let got = unmerged(&repo, |id| id == ids[3]);
+        let home = t.path().join("home");
+        let got = unmerged(&home, &repo, |id| id == ids[3]);
         assert_eq!(got, vec![(ids[2].to_owned(), 3)]);
         let lines = unmerged_lines(&repo, &got);
         assert_eq!(lines.len(), 1);
@@ -472,6 +493,46 @@ mod tests {
         assert!(lines[0].contains("merge it into main"), "{}", lines[0]);
         assert!(lines[0].contains("or drop it"), "{}", lines[0]);
         // At rest, the fourth is named too.
-        assert_eq!(unmerged(&repo, |_| false).len(), 2);
+        assert_eq!(unmerged(&home, &repo, |_| false).len(), 2);
+    }
+
+    /// GitHub issue 283: a branch whose commits are all on the home's
+    /// in-progress branch counts as merged, as a tree's does
+    /// (crate::builds::unmerged_commits): it is not named, and with its
+    /// tree gone it is deleted. One with a commit neither holds stays.
+    #[test]
+    fn a_branch_merged_into_the_in_progress_branch_is_merged() {
+        let t = tempfile::tempdir().unwrap();
+        let (home, repo) = (t.path().join("home"), t.path().join("repo"));
+        fs::create_dir_all(&repo).unwrap();
+        git_t(&repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("a.txt"), "a\n").unwrap();
+        git_t(&repo, &["add", "."]);
+        git_t(&repo, &["commit", "-qm", "a"]);
+        let (merged, ahead) = ("s00000000ff01", "s00000000ff02");
+        for id in [merged, ahead] {
+            git_t(&repo, &["checkout", "-q", "-b", &branch_of(id), "main"]);
+            fs::write(repo.join(format!("{id}.txt")), "x\n").unwrap();
+            git_t(&repo, &["add", "."]);
+            git_t(&repo, &["commit", "-qm", id]);
+        }
+        git_t(&repo, &["checkout", "-q", "-b", "work", "main"]);
+        git_t(&repo, &["merge", "-q", "--no-edit", &branch_of(merged)]);
+        git_t(&repo, &["checkout", "-q", "main"]);
+        crate::in_progress::set(&home, "work").unwrap();
+        assert_eq!(commits_main_lacks(&home, &repo, &branch_of(merged)), Ok(0));
+        assert_eq!(
+            unmerged(&home, &repo, |_| false),
+            vec![(ahead.to_owned(), 1)]
+        );
+        let p = prune_branches(
+            &home,
+            std::slice::from_ref(&repo),
+            gp_mcp::asks::now_ms(),
+            false,
+        );
+        assert_eq!(p.gone.len(), 1, "{:?}", p.gone);
+        assert_eq!(p.gone[0]["id"], merged);
+        assert_eq!(branches(&repo), [ahead]);
     }
 }

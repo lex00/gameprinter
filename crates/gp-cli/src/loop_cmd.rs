@@ -2381,7 +2381,7 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
                 .iter()
                 .any(|w| w["step"]["id"] == json!(id) && gp_mcp::steps::holds(w))
         };
-        let left = crate::trees::unmerged(&tools, at_work);
+        let left = crate::trees::unmerged(home, &tools, at_work);
         for l in crate::trees::unmerged_lines(&tools, &left) {
             bad(&mut lines, &mut problems, l);
         }
