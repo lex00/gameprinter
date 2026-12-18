@@ -2548,6 +2548,23 @@ mod tests {
         run
     }
 
+    /// #276: the poses whose parts the editor counts ([`records`]) leave
+    /// out a record a newer gp wrote, refused by its format line (and said
+    /// on stderr by pose::read), never read as a pose with no layers.
+    #[test]
+    fn records_leave_out_a_pose_record_of_a_newer_format() {
+        let d = tempfile::tempdir().unwrap();
+        let run = yard_run(d.path());
+        let cells =
+            |run: &Path| -> Vec<String> { records(run).into_iter().map(|r| r.cell).collect() };
+        assert_eq!(cells(&run), ["R01", "R02", "C01", "S01"]);
+        let f = pose::record_path(&run, "R02");
+        let text = fs::read_to_string(&f).unwrap();
+        let (_, body) = text.split_once('\n').unwrap();
+        fs::write(&f, format!("format = \"gp-pose 9\"\n{body}")).unwrap();
+        assert_eq!(cells(&run), ["R01", "C01", "S01"]);
+    }
+
     /// Approves `cell` on a picture made with the prompt it composes now.
     fn approve_now(run: &Path, d: &Path, cell: &str) -> String {
         let words = prompt(run, cell, &sent()).unwrap().text;

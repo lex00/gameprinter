@@ -321,24 +321,35 @@ fn wanted(run: &Path, cell: &str) -> Wanted {
     w
 }
 
-/// The poses of a run with a record, in order of their names.
-fn cells_of(run: &Path) -> Vec<String> {
+/// The poses of a run with a record, in order of their names, and each
+/// record file refused for its format line (gp_theme::record_format: one a
+/// newer gp wrote), with why. A refused record is no pose of the list.
+fn cells_of(run: &Path) -> (Vec<String>, Vec<(PathBuf, String)>) {
+    let mut refused = Vec::new();
     let mut cells: Vec<String> = fs::read_dir(pose::real_dir(&run.join("poses")))
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
-        .filter_map(|e| {
-            gp_theme_records::picture::read_pose(&fs::read_to_string(e.path()).ok()?)
-                .ok()
-                .flatten()
-        })
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .filter_map(
+            |p| match gp_theme_records::picture::read_pose(&fs::read_to_string(&p).ok()?) {
+                Ok(r) => r,
+                Err(e) => {
+                    if e.starts_with("its format is") {
+                        refused.push((p, e));
+                    }
+                    None
+                }
+            },
+        )
         .map(|r| r.cell)
         .filter(|c| !c.is_empty())
         .collect();
     cells.sort();
     cells.dedup();
-    cells
+    refused.sort();
+    (cells, refused)
 }
 
 /// The cells of the run's sheets, by name.
@@ -817,7 +828,17 @@ pub(crate) fn check(plan: &Plan, draw: &Draw) -> Result<Vec<Line>> {
     {
         bail!("--write refused: {why}");
     }
-    let known = cells_of(&plan.records);
+    let (known, refused) = cells_of(&plan.records);
+    for (f, why) in &refused {
+        let named = plan.cells.iter().any(|c| {
+            f.file_stem()
+                .is_some_and(|s| s.to_string_lossy() == pose::safe(c))
+        });
+        if named {
+            bail!("{}: {why}", f.display());
+        }
+        eprintln!("{}: not checked: {why}", f.display());
+    }
     for c in &plan.cells {
         if !known.contains(c) {
             bail!(
@@ -1256,6 +1277,29 @@ mod tests {
         assert_eq!(text.lines().count(), 2, "{text}");
         assert!(text.starts_with("{\"sha256\":\n{"), "{text}");
         assert_eq!(read_made(&run, "R01"), [m]);
+    }
+
+    /// #276: a pose record a newer gp wrote is no pose of the check, and
+    /// named, it is refused by its format line.
+    #[test]
+    fn a_pose_record_of_a_newer_format_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let run = pose::run_dir(&d.path().join("home"), "mosshop", "chalk");
+        run_of_two(&run);
+        let f = pose::record_path(&run, "R02");
+        let text = fs::read_to_string(&f).unwrap();
+        let (_, body) = text.split_once('\n').unwrap();
+        fs::write(&f, format!("format = \"gp-pose 9\"\n{body}")).unwrap();
+        let (known, refused) = cells_of(&run);
+        assert_eq!(known, ["R01"]);
+        assert_eq!(refused.len(), 1);
+        assert!(refused[0].1.contains("\"gp-pose 9\""), "{refused:?}");
+        let lines = check(&plan(&run, &run, false), &stand_in).unwrap();
+        assert!(lines.iter().all(|l| l.cell == "R01"), "{lines:?}");
+        let mut named = plan(&run, &run, false);
+        named.cells = vec!["R02".into()];
+        let e = check(&named, &stand_in).unwrap_err().to_string();
+        assert!(e.contains("\"gp-pose 9\""), "{e}");
     }
 
     #[test]

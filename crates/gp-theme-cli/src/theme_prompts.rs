@@ -128,6 +128,22 @@ fn named<'a>(groups: &'a [(String, Vec<String>)], cell: &str) -> Option<&'a str>
         .map(|(n, _)| n.as_str())
 }
 
+/// A pose's record, None when it has none; a record whose format line
+/// this gp does not read (gp_theme::record_format: a newer gp wrote it) is
+/// refused by name, so the migration never reads it as no record and
+/// writes over it.
+fn record_of(run: &Path, cell: &str) -> Result<Option<pose::Record>> {
+    let f = pose::record_path(run, cell);
+    let Ok(text) = fs::read_to_string(&f) else {
+        return Ok(None);
+    };
+    match gp_theme_records::picture::read_pose(&text) {
+        Ok(r) => Ok(r),
+        Err(e) if e.starts_with("its format is") => bail!("{}: {e}", f.display()),
+        Err(_) => Ok(None),
+    }
+}
+
 /// The poses of a run as the migration reads them: each cell of its sheets
 /// that has a prompt (its record's, else its last call's), with the
 /// references its call sends and its character and scene.
@@ -165,7 +181,7 @@ pub fn poses_in(run: &Path, a: &PlanArgs) -> Result<Vec<layers::PoseIn>> {
     let mut out = Vec::new();
     for c in &cells {
         let cell = text(c, "cell");
-        let rec = pose::read(run, &cell);
+        let rec = record_of(run, &cell)?;
         let prompt = rec
             .as_ref()
             .map(|r| r.prompt.clone())
@@ -508,6 +524,33 @@ mod tests {
             store: home.join("store"),
             roms: home.join("roms"),
         }
+    }
+
+    /// #276: a pose record a newer gp wrote is refused by its format
+    /// line: neither the plan nor the migration reads it as no record.
+    #[test]
+    fn a_pose_record_of_a_newer_format_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let run = hilltop(d.path());
+        let p = paths(d.path());
+        let f = pose::record_path(&run, "R02");
+        let text = fs::read_to_string(&f).unwrap();
+        let (_, body) = text.split_once('\n').unwrap();
+        let newer = format!("format = \"gp-pose 9\"\n{body}");
+        fs::write(&f, &newer).unwrap();
+        let migrate = PromptsCmd::Migrate {
+            plan: args(&[]),
+            replace: false,
+        };
+        for cmd in [PromptsCmd::Plan(args(&[])), migrate] {
+            let Err(e) = super::run(&cmd, &p) else {
+                panic!("a newer record was read");
+            };
+            let e = e.to_string();
+            assert!(e.contains("\"gp-pose 9\""), "{e}");
+        }
+        assert_eq!(fs::read_to_string(&f).unwrap(), newer);
+        assert!(!run.join("prompts").exists());
     }
 
     /// GitHub issue 95, landing 4: the plan writes nothing, and the

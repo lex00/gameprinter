@@ -32,16 +32,26 @@ pub(crate) fn step_row(home: &Path, step: &str) -> Option<(String, String)> {
     Some((g.to_owned(), r.to_owned()))
 }
 
-/// Game `game`'s quest log in `home`; empty when there's none.
-fn rows(home: &Path, game: &str) -> Vec<Value> {
+/// Game `game`'s quest log in `home`; empty when there's none. Each row's
+/// format line (gp-row N, gp_theme::record_format; none is version 1) is
+/// checked and taken out: a row this gp does not read refuses the log, by
+/// name, as the quest log's own reader does (gp-cli's
+/// mechanic::session::try_read_queue).
+fn rows(home: &Path, game: &str) -> Result<Vec<Value>, String> {
     if !crate::asks::game_ok(game) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let f = home.join("mechanics").join(game).join("queue.json");
-    std::fs::read(f)
+    let mut rows: Vec<Value> = std::fs::read(&f)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    for r in &mut rows {
+        let row = r["mechanic"].as_str().unwrap_or_default().to_owned();
+        gp_theme::record_format::take(gp_theme::record_format::Kind::Row, r)
+            .map_err(|e| format!("{} row {row}: {e}", f.display()))?;
+    }
+    Ok(rows)
 }
 
 /// Whether file `file` (a path from the top of the games checkout) is under
@@ -61,6 +71,13 @@ fn is_under(file: &str, under: &str, game: &str) -> bool {
 /// is marked iterating, or a file is under a folder an iterating row of
 /// `game` names as its working copy (`iterating_on`).
 pub fn holds(home: &Path, game: &str, step: Option<&str>, files: &[String]) -> Option<String> {
+    // A quest log this gp can't read holds the landing: one of its rows
+    // may be iterating.
+    let refused = |e: String| {
+        format!(
+            "the quest log can't be read ({e}), so whether a row is iterating isn't known: nothing lands until a gp that reads it runs"
+        )
+    };
     let what = |g: &str, r: &Value| {
         let row = r["mechanic"].as_str().unwrap_or("?");
         let why = r["iterating"]
@@ -77,15 +94,24 @@ pub fn holds(home: &Path, game: &str, step: Option<&str>, files: &[String]) -> O
             "row {g}/{row} is marked iterating{why}. The person is still trying it, and nothing of it lands until they press LAND IT on the row (it then goes to next, to land as one commit). Leave the work where it is, say on the row what is ready (gp mechanic say), and park it: gp mechanic queue {g} {row} --status \"in line\" --parked \"iterating, waits for the person's LAND IT\" --blocker iterating"
         )
     };
-    if let Some((g, r)) = step.and_then(|s| step_row(home, s))
-        && let Some(row) = rows(home, &g)
+    if let Some((g, r)) = step.and_then(|s| step_row(home, s)) {
+        let of_step = match rows(home, &g) {
+            Ok(rows) => rows,
+            Err(e) => return Some(refused(e)),
+        };
+        if let Some(row) = of_step
             .into_iter()
             .find(|x| x["mechanic"].as_str() == Some(&r))
-        && row["iterating"].is_string()
-    {
-        return Some(what(&g, &row));
+            && row["iterating"].is_string()
+        {
+            return Some(what(&g, &row));
+        }
     }
-    rows(home, game).into_iter().find_map(|row| {
+    let rows = match rows(home, game) {
+        Ok(rows) => rows,
+        Err(e) => return Some(refused(e)),
+    };
+    rows.into_iter().find_map(|row| {
         let on = row["iterating_on"].as_array()?;
         row["iterating"].as_str()?;
         let hit = files.iter().find(|f| {
@@ -138,6 +164,22 @@ mod tests {
         assert!(why.contains("LAND IT"), "{why}");
         // Another step's row: it lands.
         assert!(holds(h, "rooftop", Some("s000000000002"), &files).is_none());
+        // A row with its format line reads as before.
+        let t = home_with(json!([{"format": "gp-row 1", "mechanic": "tip-money",
+            "status": "next", "iterating": "trying it"}]));
+        assert!(holds(t.path(), "rooftop", Some("s000000000001"), &files).is_some());
+        let t =
+            home_with(json!([{"format": "gp-row 1", "mechanic": "tip-money", "status": "next"}]));
+        assert!(holds(t.path(), "rooftop", Some("s000000000001"), &files).is_none());
+        // A row a newer gp wrote is refused by name, and holds the landing
+        // (#276): it is never read as a row that isn't iterating.
+        let t =
+            home_with(json!([{"format": "gp-row 2", "mechanic": "tip-money", "status": "next"}]));
+        for step in [Some("s000000000001"), None] {
+            let why = holds(t.path(), "rooftop", step, &files).expect("held");
+            assert!(why.contains("\"gp-row 2\""), "{why}");
+            assert!(why.contains("nothing lands"), "{why}");
+        }
         // The mark taken off (LAND IT): it lands.
         let t = home_with(json!([{"mechanic": "tip-money", "status": "next"}]));
         assert!(holds(t.path(), "rooftop", Some("s000000000001"), &files).is_none());

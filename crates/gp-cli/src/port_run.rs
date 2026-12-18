@@ -137,12 +137,20 @@ const AT_WORK: &[&str] = &["next", "agent working", "asking you"];
 
 /// Whether game `game`'s port is still at work: a row of the game's own
 /// (not a tools row) the loop is on ([`AT_WORK`]), or a live worker on the
-/// game.
+/// game. A quest log this gp can't read (a row a newer gp wrote, refused
+/// by its format line) keeps the run on, and is said: it is never read as
+/// a log with no row open.
 pub(crate) fn at_work(home: &Path, game: &str, workers: &[Value]) -> bool {
     let f = home.join("mechanics").join(game).join("queue.json");
-    let open = crate::mechanic::session::read_queue(&f).iter().any(|r| {
-        r["repo"] != json!("tools") && AT_WORK.contains(&r["status"].as_str().unwrap_or(""))
-    });
+    let open = match crate::mechanic::session::try_read_queue(&f) {
+        Ok(rows) => rows.iter().any(|r| {
+            r["repo"] != json!("tools") && AT_WORK.contains(&r["status"].as_str().unwrap_or(""))
+        }),
+        Err(e) => {
+            eprintln!("{e:#}");
+            true
+        }
+    };
     open || workers
         .iter()
         .filter(|w| gp_mcp::steps::holds(w))
@@ -266,6 +274,14 @@ mod tests {
         assert!(at_work(home, "hilltop", &[]));
         // A row parked in line, waiting on the person, holds no run.
         fs::write(q.join("queue.json"), rows("in line").to_string()).unwrap();
+        assert!(!at_work(home, "hilltop", &[]));
+        // A row a newer gp wrote is refused by its format line, and keeps
+        // the run on: the log is not read as one with no row open (#276).
+        let newer = json!([{"format": "gp-row 9", "mechanic": "a", "status": "done"}]);
+        fs::write(q.join("queue.json"), newer.to_string()).unwrap();
+        assert!(at_work(home, "hilltop", &[]));
+        let lined = json!([{"format": "gp-row 1", "mechanic": "a", "status": "done"}]);
+        fs::write(q.join("queue.json"), lined.to_string()).unwrap();
         assert!(!at_work(home, "hilltop", &[]));
         let working = json!({"state": "working", "pid": std::process::id(), "step": {"touches": ["row:hilltop/a", "game:hilltop"]}});
         fs::write(q.join("queue.json"), rows("done").to_string()).unwrap();

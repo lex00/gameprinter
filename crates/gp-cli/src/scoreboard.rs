@@ -1535,7 +1535,12 @@ pub(crate) fn close_rows(home: &Path, games: &Path, game: &str) -> Vec<String> {
     }
     Ok(changed)
     })
-    .unwrap_or_default()
+    .unwrap_or_else(|e| {
+        // A quest log this gp can't read (a row a newer gp wrote) is
+        // left as it is, and said.
+        eprintln!("{e:#}");
+        Vec::new()
+    })
 }
 
 /// How much of a line's frames its background and its sprites each match
@@ -1653,7 +1658,12 @@ pub(crate) fn ask_looks(home: &Path, games: &Path, game: &str) -> Vec<String> {
     }
     Ok(added)
     })
-    .unwrap_or_default()
+    .unwrap_or_else(|e| {
+        // A quest log this gp can't read (a row a newer gp wrote) is
+        // left as it is, and said.
+        eprintln!("{e:#}");
+        Vec::new()
+    })
 }
 
 #[cfg(test)]
@@ -1974,6 +1984,14 @@ level = "field"
         assert!(ask_looks(h, d.path(), "hop").is_empty(), "saved");
         saved(150);
         assert_eq!(ask_looks(h, d.path(), "hop"), vec!["confirm-level-1"]);
+        // A quest log with a row a newer gp wrote is refused by its format
+        // line: neither ask_looks nor close_rows reads or writes it (#276).
+        saved(150);
+        let newer = r#"[{"format": "gp-row 9", "mechanic": "confirm-title", "status": "next"}]"#;
+        put(&f, newer);
+        assert!(ask_looks(h, d.path(), "hop").is_empty(), "newer");
+        assert!(close_rows(h, d.path(), "hop").is_empty(), "newer");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), newer);
         assert_eq!(
             confirm_row("The first bonus round"),
             "confirm-first-bonus-round"
