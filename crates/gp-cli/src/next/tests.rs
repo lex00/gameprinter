@@ -957,8 +957,8 @@ fn every_steps_command_line_has_an_mcp_call_gp_run_takes_unchanged() {
         "gp progress --template g --run g --measure",
         "gp model blind DIR --rom ROM, then the player's fields into games/g/mapping.toml",
         "gp corpus import g --write",
-        "gp agent brief --run g --clip g.walk.001, then the fix made in a worktree of the games repo and scored with gp model gate g --patch FILE --dry-run; a commit there lands it, pushed to main",
-        "the fix made in a worktree of the games repo and scored with gp model gate g --patch FILE --dry-run; a commit there lands it, pushed to main",
+        "gp agent brief --run g --clip g.walk.001, then the fix committed in a worktree of the games repo and held there by gp clip check g --since main; the commit lands it, pushed to main",
+        "the fix committed in a worktree of the games repo and held there by gp clip check g --since main; the commit lands it, pushed to main",
         "gp progress --next --template GAME",
         // A copy's journey (crate::journeys).
         "the theme-generation skill: gp theme kit g, gp theme look sheet g, gp theme look where g, gp theme sheet g, gp theme generate, gp theme look cut, gp theme fit g, then gp theme look check DIR --game g",

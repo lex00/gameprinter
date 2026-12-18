@@ -1420,8 +1420,8 @@ pub(crate) fn answer(f: &Facts) -> Answer {
                     )
                     .page("REFINE")
                     .cli(match &s.first_wrong_clip {
-                        Some(c) => format!("gp agent brief --run {g} --clip {c}, then the fix committed in a worktree of the games repo and held by gp clip check {g} --since main there; the commit lands it, pushed to main"),
-                        None => format!("the fix committed in a worktree of the games repo and held by gp clip check {g} --since main there; the commit lands it, pushed to main"),
+                        Some(c) => format!("gp agent brief --run {g} --clip {c}, then the fix committed in a worktree of the games repo and held there by gp clip check {g} --since main; the commit lands it, pushed to main"),
+                        None => format!("the fix committed in a worktree of the games repo and held there by gp clip check {g} --since main; the commit lands it, pushed to main"),
                     }),
                 );
             }
