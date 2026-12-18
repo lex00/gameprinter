@@ -727,8 +727,10 @@ fn an_agent_lists_and_runs_any_command() {
         "{v}"
     );
 
-    // A paid command runs at once, its dry run and the call itself, with
-    // no card and no yes (and gp refuses the game that isn't there).
+    // A paid command's dry run runs at once; the call itself asks the
+    // person first (decision 12 of #170). With no page open and no forms,
+    // it runs on confirmed_by_person (and gp refuses the game that isn't
+    // there).
     let (v, err) = c.call(
         "gp_run",
         json!({"command": "theme generate", "args": {"game": "nosuch", "style": "plain", "dry-run": true}}),
@@ -737,15 +739,31 @@ fn an_agent_lists_and_runs_any_command() {
     assert_eq!(v["exit"], 2, "{v}");
     assert!(err, "exit 2 is a command that couldn't run");
     assert!(v["stderr"].as_str().unwrap().contains("nosuch"), "{v}");
-    let (v, err) = c.call(
-        "gp_run",
-        json!({"command": "theme generate", "args": {"game": "nosuch", "style": "plain"}}),
+    let paid = json!({"command": "theme generate", "args": {"game": "nosuch", "style": "plain"}});
+    let (v, err) = c.call("gp_run", paid.clone());
+    assert!(err, "{v}");
+    assert_eq!(v["needs"], "spends", "{v}");
+    assert!(v["ask_id"].is_string(), "{v}");
+    assert!(v.get("exit").is_none(), "nothing ran: {v}");
+    let why = v["refused"].as_str().unwrap();
+    assert!(
+        why.contains("paid call") && why.contains("confirmed_by_person"),
+        "{why}"
     );
+    let mut said_yes = paid.clone();
+    said_yes["confirmed_by_person"] = json!(true);
+    let (v, err) = c.call("gp_run", said_yes);
     assert!(err, "{v}");
     assert!(v.get("refused").is_none(), "{v}");
-    assert!(v.get("ask_id").is_none(), "{v}");
     assert_eq!(v["exit"], 2, "{v}");
     assert!(v["stderr"].as_str().unwrap().contains("nosuch"), "{v}");
+    // Any other write runs at once, with no yes.
+    let (v, _) = c.call(
+        "gp_run",
+        json!({"command": "corpus import", "args": {"game": "nosuch", "write": true}}),
+    );
+    assert!(v.get("refused").is_none(), "{v}");
+    assert!(v.get("ask_id").is_none(), "{v}");
 
     // A server is refused, and a wrong flag names the nearest.
     let (v, err) = c.call("gp_run", json!({"command": "serve"}));
@@ -762,11 +780,11 @@ fn an_agent_lists_and_runs_any_command() {
     finish(c);
 }
 
-/// A client that shows forms is shown none for a paid call: gp_run runs it
-/// at once, with no card, no ask and no yes, each time it is called
-/// (trouble-github-s-check-of-gameprinter-fails-on-f0bfff).
+/// A client that shows forms is asked the person's yes to a paid call in
+/// one, with no page open (decision 12 of #170): a no runs nothing, and a
+/// yes runs that call once.
 #[test]
-fn a_paid_call_asks_no_form() {
+fn a_paid_call_asks_the_person_in_a_form() {
     let d = tempfile::tempdir().unwrap();
     let (home, work, games) = (
         d.path().join("home"),
@@ -777,20 +795,26 @@ fn a_paid_call_asks_no_form() {
     let mut cmd = gp(&home);
     cmd.env("GP_GAMES_DIR", &games);
     let mut c = connect_caps(cmd, &work, json!({"elicitation": {"form": {}}}));
-    let call = json!({"command": "theme generate", "args": {"game": "nosuch", "style": "plain"}});
 
-    // A no the client would send if a form came: none comes, and the call
-    // runs both times (gp refuses the game that isn't there).
+    // A no: the call is refused and nothing runs.
     c.answer = Some(json!({"action": "decline"}));
-    for _ in 0..2 {
-        let (v, err) = c.call("gp_run", call.clone());
-        assert!(err, "exit 2 is a command that couldn't run: {v}");
-        assert!(v.get("refused").is_none(), "{v}");
-        assert!(v.get("ask_id").is_none(), "{v}");
-        assert_eq!(v["exit"], 2, "{v}");
-        assert!(v["stderr"].as_str().unwrap().contains("nosuch"), "{v}");
-    }
-    assert!(c.forms.is_empty(), "{:?}", c.forms);
+    let call = json!({"command": "theme generate", "args": {"game": "nosuch", "style": "plain"}});
+    let (v, err) = c.call("gp_run", call);
+    assert!(err, "{v}");
+    assert!(v["refused"].is_string(), "{v}");
+    assert!(v.get("exit").is_none(), "nothing ran: {v}");
+    assert_eq!(c.forms.len(), 1, "{:?}", c.forms);
+
+    // A yes to another call: it runs (gp refuses the game that isn't
+    // there).
+    c.answer = Some(json!({"action": "accept", "content": {"yes": true}}));
+    let call = json!({"command": "theme generate", "args": {"game": "nosuch", "style": "clay"}});
+    let (v, err) = c.call("gp_run", call);
+    assert!(err, "exit 2 is a command that couldn't run: {v}");
+    assert!(v.get("refused").is_none(), "{v}");
+    assert_eq!(v["exit"], 2, "{v}");
+    assert!(v["yes"].is_string(), "{v}");
+    assert_eq!(c.forms.len(), 2, "{:?}", c.forms);
     finish(c);
 }
 

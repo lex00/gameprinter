@@ -13,6 +13,7 @@ The rules hold at every step:
 
 - Never copy or trace the original's layout. Don't draw over its picture or lay a stage out from a guide made from the ROM. Design on a blank grid from the kit's rules and numbers.
 - Never write ROM data into a repo. A stage is your own numbers.
+- A commit lands a change (AGENTS.md): change a game through gp's tools or in a worktree of the games repo, commit it there and push it to main; change gameprinter with a commit, run the tests of the code it touches, publish the build with gp self publish and push it to main.
 - Keep to what the kit's code rules fix, or the stage runs only on the model, not on the game's engine.
 
 ## 1. Read the kit

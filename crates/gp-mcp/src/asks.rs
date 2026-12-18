@@ -1984,12 +1984,12 @@ pub fn says(n: &New) -> String {
         _ => {
             let about = brief(n.about);
             let lead = match n.needs {
-                Ask::Publish => "Publish or land something others get",
-                Ask::Spend => "Spend money",
-                Ask::Download => "Download a lot",
-                Ask::Replace => "Change or remove what is already in your games",
-                Ask::Script => "Run scripts kept in a theme's source folder on your machine",
-                Ask::Decide => "Write down a decision as yours",
+                Ask::Publish => match crate::policy::public_address(n.values) {
+                    Some(at) => format!("Make something public, at {at}"),
+                    None => "Make something public".to_owned(),
+                },
+                Ask::Spend => "Spend money on a paid call".to_owned(),
+                Ask::Replace => "Change or remove what is already in your games".to_owned(),
             };
             if about.is_empty() {
                 format!("{lead}.")
@@ -2805,7 +2805,7 @@ mod tests {
         let keep = |values: &[(String, String)]| {
             says(&New {
                 command: "theme element keep",
-                needs: Ask::Decide,
+                needs: Ask::Replace,
                 ..new(&[], values)
             })
         };
@@ -2833,7 +2833,7 @@ mod tests {
             let argv: Vec<String> = argv.iter().map(|x| (*x).to_owned()).collect();
             says(&New {
                 command: "theme pose keep",
-                needs: Ask::Decide,
+                needs: Ask::Replace,
                 ..new(&argv, values)
             })
         };
@@ -2862,7 +2862,7 @@ mod tests {
             let argv: Vec<String> = argv.iter().map(|x| (*x).to_owned()).collect();
             says(&New {
                 command: "theme pose approve",
-                needs: Ask::Decide,
+                needs: Ask::Replace,
                 ..new(&argv, values)
             })
         };
@@ -2891,7 +2891,7 @@ mod tests {
             let argv: Vec<String> = argv.iter().map(|x| (*x).to_owned()).collect();
             says(&New {
                 command: "theme pose unapprove",
-                needs: Ask::Decide,
+                needs: Ask::Replace,
                 ..new(&argv, values)
             })
         };
@@ -2920,7 +2920,7 @@ mod tests {
         assert_eq!(
             says(&New {
                 command: "theme pending say",
-                needs: Ask::Decide,
+                needs: Ask::Replace,
                 ..new(
                     &argv,
                     &s(&[

@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use schemars::JsonSchema;
@@ -483,6 +483,30 @@ fn overview(tree: &Tree) -> Value {
     })
 }
 
+/// gp_run's description: what it does, and its rules in the words
+/// [`policy::guard_words`] makes from the policy table, so the description
+/// says no more than [`policy::decide`] does.
+pub fn run_description() -> &'static str {
+    static D: LazyLock<String> = LazyLock::new(|| {
+        format!(
+            "Run one gp command by its words (command: corpus score) with its arguments and flags by name in args, as gp_commands gives them; a switch takes true, a repeated one a list. The arguments are checked against the command before anything runs, and a wrong name is refused with the nearest ones. It runs this same gp with --json in the games checkout, with the person's home and ROM folder, and returns its exit code (0 done, 1 a check that failed, 2 couldn't run), its output (as JSON when it is JSON) and its errors. Long output is cut in the middle (its start in stdout, its end, where the result usually is, in stdout_end, and a JSON object's small values whole in json_small), with a note of how much and the file holding all of it. A command stops at its time limit (timeout_s, at most 3600; left out, 300, or longer for a command known to run long, such as 1800 for corpus score and model refine: gp_commands shows a command's as timeout_s), and a reply that timed out says so in timed_out, with how to ask for longer. Rules: a command that reads, or writes the person's games, copies or home, runs at once. {} Servers and commands that run until stopped are refused, with what to use instead.",
+            policy::guard_words()
+        )
+    });
+    D.as_str()
+}
+
+/// gp_commands' description, with the guard's words from the policy table.
+pub fn commands_description() -> &'static str {
+    static D: LazyLock<String> = LazyLock::new(|| {
+        format!(
+            "Every command of the gp this server runs, read from gp's own command tree, so the list is always current. With no arguments: the groups of commands with what each is for, how many commands each holds, its road (journey first; developer and off-target tools last and marked, so don't steer the person to them), and the rules gp_run applies. With path set to a group (corpus) it lists that group's commands with their rules; with a command (corpus score) it gives the command's whole help, its rule in words, and the JSON Schema of the args gp_run takes for it. find searches the commands' help for words. The named tools are the short road for common steps; use this to reach everything else. The rules: {}",
+            policy::guard_words()
+        )
+    });
+    D.as_str()
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunArgs {
@@ -494,10 +518,10 @@ pub struct RunArgs {
     #[serde(default)]
     pub args: Map<String, Value>,
     /// Set this only after the person said yes, in this conversation, to
-    /// this exact action (publishing, landing, spending, a big download).
-    /// Never set it on your own judgment. While the person's page is open
-    /// (gp serve runs for this home) it isn't enough: their YES on the
-    /// page's card is, and this call runs only once they pressed it.
+    /// this exact paid call or publish, with its cost or its public
+    /// address. Never set it on your own judgment. While the person's page
+    /// is open (gp serve runs for this home) it isn't enough: their YES on
+    /// the page's card is, and this call runs only once they pressed it.
     #[serde(default)]
     pub confirmed_by_person: bool,
     /// The ask a refusal gave (ask_id), when calling again after the
@@ -507,7 +531,7 @@ pub struct RunArgs {
     pub ask_id: Option<String>,
     /// The id of the loop's step this call is (an open step from next or
     /// gp loop steps, `s` and 12 hex digits). When the home's loop.toml has
-    /// steps_required on, a call that writes, lands or publishes runs only
+    /// steps_required on, a call that writes, spends or publishes runs only
     /// citing an open step whose commands include its command; reads never
     /// need one. A worker the runner started cites its own step unasked.
     #[serde(default)]
@@ -1027,11 +1051,16 @@ fn the_yes(
     // card shows it and a yes holds only while the plan is the same.
     let plan = match ask {
         policy::Ask::Replace => plan_of(config, c, path, &built.argv),
-        // The scripts a call would run, so the card names each by path
-        // and sha256 and a yes holds only while they are those bytes.
-        policy::Ask::Script => scripts_plan(config, c, path, &built.argv),
         _ => None,
     };
+    // The question carries the cost of a paid call and where a publish
+    // goes public (decision 12 of #170).
+    let cost = (ask == policy::Ask::Spend && c.args.iter().any(|d| d.name == "dry-run"))
+        .then(|| dry_run_cost(config, c, path, &built.argv))
+        .flatten();
+    let address = (ask == policy::Ask::Publish)
+        .then(|| policy::public_address(&built.values))
+        .flatten();
     let refusal = |words: String, ask_v: Option<&Value>| {
         let mut v = json!({
             "refused": words,
@@ -1041,6 +1070,12 @@ fn the_yes(
         });
         if let Some(p) = &plan {
             v["plan"] = p["says"].clone();
+        }
+        if let Some(c) = &cost {
+            v["cost"] = json!(c);
+        }
+        if let Some(a) = &address {
+            v["public_address"] = json!(a);
         }
         if let Some(x) = ask_v {
             v["ask_id"] = x["id"].clone();
@@ -1123,27 +1158,7 @@ fn the_yes(
             Ok((ON_YOUR_WORD.to_owned(), None))
         }
         found => {
-            // A landing's card names the clip that shows it.
-            if path == "model gate"
-                && let Some(why) =
-                    asks::gate_card_refused(&built.values, |n| built.given.contains(n))
-            {
-                return Err(refusal(format!("gp {path}: {why}."), None));
-            }
-            // And its LOOK AT IT plays: the clip on the game's board, its
-            // frames inside it, the model as the patch leaves it built.
-            if path == "model gate"
-                && !["dry-run", "import", "score-only"]
-                    .iter()
-                    .any(|n| built.given.contains(*n))
-                && let Some(why) = card_look_refused(config, &built.argv, a.step.as_deref())
-            {
-                return Err(refusal(format!("gp {path}: {why}."), None));
-            }
             let other = matches!(found, asks::Found::Other(_));
-            let cost = (ask == policy::Ask::Spend && c.args.iter().any(|d| d.name == "dry-run"))
-                .then(|| dry_run_cost(config, c, path, &built.argv))
-                .flatten();
             let made = asks::make(
                 home,
                 &asks::New {
@@ -1152,7 +1167,7 @@ fn the_yes(
                     values: &built.values,
                     about: &c.about,
                     needs: ask,
-                    cost,
+                    cost: cost.clone(),
                     plan: plan.clone(),
                     held: None,
                     step: a.step.as_deref(),
@@ -1185,83 +1200,6 @@ fn the_yes(
             }
         }
     }
-}
-
-/// The longest a card's look check runs: it may build the game's module.
-const CARD_CHECK_LIMIT: Duration = Duration::from_secs(900);
-
-/// A model gate call's words for `gp model gate --card-check`: the switch
-/// first, and a bare clip number (a clip of the step's row) given as
-/// ROW/N when the step's row is known (`row`).
-pub fn card_check_words(argv: &[String], row: Option<&str>) -> Vec<String> {
-    let mut words = vec!["--card-check".to_owned()];
-    let mut it = argv.iter().filter(|x| *x != "--yes").peekable();
-    while let Some(w) = it.next() {
-        words.push(w.clone());
-        if w == "--clip"
-            && let Some(v) = it.next()
-        {
-            match row {
-                Some(r) if v.trim().parse::<u64>().is_ok() => {
-                    words.push(format!("{r}/{}", v.trim()));
-                }
-                _ => words.push(v.clone()),
-            }
-        }
-    }
-    words
-}
-
-/// Why a model gate card can't be shown because its LOOK AT IT wouldn't
-/// play, from `gp model gate --card-check` (on 2026-11-25 three of four
-/// cards of one game named clips the page refused and one frames past its
-/// clip's end); None when it would.
-fn card_look_refused(config: &Config, argv: &[String], step: Option<&str>) -> Option<String> {
-    let step = step
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(|| std::env::var(crate::steps::STEP_ENV).ok())
-        .map(|s| s.trim().to_owned());
-    let row = step
-        .as_deref()
-        .and_then(|s| crate::iterating::step_row(&config.home, s))
-        .map(|(_, r)| r);
-    let mut cmd = Command::new(&config.gp);
-    cmd.env(crate::CALLER_ENV, "mcp");
-    cmd.env("GP_NO_HINTS", "1");
-    cmd.env("GP_HOME", &config.home);
-    cmd.args(["--json", "model", "gate"])
-        .args(card_check_words(argv, row.as_deref()));
-    match games_for(config, "model gate") {
-        Some(g) => {
-            cmd.env("GP_GAMES_DIR", g).current_dir(g);
-        }
-        None => {
-            cmd.current_dir(&config.work);
-        }
-    }
-    let ran = match run_limited(cmd, CARD_CHECK_LIMIT) {
-        Ok(r) => r,
-        Err(e) => return Some(format!("the card's LOOK AT IT couldn't be checked: {e}")),
-    };
-    if ran.timed_out {
-        return Some(format!(
-            "the card's LOOK AT IT couldn't be checked in {} s",
-            CARD_CHECK_LIMIT.as_secs()
-        ));
-    }
-    if ran.code == Some(0) {
-        return None;
-    }
-    let v: Value = serde_json::from_slice(&ran.stdout).unwrap_or(Value::Null);
-    Some(match v["refused"].as_str() {
-        Some(why) => why.to_owned(),
-        None => format!(
-            "the card's LOOK AT IT couldn't be checked: {}",
-            String::from_utf8_lossy(&ran.stderr).trim()
-        ),
-    })
 }
 
 /// The note on a call that ran with no page open on the agent's
@@ -1358,31 +1296,6 @@ pub fn plan_of(config: &Config, c: &CommandDef, path: &str, argv: &[String]) -> 
         .filter_map(|r| r["says"].as_str().map(|s| json!(s)))
         .collect();
     let hash = asks::key(&serde_json::to_string(replaces).ok()?, &[]);
-    Some(json!({"says": says, "hash": hash}))
-}
-
-/// The scripts a call with `--run-scripts` would run: the same call
-/// without that flag and without `--write`, which starts no process and
-/// writes nothing, and what its JSON lists under `scripts` (each with
-/// `says`, which names the script's path and sha256), with a hash of that:
-/// `{says, hash}`. None when the call can't run or lists nothing.
-pub fn scripts_plan(config: &Config, c: &CommandDef, path: &str, argv: &[String]) -> Option<Value> {
-    let words: Vec<String> = argv
-        .iter()
-        .filter(|x| *x != "--run-scripts" && *x != "--write")
-        .cloned()
-        .collect();
-    scripts_said(&run_quietly(config, c, path, &words)?)
-}
-
-/// [`scripts_plan`] from the call's JSON.
-fn scripts_said(v: &Value) -> Option<Value> {
-    let scripts = v.get("scripts")?.as_array()?;
-    let says: Vec<Value> = scripts
-        .iter()
-        .filter_map(|r| r["says"].as_str().map(|s| json!(s)))
-        .collect();
-    let hash = asks::key(&serde_json::to_string(scripts).ok()?, &[]);
     Some(json!({"says": says, "hash": hash}))
 }
 
@@ -1574,7 +1487,7 @@ fn held_refusal(
 
 /// The loop's check (docs/loop.md, policy::decide_step): with the home's
 /// steps_required on, or in a worker the runner started (`GP_STEP`), a
-/// call that writes, lands or publishes runs only as an open step that
+/// call that writes, spends or publishes runs only as an open step that
 /// runs its command. None when it may go on; else the refusal.
 fn loop_check(
     config: &Config,
@@ -1600,7 +1513,7 @@ fn loop_check(
         Ok(v) => v,
         Err(e) => {
             return Some(json!({
-                "refused": format!("gp {path} writes, lands or publishes, and the loop's steps couldn't be read to check it against them: {e}"),
+                "refused": format!("gp {path} writes, spends or publishes, and the loop's steps couldn't be read to check it against them: {e}"),
                 "needs": "step",
                 "rule": row.rule.name(),
             }));
@@ -1901,28 +1814,6 @@ pub fn run_in(
 mod tests {
     use super::*;
 
-    /// GitHub issue 101: the card for a call that runs a theme's scripts
-    /// lists each by what the call without the flag says of it, and its
-    /// hash is another when a script's bytes are, so a yes to one list
-    /// is no yes to the other. A call that lists no scripts has no plan.
-    #[test]
-    fn a_scripts_card_lists_each_script_and_a_changed_script_is_another_plan() {
-        let said = |sha: &str| {
-            json!({"scripts_run": false, "scripts": [{
-                "element": "stamp", "step": 1, "script": "scripts/stamp.sh", "sha256": sha,
-                "says": format!("runs the script scripts/stamp.sh (sha256 {sha}) of element stamp, step 1"),
-            }]})
-        };
-        let a = scripts_said(&said("aa11")).unwrap();
-        assert_eq!(
-            a["says"],
-            json!(["runs the script scripts/stamp.sh (sha256 aa11) of element stamp, step 1"])
-        );
-        assert_eq!(a, scripts_said(&said("aa11")).unwrap());
-        assert_ne!(a["hash"], scripts_said(&said("bb22")).unwrap()["hash"]);
-        assert_eq!(scripts_said(&json!({"pictures": []})), None);
-    }
-
     fn tree() -> Tree {
         serde_json::from_value(json!({
             "commands": [
@@ -2115,7 +2006,7 @@ mod tests {
         assert!(r.is_error);
         assert_eq!(r.json["needs"], "step");
         let why = r.json["refused"].as_str().unwrap();
-        assert!(why.starts_with("gp model fmt writes, lands or publishes, so gp_run runs it only as a step the loop gave"), "{why}");
+        assert!(why.starts_with("gp model fmt writes, spends or publishes, so gp_run runs it only as a step the loop gave"), "{why}");
         assert!(
             why.contains("s111111111111 (agent, g): Format it, runs model fmt"),
             "{why}"
@@ -2579,34 +2470,5 @@ mod tests {
             "{w}"
         );
         assert!(!w.contains("set higher"), "{w}");
-    }
-
-    /// The card check runs the gate's own words with --card-check first, a
-    /// bare clip number given as the step's row's clip, and no --yes.
-    #[test]
-    fn a_cards_look_check_names_the_rows_clip() {
-        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
-        let argv = s(&[
-            "--patch", "p.diff", "--clip", "3", "--frames", "0-9", "--yes", "rooftop",
-        ]);
-        assert_eq!(
-            card_check_words(&argv, Some("jump")),
-            s(&[
-                "--card-check",
-                "--patch",
-                "p.diff",
-                "--clip",
-                "jump/3",
-                "--frames",
-                "0-9",
-                "rooftop"
-            ])
-        );
-        assert_eq!(card_check_words(&argv, None)[4], "3");
-        let id = s(&["--clip", "rooftop.attract.001", "rooftop"]);
-        assert_eq!(
-            card_check_words(&id, Some("jump"))[2],
-            "rooftop.attract.001"
-        );
     }
 }

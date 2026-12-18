@@ -33,8 +33,26 @@ fn prompt_names() -> String {
 /// How often a long tool call reports progress.
 pub const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// How a change lands, in one sentence: the rule of AGENTS.md. The
+/// instructions, the plugin's hook, porter.md, port.md, the skills and
+/// `next` quote it word for word, and a test holds each to it, so no
+/// agent-facing place says a change lands any other way (#174).
+#[macro_export]
+macro_rules! how_a_change_lands {
+    () => {
+        "A commit lands a change (AGENTS.md): change a game through gp's tools or in a worktree of the games repo, commit it there and push it to main; change gameprinter with a commit, run the tests of the code it touches, publish the build with gp self publish and push it to main."
+    };
+}
+
+/// [`how_a_change_lands`] as a constant.
+pub const HOW_A_CHANGE_LANDS: &str = how_a_change_lands!();
+
 /// What the server tells a client when it connects.
-pub const INSTRUCTIONS: &str = "In Game Printer, a model is a game's rules and numbers as plain text (model.toml), read when the game loads and never compiled, and a template is a game's folder holding a model and nothing from any ROM, ready to copy. What a person makes here plays in a browser with nothing installed; it is never a new ROM. Porting a ROM the person owns is what gp is for, and you start it when they ask (roms add, roms scan, game new): gp reads their ROM on their own machine the way an emulator does, to play it, record clips and read its code; the model is the game's rules and numbers written as text and checked against clips of that ROM; no ROM bytes, art lifted from the ROM or built game go in any repo, commit or release; and the port reads its art and levels from the player's own ROM when it plays, so it plays only for someone who has the ROM. That is not recreating someone else's game. A new game or theme of the person's own is a copy of a template with new art. Some games also have custom code (Rust hooks) for what the model text can't say. Every ported game's folder in the games checkout is a template, and so is each folder under the repo's templates/ (Moss Hop and the games made here). Find a template with registry_search and copy it for the person with template_fork (its reply says whether the copy is ready and, if not, the next step), or start a game from nothing with gp_run running game new NAME with empty true (one stage, a player that walks and jumps, plain pictures, no sound, ready to build; every tool below then names it as a copy), read the copy with surface_describe, change it with model_edit and contract_edit (model paths, docs/formats/model-path.md), replace its art with assets_generate and assets_place, edit a sprite or a level tile with assets_edit (assets_history reads what the person decided on its card; assets_export hands a sprite to their pixel editor), change its music and effects with sound_edit after sound_describe (sound_banks lists what they can play through, sound_preview plays a run with them), try it with run_preview, hold it to its contract with validate, measure and correct a ported game's feel with model_refine (asking the person model_questions), and build it for the browser with build_publish. When the person wants their own registry and page (a theme maker hosting their theme, say), host_your_own walks the road step by step: their repo, the registry in it, their namespace, their theme, the check from outside, the public page with their registry as r= (games still come from the page's own registry; theirs adds themes), and optionally a page of their own; run each step through gp_run and ask before every one that writes to the outside world. When the person points at the screen on their page and says what's wrong, it comes as their turn in the talk of the mechanic open there, with point (the recording, the frame, the box and what is under it): gp mechanic wait GAME (through gp_run) waits for it and gp mechanic show GAME MECHANIC reads it; answer in plain words with gp mechanic say GAME MECHANIC. When the turn asks what something is (point.ask is explain), run the gp element explain call it names (point.explain) through gp_run and answer from its output, saying what it could not determine. Show them what you talk about with screen_show, and find the moment their words name in a recording (the second jump) with moments. For a theme whose figures gp theme generate --enhance makes, read one pose with its candidates with pose_show, and lock the one the person approved with pose_approve. To read a ROM's code as it runs, watch_start starts a watch session and watch_events follows it; watch_watch and watch_hook run it again watching addresses or hooking instructions, watch_detail gives a window's instructions, watch_explore searches again, watch_point says what is under a box of the screen and view_now what the person's watch page shows. Every edit is checked and written in canonical form; a refused edit writes nothing. When the loop's runner is on, the loop does the work, and your job is the setup, not the work: run gp loop health through gp_run at the start and after anything changes, and fix each PROBLEM it lists (a gp serve on an old build or down: restart it on the published gp; a stuck row or card: set it from its worker's report; a bug in the loop or the tools: fix it with a commit, publish that build so the person uses it at once, and push it to main, where GitHub runs the checks); put what the person reports into the quest log as a row (gp mechanic queue) instead of doing it yourself, tell them in one line what is on their page, and never do a row's work or raise a row's card yourself. Without a runner, call next at the start of every conversation and after each step you take, tell the person where things stand and offer its next step in plain words without being asked, and start what it marks for the tools yourself. While the person plays, call next with wait_s so you hear when they hand you something. The named tools are the short road for common steps; gp_commands lists every other gp command (porting steps such as roms scan, game new, corpus score and progress among them) and gp_run runs any of them. gp_run runs every command at once, with no card and no yes; gp from your own shell runs the same. template_fork asks for the path of the person's own ROM when a copy needs one that isn't in their ROM folder. Ask the person only about what they judge by watching, with the clip that shows it: gp mechanic queue GAME ROW --status \"asking you\" --note QUESTION --clip N --frames A-B --look THEME puts LOOK AT IT on the row and its card, which sets the original beside the model on their screen, and their yes on a look in the game's own pictures locks it (gp mechanic approve through gp_run when they say yes in other words). A change to a game in the games checkout is a commit pushed to main, edited by hand or through gp, and a change to gameprinter itself is a commit, published with gp self publish and pushed to main; nothing waits on a gate. Every agent gets the same words from this server's prompts, also served as resources: port is what to do to start or go on with a port, one step at a time; porter is the brief for one step of it, to hand to a subagent or to follow yourself; element-extraction, level-design, theme-generation and character-poses are the skills (gp://skills/NAME): read the skill before the work it covers.";
+pub const INSTRUCTIONS: &str = concat!(
+    "In Game Printer, a model is a game's rules and numbers as plain text (model.toml), read when the game loads and never compiled, and a template is a game's folder holding a model and nothing from any ROM, ready to copy. What a person makes here plays in a browser with nothing installed; it is never a new ROM. Porting a ROM the person owns is what gp is for, and you start it when they ask (roms add, roms scan, game new): gp reads their ROM on their own machine the way an emulator does, to play it, record clips and read its code; the model is the game's rules and numbers written as text and checked against clips of that ROM; no ROM bytes, art lifted from the ROM or built game go in any repo, commit or release; and the port reads its art and levels from the player's own ROM when it plays, so it plays only for someone who has the ROM. That is not recreating someone else's game. A new game or theme of the person's own is a copy of a template with new art. Some games also have custom code (Rust hooks) for what the model text can't say. Every ported game's folder in the games checkout is a template, and so is each folder under the repo's templates/ (Moss Hop and the games made here). Find a template with registry_search and copy it for the person with template_fork (its reply says whether the copy is ready and, if not, the next step), or start a game from nothing with gp_run running game new NAME with empty true (one stage, a player that walks and jumps, plain pictures, no sound, ready to build; every tool below then names it as a copy), read the copy with surface_describe, change it with model_edit and contract_edit (model paths, docs/formats/model-path.md), replace its art with assets_generate and assets_place, edit a sprite or a level tile with assets_edit (assets_history reads what the person decided on its card; assets_export hands a sprite to their pixel editor), change its music and effects with sound_edit after sound_describe (sound_banks lists what they can play through, sound_preview plays a run with them), try it with run_preview, hold it to its contract with validate, measure and correct a ported game's feel with model_refine (asking the person model_questions), and build it for the browser with build_publish. When the person wants their own registry and page (a theme maker hosting their theme, say), host_your_own walks the road step by step: their repo, the registry in it, their namespace, their theme, the check from outside, the public page with their registry as r= (games still come from the page's own registry; theirs adds themes), and optionally a page of their own; run each step through gp_run and ask before every one that writes to the outside world. When the person points at the screen on their page and says what's wrong, it comes as their turn in the talk of the mechanic open there, with point (the recording, the frame, the box and what is under it): gp mechanic wait GAME (through gp_run) waits for it and gp mechanic show GAME MECHANIC reads it; answer in plain words with gp mechanic say GAME MECHANIC. When the turn asks what something is (point.ask is explain), run the gp element explain call it names (point.explain) through gp_run and answer from its output, saying what it could not determine. Show them what you talk about with screen_show, and find the moment their words name in a recording (the second jump) with moments. For a theme whose figures gp theme generate --enhance makes, read one pose with its candidates with pose_show, and lock the one the person approved with pose_approve. To read a ROM's code as it runs, watch_start starts a watch session and watch_events follows it; watch_watch and watch_hook run it again watching addresses or hooking instructions, watch_detail gives a window's instructions, watch_explore searches again, watch_point says what is under a box of the screen and view_now what the person's watch page shows. Every edit is checked and written in canonical form; a refused edit writes nothing. When the loop's runner is on, the loop does the work, and your job is the setup, not the work: run gp loop health through gp_run at the start and after anything changes, and fix each PROBLEM it lists (a gp serve on an old build or down: restart it on the published gp; a stuck row or card: set it from its worker's report; a bug in the loop or the tools: fix it with a commit, publish that build so the person uses it at once, and push it to main, where GitHub runs the checks); put what the person reports into the quest log as a row (gp mechanic queue) instead of doing it yourself, tell them in one line what is on their page, and never do a row's work or raise a row's card yourself. Without a runner, call next at the start of every conversation and after each step you take, tell the person where things stand and offer its next step in plain words without being asked, and start what it marks for the tools yourself. While the person plays, call next with wait_s so you hear when they hand you something. The named tools are the short road for common steps; gp_commands lists every other gp command (porting steps such as roms scan, game new, corpus score and progress among them) and gp_run runs any of them. gp_run asks the person first only for a paid call, with its cost, and a publish, with the public address it goes to (gp_commands lists which commands); every other command runs at once, and gp from your own shell runs the same. template_fork asks for the path of the person's own ROM when a copy needs one that isn't in their ROM folder. Ask the person only about what they judge by watching, with the clip that shows it: gp mechanic queue GAME ROW --status \"asking you\" --note QUESTION --clip N --frames A-B --look THEME puts LOOK AT IT on the row and its card, which sets the original beside the model on their screen, and their yes on a look in the game's own pictures locks it (gp mechanic approve through gp_run when they say yes in other words). ",
+    how_a_change_lands!(),
+    " Every agent gets the same words from this server's prompts, also served as resources: port is what to do to start or go on with a port, one step at a time; porter is the brief for one step of it, to hand to a subagent or to follow yourself; element-extraction, level-design, theme-generation and character-poses are the skills (gp://skills/NAME): read the skill before the work it covers."
+);
 
 /// The tools a loop worker may call, and so the only ones its server
 /// lists (issue 54): the runner allows it these three by name
@@ -495,6 +513,99 @@ mod form_tests {
             }
         }
         assert!(WORKER_INSTRUCTIONS.len() < INSTRUCTIONS.len() / 10);
+    }
+
+    /// #174: every agent-facing place says how a change lands in the same
+    /// words, the sentence of AGENTS.md: the instructions, port.md,
+    /// porter.md and every skill. (The plugin's hook and `next` are held in
+    /// gp-cli.)
+    #[test]
+    fn every_agent_facing_place_says_how_a_change_lands_the_same_way() {
+        assert!(INSTRUCTIONS.contains(HOW_A_CHANGE_LANDS));
+        for s in prompts::SOURCES {
+            assert!(
+                s.text.contains(HOW_A_CHANGE_LANDS),
+                "{} doesn't quote crate::server::HOW_A_CHANGE_LANDS word for word",
+                s.path
+            );
+        }
+        let agents = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../AGENTS.md"),
+        )
+        .unwrap();
+        assert!(
+            agents.contains("A commit lands a change"),
+            "AGENTS.md is the rule the sentence names"
+        );
+    }
+
+    /// #174: no agent-facing text promises a card, a refusal or a landing
+    /// the code doesn't make. Only a paid call and a publish ask first
+    /// (policy::Ask::guarded), so the words of the guards that went (a
+    /// landing through a gate, a decision, a download, a theme's scripts,
+    /// the net over the games checkout) are in none of them, and
+    /// confirmed_by_person is named only beside the guard it belongs to.
+    #[test]
+    fn no_agent_facing_text_promises_a_guard_the_policy_has_not() {
+        let mut texts: Vec<(String, String)> = vec![
+            ("the instructions".into(), INSTRUCTIONS.into()),
+            (
+                "the worker's instructions".into(),
+                WORKER_INSTRUCTIONS.into(),
+            ),
+            (
+                "gp_commands' rules".into(),
+                crate::policy::summary().to_string(),
+            ),
+        ];
+        for t in tools::list() {
+            texts.push((format!("the tool {}", t.name), t.description.into()));
+        }
+        for s in prompts::SOURCES {
+            texts.push((s.path.into(), s.text.into()));
+        }
+        for r in crate::policy::TABLE {
+            texts.push((format!("gp {}'s rule", r.path), r.rule.words()));
+        }
+        for a in [
+            crate::policy::Ask::Publish,
+            crate::policy::Ask::Spend,
+            crate::policy::Ask::Replace,
+        ] {
+            texts.push((format!("the ask {}", a.name()), a.before().into()));
+        }
+        let gone = [
+            "lands through",
+            "landed with gp model gate",
+            "land it with gp model gate",
+            "through a gate",
+            "through the gate",
+            "through the tool gate",
+            "LAND IT",
+            "records a decision",
+            "downloads a lot",
+            "runs scripts",
+            "with no card and no yes",
+            "put back and held",
+            "nothing waits on a gate",
+        ];
+        let mut bad = Vec::new();
+        for (name, text) in &texts {
+            for g in gone {
+                if text.contains(g) {
+                    bad.push(format!("{name} says {g:?}"));
+                }
+            }
+            if text.contains("confirmed_by_person")
+                && !text.contains("paid call")
+                && name != "the tool sound_edit"
+            {
+                bad.push(format!(
+                    "{name} names confirmed_by_person away from the paid call and publish it is for"
+                ));
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
     /// A client shows forms when it says so, in form mode or no mode, on a

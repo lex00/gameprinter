@@ -20,6 +20,7 @@ What went wrong when this was skipped (Tapper's Neon Shift, withdrawn 2026-11-16
 - What goes to an image model, for an original game: only our own files (our earlier outputs, a style board, a cell we approved), never the original sprites, a screenshot of the game, the lifted assets or anything made from the ROM. For a ported game: those, and a small piece of the original (one sprite or figure, at most 256 pixels a side, from `gp theme look piece`), as `gp theme generate --enhance` and `--shape` send it; never a whole screen or level, a ROM or the kit's `reference.png`, which gp refuses to send (the owner, 2026-11-28). The contact sheets and the game's pictures are for you to look at, to write words and measure boxes.
 - Nothing from the ROM goes into the theme or any repo. A stage or room is never a picture in the theme: rules build it from pieces over what the player's ROM gives.
 - Theme work happens in a folder outside every repo (`WORK`, such as `~/.gameprinter/work/themes/NAME`). The theme ends in `GAME/themes/NAME/` in the games repo (`THEME`), with its pictures and sound in Git LFS. Never a repo of its own.
+- A commit lands a change (AGENTS.md): change a game through gp's tools or in a worktree of the games repo, commit it there and push it to main; change gameprinter with a commit, run the tests of the code it touches, publish the build with gp self publish and push it to main.
 
 ## 1. The game is ready to skin
 

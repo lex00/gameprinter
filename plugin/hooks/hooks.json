@@ -1,5 +1,5 @@
 {
-  "description": "Game Printer's loop rules (docs/plugin.md): the session starts with the loop's state, a hand edit in a game's folder is refused, and a stop waits for a yes not used or a card just raised.",
+  "description": "Game Printer's loop rules (docs/plugin.md): the session starts with the loop's state; a hand edit in a game's folder is refused, since a game changes through gp's tools or in a worktree of the games repo where a commit lands it; and a stop waits only on a paid call or a publish, for a yes not used or its card raised in the last half hour.",
   "hooks": {
     "SessionStart": [
       {

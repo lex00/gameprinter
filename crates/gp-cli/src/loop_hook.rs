@@ -5,8 +5,8 @@
 //! | Event | What it does |
 //! |---|---|
 //! | `session-start` | Puts the loop's state in the session: gp's and the plugin's versions, why the plugin's MCP server won't start in the session's folder when it won't, whether the runner works the rows, the open yeses, and `gp progress --next` |
-//! | `pre-tool-use` | Refuses Edit, Write, MultiEdit and NotebookEdit on a file in a game's folder of a games checkout: a game changes through gp's tools and its gate |
-//! | `stop` | Refuses the first stop while a yes the person gave hasn't been used, or a card raised in the last half hour waits for them |
+//! | `pre-tool-use` | Refuses Edit, Write, MultiEdit and NotebookEdit on a file in a game's folder of a games checkout: a game changes through gp's tools or in a worktree of the games repo, where a commit lands it ([`gp_mcp::server::HOW_A_CHANGE_LANDS`]) |
+//! | `stop` | Refuses the first stop while the person's yes to a paid call or a publish hasn't been used, or such a card raised in the last half hour waits for them; no other card holds a stop |
 //!
 //! A worker the runner started (`GP_STEP`) gets none of these: its tools
 //! are scoped by the runner and its step ends with its report.
@@ -23,6 +23,15 @@ use crate::Outcome;
 /// How long a card the agent raised holds its stop: it waits with `next`
 /// that long at most, then may stop and say the card is up.
 const CARD_HOLDS_STOP_MS: u64 = 30 * 60 * 1000;
+
+/// Whether an ask is one of the two kinds that ask first, a paid call or
+/// a publish (gp_mcp::policy::Ask::guarded): only those hold a stop.
+fn guarded(a: &Value) -> bool {
+    let needs = a["needs"].as_str().unwrap_or("");
+    [gp_mcp::policy::Ask::Spend, gp_mcp::policy::Ask::Publish]
+        .iter()
+        .any(|k| k.name() == needs)
+}
 
 /// The hook events the plugin's hooks/hooks.json runs this for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -135,18 +144,19 @@ pub fn pre_tool_use(input: &Value, f: &Facts) -> Option<Value> {
             "hookEventName": HookEvent::PreToolUse.claude_name(),
             "permissionDecision": "deny",
             "permissionDecisionReason": format!(
-                "{} is in {name}'s folder of the games checkout, which changes only through gp: \
-                 model_edit, contract_edit and assets_place for a copy, or a patch made in a \
-                 worktree of the games repo and landed with gp model gate {name} (gp_run), \
-                 which puts a card on the person's page for their yes.",
-                path.display()
+                "{} is in {name}'s folder of the games checkout, which you don't edit by hand: \
+                 change the game through gp's tools (model_edit, contract_edit, assets_place) \
+                 or in a worktree of the games repo, where a commit lands it. {}",
+                path.display(),
+                gp_mcp::server::HOW_A_CHANGE_LANDS
             ),
         }
     }))
 }
 
-/// Stop: the first stop is refused while a yes waits to be used or a card
-/// the agent just raised waits for the person.
+/// Stop: the first stop is refused while the person's yes to a paid call
+/// or a publish waits to be used, or such a card the agent just raised
+/// waits for them. No other card holds a stop (decision 12 of #170).
 pub fn stop(input: &Value, f: &Facts) -> Option<Value> {
     if f.step.is_some() || input["stop_hook_active"].as_bool() == Some(true) {
         return None;
@@ -161,7 +171,11 @@ pub fn stop(input: &Value, f: &Facts) -> Option<Value> {
             format!("gp {c} (ask {id}: {says})")
         }
     };
-    if let Some(a) = f.asks.iter().find(|a| gp_mcp::asks::is_yes(a, f.now_ms)) {
+    if let Some(a) = f
+        .asks
+        .iter()
+        .find(|a| guarded(a) && gp_mcp::asks::is_yes(a, f.now_ms))
+    {
         return Some(json!({
             "decision": "block",
             "reason": format!(
@@ -171,15 +185,17 @@ pub fn stop(input: &Value, f: &Facts) -> Option<Value> {
         }));
     }
     let fresh = f.asks.iter().find(|a| {
-        gp_mcp::asks::is_open(a, f.now_ms)
+        guarded(a)
+            && gp_mcp::asks::is_open(a, f.now_ms)
             && f.now_ms.saturating_sub(a["made_ms"].as_u64().unwrap_or(0)) < CARD_HOLDS_STOP_MS
     });
     fresh.map(|a| {
         json!({
             "decision": "block",
             "reason": format!(
-                "A card waits for the person's yes on their page: {}. Wait for it with the next tool (wait_s 300), and run the call again with its ask_id on a yes; or tell the person in one line that the card is up and stop.",
-                what(a)
+                "A card waits for the person's yes on their page: {}. Wait for it with the next tool (wait_s {}), and run the call again with its ask_id on a yes; or tell the person in one line that the card is up and stop.",
+                what(a),
+                gp_mcp::next::MAX_WAIT.as_secs()
             ),
         })
     })
@@ -242,7 +258,7 @@ fn session_start(home: &Path, f: &Facts) -> Value {
         let yes: Vec<&Value> = f
             .asks
             .iter()
-            .filter(|a| gp_mcp::asks::is_yes(a, f.now_ms))
+            .filter(|a| guarded(a) && gp_mcp::asks::is_yes(a, f.now_ms))
             .collect();
         for a in yes {
             lines.push(format!(
@@ -372,12 +388,17 @@ mod tests {
         let f = facts(vec![]);
         let v = pre_tool_use(&edit(&game.join("model/model.toml")), &f).unwrap();
         assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+        let why = v["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap();
+        // It sends the agent to gp's tools or a worktree and a commit, in
+        // the words every agent-facing place uses; no gate, no card.
         assert!(
-            v["hookSpecificOutput"]["permissionDecisionReason"]
-                .as_str()
-                .unwrap()
-                .contains("gp model gate rooftop")
+            why.contains("model_edit") && why.contains("worktree"),
+            "{why}"
         );
+        assert!(why.contains(gp_mcp::server::HOW_A_CHANGE_LANDS), "{why}");
+        assert!(!why.contains("gate") && !why.contains("card"), "{why}");
         // A relative path is read from the session's folder.
         let rel = json!({"tool_name": "Write", "cwd": games.display().to_string(),
             "tool_input": {"file_path": "rooftop/notes.md"}});
@@ -407,16 +428,30 @@ mod tests {
     #[test]
     fn stop_waits_for_a_fresh_card_and_an_unused_yes_once() {
         let now = 10 * CARD_HOLDS_STOP_MS;
-        let open = |made: u64| json!({"id": "a1", "command": "model gate", "state": "open", "made_ms": made});
+        let open = |made: u64| json!({"id": "a1", "command": "theme generate", "needs": "spends", "state": "open", "made_ms": made});
         let stop_in = json!({"stop_hook_active": false});
-        // A card made a minute ago holds the stop.
+        // A card made a minute ago holds the stop, and the wait it names
+        // is next's longest.
         let v = stop(&stop_in, &facts(vec![open(now - 60_000)])).unwrap();
         assert_eq!(v["decision"], "block");
-        assert!(v["reason"].as_str().unwrap().contains("next tool"));
+        let why = v["reason"].as_str().unwrap();
+        assert!(why.contains("next tool"), "{why}");
+        assert!(
+            why.contains(&format!("wait_s {}", gp_mcp::next::MAX_WAIT.as_secs())),
+            "{why}"
+        );
         // An hour-old card doesn't: the agent said it is up and may stop.
         assert!(stop(&stop_in, &facts(vec![open(now - 2 * CARD_HOLDS_STOP_MS)])).is_none());
+        // Only a paid call's and a publish's card holds it: any other
+        // card, fresh or answered, lets the agent stop.
+        for needs in ["replaces", "land", "records a decision"] {
+            let other = json!({"id": "a3", "command": "corpus import", "needs": needs, "state": "open", "made_ms": now - 60_000});
+            assert!(stop(&stop_in, &facts(vec![other])).is_none(), "{needs}");
+            let other_yes = json!({"id": "a4", "command": "corpus import", "needs": needs, "state": "yes", "made_ms": 1, "answered_ms": now - 1000});
+            assert!(stop(&stop_in, &facts(vec![other_yes])).is_none(), "{needs}");
+        }
         // A yes not used holds it, however old the card.
-        let yes = json!({"id": "a2", "command": "tool gate", "state": "yes", "made_ms": 1, "answered_ms": now - 1000});
+        let yes = json!({"id": "a2", "command": "registry publish", "needs": "publishes", "state": "yes", "made_ms": 1, "answered_ms": now - 1000});
         let v = stop(&stop_in, &facts(vec![yes.clone()])).unwrap();
         assert!(v["reason"].as_str().unwrap().contains("ask_id"));
         // The second stop in a row goes, and a worker's always does.
@@ -433,6 +468,37 @@ mod tests {
         };
         assert!(stop(&stop_in, &w).is_none());
         assert!(stop(&stop_in, &facts(vec![])).is_none());
+    }
+
+    /// #174: the plugin's hook and `next` quote how a change lands word
+    /// for word, as the instructions, port.md, porter.md and the skills do
+    /// (gp_mcp::server's test holds those), and the plugin's own docs say
+    /// no other way.
+    #[test]
+    fn the_hook_and_next_quote_how_a_change_lands() {
+        let t = tempfile::tempdir().unwrap();
+        let game = t.path().join("games").join("rooftop");
+        std::fs::create_dir_all(t.path().join("games/.git")).unwrap();
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("roms.toml"), "").unwrap();
+        let v = pre_tool_use(&edit(&game.join("model.toml")), &facts(vec![])).unwrap();
+        let why = v["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap();
+        assert!(why.contains(gp_mcp::server::HOW_A_CHANGE_LANDS), "{why}");
+        assert!(crate::next::tool_fix_cli().contains(gp_mcp::server::HOW_A_CHANGE_LANDS));
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for f in ["docs/plugin.md", "plugin/hooks/hooks.json"] {
+            let text = std::fs::read_to_string(repo.join(f)).unwrap();
+            for gone in [
+                "through the gate",
+                "through a gate",
+                "gp model gate",
+                "a card just raised",
+            ] {
+                assert!(!text.contains(gone), "{f} says {gone:?}");
+            }
+        }
     }
 
     #[test]

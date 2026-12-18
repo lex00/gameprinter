@@ -891,16 +891,22 @@ fn set_up_step(f: &Facts) -> Step {
 }
 
 /// How a step of the tool's own lands: the fix made in a gameprinter
-/// worktree, as a commit (docs/gate.md, "A commit lands it").
-pub(crate) const TOOL_FIX_CLI: &str = "a commit with the fix, made in a worktree of gameprinter (docs/gate.md, \"A commit lands it\")";
+/// worktree, in the words every agent-facing place uses for how a change
+/// lands (gp_mcp::server::HOW_A_CHANGE_LANDS), so the step runs `self
+/// publish`.
+pub(crate) fn tool_fix_cli() -> String {
+    format!(
+        "the fix made in a worktree of gameprinter. {}",
+        gp_mcp::server::HOW_A_CHANGE_LANDS
+    )
+}
 
 /// The step when gp serve's background scoring stopped with an error (it
-/// couldn't open the model): a game's model lands only through the model
-/// gate, which opens it to score the clips, and one that plays wrong shows
-/// as a clip's score, so the fault is in gp's own work (the server's
-/// build, the loader) and the step is the tool's own. It
-/// touches `tools`, which one such step holds at a time (the same error on
-/// two games is most often one cause), and lands as a commit.
+/// couldn't open the model): a game's model is scored by opening it, and
+/// one that plays wrong shows as a clip's score, so the fault is in gp's
+/// own work (the server's build, the loader) and the step is the tool's
+/// own. It touches `tools`, which one such step holds at a time (the same
+/// error on two games is most often one cause), and runs gp self publish.
 fn tool_fault_step(error: &str) -> Step {
     step(
         Who::Agent,
@@ -910,7 +916,7 @@ fn tool_fault_step(error: &str) -> Step {
         ),
     )
     .page("REFINE")
-    .cli(TOOL_FIX_CLI)
+    .cli(tool_fix_cli())
     .act(Act::Tab { tab: "refine" })
     .touch("tools")
 }
@@ -1261,8 +1267,8 @@ pub(crate) fn answer(f: &Facts) -> Answer {
                     )
                     .page("REFINE")
                     .cli(match &s.first_wrong_clip {
-                        Some(c) => format!("gp agent brief --run {g} --clip {c}, then gp model gate {g} --patch FILE -m MSG, with the fix made in a worktree of the games repo"),
-                        None => format!("gp model gate {g} --patch FILE -m MSG, with the fix made in a worktree of the games repo"),
+                        Some(c) => format!("gp agent brief --run {g} --clip {c}, then the fix made in a worktree of the games repo and scored with gp model gate {g} --patch FILE --dry-run; a commit there lands it, pushed to main"),
+                        None => format!("the fix made in a worktree of the games repo and scored with gp model gate {g} --patch FILE --dry-run; a commit there lands it, pushed to main"),
                     }),
                 );
             }

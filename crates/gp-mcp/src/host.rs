@@ -5,15 +5,29 @@
 //! from outside, and a page of their own, which offers their themes beside
 //! the project's games (the project's public page plays only its own
 //! registry's themes). Like `next` it reads and starts
-//! nothing: every step's commands run through `gp_run`, where each one that
-//! writes to the outside world (init, grant, publish and reindex on a git:
-//! target, which commit and push) needs the person's yes.
+//! nothing: every step's commands run through `gp_run`, where each publish
+//! (grant, publish and reindex, which commit and push) asks the person
+//! first ([`policy::publish_words`]).
+
+use std::sync::LazyLock;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{Config, Reply, run_gp};
+use crate::{Config, Reply, policy, run_gp};
+
+/// host_your_own's description, with the publishes gp_run asks for from
+/// the policy table.
+pub fn host_description() -> &'static str {
+    static D: LazyLock<String> = LazyLock::new(|| {
+        format!(
+            "The road to a registry and a page of the person's own, the way the owner hosts lex00/gp-registry and the public page (docs/host-your-own.md), step by step from gp registry host: 1 make a public GitHub repo for the registry and clone it (the person, or you with gh and their yes), 2 make it a registry (registry init git:DIR), 3 grant their namespace (registry grant), 4 publish their theme and list it (registry publish and reindex), 5 check it from outside as a browser reads it (registry check on the raw address), 6 open the public page with their registry as r= (link): the page installs the game from its own registry as always and offers the themes their registry lists for it beside its own, so their registry holds no game, 7 optionally build and deploy a page of their own with their registry as its second registry of themes (the games repo's page/release-check.sh --no-roms with GP_PAGE_THEMES_URL, then its page/deploy.sh, or pages.sh for GitHub Pages, where games with a module can't run). Gives stage (which step is now), stands (one sentence), next, steps (each with done, who, says, the commands in cli, and asks_first), raw (the registry's raw address, for r= and for a page's GP_PAGE_THEMES_URL) and link. Reads only: run each step's commands through gp_run and call this again after each. Every step with asks_first writes to the outside world (a public repo, a commit pushed, an upload): tell the person exactly what and where and ask first; {}. registry is the checkout's folder; leave it out before there is one.",
+            policy::publish_words()
+        )
+    });
+    D.as_str()
+}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -92,9 +106,10 @@ pub fn host(config: &Config, a: HostArgs) -> Result<Reply, String> {
             .as_str()
             .map_or_else(|| v.to_string(), str::to_owned));
     }
-    v["how"] = json!(
-        "Run each step's cli through gp_run, one at a time, and call host_your_own again after each to see the next. A step with asks_first writes to the outside world (a public repo, a push, an upload): tell the person exactly what it does and where, and ask first; gp_run asks for their yes too. Making the GitHub repo and deploying a page are done by the person, or by you with their yes."
-    );
+    v["how"] = json!(format!(
+        "Run each step's cli through gp_run, one at a time, and call host_your_own again after each to see the next. A step with asks_first writes to the outside world (a public repo, a push, an upload): tell the person exactly what it does and where, and ask first; {}. Making the GitHub repo and deploying a page are done by the person, or by you with their yes.",
+        policy::publish_words()
+    ));
     Ok(Reply::ok(v))
 }
 

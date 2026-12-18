@@ -771,9 +771,11 @@ fn a_proposed_sound_waits_for_the_person_then_its_answer_for_the_agent() {
 }
 
 /// When gp serve's background couldn't open the model, the fault is gp's
-/// own: the step touches tools, lands as a commit (it runs no gp command)
-/// and is listed as the tools' work, read from the background's state
-/// file as `gp loop steps` reads it.
+/// own: the step touches tools, lands with a commit and gp self publish
+/// (how a change lands, quoted) and is listed as the tools' work, read
+/// from the background's state file as `gp loop steps` reads it. With
+/// steps_required on, a self publish citing it runs and one citing the
+/// port's other open step is refused.
 #[test]
 fn a_tool_fault_is_a_step_of_the_tools_own() {
     let fx = Fx::new();
@@ -790,13 +792,32 @@ fn a_tool_fault_is_a_step_of_the_tools_own() {
     assert!(s.says.contains(said), "{}", s.says);
     assert_eq!(s.who, Who::Agent);
     assert_eq!(s.touches, ["tools"]);
-    assert!(s.commands.is_empty(), "{:?}", s.commands);
+    assert_eq!(s.commands, ["self publish"]);
+    assert!(
+        s.how
+            .cli
+            .as_deref()
+            .is_some_and(|c| c.contains(gp_mcp::server::HOW_A_CHANGE_LANDS)),
+        "{:?}",
+        s.how
+    );
     let open: Vec<Value> = a.open.iter().map(|o| crate::steps::listed(&a, o)).collect();
     assert_eq!(open[0]["repo"], "tools", "{}", open[0]);
-    assert!(
-        open.iter().any(|o| o["repo"].is_null()),
-        "the port's own step is open beside it"
-    );
+    let other = open
+        .iter()
+        .find(|o| o["repo"].is_null())
+        .expect("the port's own step is open beside it");
+    let id = |s: &Value| s["id"].as_str().unwrap().to_owned();
+    assert!(crate::steps::step_allows(
+        &open,
+        &id(&open[0]),
+        "self publish"
+    ));
+    assert!(!crate::steps::step_allows(
+        &open,
+        &id(other),
+        "self publish"
+    ));
     // With no error the port has no step of the tool's.
     write(
         &fx.home().join("work/serve/rooftop/background/state.json"),
