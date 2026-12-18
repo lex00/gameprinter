@@ -2252,6 +2252,7 @@ ids = [6]
 model = "m"
 source = "s"
 align = "polled"
+field = []
 
 [slots]
 count = 3
@@ -2259,6 +2260,7 @@ active = 0x40
 active_stride = 4
 id = 0x50
 clock = 0x09
+field = []
 
 [[slots.kind]]
 entity = "walker"
