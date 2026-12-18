@@ -71,6 +71,7 @@ pub mod testgame;
 pub mod tile_edit;
 pub mod tools;
 pub mod watch;
+pub mod whole;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

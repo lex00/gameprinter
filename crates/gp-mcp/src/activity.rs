@@ -145,7 +145,7 @@ fn bump_file(f: PathBuf) {
     if let Some(d) = f.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    let _ = std::fs::write(f, format!("{}\n", n + 1));
+    let _ = crate::whole::write(&f, format!("{}\n", n + 1));
 }
 
 /// What a call did, in the person's words: "Scored the game's tests" when

@@ -300,7 +300,7 @@ fn remember(ctx: &Ctx, game: &str) {
     if let Some(d) = f.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    let _ = std::fs::write(f, format!("{game}\n"));
+    let _ = gp_mcp::whole::write(&f, format!("{game}\n"));
 }
 
 /// The game whose page was opened last, if it is still a game here.

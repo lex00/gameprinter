@@ -865,7 +865,7 @@ pub(crate) fn health_seen(
     let missing = settle_gone(paths, game, problems, held, &before["missing"], now);
     let _ = fs::create_dir_all(gp_mcp::steps::loop_dir(&paths.home));
     let kept = json!({"at_ms": now, "seen": seen, "missing": missing});
-    let _ = fs::write(&f, serde_json::to_vec_pretty(&kept).unwrap_or_default());
+    let _ = gp_mcp::whole::write(&f, serde_json::to_vec_pretty(&kept).unwrap_or_default());
     filed
 }
 

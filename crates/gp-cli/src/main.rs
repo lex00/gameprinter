@@ -187,6 +187,7 @@ mod self_check;
 mod serve;
 mod served;
 mod session;
+mod shared_writes;
 mod slots;
 mod solve;
 mod sound;

@@ -476,7 +476,7 @@ pub(crate) fn propose(paths: &Paths, game_dir: Option<&Path>, p: &Proposal) -> R
             text.push('\n');
         }
         text.push_str(&item_toml(&row, t));
-        fs::write(&file, text).with_context(|| file.display().to_string())?;
+        gp_mcp::whole::write(&file, text).with_context(|| file.display().to_string())?;
         wrote_test = Some(file.display().to_string());
     }
     let gave_target = reopened || !had_row;

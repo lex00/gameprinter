@@ -166,8 +166,8 @@ pub fn mark_served(home: &Path, port: u16, games: Option<&Path>) -> std::io::Res
     if let Some(d) = f.parent() {
         std::fs::create_dir_all(d)?;
     }
-    std::fs::write(
-        f,
+    crate::whole::write(
+        &f,
         json!({
             "pid": std::process::id(),
             "port": port,
