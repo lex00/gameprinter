@@ -419,6 +419,7 @@ mod tests {
             ]
         );
         let t = Behaviour {
+            name: "frog-drain-timed".into(),
             over: false,
             after: "sprite-frog-1e@0".into(),
             hide: true,
@@ -432,7 +433,7 @@ mod tests {
             lines(&t),
             ["timed sprite-frog-1f@0 0 9 art/cup-2.png 16 16 0 0 after=sprite-frog-1e@0 hide"]
         );
-        assert!(problems(&[b.clone(), t], &frog()).is_empty());
+        assert_eq!(problems(&[b.clone(), t], &frog()), Vec::<String>::new());
         // The record reads and writes the same.
         assert_eq!(from_text(&to_text(&b).unwrap()).unwrap(), b);
     }
