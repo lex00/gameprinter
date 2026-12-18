@@ -202,6 +202,7 @@ fn every_tool_takes_an_object() {
             "screen_show",
             "pose_show",
             "pose_approve",
+            "search",
             "gp_commands",
             "gp_run"
         ]

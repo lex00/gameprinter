@@ -437,6 +437,12 @@ pub const TABLE: &[Row] = &[
     r("registry submit", J, Rule::Ask(Ask::Publish, DRY_RUN)),
     r("registry yank", J, Rule::Ask(Ask::Publish, DRY_RUN)),
     r("roms add", J, Write),
+    // The search index (crates/gp-cli/src/index_cmd.rs) is derived and
+    // kept in the home's work area; --issues reads GitHub with gh and
+    // writes nothing there.
+    r("search", J, Read),
+    r("index rebuild", J, Read),
+    r("index status", J, Read),
     r("roms clean", J, Write),
     r("roms diff", J, Read),
     r("roms scan", J, Read),

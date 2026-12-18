@@ -88,6 +88,10 @@ const LAB_VIDEO: &[&str] = &["video"];
 /// of their own as the waves' are.
 const PUBLIC_THEME: &[&str] = &["theme"];
 
+/// Public commands of search over gp's files (GitHub issue 216) and of
+/// sharing (epic 275), on a line of their own as the waves' are.
+const PUBLIC_FIND: &[&str] = &["search", "index"];
+
 /// Walks the commands under `cmd`, calling `f` with each one's words, the
 /// command, and whether it is a leaf (has no subcommands). The walk
 /// CLI.md and `gp self commands` share.
@@ -143,7 +147,10 @@ fn render_of(cli: &clap::Command) -> Result<String> {
     let mut unplaced = Vec::new();
     for c in cli.get_subcommands().filter(|c| c.get_name() != "help") {
         let name = c.get_name();
-        let set = if PUBLIC.contains(&name) || PUBLIC_THEME.contains(&name) {
+        let set = if PUBLIC.contains(&name)
+            || PUBLIC_THEME.contains(&name)
+            || PUBLIC_FIND.contains(&name)
+        {
             &mut public
         } else if LAB.contains(&name)
             || LAB_EVENTS.contains(&name)

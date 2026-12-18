@@ -475,8 +475,16 @@ pub(crate) fn propose(paths: &Paths, game_dir: Option<&Path>, p: &Proposal) -> R
     }
     let gave_target = reopened || !had_row;
     let near = near_rows(&super::session::read_queue(&f), &row, p.what);
+    // A new row is checked against the search index for a likely duplicate
+    // (GitHub issue 216): a note on the reply, never a refusal.
+    let duplicates = if had_row {
+        Vec::new()
+    } else {
+        crate::index_cmd::likely_duplicates(&paths.home, p.game, &row, p.what)
+    };
     Ok(json!({
         "near": near,
+        "likely_duplicates": duplicates,
         "row": row,
         "proposed_as": p.row,
         "same_failure": same,
@@ -835,6 +843,18 @@ pub(crate) fn words(v: &Value) -> String {
         s.push_str(&format!(
             " Open rows that name the same code: {}; if one is the same work, park this row on it (--waits-on).",
             near.join("; ")
+        ));
+    }
+    let dups: Vec<String> = v["likely_duplicates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| Some(format!("{} ({})", d["id"].as_str()?, d["title"].as_str()?)))
+        .collect();
+    if !dups.is_empty() {
+        s.push_str(&format!(
+            " The search index finds rows or issues like it: {}; if one is the same work, park this row on it (--waits-on) or close it.",
+            dups.join("; ")
         ));
     }
     if let Some(f) = v["test"].as_str() {

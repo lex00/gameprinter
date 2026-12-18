@@ -1,0 +1,23 @@
+[package]
+name = "gp-search"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Derived indexes (GitHub issue 216): a full-text index over gp's files,
+# built from them, kept under the home, keyed by the hashes of what it was
+# built from and rebuilt when those change. The files stay the truth; an
+# index is never the only copy of anything, and losing one costs nothing.
+[dependencies]
+blake3 = "1.8.7"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tantivy = "0.27.0"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"

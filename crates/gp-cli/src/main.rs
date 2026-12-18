@@ -81,6 +81,7 @@ mod hook_closure;
 mod host;
 mod hosted;
 mod in_progress;
+mod index_cmd;
 mod interp;
 mod interp_args;
 mod interp_draws;
@@ -595,6 +596,20 @@ enum Cmd {
     Registry {
         #[command(subcommand)]
         cmd: registry::RegistryCmd,
+    },
+    /// Search gp's docs, guides, skills, commands, quest-log rows, cached
+    /// GitHub issues and picture records (their prompts and verdicts) with
+    /// one query. Gives each hit's record id and path, not its text. The
+    /// index is derived from the files (docs/search.md): a missing or
+    /// stale one is built again first.
+    ///
+    /// Example: gp search pose approve --kind command
+    Search(index_cmd::SearchArgs),
+    /// The search index: build it again from the files, or say whether it
+    /// is fresh.
+    Index {
+        #[command(subcommand)]
+        cmd: index_cmd::IndexCmd,
     },
     /// Ask about a package folder.
     Package {
@@ -2061,6 +2076,8 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
             }
         },
         Cmd::Registry { cmd } => registry::run(cmd),
+        Cmd::Search(a) => index_cmd::search_cmd(a, &gp_evidence::Paths::from_env()?),
+        Cmd::Index { cmd } => index_cmd::index_cmd(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Explore(a) => explore::run(a, &gp_evidence::Paths::from_env()?),
         Cmd::Watch { cmd } => watch::run(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Capture { cmd } => capture::run(cmd, &gp_evidence::Paths::from_env()?),

@@ -358,6 +358,15 @@ pub fn list() -> Vec<ToolDef> {
             idempotent: true,
         },
         ToolDef {
+            name: "search",
+            title: "Search gp's docs, commands, rows and issues",
+            description: crate::search::FIND_DESCRIPTION,
+            input_schema: schema::<crate::search::FindArgs>(),
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+        },
+        ToolDef {
             name: "gp_commands",
             title: "List every gp command",
             description: crate::run::commands_description(),
@@ -448,7 +457,7 @@ pub fn call_by(config: &Config, name: &str, args: Value, started: Started) -> Op
 /// watch_events).
 fn what_of(name: &str, args: &Value) -> Option<String> {
     match name {
-        "next" | "gp_commands" | "watch_events" => None,
+        "next" | "gp_commands" | "watch_events" | "search" => None,
         "gp_run" => Some(crate::run::clean_path(args["command"].as_str()?)),
         _ => list()
             .into_iter()
@@ -551,6 +560,7 @@ fn call_tool(config: &Config, name: &str, args: Value) -> Option<Reply> {
         "pose_approve" => with(args, |a| crate::pose::approve_tool(config, a)),
 
         "moments" => with(args, |a| crate::moments::moments(config, a)),
+        "search" => with(args, |a| crate::search::find(config, a)),
         "gp_commands" => with(args, |a| crate::run::commands(config, a)),
         "gp_run" => with(args, |a| crate::run::run(config, a)),
         _ => return None,

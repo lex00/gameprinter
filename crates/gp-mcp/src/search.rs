@@ -1,3 +1,9 @@
+//! Two searches. The tool `search` (GitHub issue 216): one query over gp's
+//! docs, guides, skills, commands, quest-log rows, cached GitHub issues and
+//! picture records, through `gp search` and its derived index
+//! (crates/gp-cli/src/index_cmd.rs), answering with record ids and paths,
+//! never the text ([`find`]).
+//!
 //! Input search: find button holds that reach a goal in the copy's own
 //! model, so a variant can get a baseline that wins (docs/host.md,
 //! "Variant baselines").
@@ -21,6 +27,49 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::scenario::number;
+
+/// The tool `search`'s arguments.
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindArgs {
+    /// What to look for: words (a task, a problem, a command's purpose),
+    /// or a query: "exact words", title:pose, +must -not.
+    pub query: String,
+    /// Only these kinds: doc, guide, skill, command, row, issue, picture,
+    /// verdict. Left out, every kind.
+    #[serde(default)]
+    pub kinds: Vec<String>,
+    /// The most hits (default 10, at most 100).
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// The tool `search`'s description.
+pub const FIND_DESCRIPTION: &str = "One search over gp's docs (each section), guides, skills, every command's help, the quest logs' rows, gameprinter's GitHub issues (as last cached by gp index rebuild --issues) and the theme records (picture prompts, verdicts' words and refusal reasons). Use it to find the command, the doc section or the row or issue already about a task before doing it. Gives hits (id, kind, path, title, score), best first: read the path for the text; a command's id is its words for gp_commands and gp_run. Its index is derived from the files (gp index rebuild): a stale one is built again first, which can take a few seconds.";
+
+/// The tool `search`: `gp search` over the derived index.
+pub fn find(config: &Config, a: FindArgs) -> Result<crate::Reply, String> {
+    if a.query.trim().is_empty() {
+        return Err("query is the words to look for".into());
+    }
+    let mut args: Vec<String> = vec!["search".into()];
+    for k in &a.kinds {
+        args.push("--kind".into());
+        args.push(k.clone());
+    }
+    args.push("--limit".into());
+    args.push(a.limit.unwrap_or(10).clamp(1, 100).to_string());
+    args.push("--".into());
+    args.push(a.query.clone());
+    let os: Vec<&std::ffi::OsStr> = args.iter().map(|s| s.as_ref()).collect();
+    let (code, v) = crate::run_gp(config, &os)?;
+    if code != 0 {
+        return Err(v["error"]
+            .as_str()
+            .map_or_else(|| v.to_string(), str::to_owned));
+    }
+    Ok(crate::Reply::ok(v))
+}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]

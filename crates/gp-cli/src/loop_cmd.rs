@@ -1598,6 +1598,12 @@ fn compile_cache_health_line(home: &std::path::Path) -> String {
     }
 }
 
+/// The search index's line (crate::index_cmd): OK when it is built from
+/// the files as they are, a NOTE when it is stale or missing.
+fn search_index_health_line(home: &std::path::Path, games: Option<&std::path::Path>) -> String {
+    crate::index_cmd::health_line(home, games)
+}
+
 /// How many published builds a port run may be behind before gp loop
 /// health says so (issue 176: a game's workers were pinned eight builds
 /// back).
@@ -2340,6 +2346,9 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     // Whether the workers' builds share compiled crates through sccache
     // (GitHub issue 166): a NOTE when they don't, no problem.
     lines.push(compile_cache_health_line(home));
+    // Whether the search index is built from the files as they are
+    // (GitHub issue 216): a NOTE when stale, no problem.
+    lines.push(search_index_health_line(home, games_dir));
     // The workers' trees and branches left (crate::trees): the runner
     // removes each once its row closes or its card settles.
     match crate::trees::health_line(home, &tree_repos(home, games_dir)) {

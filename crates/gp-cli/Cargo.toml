@@ -60,6 +60,7 @@ gp-sim = { version = "0.1.0", path = "../gp-sim" }
 gp-sound = { version = "0.1.0", path = "../gp-sound" }
 gp-sound-bank = { version = "0.1.0", path = "../gp-sound-bank" }
 gp-sprites = { version = "0.1.0", path = "../gp-sprites" }
+gp-search = { version = "0.1.0", path = "../gp-search" }
 schemars = "1.2.2"
 gp-chunks = { version = "0.1.0", path = "../gp-chunks" }
 gp-metrics = { version = "0.1.0", path = "../gp-metrics" }
