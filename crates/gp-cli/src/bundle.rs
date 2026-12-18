@@ -235,9 +235,9 @@ mod tests {
                 left.push(format!("the justfile has the recipe {line}"));
             }
         }
-        let names = fs::read_to_string(root.join("scripts/check/no-game-names.sh")).unwrap();
+        let names = fs::read_to_string(root.join("scripts/check/no-game-names.py")).unwrap();
         if names.contains("deploy-old") {
-            left.push("scripts/check/no-game-names.sh still leaves out deploy-old".into());
+            left.push("scripts/check/no-game-names.py still leaves out deploy-old".into());
         }
         // This file names them to look for them; the changelog and
         // docs/evaluation.md (the older repo as it was on 2026-11-08) are

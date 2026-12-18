@@ -3,7 +3,7 @@
 //! design has its section, the model paths it adds are paths gp-model
 //! parses, the build is laid out as rows that each have a measure, every
 //! link goes to a file that exists, and no ported game is named (the names
-//! scripts/check/no-game-names.sh lists).
+//! scripts/check/game-names.txt lists).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -53,15 +53,14 @@ fn spans(text: &str) -> Vec<&str> {
     text.split('`').skip(1).step_by(2).collect()
 }
 
-/// The ported games' names, from the line `games=(...)` of the name check.
+/// The ported games' and their themes' names, the lines of the name
+/// check's list (scripts/check/game-names.txt) before its known section.
 fn ported_games() -> Vec<String> {
-    let script = fs::read_to_string(root().join("scripts/check/no-game-names.sh")).unwrap();
-    let line = script
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("games=("))
-        .expect("the name check lists the games as games=(...)");
-    line.trim_end_matches(')')
-        .split_whitespace()
+    let list = fs::read_to_string(root().join("scripts/check/game-names.txt")).unwrap();
+    list.lines()
+        .map(str::trim)
+        .take_while(|l| *l != "# known:")
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(str::to_lowercase)
         .collect()
 }

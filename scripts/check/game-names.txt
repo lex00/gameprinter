@@ -1,0 +1,26 @@
+# The names gp's code names no line of (scripts/check/no-game-names.py,
+# GitHub issues 85 and 290): the ported games' and their themes'. One name a
+# line, lowercase, words joined by a dash; a name matches with a dash, an
+# underscore, a space or nothing between its words, in any capitals
+# (donkey-kong, donkey_kong, DonkeyKong, "Donkey Kong"). A name of more than
+# one word written with spaces matches in capitals only ("Last Call",
+# "LAST CALL"), as "the last call" is plain English.
+#
+# The games: the folders of lex00/games that hold a model.toml.
+tapper
+donkey-kong
+# Their themes: the folders under GAME/themes/ (NAME-src is the same theme;
+# kit is the theme kit, not a theme).
+turnips
+last-call
+# The games the tools were first written for, dropped on record
+# (ROADMAP.md): their short names and the old disassembly's.
+smb
+smb1
+smbdis
+mm2
+#
+# known: lines of code a name is left in, as FILE NAME REASON, each a fact
+# gp needs that no game's folder gives yet. The check prints them and does
+# not fail on them. Keep it short.
+# known:
