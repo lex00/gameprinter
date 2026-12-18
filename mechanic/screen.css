@@ -34,6 +34,16 @@ canvas { display: block; background: var(--bg); border: 2px solid var(--line); i
 #clip-scrub { width: min(360px, 60vw); accent-color: var(--accent); }
 #clip-at { color: var(--muted); min-width: 16ch; }
 #sprite-runs { max-width: min(90ch, 100%); font-size: 13px; }
+/* A corpus clip's strip and one level's review (clip-review.js). */
+#clip-strip-box { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 12px; }
+#clip-strip-box[hidden] { display: none; }
+#clip-strip { width: min(360px, 60vw); height: 12px; cursor: pointer; image-rendering: pixelated; }
+#clip-strip-says { margin: 0; color: var(--muted); }
+#review { max-width: min(90ch, 100%); margin: 0 auto; font-size: 13px; }
+#review[hidden] { display: none; }
+#review-clips { margin: 4px 0; padding-left: 2.5em; }
+#review-clips li.at .btn { color: var(--gold); font-weight: 700; }
+#review-links { margin: 4px 0; display: flex; flex-wrap: wrap; gap: 4px; }
 #sprite-runs[hidden] { display: none; }
 #sprite-runs-says { margin: 4px 0; color: var(--muted); }
 #sprite-runs-list { margin: 0; padding-left: 2.5em; max-height: 14em; overflow-y: auto; }

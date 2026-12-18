@@ -1,0 +1,81 @@
+// node --test mechanic/clip-review.test.mjs
+//
+// One level's clips side by side and a corpus clip's strip (clip-review.js;
+// GitHub issues 199 and 156): the address, the levels and clips from a
+// made-up scoreboard, the strip's stretches, the DIFF jumps, and that the
+// screen page has the parts.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { reviewRoute, reviewAddress, levelsOf, clipsOfLevel, stripOf, differing, jumpTo, frameAt, stripWords, clipWords } from "./clip-review.js";
+
+const read = (name) => readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
+
+// A made-up scoreboard of api/scoreboard/GAME.
+const lines = [
+  { name: "level 2", clip: "mosshop.clear-2.001", level: "2", sprites: { matched: 300, total: 336 } },
+  { name: "level 1", clip: "mosshop.clear-1.001", level: "1", sprites: { matched: 330, total: 336 } },
+  { name: "level 1 own draws", clip: "mosshop.clear-1.001", level: "1", own_draws: true },
+  { name: "level 1 hop", clip: "mosshop.hop.001", level: "1", sprites: null },
+  { name: "level 10", clip: "mosshop.clear-10.001", level: "10" },
+  { name: "the demo", clip: "mosshop.demo.001", level: "" },
+  { name: "the title", clip: "mosshop.title.001", level: "title" },
+];
+
+test("a level's review has its own address, and back", () => {
+  assert.equal(reviewRoute("?review=1"), "1");
+  assert.equal(reviewRoute("?game=x"), null);
+  assert.equal(reviewRoute("?review="), null);
+  assert.equal(reviewAddress("?game=x", 2), "?game=x&review=2");
+  assert.equal(reviewAddress("?game=x&review=2", null), "?game=x");
+  assert.equal(reviewAddress("?review=2", null), "?");
+});
+
+test("the levels and a level's clips come from the scoreboard", () => {
+  assert.deepEqual(levelsOf(lines), ["1", "2", "10", "title"]);
+  const one = clipsOfLevel(lines, "1");
+  assert.deepEqual(one.map((c) => c.clip), ["mosshop.clear-1.001", "mosshop.hop.001"], "an own-draws line is its clip once");
+  assert.deepEqual(clipsOfLevel(lines, 2).map((c) => c.name), ["level 2"]);
+  assert.equal(clipWords(one[0]), "level 1: mosshop.clear-1.001 (330 of 336 frames agree on sprites)");
+  assert.equal(clipWords(one[1]), "level 1 hop: mosshop.hop.001 (not measured yet)");
+  assert.match(clipWords(one[0], [{ from: 3, to: 4 }], 10), /; 2 frames differ now\)$/);
+});
+
+test("the strip is green where they agree and red on the runs", () => {
+  const runs = [{ from: 7, to: 8 }, { from: 2, to: 4 }, { from: 9, to: 40 }];
+  assert.deepEqual(stripOf(12, runs), [
+    { from: 0, to: 1, differ: false },
+    { from: 2, to: 4, differ: true },
+    { from: 5, to: 6, differ: false },
+    { from: 7, to: 8, differ: true },
+    { from: 9, to: 11, differ: true },
+  ]);
+  assert.deepEqual(stripOf(5, []), [{ from: 0, to: 4, differ: false }]);
+  assert.equal(differing(12, runs), 8);
+  assert.match(stripWords(12, runs), /^8 of 12 frames differ on sprites, in 3 runs/);
+  assert.match(stripWords(12, []), /All 12 frames agree/);
+  assert.match(stripWords(12, null), /Scanning/);
+});
+
+test("DIFF jumps go from run to run, and a click on the strip is a frame", () => {
+  const runs = [{ from: 2, to: 4 }, { from: 7, to: 8 }];
+  assert.equal(jumpTo(runs, 0, 1), 2);
+  assert.equal(jumpTo(runs, 2, 1), 7);
+  assert.equal(jumpTo(runs, 7, 1), null);
+  assert.equal(jumpTo(runs, 8, -1), 7, "back from inside a run is its own start");
+  assert.equal(jumpTo(runs, 7, -1), 2);
+  assert.equal(jumpTo(runs, 2, -1), null);
+  assert.equal(frameAt(0, 360, 100), 0);
+  assert.equal(frameAt(180, 360, 100), 50);
+  assert.equal(frameAt(400, 360, 100), 99);
+});
+
+test("the screen page has the strip, the jumps and the review", () => {
+  const html = read("screen.html");
+  for (const id of ["clip-strip", "clip-strip-says", "clip-diff-prev", "clip-diff-next", "review", "review-head", "review-levels", "review-clips", "review-links"]) {
+    assert.match(html, new RegExp(`id="${id}"`), id);
+  }
+  const js = read("screen.js");
+  assert.match(js, /from "\.\/clip-review\.js"/);
+  assert.match(js, /drawReview\(lines\)/);
+});

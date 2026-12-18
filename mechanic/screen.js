@@ -51,6 +51,9 @@ import { waitForModel } from "./model-load.js";
 import { cardGame, ofThisGame, gamePage } from "./card-game.js";
 import { answerBody, answeredNote, argOf, boxHint, boxKey, canSend, cardAge, cardControls, cardKind, cardQuestion, cardSays, commandLine, drawnState, isAsking, messageParts } from "./card-answer.js";
 import { watch as themeWatch, changed as themeChanged, reset as themeReset } from "./theme-change.js";
+// One level's clips side by side, and a corpus clip's strip of where the
+// original and the model differ (GitHub issues 199 and 156).
+import { reviewRoute, reviewAddress, levelsOf, clipsOfLevel, stripOf, jumpTo, frameAt, stripWords, clipWords } from "./clip-review.js";
 // The controls are read as the public page reads them: controls.js hands
 // the keys and gamepads to gp_controls.wasm (crates/gp-controls), which
 // decides the buttons each game frame reads (docs/controls.md). The server
@@ -1331,6 +1334,7 @@ function seekClip(f, quiet) {
   if (model.on) modelPost({ gp: "seek", frame: modelStepAt(c, f) });
   $("clip-scrub").value = String(f);
   $("clip-at").textContent = `frame ${f} of ${c.frames - 1}`;
+  drawStrip();
   if (!quiet) report();
 }
 
@@ -1383,6 +1387,10 @@ function spriteRunsFor() {
   Object.assign(sprites, { id, runs: null, at: -1 });
   $("sprite-runs-list").replaceChildren();
   showSpriteRuns(false);
+  // The strip under the clip's frames needs its runs: the scan starts as
+  // the clip opens, not only when SPRITE RUNS is pressed.
+  drawStrip();
+  if (id) void loadSpriteRuns(id);
 }
 
 function showSpriteRuns(on) {
@@ -1444,6 +1452,8 @@ function drawSpriteRuns(v) {
     return li;
   }));
   sprites.at = -1;
+  drawStrip();
+  drawReviewClips();
 }
 
 /** The run the clip stands in, or -1. */
@@ -1471,6 +1481,125 @@ function drawSpriteBoxes() {
   g.lineWidth = 1;
   for (const [x, y, w, h] of r.boxes?.[clip.f - r.from] ?? []) g.strokeRect(x + 0.5, y + 0.5, Math.max(1, w - 1), Math.max(1, h - 1));
   g.restore();
+}
+
+// A corpus clip's strip and one level's review ---------------------------
+//
+// Under a corpus clip's bar a strip of its frames, green where the
+// original and the model agree on sprites and red on its sprite runs, a
+// mark where the clip stands; PREVIOUS DIFF and NEXT DIFF jump between the
+// runs (GitHub issue 156). ?review=LEVEL opens one level's clips from the
+// scoreboard, each side by side with its strip (GitHub issue 199).
+
+/** The strip of the clip shown, or none when no corpus clip is up. */
+function drawStrip() {
+  const on = mode === "clip" && !!clip?.work && sprites.id === clip.work;
+  $("clip-strip-box").hidden = !on;
+  for (const id of ["clip-diff-prev", "clip-diff-next"]) $(id).hidden = !on;
+  if (!on) return;
+  const runs = sprites.runs;
+  $("clip-diff-prev").disabled = !runs || jumpTo(runs, clip.f, -1) === null;
+  $("clip-diff-next").disabled = !runs || jumpTo(runs, clip.f, 1) === null;
+  const c = $("clip-strip");
+  const w = Math.max(1, Math.round(c.clientWidth || 360));
+  if (c.width !== w) c.width = w;
+  const g = c.getContext("2d");
+  g.clearRect(0, 0, c.width, c.height);
+  const n = clip.frames;
+  const x = (f) => Math.floor((f * c.width) / Math.max(1, n));
+  if (runs) {
+    for (const s of stripOf(n, runs)) {
+      g.fillStyle = colour(s.differ ? "--bad" : "--ok-dark");
+      g.fillRect(x(s.from), 0, Math.max(1, x(s.to + 1) - x(s.from)), c.height);
+    }
+  } else {
+    g.fillStyle = colour("--grey-2");
+    g.fillRect(0, 0, c.width, c.height);
+  }
+  g.fillStyle = colour("--fg");
+  g.fillRect(Math.min(c.width - 2, x(clip.f)), 0, 2, c.height);
+  const says = stripWords(n, runs);
+  if ($("clip-strip-says").textContent !== says) $("clip-strip-says").textContent = says;
+}
+
+/** Stands the clip at the next difference (`dir` 1) or the one before. */
+function jumpDiff(dir) {
+  if (!clip || !sprites.runs || clip.work !== sprites.id) return;
+  const f = jumpTo(sprites.runs, clip.f, dir);
+  if (f === null) return;
+  holdClip(f);
+  markSpriteRun();
+}
+
+const review = { level: reviewRoute(location.search), lines: [], opened: false, key: "" };
+
+/** The REVIEW LEVEL links under the scoreboard and, at ?review=LEVEL, the
+ *  level's clips. The first clip opens by itself once. */
+function drawReview(lines) {
+  review.lines = lines ?? [];
+  const levels = levelsOf(review.lines);
+  const key = JSON.stringify([levels, review.level, review.lines.map((l) => [l.clip, l.level, l.sprites])]);
+  if (key === review.key) return;
+  review.key = key;
+  $("review-links").replaceChildren(...levels.map((lv) => {
+    const a = el("a", "btn s", `REVIEW LEVEL ${lv}`);
+    a.href = reviewAddress(location.search, lv);
+    a.title = "Opens this level's clips one by one, the original beside the model, with a strip of where they differ";
+    return a;
+  }));
+  $("review").hidden = review.level === null;
+  if (review.level === null) return;
+  $("review-head").textContent = `LEVEL ${review.level}: EACH CLIP SIDE BY SIDE, THE ORIGINAL BESIDE THE MODEL`;
+  $("review-levels").replaceChildren(...levels.map((lv) => {
+    const a = el("a", `btn s${lv === review.level ? " on" : ""}`, `LEVEL ${lv}`);
+    a.href = reviewAddress(location.search, lv);
+    if (lv === review.level) a.setAttribute("aria-current", "page");
+    return a;
+  }), (() => {
+    const a = el("a", "btn s quiet", "CLOSE");
+    a.href = reviewAddress(location.search, null);
+    a.title = "Leaves the level's review for the screen page as it was";
+    return a;
+  })());
+  drawReviewClips();
+  const clips = clipsOfLevel(review.lines, review.level);
+  if (!review.opened && clips.length) {
+    review.opened = true;
+    void openReviewClip(clips[0]);
+  }
+}
+
+/** The level's clips, the one shown marked, each with what differs. */
+function drawReviewClips() {
+  if (review.level === null) return;
+  const clips = clipsOfLevel(review.lines, review.level);
+  if (!clips.length) {
+    $("review-clips").replaceChildren(el("li", "", `The scoreboard has no clip of level ${review.level}.`));
+    return;
+  }
+  $("review-clips").replaceChildren(...clips.map((c) => {
+    const li = el("li", clip?.work === c.clip ? "at" : "");
+    const shown = clip?.work === c.clip && sprites.id === c.clip;
+    const b = el("button", "btn s link", clipWords(c, shown ? sprites.runs : null, shown ? clip.frames : 0));
+    b.type = "button";
+    b.title = "Opens this clip on the screens, the original beside the model, at its first frame";
+    b.addEventListener("click", (e) => { e.currentTarget.blur(); void openReviewClip(c); });
+    li.append(b);
+    return li;
+  }));
+}
+
+/** One of the level's clips on the screens, side by side, standing at its
+ *  first frame with its strip under it. */
+async function openReviewClip(c) {
+  if (recording || sending) { note("Send the recording first: RECORD (or R)."); return; }
+  show.by = "person";
+  setView("side");
+  try {
+    await openWorkClip(c.clip, 0, 0, `LEVEL ${review.level}: ${c.name.toUpperCase()}, ${String(c.clip).toUpperCase()}`);
+    if (clip?.work === c.clip) { clip.held = true; clip.loop = null; playClip(false); seekClip(0); }
+    drawReviewClips();
+  } catch (e) { fault(`Couldn't open the clip ${c.clip}: ${e.message ?? e}`, 8000); }
 }
 
 /** Back to playing the game live, where it was. */
@@ -3454,7 +3583,7 @@ async function refreshScoreboard() {
     if (r.ok) v = await r.json();
   } catch (e) { /* the next look */ }
   const lines = v?.lines ?? [];
-  if (v) { board = v; drawProgress(); drawAgentsHead(); }
+  if (v) { board = v; drawProgress(); drawAgentsHead(); drawReview(lines); }
   const key = JSON.stringify([v?.error ?? null, lines, v?.held_out ?? [], v?.playable ?? null]);
   if (key === scoreDrawn) return;
   scoreDrawn = key;
@@ -4282,6 +4411,13 @@ function wire() {
   $("clip-scrub").addEventListener("change", (e) => { e.target.blur(); show.by = "person"; report(); });
   $("clip-live").addEventListener("click", (e) => { e.currentTarget.blur(); show.by = "person"; backToLive(); drawClips(); });
   $("clip-runs").addEventListener("click", (e) => { e.currentTarget.blur(); showSpriteRuns(!sprites.open); });
+  $("clip-diff-prev").addEventListener("click", (e) => { e.currentTarget.blur(); jumpDiff(-1); });
+  $("clip-diff-next").addEventListener("click", (e) => { e.currentTarget.blur(); jumpDiff(1); });
+  $("clip-strip").addEventListener("click", (e) => {
+    if (!clip) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    holdClip(frameAt(e.clientX - r.left, r.width, clip.frames));
+  });
   // BEFORE: main's model at the card's clip; AFTER: the card's change again.
   $("clip-before").addEventListener("click", (e) => {
     e.currentTarget.blur();

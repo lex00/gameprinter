@@ -1053,6 +1053,11 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
         ("GET" | "HEAD", "/video-record.js") => {
             page("video-record.js", "text/javascript; charset=utf-8")
         }
+        // screen.js imports it: a level's clips side by side, and a clip's
+        // strip of where the two differ (GitHub issues 199 and 156).
+        ("GET" | "HEAD", "/clip-review.js") => {
+            page("clip-review.js", "text/javascript; charset=utf-8")
+        }
         ("GET" | "HEAD", "/style.css") => page("style.css", "text/css; charset=utf-8"),
         // The refinement view: the rule `gp rule` found and the last
         // `gp model refine` run on this game.
