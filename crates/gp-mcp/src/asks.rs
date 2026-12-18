@@ -90,11 +90,45 @@ pub fn served(home: &Path) -> Option<Value> {
     let f = serve_files(home).into_iter().find(|f| f.is_file())?;
     let v: Value = serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok()?;
     let pid = v["pid"].as_u64()?;
-    let live = match v["started_ms"].as_u64() {
-        Some(at) => crate::proc::alive_since(pid, at),
-        None => alive(pid),
-    };
+    // As proc::alive_since, with the start time read only for a live pid
+    // and kept a while ([`start_of`]).
+    let live = alive(pid)
+        && v["started_ms"]
+            .as_u64()
+            .is_none_or(|at| start_of(pid).is_none_or(|s| s <= at + 1000));
     live.then_some(v)
+}
+
+/// How long [`start_of`] keeps a process's start time.
+const START_KEPT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The start times [`start_of`] read, by pid, with when it read each.
+static STARTS: std::sync::Mutex<Vec<(u64, std::time::Instant, Option<u64>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// When process `pid` started ([`crate::proc::started_ms`]), kept for
+/// [`START_KEPT`]: reading it starts `ps` and `date`, and [`served`] is
+/// asked on every tool call and every search for the games checkout
+/// (GitHub issue 293). This process's own start never changes, so it is
+/// kept for good. A pid given to a new process within the two seconds is
+/// read as the old one's until then.
+fn start_of(pid: u64) -> Option<u64> {
+    let me = u64::from(std::process::id());
+    let now = std::time::Instant::now();
+    let mut kept = STARTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    kept.retain(|(p, at, _)| *p == me || now.duration_since(*at) < START_KEPT);
+    if let Some((_, _, s)) = kept.iter().find(|(p, _, _)| *p == pid) {
+        return *s;
+    }
+    drop(kept);
+    let s = crate::proc::started_ms(pid);
+    STARTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((pid, now, s));
+    s
 }
 
 /// The port of the gp serve running for this home, from its record.
@@ -3314,5 +3348,52 @@ mod tests {
         )
         .unwrap();
         assert_eq!(served(home), None);
+    }
+
+    /// GitHub issue 293: the start time of a record's process is read once
+    /// and kept a while, not on every call, and a pid a later process has
+    /// is still no server, from what is kept as from a fresh read.
+    #[test]
+    fn a_reused_pid_is_no_server_and_its_start_is_read_once() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        std::fs::create_dir_all(home.join("work/serve")).unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = u64::from(child.id());
+        let kept = |pid: u64| {
+            STARTS
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(p, _, _)| *p == pid)
+                .map(|(_, at, s)| (*at, *s))
+        };
+        // A record written an hour before its pid's process began.
+        let early = now_ms() - 3_600_000;
+        std::fs::write(
+            serve_file(home),
+            json!({"pid": pid, "port": 7801, "started_ms": early}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(served(home), None, "a reused pid");
+        let first = kept(pid).expect("its start is kept");
+        assert!(first.1.is_some_and(|s| s > early + 1000), "{first:?}");
+        assert_eq!(served(home), None, "a reused pid, from what is kept");
+        assert_eq!(kept(pid), Some(first), "read once");
+        // The record its own process wrote is a server, from what is kept.
+        std::fs::write(
+            serve_file(home),
+            json!({"pid": pid, "port": 7801, "started_ms": now_ms()}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(served_port(home), Some(7801));
+        assert_eq!(kept(pid), Some(first), "read once");
+        // Its process gone, it is no server.
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(served(home), None, "its process is gone");
     }
 }
