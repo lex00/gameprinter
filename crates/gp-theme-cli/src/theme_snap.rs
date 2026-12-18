@@ -25,8 +25,12 @@
 //! - Every call that returns a picture goes through it (GitHub issue 288):
 //!   a pose's whole frame, a section or box of a frame (`CELL#...`, kept
 //!   under its frame's raw folder before it is stitched or pasted), an
-//!   element's call (raw kept as `elements/ID/raw/SHA.png` of the run) and
-//!   a region edit. When the theme sets nothing to snap to, the `snap`
+//!   element's call (raw kept as `elements/ID/raw/SHA.png` of the run), a
+//!   region edit, and a run's sheet, game picture and free picture
+//!   (`sheet:`, `picture:`, `free:`; raw kept as `raw/CALL/SHA.png` of the
+//!   run). A `ref:` call is not snapped: it makes a reference (a style
+//!   board, a turnaround) that later calls are sent, no picture the theme
+//!   draws, and those later calls' pictures are snapped. When the theme sets nothing to snap to, the `snap`
 //!   setting says so and the candidate's picture is the model's own.
 //! - `gp theme picture snap` snaps an earlier candidate again from its kept
 //!   raw output (or its own picture, when nothing snapped it), to the
@@ -329,6 +333,41 @@ pub(crate) fn after_element_call(
     snap_out(
         &element_raw_dir(run, id),
         id,
+        out,
+        settings,
+        s,
+        std::env::var_os(OFF_VAR),
+    )
+}
+
+/// The kinds of a run's call besides a pose's (`enhance:`) whose picture
+/// is a theme's picture, so snapped: a sheet, a game picture, a free one.
+/// A `ref:` is not among them (the module's doc).
+pub(crate) const SNAPPED_CALLS: [&str; 3] = ["sheet:", "picture:", "free:"];
+
+/// Where a run's other call (`sheet:ID`, `picture:ID`, `free:NAME`) keeps
+/// its raw pictures.
+pub(crate) fn call_raw_dir(run: &Path, call: &str) -> PathBuf {
+    run.join("raw").join(gp_mcp::pose::safe(call))
+}
+
+/// [`after_call`] for a run's call that is no pose's ([`SNAPPED_CALLS`]):
+/// snapped to the theme's palette and grid as a pose is, its raw picture
+/// kept under [`call_raw_dir`]. None for a call of another kind.
+pub(crate) fn after_run_call(
+    run: &Path,
+    call: &str,
+    out: &Path,
+    settings: &mut BTreeMap<String, String>,
+) -> Option<String> {
+    let name = SNAPPED_CALLS.iter().find_map(|k| call.strip_prefix(k))?;
+    let s = match source_of(run) {
+        Some(src) => settings_for(&src, name, gp_mcp::layers::GROUNDS[0].1),
+        None => Ok(None),
+    };
+    snap_out(
+        &call_raw_dir(run, call),
+        call,
         out,
         settings,
         s,

@@ -2566,6 +2566,17 @@ impl Runner<'_> {
                 self.say(l);
             }
             self.snapped.insert(c.id.clone(), settings);
+        } else {
+            // A sheet, a game picture or a free one is snapped too, its raw
+            // output kept (GitHub issue 288); a ref is not (theme_snap).
+            let mut settings = BTreeMap::new();
+            if let Some(l) = crate::theme_snap::after_run_call(&self.run, &c.id, &to, &mut settings)
+            {
+                self.say(l);
+            }
+            if !settings.is_empty() {
+                self.snapped.insert(c.id.clone(), settings);
+            }
         }
         if let Some(p) = &c.paste {
             match unpasted(c, p) {
@@ -8162,6 +8173,106 @@ mod tests {
     /// stitched: the model's own output is kept under its frame's raw
     /// folder and the file is the snapped picture. The service is a
     /// stand-in on this machine.
+    /// GitHub issue 288: a run's sheet, game picture and free picture are
+    /// snapped to the theme's palette, each raw output kept; a ref, which
+    /// later calls are sent, is kept as the model made it.
+    #[test]
+    fn a_sheet_a_picture_and_a_free_call_are_snapped_and_a_ref_is_not() {
+        let game = tempfile::tempdir().unwrap();
+        let sheets = manifest_dir();
+        let home = tempfile::tempdir().unwrap();
+        let run_dir = home.path().join("run");
+        fs::create_dir_all(&run_dir).unwrap();
+        let src = home.path().join("src");
+        fs::create_dir_all(src.join("run")).unwrap();
+        fs::write(
+            src.join("theme.toml"),
+            "format = \"gp-theme 1\"\npalette = [\"ff0000\"]\n",
+        )
+        .unwrap();
+        gp_mcp::pose::link_source(&run_dir, &src.join("run")).unwrap();
+        let brown = [120, 70, 30, 255];
+        let made = crate::theme_element_item::tests::result(16, 16, [4, 4, 8, 8], brown);
+        let (client, _said, _) =
+            crate::theme_element_item::tests::service_heard(vec![made.clone()]);
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            a: GenerateArgs,
+        }
+        let mut a = <Cli as clap::Parser>::parse_from([
+            "gp",
+            game.path().to_str().unwrap(),
+            "--style",
+            "paper",
+            "--no-fit",
+            "--yes",
+        ])
+        .a;
+        a.api.clone_from(&client.api);
+        a.poll_ms = 1;
+        a.concurrency = 1;
+        let call = |id: &str, kind: &str| Call {
+            id: id.into(),
+            kind: kind.into(),
+            model: "gen4_image".into(),
+            ratio: "1024:1024".into(),
+            quality: None,
+            background: None,
+            prompt: format!("Draw {id}."),
+            seed: Some(1),
+            refs: Vec::new(),
+            out: run_dir.join(format!("{}.png", safe(id))),
+            paste: None,
+            credits: 1,
+            slots: Vec::new(),
+            cells: Vec::new(),
+        };
+        let calls = vec![
+            call("sheet:sheet-01", "sheet"),
+            call("picture:stage", "picture"),
+            call("free:splash", "free"),
+            call("ref:style-board", "turnaround"),
+        ];
+        let manifest = Manifest::read(sheets.path(), "high").unwrap();
+        let ledger = Ledger::open(&run_dir.join("ledger.jsonl")).unwrap();
+        let o = paid_run(
+            &a,
+            game.path(),
+            &run_dir,
+            sheets.path(),
+            &manifest,
+            calls.clone(),
+            ledger,
+            10,
+            "",
+            4,
+            &BTreeSet::new(),
+            &client,
+        )
+        .unwrap();
+        let raw = gp_theme::format::sha256_hex(&made);
+        for c in &calls[..3] {
+            let now = Rgba::load(&c.out).unwrap();
+            assert_eq!(now.get(6, 6), [255, 0, 0, 255], "{}: {}", c.id, o.text);
+            let kept = crate::theme_snap::call_raw_dir(&run_dir, &c.id).join(format!("{raw}.png"));
+            assert_eq!(
+                fs::read(&kept).unwrap(),
+                made,
+                "{}: the raw output is kept",
+                c.id
+            );
+            assert!(o.text.contains(&format!("{}: snapped", c.id)), "{}", o.text);
+        }
+        let r = &calls[3];
+        assert_eq!(
+            Rgba::load(&r.out).unwrap().get(6, 6),
+            brown,
+            "a ref isn't snapped"
+        );
+        assert!(!crate::theme_snap::call_raw_dir(&run_dir, &r.id).exists());
+    }
+
     #[test]
     fn a_sub_cells_result_is_snapped_and_its_raw_kept() {
         let game = tempfile::tempdir().unwrap();
