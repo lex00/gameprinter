@@ -426,6 +426,91 @@ pub fn problems(actors: &[Actor]) -> Vec<String> {
     out
 }
 
+/// Whether two of the board's sprite names are one sprite: the same name,
+/// in the same bank or with no bank named on either.
+fn same_sprite(a: &str, b: &str) -> bool {
+    let (an, ab) = bank_of(a);
+    let (bn, bb) = bank_of(b);
+    an == bn && (ab == bb || ab.is_none() || bb.is_none())
+}
+
+/// A figure anchored on another actor's sprite (GitHub issue 276), from
+/// the records as their files hold them (`raw`, not [`resolve`]d, since
+/// resolving makes every anchor its figure's actor's own): a sprite the
+/// other actor lists or its pictures draw, less what it shares, or the
+/// anchor of a figure of the other actor's too. A figure is drawn in
+/// place of its own actor's sprites, so another actor's body would be
+/// drawn as it.
+pub fn anchor_problems(raw: &[Actor], src: &Path) -> Vec<String> {
+    let own: Vec<Vec<String>> = raw
+        .iter()
+        .map(|a| {
+            let mut v = a.sprites.clone();
+            for id in &a.pictures {
+                v.extend(picture_sprites(src, id));
+            }
+            v.retain(|s| !a.shares.iter().any(|x| x == s));
+            v
+        })
+        .collect();
+    let mut out = Vec::new();
+    for (i, a) in raw.iter().enumerate() {
+        for f in &a.figures {
+            for an in &f.anchors {
+                for (j, b) in raw.iter().enumerate() {
+                    if i == j {
+                        continue;
+                    }
+                    if let Some(s) = own[j].iter().find(|s| same_sprite(s, an)) {
+                        out.push(format!(
+                            "figure {} of actor {} is anchored on {an}, which is actor {}'s sprite ({s}): a figure is drawn in place of its own actor's sprites, so anchor it on one of actor {}'s or make it actor {}'s figure",
+                            f.name, a.name, b.name, a.name, b.name
+                        ));
+                    }
+                    // Two figures on one anchor: the first given takes it.
+                    if j > i
+                        && let Some(g) = b
+                            .figures
+                            .iter()
+                            .find(|g| g.anchors.iter().any(|x| same_sprite(x, an)))
+                    {
+                        out.push(format!(
+                            "figure {} of actor {} and figure {} of actor {} are both anchored on {an}: one body is one figure's, and the first given takes it",
+                            f.name, a.name, g.name, b.name
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A slot that holds a figure art.txt gives after the figure the slot is
+/// on (GitHub issue 276): a slot names an inner sprite given before it.
+/// `order` is the figures' names in the order art.txt gives them
+/// (crate::build::figure_order).
+pub fn slot_order_problems(actors: &[Actor], order: &[String]) -> Vec<String> {
+    let at = |name: &str| order.iter().position(|n| n == name);
+    let mut out = Vec::new();
+    for a in actors {
+        for f in &a.figures {
+            let Some(me) = at(&f.name) else { continue };
+            for s in &f.slots {
+                if let Some(c) = at(&s.child)
+                    && c > me
+                {
+                    out.push(format!(
+                        "figure {}'s slot {} holds {}, which art.txt gives after it: a slot names a sprite given before it, so the line is refused once art.txt is built. Place figure {} before figure {} in the theme's plan (`figure NAME` entries of its [build] art_order)",
+                        f.name, s.name, s.child, s.child, f.name
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The folder a recoloured actor's pictures are written to, in the
 /// theme's `theme/` folder: `art/skins/ACTOR`.
 pub fn skin_dir(actor: &str) -> String {

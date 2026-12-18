@@ -225,6 +225,39 @@ fn figure_lines(a: &Actor, f: &Figure, behaviours: &[Behaviour]) -> Vec<String> 
     actor::figure_lines_with(f, a.depth, &extra)
 }
 
+/// The figures' names in the order art.txt gives their lines: the plan's
+/// `figure NAME` entries in its order, then each figure no entry names,
+/// in its actor's order, as [`assemble`] places them; with no plan for
+/// art.txt, [`actor::art_lines`]'s order (every part, then every anchored
+/// figure).
+pub fn figure_order(plan: &Plan, actors: &[Actor]) -> Vec<String> {
+    let all = || actors.iter().flat_map(|a| a.figures.iter());
+    if !plan.has(Stream::Art) {
+        let (parts, anchored): (Vec<&Figure>, Vec<&Figure>) =
+            all().partition(|f| f.anchors.is_empty());
+        return parts
+            .into_iter()
+            .chain(anchored)
+            .map(|f| f.name.clone())
+            .collect();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for e in plan.order(Stream::Art) {
+        if let Some(name) = e.trim().strip_prefix("figure ")
+            && all().any(|f| f.name == name)
+            && !out.iter().any(|n| n == name)
+        {
+            out.push(name.to_owned());
+        }
+    }
+    let rest: Vec<String> = all()
+        .filter(|f| !out.contains(&f.name))
+        .map(|f| f.name.clone())
+        .collect();
+    out.extend(rest);
+    out
+}
+
 /// A stream made from the records, as the plan orders it; None when the
 /// plan doesn't build it. The error names each entry that can't be made.
 pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {

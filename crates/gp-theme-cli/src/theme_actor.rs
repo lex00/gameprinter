@@ -450,9 +450,20 @@ pub fn run(cmd: &ActorCmd, _paths: &gp_evidence::Paths) -> Result<Outcome> {
         }
         ActorCmd::Check(w) => {
             let p = places(w)?;
-            let (actors, bad) = actor::read_resolved(&p.src);
+            let (raw, bad) = actor::read_all(&p.src);
+            let mut actors = raw.clone();
+            actor::resolve(&mut actors, &p.src);
             let mut problems = bad;
             problems.extend(actor::problems(&actors));
+            problems.extend(actor::anchor_problems(&raw, &p.src));
+            // The figures in the order art.txt gives them: the plan's.
+            let plan = gp_theme_records::theme::read(&p.src)
+                .map(|t| t.build)
+                .unwrap_or_default();
+            problems.extend(actor::slot_order_problems(
+                &actors,
+                &gp_theme_records::build::figure_order(&plan, &actors),
+            ));
             let (bs, bad) = behaviour::read_all(&p.src);
             problems.extend(bad);
             problems.extend(behaviour::problems(&bs, &actors));
@@ -613,6 +624,147 @@ mod tests {
         pose("R02", "toad", &["sprite-frog-1f@1", "sprite-arm-24@0"]);
         let art = "gp-art 1\n#+ sprite cup\n#+ sprite_frame cup 1 art/cup.png 16 16 0 0\n#+ sprite frog-sip depth 1\n#+ sprite_anchor frog-sip sprite-frog-1f@0\n#+ sprite_slot frog-sip mug cup at 16 0\n".to_owned();
         (d, art)
+    }
+
+    /// A made-up theme's actors in a games checkout below `d`: the frog,
+    /// whose figure frog-sip is anchored on its own sprite and holds the
+    /// cup, its part; and the toad. Returns the source folder.
+    fn actors_in(d: &Path) -> PathBuf {
+        let src = d.join("agame/themes/alook-src");
+        let frog = Actor {
+            name: "frog".into(),
+            sprites: vec!["sprite-frog-1f@0".into()],
+            figures: vec![
+                actor::Figure {
+                    name: "cup".into(),
+                    frames: vec![actor::Frame {
+                        k: 1,
+                        art: "art/cup.png".into(),
+                        size: [16, 16],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                actor::Figure {
+                    name: "frog-sip".into(),
+                    anchors: vec!["sprite-frog-1f@0".into()],
+                    slots: vec![actor::Slot {
+                        name: "mug".into(),
+                        child: "cup".into(),
+                        at: Some([16, 0]),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Actor::default()
+        };
+        let toad = Actor {
+            name: "toad".into(),
+            sprites: vec!["sprite-frog-1f@1".into()],
+            ..Actor::default()
+        };
+        for a in [&frog, &toad] {
+            actor::write(&src, a).unwrap();
+        }
+        src
+    }
+
+    fn check(d: &Path) -> Outcome {
+        run(
+            &ActorCmd::Check(Where {
+                game: "agame".into(),
+                theme: "alook".into(),
+                games: Some(d.to_owned()),
+                write: false,
+            }),
+            &gp_evidence::Paths {
+                home: d.join("home"),
+                store: d.join("home/store"),
+                roms: d.join("home/roms"),
+            },
+        )
+        .unwrap()
+    }
+
+    /// GitHub issue 276: records with none of the checks' faults pass.
+    #[test]
+    fn actor_check_passes_actors_with_no_fault() {
+        let d = tempfile::tempdir().unwrap();
+        actors_in(d.path());
+        let o = check(d.path());
+        assert_eq!((o.exit, o.text.as_str()), (0, "2 actors, no problem"));
+    }
+
+    /// GitHub issue 276: a figure anchored on another actor's sprite is
+    /// named, though its actor shares the sprite (so no other check sees
+    /// it), and so are two figures of two actors on one anchor.
+    #[test]
+    fn actor_check_flags_a_figure_anchored_on_another_actors_sprite() {
+        let d = tempfile::tempdir().unwrap();
+        let src = actors_in(d.path());
+        let mut frog = actor::read_all(&src).0.remove(0);
+        assert_eq!(frog.name, "frog");
+        frog.figures[1].anchors = vec!["sprite-frog-1f@1".into()];
+        frog.shares = vec!["sprite-frog-1f@1".into()];
+        actor::write(&src, &frog).unwrap();
+        let o = check(d.path());
+        assert_eq!(o.exit, 1, "{}", o.text);
+        assert!(
+            o.text.contains("figure frog-sip of actor frog is anchored on sprite-frog-1f@1, which is actor toad's sprite (sprite-frog-1f@1)"),
+            "{}",
+            o.text
+        );
+        // The same sprite as the anchor of a figure of each.
+        let d = tempfile::tempdir().unwrap();
+        let src = actors_in(d.path());
+        let mut toad = actor::read_all(&src).0.remove(1);
+        toad.figures.push(actor::Figure {
+            name: "toad-sip".into(),
+            anchors: vec!["sprite-frog-1f@0".into()],
+            ..Default::default()
+        });
+        toad.shares = vec!["sprite-frog-1f@0".into()];
+        actor::write(&src, &toad).unwrap();
+        let o = check(d.path());
+        assert!(
+            o.text.contains("figure toad-sip of actor toad is anchored on sprite-frog-1f@0, which is actor frog's sprite")
+                && o.text.contains("figure frog-sip of actor frog and figure toad-sip of actor toad are both anchored on sprite-frog-1f@0"),
+            "{}",
+            o.text
+        );
+    }
+
+    /// GitHub issue 276: a slot that holds a figure the plan gives after
+    /// the figure the slot is on is named; with the part first it passes.
+    #[test]
+    fn actor_check_flags_a_slot_holding_a_figure_given_later_in_the_plan() {
+        let d = tempfile::tempdir().unwrap();
+        let src = actors_in(d.path());
+        let plan = |order: &str| {
+            let mut t = gp_theme_records::theme::read(&src).unwrap();
+            t.build.art_order = order.to_owned();
+            fs::write(
+                gp_theme_records::theme::path(&src),
+                gp_theme::record_format::toml_text(Kind::Theme, &t).unwrap(),
+            )
+            .unwrap();
+        };
+        plan("figure frog-sip\nfigure cup\n");
+        let o = check(d.path());
+        assert_eq!(o.exit, 1, "{}", o.text);
+        assert!(
+            o.text
+                .contains("figure frog-sip's slot mug holds cup, which art.txt gives after it"),
+            "{}",
+            o.text
+        );
+        plan("figure cup\nfigure frog-sip\n");
+        let o = check(d.path());
+        assert_eq!(o.exit, 0, "{}", o.text);
+        // A figure the plan leaves out goes after the last it names.
+        plan("figure frog-sip\n");
+        assert_eq!(check(d.path()).exit, 1);
     }
 
     #[test]
