@@ -102,7 +102,10 @@ for try in 1 2; do
       exit 1
     fi
   done <<<"$changed"
-  git -C "$tree" commit -q -a -m "main carries $version, the version just released (chant release stamp $version): $(echo "$changed" | paste -sd, - | sed 's/,/, /g'). Claude Code's plugin marketplace reads the plugin from main (scripts/release/version-on-main.sh)"
+  # A subject of 72 characters or fewer that ends with an issue number,
+  # as the commit-msg hook asks; the detail is the body.
+  git -C "$tree" commit -q -a -m "main carries $version, the version just released (#192)" \
+    -m "chant release stamp $version: $(echo "$changed" | paste -sd, - | sed 's/,/, /g'). Claude Code's plugin marketplace reads the plugin from main (scripts/release/version-on-main.sh)."
   stamped="$(git -C "$tree" rev-parse HEAD)"
   if git -C "$tree" push -q origin HEAD:main; then
     git -C "$repo" fetch -q origin main || true
