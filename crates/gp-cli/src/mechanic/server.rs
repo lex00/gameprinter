@@ -2125,6 +2125,7 @@ fn poses_route(
                     .collect::<BTreeMap<String, u32>>()
             );
             v["run_model"] = json!(run_model(&run));
+            v["actors"] = pose_actors(&run, &mut v);
             Response::json(&v)
         }
         // A character's shared words (character-description-in-every-pose):
@@ -2332,6 +2333,13 @@ fn poses_route(
             // character yet: no call is made for it (GitHub issue 137).
             if let Err(e) = piece_bank(&run, &bank_ctx(paths, game, theme, &run), cell) {
                 return Response::error(409, &format!("{cell}: {e}. No call was made"));
+            }
+            // A pose is its actor's (GitHub issue 169): the actor the page
+            // names (`"actor"`), else the one whose pictures it is. A cell
+            // whose picture draws another actor's sprite is refused, so a
+            // pose made for one actor can't land in another's bank.
+            if let Some(e) = pose_actor_refusal(&run, cell, v["actor"].as_str()) {
+                return Response::error(409, &format!("{e}. No call was made"));
             }
             let models: Vec<String> = v["models"]
                 .as_array()
@@ -4217,6 +4225,79 @@ pub(crate) fn enhance_args(run: &Path) -> Result<crate::theme_generate::Generate
 
 /// The model the run's own enhance calls go to (`poses/enhance.json`), or
 /// "" for a run with no enhance options yet.
+/// Why pose `cell` can't be made for its actor, or None: `said` names
+/// the actor (the page's `"actor"`), else it is the actor whose pictures
+/// hold the cell; a theme with no actors, or a cell no actor holds and
+/// none said, refuses nothing. A cell that draws a sprite another actor
+/// has is refused ([`crate::theme_pose_make::actor_problems`]).
+fn pose_actor_refusal(run: &Path, cell: &str, said: Option<&str>) -> Option<String> {
+    let actors = crate::theme_actor::actors_of_run(run);
+    let a = match said {
+        Some(n) => match actors.iter().find(|a| a.name == n) {
+            Some(a) => a,
+            None => return Some(format!("{cell}: the theme has no actor {n}")),
+        },
+        None => actors
+            .iter()
+            .find(|a| a.pictures.iter().any(|c| c == cell))?,
+    };
+    let spec: BTreeMap<String, crate::theme_pose_make::CellSpec> =
+        [(cell.to_owned(), crate::theme_pose_make::CellSpec::default())].into();
+    // A cell with no `[draws]` is held to an actor only when the page
+    // names one: a theme's older records are not refused for it.
+    let known = gp_mcp::pose::read(run, cell).is_some()
+        && std::fs::read_to_string(gp_mcp::pose::record_path(run, cell))
+            .ok()
+            .and_then(|t| gp_theme_records::picture::read_pose_text(&t).ok())
+            .is_some_and(|p| p.draws.is_some());
+    if said.is_none() && !known {
+        return None;
+    }
+    crate::theme_pose_make::actor_problems(run, &spec, a, &actors)
+        .into_iter()
+        .next()
+}
+
+/// The theme's actors on the pose workspace's rail (GitHub issue 169):
+/// each pose line of `v` (GET api/poses) gets `actor`, the actor whose
+/// pictures it is, and the list the actors with their poses and their
+/// state, the ladder's ([`crate::theme_ladder::actor_state`]). Empty for a
+/// theme with no actors.
+fn pose_actors(run: &Path, v: &mut Value) -> Value {
+    let actors = crate::theme_actor::actors_of_run(run);
+    let mut out = Vec::new();
+    for a in &actors {
+        let mut poses: Vec<(bool, usize)> = Vec::new();
+        let mut cells: Vec<String> = Vec::new();
+        for p in v["poses"].as_array_mut().into_iter().flatten() {
+            let cell = p["cell"].as_str().unwrap_or_default().to_owned();
+            if !a.pictures.contains(&cell) || p.get("actor").is_some() {
+                continue;
+            }
+            p["actor"] = json!(a.name);
+            poses.push((
+                p["approved"].as_bool().unwrap_or(false),
+                p["candidates"]
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(0),
+            ));
+            cells.push(cell);
+        }
+        if cells.is_empty() {
+            continue;
+        }
+        out.push(json!({
+            "name": a.name,
+            "identity": a.identity,
+            "like": a.like,
+            "poses": cells,
+            "state": crate::theme_ladder::actor_state(&poses),
+        }));
+    }
+    json!(out)
+}
+
 fn run_model(run: &Path) -> String {
     enhance_args(run)
         .map(|a| a.enhance_model)
@@ -11180,5 +11261,59 @@ pub(crate) mod tests {
         // A theme's name goes into a path and is checked as a game's is.
         let (st, _) = get(&srv, "/api/poses?look=..%2Fchalk");
         assert_ne!(st, 200);
+    }
+
+    /// The pose workspace takes an actor (GitHub issue 169): GET api/poses
+    /// names each pose's actor and lists the actors with the ladder's
+    /// state, and a pose whose picture draws another actor's sprite is
+    /// refused for the actor it is made for.
+    #[test]
+    fn a_pose_is_its_actors_and_cant_be_made_for_another() {
+        use gp_theme::record_format::Kind;
+        use gp_theme_records::actor::{self, Actor};
+        use gp_theme_records::picture::{Draws, Picture};
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("pond-src");
+        let run = src.join("pose-run");
+        let poses = run.join("poses");
+        std::fs::create_dir_all(&poses).unwrap();
+        for (cell, sprite) in [("R01", "sprite-frog-1f@0"), ("R02", "sprite-frog-1f@1")] {
+            let r = gp_theme_records::pose::Record {
+                cell: cell.into(),
+                ..Default::default()
+            };
+            let c = super::json!({"cell": cell, "pictures": [sprite]});
+            let p = Picture::from_pose(&r, Draws::from_cell("sheet-01", &c)).unwrap();
+            std::fs::write(
+                poses.join(format!("{cell}.toml")),
+                gp_theme_records::picture::text(Kind::Pose, &p).unwrap(),
+            )
+            .unwrap();
+        }
+        for (name, cell) in [("frog", "R01"), ("toad", "R02")] {
+            let a = Actor {
+                name: name.into(),
+                pictures: vec![cell.into()],
+                ..Actor::default()
+            };
+            actor::write(&src, &a).unwrap();
+        }
+        // R01 is the frog's; made for the toad it is refused.
+        assert_eq!(super::pose_actor_refusal(&run, "R01", None), None);
+        let e = super::pose_actor_refusal(&run, "R01", Some("toad")).unwrap();
+        assert!(e.contains("actor frog's, not actor toad's"), "{e}");
+        assert!(super::pose_actor_refusal(&run, "R01", Some("newt")).is_some());
+        let mut v = super::json!({"poses": [
+            {"cell": "R01", "approved": true, "candidates": 2},
+            {"cell": "R02", "approved": false, "candidates": 0},
+            {"cell": "R03", "approved": false, "candidates": 1},
+        ]});
+        let actors = super::pose_actors(&run, &mut v);
+        assert_eq!(v["poses"][0]["actor"], "frog");
+        assert_eq!(v["poses"][1]["actor"], "toad");
+        assert!(v["poses"][2].get("actor").is_none());
+        assert_eq!(actors[0]["name"], "frog");
+        assert_eq!(actors[0]["state"], "done");
+        assert_eq!(actors[1]["state"], "no look pose");
     }
 }

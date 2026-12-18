@@ -1312,6 +1312,7 @@ look and the pose.
 | `?page=poses&look=THEME` | The theme's poses, by sprite, and no pose open |
 | `?page=poses&look=THEME&pose=CELL` | That pose open |
 | `?page=poses&look=THEME&prompts=1` | The theme's PROMPTS list |
+| `?page=poses&look=THEME&actor=ACTOR` | The actor's poses unfolded on the rail (with `pose=CELL`, that pose open too) |
 
 `pose-refs.js` writes and reads it (`poseAddress`, `poseRoute`), and
 `pose-editor.js` shows what it says (`route`). A press that opens a pose
@@ -1355,6 +1356,21 @@ The page is exactly one window tall and never scrolls
   shows its sprite's poses and the other sprites' heads, and a head
   unfolds its sprite; with a filter set, or no pose open, every sprite's
   poses show. ALL SPRITES goes to the address with no pose.
+
+  A theme with actors (GitHub issue 169, [actor records](formats/actor.md))
+  has a head for each actor in place of its sprite or character: `GET
+  api/poses` names each pose's `actor` (the actor whose `pictures` hold
+  its cell) and lists `actors`, each with its poses and its `state` from
+  the theme's ladder (`theme_ladder::actor_state`: `done`, every pose
+  approved; `waiting for picks`, a pose not approved has a candidate;
+  else `no look pose`). The head shows that state as its tag
+  (`actorTag`); the rail works out no state of its own (research report
+  115). A press on an actor's head puts `actor=ACTOR` in the address,
+  and that address unfolds the actor's poses. GENERATE (`POST
+  api/poses/CELL/generate`) takes the actor as `"actor"`, else the one
+  whose pictures hold the cell, and refuses with no call a cell whose
+  picture draws a sprite another actor has, so a pose made for one actor
+  can't land in another's bank.
 - The centre (`#pose-centre`): the part that scrolls (`#pose-work`) has
   the pose's name and head lines, the stage (`#pose-stage`: the original
   beside the picked candidate at the game's size and as the game draws

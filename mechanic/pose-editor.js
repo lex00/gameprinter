@@ -39,7 +39,7 @@
 // bands are (pose-layers.js, fold).
 // The routes are gp serve's (mechanic/server.rs, poses_route).
 
-import { REMAKE_OPEN, references, tagsNamed, danglingWords, cutSentences, anchorParts, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, buttonClass, sentWhy, LEAVE, paidLabel, labelInto, poseAddress, poseRoute, poseStatus, inFilter, stageFit, POSE_FILTERS, MODELS, defaultModel, railParts, railWords, otherHead, sharedPictures, prunedHead, keptParts, keptTitle, builtParts } from "./pose-refs.js";
+import { REMAKE_OPEN, references, tagsNamed, danglingWords, cutSentences, anchorParts, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, buttonClass, sentWhy, LEAVE, paidLabel, labelInto, poseAddress, poseRoute, poseStatus, actorTag, inFilter, stageFit, POSE_FILTERS, MODELS, defaultModel, railParts, railWords, otherHead, sharedPictures, prunedHead, keptParts, keptTitle, builtParts } from "./pose-refs.js";
 import { compose, words as partsWords } from "./pose-parts.js";
 import * as layers from "./pose-layers.js";
 import * as remake from "./pose-remake.js";
@@ -109,6 +109,9 @@ let runSays = { run_model: "", credits: {} };
 // older words; the group unfolded, by its key; whether OTHER SPRITES is
 // open.
 let rail = railParts([]), olderCells = new Set(), unfolded = null, otherOpen = false;
+// The theme's actors by name, as api/poses gives them with the ladder's
+// state of each (GitHub issue 169): a pose of an actor is on its head.
+let actorsBy = new Map();
 const groupKey = (label, other) => `${other ? "o" : "c"}:${label}`;
 
 /** The theme's poses read again and the rail drawn from them: its sprites
@@ -122,6 +125,7 @@ async function list() {
   const v = await r.json().catch(() => ({}));
   if (!r.ok) return none(v.error ?? `api/poses: ${r.status}`);
   allPoses = v.poses ?? [];
+  actorsBy = new Map((v.actors ?? []).map((a) => [a.name, a]));
   runSays = { run_model: v.run_model ?? "", credits: v.credits ?? {} };
   if (!allPoses.length) return none(`${theme()} has no sprites yet: its run folder has no sheets (make a first round with gp theme generate --enhance).`);
   // A sprite is a label, split by character where the sheets name one
@@ -132,7 +136,8 @@ async function list() {
   const nameOf = (p) => { const w = String(p.pose ?? ""); const i = w.indexOf(":"); return i > 0 && i < 90 ? w.slice(0, i) : ""; };
   const named = new Map();
   for (const p of allPoses) { const n = nameOf(p); if (n) named.set(n, (named.get(n) ?? 0) + 1); }
-  const keyOf = (p) => { const n = nameOf(p); return n && named.get(n) > 1 ? n : (p.label || p.slot || "other"); };
+  // A pose of an actor is on its actor's head (GitHub issue 169).
+  const keyOf = (p) => { if (p.actor) return p.actor; const n = nameOf(p); return n && named.get(n) > 1 ? n : (p.label || p.slot || "other"); };
   for (const p of allPoses) p.group = keyOf(p);
   rail = railParts(allPoses);
   // The approved poses made with older words than their layers hold now
@@ -169,7 +174,17 @@ function drawRail() {
     b.className = "btn s quiet rail-head";
     b.textContent = `${label} · ${ps.length}${done ? ` · ${done} approved` : ""}`;
     b.title = `${label}: ${ps.length === 1 ? "1 pose" : `${ps.length} poses`} with ${other ? "no" : "a"} record in the run${done ? `, ${done} approved` : ""}. Shows them here; nothing changes`;
-    b.addEventListener("click", () => { unfolded = key; markRail(); });
+    // An actor's head says its state, the ladder's, and its press puts
+    // the actor in the address (the open pose stays as it is).
+    const tag = actorTag(actorsBy.get(label)?.state);
+    if (tag) {
+      const t = document.createElement("span");
+      t.className = `tag ${tag.tone}`.trim();
+      t.textContent = tag.word;
+      b.append(" ", t);
+      b.title += `. Actor ${label}: ${tag.word.toLowerCase()}`;
+    }
+    b.addEventListener("click", () => { unfolded = key; markRail(); if (actorsBy.has(label)) history.replaceState(null, "", poseAddress(theme(), open, false, { actor: label })); });
     head.append(b);
     ul.append(head);
     // A character's poses can be made again together (pose-remake.js).
@@ -1411,6 +1426,8 @@ async function route() {
   $("poses-open").setAttribute("aria-current", at.prompts ? "false" : "page");
   if (at.prompts) { document.title = `${theme() || "No theme"} prompts`; await layers.listPrompts(); return; }
   if (!allPoses.length && !(await list())) { remake.hide(); closePose(); return; }
+  // An actor named in the address: its poses unfolded on the rail.
+  if (at.actor && actorsBy.has(at.actor)) { unfolded = groupKey(at.actor, false); markRail(); }
   // A room piece or another picture (pose-elements.js), in place of a
   // pose's panels; the rail stays.
   const element = elements.elementRoute(location.search);

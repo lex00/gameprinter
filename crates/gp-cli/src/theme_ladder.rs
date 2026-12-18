@@ -412,6 +412,23 @@ fn characters(g: &str, t: &str, cat: &Cat) -> Stage {
     })
 }
 
+/// An actor's state on the Actors stage (research report 116, "Actors
+/// stage per actor"; GitHub issue 169), from its poses, each whether it is
+/// approved and how many candidates it has: `done` when every pose is
+/// approved, `waiting for picks` when one not approved has a candidate to
+/// pick, else `no look pose` (nothing made to pick from). An actor with no
+/// pose is `done`: it has nothing to make. The pose workspace's rail shows
+/// it as the actor's tag and computes none of its own.
+pub(crate) fn actor_state(poses: &[(bool, usize)]) -> &'static str {
+    if poses.iter().all(|(approved, _)| *approved) {
+        "done"
+    } else if poses.iter().any(|(approved, n)| !approved && *n > 0) {
+        "waiting for picks"
+    } else {
+        "no look pose"
+    }
+}
+
 /// Recipes: every approved pose's recipe is complete. A recipe whose only
 /// unknown field is gp's version counts, with a note
 /// ([`crate::theme_catalogue::LACKS_ONLY_GP`]); any other unknown field,

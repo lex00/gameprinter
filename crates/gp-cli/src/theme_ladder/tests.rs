@@ -1478,3 +1478,14 @@ fn a_script_record_counts_while_its_proof_holds_and_each_change_makes_it_stale()
     );
     assert_eq!(at(&l, "blocks"), (1, 1, true));
 }
+
+/// An actor's state (research report 116): done with every pose approved,
+/// waiting for picks while one not approved has a candidate, else no look
+/// pose.
+#[test]
+fn an_actors_state_is_done_waiting_or_no_look_pose() {
+    assert_eq!(actor_state(&[(true, 2), (true, 1)]), "done");
+    assert_eq!(actor_state(&[(true, 2), (false, 3)]), "waiting for picks");
+    assert_eq!(actor_state(&[(false, 0), (false, 0)]), "no look pose");
+    assert_eq!(actor_state(&[]), "done");
+}

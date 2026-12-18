@@ -1,7 +1,7 @@
 // node --test mechanic/pose-refs.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { removal, references, tagsNamed, dangling, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, paidLabel, paidParts, labelInto, sentWhy, buttonClass, LEAVE, DROP, poseAddress, poseRoute, poseStatus, inFilter, stageFit, POSE_FILTERS, MODELS, defaultModel, railParts, railWords, otherHead, anchorParts, sharedPictures, prunedHead, keptParts, keptTitle, builtParts, REMAKE_OPEN, remakeTicks, remakeModel, remakeLabel, remakeCost, remakeBody, remakeState, remakeWords, remakeSays } from "./pose-refs.js";
+import { removal, references, tagsNamed, dangling, danglingWords, cutSentences, anchorWords, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, paidLabel, paidParts, labelInto, sentWhy, buttonClass, LEAVE, DROP, poseAddress, poseRoute, poseStatus, actorTag, inFilter, stageFit, POSE_FILTERS, MODELS, defaultModel, railParts, railWords, otherHead, anchorParts, sharedPictures, prunedHead, keptParts, keptTitle, builtParts, REMAKE_OPEN, remakeTicks, remakeModel, remakeLabel, remakeCost, remakeBody, remakeState, remakeWords, remakeSays } from "./pose-refs.js";
 import { readFileSync } from "node:fs";
 
 // A made-up pose as api/poses/CELL gives it.
@@ -87,11 +87,11 @@ test("the pose workspace's address names the look and the pose, and reads back a
   assert.equal(poseAddress("chalk", "R02", true), "?page=poses&look=chalk&prompts=1");
   assert.equal(poseAddress("", null), "?page=poses");
   // A name with a space or an ampersand is one value.
-  assert.deepEqual(poseRoute(poseAddress("soft chalk & slate", "R 1")), { page: true, look: "soft chalk & slate", pose: "R 1", prompts: false, pick: null, remake: null, of: null });
-  assert.deepEqual(poseRoute("?page=poses&look=chalk&pose=R02"), { page: true, look: "chalk", pose: "R02", prompts: false, pick: null, remake: null, of: null });
-  assert.deepEqual(poseRoute("?page=poses&look=chalk"), { page: true, look: "chalk", pose: null, prompts: false, pick: null, remake: null, of: null });
+  assert.deepEqual(poseRoute(poseAddress("soft chalk & slate", "R 1")), { page: true, look: "soft chalk & slate", pose: "R 1", prompts: false, pick: null, remake: null, of: null, actor: null });
+  assert.deepEqual(poseRoute("?page=poses&look=chalk&pose=R02"), { page: true, look: "chalk", pose: "R02", prompts: false, pick: null, remake: null, of: null, actor: null });
+  assert.deepEqual(poseRoute("?page=poses&look=chalk"), { page: true, look: "chalk", pose: null, prompts: false, pick: null, remake: null, of: null, actor: null });
   // The PROMPTS list has no pose open.
-  assert.deepEqual(poseRoute("?page=poses&look=chalk&pose=R02&prompts=1"), { page: true, look: "chalk", pose: null, prompts: true, pick: null, remake: null, of: null });
+  assert.deepEqual(poseRoute("?page=poses&look=chalk&pose=R02&prompts=1"), { page: true, look: "chalk", pose: null, prompts: true, pick: null, remake: null, of: null, actor: null });
   // The screen page and the loop's page are not the workspace.
   assert.equal(poseRoute("?look=chalk").page, false);
   assert.equal(poseRoute("?page=loop").page, false);
@@ -470,9 +470,9 @@ test("the remake panel's address names the remake, and a pose's address the cand
   assert.equal(poseAddress("chalk", "R02", false, { remake: "new" }), "?page=poses&look=chalk&pose=R02&remake=new");
   assert.equal(poseAddress("chalk", null, false, { remake: "19a2n0" }), "?page=poses&look=chalk&remake=19a2n0");
   assert.equal(poseAddress("chalk", "R02", false, { pick: "abc" }), "?page=poses&look=chalk&pose=R02&pick=abc");
-  assert.deepEqual(poseRoute("?page=poses&look=chalk&remake=19a2n0"), { page: true, look: "chalk", pose: null, prompts: false, pick: null, remake: "19a2n0", of: null });
-  assert.deepEqual(poseRoute(poseAddress("chalk", null, false, { remake: "new", of: "the old baker" })), { page: true, look: "chalk", pose: null, prompts: false, pick: null, remake: "new", of: "the old baker" });
-  assert.deepEqual(poseRoute("?page=poses&look=chalk&pose=R02&pick=abc"), { page: true, look: "chalk", pose: "R02", prompts: false, pick: "abc", remake: null, of: null });
+  assert.deepEqual(poseRoute("?page=poses&look=chalk&remake=19a2n0"), { page: true, look: "chalk", pose: null, prompts: false, pick: null, remake: "19a2n0", of: null, actor: null });
+  assert.deepEqual(poseRoute(poseAddress("chalk", null, false, { remake: "new", of: "the old baker" })), { page: true, look: "chalk", pose: null, prompts: false, pick: null, remake: "new", of: "the old baker", actor: null });
+  assert.deepEqual(poseRoute("?page=poses&look=chalk&pose=R02&pick=abc"), { page: true, look: "chalk", pose: "R02", prompts: false, pick: "abc", remake: null, of: null, actor: null });
   // A candidate is of a pose, a character of a remake, and the PROMPTS
   // list has neither.
   assert.equal(poseRoute("?page=poses&look=chalk&pick=abc").pick, null);
@@ -576,4 +576,14 @@ test("the remake panel is in the workspace with its paid button, and the page lo
   assert.deepEqual([...panel.matchAll(/method: "POST"/g)].length, 1);
   assert.ok(panel.includes('ed.api("/remake")'));
   assert.ok(!/\/approve|\/unlock|\/generate/.test(panel));
+});
+
+test("the pose workspace's address names an actor, and the actor's tag is the ladder's state (GitHub issue 169)", () => {
+  assert.equal(poseAddress("chalk", null, false, { actor: "frog" }), "?page=poses&look=chalk&actor=frog");
+  assert.equal(poseRoute("?page=poses&look=chalk&actor=frog").actor, "frog");
+  assert.equal(poseRoute("?page=poses&look=chalk&actor=frog&prompts=1").actor, null);
+  assert.deepEqual(actorTag("done"), { word: "DONE", tone: "ok" });
+  assert.deepEqual(actorTag("waiting for picks"), { word: "WAITING FOR PICKS", tone: "warn" });
+  assert.deepEqual(actorTag("no look pose"), { word: "NO LOOK POSE", tone: "" });
+  assert.equal(actorTag("unknown"), null);
 });

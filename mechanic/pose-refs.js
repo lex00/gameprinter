@@ -31,18 +31,30 @@ export function poseAddress(theme, pose = null, prompts = false, more = {}) {
     if (pose && more.pick) q.set("pick", more.pick);
     if (more.remake) q.set("remake", more.remake);
     if (more.remake && more.of) q.set("of", more.of);
+    // An actor's poses unfolded on the rail (GitHub issue 169).
+    if (more.actor) q.set("actor", more.actor);
   }
   return `?${q}`;
 }
 
 /** What an address's query asks of the pose workspace: {page (it is the
- *  workspace's), look, pose, prompts, pick, remake, of}. */
+ *  workspace's), look, pose, prompts, pick, remake, of, actor}. */
 export function poseRoute(search) {
   const q = new URLSearchParams(search);
   const prompts = q.get("prompts") === "1";
   const pose = prompts ? null : q.get("pose") || null;
   const remake = prompts ? null : q.get("remake") || null;
-  return { page: q.get("page") === "poses", look: q.get("look") ?? "", pose, prompts, pick: pose ? q.get("pick") || null : null, remake, of: remake ? q.get("of") || null : null };
+  return { page: q.get("page") === "poses", look: q.get("look") ?? "", pose, prompts, pick: pose ? q.get("pick") || null : null, remake, of: remake ? q.get("of") || null : null, actor: prompts ? null : q.get("actor") || null };
+}
+
+/** An actor's tag on its rail head, from its state as GET api/poses gives
+ *  it (`actors[].state`, the ladder's: research report 115 and 116). The
+ *  rail works out no state of its own. {word, tone}, the tone a tag's of
+ *  ui.css; null for an actor with no state. */
+export function actorTag(state) {
+  const tags = { "done": ["DONE", "ok"], "waiting for picks": ["WAITING FOR PICKS", "warn"], "no look pose": ["NO LOOK POSE", ""] };
+  const t = tags[state];
+  return t ? { word: t[0], tone: t[1] } : null;
 }
 
 // The remake panel (GitHub issue 115, landing 5): a character's poses made
