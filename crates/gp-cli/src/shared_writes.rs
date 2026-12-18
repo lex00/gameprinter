@@ -36,6 +36,9 @@ mod tests {
         ("crates/gp-cli/src/port_run.rs", "file"),
         // work/serve/last-game.
         ("crates/gp-cli/src/serve/pages.rs", "last_file"),
+        // $GP_HOME/loop.toml, the loop's settings (gp loop set, gp
+        // in-progress).
+        ("crates/gp-mcp/src/steps.rs", "settings_file"),
         // $GP_HOME/claims/, made whole by a hard link.
         ("crates/gp-cli/src/claims.rs", "file_of"),
     ];

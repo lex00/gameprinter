@@ -189,7 +189,8 @@ pub fn save(home: &Path, s: &Settings) -> Result<(), String> {
         toml::to_string(s).map_err(|e| e.to_string())?
     );
     std::fs::create_dir_all(home).map_err(|e| e.to_string())?;
-    std::fs::write(settings_file(home), text).map_err(|e| e.to_string())
+    // Written whole: gp serve's runner and a session's gp both write it.
+    crate::whole::write(&settings_file(home), text).map_err(|e| e.to_string())
 }
 
 /// The commands of this process's ancestors, nearest first, from the
