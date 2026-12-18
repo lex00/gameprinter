@@ -34,9 +34,7 @@ from pathlib import Path
 # Commands gp has today that an issue deletes later: the check passes on
 # them while they exist, and the issue's landing removes them from the words
 # with the command. Each with the issue that deletes it.
-TO_REMOVE_LATER = {
-    "model gate": "#195",
-}
+TO_REMOVE_LATER = {}
 
 # Commands deleted in epic #170 (no longer in the tree), for the record:
 # the words were cut with them. A doc that names one fails like any other.
@@ -46,6 +44,7 @@ DELETED = [
     "loop hand-in",
     "loop hand-out",
     "theme pose land",
+    "model gate",
 ]
 
 # Where the words are, from the repo's root.

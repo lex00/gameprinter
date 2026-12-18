@@ -1268,7 +1268,7 @@ sentence as its `plain`). CONFIRM
 ("yes", "looks right", "lock it"), is the owner's yes: the row goes in line
 with `confirmed`, and gp serve's runner locks it with no worker, running
 `gp mechanic approve` on a worktree of the games tip and landing its
-approved.toml through `gp model gate`. The row is then done with the frames
+approved.toml with a commit. The row is then done with the frames
 it locked (`locked`). A clip not in the corpus yet waits for the clip
 keeping and is tried again every two minutes; any other failure sends the
 row to next with why.

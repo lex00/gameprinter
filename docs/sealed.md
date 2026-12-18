@@ -11,7 +11,7 @@ The refusal is one guard that every reader passes through (`gp_evidence::guard`,
 | Where | What it refuses |
 |---|---|
 | The store's recording lookup (`gp_evidence::recordings::load_manifest`) | A stored recording whose input log from power-on plays a sealed run |
-| The clip set reader (`clipset::read` and `read_game`, a plan or an older `clips.toml`) | Leaves out a clip whose presses from power-on and its own presses play a sealed run, and says how many on stderr: `gp corpus score`, `gp game score`, `gp clip score` and `log`, `gp model gate` and every other reader of a game's clips |
+| The clip set reader (`clipset::read` and `read_game`, a plan or an older `clips.toml`) | Leaves out a clip whose presses from power-on and its own presses play a sealed run, and says how many on stderr: `gp corpus score`, `gp game score`, `gp clip score` and `log`, `gp clip check` and every other reader of a game's clips |
 | `gp corpus import` | Leaves out a session named `sealed*`, a clip that is a sealed run's, and a clip that plays one, beside the guard |
 
 Every refusal has the same message: `refused: WHAT is sealed (WHY). Sealed runs are scored only by the coordinator, with gp sealed score`.

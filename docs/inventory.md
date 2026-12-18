@@ -129,7 +129,7 @@ exit=1
 
 ## The order the tools move in for 3.3
 
-The step's done-when is `gp model gate` scoring Donkey Kong through its module with the same results as this repo's gate. Everything on the gate's path goes first, in the order that lets each step be checked against the last.
+The step's done-when is the model gate (removed, #195) scoring Donkey Kong through its module with the same results as this repo's gate. Everything on the gate's path goes first, in the order that lets each step be checked against the last.
 
 | Step | Move | What it needs | Size, from the code |
 |---|---|---|---|
@@ -138,7 +138,7 @@ The step's done-when is `gp model gate` scoring Donkey Kong through its module w
 | 3 | `gp model mechanics` and the `describe` path | `module.describe`, `module.info` | `catalog` is called from `lockstep.rs:202` and `scenario.rs:471,538`, so it precedes scoring. Donkey Kong's list is empty |
 | 4 | `gp interp compare`, then `gp clip score` | `set-draws`, `report-draws`, `set-apu-events`, the lockstep's calls | `lockstep.rs`, `clip_score.rs`, `scenario.rs` (draws at 4 sites) |
 | 5 | The screen measure and world readers over decoded canonical state | `canonical-state` per frame, host `gp-present` | `screen.rs`, then `show.rs`, `point.rs`, `validate.rs`, `generate.rs` |
-| 6 | `gp corpus score` and `gp model gate`: the parity check | `start-reads`, `take-reads`, `spec-digest` | `scenario.rs:117,906`, `affected.rs`, `gate.rs` |
+| 6 | `gp corpus score` and the model gate (removed, #195): the parity check | `start-reads`, `take-reads`, `spec-digest` | `scenario.rs:117,906`, `affected.rs`, `gate.rs` |
 | 7 | The searches | The spec-variant decision; `load-state` and `step` | `reach.rs`, `stage.rs`, `difficulty.rs` and their callers; `gp level measure` and `gp interp reach` are the sensitive case |
 | 8 | Whatever else in `gp serve` and the rest of `gp-cli` builds an `Interp` | The earlier steps | The remaining construction sites |
 
