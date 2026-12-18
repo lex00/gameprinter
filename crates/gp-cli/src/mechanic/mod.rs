@@ -512,7 +512,10 @@ pub enum MechanicCmd {
         plain: Option<String>,
         /// Who works the row while it is "agent working": a worker's name
         /// (default: $GP_WORKER). The page shows it on the row and keeps
-        /// the rows being worked at the top. Another status clears it. A
+        /// the rows being worked at the top. "asking you" keeps a name given
+        /// here that isn't a loop worker's (a session handling the row: the
+        /// person's answer then comes to it, not to a worker the runner
+        /// starts). Another status clears it. A
         /// name that isn't the loop's (loop-ID) takes the row by hand: the
         /// loop starts no worker on it until another status hands it back.
         #[arg(long, requires = "status")]
@@ -1339,10 +1342,16 @@ pub(crate) fn run(cmd: &MechanicCmd, paths: &Paths) -> Result<Outcome> {
                     status: status.as_deref(),
                     note: note.as_deref(),
                     plain: plain.as_deref(),
-                    worker: worker
-                        .clone()
-                        .or_else(|| std::env::var("GP_WORKER").ok().filter(|w| !w.is_empty()))
-                        .as_deref(),
+                    // A row asking the person keeps only a worker named here
+                    // (a session handling the row), not a loop worker's own.
+                    worker: if status.as_deref() == Some("asking you") {
+                        worker.clone()
+                    } else {
+                        worker
+                            .clone()
+                            .or_else(|| std::env::var("GP_WORKER").ok().filter(|w| !w.is_empty()))
+                    }
+                    .as_deref(),
                     known,
                     reads,
                     opens,
@@ -2103,7 +2112,13 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
                     None => {}
                 }
                 if let Some(o) = r.as_object_mut() {
-                    match c.worker.filter(|_| st == "agent working") {
+                    // A row asking the person keeps the name of a session
+                    // handling it, so their answer goes to that session and
+                    // not to a worker the runner starts (GitHub issue 125).
+                    let kept = |w: &&str| {
+                        st == "agent working" || (st == "asking you" && !w.starts_with("loop-"))
+                    };
+                    match c.worker.filter(kept) {
                         Some(w) => o.insert("worker".into(), json!(w)),
                         None => o.remove("worker"),
                     };
@@ -2287,6 +2302,17 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
             .find(|r| r["mechanic"] == json!(m))
             .unwrap_or(Value::Null);
         let ask = row_asks::sync_row(&paths.home, game, &now_row);
+        // The person's answer sets a row with no worker named next, and the
+        // loop's runner starts a worker on it: said, so a session handling
+        // the row names itself (GitHub issue 125).
+        let answer_goes = (c.status == Some("asking you")
+            && now_row["worker"].as_str().is_none_or(|w| w.trim().is_empty())
+            && gp_mcp::steps::settings(&paths.home).runner.on)
+            .then(|| {
+                format!(
+                    "when the person answers, {m} goes to next and the loop's runner starts a worker on it; a session handling the row itself gives --worker NAME with the status, and their answer comes to it"
+                )
+            });
         // On filing or changing a row: whether the loop's runner takes it,
         // and if not exactly why (crate::loop_cmd::runner_takes, by the
         // runner's own notion of open and taken).
@@ -2338,6 +2364,10 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
                 a["says"].as_str().unwrap_or("")
             ));
             v["ask"] = a.clone();
+        }
+        if let Some(w) = &answer_goes {
+            text.push_str(&format!("\nanswer: {w}"));
+            v["answer_goes"] = json!(w);
         }
         if let Asked::Turn(n) = asked {
             text.push_str(&format!(
@@ -4032,5 +4062,39 @@ mod tests {
         queue(&p, "test-hop", Some("hop"), &next).unwrap();
         assert!(question::of_row(&p.home, "test-hop", "hop").is_none());
         assert_eq!(question::all(&p.home)[0]["state"], "closed");
+    }
+
+    /// GitHub issue 125: a session handling a row it sets asking you names
+    /// itself with --worker, and the row keeps it, so the person's answer
+    /// sets the row agent working for that session and not next for a
+    /// worker the runner would start; a loop worker's own name isn't kept.
+    #[test]
+    fn a_row_asking_you_keeps_the_session_handling_it() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let clip = json!({"n": 1, "from": 10, "to": 40, "look": "game"});
+        let asking = |w: &'static str| RowChange {
+            status: Some("asking you"),
+            plain: Some("Does the hop land on the ledge?"),
+            clip: Some(&clip),
+            worker: Some(w),
+            measure_needed: Some("the person's yes on the look"),
+            ..RowChange::blank()
+        };
+        let row = |m: &str| {
+            read_queue(&queue_file(&p, "test-hop").unwrap())
+                .into_iter()
+                .find(|r| r["mechanic"] == json!(m))
+                .unwrap()
+        };
+        queue(&p, "test-hop", Some("hop"), &asking("a-session")).unwrap();
+        assert_eq!(row("hop")["worker"], "a-session");
+        queue(&p, "test-hop", Some("ledge"), &asking("loop-7")).unwrap();
+        assert!(row("ledge").get("worker").is_none());
+        let s = Session::open(&p, "test-hop", "hop").unwrap();
+        let none: &[u64] = &[];
+        s.turn(json!({"by": "player", "text": "it lands short", "clips": none}))
+            .unwrap();
+        assert_eq!(row("hop")["status"], "agent working");
     }
 }
