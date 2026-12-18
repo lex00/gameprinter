@@ -189,3 +189,53 @@ fn a_recording_from_another_input_differs_at_its_first_changed_frame() {
     // Input log entry 40 runs frame 41, the first that can differ.
     assert!(d["frame"].as_u64().unwrap() >= 41, "{d}");
 }
+
+/// GitHub issue 150: retire leaves a recording out of the list and replay
+/// --all, keeps it openable by its ID, and says so once; unretire brings it
+/// back.
+#[test]
+fn a_recording_is_retired_and_unretired() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let (rom, input) = setup(home);
+    let rec = json(
+        home,
+        &["record", "--rom", &rom, "--input", &input, "--name", "walk"],
+    );
+    let id = rec["id"].as_str().unwrap().to_owned();
+    let short = &id[..8];
+
+    let r = json(
+        home,
+        &["recordings", "retire", short, "--note", "an old run"],
+    );
+    assert_eq!(
+        (r["marked"].clone(), r["retired"].clone()),
+        (true.into(), true.into())
+    );
+    let again = json(home, &["recordings", "retire", short]);
+    assert_eq!(again["marked"], false);
+    let listed = json(home, &["recordings", "list"]);
+    assert!(listed["recordings"].as_array().unwrap().is_empty());
+    assert_eq!(listed["retired_hidden"], 1);
+    let only = json(home, &["recordings", "list", "--only-retired"]);
+    assert_eq!(only["recordings"][0]["id"], id.as_str());
+    assert_eq!(json(home, &["replay", "--all"])["matched"], 0);
+    assert_eq!(
+        json(home, &["recordings", "show", short])["recording"]["frames"],
+        120
+    );
+
+    let u = json(home, &["recordings", "unretire", short]);
+    assert_eq!(
+        (u["marked"].clone(), u["retired"].clone()),
+        (true.into(), false.into())
+    );
+    assert_eq!(
+        json(home, &["recordings", "unretire", short])["marked"],
+        false
+    );
+    let listed = json(home, &["recordings", "list"]);
+    assert_eq!(listed["recordings"][0]["id"], id.as_str());
+    assert_eq!(json(home, &["replay", "--all"])["matched"], 1);
+}

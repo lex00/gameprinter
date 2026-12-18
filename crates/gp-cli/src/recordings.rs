@@ -268,6 +268,28 @@ pub enum RecordingsCmd {
         /// The recording's ID, or a unique prefix of at least 4 characters.
         id: String,
     },
+    /// Retire a recording: a `retired` mark goes in the recordings log, so
+    /// `gp recordings list` and `gp replay --all` leave it out (--retired
+    /// shows it) and `gp store gc --retired` may delete its objects. It
+    /// still opens by its ID, and nothing is deleted until that gc. A
+    /// recording retired already is left as it is.
+    Retire {
+        /// The recording's ID, or a unique prefix of at least 4 characters.
+        id: String,
+        /// Why, kept on the mark (gp recordings show prints it).
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Undo `gp recordings retire`: an `unretired` mark goes in the log, and
+    /// the recording is listed and replayed again. One not retired is left
+    /// as it is.
+    Unretire {
+        /// The recording's ID, or a unique prefix of at least 4 characters.
+        id: String,
+        /// Why, kept on the mark.
+        #[arg(long)]
+        note: Option<String>,
+    },
 }
 
 pub fn record_cmd(a: &RecordArgs, paths: &Paths) -> Result<Outcome> {
@@ -417,7 +439,62 @@ pub fn recordings_cmd(cmd: &RecordingsCmd, paths: &Paths) -> Result<Outcome> {
             paths,
         ),
         RecordingsCmd::Show { id } => recordings_show(id, paths),
+        RecordingsCmd::Retire { id, note } => recordings_mark(id, true, note.as_deref(), paths),
+        RecordingsCmd::Unretire { id, note } => recordings_mark(id, false, note.as_deref(), paths),
     }
+}
+
+/// `gp recordings retire` (`retire` true) and `unretire`: appends the mark
+/// to the recordings log unless the recording is so already (GitHub issue
+/// 150). The log keeps every mark; the latest for an ID wins.
+fn recordings_mark(id: &str, retire: bool, note: Option<&str>, paths: &Paths) -> Result<Outcome> {
+    use gp_evidence::recordings::{Mark, MarkKind, append_mark, list_checked, resolve, retired};
+    let store = Store::open(&paths.store)?;
+    let entry = resolve(&store, id)?;
+    let was = retired(&list_checked(&store)?.marks).contains(&entry.id);
+    let short = &entry.id.to_hex()[..12];
+    let word = if retire { "retired" } else { "unretired" };
+    if was == retire {
+        return Ok(Outcome::ok(
+            json!({"id": entry.id, "retired": was, "marked": false}),
+            format!(
+                "{short} ({}) is {} already; nothing written.",
+                entry.name,
+                if was { "retired" } else { "not retired" }
+            ),
+        ));
+    }
+    append_mark(
+        &store,
+        &Mark {
+            mark: if retire {
+                MarkKind::Retired
+            } else {
+                MarkKind::Unretired
+            },
+            id: entry.id,
+            at: crate::open::now_rfc3339(),
+            note: note
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_owned),
+        },
+    )?;
+    let text = if retire {
+        format!(
+            "Retired {short} ({}): gp recordings list and gp replay --all leave it out, gp store gc --retired may delete its objects, and gp recordings unretire {short} brings it back.",
+            entry.name
+        )
+    } else {
+        format!(
+            "Unretired {short} ({}): it is listed and replayed again.",
+            entry.name
+        )
+    };
+    Ok(Outcome::ok(
+        json!({"id": entry.id, "retired": retire, "marked": true, "mark": word}),
+        text,
+    ))
 }
 
 /// The field table a recording's states follow, for either platform.

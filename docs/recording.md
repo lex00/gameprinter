@@ -22,7 +22,7 @@ gp recordings show 3b27
 
 `gp recordings list` and `show` read the store's recordings log and the manifests it names. game-printer kept a SQLite index of the log (gp-index); gameprinter scans the log instead, with the same rows and output.
 
-Not here yet: `gp recordings retire|unretire`. `gp video` draws a recording as an animated PNG ([video.md](video.md)).
+`gp recordings retire ID [--note WHY]` puts a `retired` mark in the recordings log: `gp recordings list` and `gp replay --all` leave the recording out (`--retired` lists it with the rest, `--only-retired` alone), it still opens by its ID, and `gp store gc --retired` may then delete its objects (below). `gp recordings unretire ID` puts an `unretired` mark after it, and the recording is listed and replayed again. The log keeps every mark and the latest for an ID wins; `gp recordings show` prints them. A recording retired already, or not retired, is left as it is and the command says so. `gp video` draws a recording as an animated PNG ([video.md](video.md)).
 
 ## The store's own commands
 
@@ -55,7 +55,7 @@ gp store gc --retired --yes   # the same, counting objects only retired recordin
 
 "Used" means named by a recording in the recordings log (its manifest and every object the manifest names), or named as `blake3:<hash>` in an entry's notes, or named by a line of the coverage index (`<store>/index/coverage.jsonl`) or the validation index (`<store>/index/validation.jsonl`). `gp coverage` writes the first and `gp validate` the second. Anything else, such as an object added with `gp store put`, is unused. If a manifest or a line of any of these logs can't be read, gc deletes nothing and exits 2, since what it names would look unused. With `--yes` it takes the store's lock exclusively, so it exits 2 while a `gp record` or another writer is running. A dry run takes no lock and writes nothing.
 
-With `--retired`, a retired recording is deleted whole or not at all: its objects go only in a run that deletes its manifest, and objects it shares with a recording that isn't retired stay. Just before deleting, gc appends a `deleted` mark for the recording to the log, so it leaves every listing instead of pointing at missing objects. Recording the same run again brings the ID back. Retiring a recording takes `gp recordings retire`, which gameprinter doesn't have yet; a `retired` mark game-printer wrote counts.
+With `--retired`, a retired recording is deleted whole or not at all: its objects go only in a run that deletes its manifest, and objects it shares with a recording that isn't retired stay. Just before deleting, gc appends a `deleted` mark for the recording to the log, so it leaves every listing instead of pointing at missing objects. Recording the same run again brings the ID back. Retiring a recording takes `gp recordings retire`; a `retired` mark game-printer wrote counts too.
 
 ## Movies
 
