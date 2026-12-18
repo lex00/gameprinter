@@ -171,6 +171,10 @@ pub const ROAD: Ladder = Ladder {
     ],
 };
 
+/// The Mechanics stage's step for a scripted scene (GitHub issues 39 and
+/// 276): one of the mechanics, drafted and checked with the scene tools.
+pub const SCENES: &str = "a scripted scene (an attract demo, an instruction scene) is a mechanic: scene_find drafts it from the code a clip ran (gp scene find ROM --only ID --frames A..B), and scene_check holds the model's scene to its clip (gp scene check)";
+
 /// The port's ladder of measures, as `gp progress` counts it (gp-cli's
 /// progress.rs): each rung a number from 0 to 100 over the game.
 pub const PORT: Ladder = Ladder {
@@ -204,12 +208,15 @@ pub const PORT: Ladder = Ladder {
             Agent,
             "Every level of the game is in the model, and the rebuilt game can begin at every start",
         ),
-        r(
-            "mechanics",
-            "Mechanics",
-            Agent,
-            "No missing-mechanic finding is open",
-        ),
+        Rung {
+            also: &[SCENES],
+            ..r(
+                "mechanics",
+                "Mechanics",
+                Agent,
+                "No missing-mechanic finding is open",
+            )
+        },
         r(
             "clips",
             "Clips",
@@ -1317,6 +1324,22 @@ mod tests {
         assert_eq!(names_in(old), ["No game file", "Pick the game and a style"]);
         assert!(names_in("/// \"No game file\" in words\n").is_empty());
         assert!(step_tables("const STEPS: usize = 400;").is_empty());
+    }
+
+    /// GitHub issue 276: a scripted scene is a step of the port ladder's
+    /// Mechanics stage, done with the scene tools the server serves.
+    #[test]
+    fn scenes_are_a_step_of_the_port_ladders_mechanics_stage() {
+        let also = PORT.rung("mechanics").also;
+        assert_eq!(also, [SCENES]);
+        let served: Vec<&str> = crate::tools::list().iter().map(|t| t.name).collect();
+        for tool in ["scene_find", "scene_check"] {
+            assert!(SCENES.contains(tool), "{SCENES}");
+            assert!(served.contains(&tool), "the server has no {tool}");
+        }
+        for cmd in ["gp scene find", "gp scene check"] {
+            assert!(SCENES.contains(cmd), "{SCENES}");
+        }
     }
 
     /// Every ladder's kind and every rung's key are its own: no two

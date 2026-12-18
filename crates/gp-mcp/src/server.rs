@@ -587,6 +587,17 @@ mod form_tests {
         assert!(INSTRUCTIONS.contains(START));
     }
 
+    /// GitHub issue 276: the instructions name the scene tools, which the
+    /// port ladder's Mechanics stage sends a scripted scene to
+    /// (crate::ladders::SCENES).
+    #[test]
+    fn the_instructions_name_the_scene_tools() {
+        for tool in ["scene_find", "scene_check"] {
+            assert!(INSTRUCTIONS.contains(tool), "the instructions lack {tool}");
+            assert!(crate::ladders::SCENES.contains(tool));
+        }
+    }
+
     /// GitHub issue 183: every agent entry gives the same first three
     /// steps, word for word: the instructions, port.md, porter.md and
     /// AGENTS.md (which CLAUDE.md includes).
