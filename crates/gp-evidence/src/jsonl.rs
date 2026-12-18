@@ -161,24 +161,24 @@ mod tests {
         // Tests that write a torn or bad line on purpose.
         ("gp-capture/src/lib.rs", 1),
         ("gp-evidence/src/recordings.rs", 2),
-        ("gp-cli/src/theme_verdicts.rs", 1),
+        ("gp-theme-cli/src/theme_verdicts.rs", 1),
         ("gp-cli/tests/store.rs", 4),
         // Touch: sets a file's time and writes nothing (with their tests).
         ("gp-module/src/cache.rs", 1),
         ("gp-module/src/lib.rs", 1),
         ("gp-cli/src/tape.rs", 2),
-        ("gp-cli/src/clip.rs", 1),
+        ("gp-cli-kit/src/clip.rs", 1),
         // A watch session's one writer streams its events, holding the
         // session's writer lock.
         ("gp-cli/src/watch.rs", 2),
         // A command's output log, which its child process writes to too.
-        ("gp-cli/src/theme_serve.rs", 1),
+        ("gp-theme-cli/src/theme_serve.rs", 1),
         ("gp-cli/src/github_checks.rs", 1),
         // A pose run's store, which another change owns (#141, #177); each
         // writes its line in one write.
         ("gp-mcp/src/pose.rs", 2),
-        ("gp-cli/src/theme_generate.rs", 1),
-        ("gp-cli/src/theme_pose_refs.rs", 1),
+        ("gp-theme-cli/src/theme_generate.rs", 1),
+        ("gp-theme-cli/src/theme_pose_refs.rs", 1),
     ];
 
     /// No file in the workspace's crates opens a file to append by hand,
