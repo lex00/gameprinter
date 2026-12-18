@@ -230,6 +230,13 @@ fn park_on(home: &Path, game: &str, row: &str, trouble: &str) -> Result<()> {
         else {
             return Ok(());
         };
+        // A trouble row's own failures count on it (crate::trouble files no
+        // row about a trouble row): parked, waiting on nothing, which gp
+        // loop health names after an hour (issue 176).
+        if row == trouble {
+            crate::mechanic::park_row(r, "its workers failed too many tries", None);
+            return Ok(());
+        }
         let why =
             format!("its workers failed too many tries; trouble row {trouble} has their endings");
         crate::mechanic::park_row(r, &why, None);

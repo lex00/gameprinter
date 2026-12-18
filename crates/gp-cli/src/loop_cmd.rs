@@ -1478,6 +1478,134 @@ fn same_files_on(repo: &std::path::Path, commit: &str, tip: &str) -> Option<Stri
     })
 }
 
+/// How long a row of the loop's own trouble may sit parked before gp loop
+/// health says it is a problem: the loop files trouble rows to fix them,
+/// and one parked for longer has stopped (issue 176).
+const TROUBLE_PARKED_MS: u64 = 60 * 60 * 1000;
+
+/// Whether `waits_on` ("GAME/ROW") names a row of the loop's own trouble.
+fn waits_on_trouble(r: &Value) -> Option<&str> {
+    let w = r["waits_on"].as_str()?;
+    let row = w.rsplit('/').next().unwrap_or(w);
+    row.starts_with("trouble-").then_some(w)
+}
+
+/// The problems of game `game`'s quest log `q` at `now`: each row of the
+/// loop's own trouble parked over [`TROUBLE_PARKED_MS`] (one that says no
+/// time, too), and each waiting on another trouble row, which never moves
+/// (issue 176: four of #135's rows parked, one waiting on another, while
+/// health said IDLE).
+fn trouble_parked_problems(game: &str, q: &[Value], now: u64) -> Vec<String> {
+    let mut out = Vec::new();
+    for r in crate::trouble::open(q) {
+        if r["scope"] == json!("out") || !crate::mechanic::is_parked(r) {
+            continue;
+        }
+        let row = r["mechanic"].as_str().unwrap_or("?");
+        if let Some(w) = waits_on_trouble(r) {
+            out.push(format!(
+                "{game}/{row}, a row of the loop's own trouble, waits on the trouble row {w}: trouble waiting on trouble never moves. Fix it, or set it next (gp mechanic queue {game} {row} --status next)."
+            ));
+            continue;
+        }
+        let since = r["parked_ms"]
+            .as_u64()
+            .or_else(|| r["waits_since"].as_u64());
+        let how_long = match since {
+            Some(t) if now.saturating_sub(t) <= TROUBLE_PARKED_MS => continue,
+            Some(t) => format!("for {} h", now.saturating_sub(t) / 3_600_000),
+            None => "since a time it doesn't say".to_owned(),
+        };
+        let why = r["parked"]
+            .as_str()
+            .or_else(|| r["waits_on"].as_str())
+            .unwrap_or("no reason kept");
+        out.push(format!(
+            "{game}/{row}, a row of the loop's own trouble, has been parked {how_long} ({why}): the loop's trouble is the loop's to fix. Fix it, or set it next (gp mechanic queue {game} {row} --status next)."
+        ));
+    }
+    out
+}
+
+/// The rows of game `game`'s quest log `q` parked behind a row of the
+/// loop's own trouble not done yet, as `GAME/ROW (waits on W)`.
+fn behind_trouble(game: &str, q: &[Value]) -> Vec<String> {
+    let open: Vec<&str> = crate::trouble::open(q)
+        .iter()
+        .filter_map(|r| r["mechanic"].as_str())
+        .collect();
+    q.iter()
+        .filter(|r| r["status"] != json!("done"))
+        .filter_map(|r| {
+            let w = waits_on_trouble(r)?;
+            let named = w.rsplit('/').next().unwrap_or(w);
+            open.contains(&named).then(|| {
+                format!(
+                    "{game}/{} (waits on {w})",
+                    r["mechanic"].as_str().unwrap_or("?")
+                )
+            })
+        })
+        .collect()
+}
+
+/// How many published builds a port run may be behind before gp loop
+/// health says so (issue 176: a game's workers were pinned eight builds
+/// back).
+const PINNED_BEHIND_MAX: usize = 3;
+
+/// A port run `r` against the published builds: a problem when its gp is
+/// more than [`PINNED_BEHIND_MAX`] builds behind (`behind`, how many were
+/// published after it; None when that can't be told).
+fn pinned_problem(r: &Value, behind: Option<usize>) -> Option<String> {
+    let n = behind.filter(|n| *n > PINNED_BEHIND_MAX)?;
+    let g = r["game"].as_str().unwrap_or("?");
+    let gp = r["gp"].as_str().unwrap_or("?");
+    let name = std::path::Path::new(gp)
+        .file_name()
+        .map_or_else(|| gp.to_owned(), |n| n.to_string_lossy().into_owned());
+    Some(format!(
+        "{g}'s port run is pinned to {name}, {n} builds behind the published one (more than {PINNED_BEHIND_MAX}): its workers run the tools of then. Move it on: gp loop set --move-on {g}."
+    ))
+}
+
+/// The worker records in a live state whose process is gone (`alive`
+/// says of a pid), as a problem: the runner's count of workers and the
+/// processes disagree (issue 176: a run's record said 1 worker while none
+/// ran). A record with no pid yet is one being started.
+fn worker_count_problem(workers: &[Value], alive: impl Fn(u64) -> bool) -> Option<String> {
+    let gone: Vec<String> = workers
+        .iter()
+        .filter(|w| gp_mcp::steps::LIVE.contains(&w["state"].as_str().unwrap_or("")))
+        .filter(|w| w["pid"].as_u64().is_some_and(|p| !alive(p)))
+        .map(|w| {
+            format!(
+                "{} ({}, pid {})",
+                w["step"]["id"].as_str().unwrap_or("?"),
+                w["state"].as_str().unwrap_or("?"),
+                w["pid"].as_u64().unwrap_or(0)
+            )
+        })
+        .collect();
+    if gone.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{} worker record(s) say at work with no process running: {}. The runner counts workers its processes don't have; gp serve's runner settles such records as it starts, so restart it on the published build if they stay.",
+        gone.len(),
+        gone.join(", ")
+    ))
+}
+
+/// The workers at work on game `game`'s own rows (crate::port_run).
+fn port_workers(workers: &[Value], game: &str) -> usize {
+    workers
+        .iter()
+        .filter(|w| gp_mcp::steps::holds(w))
+        .filter(|w| crate::port_run::game_of(&w["step"]).as_deref() == Some(game))
+        .count()
+}
+
 /// Two or more gp serve on one home (one-serve-per-home), as a problem's
 /// words: each has a runner, and two start workers on the same steps and
 /// run a YES twice. `servers` is each live one's pid and port.
@@ -1755,6 +1883,18 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     if let Some(p) = servers_problem(&servers) {
         bad(&mut lines, &mut problems, p);
     }
+    // gp serve's last move onto a published build, when it failed and that
+    // build is still the published one (serve/reload.rs).
+    if let Some(p) = fs::read(crate::serve::reload::move_failed_file(home))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|rec| {
+            let published = fs::canonicalize(home.join("bin").join("gp")).ok();
+            crate::serve::reload::move_failed_problem(&rec, published.as_deref())
+        })
+    {
+        bad(&mut lines, &mut problems, p);
+    }
     if live == 0 {
         bad(&mut lines, &mut problems, "No gp serve runs for this home: start one (gp serve --port 7796 --games DIR --clip-agent claude).".into());
     }
@@ -1833,6 +1973,9 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
         .collect();
     let games = crate::roms_cmd::games_dir(games_dir);
     let mut asking = Vec::new();
+    // Rows parked behind a row of the loop's own trouble: no IDLE while any
+    // is (issue 176).
+    let mut behind = Vec::new();
     let (mut no_target, mut no_measure) = (0usize, Vec::<String>::new());
     for g in games
         .as_deref()
@@ -1845,7 +1988,12 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
         let Ok(f) = crate::mechanic::session::queue_file(paths, &g) else {
             continue;
         };
-        for r in crate::mechanic::session::read_queue(&f) {
+        let q = crate::mechanic::session::read_queue(&f);
+        for p in trouble_parked_problems(&g, &q, now) {
+            bad(&mut lines, &mut problems, p);
+        }
+        behind.extend(behind_trouble(&g, &q));
+        for r in q {
             let row = r["mechanic"].as_str().unwrap_or("");
             // A held game's game row waits for the owner, not a worker.
             let waits = s.held(&g) && r["repo"] != json!("tools");
@@ -1933,9 +2081,27 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     if let Some(l) = measure_line(no_target, &no_measure, s.runner.measure_required) {
         lines.push(l);
     }
-    // Each game's port run, on the gp it started on (crate::port_run).
+    // Each game's port run, on the gp it started on (crate::port_run),
+    // with its workers at work now, and a problem when its gp is too many
+    // builds behind the published one.
     for r in crate::port_run::all(home) {
-        ok(&mut lines, crate::port_run::says(home, &r));
+        let at = port_workers(&workers, r["game"].as_str().unwrap_or(""));
+        ok(
+            &mut lines,
+            format!(
+                "{}, {at} at work now",
+                crate::port_run::says(home, &r).replace(" worker(s))", " worker(s) started)")
+            ),
+        );
+        let newer = r["gp"]
+            .as_str()
+            .and_then(|gp| crate::publish::builds_after(home, std::path::Path::new(gp)));
+        if let Some(p) = pinned_problem(&r, newer) {
+            bad(&mut lines, &mut problems, p);
+        }
+    }
+    if let Some(p) = worker_count_problem(&workers, gp_mcp::proc::alive) {
+        bad(&mut lines, &mut problems, p);
     }
     // Free disk on the home's and the checkout's volume against the floor,
     // and under it the largest build folders (crate::build_folders): the
@@ -2045,6 +2211,12 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
             "OPEN     No worker at work, and {} item(s) are open: {}",
             unheld.open.len(),
             unheld.open.join(", ")
+        ));
+    } else if !behind.is_empty() {
+        lines.push(format!(
+            "PARKED   No worker at work, and {} row(s) are parked behind rows of the loop's own trouble: {}",
+            behind.len(),
+            behind.join(", ")
         ));
     } else if waiting > 0 || !asking.is_empty() {
         lines.push(format!("IDLE     No worker at work: the loop waits on the person ({waiting} card(s), rows asking: {})", if asking.is_empty() { "none".to_owned() } else { asking.join(", ") }));
@@ -2534,6 +2706,105 @@ fn set_aside(games: &std::path::Path, game: &str, dry_run: bool, day: &str) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 176, with a state like 2026-12-03's: trouble rows parked for
+    /// days and one waiting on another are each a problem naming the row;
+    /// one parked under an hour, a done one and a row of the person's are
+    /// none. The rows parked behind them are listed for the line that
+    /// stands in for IDLE.
+    #[test]
+    fn trouble_rows_parked_over_an_hour_or_on_trouble_are_problems() {
+        let now = 30 * 24 * 3_600_000;
+        let trouble = |name: &str, extra: Value| {
+            let mut r = json!({
+                "mechanic": name, "status": "in line", "repo": "tools",
+                "trouble": {"key": name, "count": 1},
+            });
+            for (k, v) in extra.as_object().unwrap() {
+                r[k] = v.clone();
+            }
+            r
+        };
+        let q = vec![
+            trouble(
+                "trouble-workers-failed-aaaaaa",
+                json!({"parked": "its workers failed too many tries", "parked_ms": now - 14 * 24 * 3_600_000}),
+            ),
+            trouble(
+                "trouble-workers-failed-bbbbbb",
+                json!({"parked": "waits", "parked_ms": now - 60_000, "waits_on": "hilltop/trouble-workers-failed-aaaaaa"}),
+            ),
+            trouble(
+                "trouble-fresh-cccccc",
+                json!({"parked": "just now", "parked_ms": now - 60_000}),
+            ),
+            trouble(
+                "trouble-done-dddddd",
+                json!({"status": "done", "parked": "old", "parked_ms": 0}),
+            ),
+            json!({"mechanic": "jump", "status": "in line", "parked": "the person's", "parked_ms": 0,
+                   "waits_on": "hilltop/trouble-workers-failed-aaaaaa"}),
+        ];
+        let p = trouble_parked_problems("hilltop", &q, now);
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert!(
+            p[0].starts_with("hilltop/trouble-workers-failed-aaaaaa, a row of the loop's own trouble, has been parked for 336 h"),
+            "{}",
+            p[0]
+        );
+        assert!(
+            p[1].contains("hilltop/trouble-workers-failed-bbbbbb, a row of the loop's own trouble, waits on the trouble row hilltop/trouble-workers-failed-aaaaaa"),
+            "{}",
+            p[1]
+        );
+        assert_eq!(
+            behind_trouble("hilltop", &q),
+            [
+                "hilltop/trouble-workers-failed-bbbbbb (waits on hilltop/trouble-workers-failed-aaaaaa)",
+                "hilltop/jump (waits on hilltop/trouble-workers-failed-aaaaaa)"
+            ]
+        );
+        // A row waiting on a trouble row that is done is behind nothing.
+        let mut done = q.clone();
+        done[0]["status"] = json!("done");
+        assert!(behind_trouble("hilltop", &done[4..]).is_empty());
+        assert!(
+            !behind_trouble("hilltop", &done)
+                .iter()
+                .any(|l| l.contains("jump"))
+        );
+    }
+
+    /// Issue 176: a port run pinned more than three builds back is a
+    /// problem; three or fewer, or a count gp can't tell, is none. A worker
+    /// record at work whose process is gone is a problem naming it.
+    #[test]
+    fn a_pin_too_old_and_a_worker_count_with_no_process_are_problems() {
+        let r = json!({"game": "hilltop", "gp": "/h/bin/gp-1fbfcc79aaaa"});
+        assert_eq!(pinned_problem(&r, Some(3)), None);
+        assert_eq!(pinned_problem(&r, None), None);
+        let p = pinned_problem(&r, Some(8)).unwrap();
+        assert!(
+            p.starts_with("hilltop's port run is pinned to gp-1fbfcc79aaaa, 8 builds behind"),
+            "{p}"
+        );
+        assert!(p.contains("--move-on hilltop"), "{p}");
+        let w = |id: &str, state: &str, pid: Option<u64>| json!({"step": {"id": id}, "state": state, "pid": pid});
+        let workers = [
+            w("s1", "working", Some(11)),
+            w("s2", "working", Some(22)),
+            w("s3", "done", Some(33)),
+            w("s4", "working", None),
+        ];
+        assert_eq!(worker_count_problem(&workers, |_| true), None);
+        let p = worker_count_problem(&workers, |p| p == 11).unwrap();
+        assert!(
+            p.starts_with(
+                "1 worker record(s) say at work with no process running: s2 (working, pid 22)"
+            ),
+            "{p}"
+        );
+    }
 
     /// one-serve-per-home: two servers on a home are a problem naming each
     /// pid and port; one is none.

@@ -167,6 +167,7 @@ impl Ending {
         match self {
             Ending::Finished => None,
             Ending::CutOff(what) => Some(format!("being cut off by {what}")),
+            Ending::Errored(sub) if sub.is_empty() || sub == "error" => Some("an error".to_owned()),
             Ending::Errored(sub) => Some(format!("an error ({sub})")),
             Ending::NoResult => Some("no result line in its log".to_owned()),
         }
@@ -185,6 +186,15 @@ pub(crate) fn sign_in_failed(result: Option<&Value>) -> bool {
     })
 }
 
+/// Whether a stream-json log's text shows its agent started a session: a
+/// turn of the agent's own (`"type": "assistant"`), which a run that can't
+/// sign in never writes. The runner starts one worker at a time until one
+/// has (issue 176).
+pub(crate) fn started(text: &str) -> bool {
+    text.lines()
+        .any(|l| serde_json::from_str::<Value>(l).is_ok_and(|v| v["type"] == json!("assistant")))
+}
+
 /// How the run whose result line is `result` ended. A subtype naming a
 /// cap (`error_max_turns`, `error_max_budget_usd`, any `error_max_...`) is
 /// a cut-off; any other error subtype, or `is_error`, an error.
@@ -200,8 +210,21 @@ pub(crate) fn ending(result: Option<&Value>) -> Ending {
             other => format!("a cap ({other})"),
         });
     }
-    if sub.starts_with("error") || r["is_error"] == json!(true) {
-        return Ending::Errored(if sub.is_empty() { "error" } else { sub }.to_owned());
+    if sub.starts_with("error") {
+        return Ending::Errored(sub.to_owned());
+    }
+    // An error under another subtype (claude writes `"subtype": "success"`
+    // with `"is_error": true` for a failed sign-in) is named by its `error`,
+    // never by the subtype: "ended with an error (success)" read as a run
+    // that went well (issue 176).
+    if r["is_error"] == json!(true) {
+        return Ending::Errored(
+            r["error"]
+                .as_str()
+                .filter(|e| !e.trim().is_empty())
+                .unwrap_or("error")
+                .to_owned(),
+        );
     }
     Ending::Finished
 }
@@ -643,7 +666,7 @@ mod tests {
         );
         assert_eq!(
             ending(Some(&r("success", true))),
-            Ending::Errored("success".into())
+            Ending::Errored("error".into())
         );
         assert_eq!(ending(None), Ending::NoResult);
         let states: Vec<Option<&str>> = [
@@ -659,6 +682,37 @@ mod tests {
             states,
             [None, Some("cut off"), Some("errored"), Some("no result")]
         );
+    }
+
+    /// Issue 176: a run whose result is an error never reads "ended with an
+    /// error (success)": the subtype claude writes beside `is_error` isn't
+    /// the error's name, its `error` is.
+    #[test]
+    fn an_error_under_the_subtype_success_is_never_called_success() {
+        let says = |v: Value| ending(Some(&v)).says().unwrap_or_default();
+        let auth = says(
+            json!({"type": "result", "subtype": "success", "is_error": true, "error": "authentication_failed"}),
+        );
+        assert_eq!(auth, "an error (authentication_failed)");
+        let bare = says(json!({"type": "result", "subtype": "success", "is_error": true}));
+        assert_eq!(bare, "an error");
+        for s in [auth, bare] {
+            assert!(!s.contains("success"), "{s}");
+        }
+    }
+
+    /// Issue 176: a log shows its agent started once it has a line of the
+    /// agent's own (an assistant turn), and not before.
+    #[test]
+    fn a_log_with_an_assistant_turn_shows_its_agent_started() {
+        assert!(!started(""));
+        assert!(!started("{\"type\":\"system\",\"subtype\":\"init\"}\n"));
+        assert!(!started(
+            "{\"type\":\"result\",\"is_error\":true,\"error\":\"authentication_failed\"}\n"
+        ));
+        assert!(started(
+            "{\"type\":\"system\"}\n{\"type\":\"assistant\",\"message\":{\"content\":[]}}\n"
+        ));
     }
 
     /// Issue 54: a run's refusals are counted by command on its record, and

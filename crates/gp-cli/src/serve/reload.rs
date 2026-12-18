@@ -120,6 +120,71 @@ fn write(home: &Path, v: &Value) {
     }
 }
 
+/// `work/loop/serve-move.json`: gp serve's last move onto a build that
+/// failed (the build, why and when), which `gp loop health` says is a
+/// PROBLEM while that build is still the published one. A server that
+/// starts on that build takes it away (issue 176: before, only stderr
+/// said).
+pub(crate) fn move_failed_file(home: &Path) -> PathBuf {
+    gp_mcp::steps::loop_dir(home).join("serve-move.json")
+}
+
+/// Records that the server `pid` on build `from` couldn't move onto `to`.
+fn move_failed(home: &Path, from: Option<&Path>, to: &Path, why: &str) {
+    let f = move_failed_file(home);
+    if let Some(d) = f.parent() {
+        let _ = fs::create_dir_all(d);
+    }
+    let v = json!({
+        "at_ms": gp_mcp::asks::now_ms(),
+        "pid": std::process::id(),
+        "from": from,
+        "to": to,
+        "why": why,
+    });
+    let tmp = f.with_extension("json.tmp");
+    if fs::write(&tmp, serde_json::to_vec_pretty(&v).unwrap_or_default()).is_ok() {
+        let _ = fs::rename(&tmp, &f);
+    }
+}
+
+/// A server started on build `exe`: a failed move onto that build is over.
+fn moved_onto(home: &Path, exe: Option<&Path>) {
+    let f = move_failed_file(home);
+    let Some(rec) = fs::read(&f)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    else {
+        return;
+    };
+    let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if let (Some(to), Some(exe)) = (rec["to"].as_str(), exe)
+        && canon(Path::new(to)) == canon(exe)
+    {
+        let _ = fs::remove_file(&f);
+    }
+}
+
+/// The failed move `rec` ([`move_failed_file`]) as gp loop health's
+/// problem: while the build it couldn't move onto is still the one
+/// published (`published`, the link followed). None once another is
+/// published, which the server tries next.
+pub(crate) fn move_failed_problem(rec: &Value, published: Option<&Path>) -> Option<String> {
+    let to = rec["to"].as_str()?;
+    let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if canon(Path::new(to)) != canon(published?) {
+        return None;
+    }
+    let from = rec["from"]
+        .as_str()
+        .map_or_else(|| "its build".to_owned(), str::to_owned);
+    Some(format!(
+        "gp serve {} couldn't move onto the published {to} from {from}: {}. It stays on the older build until another is published; restart it on the published build once that build runs.",
+        rec["pid"].as_u64().unwrap_or(0),
+        rec["why"].as_str().unwrap_or("no why kept")
+    ))
+}
+
 /// The arguments the new build is started with: this one's, without
 /// `--rom` (the set the page chose last is kept in the home) and with the
 /// port it listens on (a `--port 0` picked one).
@@ -200,6 +265,8 @@ fn still_at_work() -> Option<String> {
 pub(crate) fn start(ctx: Arc<Ctx>) {
     let home = ctx.paths.home.clone();
     let exe = std::env::current_exe().ok();
+    // The build this server runs, for a failed move's record.
+    let running = exe.clone();
     let started_ms = gp_mcp::asks::now_ms();
     // The editor it serves, null when it isn't built (its start line says
     // so), which gp loop health calls a problem.
@@ -220,6 +287,7 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
         })
     };
     write(&home, &own(Value::Null));
+    moved_onto(&home, running.as_deref());
     if std::env::var_os("GP_SERVE_NO_RELOAD").is_some_and(|v| v != "0") || !cfg!(unix) {
         return;
     }
@@ -262,6 +330,12 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
                     "gp serve: {} doesn't run `--version`; staying on this build",
                     bin.display()
                 );
+                move_failed(
+                    &home,
+                    running.as_deref(),
+                    &bin,
+                    "the build doesn't run `--version`",
+                );
                 // Until another is published; gp loop health says it's old.
                 seen = now;
                 DRAINING.store(false, Ordering::SeqCst);
@@ -294,6 +368,12 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
             let e = crate::mechanic::server::exec(c);
             drop(held);
             eprintln!("gp serve: couldn't move onto {}: {e:#}", bin.display());
+            move_failed(
+                &home,
+                running.as_deref(),
+                &bin,
+                &format!("its exec failed: {e:#}"),
+            );
             seen = now;
             CLOSING.store(false, Ordering::SeqCst);
             SEALED.store(false, Ordering::SeqCst);
@@ -342,6 +422,38 @@ mod tests {
             again_args(&os(&["serve", "--port=7710"]), 7710),
             os(&["serve", "--port", "7710"])
         );
+    }
+
+    /// Issue 176: a failed move onto the published build is kept where
+    /// health reads it, a problem while that build is published, none once
+    /// another is, and gone once a server starts on it.
+    #[test]
+    fn a_failed_move_is_a_problem_while_its_build_is_published() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let (old, new, newer) = (
+            home.join("gp-old"),
+            home.join("gp-new"),
+            home.join("gp-newer"),
+        );
+        for f in [&old, &new, &newer] {
+            fs::write(f, b"x").unwrap();
+        }
+        move_failed(home, Some(&old), &new, "its exec failed: made up");
+        let rec: Value =
+            serde_json::from_slice(&fs::read(move_failed_file(home)).unwrap()).unwrap();
+        let p = move_failed_problem(&rec, Some(&new)).expect("a problem");
+        assert!(p.contains("couldn't move onto the published"), "{p}");
+        assert!(p.contains("its exec failed: made up"), "{p}");
+        assert_eq!(move_failed_problem(&rec, Some(&newer)), None);
+        assert_eq!(move_failed_problem(&rec, None), None);
+        moved_onto(home, Some(&old));
+        assert!(
+            move_failed_file(home).is_file(),
+            "another build's start keeps it"
+        );
+        moved_onto(home, Some(&new));
+        assert!(!move_failed_file(home).is_file());
     }
 
     #[test]

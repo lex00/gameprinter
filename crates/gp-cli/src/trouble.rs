@@ -31,6 +31,8 @@
 //! row whose problem two checks a minute apart no longer print is set done.
 //! A row whose patch is handed in to the train stays in line through both,
 //! its count still counted, until the train lands it or sends it back.
+//! Trouble whose words name a trouble row is no new row: it counts on the
+//! row it names (issue 176).
 //! docs/loop.md, "The loop files its own trouble".
 
 use std::collections::HashMap;
@@ -215,6 +217,20 @@ fn file_rows(
         q,
         &crate::mechanic::archive::read_archive(&paths.home, t.game),
     );
+    // Trouble about a trouble row is no new row: it counts on the row it
+    // names, whose own fix it waits on (issue 176: four rows of one cause
+    // parked, one waiting on another, and the loop stuck for two weeks).
+    if let Some(about) = about_trouble(what, q, t.game, &paths.home) {
+        let mut v = json!({"row": about, "added": false, "count": 0, "came_back": false, "about_trouble": true});
+        if let Some(r) = q.iter_mut().find(|r| r["mechanic"] == json!(about)) {
+            let count = r["trouble"]["count"].as_u64().unwrap_or(1) + 1;
+            r["trouble"]["count"] = json!(count);
+            r["trouble"]["last_ms"] = json!(now);
+            v["count"] = json!(count);
+        }
+        v["moved"] = json!(false);
+        return Ok(v);
+    }
     let k = key_named(what, &names);
     let at = commits(what);
     let card = failed_card(what);
@@ -291,6 +307,37 @@ fn file_rows(
     mark_for_train(&mut r, train.as_deref());
     q.push(r);
     Ok(json!({"row": row, "added": true, "count": 1, "came_back": false}))
+}
+
+/// The trouble row a trouble's message `what` is about: a word of it that
+/// is the name of a row of the loop's own trouble, in the quest log `q` or
+/// the archive of `game`, alone or as `GAME/ROW`. None when it names none.
+fn about_trouble(what: &str, q: &[Value], game: &str, home: &Path) -> Option<String> {
+    let named: Vec<&str> = what
+        .split(|c: char| c.is_whitespace() || matches!(c, '/' | ',' | ';' | ':' | '(' | ')'))
+        .map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-'))
+        .filter(|w| w.starts_with("trouble-"))
+        .collect();
+    if named.is_empty() {
+        return None;
+    }
+    let is_trouble = |r: &Value| r["trouble"].is_object();
+    let name_of = |r: &Value| r["mechanic"].as_str().map(str::to_owned);
+    let rows: Vec<String> = q
+        .iter()
+        .filter(|r| is_trouble(r))
+        .filter_map(name_of)
+        .chain(
+            crate::mechanic::archive::read_archive(home, game)
+                .iter()
+                .filter(|r| is_trouble(r))
+                .filter_map(name_of),
+        )
+        .collect();
+    named
+        .into_iter()
+        .find(|w| rows.iter().any(|r| r == w))
+        .map(str::to_owned)
 }
 
 /// Whether trouble of cause `k` naming commits `at` is a GitHub check's
@@ -927,6 +974,71 @@ mod tests {
         assert_eq!(q.len(), 1);
         assert_eq!(q[0]["status"], "next");
         assert!(read_queue(&a).is_empty());
+    }
+
+    /// Issue 176: trouble whose words name a row of the loop's own trouble
+    /// files no new row: it counts on the row it names. Words that name no
+    /// trouble row file as before.
+    #[test]
+    fn no_trouble_row_is_filed_about_a_trouble_row() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let first = Trouble {
+            game: "made-up",
+            kind: Kind::Page,
+            what: "The page showed the person an error: the clip won't set up",
+            from: "the screen page",
+        };
+        let row = file(&p, &first, 1000).unwrap()["row"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let f = queue_file(&p, "made-up").unwrap();
+        for what in [
+            format!("The workers on row {row} failed 3 tries at step s1: try 1 of run 1: an error"),
+            format!(
+                "made-up/{row} is marked agent working, and no worker is on it: set it from its last worker's report."
+            ),
+        ] {
+            let v = file(
+                &p,
+                &Trouble {
+                    game: "made-up",
+                    kind: Kind::Worker,
+                    what: &what,
+                    from: "gp serve's runner",
+                },
+                2000,
+            )
+            .unwrap();
+            assert_eq!(v["row"], json!(row), "{v}");
+            assert_eq!(v["added"], json!(false), "{v}");
+            assert_eq!(v["about_trouble"], json!(true), "{v}");
+        }
+        let q = read_queue(&f);
+        assert_eq!(q.len(), 1, "no row about the trouble row: {q:?}");
+        assert_eq!(q[0]["trouble"]["count"], 3);
+        // A row that isn't the loop's trouble is filed about as before.
+        write_queue(
+            &f,
+            &[
+                q[0].clone(),
+                json!({"mechanic": "trouble-like-name", "status": "next"}),
+            ],
+        )
+        .unwrap();
+        let v = file(
+            &p,
+            &Trouble {
+                game: "made-up",
+                kind: Kind::Worker,
+                what: "The workers on row trouble-like-name failed 3 tries",
+                from: "gp serve's runner",
+            },
+            3000,
+        )
+        .unwrap();
+        assert_eq!(v["added"], json!(true), "{v}");
     }
 
     /// Two faults that differ only in the row they name are one row, count

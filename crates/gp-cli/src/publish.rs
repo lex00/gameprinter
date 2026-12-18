@@ -298,6 +298,28 @@ pub(crate) fn publish(
     Ok(line)
 }
 
+/// How many builds were published after `build` (a `bin/gp-COMMIT` file of
+/// `home`): the builds in bin/ written after it. None when `build` is gone
+/// or isn't in bin/. Pruning keeps [`KEEP`] builds beside the linked one,
+/// so a count past that reads as at least that many.
+pub(crate) fn builds_after(home: &Path, build: &Path) -> Option<usize> {
+    let bin = home.join("bin");
+    let name = build.file_name()?.to_str()?;
+    let at = fs::metadata(bin.join(name)).ok()?.modified().ok()?;
+    let n = fs::read_dir(&bin)
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            e.file_name().to_str().is_some_and(|n| {
+                n.starts_with("gp-") && !n.contains(".tmp") && !n.ends_with(".pages")
+            })
+        })
+        .filter_map(|e| e.metadata().ok()?.modified().ok())
+        .filter(|t| *t > at)
+        .count();
+    Some(n)
+}
+
 /// The page's own files a published gp serves, from the tree it was
 /// built in. They are copied beside the build because that tree is the
 /// tool gate's, which holds every patch it tries, landed or not.
@@ -773,6 +795,32 @@ mod tests {
         let said = publish(&home, &exe, &first, &repo, &repo, Some(&branch), &mut lines).unwrap();
         assert!(said.contains("stays"), "{said}");
         assert_eq!(linked(), build(&landed));
+    }
+
+    /// Issue 176: the builds published after one are counted by when each
+    /// was written, the page folders and half-copied files left out.
+    #[test]
+    fn builds_after_counts_the_builds_written_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        for i in 0..6u64 {
+            let p = bin.join(format!("gp-{i:012}"));
+            fs::write(&p, b"x").unwrap();
+            let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000 + i);
+            fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        }
+        fs::create_dir(bin.join("gp-000000000005.pages")).unwrap();
+        fs::write(bin.join("gp-000000000009.tmp1"), b"x").unwrap();
+        let after = |i: u64| builds_after(dir.path(), &bin.join(format!("gp-{i:012}")));
+        assert_eq!(after(1), Some(4));
+        assert_eq!(after(5), Some(0));
+        assert_eq!(builds_after(dir.path(), &bin.join("gp-gone")), None);
     }
 
     #[cfg(unix)]

@@ -116,6 +116,43 @@ static YESES_RUNNING: AtomicUsize = AtomicUsize::new(0);
 static YES_IDS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// The clip keeping's gates run now ([`keep_clips`]).
 static KEEPING: AtomicBool = AtomicBool::new(false);
+/// A worker of this process's has started its agent (its log shows the
+/// agent's own turn, or it ended its step) since the server started or the
+/// last failed sign-in. Until one has, the runner starts one worker at a
+/// time ([`one_until_started`]): an expired login stops the runner, not
+/// each of its rows (issue 176).
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Marks that a worker's agent started (true) or couldn't sign in (false).
+fn set_started(yes: bool) {
+    STARTED.store(yes, Ordering::SeqCst);
+}
+
+/// What one look starts of `todo` while no worker has shown that its agent
+/// starts (`started` false): one step when none is at work (`at_work`, the
+/// live workers and those this process has in hand), else none, so a
+/// login that has run out fails one worker, not every row the look had.
+fn one_until_started(mut todo: Vec<Value>, at_work: usize, started: bool) -> Vec<Value> {
+    if started {
+        return todo;
+    }
+    if at_work > 0 {
+        todo.clear();
+    } else {
+        todo.truncate(1);
+    }
+    todo
+}
+
+/// Whether a live worker's log shows its agent started (a server that
+/// moved onto a new build takes up workers whose start it didn't see).
+fn a_live_worker_started(workers: &[Value]) -> bool {
+    workers
+        .iter()
+        .filter(|w| loop_state::holds(w))
+        .filter_map(|w| w["log"].as_str())
+        .any(|l| crate::worker_runs::started(&crate::worker_runs::tail(Path::new(l), 64 * 1024)))
+}
 
 /// What the runner has at work in this process now: its workers between
 /// processes (a worker whose process runs on its own isn't counted: it
@@ -2746,6 +2783,16 @@ fn look(ctx: &Ctx) {
             let _ = crate::loop_cmd::health_in(&ctx.paths, Some(&ctx.games));
         }
     }
+    // One worker at a time until one shows its agent starts (issue 176).
+    let workers = loop_state::workers(home);
+    if !STARTED.load(Ordering::SeqCst) && a_live_worker_started(&workers) {
+        set_started(true);
+    }
+    let todo = one_until_started(
+        todo,
+        live.max(running_ids().len()),
+        STARTED.load(Ordering::SeqCst),
+    );
     for step in todo {
         spawn(setup.clone(), step);
     }
@@ -4825,7 +4872,11 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
             write(&setup.home, rec);
             p
         };
-        // From here its process runs on its own until it ends.
+        // From here its process runs on its own until it ends. A command
+        // that isn't claude writes no turns to read: its start is the sign.
+        if !claude {
+            set_started(true);
+        }
         set_out(live, true);
         let end = |p: &Launched| {
             gp_mcp::proc::stop_group(p.group, Duration::from_secs(2));
@@ -4886,6 +4937,13 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
                 continue;
             }
             looked_at_state = Instant::now();
+            if claude
+                && !STARTED.load(Ordering::SeqCst)
+                && crate::worker_runs::started(&crate::worker_runs::tail(&log_path, 64 * 1024))
+            {
+                set_started(true);
+                super::runner_limits::signed_in(&setup.home);
+            }
             let now = state_now(&setup.home, &id);
             let last = last_line(&log_path);
             if rec["state"] != json!(now) || rec["last"] != json!(last) {
@@ -4934,6 +4992,7 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
         // runner holds until a try after a wait signs in, and its row is
         // left as it was, with no trouble filed about it.
         if crate::worker_runs::sign_in_failed(result.as_ref()) {
+            set_started(false);
             super::runner_limits::hold_for_sign_in(
                 &setup.home,
                 &setup.argv,
@@ -4951,6 +5010,7 @@ fn work(setup: &Setup, live: &Live, rec: &mut Value, resume: bool) -> anyhow::Re
             .as_ref()
             .filter(|e| **e != crate::worker_runs::Ending::Finished);
         if code == Some(0) && unfinished.is_none() {
+            set_started(true);
             super::runner_limits::signed_in(&setup.home);
             rec["state"] = json!("done");
             rec["why"] = json!("it ended its step");
@@ -7279,6 +7339,26 @@ mod tests {
     /// Issue 135: a worker whose agent can't sign in is no failed try. Its
     /// record says sign-in, it gets one try, no try counts against its
     /// step, and the runner holds until a worker signs in.
+    /// Issue 176: until a worker shows its agent starts, a look starts one
+    /// worker when none is at work and none while one is; once one has,
+    /// the look starts what it found.
+    #[test]
+    fn the_runner_starts_one_worker_until_a_start_succeeds() {
+        let todo = || vec![json!({"id": "a"}), json!({"id": "b"}), json!({"id": "c"})];
+        let ids = |v: Vec<Value>| -> Vec<String> {
+            v.iter()
+                .filter_map(|s| s["id"].as_str().map(str::to_owned))
+                .collect()
+        };
+        assert_eq!(ids(one_until_started(todo(), 0, false)), ["a"]);
+        assert!(one_until_started(todo(), 1, false).is_empty());
+        assert_eq!(ids(one_until_started(todo(), 1, true)), ["a", "b", "c"]);
+        assert_eq!(ids(one_until_started(todo(), 0, true)), ["a", "b", "c"]);
+        assert!(!a_live_worker_started(&[
+            json!({"state": "done", "log": "/none"})
+        ]));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_worker_that_cant_sign_in_holds_the_runner_and_files_nothing() {
