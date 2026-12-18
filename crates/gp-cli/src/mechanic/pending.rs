@@ -317,16 +317,14 @@ fn refit(run: &Path, body: &[u8]) -> Response {
             "a verdict on a refit names it and says it: {\"id\", \"kind\"}",
         );
     };
-    let by = b["by"]
-        .as_str()
-        .filter(|b| *b == "page" || *b == "chat")
-        .unwrap_or("page");
+    // A press on the page is the page's, whatever the body says: a verdict
+    // given in chat is `gp theme pending say`'s.
     match crate::theme_pending::refits::verdict(
         run,
         id,
         kind,
         b["words"].as_str().unwrap_or_default(),
-        by,
+        "page",
     ) {
         Ok(v) => Response::json(&json!({"verdict": v})),
         Err(e) => Response::error(409, &e),
@@ -680,12 +678,19 @@ mod tests {
             call("POST", "/refit", json!({"kind": "approved"})).status,
             400
         );
+        // A press on the page is recorded as the page's, whatever `by`
+        // the body sends.
         let ok = call(
             "POST",
             "/refit",
-            json!({"id": id, "kind": "approved", "by": "page"}),
+            json!({"id": id, "kind": "approved", "by": "chat"}),
         );
         assert_eq!(ok.status, 200);
+        let v: Value = serde_json::from_slice(&ok.body).unwrap();
+        assert_eq!(v["verdict"]["by"], "page", "{v}");
+        let line = std::fs::read_to_string(crate::theme_pending::refits::path(&run)).unwrap();
+        let last: Value = serde_json::from_str(line.lines().last().unwrap()).unwrap();
+        assert_eq!(last["by"], "page", "{last}");
         assert_eq!(
             std::fs::read(art.join("sprites/guest-a.png")).unwrap(),
             png(2)

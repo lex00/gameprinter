@@ -418,6 +418,46 @@ pub(crate) fn say(
         .collect();
     let noted = crate::theme_pending::check_notes(&run, src.as_deref(), &pairs)
         .map_err(|e| anyhow::anyhow!("nothing was kept:\n  {e}"))?;
+    // Refit rounds, each pose's files one round (GitHub issues 247, 253),
+    // each checked before anything is written.
+    let mut by_cell: Vec<(String, Vec<(String, PathBuf)>)> = Vec::new();
+    for pair in refit.chunks(2) {
+        let [cell, fp] = pair else {
+            bail!("--refit takes a cell and FILE=PICTURE");
+        };
+        let Some((file, pic)) = fp.split_once('=') else {
+            bail!("--refit {cell} {fp}: say FILE=PICTURE");
+        };
+        match by_cell.iter_mut().find(|(c, _)| c == cell) {
+            Some((_, v)) => v.push((file.to_owned(), PathBuf::from(pic))),
+            None => by_cell.push((cell.clone(), vec![(file.to_owned(), PathBuf::from(pic))])),
+        }
+    }
+    let art = if by_cell.is_empty() {
+        None
+    } else {
+        let Some(into) = crate::theme_pose_editor::approve_target(paths, game, theme).0 else {
+            bail!(
+                "{theme}: no theme folder of {game} in this home to fit into, so no refit round was put"
+            );
+        };
+        let art = crate::theme_pose_editor::art_dir(&into);
+        let problems: Vec<String> = by_cell
+            .iter()
+            .filter_map(|(cell, files)| {
+                crate::theme_pending::refits::check_put(&run, &art, cell, files)
+                    .err()
+                    .map(|e| format!("{cell}: {e}"))
+            })
+            .collect();
+        if !problems.is_empty() {
+            bail!(
+                "nothing was kept and no refit round was put:\n  {}",
+                problems.join("\n  ")
+            );
+        }
+        Some(art)
+    };
     let verdicts_said = !(approved.is_empty() && sent_back.is_empty() && keep.is_empty());
     let (lines, mut wrote) = if !verdicts_said && (!noted.is_empty() || !refit.is_empty()) {
         (Vec::new(), Vec::new())
@@ -426,31 +466,11 @@ pub(crate) fn say(
     };
     crate::theme_pending::write_notes(&run, &noted).map_err(anyhow::Error::msg)?;
     let mut t = String::new();
-    // Refit rounds, each pose's files one round (GitHub issues 247, 253).
-    if !refit.is_empty() {
-        let Some(into) = crate::theme_pose_editor::approve_target(paths, game, theme).0 else {
-            bail!(
-                "{theme}: no theme folder of {game} in this home to fit into, so no refit round was put"
-            );
-        };
-        let art = crate::theme_pose_editor::art_dir(&into);
-        let mut by_cell: Vec<(String, Vec<(String, PathBuf)>)> = Vec::new();
-        for pair in refit.chunks(2) {
-            let [cell, fp] = pair else {
-                bail!("--refit takes a cell and FILE=PICTURE");
-            };
-            let Some((file, pic)) = fp.split_once('=') else {
-                bail!("--refit {cell} {fp}: say FILE=PICTURE");
-            };
-            match by_cell.iter_mut().find(|(c, _)| c == cell) {
-                Some((_, v)) => v.push((file.to_owned(), PathBuf::from(pic))),
-                None => by_cell.push((cell.clone(), vec![(file.to_owned(), PathBuf::from(pic))])),
-            }
-        }
+    if let Some(art) = &art {
         for (cell, files) in &by_cell {
             let r = crate::theme_pending::refits::put(
                 &run,
-                &art,
+                art,
                 cell,
                 files,
                 refit_why.unwrap_or_default(),
@@ -633,9 +653,15 @@ pub(crate) fn say_in(
             kept: None,
         });
     }
-    // Every keep is checked before anything is written.
+    // Every keep and every refit round sent back is checked before
+    // anything is written.
     let mut keeps = Vec::new();
     let mut problems = Vec::new();
+    for (id, w) in &refits_back {
+        if let Err(e) = crate::theme_pending::refits::check(run, id, "sent_back", w) {
+            problems.push(e);
+        }
+    }
     for (n, id) in keep.iter().enumerate() {
         if keep[..n].contains(id) {
             problems.push(format!("{id} is named twice"));

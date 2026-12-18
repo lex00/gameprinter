@@ -112,13 +112,16 @@ pub fn rounds(run: &Path) -> Vec<Round> {
     out
 }
 
-/// The rounds that wait for the owner: not approved, and, when sent
-/// back, with no newer round of their pose put since.
+/// The rounds that wait for the owner: not approved, and with no newer
+/// round of their pose put since (a sent-back one waits, with the words,
+/// until then).
 pub fn waiting(run: &Path) -> Vec<Round> {
     let all = rounds(run);
     all.iter()
         .filter(|r| match &r.verdict {
-            None => true,
+            None => !all
+                .iter()
+                .any(|x| x.line.cell == r.line.cell && x.line.at_ms > r.line.at_ms),
             Some(v) if v.kind == "sent_back" => !all
                 .iter()
                 .any(|x| x.line.cell == r.line.cell && x.line.at_ms > v.at_ms),
@@ -145,6 +148,51 @@ pub fn put(
     files: &[(String, PathBuf)],
     words: &str,
 ) -> Result<Round, String> {
+    let (changes, kept) = prepare(run, art, cell, files)?;
+    std::fs::create_dir_all(run.join(PICTURES))
+        .map_err(|e| format!("{}: {e}", run.join(PICTURES).display()))?;
+    for (s, b) in &kept {
+        std::fs::write(picture(run, s), b)
+            .map_err(|e| format!("writing {}: {e}", picture(run, s).display()))?;
+    }
+    let at_ms = gp_mcp::asks::now_ms();
+    let line = Line {
+        at_ms,
+        kind: "round".to_owned(),
+        id: format!("{cell}-{at_ms}"),
+        cell: cell.to_owned(),
+        art: art.display().to_string(),
+        files: changes,
+        words: words.trim().to_owned(),
+        by: "agent".to_owned(),
+    };
+    add(run, &line)?;
+    let id = line.id.clone();
+    rounds(run)
+        .into_iter()
+        .find(|r| r.line.id == id)
+        .ok_or_else(|| format!("{id}: not read back"))
+}
+
+/// Checks a round [`put`] would put, writing nothing.
+pub fn check_put(
+    run: &Path,
+    art: &Path,
+    cell: &str,
+    files: &[(String, PathBuf)],
+) -> Result<(), String> {
+    prepare(run, art, cell, files).map(|_| ())
+}
+
+/// A round's changes and the pictures to keep, every file checked.
+type Prepared = (Vec<Change>, Vec<(String, Vec<u8>)>);
+
+fn prepare(
+    run: &Path,
+    art: &Path,
+    cell: &str,
+    files: &[(String, PathBuf)],
+) -> Result<Prepared, String> {
     if !pose::read(run, cell).is_some_and(|r| r.approved) {
         return Err(format!(
             "{cell} is not an approved pose of this run: a refit round is of an approved pose's pictures"
@@ -192,45 +240,99 @@ pub fn put(
     if !problems.is_empty() {
         return Err(problems.join("\n  "));
     }
-    std::fs::create_dir_all(run.join(PICTURES))
-        .map_err(|e| format!("{}: {e}", run.join(PICTURES).display()))?;
-    for (s, b) in &kept {
-        std::fs::write(picture(run, s), b)
-            .map_err(|e| format!("writing {}: {e}", picture(run, s).display()))?;
+    Ok((changes, kept))
+}
+
+/// Whether round `r` still waits for a verdict, read again just before
+/// one is written: its pose still approved, not judged already, and the
+/// newest round of its pose. Err says why not; nothing is written then.
+fn waits_now(run: &Path, r: &Round, all: &[Round]) -> Result<(), String> {
+    let (cell, n) = (&r.line.cell, r.number);
+    if let Some(v) = &r.verdict {
+        return Err(if v.kind == "approved" {
+            format!(
+                "{cell} refit {n} is approved already ({}); nothing was changed",
+                v.by
+            )
+        } else {
+            format!(
+                "{cell} refit {n} was sent back already ({}); a newer round answers it, and nothing was changed",
+                v.by
+            )
+        });
     }
-    let at_ms = gp_mcp::asks::now_ms();
-    let line = Line {
-        at_ms,
-        kind: "round".to_owned(),
-        id: format!("{cell}-{at_ms}"),
-        cell: cell.to_owned(),
-        art: art.display().to_string(),
-        files: changes,
-        words: words.trim().to_owned(),
-        by: "agent".to_owned(),
+    if let Some(newer) = all
+        .iter()
+        .find(|x| x.line.cell == *cell && x.line.at_ms > r.line.at_ms)
+    {
+        return Err(format!(
+            "{cell} refit {n} is superseded by refit {}; nothing was changed",
+            newer.number
+        ));
+    }
+    if !pose::read(run, cell).is_some_and(|p| p.approved) {
+        return Err(format!(
+            "{cell} is no longer approved, so its refit {n} can't be judged; nothing was changed"
+        ));
+    }
+    Ok(())
+}
+
+/// Checks a verdict on round `id` as [`verdict`] would give it, writing
+/// nothing: the round waits now ([`waits_now`]), the kind is one, a
+/// send-back has words, and for an approval each file of the theme is
+/// still the old picture and its new one is kept. Gives the round. A
+/// command that writes more than one thing checks each first.
+pub fn check(run: &Path, id: &str, kind: &str, words: &str) -> Result<Round, String> {
+    let all = rounds(run);
+    let Some(r) = all.iter().find(|r| r.line.id == id).cloned() else {
+        return Err(format!("{id} is no refit round of this run"));
     };
-    add(run, &line)?;
-    let id = line.id.clone();
-    rounds(run)
-        .into_iter()
-        .find(|r| r.line.id == id)
-        .ok_or_else(|| format!("{id}: not read back"))
+    waits_now(run, &r, &all)?;
+    match kind {
+        "approved" => {
+            let art = PathBuf::from(&r.line.art);
+            for c in &r.line.files {
+                let now = std::fs::read(art.join(&c.file))
+                    .map(|b| sha(&b))
+                    .unwrap_or_default();
+                // The new picture there already is an approval cut off
+                // after it wrote this file: taken as written.
+                if now != c.old && now != c.new {
+                    return Err(format!(
+                        "{}: the theme's picture changed since the round was put, so nothing was approved. The page shows it as it is now.",
+                        c.file
+                    ));
+                }
+                if !picture(run, &c.new).is_file() {
+                    return Err(format!(
+                        "{}: its new picture is not kept, so nothing was approved",
+                        c.file
+                    ));
+                }
+            }
+        }
+        "sent_back" if words.trim().is_empty() => {
+            return Err("say what is wrong, in your words: a send-back keeps them".to_owned());
+        }
+        "sent_back" => {}
+        k => {
+            return Err(format!(
+                "{k:?} is no verdict on a refit: approved or sent_back"
+            ));
+        }
+    }
+    Ok(r)
 }
 
 /// The owner's verdict on round `id`: `approved` writes its new pictures
 /// into the theme; `sent_back` keeps their words, which it needs. Refused
 /// with nothing written when the round is not waiting, or, for an
-/// approval, when a file of the theme is no longer the old picture.
+/// approval, when a file of the theme is no longer the old picture. The
+/// round must still wait: its pose approved, not judged, not superseded by
+/// a newer round of its pose ([`waits_now`]).
 pub fn verdict(run: &Path, id: &str, kind: &str, words: &str, by: &str) -> Result<Line, String> {
-    let Some(r) = rounds(run).into_iter().find(|r| r.line.id == id) else {
-        return Err(format!("{id} is no refit round of this run"));
-    };
-    if let Some(v) = r.verdict.as_ref().filter(|v| v.kind == "approved") {
-        return Err(format!(
-            "{} refit {} is approved already ({}); nothing was changed",
-            r.line.cell, r.number, v.by
-        ));
-    }
+    let r = check(run, id, kind, words)?;
     let art = PathBuf::from(&r.line.art);
     match kind {
         "approved" => {
@@ -490,6 +592,118 @@ mod tests {
             png(5)
         );
         assert!(waiting(&run).is_empty());
+    }
+
+    /// GitHub issue 247: a verdict reads again, just before it writes,
+    /// that the round still waits: a superseded round, one sent back, and
+    /// one whose pose was unapproved since are refused with nothing
+    /// written, the theme's picture left as it is.
+    #[test]
+    fn a_verdict_is_refused_on_a_round_that_no_longer_waits() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, art, new) = made_up(d.path());
+        let f = |p: &Path| vec![("sprites/guest-a.png".to_owned(), p.to_owned())];
+        let r1 = put(&run, &art, "Y02", &f(&new), "").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let new2 = d.path().join("refit-b.png");
+        std::fs::write(&new2, png(3)).unwrap();
+        let r2 = put(&run, &art, "Y02", &f(&new2), "").unwrap();
+        let lines = || std::fs::read_to_string(path(&run)).unwrap();
+        let before = lines();
+        // Superseded by a newer round of its pose.
+        let e = verdict(&run, &r1.line.id, "approved", "", "page").unwrap_err();
+        assert!(e.contains("superseded by refit 2"), "{e}");
+        assert_eq!(lines(), before);
+        assert_eq!(
+            std::fs::read(art.join("sprites/guest-a.png")).unwrap(),
+            png(1)
+        );
+        // Sent back: judged already.
+        verdict(&run, &r2.line.id, "sent_back", "the seam", "chat").unwrap();
+        let before = lines();
+        let e = verdict(&run, &r2.line.id, "approved", "", "page").unwrap_err();
+        assert!(e.contains("sent back already"), "{e}");
+        assert_eq!(lines(), before);
+        // The pose unapproved since the round was put.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let new3 = d.path().join("refit-c.png");
+        std::fs::write(&new3, png(4)).unwrap();
+        let r3 = put(&run, &art, "Y02", &f(&new3), "").unwrap();
+        record(&run, "Y02", "guest", None);
+        let before = lines();
+        let e = verdict(&run, &r3.line.id, "approved", "", "page").unwrap_err();
+        assert!(e.contains("no longer approved"), "{e}");
+        assert_eq!(lines(), before);
+        assert_eq!(
+            std::fs::read(art.join("sprites/guest-a.png")).unwrap(),
+            png(1)
+        );
+    }
+
+    /// GitHub issue 247: `gp theme pending say` checks everything before
+    /// it writes anything: a refit round it can't put, or a refit round a
+    /// send-back covers that no longer waits, leaves the verdicts given
+    /// with it unwritten.
+    #[test]
+    fn say_checks_refit_rounds_before_it_writes_a_verdict() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, art, new) = made_up(d.path());
+        let paths = gp_evidence::Paths {
+            home: d.path().to_owned(),
+            store: d.path().join("store"),
+            roms: d.path().join("roms"),
+        };
+        let verdicts = crate::theme_verdicts::path(&run);
+        // A refit with no theme folder to fit into, beside an approval.
+        let refit = [
+            "Y02".to_owned(),
+            format!("sprites/guest-a.png={}", new.display()),
+        ];
+        let Err(e) = crate::theme_verdicts::say(
+            &paths,
+            "agame",
+            "alook",
+            Some(&run),
+            None,
+            &["Y01".to_owned()],
+            &[],
+            &[],
+            &[],
+            (&refit, None),
+            None,
+        ) else {
+            panic!("said with a refit it can't put");
+        };
+        let e = e.to_string();
+        assert!(e.contains("no refit round was put"), "{e}");
+        assert!(!verdicts.exists(), "a verdict was written: {e}");
+        assert!(!path(&run).exists());
+        // A round put, then its pose unapproved: a send-back of the pose
+        // covers the round, which no longer waits, so nothing is written.
+        put(
+            &run,
+            &art,
+            "Y02",
+            &[("sprites/guest-a.png".to_owned(), new)],
+            "",
+        )
+        .unwrap();
+        record(&run, "Y02", "guest", None);
+        made(&run, "Y02", 5000);
+        let before = std::fs::read_to_string(path(&run)).unwrap();
+        let e = crate::theme_verdicts::say_in(
+            &run,
+            None,
+            &["Y01".to_owned()],
+            &["Y02".to_owned(), "the seam".to_owned()],
+            &[],
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("no longer approved"), "{e}");
+        assert!(!verdicts.exists(), "a verdict was written: {e}");
+        assert_eq!(std::fs::read_to_string(path(&run)).unwrap(), before);
     }
 
     /// The pending list carries a waiting round in its pose's character's
