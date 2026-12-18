@@ -1296,10 +1296,9 @@ fn card(
             argv: &argv,
             values: &values,
             about: "",
-            needs: gp_mcp::policy::Ask::Publish,
+            needs: gp_mcp::policy::Ask::Approve,
             cost: None,
             plan: None,
-            held: None,
             step: None,
         },
     )
@@ -2286,6 +2285,22 @@ mod tests {
         assert!(settling(&c1, now));
         assert!(!settling(&c1, now + SETTLE_MS));
         assert_eq!(c1["approval"]["poses"], json!(["A04"]));
+        // Its ask kind is its own, not a publish's: its unused yes doesn't
+        // hold the agent's stop as a publish's does (#276).
+        assert_eq!(c1["needs"], gp_mcp::policy::Ask::Approve.name());
+        let facts = |a: Value| crate::loop_hook::Facts {
+            step: None,
+            games: None,
+            serve: None,
+            asks: vec![a],
+            now_ms: now,
+            mcp_wont_start: None,
+        };
+        let stop_in = json!({"stop_hook_active": false});
+        assert!(crate::loop_hook::stop(&stop_in, &facts(c1.clone())).is_none());
+        let mut published = c1.clone();
+        published["needs"] = json!(gp_mcp::policy::Ask::Publish.name());
+        assert!(crate::loop_hook::stop(&stop_in, &facts(published)).is_some());
 
         // The same pose again, and another, while it waits: one card.
         let v2 = approve("A04", "goat-0", b"goat, second try");

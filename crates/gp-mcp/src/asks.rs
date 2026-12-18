@@ -7,7 +7,7 @@
 //!
 //! | File | What |
 //! |---|---|
-//! | `$GP_HOME/work/asks/ID.json` | One ask: `{id, command, argv, key, game, needs, says, line?, cost?, plan?, held?, made_ms, state, answered_ms?, words?, used_ms?}` with its format line, `format` `gp-card 1`, taken out when it is read; `line` is the card's first line where the command's words alone wouldn't tell its cards apart ([`line`]); state is `open`, `yes`, `no`, `running` (the runner runs it; `ran` says how far) or `used`. `patch` is the card's own copy of the file its `--patch` named ([`patch_copy`]); `came_back` {at_ms, said_ms, why} is on a card whose yes nothing ran, open again ([`reopen_unrun_yeses`]). `plan` is what a call that replaces data would change, from its plan; `held` is a change gp_run's net put back ([`crate::held`]); `words` is what the person wrote beside their answer. `short` is the card's short id, shown on it and taken wherever a card's id is ([`short_of`], [`resolve`]). A `no` has two marks of its own, set in the same write as the answer ([`answer_marked`]): `keep_going` (KEEP IT AND FIX THIS: nothing lands, the change is kept, and with the person's words the row goes back to a worker to fix them on top of it) and `not_needed` (NOT NEEDED ANY MORE: the card and its row are closed and no worker starts) |
+//! | `$GP_HOME/work/asks/ID.json` | One ask: `{id, command, argv, key, game, needs, says, line?, cost?, plan?, made_ms, state, answered_ms?, words?, used_ms?}` with its format line, `format` `gp-card 1`, taken out when it is read; `line` is the card's first line where the command's words alone wouldn't tell its cards apart ([`line`]); state is `open`, `yes`, `no`, `running` (the runner runs it; `ran` says how far) or `used`. `patch` is the card's own copy of the file its `--patch` named ([`patch_copy`]); `came_back` {at_ms, said_ms, why} is on a card whose yes nothing ran, open again ([`reopen_unrun_yeses`]). `plan` is what a call that replaces data would change, from its plan; `words` is what the person wrote beside their answer. `short` is the card's short id, shown on it and taken wherever a card's id is ([`short_of`], [`resolve`]). A `no` has two marks of its own, set in the same write as the answer ([`answer_marked`]): `keep_going` (KEEP IT AND FIX THIS: nothing lands, the change is kept, and with the person's words the row goes back to a worker to fix them on top of it) and `not_needed` (NOT NEEDED ANY MORE: the card and its row are closed and no worker starts) |
 //! | `$GP_HOME/work/asks/ID.patch` | The card's own copy of its patch, made with the ask, which its yes's run reads ([`run_argv`]): the worker's tree that wrote the patch can go and the card still lands |
 //! | `$GP_HOME/work/serve/serve.json` | `{pid, port, games, started_ms}`: the gp serve that answers the cards for this home and the games checkout it serves, written when it starts and taken away once it has stopped ([`served`]); a gp serve on a build before 2026-12-17 wrote `{pid, port}` as `page.json` in the same folder, read when there is no serve.json and taken away when a gp serve starts |
 //!
@@ -885,18 +885,9 @@ pub struct New<'a> {
     /// What the call would change of data already in the person's games,
     /// from its plan: `{says: [..], hash}`. Its words go on the card.
     pub plan: Option<Value>,
-    /// A change gp_run's net held (`crate::held`): the ask's key is then
-    /// [`held_key`]'s and the card says `held_says`.
-    pub held: Option<(Value, String)>,
     /// The loop's step the call cited (gp_run's `step`), so the page can
     /// show the card with the quest-log row the step works on.
     pub step: Option<&'a str>,
-}
-
-/// The key of a change the net held for one exact call, apart from the
-/// call's own asks.
-pub fn held_key(command: &str, argv: &[String]) -> String {
-    key(&format!("{command} (held)"), argv)
 }
 
 /// Marks an open ask used, when the call it asks for goes ahead on the
@@ -926,12 +917,12 @@ pub const CUT_OFF_TRIES: u64 = 3;
 /// later call with it finds what the runner did. The yes is used only
 /// when the run ends ([`set_ran`]); a run its server stopped in is found
 /// by the next one ([`end_dead_runs`]). None when it isn't a yes still to
-/// use, or puts a held change back (gp_run's own road).
+/// use.
 pub fn claim_for_runner(home: &Path, id: &str) -> Option<Value> {
     // Under the card's lock: two runners (or a runner and the page) that
     // both see the yes claim it once between them.
     update(home, id, |v| {
-        if !is_yes(v, now_ms()) || v.get("held").is_some_and(|h| !h.is_null()) {
+        if !is_yes(v, now_ms()) {
             return Ok(None);
         }
         let now = now_ms();
@@ -1285,11 +1276,7 @@ fn is_shown(v: &Value, now: u64) -> bool {
 /// Writes a new open ask and returns it.
 pub fn make(home: &Path, n: &New) -> Result<Value, String> {
     let made = now_ms();
-    let k = if n.held.is_some() {
-        held_key(n.command, n.argv)
-    } else {
-        key(n.command, n.argv)
-    };
+    let k = key(n.command, n.argv);
     let id = format!("{}-{}", made, &k[..8]);
     let game = n
         .values
@@ -1304,7 +1291,7 @@ pub fn make(home: &Path, n: &New) -> Result<Value, String> {
         "key": k,
         "game": game,
         "needs": n.needs.name(),
-        "says": capped(&n.held.as_ref().map_or_else(|| says(n), |(_, s)| s.clone())),
+        "says": capped(&says(n)),
         "made_ms": made,
         "state": "open",
     });
@@ -1313,16 +1300,11 @@ pub fn make(home: &Path, n: &New) -> Result<Value, String> {
     }
     // Its first line on the page, naming what this card does that another
     // of its command doesn't.
-    if n.held.is_none()
-        && let Some(l) = line(n)
-    {
+    if let Some(l) = line(n) {
         v["line"] = json!(l);
     }
     if let Some(p) = &n.plan {
         v["plan"] = p.clone();
-    }
-    if let Some((h, _)) = &n.held {
-        v["held"] = h.clone();
     }
     // The clip that shows the change: the card gets LOOK AT IT.
     if n.command == "model gate"
@@ -2130,6 +2112,7 @@ pub fn says(n: &New) -> String {
                 },
                 Ask::Spend => "Spend money on a paid call".to_owned(),
                 Ask::Replace => "Change or remove what is already in your games".to_owned(),
+                Ask::Approve => "Land what you approved".to_owned(),
             };
             if about.is_empty() {
                 format!("{lead}.")
@@ -3231,7 +3214,6 @@ mod tests {
             needs: Ask::Publish,
             cost: None,
             plan: None,
-            held: None,
             step: None,
         }
     }

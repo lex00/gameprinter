@@ -861,7 +861,6 @@ fn an_agents_release_goes_on_only_on_the_persons_yes() {
             needs: gp_mcp::policy::Ask::Publish,
             cost: None,
             plan: None,
-            held: None,
             step: None,
         },
     )

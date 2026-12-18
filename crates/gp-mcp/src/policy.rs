@@ -64,7 +64,8 @@ impl Road {
 /// Why a command needs the person's yes. Only [`Ask::Publish`] and
 /// [`Ask::Spend`] are rules of the table ([`Ask::guarded`]); [`Ask::Replace`]
 /// names the cards gp's own flows raise for a change to the person's games
-/// (gp_run's net, crate::held, and a theme's hand steps), never a row.
+/// (a theme's hand steps), and [`Ask::Approve`] the card that lands what
+/// the person approved in the pose editor; neither is a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
     /// Makes something public: publishes, uploads or pushes.
@@ -73,6 +74,9 @@ pub enum Ask {
     Spend,
     /// Changes or removes data already in the person's games.
     Replace,
+    /// Lands what the person approved on the page (a pose editor's
+    /// approval card), which the loop answers as it makes it.
+    Approve,
 }
 
 impl Ask {
@@ -81,6 +85,7 @@ impl Ask {
             Ask::Publish => "publishes",
             Ask::Spend => "spends",
             Ask::Replace => "replaces",
+            Ask::Approve => "approves",
         }
     }
 
@@ -101,6 +106,9 @@ impl Ask {
             }
             Ask::Replace => {
                 "it changes or removes data already in the person's games. Tell the person exactly what it changes (the plan in this reply lists it) and ask them"
+            }
+            Ask::Approve => {
+                "it lands what the person approved on the page. Tell them what it lands"
             }
         }
     }
@@ -394,7 +402,7 @@ pub const TABLE: &[Row] = &[
     r("corpus diff", J, Read),
     // Changes a clip already in the corpus only with --replace, removes
     // one only with --remove (it holds the others and says so); adding
-    // clips needs neither. SELF_GUARDED.
+    // clips needs neither.
     r("corpus import", J, Write),
     r("corpus init", J, Write),
     r("corpus reduce", S, Write),
@@ -500,8 +508,8 @@ pub const TABLE: &[Row] = &[
     r("theme check", J, Read),
     // With --write adds adopted records (new files only, never over one
     // that is there) to the theme's source folder in the games checkout,
-    // GAME/themes/NAME-src/elements, under gp_run's net like theme fit and
-    // theme look cut; without it, a list only.
+    // GAME/themes/NAME-src/elements, a plain write like theme fit and theme
+    // look cut; without it, a list only.
     r("theme element adopt", J, Write),
     // With --write writes an adopted record with one [kept] verdict for
     // every picture of a theme with none (GitHub issue 214), new files in
@@ -511,15 +519,13 @@ pub const TABLE: &[Row] = &[
     // With --write writes one candidate's built outputs into the theme
     // (GAME/themes/NAME/theme) and the candidate's call into the record
     // (GAME/themes/NAME-src/elements), in the games checkout: the write
-    // theme element build makes, under gp_run's net, which holds a change
-    // to a file that is there for the person's yes. It makes no call and
+    // theme element build makes: a plain write. It makes no call and
     // runs no script. Without --write, a list only.
     r("theme element approve", J, Write),
     // With --write writes the theme's pictures a record's rebuild gives
     // (GAME/themes/NAME/theme) and the hashes into the record
     // (GAME/themes/NAME-src/elements), in the games checkout: the rule
-    // theme element adopt has, under gp_run's net, which holds a change to
-    // a file that is there for the person's yes. Without it, a list only.
+    // theme element adopt has: a plain write. Without it, a list only.
     // It starts no process unless --run-scripts is given, which runs the
     // scripts the records' script steps name (files kept in the theme's
     // source folder, each named with its sha256 and checked against it).
@@ -529,11 +535,10 @@ pub const TABLE: &[Row] = &[
     // the built outputs beside each candidate and the outputs, not_built
     // and fit of its line (GAME/themes/NAME-src/elements, in the games
     // checkout), from the kept pictures by the record's steps: the rule
-    // theme element approve has, under gp_run's net, which holds a change
-    // to a file that is there for the person's yes. It makes no call,
+    // theme element approve has: a plain write. It makes no call,
     // runs no script and writes neither the record nor the theme.
     // With --in-place FILE it writes one picture to FILE, an output drawn
-    // in place, and nothing else: a write under the same net.
+    // in place, and nothing else: a plain write.
     r("theme element candidates", J, Write),
     // Reads the theme's art.txt, made-from.txt, pictures and element
     // records, and runs each record's closed steps again to hold its
@@ -552,8 +557,7 @@ pub const TABLE: &[Row] = &[
     // size (GAME/themes/NAME-src/elements) and its stage_piece size and
     // room_at offsets in art.txt, in the games checkout, and builds each
     // candidate again: the rule theme element approve has (whose --write
-    // grows a nudged candidate's border the same way), under gp_run's net,
-    // which holds a change to a file that is there for the person's yes.
+    // grows a nudged candidate's border the same way): a plain write.
     // It makes no call and runs no script. Without --write, a list only.
     r("theme element grow", J, Write),
     // With --write adds a [kept] table to adopted records that are there
@@ -571,8 +575,7 @@ pub const TABLE: &[Row] = &[
     // writes its built pictures beside it (GAME/themes/NAME-src/elements,
     // in the games checkout), and grows the piece's border as theme
     // element grow does when the nudge cuts the picture at its edge: the
-    // rule theme element candidates has, under gp_run's net, which holds
-    // a change to a file that is there for the person's yes. It makes no
+    // rule theme element candidates has: a plain write. It makes no
     // call and runs no script. Without --write, a list only.
     r("theme element nudge", J, Write),
     // Reads the theme's art.txt and one record, lifts the person's own
@@ -1179,35 +1182,11 @@ pub fn row_or_guess(path: &str, help: &str) -> Row {
     }
 }
 
-/// The writes that guard data already in the person's games themselves,
-/// so gp_run's net over the games checkout ([`crate::held`]) leaves them
-/// be: each changes or removes what is there only when an argument names
-/// it, and its rule asks for the person's yes on that argument. Its plan
-/// (the call without `--write`, or with `--dry-run`) lists in `replaces`
-/// what the call would change, which the ask shows. A command joins only
-/// with a test in gp-cli that it holds what isn't named.
-pub const SELF_GUARDED: &[&str] = &["corpus import"];
-
-/// Whether gp_run's net over the games checkout watches a call of `path`.
-pub fn netted(path: &str) -> bool {
-    !SELF_GUARDED.contains(&path) && !HOME_ONLY.contains(&path)
-}
-
-/// Writes that never touch the games checkout, so the net has nothing to
-/// hold and an agent's shell runs them at once: `self publish` installs
-/// this build in the home's bin/gp.
-pub const HOME_ONLY: &[&str] = &["self publish"];
-
 /// What gp_run does with a call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     /// Run it; `writes` when it may write the person's things.
     Run { writes: bool },
-    /// Run it as a write under the net: a change it makes to a file
-    /// already in the games checkout (more than lines added) is put back
-    /// and held until the person's yes on the ask that shows it
-    /// ([`crate::held`]); new files and added lines stay.
-    RunHeld,
     /// Run it only with the person's yes.
     NeedsYes(Ask),
     /// Never from a tool.
@@ -1227,11 +1206,7 @@ pub fn decide(row: &Row, given: &dyn Fn(&str) -> bool, values: &[(String, String
             ));
         }
     }
-    // The rules for a write that changes data already in the games
-    // checkout live here: one that guards itself (SELF_GUARDED) asks on
-    // the arguments that name what it changes; every other write runs
-    // under the net, which holds such a change for the person's yes. The
-    // check that the call is a step `next` gave (issue #43) is one more
+    // The check that the call is a step `next` gave (issue #43) is one more
     // input to the decision, applied to what this returns: decide_step.
     let base = |b: Base| match b {
         Base::Read => Decision::Run { writes: false },
@@ -1333,7 +1308,7 @@ fn steps_named(list: &[&Value]) -> String {
 pub fn decide_step(decision: Decision, path: &str, st: &Steps) -> Decision {
     if !matches!(
         decision,
-        Decision::Run { writes: true } | Decision::RunHeld | Decision::NeedsYes(_)
+        Decision::Run { writes: true } | Decision::NeedsYes(_)
     ) {
         return decision;
     }
@@ -1866,9 +1841,6 @@ mod tests {
                 "{f}"
             );
         }
-        for p in SELF_GUARDED {
-            assert_eq!(row(p).map(|r| r.rule), Some(Rule::Write), "{p}");
-        }
     }
 
     /// GitHub issue 101: a command that would run a theme's kept scripts
@@ -1927,7 +1899,7 @@ mod tests {
             decide(generate, &given(&["dry-run"]), &[]),
             Decision::Run { writes: false }
         );
-        // An approval is a write under the net, as a build's is.
+        // An approval is a plain write, as a build's is.
         let approve = row("theme element approve").unwrap();
         for flags in [&[][..], &["write"], &["candidate"]] {
             assert_eq!(
@@ -1937,7 +1909,7 @@ mod tests {
             );
         }
         // The candidates' rebuild writes beside the candidates in the
-        // games checkout, so the command is a write under the net as an
+        // games checkout, so the command is a plain write as an
         // approval is, whatever its flags; it never asks.
         let candidates = row("theme element candidates").unwrap();
         assert_eq!(candidates.rule, approve.rule);
@@ -1948,8 +1920,8 @@ mod tests {
                 "{flags:?}"
             );
         }
-        // An adopt from a plan file is the write the plain form is, under
-        // the net with and without --write: its row has no rule by flag.
+        // An adopt from a plan file is the write the plain form is, with
+        // and without --write: its row has no rule by flag.
         let adopt = row("theme element adopt").unwrap();
         for flags in [&[][..], &["write"], &["plan"], &["plan", "write"]] {
             assert_eq!(

@@ -698,6 +698,7 @@ mod form_tests {
             crate::policy::Ask::Publish,
             crate::policy::Ask::Spend,
             crate::policy::Ask::Replace,
+            crate::policy::Ask::Approve,
         ] {
             texts.push((format!("the ask {}", a.name()), a.before().into()));
         }

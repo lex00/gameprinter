@@ -24,7 +24,6 @@ use serde_json::{Map, Value, json};
 
 use crate::asks;
 use crate::elicit;
-use crate::held;
 use crate::policy::{self, Decision, Road};
 use crate::steps;
 use crate::{Config, Reply, run_gp};
@@ -1202,7 +1201,6 @@ fn the_yes(
                     needs: ask,
                     cost: cost.clone(),
                     plan: plan.clone(),
-                    held: None,
                     step: a.step.as_deref(),
                 },
             );
@@ -1370,153 +1368,6 @@ fn run_quietly(config: &Config, c: &CommandDef, path: &str, words: &[String]) ->
     serde_json::from_slice(&ran.stdout).ok()
 }
 
-/// The person's answer to a change the net held for this exact call, when
-/// there is one: a yes (or, with no page open, the agent's
-/// confirmed_by_person on an open one) puts the held change in place
-/// without running the command again; an open one or a no refuses. None:
-/// run the call.
-fn held_answer(config: &Config, path: &str, built: &Built, a: &RunArgs) -> Option<Reply> {
-    let home = &config.home;
-    let served = asks::page_served(home);
-    let hk = asks::held_key(path, &built.argv);
-    let put = |v: &Value, how: &str| match held::apply(&v["held"]) {
-        Ok(files) => Reply::ok(json!({
-            "command": format!("gp {path}"),
-            "applied": files,
-            "yes": format!("{how} (ask {}); the change gp {path} made and gp_run held is in place now, without running the command again. Another change needs another yes", v["id"].as_str().unwrap_or("")),
-        })),
-        Err(e) => Reply::refused(json!({
-            "refused": format!("gp {path}: the person's yes was for a held change that can't go in: {e}"),
-            "ask_id": v["id"],
-        })),
-    };
-    match asks::find(
-        home,
-        a.ask_id
-            .as_deref()
-            .map(|id| asks::resolve_or(home, id))
-            .as_deref(),
-        &hk,
-    ) {
-        asks::Found::Yes(v) => Some(put(&v, "the person said yes to this change on the page")),
-        asks::Found::No(v) => Some(Reply::refused(json!({
-            "refused": format!("gp {path}: the person said no on the page to the change this call makes to what is already in their games. Don't run it again; ask them what they would like instead."),
-            "ask_id": v["id"],
-        }))),
-        // No page, and a client that shows forms: the person answers the
-        // held change's card in a form.
-        asks::Found::Open(v) if !served && elicit::can_ask() => match form_yes(home, path, &v) {
-            FormYes::Yes(_) => Some(put(
-                &v,
-                "the person said yes to this change in the form their client showed",
-            )),
-            FormYes::Refused(words) => Some(Reply::refused(json!({
-                "refused": words,
-                "ask_id": v["id"],
-                "would_change": held::each_in_words(&v["held"]),
-            }))),
-            FormYes::NoForm(_) if a.confirmed_by_person => match asks::mark_used(home, &v) {
-                Ok(()) => Some(put(
-                    &v,
-                    "no page is open for this home and no form could be shown, so this went in on your word that the person said yes to this change after you showed it to them",
-                )),
-                Err(e) => Some(Reply::error(e)),
-            },
-            FormYes::NoForm(why) => Some(Reply::refused(json!({
-                "refused": format!("gp {path}'s change to what is already in the person's games waits for their yes, and the form asking them couldn't be shown ({why}). No page is open for this home: show them what would change (the held change's diff, in {}), and if they say yes to it here, call again with confirmed_by_person: true.", v["held"]["dir"].as_str().unwrap_or("?")),
-                "ask_id": v["id"],
-                "would_change": held::each_in_words(&v["held"]),
-                "diff": held::diff_shown(&v["held"]),
-                "page_open": served,
-            }))),
-        },
-        asks::Found::Open(v) if !served && a.confirmed_by_person => match asks::mark_used(home, &v)
-        {
-            Ok(()) => Some(put(
-                &v,
-                "no page is open for this home, so this went in on your word that the person said yes to this change after you showed it to them",
-            )),
-            Err(e) => Some(Reply::error(e)),
-        },
-        asks::Found::Open(v) => Some(Reply::refused(json!({
-            "refused": if served {
-                format!("gp {path}'s change to what is already in the person's games waits for their yes: it is on their page as a card with {}. Tell them what it changes, then call next with wait_s until waits_for_yes shows this ask (ask_id) answered, and call gp_run again with ask_id. Setting confirmed_by_person doesn't replace their answer while the page is open.", asks::button_words(path, "and"))
-            } else {
-                format!("gp {path}'s change to what is already in the person's games waits for their yes. No page is open for this home: show them what would change (the held change's diff, in {}), and if they say yes to it here, call again with confirmed_by_person: true.", v["held"]["dir"].as_str().unwrap_or("?"))
-            },
-            "ask_id": v["id"],
-            "would_change": held::each_in_words(&v["held"]),
-            "diff": held::diff_shown(&v["held"]),
-            "page_open": served,
-        }))),
-        _ => None,
-    }
-}
-
-/// The reply's words for a change the net caught and held, with the ask
-/// it made.
-fn held_refusal(
-    config: &Config,
-    c: &CommandDef,
-    path: &str,
-    built: &Built,
-    shown: &str,
-    h: Value,
-) -> Map<String, Value> {
-    let served = asks::page_served(&config.home);
-    let each = held::each_in_words(&h);
-    let says = format!(
-        "Let {shown} change what is already in your games: {}. It made these changes; they were put back as they were and are held until you say yes.",
-        each.join("; ")
-    );
-    let made = asks::make(
-        &config.home,
-        &asks::New {
-            command: path,
-            argv: &built.argv,
-            values: &built.values,
-            about: &c.about,
-            needs: policy::Ask::Replace,
-            cost: None,
-            plan: None,
-            held: Some((h.clone(), says)),
-            step: None,
-        },
-    );
-    let then = if served {
-        "Tell the person in plain words what would change (would_change, diff) and that it waits on their page as a card with YES and NO; then call next with wait_s until waits_for_yes shows this ask (ask_id) answered, and call gp_run again with ask_id (or the same command and args): a yes puts the held change in place without running the command again."
-    } else if elicit::can_ask() {
-        "No page is open for this home (gp serve isn't running), so there is no card, but the person's client shows forms: call gp_run again with the same command and args, and a form asks them, in the card's words, whether the held change goes in; their yes puts it in place without running the command again."
-    } else {
-        "No page is open for this home (gp serve isn't running), so there is no card: show the person what would change (would_change, diff), and if they say yes to that change here, call gp_run again with the same command and args and confirmed_by_person: true, which puts the held change in place without running the command again."
-    };
-    let mut o = Map::new();
-    o.insert(
-        "refused".into(),
-        json!(format!(
-            "gp {path} changed or removed files already in the games checkout, which a tool may not do before the person has seen the change: {}. gp_run put them back as they were and holds the change (held_in). Files it made and lines it only added stay. {then}",
-            each.join("; ")
-        )),
-    );
-    o.insert("needs".into(), json!(policy::Ask::Replace.name()));
-    o.insert("would_change".into(), json!(each));
-    o.insert("diff".into(), json!(held::diff_shown(&h)));
-    o.insert("held_in".into(), h["dir"].clone());
-    o.insert("page_open".into(), json!(served));
-    match made {
-        Ok(v) => {
-            o.insert("ask_id".into(), v["id"].clone());
-        }
-        Err(e) => {
-            o.insert(
-                "ask_error".into(),
-                json!(format!("the ask couldn't be written: {e}")),
-            );
-        }
-    }
-    o
-}
-
 /// The loop's check (docs/loop.md, policy::decide_step): with the home's
 /// steps_required on, or in a worker the runner started (`GP_STEP`), a
 /// call that writes, spends or publishes runs only as an open step that
@@ -1537,7 +1388,7 @@ fn loop_check(
     }
     if !matches!(
         decision,
-        Decision::Run { writes: true } | Decision::RunHeld | Decision::NeedsYes(_)
+        Decision::Run { writes: true } | Decision::NeedsYes(_)
     ) {
         return None;
     }
@@ -1672,30 +1523,7 @@ pub fn run_in(
             .map_or(0, |d| d.as_millis()),
         path.replace(' ', "-")
     );
-    // The net: a write's change to what is already in the games checkout
-    // waits for the person's yes (crate::held). A command run in a loop
-    // worker's own worktree leaves the person's checkout alone, and its
-    // changes reach it only as commits the runner lands.
     let games = games_for(config, &path);
-    let mut snap: Option<(held::Snap, PathBuf)> = None;
-    if decision == Decision::RunHeld
-        && games == config.games.as_deref()
-        && let Some(top) = games.and_then(held::top_of)
-    {
-        if let Some(r) = held_answer(config, &path, &built, &a) {
-            return Ok(r);
-        }
-        let dir = saved_dir(config).join(format!("snap-{stem}"));
-        match held::snapshot(&top, &dir) {
-            Ok(s) => snap = Some((s, dir)),
-            Err(e) => {
-                return Ok(Reply::refused(json!({
-                    "refused": format!("gp {path} wasn't run: {e}"),
-                    "rule": row.rule.name(),
-                })));
-            }
-        }
-    }
     let limit = a
         .timeout_s
         .map_or_else(|| default_timeout(&path), Duration::from_secs)
@@ -1751,8 +1579,7 @@ pub fn run_in(
     for (k, v) in out {
         o.insert(k, v);
     }
-    let writes = matches!(decision, Decision::Run { writes: true } | Decision::RunHeld)
-        || yes_note.is_some();
+    let writes = matches!(decision, Decision::Run { writes: true }) || yes_note.is_some();
     if let Some(n) = &yes_note {
         o.insert("yes".into(), json!(n));
     }
@@ -1782,34 +1609,6 @@ pub fn run_in(
     }
     if let Some(m) = row.road.mark() {
         o.insert("mark".into(), json!(m));
-    }
-    if let Some((s, dir)) = &snap {
-        let caught = held::changes(s).and_then(|list| {
-            if list.is_empty() {
-                return Ok(None);
-            }
-            let to = config.home.join("work").join("held").join(&stem);
-            held::hold(s, &list, &shown, &to).map(Some)
-        });
-        let _ = std::fs::remove_dir_all(dir);
-        match caught {
-            Ok(None) => {}
-            Ok(Some(h)) => {
-                for (k, v) in held_refusal(config, c, &path, &built, &shown, h) {
-                    o.insert(k, v);
-                }
-                return Ok(Reply::refused(reply));
-            }
-            Err(e) => {
-                o.insert(
-                    "net".into(),
-                    json!(format!(
-                        "gp_run couldn't check what this call changed in the games checkout: {e}. Look at git status there before going on."
-                    )),
-                );
-                return Ok(Reply::refused(reply));
-            }
-        }
     }
     if ran.timed_out {
         o.insert(
@@ -1867,8 +1666,8 @@ mod tests {
         .unwrap()
     }
 
-    /// Two writes, for the net.
-    fn net_tree() -> Tree {
+    /// Two writes.
+    fn writes_tree() -> Tree {
         serde_json::from_value(json!({
             "commands": [
                 {"path": "model fmt", "about": "Format a model.", "help": "Format a model", "args": [
@@ -2068,7 +1867,7 @@ mod tests {
             r#"if [ "$2" = loop ]; then echo '{"open": [{"id": "s111111111111", "who": "agent", "subject": "g", "says": "Format it.", "commands": ["model fmt"]}], "halted": null}'; else echo '{"ok": true}'; fi"#,
         );
         let c = config(dir.path(), &gp);
-        let t = net_tree();
+        let t = writes_tree();
         let a = |step: Option<&str>| RunArgs {
             command: "model fmt".into(),
             args: serde_json::from_value(json!({"game": "g"})).unwrap(),
