@@ -537,6 +537,19 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
                 // by hand) closes as landed, so it leaves the page and its
                 // row follows it (card-stays-after-its-change-landed).
                 settle_cards_on_main(&ctx.paths.home, &ctx.games, &tools_checkout(&ctx.repo), now);
+                // An open gate card whose patch a moved file voids closes as
+                // void, so the person isn't asked about it (GitHub issue 215).
+                for a in gp_mcp::asks::all(&ctx.paths.home) {
+                    if gp_mcp::asks::is_open(&a, now) {
+                        void_if_moved(
+                            &ctx.paths.home,
+                            &ctx.games,
+                            &tools_checkout(&ctx.repo),
+                            &a,
+                            now,
+                        );
+                    }
+                }
                 // A row asking the person about a card that is gone goes on
                 // (trouble-rows-dont-ask-the-person-open-questions).
                 settle_card_asks(&ctx.paths.home, now);
@@ -634,6 +647,11 @@ fn run_yeses(ctx: &Arc<Ctx>) {
         // was held, GitHub issue 235) closes as landed and is not run: run,
         // its patch failed as a three-way merge onto that same change.
         if settle_if_on_main(&home, &ctx.games, &tools_checkout(&ctx.repo), &a) {
+            continue;
+        }
+        // A gate card whose patch was made on a version of a file main has
+        // moved past is void, not applied (GitHub issue 215).
+        if void_if_moved(&home, &ctx.games, &tools_checkout(&ctx.repo), &a, now) {
             continue;
         }
         // Counted before it is taken, so the move onto a new gp (reload.rs,
@@ -918,6 +936,158 @@ fn settle_cards_on_main(home: &Path, games: &Path, tools: &Path, now: u64) -> Ve
         .filter(|a| settle_if_on_main(home, games, tools, a))
         .filter_map(|a| a["id"].as_str().map(str::to_owned))
         .collect()
+}
+
+/// Each file a patch changes, with the blob it was made on: the `index
+/// OLD..NEW` line after its `diff --git a/PATH b/PATH` line (OLD all zeros
+/// for a file the patch makes). A card's patch names the version of each
+/// file it was raised on this way (GitHub issue 215).
+pub(crate) fn patch_bases(patch: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut path: Option<String> = None;
+    for l in patch.lines() {
+        if let Some(rest) = l.strip_prefix("diff --git a/") {
+            path = rest.split_once(" b/").map(|(a, _)| a.to_owned());
+        } else if let Some(rest) = l.strip_prefix("index ")
+            && let Some((old, _)) = rest.split_once("..")
+            && let Some(p) = path.take()
+        {
+            out.push((p, old.to_owned()));
+        }
+    }
+    out
+}
+
+/// The files of `bases` ([`patch_bases`]) that moved on `repo`'s commit
+/// `main` since: each with the blob the patch was made on and main's now
+/// (`none` when main has no such file).
+fn moved_on(repo: &Path, main: &str, bases: &[(String, String)]) -> Vec<(String, String, String)> {
+    bases
+        .iter()
+        .filter_map(|(path, base)| {
+            let now = git_in(
+                repo,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{main}:{path}"),
+                ],
+            )
+            .ok()
+            .filter(|h| !h.is_empty());
+            let new_file = base.chars().all(|c| c == '0');
+            let same = match &now {
+                None => new_file,
+                Some(h) => !new_file && h.starts_with(base.as_str()),
+            };
+            (!same).then(|| {
+                (
+                    path.clone(),
+                    base.clone(),
+                    now.unwrap_or_else(|| "none".to_owned()),
+                )
+            })
+        })
+        .collect()
+}
+
+/// Whether `patch` applies on commit `on` of `repo` as it is, with no
+/// merge: read in an index of its own, so no checkout is touched.
+fn applies_on(repo: &Path, on: &str, patch: &[u8]) -> bool {
+    use std::io::Write as _;
+    let index = std::env::temp_dir().join(format!(
+        "gp-applies-{}-{}.index",
+        std::process::id(),
+        gp_mcp::asks::now_ms()
+    ));
+    let git = |args: &[&str], input: Option<&[u8]>| -> bool {
+        let child = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .env("GIT_INDEX_FILE", &index)
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut c) = child else { return false };
+        if let (Some(i), Some(mut s)) = (input, c.stdin.take()) {
+            let _ = s.write_all(i);
+        }
+        c.wait().is_ok_and(|s| s.success())
+    };
+    let ok =
+        git(&["read-tree", on], None) && git(&["apply", "--cached", "--check", "-"], Some(patch));
+    let _ = fs::remove_file(&index);
+    ok
+}
+
+/// Why gate card `a` is void, when it is: a file its patch changes moved
+/// on main since the card was raised (its blob is not the one the patch
+/// names), the patch doesn't apply on main as it is, and no other pending
+/// card of the game changes that file (a worker's tree holds those, so a
+/// patch made on one names its blob until it lands). The words name the
+/// file and both versions.
+pub(crate) fn void_why(home: &Path, repo: &Path, a: &Value, now: u64) -> Option<String> {
+    let main = git_in(
+        repo,
+        &["rev-parse", "--verify", "--quiet", "refs/heads/main"],
+    )
+    .ok()?;
+    let game = a["game"].as_str().unwrap_or("");
+    let patch = card_patch(home, game, a).ok()?;
+    let bases = patch_bases(&String::from_utf8_lossy(&patch));
+    let moved = moved_on(repo, &main, &bases);
+    if moved.is_empty() || applies_on(repo, &main, &patch) {
+        return None;
+    }
+    let id = a["id"].as_str().unwrap_or("");
+    let pending: BTreeSet<String> = pending_cards(home, game, now)
+        .iter()
+        .filter(|c| c["id"].as_str() != Some(id))
+        .filter_map(|c| card_patch(home, game, c).ok())
+        .flat_map(|p| patch_bases(&String::from_utf8_lossy(&p)))
+        .map(|(f, _)| f)
+        .collect();
+    let (file, base, now) = moved.iter().find(|(f, _, _)| !pending.contains(f))?;
+    let short = |h: &str| h[..h.len().min(10)].to_owned();
+    Some(format!(
+        "void: {file} moved on main since the card was raised (its patch was made on version {} and main has {} now), so the change was not applied; its row goes back to the loop to be made again on what main holds",
+        short(base),
+        short(now)
+    ))
+}
+
+/// Closes gate card `a`, open or a yes not yet run, as void when a file it
+/// changes moved under it ([`void_why`]): not applied, its run failed with
+/// why and marked `void`, so its row goes back to the loop and nothing is
+/// raised for the person. Whether it did.
+fn void_if_moved(home: &Path, games: &Path, tools: &Path, a: &Value, now: u64) -> bool {
+    let Some(repo) = card_repo(a, games, tools) else {
+        return false;
+    };
+    let Some(why) = void_why(home, &repo, a, now) else {
+        return false;
+    };
+    let id = a["id"].as_str().unwrap_or("");
+    gp_mcp::asks::update(home, id, |v| {
+        let t = gp_mcp::asks::now_ms();
+        if !gp_mcp::asks::is_open(v, t) && !gp_mcp::asks::is_yes(v, t) {
+            return Err("answered or run already".to_owned());
+        }
+        v["state"] = json!("used");
+        v["used_ms"] = json!(t);
+        v["ran"] =
+            json!({"by": "base", "state": "failed", "at_ms": t, "done_ms": t, "lines": [why]});
+        v["void"] = json!({"why": why, "at_ms": t});
+        Ok(())
+    })
+    .is_ok()
 }
 
 /// Closes gate card `a` as landed when its change is on main already
@@ -3039,10 +3209,23 @@ fn watched(setup: Setup, mut rec: Value, resume: bool) -> std::thread::JoinHandl
         .unwrap_or_else(|e| e.into_inner())
         .insert(id.clone(), live.clone());
     std::thread::spawn(move || {
-        if let Err(e) = work(&setup, &live, &mut rec, resume) {
-            set_out(&live, false);
-            rec["state"] = json!("stopped");
-            rec["why"] = json!(format!("it couldn't start: {e:#}"));
+        // The worker claims its row for this server's process (crate::claims,
+        // GitHub issue 215): a session or another worker holding it keeps
+        // it, and this one doesn't start. An adopted worker takes its claim
+        // again from the server before, whose process ended.
+        let claim = claim_row(&setup.home, &rec["step"], &id);
+        match &claim {
+            Err(held) => {
+                rec["state"] = json!("stopped");
+                rec["why"] = json!(format!("its row is claimed: {}", held.words()));
+            }
+            Ok(_) => {
+                if let Err(e) = work(&setup, &live, &mut rec, resume) {
+                    set_out(&live, false);
+                    rec["state"] = json!("stopped");
+                    rec["why"] = json!(format!("it couldn't start: {e:#}"));
+                }
+            }
         }
         rec["pid"] = Value::Null;
         // What its last try cost and did, from its log's result line, onto
@@ -3073,17 +3256,42 @@ fn watched(setup: Setup, mut rec: Value, resume: bool) -> std::thread::JoinHandl
             park_stopped_row(&setup.home, &rec);
         }
         write(&setup.home, &rec);
-        // A worker held for a sign-in did nothing on its row: no report,
-        // and no try counted against it.
-        if rec["stopped_by"] != json!(super::runner_limits::SIGN_IN) {
+        // A worker held for a sign-in, or one whose row another holds, did
+        // nothing on its row: no report, and no try counted against it.
+        if rec["stopped_by"] != json!(super::runner_limits::SIGN_IN) && claim.is_ok() {
             report_on_row(&setup, &rec);
             give_up_if_failing(&setup.home, &mut rec);
+        }
+        if let Ok(Some(asset)) = &claim {
+            crate::claims::release(&setup.home, asset, &format!("loop-{id}"));
         }
         RUNNING
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&id);
     })
+}
+
+/// Claims the quest-log row of `step` for its worker `loop-ID` and this
+/// server's process: Ok with the asset claimed (None for a step of no
+/// row), Err with the claim that holds it.
+fn claim_row(
+    home: &Path,
+    step: &Value,
+    id: &str,
+) -> std::result::Result<Option<String>, crate::claims::Claim> {
+    let Some((game, row)) = row_of(step) else {
+        return Ok(None);
+    };
+    let asset = crate::claims::row_asset(&game, &row);
+    let c = crate::claims::Claim::new(
+        &asset,
+        &format!("loop-{id}"),
+        u64::from(std::process::id()),
+        0,
+        gp_mcp::asks::now_ms(),
+    );
+    crate::claims::take(home, &c).map(|()| Some(asset))
 }
 
 /// A step whose workers failed the home's `fail_tries` becomes a trouble
@@ -8549,6 +8757,91 @@ mod tests {
             crate::gate::StandsOn::Landed(g) if g.len() == 1
         ));
         assert_eq!(hold_for_after(home, &read("1-base"), now), None);
+    }
+
+    /// GitHub issue 215: a card's patch names the version of each file it
+    /// was made on. A card whose file moved on main since, so its patch no
+    /// longer applies, is void: not applied, its run failed with both
+    /// versions named, and nothing raised for the person. One whose file
+    /// moved where its patch still applies, or didn't move, is left.
+    #[test]
+    fn a_card_whose_file_moved_under_it_is_void() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let home = home.as_path();
+        let games = t.path().join("games");
+        fs::create_dir_all(games.join("g")).unwrap();
+        git_in(&games, &["init", "-q", "-b", "main"]);
+        let model = games.join("g/model.toml");
+        let lines = |first: u32, last: u32| -> String {
+            let mut s = format!("a = {first}\n");
+            for k in 0..8 {
+                s.push_str(&format!("k{k} = {k}\n"));
+            }
+            s.push_str(&format!("z = {last}\n"));
+            s
+        };
+        fs::write(&model, lines(1, 1)).unwrap();
+        git_in(&games, &["add", "-A"]);
+        git_in(&games, &["commit", "-q", "-m", "base"]);
+        let diff = |to: &str, name: &str| -> PathBuf {
+            fs::write(&model, to).unwrap();
+            let o = Command::new("git")
+                .arg("-C")
+                .arg(&games)
+                .arg("diff")
+                .output()
+                .unwrap();
+            let p = t.path().join(name);
+            fs::write(&p, o.stdout).unwrap();
+            git_in(&games, &["checkout", "-q", "--", "."]);
+            p
+        };
+        let first = diff(&lines(2, 1), "first.patch");
+        let last = diff(&lines(1, 2), "last.patch");
+        let bases = patch_bases(&fs::read_to_string(&first).unwrap());
+        assert_eq!(bases.len(), 1);
+        assert_eq!(bases[0].0, "g/model.toml");
+        fs::create_dir_all(gp_mcp::asks::dir(home)).unwrap();
+        let now = gp_mcp::asks::now_ms();
+        let card = |n: u64, patch: &Path| {
+            let a = json!({"id": format!("ask-{n}"), "made_ms": now - 1000 + n, "game": "g",
+                "command": "model gate", "state": "open",
+                "argv": ["--patch", patch.to_string_lossy(), "--message", "g: x. Expect: y", "g"]});
+            fs::write(
+                gp_mcp::asks::dir(home).join(format!("ask-{n}.json")),
+                a.to_string(),
+            )
+            .unwrap();
+        };
+        card(1, &first);
+        let read = |id: &str| gp_mcp::asks::read(home, id).unwrap();
+        let tools = t.path().join("no-tools");
+        // Main hasn't moved: nothing is void.
+        assert!(void_why(home, &games, &read("ask-1"), now).is_none());
+        // Main changes the first line another way.
+        fs::write(&model, lines(5, 1)).unwrap();
+        git_in(&games, &["commit", "-q", "-am", "a is five"]);
+        let why = void_why(home, &games, &read("ask-1"), now).unwrap();
+        assert!(why.contains("g/model.toml moved on main"), "{why}");
+        let base = &bases[0].1;
+        assert!(why.contains(&base[..base.len().min(10)]), "{why}");
+        // Card 1 closes as void and raises nothing.
+        assert!(void_if_moved(home, &games, &tools, &read("ask-1"), now));
+        let a1 = read("ask-1");
+        assert_eq!(a1["state"], "used");
+        assert_eq!(a1["ran"]["state"], "failed");
+        assert!(a1["void"]["why"].as_str().unwrap().starts_with("void: "));
+        assert_eq!(crate::loop_cmd::failed_card_problem(&a1, now), None);
+        // The patch of the last line still applies: not void.
+        card(2, &last);
+        assert!(void_why(home, &games, &read("ask-2"), now).is_none());
+        assert!(!void_if_moved(home, &games, &tools, &read("ask-2"), now));
+        assert_eq!(read("ask-2")["state"], "open");
+        // A file another pending card changes: its blob is that card's to
+        // name until it lands, so no void.
+        card(3, &first);
+        assert!(void_why(home, &games, &read("ask-3"), now).is_none());
     }
 
     /// card-stays-after-its-change-landed: card 1795635968175-2d84654b's

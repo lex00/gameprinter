@@ -16,6 +16,7 @@
 pub mod activity;
 pub mod asks;
 pub mod asset_edit;
+pub mod base;
 pub mod board_trip;
 pub mod catalog;
 pub mod clients;

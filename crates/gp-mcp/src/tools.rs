@@ -678,8 +678,14 @@ fn describe(config: &Config, a: CopyArgs) -> Result<Reply, String> {
                 .collect()
         })
         .unwrap_or_default();
+    // The version of each file a write starts from (crate::base).
+    let versions = json!({
+        MODEL_FILE: crate::base::version_of(&dir.join(MODEL_FILE)),
+        CONTRACT_FILE: crate::base::version_of(&dir.join(CONTRACT_FILE)),
+    });
     Ok(Reply::ok(json!({
         "copy": a.copy,
+        "versions": versions,
         "recipes": recipes,
         "scenarios": scenarios,
         "model": {
@@ -724,6 +730,12 @@ pub struct EvidenceArg {
 #[serde(deny_unknown_fields)]
 pub struct EditArgs {
     pub copy: String,
+    /// The version of model.toml the edit starts from (`versions` of
+    /// surface_describe, or `version` of the last write's reply). When the
+    /// file has moved since, the edit is refused with both versions named
+    /// and nothing written: read it again and retry.
+    #[serde(default)]
+    pub base: Option<String>,
     /// The edits, applied in order and written together or not at all.
     pub edits: Vec<Edit>,
     /// Without it, an edited fact keeps the evidence that covered it.
@@ -736,6 +748,9 @@ fn model_edit(config: &Config, a: EditArgs) -> Result<Reply, String> {
     let (old_text, old) = load_model(&dir)?;
     if a.edits.is_empty() {
         return Err("no edits".into());
+    }
+    if let Err(r) = crate::base::check(MODEL_FILE, a.base.as_deref(), old_text.as_bytes()) {
+        return Ok(Reply::refused(r));
     }
     let mut tree = old.to_tree();
     for e in &a.edits {
@@ -784,22 +799,25 @@ fn model_edit(config: &Config, a: EditArgs) -> Result<Reply, String> {
         }
     };
     let changes = gp_model::diff::diff(&old.to_tree(), &new.to_tree());
+    let text = new.to_toml();
     let checked = write_checked(
         config,
         &dir,
         MODEL_FILE,
         &old_text,
-        &new.to_toml(),
+        &text,
         new.model.source.as_deref(),
     )?;
     Ok(match checked {
-        None => Reply::ok(json!({
+        Written::Yes => Reply::ok(json!({
             "ok": true,
             "written": true,
             "changes": changes,
             "evidence_dropped": dropped,
+            "version": crate::base::version(text.as_bytes()),
         })),
-        Some(problems) => refused(problems),
+        Written::Refused(problems) => refused(problems),
+        Written::Moved(r) => Reply::refused(r),
     })
 }
 
@@ -808,8 +826,20 @@ fn refused(problems: Value) -> Reply {
     Reply::refused(json!({ "ok": false, "written": false, "problems": problems }))
 }
 
-/// Writes `new` to `dir/file` and runs gp model check. On failure the old
-/// text goes back and the problems are returned.
+/// How a checked write ended.
+enum Written {
+    Yes,
+    /// gp model check refused it, with its problems; the old text is back.
+    Refused(Value),
+    /// The file moved underneath (crate::base): nothing written, or the
+    /// other writer's text left as it is.
+    Moved(Value),
+}
+
+/// Writes `new` to `dir/file`, when it still holds `old` (the text the
+/// write started from), and runs gp model check. On failure the old text
+/// goes back and the problems are returned; it goes back only over this
+/// write's own text, so a writer that wrote meanwhile keeps its change.
 fn write_checked(
     config: &Config,
     dir: &FsPath,
@@ -817,18 +847,27 @@ fn write_checked(
     old: &str,
     new: &str,
     source: Option<&str>,
-) -> Result<Option<Value>, String> {
+) -> Result<Written, String> {
     let path = dir.join(file);
+    if let Err(r) = crate::base::unmoved(file, &path, old.as_bytes()) {
+        return Ok(Written::Moved(r));
+    }
     write(&path, new)?;
     let result = model_check(config, dir, source);
-    match result {
-        Ok((true, _)) => Ok(None),
-        Ok((false, report)) => {
-            write(&path, old)?;
-            Ok(Some(report["problems"].clone()))
+    let put_back = || -> Result<Option<Value>, String> {
+        match crate::base::unmoved(file, &path, new.as_bytes()) {
+            Ok(()) => write(&path, old).map(|()| None),
+            Err(r) => Ok(Some(r)),
         }
+    };
+    match result {
+        Ok((true, _)) => Ok(Written::Yes),
+        Ok((false, report)) => Ok(match put_back()? {
+            None => Written::Refused(report["problems"].clone()),
+            Some(r) => Written::Moved(r),
+        }),
         Err(e) => {
-            write(&path, old)?;
+            put_back()?;
             Err(e)
         }
     }
@@ -838,6 +877,10 @@ fn write_checked(
 #[serde(deny_unknown_fields)]
 pub struct ContractArgs {
     pub copy: String,
+    /// The version of contract.toml the change starts from, as for
+    /// model_edit's `base`: refused, naming both, when it moved since.
+    #[serde(default)]
+    pub base: Option<String>,
     /// Operations, applied in order and written together or not at all.
     pub ops: Vec<ContractOp>,
 }
@@ -856,6 +899,9 @@ fn contract_edit(config: &Config, a: ContractArgs) -> Result<Reply, String> {
     let Some((old_text, old)) = load_contract(&dir)? else {
         return Err(format!("the copy has no {CONTRACT_FILE}"));
     };
+    if let Err(r) = crate::base::check(CONTRACT_FILE, a.base.as_deref(), old_text.as_bytes()) {
+        return Ok(Reply::refused(r));
+    }
     let mut new = old.clone();
     edit::apply_contract(&mut new, &a.ops)?;
     // Round trip, so what's written is what the parser reads.
@@ -867,20 +913,24 @@ fn contract_edit(config: &Config, a: ContractArgs) -> Result<Reply, String> {
         .filter(|(p, l)| before.get(*p) != Some(l))
         .map(|(p, l)| json!({ "path": p, "old": before.get(p), "new": l }))
         .collect();
+    let text = new.to_toml();
     let checked = write_checked(
         config,
         &dir,
         CONTRACT_FILE,
         &old_text,
-        &new.to_toml(),
+        &text,
         model.model.source.as_deref(),
     )?;
-    if let Some(problems) = checked {
-        return Ok(refused(problems));
+    match checked {
+        Written::Yes => {}
+        Written::Refused(problems) => return Ok(refused(problems)),
+        Written::Moved(r) => return Ok(Reply::refused(r)),
     }
     Ok(Reply::ok(json!({
         "ok": true,
         "written": true,
+        "version": crate::base::version(text.as_bytes()),
         "rules": new.rules.iter().enumerate().map(|(i, r)| {
             let mut v = serde_json::to_value(r).expect("a rule serializes");
             v["index"] = json!(i);

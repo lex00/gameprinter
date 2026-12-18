@@ -1959,7 +1959,10 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
             bail!("a mechanic name is lower-case letters, digits and dashes: {m}");
         }
         let measure_required = gp_mcp::steps::settings(&paths.home).runner.measure_required;
-        update_queue(&f, |q| {
+        // A row taken to work on is claimed for its worker (crate::claims,
+        // GitHub issue 215), and refused while another writer holds it.
+        let took = claim_row(&paths.home, game, m, c.status, c.worker)?;
+        let wrote = update_queue(&f, |q| {
             before = q.iter().find(|r| r["mechanic"] == json!(m)).cloned();
             if !q.iter().any(|r| r["mechanic"] == json!(m)) {
                 if c.status.is_none() {
@@ -2187,7 +2190,13 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
                 ));
             }
             Ok(())
-        })?;
+        });
+        if let Err(e) = wrote {
+            if let Some(holder) = took {
+                crate::claims::release(&paths.home, &crate::claims::row_asset(game, m), &holder);
+            }
+            return Err(e);
+        }
         // A row set asking with a clip and nothing in its talk gets its
         // sentence there as the question (GitHub issue 125).
         let asked = match c.status {
@@ -2214,6 +2223,12 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
             .into_iter()
             .find(|r| r["mechanic"] == json!(m))
             .unwrap_or(after);
+        crate::claims::mark_rows(
+            &paths.home,
+            game,
+            std::slice::from_mut(&mut row),
+            gp_mcp::asks::now_ms(),
+        );
         if c.games.is_some()
             && let Some(t) = row["target"].as_str()
         {
@@ -2230,6 +2245,12 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
             format!("\nchanged: {}", names.join(", "))
         });
         text.push_str(&format!("\nrunner: {runner_says}"));
+        if let Some(c) = row.get("claim").filter(|c| c.is_object()) {
+            let c: Option<crate::claims::Claim> = serde_json::from_value(c.clone()).ok();
+            if let Some(c) = c {
+                text.push_str(&format!("\nclaim: {}", c.words()));
+            }
+        }
         let mut v = json!({"row": row, "changed": changed, "runner": runner_says, "hint": hint});
         if let Asked::Turn(n) = asked {
             text.push_str(&format!(
@@ -2243,6 +2264,7 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
         return Ok(Outcome::ok(v, text));
     }
     let mut q = scores::scored_queue(&paths.home, game);
+    crate::claims::mark_rows(&paths.home, game, &mut q, gp_mcp::asks::now_ms());
     // The target as this call's games checkout measures it.
     if c.games.is_some() {
         for r in &mut q {
@@ -2253,6 +2275,65 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
     }
     let text = q.iter().map(row_line).collect::<Vec<_>>().join("\n");
     Ok(Outcome::ok(json!({"queue": q}), text))
+}
+
+/// The claim a status write makes on row `m` of `game` (crate::claims):
+/// "agent working" claims it for `worker` (or this process's `GP_WORKER`,
+/// else "a session") for [`crate::claims::SESSION_FOR_MS`], and is refused
+/// while another writer holds it; the holder's claim already there is
+/// kept as it is (a loop worker's, which gp serve's process holds). Any
+/// other status releases the row's claim when the caller holds it, or
+/// when a session (not a loop worker, whose claim ends with it) does.
+/// Ok with the holder whose claim this write took, None when it took none.
+fn claim_row(
+    home: &std::path::Path,
+    game: &str,
+    m: &str,
+    status: Option<&str>,
+    worker: Option<&str>,
+) -> Result<Option<String>> {
+    let Some(st) = status else {
+        return Ok(None);
+    };
+    let now = gp_mcp::asks::now_ms();
+    let asset = crate::claims::row_asset(game, m);
+    let me = std::env::var("GP_WORKER")
+        .ok()
+        .map(|w| w.trim().to_owned())
+        .filter(|w| !w.is_empty());
+    let held = crate::claims::of(home, &asset, now);
+    if st != "agent working" {
+        if let Some(c) = held
+            && (me.as_deref() == Some(c.holder.as_str()) || !c.holder.starts_with("loop-"))
+        {
+            crate::claims::release(home, &asset, &c.holder);
+        }
+        return Ok(None);
+    }
+    let holder = worker
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .or(me)
+        .unwrap_or_else(|| "a session".to_owned());
+    if let Some(c) = &held {
+        if c.holder == holder {
+            return Ok(None);
+        }
+        bail!(
+            "{m} is claimed: {}. Two writers don't work one row at once; take another row, or wait until its claim ends",
+            c.words()
+        );
+    }
+    let claim =
+        crate::claims::Claim::new(&asset, &holder, 0, now + crate::claims::SESSION_FOR_MS, now);
+    match crate::claims::take(home, &claim) {
+        Ok(()) => Ok(Some(holder)),
+        Err(c) => bail!(
+            "{m} is claimed: {}. Two writers don't work one row at once; take another row, or wait until its claim ends",
+            c.words()
+        ),
+    }
 }
 
 /// What a write changed on a row: each field whose value differs, with
@@ -2430,6 +2511,66 @@ pub(crate) fn seed_quest_log(
 mod tests {
     use super::*;
     use crate::test_paths as paths;
+
+    /// A session taking a row a loop worker claims is refused, naming the
+    /// worker; the worker's own write keeps its claim; another status from
+    /// the session leaves the worker's claim, and a session's claim is
+    /// released by the next status.
+    #[test]
+    fn a_row_another_writer_claims_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path();
+        let now = gp_mcp::asks::now_ms();
+        let asset = crate::claims::row_asset("test-hop", "hop");
+        let worker =
+            crate::claims::Claim::new(&asset, "loop-s1", u64::from(std::process::id()), 0, now);
+        crate::claims::take(home, &worker).unwrap();
+        let e = claim_row(
+            home,
+            "test-hop",
+            "hop",
+            Some("agent working"),
+            Some("a-session"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains("hop is claimed: loop-s1 holds row:test-hop/hop"),
+            "{e}"
+        );
+        assert_eq!(
+            claim_row(
+                home,
+                "test-hop",
+                "hop",
+                Some("agent working"),
+                Some("loop-s1")
+            )
+            .unwrap(),
+            None
+        );
+        claim_row(home, "test-hop", "hop", Some("next"), Some("a-session")).unwrap();
+        assert_eq!(crate::claims::of(home, &asset, now).unwrap(), worker);
+        // A session's own row.
+        assert_eq!(
+            claim_row(
+                home,
+                "test-hop",
+                "run",
+                Some("agent working"),
+                Some("a-session")
+            )
+            .unwrap(),
+            Some("a-session".to_owned())
+        );
+        let run = crate::claims::row_asset("test-hop", "run");
+        assert_eq!(
+            crate::claims::of(home, &run, now).unwrap().holder,
+            "a-session"
+        );
+        claim_row(home, "test-hop", "run", Some("done"), None).unwrap();
+        assert!(crate::claims::of(home, &run, now).is_none());
+    }
 
     /// Every genre `gp game new` takes has a checklist of plain rows.
     #[test]

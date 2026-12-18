@@ -82,6 +82,12 @@ pub struct PlaceArgs {
     /// One line on what it is.
     #[serde(default)]
     pub note: Option<String>,
+    /// The version of the slot's asset file the placement starts from
+    /// (`version` of the last placement's reply, crate::base). When the file
+    /// has moved since, the placement is refused with both versions named
+    /// and nothing written.
+    #[serde(default)]
+    pub base: Option<String>,
 }
 
 /// What goes into a slot.
@@ -136,6 +142,9 @@ pub struct Target {
     /// The slot's state now: from `slots.toml`, or original.
     pub state: SlotState,
     pub(crate) runs: Vec<(String, Vec<InputFrame>)>,
+    /// The version of the asset file `current` was read from (crate::base):
+    /// a placement writes only over that file as it was.
+    pub base: String,
 }
 
 impl Target {
@@ -611,6 +620,16 @@ pub fn place(config: &Config, a: PlaceArgs) -> Result<Reply, String> {
     };
     let license = check_license(&a.license)?.to_owned();
     let t = target(config, &a.copy, &a.slot, a.entity.as_deref())?;
+    // The version the caller read, against the file as the target read it.
+    if let Some(b) = a.base.as_deref().map(str::trim).filter(|b| !b.is_empty())
+        && b != t.base
+    {
+        return Ok(Reply::refused(crate::base::moved(
+            &t.asset.file(),
+            b,
+            &t.base,
+        )));
+    }
     let content = match t.kind {
         AssetKind::Tiles => {
             if a.palettes.is_some() {
@@ -702,6 +721,7 @@ pub fn target(
         .ok_or(format!("slot `{slot_name}` isn't in the asset map"))?)
     .clone();
     let file = asset.file();
+    let base;
     let current = match (&asset, kind) {
         (
             Asset::Chr {
@@ -713,6 +733,7 @@ pub fn target(
         ) => {
             let size = chr::image_size(*tiles, *tiles_per_row);
             let png = fs::read(at.join(&file)).map_err(|e| format!("reading {file}: {e}"))?;
+            base = crate::base::version(&png);
             Current::Tiles {
                 tiles: *tiles,
                 per_row: *tiles_per_row,
@@ -723,6 +744,7 @@ pub fn target(
         (Asset::Palette { count, .. }, AssetKind::Palettes) => {
             let text =
                 fs::read_to_string(at.join(&file)).map_err(|e| format!("reading {file}: {e}"))?;
+            base = crate::base::version(text.as_bytes());
             let p = read_palettes(&text).map_err(|e| format!("{file}: {e}"))?;
             if p.len() != *count as usize {
                 return Err(format!(
@@ -795,6 +817,7 @@ pub fn target(
         current,
         state,
         runs,
+        base,
     })
 }
 
@@ -991,6 +1014,12 @@ pub fn place_content(
     let state_path = assets.join(catalog::STATE_FILE);
     let old_file = fs::read(&path).map_err(|e| format!("reading {file}: {e}"))?;
     let old_state = fs::read(&state_path).ok();
+    // The file as the target read it, or the placement is made on a
+    // picture another writer has changed since (crate::base).
+    let now = crate::base::version(&old_file);
+    if now != t.base {
+        return Ok(Reply::refused(crate::base::moved(&file, &t.base, &now)));
+    }
 
     // Before: the digest of every scenario, and the packed bytes.
     let before = digests(&t.model, &assets, &t.runs)?;
@@ -1072,6 +1101,7 @@ pub fn place_content(
             "entity": t.entity,
             "assets": assets,
             "file": file,
+            "version": crate::base::version(&new_file),
             "bytes_changed": bytes_changed,
             "state": record,
             "simulation": {
@@ -1088,7 +1118,11 @@ pub fn place_content(
     match finish() {
         Ok(r) => Ok(r),
         Err(stop) => {
-            write_atomic(&path, &old_file)?;
+            // Put back over this placement's own file only: a writer that
+            // wrote meanwhile keeps its change.
+            if crate::base::unmoved(&file, &path, &new_file).is_ok() {
+                write_atomic(&path, &old_file)?;
+            }
             if let Some(s) = &old_state {
                 write_atomic(&state_path, s)?;
             }

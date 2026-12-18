@@ -29,6 +29,7 @@ mod card_check;
 mod catalog;
 mod chrome;
 mod chunks;
+mod claims;
 mod cli_doc;
 mod cli_tree;
 mod clip;

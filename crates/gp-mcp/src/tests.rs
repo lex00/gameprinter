@@ -302,6 +302,61 @@ fn fork_and_describe_need_no_gp() {
     assert!(!repo().join("templates/mosshop/hop").exists());
 }
 
+/// GitHub issue 215: a write names the version it read. model_edit and
+/// contract_edit from a version the file has moved past are refused with
+/// both versions named, and nothing is written (no gp needed: the refusal
+/// comes before the check).
+#[test]
+fn an_edit_from_a_moved_version_is_refused_naming_both() {
+    let work = tempfile::tempdir().unwrap();
+    let c = config(work.path());
+    let r = tools::call(
+        &c,
+        "template_fork",
+        json!({ "template": "mosshop", "copy": "hop" }),
+    )
+    .unwrap();
+    assert!(!r.is_error, "{}", r.json);
+    let d = tools::call(&c, "surface_describe", json!({ "copy": "hop" }))
+        .unwrap()
+        .json;
+    let read = d["versions"]["model.toml"].as_str().unwrap().to_owned();
+    let model = work.path().join("hop").join("model.toml");
+    assert_eq!(crate::base::version_of(&model), read);
+    // Another writer changes the file.
+    let moved = std::fs::read_to_string(&model).unwrap() + "\n# another writer\n";
+    std::fs::write(&model, &moved).unwrap();
+    let r = tools::call(
+        &c,
+        "model_edit",
+        json!({ "copy": "hop", "base": read,
+                "edits": [{ "path": "entities.player.jump.gravity", "value": "0.5" }] }),
+    )
+    .unwrap();
+    assert!(r.is_error, "{}", r.json);
+    assert_eq!(r.json["written"], false);
+    assert_eq!(r.json["moved"]["file"], "model.toml");
+    assert_eq!(r.json["moved"]["base"], read.as_str());
+    assert_eq!(
+        r.json["moved"]["now"],
+        crate::base::version(moved.as_bytes()).as_str()
+    );
+    assert_eq!(std::fs::read_to_string(&model).unwrap(), moved);
+    // The contract the same way.
+    let contract = work.path().join("hop").join(gp_contract::CONTRACT_FILE);
+    if contract.is_file() {
+        let r = tools::call(
+            &c,
+            "contract_edit",
+            json!({ "copy": "hop", "base": "sha256:0000000000000000",
+                    "ops": [{ "op": "default", "level": "exact" }] }),
+        )
+        .unwrap();
+        assert!(r.is_error, "{}", r.json);
+        assert_eq!(r.json["moved"]["file"], gp_contract::CONTRACT_FILE);
+    }
+}
+
 /// A copy holds the whole template folder, subfolders included, and says
 /// what it still needs before it runs when the fork can't make it here
 /// (no `gp` in these tests).

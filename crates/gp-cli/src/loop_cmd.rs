@@ -1063,9 +1063,12 @@ fn clean_outcome(
 /// a NO or a card run out is the person's (row
 /// trouble-card-failed-in-the-last-hour-it-stands-534e39: five cards fell
 /// with one whose gate was stopped, and each was filed as trouble again).
-fn failed_card_problem(a: &Value, now: u64) -> Option<String> {
+pub(crate) fn failed_card_problem(a: &Value, now: u64) -> Option<String> {
     if a["ran"]["state"] != json!("failed")
         || a["row_took_it"].as_bool() == Some(true)
+        // A card void for a file that moved under it is its row's to make
+        // again (serve::runner::void_why), not a problem.
+        || a["void"].is_object()
         || now.saturating_sub(a["ran"]["done_ms"].as_u64().unwrap_or(0)) >= 3_600_000
     {
         return None;
@@ -1147,6 +1150,12 @@ pub(crate) fn health_in(paths: &gp_evidence::Paths, games_dir: Option<&std::path
         .filter_map(|l| l.strip_prefix("PROBLEM  "))
         .map(str::to_owned)
         .collect();
+    // The claims held on assets, and the stale ones released (crate::claims).
+    let (line, claims) = crate::claims::health_line(home, gp_mcp::asks::now_ms());
+    if let Some(l) = v["lines"].as_array_mut() {
+        l.push(json!(line));
+    }
+    v["claims"] = claims;
     let Some(game) = crate::trouble::loop_game(home, games_dir) else {
         return v;
     };

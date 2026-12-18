@@ -580,6 +580,17 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
             ) else {
                 continue;
             };
+            // A row a session claims (crate::claims) is the session's: no
+            // worker of the loop's (whose own claims are its workers').
+            if crate::claims::of(
+                &paths.home,
+                &crate::claims::row_asset(g, row),
+                gp_mcp::asks::now_ms(),
+            )
+            .is_some_and(|c| !c.holder.starts_with("loop-"))
+            {
+                continue;
+            }
             let (last, turns) = talk.unwrap_or_else(|| talk_of(paths, g, row));
             let status = r["status"].as_str().unwrap_or("");
             // Since when the row has stood open: its last change, or the

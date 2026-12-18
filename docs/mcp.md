@@ -185,7 +185,7 @@ A person can also start a game from nothing, not from a template. There is no to
 | | |
 |---|---|
 | Input | `copy` |
-| Output | `model`: the model's header only (name, title, source, schema, extensions, view, systems, start level). `input`: the device and actions. `entities`, `levels`, `rules`, `counters`: their names. `slots`: the slot catalog ([stubs](stubs.md)), each slot's kind, role, `from`, item roles, shape, the entities that draw from it, whether the simulation reads it, its contract level, status and provenance, and the checks a replacement must pass. `contract`: the default level, each rule with its `index`, and `facts_by_level`. `facts`: every fact by concrete model path, with its `value`, the `level` that governs it, the `tolerance` of a metric level, the `rule` that sets it, and its `evidence` (key, source, confidence) |
+| Output | `model`: the model's header only (name, title, source, schema, extensions, view, systems, start level). `input`: the device and actions. `entities`, `levels`, `rules`, `counters`: their names. `slots`: the slot catalog ([stubs](stubs.md)), each slot's kind, role, `from`, item roles, shape, the entities that draw from it, whether the simulation reads it, its contract level, status and provenance, and the checks a replacement must pass. `contract`: the default level, each rule with its `index`, and `facts_by_level`. `facts`: every fact by concrete model path, with its `value`, the `level` that governs it, the `tolerance` of a metric level, the `rule` that sets it, and its `evidence` (key, source, confidence). `versions`: the version of `model.toml` and `fidelity.toml` as read, the `base` a write starts from |
 
 On Moss Hop that's 95 facts (about 17KB of JSON), and the tool list is about 10KB. Today it describes the whole model. A template's change recipes come with it as `recipes` (the copy's `AGENTS.md`, up to 64 KB) and its scenario tests as `scenarios` (name and description of each entry in `scenarios.toml`). The modification surface proper is still to do. It will lead with the parts a template invites changes to, and the tool will keep the full list behind an option.
 
@@ -193,13 +193,15 @@ On Moss Hop that's 95 facts (about 17KB of JSON), and the tool list is about 10K
 
 | | |
 |---|---|
-| Input | `copy`; `edits`, each a concrete model `path` with a `value` or `remove: true`; optionally `evidence` (`source`, `confidence`, `note`, `refs`) to record for every path set |
-| Output | `ok`, `written`, `changes`: each change by model path with `old` and `new`, from `gp_model::diff`, and `evidence_dropped`: the evidence entries a removal left naming nothing, which go with it |
-| Refused | `ok` false, `written` false, `problems` as `gp model check` gives them |
+| Input | `copy`; `edits`, each a concrete model `path` with a `value` or `remove: true`; optionally `evidence` (`source`, `confidence`, `note`, `refs`) to record for every path set; optionally `base`, the version of `model.toml` the edit starts from |
+| Output | `ok`, `written`, `changes`: each change by model path with `old` and `new`, from `gp_model::diff`, and `evidence_dropped`: the evidence entries a removal left naming nothing, which go with it, and `version`: the file's version now |
+| Refused | `ok` false, `written` false, `problems` as `gp model check` gives them; or `moved` (`file`, `base`, `now`) when the file moved underneath |
 
 An edit names one part. A path may name an existing part, a new key in a table that exists, or the position one past the end of a list, which appends. A pattern (`[*]`, a range or a filter) is refused. So is a path into the evidence table or the `model` header. The header names the model and where it comes from, which an edit shouldn't change. Values are JSON, and a table or list is written as JSON too. A fraction is an exact decimal string, as in the model (`"0.1875"`); a JSON float is refused.
 
 All the edits in one call apply to the model's tree in order, then the tree is parsed as a model and written in canonical form (`Model::to_toml`), so the file is always what `gp model fmt` writes and an edit to one fact changes one line. Then `gp model check` runs on the copy, with `--root` the repo and `--assets` the lifted assets when they're there. If it fails, the old file goes back.
+
+A write names the version it starts from (GitHub issue 215). The version is `sha256:` and 16 hex digits of the file's bytes. With `base`, an edit to a file that has moved since (another writer changed it) is refused with both versions named, and nothing is written: read it again and retry. Without `base`, the edit starts from the file as the call read it, and is refused the same way when the file moves while the check runs. A failed check puts the old text back only over the edit's own text.
 
 An edited fact keeps the evidence that covered it unless the call gives `evidence`. That's wrong for an agent's own choice, which should be `inferred`; the open question is whether `model_edit` should require it (see "What's left").
 
@@ -207,8 +209,8 @@ An edited fact keeps the evidence that covered it unless the call gives `evidenc
 
 | | |
 |---|---|
-| Input | `copy`; `ops`, each one of `{"op": "add", "rule": R}`, `{"op": "set", "at": A, "rule": R}`, `{"op": "remove", "at": A}`, `{"op": "default", "level": L}`. A rule is a contract rule as in [the contract format](formats/contract.md). `at` is a rule's position, or a path that exactly one rule has |
-| Output | `ok`, `written`, `rules` (each with its `index`), `default`, and `levels_changed`: each fact whose level changed, with `old` and `new` |
+| Input | `copy`; optionally `base`, as `model_edit`'s for `fidelity.toml`; `ops`, each one of `{"op": "add", "rule": R}`, `{"op": "set", "at": A, "rule": R}`, `{"op": "remove", "at": A}`, `{"op": "default", "level": L}`. A rule is a contract rule as in [the contract format](formats/contract.md). `at` is a rule's position, or a path that exactly one rule has |
+| Output | `ok`, `written`, `version`, `rules` (each with its `index`), `default`, and `levels_changed`: each fact whose level changed, with `old` and `new` |
 | Refused | As `model_edit` |
 
 The operations apply in order, so a position after a `remove` counts the rules that are left. The contract is written in canonical form and checked with `gp model check`, which checks it against the model, `when` conditions included.
@@ -263,9 +265,9 @@ With `progressive: true` the tool fills every presentation slot in an order the 
 
 | | |
 |---|---|
-| Input | `copy`; `slot`, a tiles or palettes slot; optionally `entity`, to replace only what its sprite uses (its tiles, or its one palette); for a tiles slot the image as `file` or `png_base64`, an indexed PNG of the slot's or the sprite's `image_size`; for a palettes slot `palettes`, lists of four NES color numbers from 0 to 63; `license` (SPDX); `origin` (`generated` or `uploaded`); optionally `generator`, `author`, `note` |
-| Output | `ok`, `written`, `slot`, `entity`, `assets` (the copy's assets directory), `file`, `tiles_changed` or `palettes_changed` (and `shared_with`, the other entities that draw with a replaced palette), `bytes_changed`, `state` (the slot's new entry in `slots.toml`), and `simulation` with `unchanged`, `baselines` (how many ran) and each baseline's state digest |
-| Refused | `ok` false, `written` false, `problems`: a wrong size, color index, palette count or color number, pixels past the last tile, a pack that fails, a changed digest, a failed model check; the files and `slots.toml` go back. A simulation slot (or one sharing its asset), a kind other than tiles and palettes, a source with no baselines or a license that isn't an SPDX expression is an `error` |
+| Input | `copy`; `slot`, a tiles or palettes slot; optionally `entity`, to replace only what its sprite uses (its tiles, or its one palette); for a tiles slot the image as `file` or `png_base64`, an indexed PNG of the slot's or the sprite's `image_size`; for a palettes slot `palettes`, lists of four NES color numbers from 0 to 63; `license` (SPDX); `origin` (`generated` or `uploaded`); optionally `generator`, `author`, `note`, and `base`, the version of the slot's asset file the placement starts from |
+| Output | `ok`, `written`, `slot`, `entity`, `assets` (the copy's assets directory), `file`, `version` (the file's version now), `tiles_changed` or `palettes_changed` (and `shared_with`, the other entities that draw with a replaced palette), `bytes_changed`, `state` (the slot's new entry in `slots.toml`), and `simulation` with `unchanged`, `baselines` (how many ran) and each baseline's state digest |
+| Refused | `ok` false, `written` false, `problems`: a wrong size, color index, palette count or color number, pixels past the last tile, a pack that fails, a changed digest, a failed model check; the files and `slots.toml` go back. `moved` (`file`, `base`, `now`) when the asset file moved since the slot was read (or since `base`): nothing is written, and `assets_edit` and `assets_generate`, which place through it, are refused the same way. A simulation slot (or one sharing its asset), a kind other than tiles and palettes, a source with no baselines or a license that isn't an SPDX expression is an `error` |
 
 [stubs.md](stubs.md) gives each step. The copy gets its own `assets/` on first use, and `run_preview`, `validate` and model checks use it from then on. Replacing part of a slot (`entity`) records both licenses (`LicenseRef-own-copy AND CC0-1.0`). Slots filled from the same asset share its file, so a placement updates the state of all of them. `surface_describe` compares each slot's files with the digest `slots.toml` recorded and reports `status` `modified` (with `files_sha256`) when they differ, as after an edit by hand.
 
