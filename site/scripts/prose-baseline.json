@@ -1,18 +1,24 @@
 {
  "site/src/content/docs/bring.md": {
-  "tricolon/comma-series": 16,
+  "tricolon/comma-series": 17,
   "claude/colon-reveal": 2,
   "repetition/near-duplicate": 7
  },
  "site/src/content/docs/contribute.md": {
   "tricolon/comma-series": 1
  },
+ "site/src/content/docs/host-your-own.md": {
+  "dead-metaphor/rare-lemma": 1
+ },
  "site/src/content/docs/improve.md": {
-  "tricolon/comma-series": 4
+  "tricolon/comma-series": 5
  },
  "site/src/content/docs/make.md": {
   "tricolon/comma-series": 4,
   "anaphora/repeated-opening": 1
+ },
+ "site/src/content/docs/reference/cli.md": {
+  "tricolon/comma-series": 2
  },
  "site/src/content/docs/registry.md": {
   "tricolon/comma-series": 1
@@ -21,12 +27,11 @@
   "tricolon/comma-series": 1
  },
  "site/src/content/docs/themes.md": {
-  "dead-metaphor/rare-lemma": 1,
   "tricolon/comma-series": 2,
   "discourse/punchy-fragments": 1
  },
  "README.md": {
-  "discourse/punchy-fragments": 3,
+  "discourse/punchy-fragments": 2,
   "tricolon/comma-series": 1,
   "anaphora/repeated-opening": 1
  }
