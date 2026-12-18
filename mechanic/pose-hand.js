@@ -160,7 +160,7 @@ function build() {
   says.id = "pose-nudge-says";
   row.append(says);
   const view = document.createElement("div");
-  view.id = "pose-marks";
+  view.id = "pose-mark-panel";
   view.hidden = true;
   const c = document.createElement("canvas");
   c.id = "pose-mark-view";
@@ -305,7 +305,7 @@ function draw() {
   $("pose-marks-open").hidden = !o;
   $("pose-marks-open").textContent = o;
   $("pose-mark-clear").hidden = !o;
-  $("pose-marks").hidden = !marking.on;
+  $("pose-mark-panel").hidden = !marking.on;
   if (!marking.on || !c) return;
   if (marking.sha !== c.sha256) { marking.sha = c.sha256; marking.marks = []; }
   const view = $("pose-mark-view");
