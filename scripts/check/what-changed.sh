@@ -6,8 +6,8 @@
 #
 # docs: every changed file is words, by gp's rule (loop_cmd.rs
 # docs_only): Markdown or a page of the docs site, and never CLI.md, which
-# gp's commands generate. check.yml then runs the prose lint and the tests
-# that read the repo's words (scripts/check/doc-tests.sh).
+# gp's commands generate. check.yml then runs the prose lint and the words
+# lint, and builds no Rust.
 # version: every changed file is one chant.config.ts's release.version names
 # (crates/gp-cli/Cargo.toml, Cargo.lock and the plugin's two manifests) and
 # every changed line in them is a version line, as the release's stamp commit

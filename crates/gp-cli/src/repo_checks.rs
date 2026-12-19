@@ -1,5 +1,5 @@
 //! Tests that hold the repo's checks together: the justfile's tests
-//! lane, check.yml's sorting of a push, the doc readers' list, the name
+//! lane, check.yml's sorting of a push and its steps for words alone, the name
 //! check and the tests' runner (scripts/check/). They lived in the tool
 //! gate's tests until the tool gate was deleted (GitHub issue 202); they
 //! hold what `just check` and GitHub's check run, not the gate.
@@ -213,91 +213,169 @@ fn check_yml_sorts_a_push_by_the_rule_for_words() {
     assert_eq!(sort("not-a-commit"), "full");
 }
 
-/// Whether a source line reads a Markdown file of the repo, by
-/// scripts/check/doc-readers.txt's rule: an include_str! of a .md file,
-/// a string naming a .md file under docs/ (after any ../), CHANGELOG.md
-/// or SKILL.md anywhere, or one of three top files named as a string.
-fn doc_reader(line: &str) -> bool {
-    if line.contains("CHANGELOG.md") || line.contains("SKILL.md") {
-        return true;
-    }
-    if ["AGENTS", "ARCHITECTURE", "README"]
-        .iter()
-        .any(|n| line.contains(&format!("\"{n}.md\"")))
-    {
-        return true;
-    }
-    let quoted = |rest: &str| {
-        rest.split('"')
-            .next()
-            .filter(|s| s.ends_with(".md"))
-            .is_some()
-    };
-    let mut at = 0;
-    while let Some(i) = line[at..].find("include_str!(\"") {
-        let rest = &line[at + i + "include_str!(\"".len()..];
-        if let Some(end) = rest.find('"')
-            && rest[..end].ends_with(".md")
-            && rest[end..].starts_with("\")")
-        {
-            return true;
-        }
-        at += i + 1;
-    }
-    for (i, _) in line.match_indices('"') {
-        let mut rest = &line[i + 1..];
-        while let Some(r) = rest.strip_prefix("../") {
-            rest = r;
-        }
-        if rest.starts_with("docs/") && rest.contains('"') && quoted(rest) {
-            return true;
-        }
-    }
-    false
+/// One step of check.yml's job: its `if:` (None when it has none) and its
+/// text without comments.
+struct Step {
+    cond: Option<String>,
+    text: String,
 }
 
-/// Every source file in crates/ that reads the repo's words is in the
-/// list scripts/check/doc-tests.sh runs on a push of words alone, and
-/// the list holds no other.
+/// The steps of check.yml's one job, in order.
+fn check_yml_steps(yml: &str) -> Vec<Step> {
+    let mut steps: Vec<Step> = Vec::new();
+    for l in yml.lines().skip_while(|l| l.trim() != "steps:").skip(1) {
+        if l.trim_start().starts_with('#') || l.trim().is_empty() {
+            continue;
+        }
+        if l.starts_with("      - ") {
+            steps.push(Step {
+                cond: None,
+                text: String::new(),
+            });
+        }
+        let Some(s) = steps.last_mut() else { continue };
+        let body = l.trim_start().trim_start_matches("- ");
+        if let Some(c) = body.strip_prefix("if: ") {
+            s.cond = Some(c.to_owned());
+        }
+        s.text.push_str(l);
+        s.text.push('\n');
+    }
+    steps
+}
+
+/// Whether a step's `if:` holds, each term of it `NAME == 'V'` or `NAME !=
+/// 'V'` joined by `&&`, NAME a key of `vars`. Panics on any other form, so
+/// a new kind of condition is read here before it is trusted.
+fn holds(cond: Option<&str>, vars: &[(&str, &str)]) -> bool {
+    let Some(cond) = cond else { return true };
+    cond.split(" && ").all(|term| {
+        let (name, eq, v) = if let Some((n, v)) = term.split_once(" == ") {
+            (n, true, v)
+        } else if let Some((n, v)) = term.split_once(" != ") {
+            (n, false, v)
+        } else {
+            panic!("check.yml: an if: this test can't read: {cond}")
+        };
+        let v = v.trim().trim_matches('\'');
+        let Some((_, have)) = vars.iter().find(|(k, _)| *k == name.trim()) else {
+            panic!("check.yml: an if: names {name}, which this test doesn't know: {cond}")
+        };
+        (*have == v) == eq
+    })
+}
+
+/// Whether a shard is idle for a kind of push, by check.yml's own `case`
+/// in its What changed step, run in bash.
+fn idle(yml: &str, kind: &str, shard: &str) -> bool {
+    let case: String = yml
+        .lines()
+        .skip_while(|l| !l.trim_start().starts_with("case \"$kind:$SHARD\""))
+        .take_while(|l| l.trim() != "esac")
+        .chain(["esac"])
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert!(case.starts_with(' '), "check.yml: no case in What changed");
+    let o = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{case}echo $idle"))
+        .env("kind", kind)
+        .env("SHARD", shard)
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    match String::from_utf8_lossy(&o.stdout).trim() {
+        "true" => true,
+        "false" => false,
+        other => panic!("check.yml's case set idle to {other:?}"),
+    }
+}
+
+/// The steps of check.yml that run for a kind of push in a lane and shard.
+fn steps_run<'a>(
+    yml: &str,
+    steps: &'a [Step],
+    kind: &str,
+    lane: &str,
+    shard: &str,
+) -> Vec<&'a Step> {
+    let idle = if idle(yml, kind, shard) {
+        "true"
+    } else {
+        "false"
+    };
+    let vars = [
+        ("steps.changed.outputs.kind", kind),
+        ("steps.changed.outputs.idle", idle),
+        ("matrix.lane", lane),
+    ];
+    steps
+        .iter()
+        .filter(|s| holds(s.cond.as_deref(), &vars))
+        .collect()
+}
+
+/// GitHub issue 276: a push of words alone runs the words checks and
+/// nothing that builds Rust or runs a Rust test, in every job of
+/// check.yml, and a full push still runs every lane's `just check-LANE`,
+/// whose tests are every test, the ones that read the docs too.
 #[test]
-fn the_doc_readers_list_is_every_reader_of_the_repo_s_words() {
-    let root = repo_root();
-    let mut found = BTreeSet::new();
-    let mut stack = vec![root.join("crates")];
-    while let Some(d) = stack.pop() {
-        for e in fs::read_dir(&d).unwrap().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                if p.file_name().is_some_and(|n| n != "target") {
-                    stack.push(p);
-                }
-            } else if p.extension().is_some_and(|x| x == "rs")
-                && fs::read_to_string(&p).is_ok_and(|t| t.lines().any(doc_reader))
-            {
-                let rel = p
-                    .strip_prefix(&root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                found.insert(rel);
+fn a_push_of_words_alone_builds_no_rust() {
+    let yml = fs::read_to_string(repo_root().join(".github/workflows/check.yml")).unwrap();
+    let steps = check_yml_steps(&yml);
+    assert!(steps.len() > 5, "check.yml's steps weren't read");
+    let shards = ["1/3", "2/3", "3/3"];
+    // Words that a step running Rust would carry.
+    let rust = [
+        "cargo",
+        "rustup",
+        "rust-cache",
+        "name: Rust",
+        "just check",
+        "just test",
+        "just setup",
+        "just build",
+        "doc-tests",
+        "GP_CHECK_BIN",
+    ];
+    let mut jobs = vec![("rust", "")];
+    jobs.extend(shards.iter().map(|s| ("tests", *s)));
+    let mut words_steps = Vec::new();
+    for (lane, shard) in &jobs {
+        for s in steps_run(&yml, &steps, "docs", lane, shard) {
+            for w in rust {
+                assert!(
+                    !s.text.contains(w),
+                    "check.yml: a push of words alone runs a step with {w:?} in check ({lane} {shard}):\n{}",
+                    s.text
+                );
             }
+            words_steps.push(s.text.clone());
         }
     }
-    let listed: BTreeSet<String> = fs::read_to_string(root.join("scripts/check/doc-readers.txt"))
-        .unwrap()
-        .lines()
-        .map(|l| l.split('#').next().unwrap_or("").trim().to_owned())
-        .filter(|l| !l.is_empty())
-        .collect();
-    let missing: Vec<&String> = found.difference(&listed).collect();
-    let extra: Vec<&String> = listed.difference(&found).collect();
-    assert!(
-        missing.is_empty() && extra.is_empty(),
-        "scripts/check/doc-readers.txt: add {missing:?}, remove {extra:?}"
-    );
-    assert!(doc_reader(r#"let d = include_str!("../../../docs/x.md");"#));
-    assert!(doc_reader(r#"root.join("docs/workers.md")"#));
-    assert!(!doc_reader(r#"root.join("notes.md")"#));
+    let all = words_steps.concat();
+    assert!(all.contains("run: bash scripts/check/words.sh"), "{all}");
+    assert!(all.contains("site-prose"), "{all}");
+    // A full push: every lane's just check runs, and no shard is idle.
+    for (lane, shard) in &jobs {
+        assert!(!idle(&yml, "full", shard), "full {lane} {shard}");
+        let run = steps_run(&yml, &steps, "full", lane, shard);
+        assert!(
+            run.iter().any(|s| s
+                .text
+                .contains("run: just check-${{ matrix.lane }} ${{ matrix.shard }}")),
+            "a full push runs just check-{lane} {shard}"
+        );
+        assert!(
+            run.iter().any(|s| s.text.contains("name: Rust")),
+            "{lane} {shard}"
+        );
+    }
+    // The reader of conditions itself.
+    let v = [("a", "x"), ("b", "y")];
+    assert!(holds(Some("a == 'x' && b != 'x'"), &v));
+    assert!(!holds(Some("a == 'x' && b == 'x'"), &v));
+    assert!(holds(None, &v));
 }
 
 /// The tool's recipes and check scripts read no game's own files (row
