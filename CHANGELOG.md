@@ -2,6 +2,22 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.25
+
+The first build of format v1: a theme's records in the game's terms, on Moss Hop, the test game. Nothing a theme draws changes yet. No painter draws by the new records until the next release.
+
+Actors. A version 2 actor (`gp-actor 2`) says which body of the game it is, where that body is (a lane, a distance along it, a height over it) and which picture it shows in each pose. It names no sprite of the board's. A version 1 actor reads and writes as before.
+
+Rooms. A version 2 room (`gp-room 2`) is a list of pieces, each with a place. An actor is in front of a piece or behind it by their places, so one piece can hide one actor and stand behind another.
+
+New records. A view (`gp-view 1`) turns a place into a place on the screen; its one kind is `flat`. A per-line layer (`gp-line-layer 1`) is a picture drawn line by line. A pose and a piece may carry a transform, the identity when left out.
+
+The data layer. `GAME/data/SET.toml` (`gp-data 1`) holds the board's pictures of each pose of each body. A theme's build plan names the set, and `gp theme build` makes the `pic` lines from the actors and the set. The same actors build on another set with no change to their records. Moss Hop has its data layer.
+
+Checks. `gp theme actor check` refuses a version 2 actor or room that names a sprite of the board's or keeps copied lines.
+
+An older gp refuses a version 2 actor or room by name. `docs/formats/format-v1.md` says the rest.
+
 ## gp 0.1.24
 
 Eight small leftovers of the work before the rebuild.
