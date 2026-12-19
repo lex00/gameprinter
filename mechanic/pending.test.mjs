@@ -251,6 +251,29 @@ const takenOffReply = {
   ],
 };
 
+// GitHub issue 276: a candidate the owner rejected (candidate_review's
+// reject, a refuse verdict) says REJECTED, not SENT BACK.
+test("a rejected picture says rejected, with the owner's words", () => {
+  const reply = {
+    kind: "character", name: "guest", bank: null, newest_ms: 5, approved: [], context: [],
+    poses: [
+      { cell: "Y01", why: "open", original: "o", approve: "api/poses/Y01/approve?look=alook",
+        sent_back_before: { at_ms: 1, words: "rejected: too dark", by: "chat", rejected: true },
+        items: [
+          { label: "Y01 R2", round: 2, sha256: SHA("f"), made_ms: 1, there: true, picture: "pf",
+            sent_back: { at_ms: Date.UTC(2026, 11, 8, 21, 0), words: "rejected: not him", by: "chat", rejected: true } },
+          { label: "Y01 R3", round: 3, sha256: SHA("e"), made_ms: 2, there: true, picture: "pe",
+            sent_back: { at_ms: Date.UTC(2026, 11, 8, 21, 0), words: "a smaller hat", by: "chat" } },
+        ] },
+    ],
+    elements: [], judged: [],
+  };
+  const [y01] = groupParts(reply, "alook", Date.UTC(2026, 11, 8, 21, 0)).poses;
+  assert.match(y01.rounds[0].sentBack, /^REJECTED \d\d:\d\d IN CHAT: "rejected: not him"$/);
+  assert.match(y01.rounds[1].sentBack, /^SENT BACK /);
+  assert.match(y01.before, /^MADE AGAIN AFTER YOU REJECTED IT .*IN CHAT: "rejected: too dark"$/);
+});
+
 test("an approval taken off is sent back with the owner's why and no APPROVE, and the strip says so", () => {
   const g = groupParts(takenOffReply, "alook", Date.UTC(2026, 11, 8, 21, 0));
   const [w02, w03] = g.poses;

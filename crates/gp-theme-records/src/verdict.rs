@@ -314,6 +314,22 @@ pub fn approved(vs: &[Verdict], asset: &str, sha: &str) -> bool {
     standing(vs, asset, sha).is_some_and(|v| v.kind.approves())
 }
 
+/// The person's rejections of candidates (GitHub issue 276):
+/// `candidate_review`'s reject, a refuse verdict given on its own with
+/// `gp theme verdict give`. Each refuse verdict of the person on a pose or
+/// an element that is not the copy of a line of the run's old verdict
+/// file (such a copy has its line's time, one of `run_at`) and not read
+/// from a record. The pending list and `candidate_show` read them to show
+/// the candidate as rejected.
+pub fn rejections<'a>(vs: &'a [Verdict], run_at: &BTreeSet<u64>) -> Vec<&'a Verdict> {
+    vs.iter()
+        .filter(|v| v.kind == Kind::Refuse && v.by_person())
+        .filter(|v| v.what.asset.starts_with("pose/") || v.what.asset.starts_with("element/"))
+        .filter(|v| v.given != "record" && v.given != "test")
+        .filter(|v| !run_at.contains(&v.at_ms))
+        .collect()
+}
+
 /// The verdicts on `asset` that ended: those on a version other than
 /// `sha`, the one it is now.
 pub fn ended<'a>(vs: &'a [Verdict], asset: &str, sha: &str) -> Vec<&'a Verdict> {
@@ -670,6 +686,44 @@ mod tests {
         assert_eq!(vs[1].reason, "a weird target");
         assert_eq!((vs[0].given.as_str(), vs[0].round), ("page", Some(2)));
         assert!(of_run_line(&json!({"kind": "approved"})).is_empty());
+    }
+
+    /// GitHub issue 276: a refusal given on its own is a rejection; the
+    /// copy of a run line's turned-down round, a record's and an agent's
+    /// refusal are not.
+    #[test]
+    fn a_refusal_given_on_its_own_is_a_rejection() {
+        let kept = json!({"at_ms": 4, "kind": "kept_approved", "element": "keg", "pictures": [{"sha256": h('e'), "round": 2}], "kept": {"sha256": h('f'), "round": 1}, "by": "chat"});
+        let mut vs = of_run_line(&kept);
+        let reject = Verdict::new(
+            &pose("R01"),
+            &h('a'),
+            Kind::Refuse,
+            "rejected: not him",
+            OWNER,
+            9,
+        )
+        .given("chat");
+        vs.push(reject.clone());
+        vs.push(Verdict::new(
+            &pose("R01"),
+            &h('b'),
+            Kind::Refuse,
+            "x",
+            "agent",
+            10,
+        ));
+        vs.push(Verdict::new(&pose("R01"), &h('c'), Kind::Refuse, "x", OWNER, 11).given("record"));
+        vs.push(Verdict::new(
+            &pose("R01"),
+            &h('d'),
+            Kind::RequestChanges,
+            "x",
+            OWNER,
+            12,
+        ));
+        let run_at = BTreeSet::from([4]);
+        assert_eq!(rejections(&vs, &run_at), vec![&reject]);
     }
 
     #[test]

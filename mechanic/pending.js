@@ -321,10 +321,13 @@ export function groupKey(g) {
 }
 
 /** A send-back's words on its picture: "SENT BACK 19:24 ON THE PAGE: ...",
- *  or "APPROVAL TAKEN OFF 19:24 IN CHAT: ..." for an approval taken off. */
+ *  "APPROVAL TAKEN OFF 19:24 IN CHAT: ..." for an approval taken off, or
+ *  "REJECTED 19:24 IN CHAT: ..." for a rejection (a refuse verdict in the
+ *  theme's source; GitHub issue 276). */
 function sentBackOf(s, now) {
   if (!s) return null;
-  return `${s.taken_off ? "APPROVAL TAKEN OFF" : "SENT BACK"} ${saidWords(s, now)}${s.words ? `: "${s.words}"` : ""}`;
+  const what = s.taken_off ? "APPROVAL TAKEN OFF" : s.rejected ? "REJECTED" : "SENT BACK";
+  return `${what} ${saidWords(s, now)}${s.words ? `: "${s.words}"` : ""}`;
 }
 
 /** The agent's note beside a picture (`gp theme pending say --note`;
@@ -396,7 +399,8 @@ export function earlierHead(rounds) {
 /** What a remade pose's newest round answers. */
 function beforeOf(s, now) {
   if (!s) return null;
-  return `${s.taken_off ? "MADE AGAIN AFTER ITS APPROVAL WAS TAKEN OFF" : "MADE AGAIN AFTER YOU SENT IT BACK"} ${saidWords(s, now)}: "${s.words}"`;
+  const what = s.taken_off ? "MADE AGAIN AFTER ITS APPROVAL WAS TAKEN OFF" : s.rejected ? "MADE AGAIN AFTER YOU REJECTED IT" : "MADE AGAIN AFTER YOU SENT IT BACK";
+  return `${what} ${saidWords(s, now)}: "${s.words}"`;
 }
 
 /**

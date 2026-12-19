@@ -56,6 +56,11 @@ pub enum Kind {
     /// The owner kept what is approved over the rounds made since its
     /// approval: those rounds no longer wait.
     KeptApproved,
+    /// Never a line of the file: the owner rejected the pictures, a
+    /// refuse verdict in the theme's source given on its own
+    /// (`candidate_review`'s reject; GitHub issue 276), as
+    /// [`read_with_rejections`] reads it.
+    Rejected,
 }
 
 /// One picture a verdict covers.
@@ -123,6 +128,58 @@ pub fn read(run: &Path) -> Vec<Verdict> {
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect()
+}
+
+/// Every verdict of a run folder as [`read`] gives them, with the
+/// owner's rejections kept in the theme's source (`src`,
+/// `THEME-src/verdicts.jsonl`; gp_theme_records::verdict::rejections) as
+/// `rejected` verdicts, all oldest first (GitHub issue 276). A rejection's
+/// round is its candidate's when the verdict has none.
+pub fn read_with_rejections(run: &Path, src: Option<&Path>) -> Vec<Verdict> {
+    use gp_theme_records::verdict as one;
+    let mut out = read(run);
+    let Some(vs) = src.and_then(|s| one::read(s).ok()) else {
+        return out;
+    };
+    let run_at = out.iter().map(|v| v.at_ms).collect();
+    for r in one::rejections(&vs, &run_at) {
+        let (cell, element) = match r.what.asset.split_once('/') {
+            Some(("pose", c)) => (c, ""),
+            Some(("element", e)) => ("", e),
+            _ => continue,
+        };
+        let sha = &r.what.sha256;
+        let round = r.round.or_else(|| {
+            if cell.is_empty() {
+                src.map(|s| gp_mcp::element::candidates(s, element))?
+                    .iter()
+                    .find(|c| &c.sha256 == sha)
+                    .map(|c| c.round)
+            } else {
+                pose::candidates(run, cell)
+                    .iter()
+                    .find(|c| &c.sha256 == sha)
+                    .map(|c| c.round)
+            }
+        });
+        out.push(Verdict {
+            at_ms: r.at_ms,
+            kind: Kind::Rejected,
+            cell: cell.to_owned(),
+            element: element.to_owned(),
+            pictures: vec![Picture {
+                sha256: sha.clone(),
+                round: round.unwrap_or(0),
+            }],
+            words: r.reason.clone(),
+            by: r.given.clone(),
+            not_written: Vec::new(),
+            patch: String::new(),
+            kept: None,
+        });
+    }
+    out.sort_by_key(|v| v.at_ms);
+    out
 }
 
 /// Adds a verdict at the end of the file, made when it is not there, and
@@ -519,6 +576,11 @@ pub(crate) fn say(
                 v.cell, v.words
             )),
             Kind::KeptApproved => t.push_str(&kept_words(v)),
+            // Never a line `gp theme pending say` keeps.
+            Kind::Rejected => t.push_str(&format!(
+                "kept: {} {rounds} rejected: \"{}\"\n",
+                v.cell, v.words
+            )),
         }
     }
     for w in &wrote {

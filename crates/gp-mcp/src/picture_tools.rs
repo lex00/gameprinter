@@ -11,7 +11,7 @@
 //! | `actor_make` | `gp theme pose make`, a paid call: a dry run unless `dry_run` is false, and then it asks the person first (policy `Ask::Spend`) |
 //! | `picture_edit` | `gp theme pose edit`, one region of a picture, a paid call the same way, with the region tinted on the picture |
 //! | `candidate_propose` | The agent's proposed candidate, for the person's review: Approve, Request changes (with a note) or Reject |
-//! | `candidate_review` | The person's answer to a review, entered through the verdict path (`gp theme pending say`, `RUN/verdicts.jsonl`); a reject also as a refuse verdict (`gp theme verdict give`) |
+//! | `candidate_review` | The person's answer to a review, entered through the verdict path (`gp theme pending say`, `RUN/verdicts.jsonl`); a reject as a refuse verdict alone (`gp theme verdict give`, `THEME-src/verdicts.jsonl`) |
 //! | `picture_approve` (`pose_approve`) | Approves a pose with a candidate, as before |
 //!
 //! The paid and writing tools run their command through `gp_run`
@@ -55,6 +55,26 @@ fn run_of(config: &Config, game: &str, theme: &str) -> (PathBuf, Option<String>)
         pose::run_dir(&config.home, game, theme),
         seeded.map(|s| s.words()),
     )
+}
+
+/// The theme's source folder (`GAMES/GAME/themes/THEME-src`), whose
+/// `verdicts.jsonl` keeps a reject (GitHub issue 276): the one the run
+/// is linked to, else the one in the games checkout. None when neither
+/// is on this machine.
+fn src_of(config: &Config, run: &Path, game: &str, theme: &str) -> Option<PathBuf> {
+    pose::linked_source(run)
+        .and_then(|s| s.parent().map(Path::to_path_buf))
+        .or_else(|| {
+            Some(
+                config
+                    .games
+                    .as_deref()?
+                    .join(game)
+                    .join("themes")
+                    .join(format!("{theme}-src")),
+            )
+        })
+        .filter(|s| s.is_dir())
 }
 
 /// The candidate of `cell` whose sha256 starts with `prefix` (4
@@ -259,7 +279,8 @@ pub fn show(config: &Config, a: ShowArgs) -> Result<Reply, String> {
     if let Some(s) = seeded {
         v["seeded"] = json!(s);
     }
-    v["reviews"] = json!(reviews(&run, &a.cell));
+    let src = src_of(config, &run, &a.game, &a.theme);
+    v["reviews"] = json!(reviews(&run, src.as_deref(), &a.cell));
     if let Some(n) = pose::review_note(&run, &a.cell) {
         v["review_note"] = json!(n);
     }
@@ -289,6 +310,7 @@ pub struct CandidateArgs {
 /// outline.
 pub fn candidate(config: &Config, a: CandidateArgs) -> Result<Reply, String> {
     let (run, _) = run_of(config, &a.game, &a.theme);
+    let src = src_of(config, &run, &a.game, &a.theme);
     let c = candidate_of(&run, &a.cell, a.sha256.as_deref())?;
     let raw = raw_path(&run, &a.cell, &c);
     let mut v = json!({
@@ -296,7 +318,7 @@ pub fn candidate(config: &Config, a: CandidateArgs) -> Result<Reply, String> {
         "candidate": c,
         "picked": pose::read(&run, &a.cell).is_some_and(|r| r.picked == c.sha256),
         "snapped": c.settings.get("snap"),
-        "review": review_of(&run, &a.cell, &c.sha256),
+        "review": review_of(&run, src.as_deref(), &a.cell, &c.sha256),
     });
     let mut pics = stage_pictures(&run, &a.cell, Some(&c));
     if let Some(b) = raw.as_deref().and_then(read_png) {
@@ -647,8 +669,10 @@ pub fn edit(config: &Config, a: EditArgs) -> Result<Reply, String> {
     })
 }
 
-/// The review a proposal gets: what the person answered after it.
-pub fn review_of(run: &Path, cell: &str, sha: &str) -> Value {
+/// The review a proposal gets: what the person answered after it, in the
+/// run's `verdicts.jsonl` or, for a reject, as a refuse verdict in the
+/// theme's source (`src`; gp_theme_records::verdict::rejections).
+pub fn review_of(run: &Path, src: Option<&Path>, cell: &str, sha: &str) -> Value {
     let proposed = fs::read_to_string(run.join(PROPOSALS))
         .unwrap_or_default()
         .lines()
@@ -658,20 +682,33 @@ pub fn review_of(run: &Path, cell: &str, sha: &str) -> Value {
         return Value::Null;
     };
     let after = p["at_ms"].as_u64().unwrap_or(0);
-    let answer = fs::read_to_string(run.join("verdicts.jsonl"))
+    let lines: Vec<Value> = fs::read_to_string(run.join("verdicts.jsonl"))
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .collect();
+    let answer = lines
+        .iter()
         .filter(|v| v["cell"].as_str() == Some(cell) && v["at_ms"].as_u64().unwrap_or(0) >= after)
         .rfind(|v| {
             v["pictures"]
                 .as_array()
                 .is_some_and(|ps| ps.iter().any(|x| x["sha256"].as_str() == Some(sha)))
         });
-    let (state, note) = match &answer {
-        None => ("waiting", None),
-        Some(v) if v["kind"] == "approved" => ("approved", v["words"].as_str()),
-        Some(v) if v["kind"] == "sent_back" => {
+    // A reject: a refuse verdict on this candidate, newer than the answer.
+    let run_at = lines.iter().filter_map(|v| v["at_ms"].as_u64()).collect();
+    let vs = src.and_then(|s| verdict::read(s).ok()).unwrap_or_default();
+    let asset = verdict::pose(cell);
+    let rejected = verdict::rejections(&vs, &run_at)
+        .into_iter()
+        .filter(|v| v.what.asset == asset && v.what.sha256 == sha && v.at_ms >= after)
+        .max_by_key(|v| v.at_ms)
+        .filter(|r| answer.is_none_or(|a| r.at_ms >= a["at_ms"].as_u64().unwrap_or(0)));
+    let (state, note) = match (&answer, rejected) {
+        (_, Some(r)) => ("rejected", Some(r.reason.as_str())),
+        (None, None) => ("waiting", None),
+        (Some(v), None) if v["kind"] == "approved" => ("approved", v["words"].as_str()),
+        (Some(v), None) if v["kind"] == "sent_back" => {
             let w = v["words"].as_str().unwrap_or("");
             if w.trim().to_lowercase().starts_with(pose::REJECTED) {
                 ("rejected", Some(w))
@@ -679,7 +716,7 @@ pub fn review_of(run: &Path, cell: &str, sha: &str) -> Value {
                 ("changes requested", Some(w))
             }
         }
-        Some(v) => (
+        (Some(v), None) => (
             v["kind"].as_str().unwrap_or("answered"),
             v["words"].as_str(),
         ),
@@ -692,7 +729,7 @@ pub fn review_of(run: &Path, cell: &str, sha: &str) -> Value {
 }
 
 /// Every proposal of pose `cell` with its review, oldest first.
-pub fn reviews(run: &Path, cell: &str) -> Vec<Value> {
+pub fn reviews(run: &Path, src: Option<&Path>, cell: &str) -> Vec<Value> {
     let mut seen: Vec<String> = Vec::new();
     for p in fs::read_to_string(run.join(PROPOSALS))
         .unwrap_or_default()
@@ -706,7 +743,7 @@ pub fn reviews(run: &Path, cell: &str) -> Vec<Value> {
             seen.push(s.to_owned());
         }
     }
-    seen.iter().map(|s| review_of(run, cell, s)).collect()
+    seen.iter().map(|s| review_of(run, src, cell, s)).collect()
 }
 
 /// `candidate_propose`'s arguments.
@@ -808,7 +845,8 @@ pub struct ReviewArgs {
 /// The commands that enter a review's answer, in order: the person's
 /// word kept as a verdict (`gp theme pending say`), and for an approval
 /// the approval itself (`gp theme pose approve`, which fits the picture
-/// and makes the patch for the games checkout).
+/// and makes the patch for the games checkout). A reject is one refuse
+/// verdict (`gp theme verdict give`).
 pub fn review_commands(a: &ReviewArgs, sha: &str) -> Result<Vec<RunArgs>, String> {
     let note = a.note.as_deref().map(str::trim).unwrap_or("");
     let base = |m: &mut Map<String, Value>| {
@@ -854,22 +892,18 @@ pub fn review_commands(a: &ReviewArgs, sha: &str) -> Result<Vec<RunArgs>, String
             } else {
                 format!("{}: {note}", pose::REJECTED)
             };
-            set(&mut say, "sent-back", json!([a.cell, words]));
-            // The verdict type's own kind for it (GitHub issue 276): a
-            // refusal of this version, with the person's words. The
-            // send-back line before it keeps the pending list and the
-            // next call's words as they read it.
+            // A reject is the verdict type's own kind for it (GitHub issue
+            // 276): a refusal of this version, with the person's words,
+            // and no send-back. The pending list and candidate_show read
+            // it as a rejection (gp_theme_records::verdict::rejections).
             let mut refuse = Map::new();
             base(&mut refuse);
             set(&mut refuse, "kind", verdict::Kind::Refuse.name());
-            set(&mut refuse, "asset", format!("pose/{}", a.cell));
+            set(&mut refuse, "asset", verdict::pose(&a.cell));
             set(&mut refuse, "sha", sha.to_owned());
             set(&mut refuse, "reason", words);
             set(&mut refuse, "given", "chat");
-            vec![
-                run_args("theme pending say", say),
-                run_args("theme verdict give", refuse),
-            ]
+            vec![run_args("theme verdict give", refuse)]
         }
     })
 }
@@ -897,7 +931,7 @@ pub fn review(config: &Config, a: ReviewArgs) -> Result<Reply, String> {
         "candidate": c.sha256,
         "answer": a.answer,
         "ran": ran,
-        "review": review_of(&run, &a.cell, &c.sha256),
+        "review": review_of(&run, src_of(config, &run, &a.game, &a.theme).as_deref(), &a.cell, &c.sha256),
     })))
 }
 
@@ -1008,14 +1042,17 @@ mod tests {
         let (_d, run, c) = run_with("R01", 2);
         assert!(propose_in(&run, "R01", &c[1].sha256[..8], " ").is_err());
         propose_in(&run, "R01", &c[1].sha256[..8], "The face is right.").unwrap();
-        assert_eq!(review_of(&run, "R01", &c[1].sha256)["state"], "waiting");
-        assert_eq!(review_of(&run, "R01", &c[0].sha256), Value::Null);
+        assert_eq!(
+            review_of(&run, None, "R01", &c[1].sha256)["state"],
+            "waiting"
+        );
+        assert_eq!(review_of(&run, None, "R01", &c[0].sha256), Value::Null);
         // The person sends it back with a note: changes requested, and
         // the next call's words carry it.
         let back = json!({"at_ms": crate::asks::now_ms() + 5, "kind": "sent_back", "cell": "R01",
             "pictures": [{"sha256": c[1].sha256, "round": 2}], "words": "a smaller hat", "by": "chat"});
         gp_evidence::jsonl::append_value(&run.join("verdicts.jsonl"), &back).unwrap();
-        let r = review_of(&run, "R01", &c[1].sha256);
+        let r = review_of(&run, None, "R01", &c[1].sha256);
         assert_eq!(r["state"], "changes requested");
         assert_eq!(r["note"], "a smaller hat");
         assert_eq!(
@@ -1026,12 +1063,15 @@ mod tests {
             pose::with_review_note(&run, "R01", "Draw him.")
                 .ends_with("Change this from the picture before: a smaller hat.")
         );
-        assert_eq!(reviews(&run, "R01").len(), 1);
+        assert_eq!(reviews(&run, None, "R01").len(), 1);
         // A rejection is no note for a call.
         let no = json!({"at_ms": crate::asks::now_ms() + 10, "kind": "sent_back", "cell": "R01",
             "pictures": [{"sha256": c[1].sha256, "round": 2}], "words": "rejected: not him", "by": "chat"});
         gp_evidence::jsonl::append_value(&run.join("verdicts.jsonl"), &no).unwrap();
-        assert_eq!(review_of(&run, "R01", &c[1].sha256)["state"], "rejected");
+        assert_eq!(
+            review_of(&run, None, "R01", &c[1].sha256)["state"],
+            "rejected"
+        );
         assert_eq!(pose::review_note(&run, "R01"), None);
     }
 
@@ -1074,21 +1114,22 @@ mod tests {
         assert_eq!(r[0].args["sent-back"], json!(["R01", "no hat"]));
         assert!(review_commands(&review_args(Answer::RequestChanges, None), "abcd").is_err());
         let x = review_commands(&review_args(Answer::Reject, None), "abcd").unwrap();
-        assert_eq!(x[0].args["sent-back"], json!(["R01", "rejected."]));
+        assert_eq!(x[0].args["reason"], json!("rejected."));
     }
 
     /// GitHub issue 276: a reject is a refusal verdict of the candidate's
     /// version, with the person's words, given in chat: the verdict
-    /// type's own kind, not a send-back alone.
+    /// type's own kind, and no send-back.
     #[test]
     fn a_reject_gives_a_refuse_verdict_on_the_candidate() {
         let sha = "ab".repeat(32);
         let x = review_commands(&review_args(Answer::Reject, Some("not him")), &sha).unwrap();
         assert_eq!(
             x.iter().map(|c| c.command.as_str()).collect::<Vec<_>>(),
-            ["theme pending say", "theme verdict give"]
+            ["theme verdict give"]
         );
-        let g = &x[1].args;
+        assert!(x.iter().all(|c| c.args.get("sent-back").is_none()));
+        let g = &x[0].args;
         assert_eq!(
             (&g["game"], &g["theme"], &g["kind"], &g["asset"]),
             (
@@ -1102,6 +1143,39 @@ mod tests {
         assert_eq!(g["reason"], json!("rejected: not him"));
         assert_eq!(g["given"], json!("chat"));
         assert_eq!(verdict::Kind::named("refuse"), Some(verdict::Kind::Refuse));
+    }
+
+    /// GitHub issue 276: a reject kept as a refuse verdict in the theme's
+    /// source shows as rejected, with the person's words, and its copy of
+    /// an old run line's turned-down round does not.
+    #[test]
+    fn a_refuse_verdict_in_the_source_shows_the_candidate_rejected() {
+        let (d, run, c) = run_with("R01", 2);
+        let src = d.path().join("alook-src");
+        fs::create_dir_all(&src).unwrap();
+        propose_in(&run, "R01", &c[1].sha256[..8], "The face is right.").unwrap();
+        let r = verdict::Verdict::new(
+            &verdict::pose("R01"),
+            &c[1].sha256,
+            verdict::Kind::Refuse,
+            "rejected: not him",
+            verdict::OWNER,
+            crate::asks::now_ms() + 5,
+        )
+        .given("chat");
+        verdict::append(&src, std::slice::from_ref(&r)).unwrap();
+        let got = review_of(&run, Some(&src), "R01", &c[1].sha256);
+        assert_eq!(got["state"], "rejected");
+        assert_eq!(got["note"], "rejected: not him");
+        assert_eq!(reviews(&run, Some(&src), "R01")[0]["state"], "rejected");
+        // The same refusal as the copy of a run line (its time) is not one.
+        let line = json!({"at_ms": r.at_ms, "kind": "kept_approved", "cell": "R01",
+            "pictures": [{"sha256": c[1].sha256, "round": 2}], "by": "chat"});
+        gp_evidence::jsonl::append_value(&run.join("verdicts.jsonl"), &line).unwrap();
+        assert_ne!(
+            review_of(&run, Some(&src), "R01", &c[1].sha256)["state"],
+            "rejected"
+        );
     }
 
     #[test]

@@ -27,7 +27,10 @@
 //! approved by a verdict leaves the waiting list and is listed among its
 //! group's judged poses, with whether the approval is entered (the record
 //! has it) and landed (the theme's source in the games checkout has it),
-//! for a day after it is landed.
+//! for a day after it is landed. A candidate the owner rejected
+//! (`candidate_review`'s reject: a refuse verdict in the theme's source,
+//! `THEME-src/verdicts.jsonl`, and no send-back; GitHub issue 276) is
+//! shown the same way, marked `rejected`.
 //!
 //! A pose whose approval the owner took off (`gp theme pose unapprove`:
 //! its record's `[unapproved]` and an `unapproved` verdict) waits as
@@ -74,6 +77,11 @@ pub struct Said {
     /// the page offers no APPROVE on it.
     #[serde(skip_serializing_if = "is_false")]
     pub taken_off: bool,
+    /// The owner rejected the picture: a refuse verdict in the theme's
+    /// source given on its own (`candidate_review`'s reject; GitHub issue
+    /// 276), not a send-back.
+    #[serde(skip_serializing_if = "is_false")]
+    pub rejected: bool,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -88,14 +96,15 @@ impl Said {
             words: v.words.clone(),
             by: v.by.clone(),
             taken_off: v.kind == Kind::Unapproved,
+            rejected: v.kind == Kind::Rejected,
         }
     }
 }
 
-/// A verdict that sends its pictures back: a send-back, or an approval
-/// taken off.
+/// A verdict that sends its pictures back: a send-back, an approval
+/// taken off, or a rejection.
 fn sends_back(k: Kind) -> bool {
-    matches!(k, Kind::SentBack | Kind::Unapproved)
+    matches!(k, Kind::SentBack | Kind::Unapproved | Kind::Rejected)
 }
 
 /// A pose or an element the owner approved by a verdict, entered or not.
@@ -516,6 +525,7 @@ impl Refit {
                     words: v.words.clone(),
                     by: v.by.clone(),
                     taken_off: false,
+                    rejected: false,
                 }),
         }
     }
@@ -670,6 +680,7 @@ impl Pending {
                         "at_ms": said.at_ms,
                         "by": said.by,
                         "taken_off": said.taken_off,
+                        "rejected": said.rejected,
                     }));
                 }
             }
@@ -821,6 +832,7 @@ fn off_before(said: &[&Verdict], v: &Verdict) -> Option<Said> {
         words: prev.words.clone(),
         by: prev.by.clone(),
         taken_off: true,
+        rejected: false,
     })
 }
 
@@ -1002,7 +1014,8 @@ pub fn list(run: &Path, src: Option<&Path>) -> Pending {
 /// The list as it is at `now` (ms since the epoch): a judged pose landed
 /// longer than [`LANDED_SHOWN_MS`] before is no longer listed.
 pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
-    let verdicts = theme_verdicts::read(run);
+    // With the rejections the theme's source keeps (GitHub issue 276).
+    let verdicts = theme_verdicts::read_with_rejections(run, src);
     let notes = notes(run);
     let note_of = |of: &str, sha: &str| {
         notes
@@ -1149,6 +1162,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                             words: v.words.clone(),
                             by: v.by.clone(),
                             taken_off: true,
+                            rejected: false,
                         }),
                         unshipped: Vec::new(),
                     },
@@ -1265,6 +1279,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
                     u.given.clone()
                 },
                 taken_off: true,
+                rejected: false,
             };
             let answered = items
                 .iter()
@@ -1617,6 +1632,8 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
                 "{pad}      {} {}{}\n",
                 if b.taken_off {
                     "approval taken off"
+                } else if b.rejected {
+                    "rejected"
                 } else {
                     "sent back"
                 },
@@ -1686,6 +1703,8 @@ pub(crate) fn text(p: &Pending, game: &str, theme: &str) -> String {
             " (made again since {} {}{})",
             if b.taken_off {
                 "its approval was taken off"
+            } else if b.rejected {
+                "it was rejected"
             } else {
                 "it was sent back"
             },
@@ -1834,6 +1853,7 @@ fn judged_line(j: &Judged) -> String {
         words: String::new(),
         by: j.by.clone(),
         taken_off: false,
+        rejected: false,
     });
     if j.kept {
         let down = j
@@ -2024,6 +2044,7 @@ pub(crate) fn verdicts_text(p: &Pending, game: &str, theme: &str) -> String {
                     words: String::new(),
                     by: b["by"].as_str().unwrap_or_default().to_owned(),
                     taken_off: false,
+                    rejected: false,
                 }),
                 b["words"].as_str().unwrap_or_default()
             ));
@@ -2408,6 +2429,58 @@ pub mod tests {
         let off = check_notes(&run, Some(&src), &[pair("Y01", "")]).unwrap();
         write_notes(&run, &off).unwrap();
         assert_eq!(list(&run, Some(&src)).groups[2].poses[0].items[1].note, "");
+    }
+
+    /// GitHub issue 276: candidate_review's reject is a refuse verdict in
+    /// the theme's source and no send-back; the list shows its picture
+    /// rejected, with the owner's words, and the other round still waits.
+    #[test]
+    fn a_reject_in_the_source_shows_its_picture_rejected() {
+        let d = tempfile::tempdir().unwrap();
+        let (run, src) = made_up(d.path());
+        let r2 = list(&run, Some(&src)).groups[2].poses[0].items[1]
+            .sha256
+            .clone();
+        crate::theme_verdict::give(
+            &src,
+            "refuse",
+            "pose/Y01",
+            Some(&r2),
+            "rejected: not him",
+            "owner",
+            "chat",
+            None,
+        )
+        .unwrap();
+        assert!(theme_verdicts::read(&run).is_empty(), "no send-back");
+        let p = list(&run, Some(&src));
+        let y01 = &p.groups[2].poses[0];
+        let b = y01.items[1].sent_back.as_ref().expect("R2 rejected");
+        assert!(b.rejected && !b.taken_off);
+        assert_eq!(
+            (b.words.as_str(), b.by.as_str()),
+            ("rejected: not him", "chat")
+        );
+        assert!(y01.items[0].sent_back.is_none());
+        let v = to_json(&p, "agame", "alook");
+        assert_eq!(
+            v["groups"][2]["poses"][0]["items"][1]["sent_back"]["rejected"],
+            true
+        );
+        assert!(
+            text(&p, "agame", "alook").contains("      rejected "),
+            "{}",
+            text(&p, "agame", "alook")
+        );
+        // Without the source the list knows nothing of it.
+        assert!(
+            list(&run, None)
+                .groups
+                .iter()
+                .flat_map(|g| &g.poses)
+                .flat_map(|p| &p.items)
+                .all(|i| i.sent_back.is_none())
+        );
     }
 
     /// The earlier rounds of one pose fold under its newest: each is
