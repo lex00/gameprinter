@@ -152,7 +152,7 @@ fn art_json(t: &gp_look::board::Themed) -> String {
         let cut: Vec<String> = d.cut.iter().map(|c| ints(c)).collect();
         let clip = d.clip.map_or("null".to_owned(), |c| ints(&c));
         draws.push(format!(
-            "[{src},{},{},{},{},{},{},{},[{}],{clip}]",
+            "[{src},{},{},{},{},{},{},{},[{}],{clip}{}]",
             d.x,
             d.y,
             d.w,
@@ -160,7 +160,8 @@ fn art_json(t: &gp_look::board::Themed) -> String {
             d.flip_x,
             d.flip_y,
             d.alpha,
-            cut.join(",")
+            cut.join(","),
+            d.more_json()
         ));
     }
     if t.board_at >= f.draws.len() {
@@ -385,6 +386,8 @@ mod tests {
             alpha: 255,
             cut: Vec::new(),
             clip: Some([0, 0, 8, 8]),
+            transform: None,
+            lines: Vec::new(),
             of: gp_present::art::Of::Level,
         });
         d.draws = s;

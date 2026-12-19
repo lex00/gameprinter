@@ -27,6 +27,10 @@ pub struct LineLayer {
     pub name: String,
     /// The theme's picture file.
     pub art: String,
+    /// The room it is in, by the room record's name. Left out: every
+    /// room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
     /// The lane it stands on. Left out: behind every lane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane: Option<i64>,
@@ -105,6 +109,30 @@ pub fn read(src: &Path, name: &str) -> Result<LineLayer, String> {
         .and_then(|t| from_text(&t).map_err(|e| format!("{}: {e}", p.display())))
 }
 
+/// Every layer of the theme whose source folder is `src`, by name, and a
+/// line for each file that can't be read as one.
+pub fn read_all(src: &Path) -> (Vec<LineLayer>, Vec<String>) {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir(src))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .collect();
+    files.sort();
+    let (mut out, mut bad) = (Vec::new(), Vec::new());
+    for f in files {
+        match fs::read_to_string(&f)
+            .map_err(|e| e.to_string())
+            .and_then(|t| from_text(&t))
+        {
+            Ok(l) => out.push(l),
+            Err(e) => bad.push(format!("{}: {e}", f.display())),
+        }
+    }
+    (out, bad)
+}
+
 /// Writes a theme's layer.
 pub fn write(src: &Path, l: &LineLayer) -> Result<PathBuf, String> {
     if !crate::actor::name_ok(&l.name) {
@@ -124,23 +152,20 @@ impl LineLayer {
     /// last's: a line between two keys has their numbers in proportion,
     /// rounded down.
     pub fn lines(&self) -> Vec<Line> {
-        let mut out = Vec::new();
-        for w in self.keys.windows(2) {
-            let (a, b) = (w[0], w[1]);
-            let span = b.row - a.row;
-            for row in a.row..b.row {
-                let t = row - a.row;
-                let mid = |x: i64, y: i64| x + (y - x) * t / span;
-                out.push(Line {
-                    row,
-                    src: mid(a.src, b.src),
-                    scale: mid(a.scale, b.scale),
-                    shift: mid(a.shift, b.shift),
-                });
-            }
-        }
-        out.extend(self.keys.last());
-        out
+        let keys: Vec<[i64; 4]> = self
+            .keys
+            .iter()
+            .map(|k| [k.row, k.src, k.scale, k.shift])
+            .collect();
+        gp_present::place::lines(&keys)
+            .into_iter()
+            .map(|[row, src, scale, shift]| Line {
+                row,
+                src,
+                scale,
+                shift,
+            })
+            .collect()
     }
 
     /// The layer as [`crate::place::order`] sorts it, with the pieces.

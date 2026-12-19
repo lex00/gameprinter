@@ -2,6 +2,20 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.26
+
+Both painters draw format v1: the page's and the tools'.
+
+Depth by place. A theme with a view is drawn by the places of its actors and its rooms' pieces. An actor is in front of a piece or behind it by where each stands, so one piece hides one actor and stands behind another. Such a theme reads no cut rule (`#+ room_front`, `mask_sprite`).
+
+A transform. A pose or a piece with a transform is drawn turned, scaled or sheared about the middle of its box. With none, a picture is drawn as before, pixel for pixel.
+
+A per-line layer. A picture drawn line by line, each line with its own row, scale and shift, in both painters.
+
+The build. `gp theme build` writes the view, the places, the pieces, the layers and the transforms into art.txt as `#+` lines. The build plan names the view (`view` in `[build]`). A per-line layer may name its room. An older gp passes over the new lines.
+
+`docs/formats/format-v1.md` has the lines and what "the same" means for a per-line layer.
+
 ## gp 0.1.25
 
 The first build of format v1: a theme's records in the game's terms, on Moss Hop, the test game. Nothing a theme draws changes yet. No painter draws by the new records until the next release.

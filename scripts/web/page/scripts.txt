@@ -18,3 +18,4 @@ scene-play.js
 theme-files.js
 board-boot.js
 seek-draw.js
+art-depth.js

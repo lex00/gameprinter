@@ -730,9 +730,18 @@ impl Preview {
                     Src::Stage(l) => serde_json::json!(["stage", l]),
                     Src::Backdrop => serde_json::json!(["backdrop"]),
                 };
-                serde_json::json!([
+                let mut v = serde_json::json!([
                     src, d.x, d.y, d.w, d.h, d.flip_x, d.flip_y, d.alpha, d.cut, d.clip
-                ])
+                ]);
+                // A transform and a per-line layer's lines, only on a draw
+                // that has one (GitHub issue 297).
+                if (d.transform.is_some() || !d.lines.is_empty())
+                    && let Some(a) = v.as_array_mut()
+                {
+                    a.push(serde_json::json!(d.transform));
+                    a.push(serde_json::json!(d.lines));
+                }
+                v
             })
             .collect();
         let mut out = serde_json::json!({

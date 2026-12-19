@@ -25,4 +25,4 @@ builds = ["frame-2-0.png"]
 
 [[room]]
 name = "start"
-screen = "main"
+screen = "level-main.png"

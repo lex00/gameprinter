@@ -178,6 +178,56 @@ pub fn draws(
             continue;
         };
         let (pw, ph) = (i64::from(p.width), i64::from(p.height));
+        // A per-line layer: each screen line takes its own row of the
+        // picture at its own width and shift ([`line_span`]).
+        if !d.lines.is_empty() {
+            for l in &d.lines {
+                let span = line_span(
+                    *l,
+                    [origin[0] + px(d.x), origin[1]],
+                    px(d.w),
+                    scale,
+                    [pw, ph],
+                );
+                for y in span.y0.max(y0)..span.y1.min(y1) {
+                    for x in span.x0.max(x0)..span.x1.min(x1) {
+                        let c = p.get(span.column(x) as u32, span.row as u32);
+                        blend(img, x, y, [c[0], c[1], c[2]], u32::from(c[3]) * alpha / 255);
+                    }
+                }
+            }
+            continue;
+        }
+        // A transform: every pixel of the turned box's bounds is taken
+        // back through the matrix to the picture ([`Turned`]).
+        if let Some(t) = d.transform {
+            let Some(t) = Turned::new(t, b, scale) else {
+                continue;
+            };
+            let [bx0, by0, bx1, by1] = t.bounds();
+            let (cx0, cy0, cx1, cy1) = match d.clip {
+                Some(_) => (x0, y0, x1, y1),
+                None => (0, 0, iw, ih),
+            };
+            for y in by0.max(cy0)..by1.min(cy1) {
+                for x in bx0.max(cx0)..bx1.min(cx1) {
+                    let Some([u, v]) = t.back(x, y) else {
+                        continue;
+                    };
+                    let mut sx = (u * pw as f64 / b[2] as f64) as i64;
+                    let mut sy = (v * ph as f64 / b[3] as f64) as i64;
+                    if d.flip_x {
+                        sx = pw - 1 - sx;
+                    }
+                    if d.flip_y {
+                        sy = ph - 1 - sy;
+                    }
+                    let c = p.get(sx.clamp(0, pw - 1) as u32, sy.clamp(0, ph - 1) as u32);
+                    blend(img, x, y, [c[0], c[1], c[2]], u32::from(c[3]) * alpha / 255);
+                }
+            }
+            continue;
+        }
         for y in y0..y1 {
             let mut sy = (y - b[1]) * ph / b[3];
             if d.flip_y {
@@ -192,6 +242,136 @@ pub fn draws(
                 blend(img, x, y, [c[0], c[1], c[2]], u32::from(c[3]) * alpha / 255);
             }
         }
+    }
+}
+
+/// One screen line of a per-line layer on an image: the rows of the image
+/// it covers (`y0..y1`), the columns the picture's row reaches
+/// (`x0..x1`), and the picture's row drawn. This is what "the same" means
+/// for a per-line layer (GitHub issue 297): the page's painter draws the
+/// same row of the picture over the same rows and columns, to within one
+/// image pixel at either end, and smooths where this one takes the
+/// nearest pixel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LineSpan {
+    pub y0: i64,
+    pub y1: i64,
+    pub x0: i64,
+    pub x1: i64,
+    /// The picture's row.
+    pub row: i64,
+    /// The image column of the picture's left edge, and the width of one
+    /// of its pixels, in image pixels.
+    left: f64,
+    wide: f64,
+    pw: i64,
+}
+
+impl LineSpan {
+    /// The picture's column drawn at image column `x`.
+    #[must_use]
+    pub fn column(&self, x: i64) -> i64 {
+        (((x as f64 + 0.5 - self.left) / self.wide) as i64).clamp(0, self.pw - 1)
+    }
+}
+
+/// The span of a layer's line `[row, src, scale, shift]`
+/// ([`gp_present::place::lines`]) on an image: the window's top left at
+/// `at` and `width` wide in image pixels, `scale` image pixels to a game
+/// pixel, the picture `pw` by `ph`. The picture's middle is at the
+/// window's middle plus the shift; nothing is drawn past its edges.
+#[must_use]
+pub fn line_span(
+    [row, src, wide, shift]: [i64; 4],
+    at: [i64; 2],
+    width: i64,
+    scale: i64,
+    [pw, ph]: [i64; 2],
+) -> LineSpan {
+    let one = gp_present::place::ONE as f64;
+    let wide = wide as f64 / one * scale as f64;
+    let mid = at[0] as f64 + width as f64 / 2.0 + shift as f64 / ART_SUB as f64 * scale as f64;
+    let left = mid - pw as f64 * wide / 2.0;
+    LineSpan {
+        y0: at[1] + row * scale,
+        y1: at[1] + (row + 1) * scale,
+        x0: left.round() as i64,
+        x1: (left + pw as f64 * wide).round() as i64,
+        row: (src / ART_SUB).clamp(0, ph - 1),
+        left,
+        wide,
+        pw,
+    }
+}
+
+/// A draw's box under its transform, on an image.
+struct Turned {
+    /// The matrix in image pixels about the box's middle, and its
+    /// inverse's four numbers.
+    m: [f64; 6],
+    inv: [f64; 4],
+    mid: [f64; 2],
+    half: [f64; 2],
+}
+
+impl Turned {
+    /// None for a transform that flattens the box to nothing.
+    fn new(t: [i64; 6], b: [i64; 4], scale: i64) -> Option<Self> {
+        let one = gp_present::place::ONE as f64;
+        let k = scale as f64 / ART_SUB as f64;
+        let m = [
+            t[0] as f64 / one,
+            t[1] as f64 / one,
+            t[2] as f64 / one,
+            t[3] as f64 / one,
+            t[4] as f64 * k,
+            t[5] as f64 * k,
+        ];
+        let det = m[0] * m[3] - m[1] * m[2];
+        if det.abs() < 1e-9 {
+            return None;
+        }
+        Some(Turned {
+            m,
+            inv: [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det],
+            mid: [
+                b[0] as f64 + b[2] as f64 / 2.0,
+                b[1] as f64 + b[3] as f64 / 2.0,
+            ],
+            half: [b[2] as f64 / 2.0, b[3] as f64 / 2.0],
+        })
+    }
+
+    /// The image's pixels the turned box can reach, `[x0, y0, x1, y1]`.
+    fn bounds(&self) -> [i64; 4] {
+        let [a, b, c, d, e, f] = self.m;
+        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let (x, y) = (sx * self.half[0], sy * self.half[1]);
+            let p = [a * x + c * y + e, b * x + d * y + f];
+            for k in 0..2 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        [
+            (self.mid[0] + lo[0]).floor() as i64,
+            (self.mid[1] + lo[1]).floor() as i64,
+            (self.mid[0] + hi[0]).ceil() as i64,
+            (self.mid[1] + hi[1]).ceil() as i64,
+        ]
+    }
+
+    /// The point of the box (from its top left, in image pixels) drawn at
+    /// the image's pixel, when it is inside the box.
+    fn back(&self, x: i64, y: i64) -> Option<[f64; 2]> {
+        let (px, py) = (
+            x as f64 + 0.5 - self.mid[0] - self.m[4],
+            y as f64 + 0.5 - self.mid[1] - self.m[5],
+        );
+        let u = self.inv[0] * px + self.inv[2] * py + self.half[0];
+        let v = self.inv[1] * px + self.inv[3] * py + self.half[1];
+        (u >= 0.0 && v >= 0.0 && u < 2.0 * self.half[0] && v < 2.0 * self.half[1]).then_some([u, v])
     }
 }
 
@@ -270,6 +450,8 @@ pub fn room(
         alpha: 255,
         cut: Vec::new(),
         clip: None,
+        transform: None,
+        lines: Vec::new(),
         of: Of::Level,
     }];
     list.extend(theme.art.moving_draws(built.pic, frame, [0, 0], None));
@@ -479,5 +661,342 @@ mod tests {
             row(0)[1] < row(5)[1],
             "the gradient runs to the bottom colour"
         );
+    }
+
+    // --- The new format (GitHub issue 297) ---
+
+    use gp_present::art::{ArtRules, Painter};
+    use gp_present::view::{Framed, Window};
+    use gp_present::{Draw, Picture, Present, Scene};
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    const GREY: [u8; 4] = [90, 90, 90, 255];
+
+    fn flat(w: u32, h: u32, c: [u8; 4]) -> Rgba {
+        let mut img = Rgba::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                img.set(x, y, c);
+            }
+        }
+        img
+    }
+
+    /// A look in a folder: its rules and its pictures' files.
+    fn look(dir: &Path, rules: &str, files: &[(&str, Rgba)]) -> (Art, Present) {
+        for (name, img) in files {
+            std::fs::write(dir.join(name), img.png()).unwrap();
+        }
+        let pic = |f: &str, w, h| Picture {
+            file: f.into(),
+            size: [w, h],
+        };
+        let p = Present {
+            pictures: vec![
+                pic("level.png", 128, 128),
+                pic("hero.png", 16, 16),
+                pic("foe.png", 16, 16),
+            ],
+            ..Present::default()
+        };
+        let art = Art::new(ArtRules::read(&format!("gp-art 1\n{rules}")).unwrap(), &p).unwrap();
+        (art, p)
+    }
+
+    fn body(pic: u32, x: i64, y: i64) -> Option<Draw> {
+        Some(Draw {
+            pic,
+            x,
+            y,
+            flip_x: false,
+            flip_y: false,
+        })
+    }
+
+    /// A frame of the look painted, one image pixel to a game pixel.
+    fn painted(dir: &Path, art: &Art, p: &Present, bodies: Vec<Option<Draw>>) -> Rgba {
+        let f = Framed {
+            scene: Scene {
+                level: Some(0),
+                bodies,
+                ..Scene::default()
+            },
+            window: Window {
+                w: 128,
+                h: 128,
+                ..Default::default()
+            },
+            ..Framed::default()
+        };
+        let frame = Painter::new().frame(art, p, &f, 128);
+        let mut img = flat(128, 128, GREY);
+        draws(
+            &mut img,
+            [0, 0],
+            1,
+            &frame.draws,
+            art,
+            None,
+            &mut Pictures::new(dir),
+        );
+        img
+    }
+
+    /// The case the planes spike found, painted: the mug before the door
+    /// end is hidden by it, and the server past it is drawn over it,
+    /// whichever body the game lists first.
+    #[test]
+    fn the_painter_draws_each_actor_on_its_side_of_a_piece() {
+        let d = tempfile::tempdir().unwrap();
+        let (art, p) = look(
+            d.path(),
+            "scale 1\npic hero.png server.png 16 16 0 0\npic foe.png mug.png 16 16 0 0\n\
+             #+ view flat\n#+ lane 0 0 0 1 0 0 1 more\n\
+             #+ place hero.png 0 x y\n#+ place foe.png 0 x y\n\
+             #+ piece - door door.png 16 48 50 80 0 50 over\n",
+            &[
+                ("server.png", flat(16, 16, RED)),
+                ("mug.png", flat(16, 16, BLUE)),
+                ("door.png", flat(16, 48, GREEN)),
+            ],
+        );
+        for bodies in [
+            vec![body(1, 60, 100), body(2, 40, 100)],
+            vec![body(2, 40, 100), body(1, 60, 100)],
+        ] {
+            let img = painted(d.path(), &art, &p, bodies);
+            // The mug alone, the mug behind the door end, the server over
+            // it, the server alone, and the door end alone.
+            assert_eq!(img.get(42, 105), BLUE);
+            assert_eq!(img.get(52, 105), GREEN);
+            assert_eq!(img.get(62, 105), RED);
+            assert_eq!(img.get(70, 105), RED);
+            assert_eq!(img.get(55, 85), GREEN);
+            assert_eq!(img.get(10, 10), GREY);
+        }
+    }
+
+    fn art_draw(file: u32, x: i64, y: i64, w: i64, h: i64) -> ArtDraw {
+        ArtDraw {
+            src: Src::Art(file),
+            x: x * ART_SUB,
+            y: y * ART_SUB,
+            w: w * ART_SUB,
+            h: h * ART_SUB,
+            flip_x: false,
+            flip_y: false,
+            alpha: 255,
+            cut: Vec::new(),
+            clip: None,
+            transform: None,
+            lines: Vec::new(),
+            of: Of::Other,
+        }
+    }
+
+    /// A picture 2 by 1, red on the left and blue on the right, in a box
+    /// 8 by 4 at (8, 6).
+    fn two_tone(d: &Path) -> (Art, Present) {
+        let mut pic = Rgba::new(2, 1);
+        pic.set(0, 0, RED);
+        pic.set(1, 0, BLUE);
+        look(
+            d,
+            "scale 1\npic hero.png two.png 8 4 0 0\n",
+            &[("two.png", pic)],
+        )
+    }
+
+    fn paint_one(d: &Path, art: &Art, draw: ArtDraw) -> Rgba {
+        let mut img = flat(24, 16, GREY);
+        draws(
+            &mut img,
+            [0, 0],
+            1,
+            &[draw],
+            art,
+            None,
+            &mut Pictures::new(d),
+        );
+        img
+    }
+
+    /// With the identity the picture is pixel for pixel what it is with
+    /// no transform; a quarter turn stands the box on its end about its
+    /// middle; a half scale shrinks it about its middle.
+    #[test]
+    fn the_painter_draws_a_transform_and_the_identity_changes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let (art, _) = two_tone(d.path());
+        let plain = paint_one(d.path(), &art, art_draw(0, 8, 6, 8, 4));
+        assert_eq!(plain.get(8, 6), RED);
+        assert_eq!(plain.get(15, 9), BLUE);
+        assert_eq!(plain.get(16, 6), GREY);
+        let mut same = art_draw(0, 8, 6, 8, 4);
+        same.transform = Some(gp_present::place::IDENTITY);
+        assert_eq!(paint_one(d.path(), &art, same).pixels, plain.pixels);
+
+        // A quarter turn: (x, y) goes to (-y, x), so the left end is up.
+        let mut turned = art_draw(0, 8, 6, 8, 4);
+        turned.transform = Some([0, 1024, -1024, 0, 0, 0]);
+        let img = paint_one(d.path(), &art, turned);
+        // The box's middle is (12, 8): it now covers 10..14 by 4..12.
+        assert_eq!(img.get(10, 4), RED);
+        assert_eq!(img.get(13, 7), RED);
+        assert_eq!(img.get(10, 8), BLUE);
+        assert_eq!(img.get(13, 11), BLUE);
+        assert_eq!(img.get(9, 8), GREY);
+        assert_eq!(img.get(14, 8), GREY);
+        assert_eq!(img.get(12, 3), GREY);
+        assert_eq!(img.get(12, 12), GREY);
+
+        // Half the size, and moved 2 game pixels right (32 sixteenths).
+        let mut small = art_draw(0, 8, 6, 8, 4);
+        small.transform = Some([512, 0, 0, 512, 32, 0]);
+        let img = paint_one(d.path(), &art, small);
+        // 4 by 2 about (14, 8): 12..16 by 7..9.
+        assert_eq!(img.get(12, 7), RED);
+        assert_eq!(img.get(13, 8), RED);
+        assert_eq!(img.get(14, 7), BLUE);
+        assert_eq!(img.get(15, 8), BLUE);
+        assert_eq!(img.get(11, 7), GREY);
+        assert_eq!(img.get(16, 8), GREY);
+        assert_eq!(img.get(12, 6), GREY);
+        assert_eq!(img.get(12, 9), GREY);
+
+        // A transform that flattens the box draws nothing.
+        let mut none = art_draw(0, 8, 6, 8, 4);
+        none.transform = Some([0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            paint_one(d.path(), &art, none).pixels,
+            flat(24, 16, GREY).pixels
+        );
+    }
+
+    /// A per-line layer: each line takes its own row of the picture, at
+    /// its own width, about the window's middle plus its shift.
+    #[test]
+    fn the_painter_draws_a_per_line_layer_line_by_line() {
+        let d = tempfile::tempdir().unwrap();
+        // 4 by 2: the top row red then green, the bottom row blue.
+        let mut pic = Rgba::new(4, 2);
+        for x in 0..4 {
+            pic.set(x, 0, if x < 2 { RED } else { GREEN });
+            pic.set(x, 1, BLUE);
+        }
+        let (art, _) = look(
+            d.path(),
+            "scale 1\npic hero.png floor.png 4 2 0 0\n",
+            &[("floor.png", pic)],
+        );
+        // The window is 24 wide: its middle is at 12.
+        let mut layer = art_draw(0, 0, 4, 24, 3);
+        layer.lines = vec![
+            // One picture pixel to a game pixel: 4 wide, at 10..14.
+            [4, 0, 1024, 0],
+            // Twice as wide, the bottom row: 8 wide, at 8..16.
+            [5, 16, 2048, 0],
+            // The top row again, 4 game pixels left: at 6..10.
+            [6, 0, 1024, -64],
+        ];
+        let span = |l| line_span(l, [0, 0], 24, 1, [4, 2]);
+        let s = span(layer.lines[0]);
+        assert_eq!([s.y0, s.y1, s.x0, s.x1, s.row], [4, 5, 10, 14, 0]);
+        let s = span(layer.lines[1]);
+        assert_eq!([s.y0, s.y1, s.x0, s.x1, s.row], [5, 6, 8, 16, 1]);
+        assert_eq!(
+            [s.column(8), s.column(9), s.column(10), s.column(15)],
+            [0, 0, 1, 3]
+        );
+        let s = span(layer.lines[2]);
+        assert_eq!([s.y0, s.y1, s.x0, s.x1, s.row], [6, 7, 6, 10, 0]);
+
+        let img = paint_one(d.path(), &art, layer);
+        let row = |y: u32| -> Vec<[u8; 4]> { (0..24).map(|x| img.get(x, y)).collect() };
+        let want = |at: usize, cells: &[[u8; 4]]| {
+            let mut r = vec![GREY; 24];
+            r[at..at + cells.len()].copy_from_slice(cells);
+            r
+        };
+        assert_eq!(row(3), want(0, &[]));
+        assert_eq!(row(4), want(10, &[RED, RED, GREEN, GREEN]));
+        assert_eq!(row(5), want(8, &[BLUE; 8]));
+        assert_eq!(row(6), want(6, &[RED, RED, GREEN, GREEN]));
+        assert_eq!(row(7), want(0, &[]));
+    }
+
+    /// The painter's frame time for each kind of draw of the new format,
+    /// printed (GitHub issue 297). Not a check: run it by name with
+    /// `cargo test --release -p gp-look --lib -- --ignored --nocapture
+    /// frame_time`. The window is 256 by 240 at four image pixels to a
+    /// game pixel.
+    #[test]
+    #[ignore = "a measurement, run by name"]
+    fn frame_time_of_each_kind_of_draw() {
+        let d = tempfile::tempdir().unwrap();
+        let (art, _) = look(
+            d.path(),
+            "scale 4\npic level.png room.png 256 240 0 0\npic hero.png sprite.png 16 16 0 0\n\
+             pic foe.png plane.png 256 60 0 0\n",
+            &[
+                ("room.png", flat(1024, 960, GREY)),
+                ("sprite.png", flat(64, 64, RED)),
+                ("plane.png", flat(1024, 240, GREEN)),
+            ],
+        );
+        let room = || art_draw(0, 0, 0, 256, 240);
+        let sprites = |turn: Option<[i64; 6]>| -> Vec<ArtDraw> {
+            (0..60)
+                .map(|i| {
+                    let mut s = art_draw(1, 8 + (i % 12) * 20, 20 + (i / 12) * 40, 16, 16);
+                    s.transform = turn;
+                    s
+                })
+                .collect()
+        };
+        let with = |more: Vec<ArtDraw>| -> Vec<ArtDraw> {
+            let mut v = vec![room()];
+            v.extend(more);
+            v
+        };
+        let planes: Vec<ArtDraw> = (0..4).map(|i| art_draw(2, 0, i * 60, 256, 60)).collect();
+        // A floor of 960 image rows: a line for each of the 240 game
+        // rows, of the room's own picture.
+        let mut floor = art_draw(0, 0, 0, 256, 240);
+        floor.lines = (0..240)
+            .map(|r| [r, r * 16, 512 + r * 8, (r - 120) * 4])
+            .collect();
+        let mut pictures = Pictures::new(d.path());
+        let cases: [(&str, Vec<ArtDraw>); 5] = [
+            ("the room alone", with(Vec::new())),
+            ("the room and 60 sprites", with(sprites(None))),
+            ("the room, 4 planes and 60 sprites", {
+                let mut v = with(planes);
+                v.extend(sprites(None));
+                v
+            }),
+            (
+                "the room and 60 sprites turned an eighth and scaled",
+                with(sprites(Some([905, 905, -905, 905, 0, 0]))),
+            ),
+            ("the room and a floor of 960 strips", with(vec![floor])),
+        ];
+        for (name, list) in &cases {
+            let mut img = Rgba::new(1024, 960);
+            // Once to load the pictures, then timed.
+            draws(&mut img, [0, 0], 4, list, &art, None, &mut pictures);
+            let n = 20;
+            let t = std::time::Instant::now();
+            for _ in 0..n {
+                draws(&mut img, [0, 0], 4, list, &art, None, &mut pictures);
+            }
+            let ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+            println!("{ms:8.2} ms a frame: {name}");
+            if list.len() == 61 && list[1].transform.is_none() {
+                assert_eq!(img.get(40, 90), RED, "the sprites are painted");
+            }
+        }
     }
 }

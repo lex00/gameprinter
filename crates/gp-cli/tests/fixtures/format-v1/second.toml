@@ -22,3 +22,7 @@ builds = ["sprite-foe-20"]
 [[body.pose]]
 name = "flat"
 builds = ["sprite-foe-21"]
+
+[[room]]
+name = "start"
+screen = "screen-07"

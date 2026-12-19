@@ -332,7 +332,7 @@ pub fn frame_json(f: &crate::art::ArtFrame) -> String {
                 _ => return None,
             };
             Some(format!(
-                "[{src},{},{},{},{},{},{},{},[],{}]",
+                "[{src},{},{},{},{},{},{},{},[],{}{}]",
                 d.x,
                 d.y,
                 d.w,
@@ -340,7 +340,8 @@ pub fn frame_json(f: &crate::art::ArtFrame) -> String {
                 d.flip_x,
                 d.flip_y,
                 d.alpha,
-                d.clip.map_or_else(|| "null".to_owned(), |c| ints(&c))
+                d.clip.map_or_else(|| "null".to_owned(), |c| ints(&c)),
+                d.more_json()
             ))
         })
         .collect();

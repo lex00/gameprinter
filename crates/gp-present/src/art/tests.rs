@@ -1697,3 +1697,172 @@ fn a_parts_own_frames_run_on_the_clock_and_on_the_anchors_age() {
     );
     assert_eq!(sprite::run_frame(7, 3, 0, true), 0, "no frames, nothing");
 }
+
+/// GitHub issue 297: a theme on the new format. The hero is the server,
+/// the foe is a mug, and one door end stands between them on the lane.
+const BY_PLACE: &str = "scale 6\n\
+    pic hero.png a/server.png 16 16 0 0\n\
+    pic foe.png a/mug.png 16 16 0 0\n\
+    #+ view flat\n\
+    #+ lane 0 0 0 1 0 0 1 more\n\
+    #+ place hero.png 0 x y\n\
+    #+ place foe.png 0 x y\n\
+    #+ piece level.png door-end a/door.png 16 48 50 80 0 50 over\n\
+    #+ piece - wall a/wall.png 256 100 0 0 - 0 under\n\
+    #+ piece other-level.png far a/far.png 8 8 0 0 0 0 under\n";
+
+/// The art files of a frame's art draws, in the order drawn, by name.
+fn art_names(a: &Art, f: &ArtFrame) -> Vec<String> {
+    f.draws
+        .iter()
+        .filter_map(|d| match d.src {
+            Src::Art(i) => Some(a.files[i as usize].clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The case the planes spike found: the server stands past the door end
+/// and the mug before it. No one order of planes draws both; their places
+/// do, and the bodies' own order has no say.
+#[test]
+fn two_actors_on_two_sides_of_one_piece_are_each_drawn_on_their_side() {
+    let p = present();
+    let a = art(BY_PLACE);
+    let scene = |bodies| {
+        framed(Scene {
+            level: Some(0),
+            bodies,
+            ..Scene::default()
+        })
+    };
+    let want = ["a/wall.png", "a/mug.png", "a/door.png", "a/server.png"];
+    let f = scene(vec![draw(1, 60, 100), draw(2, 40, 100)]);
+    let out = Painter::new().frame(&a, &p, &f, 224);
+    assert_eq!(art_names(&a, &out), want);
+    // The level is still first, under them all.
+    assert_eq!(out.draws[0].of, Of::Level);
+    // The bodies the other way round in the scene: the same picture.
+    let f = scene(vec![draw(2, 40, 100), draw(1, 60, 100)]);
+    let out = Painter::new().frame(&a, &p, &f, 224);
+    assert_eq!(art_names(&a, &out), want);
+    // The door end is at its place of the room, less the window's top.
+    let door = out
+        .draws
+        .iter()
+        .find(|d| d.src == Src::Art(a.files.iter().position(|f| f == "a/door.png").unwrap() as u32))
+        .unwrap();
+    assert_eq!(
+        [door.x, door.y, door.w, door.h],
+        [50 * ART_SUB, 72 * ART_SUB, 16 * ART_SUB, 48 * ART_SUB]
+    );
+    // Both past the door end: both over it.
+    let f = scene(vec![draw(1, 60, 100), draw(2, 70, 100)]);
+    let out = Painter::new().frame(&a, &p, &f, 224);
+    assert_eq!(
+        art_names(&a, &out),
+        ["a/wall.png", "a/door.png", "a/server.png", "a/mug.png"]
+    );
+    // On another screen the door end is not drawn, and that screen's
+    // piece is.
+    let mut f = scene(vec![draw(1, 60, 100)]);
+    f.scene.level = Some(6);
+    let out = Painter::new().frame(&a, &p, &f, 224);
+    assert_eq!(
+        art_names(&a, &out),
+        ["a/wall.png", "a/far.png", "a/server.png"]
+    );
+}
+
+/// GitHub issue 297: a theme on the new format reads no cut rule. The
+/// same lines without `#+ view flat` keep theirs.
+#[test]
+fn a_theme_on_the_new_format_reads_no_cut_rule() {
+    let cuts = "pic hero.png a/h.png 16 16 0 0\n#+ mask_sprite hero.png foe.png edge=art\n";
+    let old = ArtRules::read(&format!("gp-art 1\n{cuts}")).unwrap();
+    assert_eq!(old.mask_sprite.len(), 2);
+    assert_eq!(old.mask_edge.len(), 2);
+    assert!(!old.depth.view);
+    let new = ArtRules::read(&format!("gp-art 1\n{cuts}#+ view flat\n")).unwrap();
+    assert!(new.depth.view);
+    assert!(new.mask_sprite.is_empty() && new.mask_edge.is_empty());
+}
+
+/// GitHub issue 297: a transform is on every art draw of a body whose
+/// picture has one, the identity is no transform at all, and a look with
+/// no view keeps the order it had.
+#[test]
+fn a_transform_is_on_its_picture_s_draws_and_the_identity_is_none() {
+    let p = present();
+    let rules = "scale 6\npic hero.png a/h.png 16 16 0 0\npic foe.png a/f.png 16 16 0 0\n";
+    let f = framed(Scene {
+        level: Some(0),
+        bodies: vec![draw(1, 60, 100), draw(2, 40, 100)],
+        ..Scene::default()
+    });
+    let plain = Painter::new().frame(&art(rules), &p, &f, 224);
+    assert!(
+        plain
+            .draws
+            .iter()
+            .all(|d| d.transform.is_none() && d.lines.is_empty())
+    );
+    assert!(plain.draws.iter().all(|d| d.more_json().is_empty()));
+    let same = art(&format!("{rules}#+ transform hero.png 1024 0 0 1024 0 0\n"));
+    assert_eq!(Painter::new().frame(&same, &p, &f, 224), plain);
+    let turned = art(&format!(
+        "{rules}#+ transform hero.png 0 1024 -1024 0 16 0\n"
+    ));
+    let out = Painter::new().frame(&turned, &p, &f, 224);
+    let t: Vec<_> = out.draws.iter().map(|d| d.transform).collect();
+    assert_eq!(t, [None, Some([0, 1024, -1024, 0, 16, 0]), None]);
+    assert_eq!(out.draws[1].more_json(), ",[0,1024,-1024,0,16,0],[]");
+    // But for the transform, the frame is the one it was.
+    let mut back = out.clone();
+    back.draws[1].transform = None;
+    assert_eq!(back, plain);
+}
+
+/// GitHub issue 297: a per-line layer is one draw with its lines, each
+/// row from the window's top, sorted on its lane with the bodies.
+#[test]
+fn a_per_line_layer_is_a_draw_with_its_lines_on_its_lane() {
+    let p = present();
+    let a = art("scale 6\npic hero.png a/h.png 16 16 0 0\n#+ view flat\n\
+         #+ lane 0 0 0 1 0 0 1 more\n#+ lane 1 0 0 1 0 0 1 more\n\
+         #+ place hero.png 1 x y\n\
+         #+ line_layer - floor a/floor.png 0 0\n\
+         #+ line_key floor 120 0 256 0\n#+ line_key floor 124 64 1024 -32\n");
+    let f = framed(Scene {
+        level: Some(0),
+        bodies: vec![draw(1, 60, 100)],
+        ..Scene::default()
+    });
+    let out = Painter::new().frame(&a, &p, &f, 224);
+    assert_eq!(art_names(&a, &out), ["a/floor.png", "a/h.png"]);
+    let floor = &out.draws[1];
+    // The window's top is 8 pixels down the room.
+    assert_eq!(
+        floor.lines,
+        [
+            [112, 0, 256, 0],
+            [113, 16, 448, -8],
+            [114, 32, 640, -16],
+            [115, 48, 832, -24],
+            [116, 64, 1024, -32],
+        ]
+    );
+    assert_eq!(
+        [floor.x, floor.y, floor.w, floor.h],
+        [0, 112 * ART_SUB, 256 * ART_SUB, 5 * ART_SUB]
+    );
+    assert!(floor.more_json().starts_with(",null,[[112,0,256,0],"));
+    // A key out of order, or one for no layer, is passed over.
+    let r = ArtRules::read(
+        "gp-art 1\n#+ line_layer - floor a/floor.png 0 0\n#+ line_key floor 5 0 1024 0\n\
+         #+ line_key floor 5 0 1024 0\n#+ line_key roof 1 0 1024 0\n",
+    )
+    .unwrap();
+    assert_eq!(r.depth.layers[0].keys.len(), 1);
+    assert_eq!(r.skipped.len(), 2);
+}

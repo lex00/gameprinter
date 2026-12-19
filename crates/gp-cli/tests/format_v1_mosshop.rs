@@ -158,7 +158,14 @@ fn moss_hop_s_actors_play_on_its_data_layer_and_build_on_a_second_unchanged() {
         "{before:?}"
     );
     copy_dir(&fixture().join("blocks-src"), &src);
-    for pic in ["hopper-stand", "hopper-dying", "slug-crawl", "slug-flat"] {
+    for pic in [
+        "hopper-stand",
+        "hopper-dying",
+        "slug-crawl",
+        "slug-flat",
+        "pillar",
+        "haze",
+    ] {
         square(&theme.join(format!("theme/art/{pic}.png")), 16 * 6);
     }
 
@@ -176,9 +183,31 @@ fn moss_hop_s_actors_play_on_its_data_layer_and_build_on_a_second_unchanged() {
         art,
         "gp-art 1\nscale 6\nlimit off\n\
          pic frame-1-0.png art/hopper-stand.png 16 16 0 0\n\
+         #+ place frame-1-0.png 0 x y\n\
          pic frame-0-0.png art/hopper-dying.png 16 16 0 0\n\
+         #+ place frame-0-0.png 0 x y\n\
          pic frame-3-0.png art/slug-crawl.png 16 16 0 0\n\
-         pic frame-2-0.png art/slug-flat.png 16 16 0 0\n"
+         #+ place frame-3-0.png 0 x y\n\
+         pic frame-2-0.png art/slug-flat.png 16 16 0 0\n\
+         #+ place frame-2-0.png 0 x y\n\
+         #+ view flat\n\
+         #+ lane 0 0 0 1 0 0 1 more\n\
+         #+ piece level-main.png pillar art/pillar.png 16 48 120 144 0 120 over\n\
+         #+ line_layer level-main.png haze art/haze.png - 0\n\
+         #+ line_key haze 40 0 1024 0\n\
+         #+ line_key haze 48 128 2048 0\n"
+    );
+    // The page and the tools read every line of it: none is passed over.
+    let rules = gp_present::art::ArtRules::read(&art).unwrap();
+    assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+    assert!(rules.depth.view);
+    assert_eq!(
+        (
+            rules.depth.pieces.len(),
+            rules.depth.layers.len(),
+            rules.depth.places.len()
+        ),
+        (1, 1, 4)
     );
     // The game takes the theme: the hero and the foe are drawn. The
     // digits are no actor's, and still wait.
@@ -218,10 +247,21 @@ fn moss_hop_s_actors_play_on_its_data_layer_and_build_on_a_second_unchanged() {
         art,
         "gp-art 1\nscale 6\nlimit off\n\
          pic sprite-hero-04 art/hopper-stand.png 16 16 0 0\n\
+         #+ place sprite-hero-04 0 x y\n\
          pic sprite-hero-05 art/hopper-stand.png 16 16 0 0\n\
+         #+ place sprite-hero-05 0 x y\n\
          pic sprite-hero-11 art/hopper-dying.png 16 16 0 0\n\
+         #+ place sprite-hero-11 0 x y\n\
          pic sprite-foe-20 art/slug-crawl.png 16 16 0 0\n\
-         pic sprite-foe-21 art/slug-flat.png 16 16 0 0\n"
+         #+ place sprite-foe-20 0 x y\n\
+         pic sprite-foe-21 art/slug-flat.png 16 16 0 0\n\
+         #+ place sprite-foe-21 0 x y\n\
+         #+ view flat\n\
+         #+ lane 0 0 0 1 0 0 1 more\n\
+         #+ piece screen-07 pillar art/pillar.png 16 48 120 144 0 120 over\n\
+         #+ line_layer screen-07 haze art/haze.png - 0\n\
+         #+ line_key haze 40 0 1024 0\n\
+         #+ line_key haze 48 128 2048 0\n"
     );
     assert_eq!(
         actor_files(&src),

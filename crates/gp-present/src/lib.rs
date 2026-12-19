@@ -20,6 +20,7 @@ pub mod art;
 pub mod looks;
 pub mod pad;
 pub mod palette;
+pub mod place;
 pub mod raster;
 pub mod scene;
 pub mod settings;

@@ -1,0 +1,81 @@
+// A picture of a large-art frame painted on the canvas (preview.js's
+// `drawArt`), kept in here so it runs under Node (art-depth.test.mjs) and
+// in the page: one draw of the frame's list, with the transform and the
+// per-line layer of a theme on the new format (GitHub issue 297). The
+// frame's draws come in the order they are painted, the last on top, so
+// depth by place is the module's (gp_present::art::depth) and this paints
+// what it is given.
+//
+// The Rust painter (gp_look::paint) draws the same: a transform about the
+// middle of the draw's box, and a layer's line over the same rows and
+// columns of the canvas (`lineStrips` here, `line_span` there).
+
+// One part in this many of a transform's first four numbers and of a
+// line's scale (gp_present::place::ONE).
+export const ONE = 1024;
+
+// Puts the canvas at the top left of a draw's box `[x, y, w, h]`
+// (sixteenths of a game pixel, `u` canvas pixels to one) under the
+// transform `t`, `[a, b, c, d, e, f]` about the box's middle: a to d in
+// 1024ths, e and f in sixteenths of a game pixel. What is drawn after, at
+// (0, 0) with the box's size, lands where the transform puts the box.
+export function turn(ctx, t, x, y, w, h, u) {
+  ctx.translate((x + w / 2) * u, (y + h / 2) * u);
+  ctx.transform(t[0] / ONE, t[1] / ONE, t[2] / ONE, t[3] / ONE, t[4] * u, t[5] * u);
+  ctx.translate((-w * u) / 2, (-h * u) / 2);
+}
+
+// A per-line layer's strips on the canvas: for each line `[row, src,
+// scale, shift]` the picture's row `sy` drawn over `dx, dy, dw, dh`. The
+// layer's box starts at `x` and is `w` wide (sixteenths of a game pixel),
+// `k` canvas pixels to a game pixel, the picture `pw` by `ph`. The
+// picture's middle is at the box's middle plus the line's shift.
+export function lineStrips(lines, x, w, k, pw, ph) {
+  const u = k / 16;
+  return lines.map(([row, src, scale, shift]) => {
+    const wide = (scale / ONE) * k;
+    const mid = (x + w / 2) * u + shift * u;
+    return {
+      sy: Math.max(0, Math.min(ph - 1, Math.floor(src / 16))),
+      dx: mid - (pw * wide) / 2,
+      dy: row * k,
+      dw: pw * wide,
+      dh: k,
+    };
+  });
+}
+
+// One picture of the frame: `img` over the draw `d`, `[src, x, y, w, h,
+// flipX, flipY, alpha, cut, clip, transform, lines]` as the module's frame
+// gives it (a module from before the new format gives no transform and no
+// lines). `k` canvas pixels to a game pixel; `sized(img)` gives the image
+// to draw into the box (a smaller copy at a smaller scale).
+export function paintPicture(ctx, img, d, k, sized = (i) => i) {
+  const [, x, y, w, h, fx, fy, , cut, clip, tf, lines] = d;
+  const u = k / 16;
+  ctx.save();
+  if (clip) {
+    ctx.beginPath();
+    ctx.rect(clip[0] * u, clip[1] * u, clip[2] * u, clip[3] * u);
+    ctx.clip();
+  }
+  if (lines?.length) {
+    // Each line is a strip of an image, never a pixel read back.
+    for (const s of lineStrips(lines, x, w, k, img.width, img.height)) ctx.drawImage(img, 0, s.sy, img.width, 1, s.dx, s.dy, s.dw, s.dh);
+    ctx.restore();
+    return;
+  }
+  if (tf) turn(ctx, tf, x, y, w, h, u);
+  else ctx.translate(x * u, y * u);
+  // The cuts are on the screen, before any flip.
+  if (cut?.length) {
+    ctx.beginPath();
+    ctx.rect(0, 0, w * u, h * u);
+    for (const [cx0, cy0, cw, ch] of cut) ctx.rect(cx0 * k, cy0 * k, cw * k, ch * k);
+    ctx.clip("evenodd");
+  }
+  ctx.translate(fx ? w * u : 0, fy ? h * u : 0);
+  ctx.scale(fx ? -1 : 1, fy ? -1 : 1);
+  ctx.drawImage(sized(img), 0, 0, w * u, h * u);
+  ctx.restore();
+}

@@ -1,0 +1,11 @@
+format = "gp-room 2"
+name = "start"
+
+[[piece]]
+name = "pillar"
+art = "art/pillar.png"
+size = [16, 48]
+at = [120, 144]
+lane = 0
+distance = 120
+over_actors = true

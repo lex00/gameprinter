@@ -161,20 +161,160 @@ pub fn pic_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<String>) {
                 ));
                 continue;
             };
-            // art.txt has no word for a transform yet: the painters'
-            // issue (297) gives it one. Until then it is said, not dropped.
-            if p.transform.is_some_and(|t| !t.is_identity()) {
-                problems.push(format!(
-                    "actor {}: pose {} has a transform, which no painter draws yet (GitHub issue 297)",
-                    a.name, p.name
-                ));
-            }
             for build in &bp.builds {
                 lines.push(format!(
                     "pic {build} {} {} {} {} {}",
                     p.art, p.size[0], p.size[1], p.at[0], p.at[1]
                 ));
+                if let Some(place) = &a.place {
+                    match place_words(place) {
+                        Ok(w) => lines.push(format!("#+ place {build} {w}")),
+                        Err(e) => problems.push(format!("actor {}: {e}", a.name)),
+                    }
+                }
+                if let Some(t) = p.transform.filter(|t| !t.is_identity()) {
+                    lines.push(format!("#+ transform {build} {}", six(t)));
+                }
             }
+        }
+    }
+    (lines, problems)
+}
+
+fn six(t: crate::place::Transform) -> String {
+    let w: Vec<String> = t.0.iter().map(i64::to_string).collect();
+    w.join(" ")
+}
+
+/// A place's three words on a `#+ place` line: a whole number, or `x` or
+/// `y`, the body's own place, which is what a painter reads of a body
+/// today. Another field is named: no painter reads it yet.
+fn place_words(p: &crate::place::Place) -> Result<String, String> {
+    use crate::place::Source;
+    let word = |s: &Source| match s {
+        Source::Fixed(n) => Ok(n.to_string()),
+        Source::Field(f) if f == "x" || f == "y" => Ok(f.clone()),
+        Source::Field(f) => Err(format!(
+            "its place reads the body's field {f:?}; a painter reads `x` and `y` only"
+        )),
+    };
+    Ok(format!(
+        "{} {} {}",
+        word(&p.lane)?,
+        word(&p.distance)?,
+        match &p.height {
+            Some(h) => word(h)?,
+            None => "0".to_owned(),
+        }
+    ))
+}
+
+/// art.txt's lines for a view: `#+ view flat` and a `#+ lane` line for
+/// each lane, back to front.
+pub fn view_lines(v: &crate::place::View) -> Vec<String> {
+    let mut out = vec![format!("#+ view {}", v.kind)];
+    for l in v.lanes() {
+        out.push(format!(
+            "#+ lane {} {} {} {} {} {} {} {}",
+            l.lane,
+            l.origin[0],
+            l.origin[1],
+            l.along[0],
+            l.along[1],
+            l.up[0],
+            l.up[1],
+            if l.nearer_less { "less" } else { "more" }
+        ));
+    }
+    out
+}
+
+/// The board's name for a room's screen, as a `#+ piece` line names it.
+fn screen_of(room: &str, data: &Data) -> Result<String, String> {
+    data.rooms
+        .iter()
+        .find(|r| r.name == room)
+        .map(|r| r.screen.clone())
+        .ok_or_else(|| format!("the set {} has no room {room}", data.set))
+}
+
+fn lane_word(l: Option<i64>) -> String {
+    l.map_or_else(|| "-".to_owned(), |n| n.to_string())
+}
+
+/// art.txt's `#+ piece` lines for a theme's version 2 rooms, each piece
+/// on the screen the data layer gives its room.
+pub fn piece_lines(rooms: &[Room], data: &Data) -> (Vec<String>, Vec<String>) {
+    let (mut lines, mut problems) = (Vec::new(), Vec::new());
+    for r in rooms.iter().filter(|r| !r.pieces.is_empty()) {
+        let screen = match screen_of(&r.name, data) {
+            Ok(s) => s,
+            Err(e) => {
+                problems.push(format!("room {}: {e}", r.name));
+                continue;
+            }
+        };
+        for p in &r.pieces {
+            let mut l = format!(
+                "#+ piece {screen} {} {} {} {} {} {} {} {} {}",
+                p.name,
+                p.art,
+                p.size[0],
+                p.size[1],
+                p.at[0],
+                p.at[1],
+                lane_word(p.lane),
+                p.distance,
+                if p.over_actors { "over" } else { "under" }
+            );
+            if let Some(t) = p.transform.filter(|t| !t.is_identity()) {
+                l.push(' ');
+                l.push_str(&six(t));
+            }
+            lines.push(l);
+        }
+    }
+    (lines, problems)
+}
+
+/// art.txt's `#+ line_layer` and `#+ line_key` lines for a theme's
+/// per-line layers, each on the screen the data layer gives its room, or
+/// on every screen when it names none.
+pub fn layer_lines(
+    layers: &[crate::line_layer::LineLayer],
+    data: Option<&Data>,
+) -> (Vec<String>, Vec<String>) {
+    let (mut lines, mut problems) = (Vec::new(), Vec::new());
+    for l in layers {
+        let screen = match (&l.room, data) {
+            (None, _) => "-".to_owned(),
+            (Some(room), Some(d)) => match screen_of(room, d) {
+                Ok(s) => s,
+                Err(e) => {
+                    problems.push(format!("line layer {}: {e}", l.name));
+                    continue;
+                }
+            },
+            (Some(room), None) => {
+                problems.push(format!(
+                    "line layer {}: it is in the room {room}, and the theme's build plan names no data layer",
+                    l.name
+                ));
+                continue;
+            }
+        };
+        lines.push(format!(
+            "#+ line_layer {screen} {} {} {} {}",
+            l.name,
+            l.art,
+            lane_word(l.lane),
+            l.distance
+        ));
+        for k in &l.keys {
+            lines.push(format!(
+                "#+ line_key {} {} {} {} {}",
+                l.name, k.row, k.src, k.scale, k.shift
+            ));
         }
     }
     (lines, problems)
@@ -270,15 +410,20 @@ mod tests {
             a,
             [
                 "pic frame-1-0.png art/hopper-stand.png 16 16 0 0",
+                "#+ place frame-1-0.png 0 x y",
                 "pic frame-0-0.png art/hopper-fall.png 16 20 0 -4",
+                "#+ place frame-0-0.png 0 x y",
             ]
         );
         assert_eq!(
             b,
             [
                 "pic sprite-hero-04 art/hopper-stand.png 16 16 0 0",
+                "#+ place sprite-hero-04 0 x y",
                 "pic sprite-hero-05 art/hopper-stand.png 16 16 0 0",
+                "#+ place sprite-hero-05 0 x y",
                 "pic sprite-hero-11 art/hopper-fall.png 16 20 0 -4",
+                "#+ place sprite-hero-11 0 x y",
             ]
         );
         assert_eq!(actor::to_text(&actors[0]).unwrap(), before);
@@ -290,18 +435,20 @@ mod tests {
         let mut d = set("first", &["a"], &["b"]);
         d.bodies[0].poses.pop();
         let (lines, problems) = pic_lines(&actors, &d);
-        assert_eq!(lines.len(), 1);
+        assert_eq!(lines.len(), 2);
         assert!(problems[0].contains("no pose fall"), "{problems:?}");
+        // A transform is a line of its own; the identity is none.
         actors[0].poses[0].transform = Some(crate::place::Transform([512, 0, 0, 512, 0, 0]));
-        let (_, problems) = pic_lines(&actors, &d);
-        assert!(
-            problems.iter().any(|p| p.contains("has a transform")),
-            "{problems:?}"
-        );
+        let (lines, _) = pic_lines(&actors, &d);
+        assert_eq!(lines[2], "#+ transform a 512 0 0 512 0 0");
         actors[0].poses[0].transform = Some(crate::place::Transform::IDENTITY);
+        let (lines, _) = pic_lines(&actors, &d);
+        assert_eq!(lines.len(), 2);
+        // A place that reads a field no painter reads is named.
+        actors[0].place.as_mut().unwrap().lane = crate::place::Source::Field("row".into());
         let (_, problems) = pic_lines(&actors, &d);
         assert!(
-            !problems.iter().any(|p| p.contains("has a transform")),
+            problems.iter().any(|p| p.contains("field \"row\"")),
             "{problems:?}"
         );
         actors[0].body = Some("slug".into());
@@ -367,5 +514,67 @@ mod tests {
             p[0].contains("room start") && p[0].contains("pixel tests"),
             "{p:?}"
         );
+    }
+
+    /// GitHub issue 297: the view, the rooms' pieces and the per-line
+    /// layers as art.txt's lines, each piece on its room's screen.
+    #[test]
+    fn a_view_pieces_and_layers_are_lines_of_art_txt() {
+        let view = crate::place::from_text(
+            "name = \"flat\"\nkind = \"flat\"\n[[lane]]\nlane = 0\norigin = [0, 0]\n\
+             along = [1, 0]\nup = [0, 1]\n[[lane]]\nlane = 1\norigin = [8, 140]\n\
+             along = [2, 0]\nnearer = \"less\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            view_lines(&view),
+            [
+                "#+ view flat",
+                "#+ lane 0 0 0 1 0 0 1 more",
+                "#+ lane 1 8 140 2 0 0 -1 less",
+            ]
+        );
+        let room = crate::room::from_text(
+            "format = \"gp-room 2\"\nname = \"start\"\n\n[[piece]]\nname = \"door-end\"\n\
+             art = \"pieces/door.png\"\nsize = [16, 48]\nat = [200, 96]\nlane = 0\n\
+             distance = 50\nover_actors = true\n\n[[piece]]\nname = \"wall\"\n\
+             art = \"pieces/wall.png\"\nsize = [256, 100]\nat = [0, 0]\n\
+             transform = [512, 0, 0, 512, 0, 0]\n",
+        )
+        .unwrap();
+        let d = set("first", &["a"], &["b"]);
+        let (lines, problems) = piece_lines(std::slice::from_ref(&room), &d);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            lines,
+            [
+                "#+ piece level-0 door-end pieces/door.png 16 48 200 96 0 50 over",
+                "#+ piece level-0 wall pieces/wall.png 256 100 0 0 - 0 under 512 0 0 512 0 0",
+            ]
+        );
+        let mut other = room;
+        other.name = "cellar".into();
+        let (lines, problems) = piece_lines(&[other], &d);
+        assert!(lines.is_empty());
+        assert!(problems[0].contains("no room cellar"), "{problems:?}");
+
+        let mut floor = crate::line_layer::from_text(
+            "name = \"floor\"\nart = \"pieces/floor.png\"\nlane = 0\n\
+             [[key]]\nrow = 120\nsrc = 0\nscale = 256\n\
+             [[key]]\nrow = 124\nsrc = 64\nscale = 1024\nshift = -32\n",
+        )
+        .unwrap();
+        let want_keys = [
+            "#+ line_key floor 120 0 256 0",
+            "#+ line_key floor 124 64 1024 -32",
+        ];
+        let (lines, _) = layer_lines(std::slice::from_ref(&floor), None);
+        assert_eq!(lines[0], "#+ line_layer - floor pieces/floor.png 0 0");
+        assert_eq!(lines[1..], want_keys);
+        floor.room = Some("start".into());
+        let (lines, _) = layer_lines(std::slice::from_ref(&floor), Some(&d));
+        assert_eq!(lines[0], "#+ line_layer level-0 floor pieces/floor.png 0 0");
+        let (_, problems) = layer_lines(std::slice::from_ref(&floor), None);
+        assert!(problems[0].contains("names no data layer"), "{problems:?}");
     }
 }

@@ -1,0 +1,412 @@
+//! Depth by place, a transform on a draw and per-line layers (GitHub
+//! issue 297): the rules of a theme on the new format, read from art.txt's
+//! `#+` lines, and how a frame's draws are put in order by them. One frame
+//! builder ([`super::Painter::frame_when`]) feeds every painter, so the
+//! page and the Rust painter draw the same order.
+//!
+//! - `#+ view flat`: the theme is on the new format. Its cut rules
+//!   (`#+ room_front`, `#+ mask_sprite`) are not read.
+//! - `#+ lane N OX OY AX AY UX UY more|less`: a lane of the view, back to
+//!   front as the lines come: where distance 0 is, one step of distance,
+//!   one step of height, and which end is in front.
+//! - `#+ place BUILD LANE DISTANCE HEIGHT`: the place of a body that shows
+//!   the build's picture, each a whole number or `x` or `y`, the body's
+//!   own place in game pixels.
+//! - `#+ piece SCREEN NAME ART W H X Y LANE DISTANCE over|under [a b c d
+//!   e f]`: a room's piece on the screen picture SCREEN (`-`: every
+//!   screen), drawn at X Y of the room, standing on LANE (`-`: behind
+//!   every lane) at DISTANCE, in front of an actor at its very place
+//!   (`over`) or behind it, with a transform when six numbers follow.
+//! - `#+ line_layer SCREEN NAME ART LANE DISTANCE` and `#+ line_key NAME
+//!   ROW SRC SCALE SHIFT`: a picture drawn line by line between its keys
+//!   ([`crate::place::lines`]).
+//! - `#+ transform BUILD a b c d e f`: the transform on the art drawn for
+//!   the build's picture.
+//!
+//! `gp theme build` makes these lines from a theme's version 2 records.
+
+use super::{ART_SUB, ArtDraw, ArtFrame, Of, Src};
+use crate::place::{self, IDENTITY, Lane, Thing};
+use crate::{Present, Scene};
+
+/// Where one number of a place comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum From {
+    Fixed(i64),
+    /// The body's place across, in game pixels.
+    X,
+    /// The body's place down, in game pixels.
+    Y,
+}
+
+impl From {
+    fn read(w: &str) -> Result<From, ()> {
+        match w {
+            "x" => Ok(From::X),
+            "y" => Ok(From::Y),
+            n => n.parse().map(From::Fixed).map_err(|_| ()),
+        }
+    }
+
+    fn value(self, x: i64, y: i64) -> i64 {
+        match self {
+            From::Fixed(n) => n,
+            From::X => x,
+            From::Y => y,
+        }
+    }
+}
+
+/// `#+ place`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaceRule {
+    pub build: String,
+    pub lane: From,
+    pub distance: From,
+    pub height: From,
+}
+
+/// `#+ piece`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PieceRule {
+    /// The screen picture it is on. None: every screen.
+    pub screen: Option<String>,
+    pub name: String,
+    pub art: String,
+    pub size: [i64; 2],
+    pub at: [i64; 2],
+    pub lane: Option<i64>,
+    pub distance: i64,
+    pub over_actors: bool,
+    pub transform: Option<[i64; 6]>,
+}
+
+/// `#+ line_layer` with its `#+ line_key` lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayerRule {
+    pub screen: Option<String>,
+    pub name: String,
+    pub art: String,
+    pub lane: Option<i64>,
+    pub distance: i64,
+    /// Each `[row, src, scale, shift]`.
+    pub keys: Vec<[i64; 4]>,
+}
+
+/// The rules of a theme on the new format.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DepthRules {
+    /// `#+ view flat` was read: the theme is on the new format.
+    pub view: bool,
+    pub lanes: Vec<Lane>,
+    pub places: Vec<PlaceRule>,
+    pub pieces: Vec<PieceRule>,
+    pub layers: Vec<LayerRule>,
+    pub transforms: Vec<(String, [i64; 6])>,
+}
+
+fn int(w: &str) -> Result<i64, ()> {
+    w.parse().map_err(|_| ())
+}
+
+fn six(w: &[&str]) -> Result<[i64; 6], ()> {
+    let v: Vec<i64> = w.iter().map(|x| int(x)).collect::<Result<_, _>>()?;
+    v.try_into().map_err(|_| ())
+}
+
+/// A transform as a draw keeps it: none for the identity.
+fn kept(t: [i64; 6]) -> Option<[i64; 6]> {
+    (t != IDENTITY).then_some(t)
+}
+
+fn dash<T>(w: &str, read: impl Fn(&str) -> Result<T, ()>) -> Result<Option<T>, ()> {
+    if w == "-" {
+        Ok(None)
+    } else {
+        read(w).map(Some)
+    }
+}
+
+impl DepthRules {
+    /// Reads a `#+` line's words when it is one of these rules.
+    pub(super) fn line(&mut self, w: &[&str]) -> Result<bool, ()> {
+        match w {
+            ["view", "flat"] => self.view = true,
+            ["lane", n, ox, oy, ax, ay, ux, uy, nearer] => {
+                let lane = int(n)?;
+                if self.lanes.iter().any(|l| l.lane == lane) {
+                    return Err(());
+                }
+                self.lanes.push(Lane {
+                    lane,
+                    origin: [int(ox)?, int(oy)?],
+                    along: [int(ax)?, int(ay)?],
+                    up: [int(ux)?, int(uy)?],
+                    nearer_less: match *nearer {
+                        "more" => false,
+                        "less" => true,
+                        _ => return Err(()),
+                    },
+                });
+            }
+            ["place", build, lane, distance, height] => self.places.push(PlaceRule {
+                build: (*build).to_owned(),
+                lane: From::read(lane)?,
+                distance: From::read(distance)?,
+                height: From::read(height)?,
+            }),
+            [
+                "piece",
+                screen,
+                name,
+                art,
+                pw,
+                ph,
+                x,
+                y,
+                lane,
+                distance,
+                tie,
+                rest @ ..,
+            ] if rest.is_empty() || rest.len() == 6 => {
+                self.pieces.push(PieceRule {
+                    screen: dash(screen, |s| Ok(s.to_owned()))?,
+                    name: (*name).to_owned(),
+                    art: (*art).to_owned(),
+                    size: [int(pw)?, int(ph)?],
+                    at: [int(x)?, int(y)?],
+                    lane: dash(lane, int)?,
+                    distance: int(distance)?,
+                    over_actors: match *tie {
+                        "over" => true,
+                        "under" => false,
+                        _ => return Err(()),
+                    },
+                    transform: if rest.is_empty() {
+                        None
+                    } else {
+                        kept(six(rest)?)
+                    },
+                });
+            }
+            ["line_layer", screen, name, art, lane, distance] => self.layers.push(LayerRule {
+                screen: dash(screen, |s| Ok(s.to_owned()))?,
+                name: (*name).to_owned(),
+                art: (*art).to_owned(),
+                lane: dash(lane, int)?,
+                distance: int(distance)?,
+                keys: Vec::new(),
+            }),
+            ["line_key", name, row, src, scale, shift] => {
+                let l = self.layers.iter_mut().find(|l| l.name == *name).ok_or(())?;
+                let k = [int(row)?, int(src)?, int(scale)?, int(shift)?];
+                if k[2] <= 0 || l.keys.last().is_some_and(|p| p[0] >= k[0]) {
+                    return Err(());
+                }
+                l.keys.push(k);
+            }
+            ["transform", build, rest @ ..] if rest.len() == 6 => {
+                self.transforms.push(((*build).to_owned(), six(rest)?));
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// The art files the rules draw, in the order given.
+    pub fn files(&self) -> impl Iterator<Item = &str> {
+        self.pieces
+            .iter()
+            .map(|p| p.art.as_str())
+            .chain(self.layers.iter().map(|l| l.art.as_str()))
+    }
+}
+
+/// Which screens a piece or a layer is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum On {
+    Every,
+    /// The screen picture of that number; None when the build has no
+    /// picture of the name, so never.
+    Screen(Option<u32>),
+}
+
+impl On {
+    fn shows(self, level: Option<u32>) -> bool {
+        match self {
+            On::Every => true,
+            On::Screen(p) => p.is_some() && p == level,
+        }
+    }
+}
+
+/// The rules resolved against a build's pictures and the look's files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Depth {
+    /// By the build's picture: its place rule.
+    places: Vec<Option<[From; 3]>>,
+    /// By the build's picture: the transform on its art.
+    transforms: Vec<Option<[i64; 6]>>,
+    /// Each piece's file and screens, as the rules list them.
+    pieces: Vec<(u32, On)>,
+    layers: Vec<(u32, On)>,
+}
+
+impl Depth {
+    /// Resolves `rules`: `pic` gives a build's picture by its name, `file`
+    /// an art file's number.
+    pub(super) fn new(
+        rules: &DepthRules,
+        p: &Present,
+        pic: &dyn Fn(&str) -> Option<u32>,
+        file: &dyn Fn(&str) -> u32,
+    ) -> Self {
+        let n = p.pictures.len();
+        let mut places = vec![None; n];
+        for r in &rules.places {
+            if let Some(i) = pic(&r.build) {
+                places[i as usize] = Some([r.lane, r.distance, r.height]);
+            }
+        }
+        let mut transforms = vec![None; n];
+        for (b, t) in &rules.transforms {
+            if let Some(i) = pic(b) {
+                transforms[i as usize] = kept(*t);
+            }
+        }
+        let on = |s: &Option<String>| match s {
+            None => On::Every,
+            Some(name) => On::Screen(pic(name)),
+        };
+        Depth {
+            places,
+            transforms,
+            pieces: rules
+                .pieces
+                .iter()
+                .map(|x| (file(&x.art), on(&x.screen)))
+                .collect(),
+            layers: rules
+                .layers
+                .iter()
+                .map(|x| (file(&x.art), on(&x.screen)))
+                .collect(),
+        }
+    }
+
+    /// Puts a frame's draws in order by place. `mark` is where the bodies
+    /// that are not behind the level start in `out.draws`; the window's
+    /// top left is at `(-ox, -oy)` of the room.
+    ///
+    /// Every art draw of a body whose picture has a transform gets it.
+    /// With a view, each piece and layer of the screen and each body
+    /// whose picture has a place are sorted back to front
+    /// ([`place::order`]) and drawn from `mark`; a body with no place
+    /// keeps its turn after them.
+    pub(super) fn apply(
+        &self,
+        rules: &DepthRules,
+        s: &Scene,
+        [ox, oy]: [i64; 2],
+        mark: usize,
+        out: &mut ArtFrame,
+    ) {
+        let pic_of = |i: usize| s.bodies.get(i).copied().flatten();
+        for d in &mut out.draws {
+            if let (Of::Body(i), Src::Art(_)) = (d.of, d.src)
+                && let Some(b) = pic_of(i)
+                && let Some(Some(t)) = self.transforms.get(b.pic as usize)
+            {
+                d.transform = Some(*t);
+            }
+        }
+        if !rules.view {
+            return;
+        }
+        let u = ART_SUB;
+        let mut things: Vec<Thing> = Vec::new();
+        let mut groups: Vec<Vec<ArtDraw>> = Vec::new();
+        for (r, &(file, on)) in rules.pieces.iter().zip(&self.pieces) {
+            if !on.shows(s.level) {
+                continue;
+            }
+            let mut d = ArtDraw::new(
+                Src::Art(file),
+                (r.at[0] + ox) * u,
+                (r.at[1] + oy) * u,
+                r.size[0] * u,
+                r.size[1] * u,
+            );
+            d.transform = r.transform;
+            things.push(Thing {
+                piece: true,
+                lane: r.lane,
+                distance: r.distance,
+                over_actors: r.over_actors,
+            });
+            groups.push(vec![d]);
+        }
+        for (r, &(file, on)) in rules.layers.iter().zip(&self.layers) {
+            let rows = place::lines(&r.keys);
+            let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+                continue;
+            };
+            if !on.shows(s.level) {
+                continue;
+            }
+            // Its box: the window's width, its first row to its last.
+            let mut d = ArtDraw::new(
+                Src::Art(file),
+                0,
+                (first[0] + oy) * u,
+                i64::from(out.size[0]) * u,
+                (last[0] - first[0] + 1) * u,
+            );
+            d.lines = rows.iter().map(|l| [l[0] + oy, l[1], l[2], l[3]]).collect();
+            things.push(Thing {
+                piece: true,
+                lane: r.lane,
+                distance: r.distance,
+                over_actors: false,
+            });
+            groups.push(vec![d]);
+        }
+        // The bodies with a place, each with every draw that is its own.
+        let mut rest: Vec<ArtDraw> = Vec::new();
+        let mut of_body: Vec<(usize, usize)> = Vec::new();
+        for d in out.draws.split_off(mark.min(out.draws.len())) {
+            let placed = match d.of {
+                Of::Body(i) => {
+                    pic_of(i).and_then(|b| Some((i, b, (*self.places.get(b.pic as usize)?)?)))
+                }
+                _ => None,
+            };
+            let Some((i, b, [lane, distance, _])) = placed else {
+                rest.push(d);
+                continue;
+            };
+            if let Some(&(_, g)) = of_body.iter().find(|(j, _)| *j == i) {
+                groups[g].push(d);
+                continue;
+            }
+            of_body.push((i, groups.len()));
+            things.push(Thing {
+                piece: false,
+                lane: Some(lane.value(b.x, b.y)),
+                distance: distance.value(b.x, b.y),
+                over_actors: false,
+            });
+            groups.push(vec![d]);
+        }
+        // A place on a lane the view has not got sorts nothing: the frame
+        // is drawn in the order it came, and `gp theme look check` names
+        // the lane.
+        let by =
+            place::order(&rules.lanes, &things).unwrap_or_else(|_| (0..things.len()).collect());
+        let mut groups: Vec<Option<Vec<ArtDraw>>> = groups.into_iter().map(Some).collect();
+        for i in by {
+            out.draws.extend(groups[i].take().unwrap_or_default());
+        }
+        out.draws.extend(rest);
+    }
+}

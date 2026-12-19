@@ -163,6 +163,7 @@
 use crate::view::Framed;
 use crate::{Draw, Present, Scene};
 
+pub mod depth;
 pub mod room;
 pub mod sprite;
 pub mod stage;
@@ -362,6 +363,9 @@ pub struct ArtRules {
     /// The `#+` lines this reader can't read, by line number, passed over
     /// as an older reader passes over every `#+` line.
     pub skipped: Vec<(usize, String)>,
+    /// The rules of a theme on the new format: its view, places, pieces,
+    /// per-line layers and transforms ([`depth`]; GitHub issue 297).
+    pub depth: depth::DepthRules,
 }
 
 impl Default for ArtRules {
@@ -400,6 +404,7 @@ impl Default for ArtRules {
             rooms: Vec::new(),
             sprites: Vec::new(),
             skipped: Vec::new(),
+            depth: depth::DepthRules::default(),
         }
     }
 }
@@ -693,6 +698,12 @@ impl ArtRules {
             r.rule(&w)
                 .map_err(|()| format!("art rules line {}: `{line}`", n + 2))?;
         }
+        // A theme on the new format draws depth by place: its cut rules
+        // are not read (GitHub issue 297).
+        if r.depth.view {
+            r.mask_sprite.clear();
+            r.mask_edge.clear();
+        }
         Ok(r)
     }
 
@@ -701,6 +712,7 @@ impl ArtRules {
     fn added(&mut self, w: &[&str], line: usize) -> Result<(), ()> {
         if RoomRules::line(&mut self.rooms, self.stage.as_ref(), w, line)?
             || sprite::line(&mut self.sprites, w, line)?
+            || self.depth.line(w)?
         {
             return Ok(());
         }
@@ -1334,6 +1346,9 @@ impl ArtRules {
                 .chain(&s.lefts)
                 .for_each(|(_, a)| add(&a.art));
         }
+        // Last again, so a look from before the new format numbers its
+        // files as it did.
+        self.depth.files().for_each(&mut add);
         out
     }
 
@@ -1429,6 +1444,8 @@ pub struct Art {
     pub rules: ArtRules,
     /// The art files, numbered as [`Src::Art`] names them.
     pub files: Vec<String>,
+    /// The new format's rules, resolved ([`depth::Depth`]).
+    depth: depth::Depth,
     pics: Vec<Option<Placed>>,
     timed: Vec<Vec<TimedAt>>,
     held: Vec<bool>,
@@ -1754,6 +1771,7 @@ impl Art {
             })
             .collect();
         let sprites = sprite::SpritesAt::new(&rules.sprites, p, &file);
+        let depth = depth::Depth::new(&rules.depth, p, &pic, &file);
         Ok(Art {
             sprites,
             room_seed: 0,
@@ -1784,6 +1802,7 @@ impl Art {
             when_also,
             scenes: Vec::new(),
             under,
+            depth,
             rules,
         })
     }
@@ -2400,6 +2419,15 @@ pub struct ArtDraw {
     pub cut: Vec<[i64; 4]>,
     /// Painted only inside this box, `[x, y, w, h]` like the place.
     pub clip: Option<[i64; 4]>,
+    /// A 2x3 matrix about the middle of the draw's box
+    /// ([`crate::place::IDENTITY`] says its units). None: the identity,
+    /// and the draw is painted as it always was.
+    pub transform: Option<[i64; 6]>,
+    /// A per-line layer's lines, each `[row, src, scale, shift]`
+    /// ([`crate::place::lines`]; the row in game pixels from the window's
+    /// top): the picture is drawn line by line, not into the box. Empty
+    /// for every other draw.
+    pub lines: Vec<[i64; 4]>,
     /// What of the scene the draw stands for: a runtime that draws the
     /// game's own pictures itself (the board's, gp_look::board) leaves out
     /// those the look draws as art, or not at all.
@@ -2433,8 +2461,32 @@ impl ArtDraw {
             alpha: 255,
             cut: Vec::new(),
             clip: None,
+            transform: None,
+            lines: Vec::new(),
             of: Of::Other,
         }
+    }
+
+    /// What a frame's JSON adds to a draw after its clip: nothing for a
+    /// draw with no transform and no lines, so a look from before them
+    /// has the frame it had; else `,TRANSFORM,LINES`, the transform's six
+    /// numbers or null, and the lines as rows of four.
+    #[must_use]
+    pub fn more_json(&self) -> String {
+        if self.transform.is_none() && self.lines.is_empty() {
+            return String::new();
+        }
+        let ints = |v: &[i64]| {
+            let s: Vec<String> = v.iter().map(i64::to_string).collect();
+            format!("[{}]", s.join(","))
+        };
+        let lines: Vec<String> = self.lines.iter().map(|l| ints(l)).collect();
+        format!(
+            ",{},[{}]",
+            self.transform
+                .map_or_else(|| "null".to_owned(), |t| ints(&t)),
+            lines.join(",")
+        )
     }
 }
 
@@ -2999,6 +3051,9 @@ impl Painter {
             }
         };
         hud_bg_part(&mut out, false);
+        // Where the bodies over the level start: a theme on the new
+        // format sorts them from here with its pieces, by place.
+        let mark = out.draws.len();
         for &i in &order {
             if !at(&s.behind, i) && !at(&s.front, i) {
                 body(&mut out, i);
@@ -3009,12 +3064,14 @@ impl Painter {
                 body(&mut out, i);
             }
         }
+        art.depth
+            .apply(&art.rules.depth, s, [ox, oy], mark, &mut out);
         for (d, a) in &f.ghosts {
             plain(&mut out, d, d.x + ox, d.y + oy, *a);
         }
         // A room's `#+ room_front` boxes: the room again over the bodies,
         // cut to each box.
-        if let (Some(l), Some(st)) = (s.level, stage) {
+        if let (Some(l), Some(st), false) = (s.level, stage, art.rules.depth.view) {
             let [lw, lh] = own(l);
             for &[x, y, w, h] in &st.front {
                 let mut d = ArtDraw::new(Src::Stage(l), ox * u, oy * u, lw * u, lh * u);

@@ -1,0 +1,14 @@
+format = "gp-line-layer 1"
+name = "haze"
+art = "art/haze.png"
+room = "start"
+
+[[key]]
+row = 40
+src = 0
+scale = 1024
+
+[[key]]
+row = 48
+src = 128
+scale = 2048

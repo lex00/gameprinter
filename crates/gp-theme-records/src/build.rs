@@ -100,6 +100,11 @@ pub struct Plan {
     /// pose of its version 2 actors (GitHub issue 296). Empty: none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub data: String,
+    /// The theme's view (`THEME-src/views/NAME.toml`, crate::place): with
+    /// one, the theme is on the new format and is drawn by place (GitHub
+    /// issue 297). Empty: none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub view: String,
 }
 
 impl Plan {
@@ -178,6 +183,10 @@ pub struct Records<'a> {
     /// The game's data layer the plan names, for the version 2 actors'
     /// `pic` lines (the plan's `poses NAME` entries).
     pub data: Option<&'a crate::data::Data>,
+    /// The view the plan names, and the theme's per-line layers: their
+    /// lines come last in art.txt, after the rooms' pieces.
+    pub view: Option<&'a crate::place::View>,
+    pub layers: &'a [crate::line_layer::LineLayer],
 }
 
 const THEME: &str = "theme";
@@ -405,6 +414,33 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
                 None => tail.extend(lines),
             }
         }
+        // The new format's own lines, last: the view, each room's
+        // pieces, the per-line layers.
+        let has_pieces = r.rooms.iter().any(|x| !x.pieces.is_empty());
+        if let Some(v) = r.view {
+            tail.extend(crate::data::view_lines(v));
+        } else if has_pieces || !r.layers.is_empty() {
+            problems.push(
+                "the theme has pieces or per-line layers, and its build plan names no view (`view` in [build])"
+                    .to_owned(),
+            );
+        }
+        if has_pieces {
+            match r.data {
+                Some(d) => {
+                    let (lines, bad) = crate::data::piece_lines(r.rooms, d);
+                    tail.extend(lines);
+                    problems.extend(bad);
+                }
+                None => problems.push(
+                    "the theme's rooms have pieces, and its build plan names no data layer (`data` in [build])"
+                        .to_owned(),
+                ),
+            }
+        }
+        let (lines, bad) = crate::data::layer_lines(r.layers, r.data);
+        tail.extend(lines);
+        problems.extend(bad);
         if !problems.is_empty() {
             return Err(problems);
         }
@@ -981,6 +1017,8 @@ mod tests {
                     rooms: &[],
                     behaviours: &[],
                     data,
+                    view: None,
+                    layers: &[],
                 },
             )
         };
@@ -1050,6 +1088,8 @@ stage_piece door pieces/door.png 64 64
                 rooms: r,
                 behaviours: &[],
                 data: None,
+                view: None,
+                layers: &[],
             },
         )
         .unwrap()
@@ -1289,6 +1329,8 @@ fit model nothing-known
             rooms: &rooms,
             behaviours: &[],
             data: None,
+            view: None,
+            layers: &[],
         };
         assert_eq!(assemble(Stream::Art, &r), Ok(None));
     }
@@ -1310,6 +1352,8 @@ fit model nothing-known
                 rooms: &[],
                 behaviours: &[],
                 data: None,
+                view: None,
+                layers: &[],
             },
         )
         .unwrap_err();
@@ -1391,6 +1435,8 @@ fit model nothing-known
                 rooms: &rooms,
                 behaviours: &bs,
                 data: None,
+                view: None,
+                layers: &[],
             },
         )
         .unwrap()
@@ -1407,6 +1453,8 @@ fit model nothing-known
                 rooms: &rooms,
                 behaviours: &moved,
                 data: None,
+                view: None,
+                layers: &[],
             },
         )
         .unwrap()

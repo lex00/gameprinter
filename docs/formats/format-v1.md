@@ -86,7 +86,7 @@ src = 1024
 scale = 1024
 ```
 
-`row` is the screen line, `src` the picture's row in sixteenths of a pixel, `scale` the width of a picture pixel in 1024ths of a game pixel, and `shift` the picture's middle from the screen's in sixteenths of a game pixel. The lines between two keys take their numbers in proportion. It stands on a lane like a piece.
+`row` is the screen line, `src` the picture's row in sixteenths of a pixel, `scale` the width of a picture pixel in 1024ths of a game pixel, and `shift` the picture's middle from the screen's in sixteenths of a game pixel. The lines between two keys take their numbers in proportion. It stands on a lane like a piece. `room` names the room it is in; left out, it is in every room.
 
 ## The data layer
 
@@ -116,6 +116,28 @@ A gp from before format v1 reads `gp-actor 1` and `gp-room 1` only. It refuses a
 
 This gp reads both versions. A version 1 record stays version 1 when it is written again, until it holds a version 2 field.
 
-## Not drawn yet
+## How it is drawn
 
-The records are read, written, checked and built into `pic` lines. No painter draws by a view, by a piece's place, with a transform or a per-line layer yet: that is the painters' issue (297). Until then `gp theme build` refuses a pose whose transform is not the identity, and names it.
+`gp theme build` writes the records into art.txt as lines both painters read: the page's and the tools'. The build plan names the view (`view = "NAME"` in `[build]`, the file `views/NAME.toml`). A theme with pieces or per-line layers and no view is refused.
+
+| Line | Says |
+|---|---|
+| `#+ view flat` | The theme is drawn by place |
+| `#+ lane N OX OY AX AY UX UY more\|less` | Lane N: its origin on the screen, a step along it, a step up, and which end is nearer |
+| `#+ place PICTURE LANE DISTANCE HEIGHT` | Where the body showing this picture of the game's is. Each is a number, or `x` or `y`: the body's own place |
+| `#+ piece SCREEN NAME ART W H X Y LANE DISTANCE over\|under [a b c d e f]` | A room's piece on the screen the data layer gives its room. Lane `-` is behind every lane |
+| `#+ line_layer SCREEN NAME ART LANE DISTANCE` | A per-line layer; screen `-` is every screen |
+| `#+ line_key NAME ROW SRC SCALE SHIFT` | One key of it |
+| `#+ transform PICTURE a b c d e f` | The transform of the pose showing this picture |
+
+A place reads the body's `x` and `y` today. A place that reads another field is refused by name.
+
+Depth. The frame holds the placed bodies, the pieces and the layers in paint order, farthest first. An actor is on its side of each piece by their places, whichever the game lists first. A body with no place is drawn after, as before.
+
+The cut rules. A theme with a view reads no `#+ room_front` and no `mask_sprite` or `mask_edge`: the lines are read and not used. Depth is by place alone.
+
+A transform. A draw with one is turned about the middle of its box. With the identity, or none, a draw is painted by the same steps as before, so its pixels are the same.
+
+A per-line layer. "The same" in the two painters means this: each line draws the same row of the picture over the same rows and columns of the screen, to within one image pixel. The page smooths a strip as it smooths every picture. The tools' painter takes the nearest pixel. Their pixels inside a strip are not held equal.
+
+An older gp passes over each of these lines and draws the theme's `pic` lines in the game's order.

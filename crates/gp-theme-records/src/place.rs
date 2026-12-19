@@ -78,16 +78,10 @@ impl Place {
     }
 }
 
-/// A place in the game's terms on one frame.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct At {
-    pub lane: i64,
-    pub distance: i64,
-    pub height: i64,
-}
+pub use gp_present::place::At;
 
-/// One part in [`Transform::ONE`] of a transform's first four numbers.
-pub const TRANSFORM_ONE: i64 = 1024;
+/// One part in this many of a transform's first four numbers.
+pub const TRANSFORM_ONE: i64 = gp_present::place::ONE;
 
 /// A 2x3 matrix on a draw, `[a, b, c, d, e, f]`: a point `(x, y)` from
 /// the middle of the draw's box goes to `(a x + c y + e, b x + d y + f)`.
@@ -226,35 +220,23 @@ pub fn write(src: &Path, v: &View) -> Result<PathBuf, String> {
 }
 
 impl View {
-    /// A lane by its number, with its rank from the back.
-    fn lane(&self, n: i64) -> Result<(usize, &Lane), String> {
+    /// Its lanes as a runtime draws by them.
+    pub fn lanes(&self) -> Vec<gp_present::place::Lane> {
         self.lanes
             .iter()
-            .enumerate()
-            .find(|(_, l)| l.lane == n)
-            .ok_or_else(|| format!("view {}: it has no lane {n}", self.name))
+            .map(|l| gp_present::place::Lane {
+                lane: l.lane,
+                origin: l.origin,
+                along: l.along,
+                up: l.up,
+                nearer_less: l.nearer == Nearer::Less,
+            })
+            .collect()
     }
 
     /// Where a place is on the screen, in game pixels.
     pub fn screen(&self, at: At) -> Result<[i64; 2], String> {
-        let (_, l) = self.lane(at.lane)?;
-        Ok([
-            l.origin[0] + at.distance * l.along[0] + at.height * l.up[0],
-            l.origin[1] + at.distance * l.along[1] + at.height * l.up[1],
-        ])
-    }
-
-    /// What a place sorts by: its lane's rank from the back, then how
-    /// near it is along the lane. A larger key is in front.
-    fn key(&self, lane: i64, distance: i64) -> Result<(usize, i64), String> {
-        let (rank, l) = self.lane(lane)?;
-        Ok((
-            rank,
-            match l.nearer {
-                Nearer::More => distance,
-                Nearer::Less => -distance,
-            },
-        ))
+        gp_present::place::screen(&self.lanes(), at).map_err(|e| format!("view {}: {e}", self.name))
     }
 }
 
@@ -277,31 +259,18 @@ pub struct Thing {
 /// and an actor at one place fall to the piece's tie rule; two actors (or
 /// two pieces) at one place keep the order they came in.
 pub fn order(view: &View, things: &[Thing]) -> Result<Vec<String>, String> {
-    let mut keyed = Vec::with_capacity(things.len());
-    for (i, t) in things.iter().enumerate() {
-        let (rank, near) = match t.lane {
-            None => (0, i64::MIN),
-            Some(l) => {
-                let (r, n) = view
-                    .key(l, t.distance)
-                    .map_err(|e| format!("{}: {e}", t.name))?;
-                (r + 1, n)
-            }
-        };
-        // At one place: pieces actors stand in front of, then actors, then
-        // pieces that cover them.
-        let tie = match (t.piece, t.over_actors) {
-            (true, false) => 0,
-            (false, _) => 1,
-            (true, true) => 2,
-        };
-        keyed.push((rank, near, tie, i));
-    }
-    keyed.sort();
-    Ok(keyed
-        .into_iter()
-        .map(|(_, _, _, i)| things[i].name.clone())
-        .collect())
+    let plain: Vec<gp_present::place::Thing> = things
+        .iter()
+        .map(|t| gp_present::place::Thing {
+            piece: t.piece,
+            lane: t.lane,
+            distance: t.distance,
+            over_actors: t.over_actors,
+        })
+        .collect();
+    let by = gp_present::place::order(&view.lanes(), &plain)
+        .map_err(|e| format!("view {}: {e}", view.name))?;
+    Ok(by.into_iter().map(|i| things[i].name.clone()).collect())
 }
 
 #[cfg(test)]

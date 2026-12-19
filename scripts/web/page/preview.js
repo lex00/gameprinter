@@ -104,6 +104,7 @@ import { ModuleHost } from "./module-host.js";
 import { artFiles, readArt, readPieces, roomAgainAfter } from "./theme-files.js";
 import { alignTurn, firstSends } from "./board-boot.js";
 import { seekDraw } from "./seek-draw.js";
+import { paintPicture } from "./art-depth.js";
 
 const t = (window.__gp = { marks: {}, hashes: [], results: null, error: null });
 // In control mode each step of the load is told to the page around the
@@ -2272,7 +2273,8 @@ async function main() {
     ctx.fillStyle = `rgb(${a.clear.join(",")})`;
     ctx.fillRect(0, 0, W, H);
     const u = k / 16;
-    for (const [src, x, y, w, h, fx, fy, alpha, cut, clip] of a.draws) {
+    for (const d of a.draws) {
+      const [src, x, y, w, h, , , alpha, , clip] = d;
       ctx.globalAlpha = alpha / 255;
       if (src[0] === "fill" || src[0] === "backdrop") {
         ctx.fillStyle = src[0] === "fill" ? `rgb(${src[1].join(",")})` : gradient(ctx, a.backdrop.slice(0, 2), a.backdrop[2] * u, a.backdrop[3] * u);
@@ -2314,24 +2316,10 @@ async function main() {
       }
       // The build's own pictures stay sharp; art is smoothed.
       ctx.imageSmoothingEnabled = src[0] === "art";
-      ctx.save();
-      if (clip) {
-        ctx.beginPath();
-        ctx.rect(clip[0] * u, clip[1] * u, clip[2] * u, clip[3] * u);
-        ctx.clip();
-      }
-      ctx.translate(x * u, y * u);
-      // The cuts are on the screen, before any flip.
-      if (cut.length) {
-        ctx.beginPath();
-        ctx.rect(0, 0, w * u, h * u);
-        for (const [cx0, cy0, cw, ch] of cut) ctx.rect(cx0 * k, cy0 * k, cw * k, ch * k);
-        ctx.clip("evenodd");
-      }
-      ctx.translate(fx ? w * u : 0, fy ? h * u : 0);
-      ctx.scale(fx ? -1 : 1, fy ? -1 : 1);
-      ctx.drawImage(less && src[0] === "art" ? small(img, Math.round(w * u), Math.round(h * u)) : img, 0, 0, w * u, h * u);
-      ctx.restore();
+      // The picture in its box, cut, flipped, and for a theme on the new
+      // format turned by its transform or drawn line by line
+      // (art-depth.js).
+      paintPicture(ctx, img, d, k, (i) => (less && src[0] === "art" ? small(i, Math.round(w * u), Math.round(h * u)) : i));
     }
     ctx.globalAlpha = 1;
   };
