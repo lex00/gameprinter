@@ -116,7 +116,6 @@ fn game_dir(game: &str, games: Option<&Path>) -> Result<PathBuf> {
         .with_context(|| format!("no game {game} in {}", checkout.display()))
 }
 
-
 /// An input frame as one number: the buttons, and the reset in bit 32.
 pub(crate) fn key(buttons: u32, reset: bool) -> u64 {
     u64::from(buttons) | (u64::from(reset) << 32)

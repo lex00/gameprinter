@@ -3267,7 +3267,11 @@ mod tests {
         let reports = games.path().join("hop/reports");
         std::fs::create_dir_all(&reports).unwrap();
         let file = reports.join("001.toml");
-        std::fs::write(&file, "row = \"report-frog\"\nstate = \"open\"\nwords = \"cut off\"\n").unwrap();
+        std::fs::write(
+            &file,
+            "row = \"report-frog\"\nstate = \"open\"\nwords = \"cut off\"\n",
+        )
+        .unwrap();
         let state = || {
             let t = std::fs::read_to_string(&file).unwrap();
             toml::from_str::<toml::Value>(&t).unwrap()["state"]

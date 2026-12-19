@@ -134,7 +134,11 @@ pub(crate) const REACH: &[Reach] = &[
     r("oracle check", Repo, "justfile"),
     r("oracle board", Games, "games:justfile"),
     r("progress", Ladder, "crates/gp-cli/src/next.rs"),
-    r("assets proposal list", Gp, "crates/gp-mcp/src/sprite_proposal.rs"),
+    r(
+        "assets proposal list",
+        Gp,
+        "crates/gp-mcp/src/sprite_proposal.rs",
+    ),
     r(
         "assets proposal accept",
         Mcp,
@@ -741,7 +745,8 @@ pub(crate) const KEPT: &[(&str, &str)] = &[
 /// or the loop's guide (both on the tests' PERSON list) tells the person
 /// to type it, though its row says the guide alone.
 #[cfg(test)]
-const PERSON_GUIDE: &str = "a person's guide (the site's improve page, docs/loop.md) tells them to type it";
+const PERSON_GUIDE: &str =
+    "a person's guide (the site's improve page, docs/loop.md) tells them to type it";
 /// Why a command fixed under issue 276 is kept.
 #[cfg(test)]
 const FIXED_IN_276: &str = "issue 276 fixed it";
@@ -1142,9 +1147,7 @@ mod tests {
                     wrong.push(format!("{c}: a {:?} row can't be {}", r.by, r.at));
                 }
             }
-            let called = rows
-                .iter()
-                .any(|r| !matches!(r.by, By::Doc | By::Skill));
+            let called = rows.iter().any(|r| !matches!(r.by, By::Doc | By::Skill));
             let kept = KEPT.iter().any(|(k, _)| *k == c);
             if !called && !kept {
                 wrong.push(format!(
