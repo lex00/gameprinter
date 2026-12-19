@@ -2,6 +2,10 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.23
+
+`gp bench clips` runs on Moss Hop, the test game, in about a minute and a half, so the bench needs no ported game. Moss Hop has a clip corpus of eight clips (`games/mosshop/corpus/`), and a bench file can lay a corpus over its template with `[bench] corpus`. Two faults that stopped it are fixed: the bench's copy of a template gets the `package.toml` the corpus tools read, and `gp corpus reduce` counts a model with no stage counter as one stage. A slow test runs the bench both ways and holds that the same mutants are caught with and without stopping at the first worse clip.
+
 ## gp 0.1.22
 
 This release clears the ground before a port and its theme are rebuilt: the faults an audit found in paying, writing and publishing, the words that were no longer true, and one file for every ladder.
