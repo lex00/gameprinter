@@ -2300,6 +2300,25 @@ pub fn approve(f: &Folders, id: &str, candidate: Option<&str>, write: bool) -> R
         references: made.references.clone(),
         nudge: c.nudge,
     });
+    // A picture a person made by hand after the call says so on the
+    // record: the call above is the candidate's it came from, and this is
+    // the step that made the picture approved (GitHub issue 298). A
+    // call's own candidate has none.
+    new.hand = gp_theme_records::picture::HandStep::of_origin(&c.origin)
+        .map(|step| gp_theme_records::picture::Hand {
+            step,
+            sha256: c.sha256.clone(),
+            from: if made.sha256 == c.sha256 {
+                String::new()
+            } else {
+                made.sha256.clone()
+            },
+            at_ms: c.made_ms,
+            by: gp_theme_records::verdict::OWNER.to_owned(),
+            note: String::new(),
+        })
+        .into_iter()
+        .collect();
     new.approved = Some(element::Approved {
         at_ms: now_ms(),
         gp: gp_mcp::pose::GP_VERSION.to_owned(),
@@ -4769,6 +4788,15 @@ pub mod tests {
         assert_eq!(kept.layers, first.layers);
         assert_eq!(kept.result, element::sha_of(&ed));
         assert!(element::problems(&r).is_empty());
+        // The record says the hand step after that call (GitHub issue
+        // 298): edited, from the call's picture to this one.
+        assert_eq!(r.hand.len(), 1);
+        assert_eq!(r.hand[0].step, gp_theme_records::picture::HandStep::Edited);
+        assert_eq!(r.hand[0].sha256, element::sha_of(&ed));
+        assert_eq!(r.hand[0].from, first.sha256);
+        // A call's own candidate approved after it has none.
+        approve(&f, "barrel", Some(&first.sha256), true).unwrap();
+        assert!(element::read(&f.src, "barrel").unwrap().hand.is_empty());
     }
 
     /// GitHub issue 276: what survives means here. APPROVE builds the

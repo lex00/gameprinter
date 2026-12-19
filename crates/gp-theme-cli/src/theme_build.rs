@@ -150,6 +150,18 @@ pub(crate) fn load(src: &Path) -> Result<Loaded> {
     if let Some(b) = bad.first() {
         bail!("{b}");
     }
+    // A version 2 actor's names of the board's are its body's in the data
+    // layer (GitHub issue 298): with them it makes the lines it made.
+    let (actors, resolved) = match &data {
+        Some(d) => {
+            let mut actors = actors;
+            gp_theme_records::data::join(&mut actors, d);
+            let mut resolved = actors.clone();
+            actor::resolve(&mut resolved, src);
+            (actors, resolved)
+        }
+        None => (actors, resolved),
+    };
     Ok(Loaded {
         settings,
         actors,

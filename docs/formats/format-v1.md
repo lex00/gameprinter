@@ -110,6 +110,19 @@ screen = "main"
 
 The same actors build on another set with no change to their records (`crates/gp-cli/tests/format_v1_mosshop.rs`). Moss Hop's own data layer is `templates/mosshop/data/mosshop.toml`.
 
+A body may also hold the board's names a version 1 actor held: `sprites`, `shares`, and for each of the actor's figures (`[[body.figure]]`, by the figure's name) its `anchors` and the sprites each input looks for (`[[body.figure.input]]` with `build` or `builds`). `gp theme build` gives a version 2 actor its body's names back before it makes the actor's lines, so they are the lines it made at version 1.
+
+## Moving a theme
+
+`gp theme migrate GAME THEME --data SET` moves what is structured to format v1. Without `--write` it lists and writes nothing.
+
+- Pictures and recipes: each pose's and element's record is the one picture record (the command's first step, as before).
+- Verdicts: the stores from before the verdict type go to `THEME-src/verdicts.jsonl` (`gp theme verdict migrate`).
+- Actors: each version 1 actor becomes a version 2 actor. Its body is its own name. The board's names it held go to that body in `GAME/data/SET.toml`. Its identity, pictures, depth, figures, frames and slots stay on it.
+- Not moved: every block of copied lines (`[[art]]`, `[[made_from]]`, `[[frame_checks]]`) of an actor or a room. Each is listed with its record and its line count. Nothing of it is written: the moved actor has none, and a room's record is left as it is. The rooms and the actors' pictures are written anew as pieces and poses.
+
+With `--write` a moved actor's file no longer has its blocks. They stay in git's history only.
+
 ## What an older gp does
 
 A gp from before format v1 reads `gp-actor 1` and `gp-room 1` only. It refuses a version 2 actor or room by name ("a version this gp does not read ... a newer gp wrote it") and never reads it as something else. It does not know the kinds `gp-view`, `gp-line-layer` and `gp-data`, and reads none of their files. It refuses a `theme.toml` whose `[build]` has `data`, since it knows no such field.

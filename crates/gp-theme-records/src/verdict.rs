@@ -150,6 +150,11 @@ pub struct Verdict {
     /// The candidate's round, for a candidate of a pose or an element.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round: Option<u32>,
+    /// Fields a gp that does not know them keeps and writes back, and
+    /// does not refuse (GitHub issue 298): `shown`, what the judge was
+    /// shown, is one.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub optional: serde_json::Map<String, Value>,
 }
 
 /// The person, as a verdict's judge.
@@ -214,6 +219,7 @@ impl Verdict {
             at: day_of_ms(at_ms),
             at_ms,
             round: None,
+            optional: serde_json::Map::new(),
         }
     }
 
@@ -809,5 +815,25 @@ mod tests {
     fn days_are_utc_dates() {
         assert_eq!(day_of_ms(0), "1970-01-01");
         assert_eq!(day_of_ms(951_782_400_000), "2000-02-29");
+    }
+
+    /// GitHub issue 298: a verdict keeps fields it does not know under
+    /// `optional`, and still refuses one outside it.
+    #[test]
+    fn a_verdict_keeps_optional_fields_and_refuses_others() {
+        let mut v = Verdict::new("pose/A01", &"a".repeat(64), Kind::Approve, "", OWNER, 5);
+        let plain = line(&v).unwrap();
+        assert!(!plain.contains("optional"), "{plain}");
+        v.optional.insert(
+            "shown".into(),
+            serde_json::json!({"with": ["hall"], "scale": 4}),
+        );
+        let l = line(&v).unwrap();
+        let back = parse(&l).unwrap();
+        assert_eq!(back, [v.clone()]);
+        assert_eq!(back[0].optional["shown"]["scale"], 4);
+        assert_eq!(line(&back[0]).unwrap(), l);
+        let bad = plain.replacen('{', "{\"shown\":1,", 1);
+        assert!(parse(&bad).unwrap_err().contains("shown"), "{bad}");
     }
 }

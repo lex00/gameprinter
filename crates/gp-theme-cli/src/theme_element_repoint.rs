@@ -543,6 +543,8 @@ mod tests {
             shown_with: Vec::new(),
             kept: None,
             turned_down: Vec::new(),
+            hand: Vec::new(),
+            optional: Default::default(),
         }
     }
 

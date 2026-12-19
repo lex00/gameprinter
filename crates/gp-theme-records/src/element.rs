@@ -76,6 +76,14 @@ pub struct Record {
     /// it names no longer wait for a verdict.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turned_down: Vec<crate::pose::TurnedDown>,
+    /// What a person did to the picture by hand after the call that made
+    /// it (crate::picture::Hand; GitHub issue 298).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hand: Vec<crate::picture::Hand>,
+    /// Fields a gp that does not know them keeps and does not refuse
+    /// (crate::picture::Picture::optional).
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub optional: serde_json::Map<String, serde_json::Value>,
 }
 
 /// A picture an output is shown with when a person judges it
@@ -2123,6 +2131,8 @@ fn samples() -> Vec<Record> {
             shown_with: Vec::new(),
             kept: None,
             turned_down: Vec::new(),
+            hand: Vec::new(),
+            optional: Default::default(),
         },
         Record {
             id: "sign".into(),
@@ -2224,6 +2234,8 @@ fn samples() -> Vec<Record> {
             shown_with: Vec::new(),
             kept: None,
             turned_down: Vec::new(),
+            hand: Vec::new(),
+            optional: Default::default(),
         },
         Record {
             id: "floor".into(),
@@ -2303,6 +2315,8 @@ fn samples() -> Vec<Record> {
             shown_with: Vec::new(),
             kept: None,
             turned_down: Vec::new(),
+            hand: Vec::new(),
+            optional: Default::default(),
         },
         Record {
             id: "door".into(),
@@ -2351,6 +2365,8 @@ fn samples() -> Vec<Record> {
             shown_with: Vec::new(),
             kept: None,
             turned_down: Vec::new(),
+            hand: Vec::new(),
+            optional: Default::default(),
         },
     ]
 }

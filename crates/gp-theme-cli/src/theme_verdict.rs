@@ -275,7 +275,7 @@ pub(crate) fn from_old_stores(src: &Path, run: &Path) -> (Vec<Verdict>, Vec<Stri
     (found, unread)
 }
 
-fn migrate(src: &Path, run: &Path, write: bool) -> Result<Outcome> {
+pub(crate) fn migrate(src: &Path, run: &Path, write: bool) -> Result<Outcome> {
     let have = verdict::read(src).map_err(anyhow::Error::msg)?;
     let (found, unread) = from_old_stores(src, run);
     let add = verdict::missing(&have, found);

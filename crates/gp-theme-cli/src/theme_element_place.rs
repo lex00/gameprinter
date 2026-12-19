@@ -449,6 +449,8 @@ mod tests {
             approved: None,
             kept: None,
             turned_down: Vec::new(),
+            hand: Vec::new(),
+            optional: Default::default(),
         };
         assert_eq!(element::problems(&r), Vec::<String>::new());
         element::write(&f.src, &r).unwrap();

@@ -2019,6 +2019,8 @@ fn adopted_record(f: &Folders, inv: &Inventory, a: &Adoption) -> Result<Record> 
         shown_with: Vec::new(),
         kept: None,
         turned_down: Vec::new(),
+        hand: Vec::new(),
+        optional: Default::default(),
     };
     let wrong = element::problems(&r);
     if !wrong.is_empty() {
@@ -3147,6 +3149,8 @@ fn new(
             .collect::<Result<_>>()?,
         kept: None,
         turned_down: Vec::new(),
+        hand: Vec::new(),
+        optional: Default::default(),
     };
     let wrong = element::problems(&r);
     if !wrong.is_empty() {
@@ -3941,6 +3945,8 @@ mod tests {
             shown_with: Vec::new(),
             kept: None,
             turned_down: Vec::new(),
+            hand: Vec::new(),
+            optional: Default::default(),
         };
         let door = Record {
             id: "door".into(),
@@ -3966,6 +3972,8 @@ mod tests {
             shown_with: Vec::new(),
             kept: None,
             turned_down: Vec::new(),
+            hand: Vec::new(),
+            optional: Default::default(),
         };
         let adopted = |name: &str, n: u32| Record {
             id: name.to_owned(),
@@ -3985,6 +3993,8 @@ mod tests {
             shown_with: Vec::new(),
             kept: None,
             turned_down: Vec::new(),
+            hand: Vec::new(),
+            optional: Default::default(),
         };
         for r in [lamp, door, adopted("wall", 3), adopted("rug", 4)] {
             assert_eq!(element::problems(&r), Vec::<String>::new());
@@ -5416,6 +5426,8 @@ mod tests {
             shown_with: Vec::new(),
             kept: None,
             turned_down: Vec::new(),
+            hand: Vec::new(),
+            optional: Default::default(),
         }
     }
 

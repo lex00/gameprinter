@@ -87,6 +87,65 @@ pub struct Picture {
     pub turned_down: Vec<TurnedDown>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unapproved: Option<TakenOff>,
+    /// What a person did to the picture by hand after the call that made
+    /// it, oldest first (GitHub issue 298). With one, the picture is not
+    /// what its source's call made: the call's facts stay as they were,
+    /// and the last step's hash is the picture's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hand: Vec<Hand>,
+    /// Fields a gp that does not know them keeps and writes back, and
+    /// does not refuse (GitHub issue 298). A fact a record may lack goes
+    /// here first, so a gp one release older still reads the record.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub optional: Map<String, Value>,
+}
+
+/// A step a person took on a picture by hand, after its call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hand {
+    pub step: HandStep,
+    /// The picture after the step, by its hash.
+    pub sha256: String,
+    /// The picture before it, by its hash; none for one with no picture
+    /// before (an upload of the first).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
+    /// When, in ms since the epoch.
+    pub at_ms: u64,
+    /// Who: `owner` or `agent`.
+    pub by: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// What a hand step was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandStep {
+    /// A region of the picture changed in an editor.
+    Edited,
+    /// A file put in its place.
+    Uploaded,
+    /// Its pixels moved to the game's grid or palette.
+    Snapped,
+    /// Moved and scaled in its box.
+    Nudged,
+}
+
+impl HandStep {
+    /// The step a candidate's origin names (`edited`, `uploaded`,
+    /// `snapped`, `nudge`); none for a call's candidate, whose origin is
+    /// empty, or an origin this gp does not know.
+    pub fn of_origin(origin: &str) -> Option<HandStep> {
+        match origin {
+            "edited" => Some(HandStep::Edited),
+            "uploaded" => Some(HandStep::Uploaded),
+            "snapped" => Some(HandStep::Snapped),
+            "nudge" => Some(HandStep::Nudged),
+            _ => None,
+        }
+    }
 }
 
 /// Where a picture's pixels came from.
@@ -615,7 +674,15 @@ impl Picture {
             }),
             turned_down: r.turned_down.clone(),
             unapproved: None,
+            hand: r.hand.clone(),
+            optional: r.optional.clone(),
         }
+    }
+
+    /// The last step a person took on it by hand: with one, its pixels
+    /// are not what its source's call made.
+    pub fn by_hand(&self) -> Option<&Hand> {
+        self.hand.last()
     }
 
     /// The element's view of it, or why it is not an element's: a pose's
@@ -676,6 +743,8 @@ impl Picture {
                 why: k.why.clone(),
             }),
             turned_down: self.turned_down.clone(),
+            hand: self.hand.clone(),
+            optional: self.optional.clone(),
         })
     }
 }
@@ -726,13 +795,19 @@ pub fn read_pose(text: &str) -> Result<Option<Record>, String> {
 /// as it was (`was`, its text, if any): the picture record, or the
 /// version 1 pose where two copies of a fact in `r` disagree.
 pub fn pose_text(r: &Record, was: Option<&str>) -> Result<String, String> {
-    let draws = was
+    // What the pose's view does not hold stays as the file had it: its
+    // cell, its hand steps and its optional fields.
+    let had = was
         .and_then(|t| record_format::toml_table(Kind::Pose, t).ok())
         .filter(|(n, _)| *n >= 2)
         .and_then(|(_, t)| t.try_into::<Picture>().ok())
-        .and_then(|p| p.draws);
-    match Picture::from_pose(r, draws) {
-        Ok(p) => record_format::toml_text(Kind::Pose, &p),
+        .unwrap_or_default();
+    match Picture::from_pose(r, had.draws) {
+        Ok(mut p) => {
+            p.hand = had.hand;
+            p.optional = had.optional;
+            record_format::toml_text(Kind::Pose, &p)
+        }
         Err(_) => record_format::toml_text_of(Kind::Pose, 1, r),
     }
 }
@@ -741,6 +816,26 @@ pub fn pose_text(r: &Record, was: Option<&str>) -> Result<String, String> {
 /// is in (`gp-pose 2` or `gp-element 2`).
 pub fn text(kind: Kind, p: &Picture) -> Result<String, String> {
     record_format::toml_text(kind, p)
+}
+
+/// A picture record's text with one more hand step, for a pose's file or
+/// an element's (`kind`). The step's `from` is the picture before it: the
+/// last hand step's, when the caller gives none.
+pub fn with_hand(kind: Kind, text: &str, mut step: Hand) -> Result<String, String> {
+    let (n, t) = record_format::toml_table(kind, text)?;
+    if n < 2 {
+        return Err("a version 1 record has no hand steps: migrate it first".to_owned());
+    }
+    let mut p: Picture = t
+        .try_into()
+        .map_err(|e| e.to_string().trim_end().to_owned())?;
+    if step.from.is_empty()
+        && let Some(last) = p.hand.last()
+    {
+        step.from.clone_from(&last.sha256);
+    }
+    p.hand.push(step);
+    record_format::toml_text(kind, &p)
 }
 
 /// A pose's version 1 record text rewritten as the picture record, with
@@ -929,5 +1024,64 @@ mod tests {
         let two = migrate_pose_text(&one, None).unwrap().unwrap();
         assert!(two.starts_with("format = \"gp-pose 2\"\n"));
         assert_eq!(migrate_pose_text(&two, None).unwrap(), None);
+    }
+
+    /// GitHub issue 298: a record says a hand step after its call, and
+    /// keeps fields it does not know under `[optional]`, through a read
+    /// and a write of the pose's view and of the element's.
+    #[test]
+    fn a_record_says_a_hand_step_and_keeps_optional_fields() {
+        let hand = |step, sha: &str| Hand {
+            step,
+            sha256: sha.repeat(64),
+            from: String::new(),
+            at_ms: 7,
+            by: "owner".into(),
+            note: String::new(),
+        };
+        // An element's record: an edit, then a snap.
+        let elem = "format = \"gp-element 2\"\nid = \"keg\"\n\n[source]\nkind = \"adopted\"\n\
+                    why = \"hand\"\n\n[optional]\nshown = \"in the hall\"\nweight = 3\n";
+        let one = with_hand(Kind::Element, elem, hand(HandStep::Edited, "a")).unwrap();
+        let two = with_hand(Kind::Element, &one, hand(HandStep::Snapped, "b")).unwrap();
+        let r = element::from_text(&two).unwrap();
+        assert_eq!(r.hand.len(), 2);
+        assert_eq!(r.hand[0].step, HandStep::Edited);
+        // The snap's `from` is the edit's picture.
+        assert_eq!(r.hand[1].from, "a".repeat(64));
+        assert_eq!(r.optional["shown"], "in the hall");
+        assert_eq!(r.optional["weight"], 3);
+        // Written through the element's view, both are still there.
+        let again = element::to_text(&r).unwrap();
+        assert_eq!(again, two);
+        assert!(again.contains("[[hand]]\nstep = \"edited\""), "{again}");
+        let p = Picture::from_element(&r);
+        assert_eq!(p.by_hand().unwrap().step, HandStep::Snapped);
+
+        // A pose's record: its hand step and optional fields stay when
+        // the pose's view writes it again.
+        let r = approved_pose();
+        let text = pose_text(&r, None).unwrap();
+        let text = format!("{text}\n[optional]\nshown = true\n");
+        let text = with_hand(Kind::Pose, &text, hand(HandStep::Uploaded, "c")).unwrap();
+        let back = read_pose(&text).unwrap().unwrap();
+        let written = pose_text(&back, Some(&text)).unwrap();
+        assert_eq!(written, text);
+        let p = read_pose_text(&written).unwrap();
+        assert_eq!(p.hand[0].step, HandStep::Uploaded);
+        assert_eq!(p.optional["shown"], true);
+
+        // A step this gp does not know is refused by name; a field it
+        // does not know outside `[optional]` still is.
+        let bad = one.replace("\"edited\"", "\"painted\"");
+        assert!(element::from_text(&bad).unwrap_err().contains("painted"));
+        let bad = elem.replace("[optional]\nshown", "shown_again = 1\n\n[optional]\nshown");
+        assert!(
+            element::from_text(&bad)
+                .unwrap_err()
+                .contains("shown_again")
+        );
+        // A version 1 record has none.
+        assert!(with_hand(Kind::Pose, "cell = \"A01\"\n", hand(HandStep::Edited, "a")).is_err());
     }
 }

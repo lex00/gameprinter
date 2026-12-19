@@ -2,6 +2,18 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.27
+
+`gp theme migrate` moves a theme's structured records to format v1.
+
+The move. `gp theme migrate GAME THEME --data SET` takes each version 1 actor to version 2 and puts the board's names it held in its body of the game's data layer. The verdicts go to their one store in the same run. A dry run is the default.
+
+What is left. Every block of copied lines of an actor or a room is listed as not moved, with its record and line count. Nothing of it is written.
+
+The build. `gp theme build` gives a version 2 actor its body's names back, so the lines made from the actor's data are what they were.
+
+Records. A picture record says a hand step after its call (`[[hand]]`: edited, uploaded, snapped or nudged), and approving an element's hand-made candidate writes it. A picture and a verdict keep fields they do not know under `optional`. A gp before 0.1.27 refuses a record that has either.
+
 ## gp 0.1.26
 
 Both painters draw format v1: the page's and the tools'.

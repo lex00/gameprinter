@@ -9028,6 +9028,8 @@ pub(crate) mod tests {
             shown_with: Vec::new(),
             kept: None,
             turned_down: Vec::new(),
+            hand: Vec::new(),
+            optional: Default::default(),
         };
         let part = element::sha_of(b"sprite-baker-03");
         for r in [

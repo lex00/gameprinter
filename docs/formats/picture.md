@@ -17,6 +17,8 @@ In this order:
 | `[[step]]`, `[[output]]`, `[[shown_with]]`, `[fit]` | An element's steps, files, what an output is shown with and its fit rule, as in [element records](element.md) |
 | `[approved]` | `at_ms`, and `picture` (a pose's approved picture by its sha256) or each `[[approved.output]]` by its sha256 |
 | `[kept]`, `[[turned_down]]`, `[unapproved]` | The owner's decisions: kept as it is, rounds turned down, an approval taken off |
+| `[[hand]]` | What a person did to the picture by hand after the call that made it, oldest first: `step` (`edited`, `uploaded`, `snapped` or `nudged`), `sha256` (the picture after), `from` (the picture before), `at_ms`, `by` and an optional `note`. With one, the picture is not what its source's call made. Approving an element's hand-made candidate writes it |
+| `[optional]` | Fields a gp that does not know them keeps and writes back. An unknown field anywhere else is refused |
 
 ## Each fact once
 

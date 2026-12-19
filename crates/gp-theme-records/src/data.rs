@@ -50,6 +50,40 @@ pub struct Body {
     pub name: String,
     #[serde(default, rename = "pose", skip_serializing_if = "Vec::is_empty")]
     pub poses: Vec<BodyPose>,
+    /// The board's sprites that are it, and those it draws with others:
+    /// a version 1 actor's `sprites` and `shares` ([`lift`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sprites: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<String>,
+    /// The board's names its actor's figures read, by the figure's name.
+    #[serde(default, rename = "figure", skip_serializing_if = "Vec::is_empty")]
+    pub figures: Vec<BodyFigure>,
+}
+
+/// The board's names of one figure of a body's actor.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BodyFigure {
+    /// The figure's name on the actor.
+    pub name: String,
+    /// The board's sprites it is drawn in place of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anchors: Vec<String>,
+    #[serde(default, rename = "input", skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<FigureInput>,
+}
+
+/// The board's sprites one input of a figure looks for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FigureInput {
+    /// The input's name on the figure.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub build: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub builds: Vec<String>,
 }
 
 /// A pose of a body: the board's pictures that show it.
@@ -320,6 +354,174 @@ pub fn layer_lines(
     (lines, problems)
 }
 
+/// A block of copied lines a move to version 2 leaves behind (decision
+/// 7 of the format issue 278): which record, which of its blocks, and how
+/// many lines. Nothing of it is written anywhere.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Left {
+    /// `actors/NAME` or `rooms/NAME`.
+    pub record: String,
+    /// `art`, `made_from` or `frame_checks`.
+    pub block: &'static str,
+    /// Which of the record's blocks of that kind, from 1.
+    pub index: usize,
+    pub lines: usize,
+}
+
+fn left(record: &str, blocks: [(&'static str, &[crate::build::Chunk]); 3]) -> Vec<Left> {
+    let mut out = Vec::new();
+    for (block, chunks) in blocks {
+        for (i, c) in chunks.iter().enumerate() {
+            out.push(Left {
+                record: record.to_owned(),
+                block,
+                index: i + 1,
+                lines: c.lines.lines().count(),
+            });
+        }
+    }
+    out
+}
+
+/// The copied blocks of a room, which no move takes: a room is written
+/// anew as pieces.
+pub fn left_of_room(r: &Room) -> Vec<Left> {
+    left(
+        &format!("rooms/{}", r.name),
+        [
+            ("art", &r.art),
+            ("made_from", &r.made_from),
+            ("frame_checks", &r.frame_checks),
+        ],
+    )
+}
+
+/// What moving one actor to version 2 makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lifted {
+    /// The actor in the game's terms: its body named, no name of the
+    /// board's, no copied block.
+    pub actor: Actor,
+    /// Its body for the data layer, with every name of the board's the
+    /// actor held.
+    pub body: Body,
+    /// How many names of the board's moved.
+    pub names: usize,
+    /// The copied blocks left behind.
+    pub left: Vec<Left>,
+}
+
+/// A version 1 actor moved to version 2: what is structured goes with
+/// it, the board's names to its body in the data layer, and its copied
+/// blocks nowhere. None for an actor at version 2 already.
+pub fn lift(a: &Actor) -> Option<Lifted> {
+    if a.version() >= 2 {
+        return None;
+    }
+    let mut actor = a.clone();
+    let name = a.name.clone();
+    let mut body = Body {
+        name: name.clone(),
+        sprites: std::mem::take(&mut actor.sprites),
+        shares: std::mem::take(&mut actor.shares),
+        ..Body::default()
+    };
+    let mut names = body.sprites.len() + body.shares.len();
+    for f in &mut actor.figures {
+        let mut bf = BodyFigure {
+            name: f.name.clone(),
+            anchors: std::mem::take(&mut f.anchors),
+            inputs: Vec::new(),
+        };
+        names += bf.anchors.len();
+        for i in &mut f.inputs {
+            if i.build.is_empty() && i.builds.is_empty() {
+                continue;
+            }
+            let fi = FigureInput {
+                name: i.name.clone(),
+                build: std::mem::take(&mut i.build),
+                builds: std::mem::take(&mut i.builds),
+            };
+            names += fi.builds.len() + usize::from(!fi.build.is_empty());
+            bf.inputs.push(fi);
+        }
+        if !bf.anchors.is_empty() || !bf.inputs.is_empty() {
+            body.figures.push(bf);
+        }
+    }
+    let left = left(
+        &format!("actors/{name}"),
+        [
+            ("art", &a.art),
+            ("made_from", &a.made_from),
+            ("frame_checks", &a.frame_checks),
+        ],
+    );
+    actor.art.clear();
+    actor.made_from.clear();
+    actor.frame_checks.clear();
+    actor.body = Some(name);
+    actor.v2 = true;
+    Some(Lifted {
+        actor,
+        body,
+        names,
+        left,
+    })
+}
+
+/// Puts a body in a data layer: in place of the one of its name, else
+/// last. The poses the layer had for it stay.
+pub fn put_body(d: &mut Data, mut body: Body) {
+    match d.bodies.iter_mut().find(|b| b.name == body.name) {
+        Some(b) => {
+            body.poses = std::mem::take(&mut b.poses);
+            *b = body;
+        }
+        None => d.bodies.push(body),
+    }
+}
+
+/// Gives each version 2 actor the board's names its body has in the data
+/// layer, so the lines made from an actor's data (`actor::art_lines`,
+/// `actor::resolve`) are what they were before the move. A name the
+/// record still holds is kept.
+pub fn join(actors: &mut [Actor], data: &Data) {
+    for a in actors.iter_mut().filter(|a| a.version() >= 2) {
+        let Some(b) = a
+            .body
+            .as_ref()
+            .and_then(|n| data.bodies.iter().find(|b| &b.name == n))
+        else {
+            continue;
+        };
+        if a.sprites.is_empty() {
+            a.sprites.clone_from(&b.sprites);
+        }
+        if a.shares.is_empty() {
+            a.shares.clone_from(&b.shares);
+        }
+        for f in &mut a.figures {
+            let Some(bf) = b.figures.iter().find(|x| x.name == f.name) else {
+                continue;
+            };
+            if f.anchors.is_empty() {
+                f.anchors.clone_from(&bf.anchors);
+            }
+            for i in &mut f.inputs {
+                if let Some(bi) = bf.inputs.iter().find(|x| x.name == i.name)
+                    && i.build.is_empty()
+                    && i.builds.is_empty()
+                {
+                    i.build.clone_from(&bi.build);
+                    i.builds.clone_from(&bi.builds);
+                }
+            }
+        }
+    }
+}
+
 /// What a theme's version 2 actors and rooms hold that belongs in the
 /// game's data layer: a name of the board's (a sprite code, a tile code)
 /// or a pixel test. A version 1 record is held to nothing.
@@ -351,6 +553,7 @@ mod tests {
             bodies: vec![Body {
                 name: "player".into(),
                 poses: vec![pose("stand", stand), pose("fall", fall)],
+                ..Body::default()
             }],
             rooms: vec![RoomData {
                 name: "start".into(),
@@ -576,5 +779,113 @@ mod tests {
         assert_eq!(lines[0], "#+ line_layer level-0 floor pieces/floor.png 0 0");
         let (_, problems) = layer_lines(std::slice::from_ref(&floor), None);
         assert!(problems[0].contains("names no data layer"), "{problems:?}");
+    }
+
+    /// GitHub issue 298: a version 1 actor moved to version 2. Its
+    /// structured data goes with it, the board's names go to the data
+    /// layer, each copied block is listed with its line count and written
+    /// nowhere, and the lines made from the actor's data are the same
+    /// after the move as before it.
+    #[test]
+    fn a_version_1_actor_moves_to_version_2_and_its_lines_stay() {
+        let old = crate::actor::from_text(
+            "format = \"gp-actor 1\"\nname = \"porter\"\nidentity = \"porter\"\n\
+             sprites = [\"walk-1@0\", \"walk-2@0\"]\nshares = [\"arm@0\"]\n\
+             pictures = [\"porter-walk\"]\ndepth = 3\n\n\
+             [[figure]]\nname = \"porter-body\"\ndepth = 1\nanchors = [\"walk-1@0\"]\n\n\
+             [[figure.input]]\nname = \"lifting\"\nkind = \"pose\"\nbuilds = [\"lift-1@0\", \"lift-2@0\"]\n\n\
+             [[figure.input]]\nname = \"crate\"\nkind = \"claim\"\nbuild = \"crate@1\"\nat = 12\n\n\
+             [[figure.input]]\nname = \"score\"\nkind = \"counter\"\ncounter = \"score\"\n\n\
+             [[figure.frame]]\nk = 0\nart = \"art/porter.png\"\nsize = [16, 24]\nat = [0, 0]\n\n\
+             [[art]]\nlines = \"\"\"\npic walk-1@0 art/porter.png 16 24 0 0\n\
+             pic walk-2@0 art/porter-2.png 16 24 0 0\"\"\"\n\n\
+             [[art]]\nlines = \"timed walk-1@0 4\"\n\n\
+             [[made_from]]\nlines = \"\"\"\na\nb\nc\"\"\"\n",
+        )
+        .unwrap();
+        assert_eq!(old.version(), 1);
+        let before = crate::actor::art_lines(std::slice::from_ref(&old));
+        assert!(before.iter().any(|l| l.contains("walk-1@0")), "{before:?}");
+
+        let l = lift(&old).unwrap();
+        // The actor: in the game's terms, and what is structured kept.
+        assert_eq!(l.actor.version(), 2);
+        assert_eq!(l.actor.body.as_deref(), Some("porter"));
+        assert!(
+            l.actor.board_names().is_empty(),
+            "{:?}",
+            l.actor.board_names()
+        );
+        assert_eq!(l.actor.identity, old.identity);
+        assert_eq!(l.actor.pictures, old.pictures);
+        assert_eq!(l.actor.depth, 3);
+        assert_eq!(l.actor.figures[0].frames, old.figures[0].frames);
+        assert_eq!(l.actor.figures[0].inputs.len(), 3);
+        assert_eq!(l.actor.figures[0].inputs[1].at, Some(12));
+        // The board's names: 2 sprites, 1 share, 1 anchor, 2 builds, 1 build.
+        assert_eq!(l.names, 7);
+        assert_eq!(l.body.sprites, ["walk-1@0", "walk-2@0"]);
+        assert_eq!(l.body.shares, ["arm@0"]);
+        assert_eq!(l.body.figures[0].anchors, ["walk-1@0"]);
+        assert_eq!(l.body.figures[0].inputs.len(), 2);
+        assert_eq!(l.body.figures[0].inputs[1].build, "crate@1");
+        // Every copied block, with its record and line count.
+        let listed: Vec<(&str, &str, usize, usize)> = l
+            .left
+            .iter()
+            .map(|x| (x.record.as_str(), x.block, x.index, x.lines))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("actors/porter", "art", 1, 2),
+                ("actors/porter", "art", 2, 1),
+                ("actors/porter", "made_from", 1, 3),
+            ]
+        );
+        // Nothing of a block is written: not in the record, not in the
+        // data layer.
+        let text = crate::actor::to_text(&l.actor).unwrap();
+        assert!(text.starts_with("format = \"gp-actor 2\""), "{text}");
+        let mut d = set("first", &["a"], &["b"]);
+        d.bodies[0].name = "porter".into();
+        put_body(&mut d, l.body.clone());
+        let data_text = to_text(&d).unwrap();
+        for gone in [
+            "pic walk",
+            "timed",
+            "art/porter-2.png",
+            "[[art]]",
+            "made_from",
+        ] {
+            assert!(!text.contains(gone), "{gone} in {text}");
+            assert!(!data_text.contains(gone), "{gone} in {data_text}");
+        }
+        for name in ["walk-1@0", "arm@0", "lift-2@0", "crate@1"] {
+            assert!(!text.contains(name), "{name} in {text}");
+            assert!(data_text.contains(name), "{name} not in {data_text}");
+        }
+        // The body's poses in the layer stay, and it reads back the same.
+        assert_eq!(d.bodies[0].poses.len(), 2);
+        assert_eq!(from_text(&data_text).unwrap(), d);
+        // Read back and joined to the layer, its lines are what they were.
+        let mut back = vec![crate::actor::from_text(&text).unwrap()];
+        assert!(crate::actor::art_lines(&back) != before);
+        join(&mut back, &d);
+        assert_eq!(crate::actor::art_lines(&back), before);
+        // A version 2 actor is moved no further.
+        assert!(lift(&l.actor).is_none());
+
+        // A room's blocks are listed too, and a room is not moved.
+        let room = crate::room::from_text(
+            "name = \"hall\"\n\n[[art]]\nlines = \"\"\"\n#+ room hall sets=a\n\
+             #+ room_at hall door 0 0\n#+ room_front hall 0 0 8 8\"\"\"\n",
+        )
+        .unwrap();
+        let left = left_of_room(&room);
+        assert_eq!(
+            (left[0].record.as_str(), left[0].block, left[0].lines),
+            ("rooms/hall", "art", 3)
+        );
     }
 }

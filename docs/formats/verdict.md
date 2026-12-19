@@ -18,6 +18,7 @@ A theme's verdicts are the lines of `GAME/themes/THEME-src/verdicts.jsonl` in th
 | `given` | Where it was said: `page`, `editor`, `chat`, `record` (read from a record's table by the migration), `test` (a refusal a test held) |
 | `at`, `at_ms` | The day (UTC) and the time |
 | `round` | The candidate's round, for a candidate |
+| `optional` | Fields a gp that does not know them keeps and writes back: `shown`, what the judge was shown, is one. An unknown field anywhere else is refused |
 
 ## A verdict ends with its version
 

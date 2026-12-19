@@ -11,6 +11,19 @@
 //! sheets' plan (`sheets/sheets.json`) keeps only the sheets. Without `--write` it lists what it would
 //! change and writes nothing. A file with a record this gp does not read
 //! is named and left as it is, and the exit is 1.
+//!
+//! `migrate GAME THEME --data SET` goes on to format v1 (GitHub issue
+//! 298; decision 7 of the format issue 278): the theme's verdicts go to
+//! its one store (`gp theme verdict migrate`), and each version 1 actor
+//! becomes a version 2 actor, with the board's names it held (its
+//! sprites, its shares, its figures' anchors and the sprites their
+//! inputs look for) in its body of the game's data layer,
+//! `GAME/data/SET.toml`. Every block of copied lines (`[[art]]`,
+//! `[[made_from]]`, `[[frame_checks]]`) of an actor or a room is listed
+//! as not moved, with its record and its line count, and nothing of it
+//! is written: the moved actor has none, and a room's record is left as
+//! it is. The rooms and the actors' pictures are written anew as pieces
+//! and poses.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -40,6 +53,12 @@ pub struct MigrateArgs {
     /// Rewrite the record files.
     #[arg(long)]
     pub write: bool,
+    /// Go on to format v1: move the verdicts to their one store and each
+    /// version 1 actor to version 2, the board's names it held going to
+    /// its body in GAME/data/SET.toml. The blocks of copied lines are
+    /// listed and not moved. Example: --data first
+    #[arg(long, value_name = "SET")]
+    pub data: Option<String>,
 }
 
 /// The games checkout given or found.
@@ -305,8 +324,17 @@ pub fn migrate(a: &MigrateArgs, paths: &gp_evidence::Paths) -> Result<Outcome> {
     if !a.write && (!changed.is_empty() || !added.is_empty()) {
         text.push_str("Nothing written: run it again with --write to rewrite these files.\n");
     }
+    let v1 = match &a.data {
+        Some(set) => {
+            let (j, t) = format_v1(a, set, &games, &paths.home)?;
+            text.push_str(&t);
+            j
+        }
+        None => Value::Null,
+    };
     Ok(Outcome {
         json: json!({
+            "format_v1": v1,
             "game": a.game,
             "theme": a.theme,
             "write": a.write,
@@ -321,6 +349,111 @@ pub fn migrate(a: &MigrateArgs, paths: &gp_evidence::Paths) -> Result<Outcome> {
         text: text.trim_end().to_owned(),
         exit: u8::from(!refused.is_empty()),
     })
+}
+
+/// The step to format v1 (`--data SET`): the verdicts to their store, the
+/// version 1 actors to version 2 with their board's names in the data
+/// layer, and the copied blocks listed.
+fn format_v1(a: &MigrateArgs, set: &str, games: &Path, home: &Path) -> Result<(Value, String)> {
+    use gp_theme_records::{actor, data, room};
+    let game = games.join(&a.game);
+    let src = game.join("themes").join(format!("{}-src", a.theme));
+    if !src.is_dir() {
+        bail!(
+            "{} is not there: a theme's actors are in its source folder",
+            src.display()
+        );
+    }
+    let mut text = format!("To format v1, the data layer {set}:\n");
+    let run = gp_mcp::pose::run_dir(home, &a.game, &a.theme);
+    let verdicts = crate::theme_verdict::migrate(&src, &run, a.write)?;
+    for l in verdicts.text.lines() {
+        let _ = writeln!(text, "  {l}");
+    }
+
+    let (actors, bad) = actor::read_all(&src);
+    if let Some(b) = bad.first() {
+        bail!("{b}");
+    }
+    let (rooms, bad) = room::read_all(&src);
+    if let Some(b) = bad.first() {
+        bail!("{b}");
+    }
+    let file = data::path(&game, set);
+    let mut layer = if file.exists() {
+        data::read(&game, set).map_err(anyhow::Error::msg)?
+    } else {
+        data::Data {
+            set: set.to_owned(),
+            ..data::Data::default()
+        }
+    };
+    let (mut moved, mut left) = (Vec::new(), Vec::new());
+    let mut had = 0usize;
+    for was in &actors {
+        let Some(l) = data::lift(was) else {
+            had += 1;
+            continue;
+        };
+        if a.write {
+            actor::write(&src, &l.actor).map_err(anyhow::Error::msg)?;
+        }
+        let _ = writeln!(
+            text,
+            "  actors/{}: {} version 2, the body {}; {} of the board's names {} to the data layer",
+            was.name,
+            if a.write { "is now" } else { "would become" },
+            l.body.name,
+            l.names,
+            if a.write { "went" } else { "would go" },
+        );
+        moved.push(json!({"actor": was.name, "body": l.body.name, "names": l.names}));
+        data::put_body(&mut layer, l.body);
+        left.extend(l.left);
+    }
+    for r in &rooms {
+        left.extend(data::left_of_room(r));
+    }
+    if !moved.is_empty() && a.write {
+        data::write(&game, &layer).map_err(anyhow::Error::msg)?;
+    }
+    let _ = writeln!(
+        text,
+        "  {} actors {} version 2 ({had} had it); their bodies {} {}",
+        moved.len(),
+        if a.write { "moved to" } else { "would move to" },
+        if a.write { "are in" } else { "would be in" },
+        shown(&file, games),
+    );
+    let lines: usize = left.iter().map(|l| l.lines).sum();
+    let _ = writeln!(
+        text,
+        "Not moved: {} blocks of copied lines, {lines} lines. Nothing of them is written; the rooms and these actors' pictures are written anew as pieces and poses.",
+        left.len()
+    );
+    for l in &left {
+        let _ = writeln!(
+            text,
+            "  not moved {}: [[{}]] block {}, {} lines",
+            l.record, l.block, l.index, l.lines
+        );
+    }
+    if !a.write && !moved.is_empty() {
+        text.push_str(
+            "Nothing written: with --write each actor above is rewritten without its blocks, which stay only in git's history.\n",
+        );
+    }
+    Ok((
+        json!({
+            "data": shown(&file, games),
+            "verdicts": verdicts.json,
+            "actors": moved,
+            "had_it": had,
+            "not_moved": left,
+            "not_moved_lines": lines,
+        }),
+        text,
+    ))
 }
 
 /// The source folder `dir`'s kept enhance options
@@ -458,7 +591,109 @@ mod tests {
             games: Some(games.to_owned()),
             dry_run: !write,
             write,
+            data: None,
         }
+    }
+
+    /// GitHub issue 298: with `--data`, a version 1 actor becomes a
+    /// version 2 actor with the board's names in the game's data layer,
+    /// every block of copied lines is listed with its record and line
+    /// count and written nowhere, and a dry run writes nothing.
+    #[test]
+    fn the_step_to_format_v1_moves_actors_and_lists_the_copied_blocks() {
+        use gp_theme_records::{actor, data};
+        let d = checkout();
+        let src = d.path().join("hop/themes/moss-src");
+        fs::create_dir_all(src.join("actors")).unwrap();
+        fs::create_dir_all(src.join("rooms")).unwrap();
+        let porter = "format = \"gp-actor 1\"\nname = \"porter\"\nsprites = [\"walk-1@0\"]\n\n\
+            [[figure]]\nname = \"porter-body\"\nanchors = [\"walk-1@0\"]\n\n\
+            [[art]]\nlines = \"\"\"\npic walk-1@0 art/porter.png 16 24 0 0\n\
+            timed walk-1@0 4\"\"\"\n";
+        let hall = "format = \"gp-room 1\"\nname = \"hall\"\n\n[[art]]\n\
+            lines = \"\"\"\n#+ room hall sets=a\n#+ room_at hall door 0 0\n\
+            #+ room_front hall 0 0 8 8\"\"\"\n";
+        fs::write(src.join("actors/porter.toml"), porter).unwrap();
+        fs::write(src.join("rooms/hall.toml"), hall).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let paths = crate::test_paths(home.path());
+        let before = actor::art_lines(&actor::read_all(&src).0);
+
+        let mut a = args(d.path(), false);
+        a.data = Some("first".into());
+        let dry = migrate(&a, &paths).unwrap();
+        assert!(
+            dry.text.contains("actors/porter: would become version 2"),
+            "{}",
+            dry.text
+        );
+        assert!(
+            dry.text
+                .contains("not moved actors/porter: [[art]] block 1, 2 lines"),
+            "{}",
+            dry.text
+        );
+        assert!(
+            dry.text
+                .contains("not moved rooms/hall: [[art]] block 1, 3 lines"),
+            "{}",
+            dry.text
+        );
+        assert!(
+            dry.text
+                .contains("Not moved: 2 blocks of copied lines, 5 lines"),
+            "{}",
+            dry.text
+        );
+        assert_eq!(
+            fs::read_to_string(src.join("actors/porter.toml")).unwrap(),
+            porter
+        );
+        assert!(!d.path().join("hop/data").exists());
+
+        a.write = true;
+        a.dry_run = false;
+        let done = migrate(&a, &paths).unwrap();
+        assert_eq!(done.json["format_v1"]["actors"][0]["names"], 2);
+        assert_eq!(done.json["format_v1"]["not_moved_lines"], 5);
+        let now = fs::read_to_string(src.join("actors/porter.toml")).unwrap();
+        assert!(now.starts_with("format = \"gp-actor 2\""), "{now}");
+        let layer = fs::read_to_string(d.path().join("hop/data/first.toml")).unwrap();
+        // Nothing of a block is written, and no name of the board's is
+        // left on the actor.
+        for gone in ["pic walk", "timed", "art/porter.png", "walk-1@0"] {
+            assert!(!now.contains(gone), "{gone} in {now}");
+        }
+        for gone in ["pic walk", "timed", "art/porter.png", "room_front"] {
+            assert!(!layer.contains(gone), "{gone} in {layer}");
+        }
+        assert!(layer.contains("walk-1@0"), "{layer}");
+        // The room's record is as it was.
+        assert_eq!(
+            fs::read_to_string(src.join("rooms/hall.toml")).unwrap(),
+            hall
+        );
+        // The lines made from the actor's data are what they were.
+        let mut back = actor::read_all(&src).0;
+        assert!(data::board_names(&back, &[]).is_empty());
+        data::join(
+            &mut back,
+            &data::read(&d.path().join("hop"), "first").unwrap(),
+        );
+        assert_eq!(actor::art_lines(&back), before);
+        // Again: nothing more to move.
+        let again = migrate(&a, &paths).unwrap();
+        assert!(
+            again
+                .text
+                .contains("0 actors moved to version 2 (1 had it)"),
+            "{}",
+            again.text
+        );
+        assert_eq!(
+            fs::read_to_string(src.join("actors/porter.toml")).unwrap(),
+            now
+        );
     }
 
     /// GitHub issue 276: a source's kept enhance options with whole paths

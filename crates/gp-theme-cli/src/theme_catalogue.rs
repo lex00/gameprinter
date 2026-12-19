@@ -1499,6 +1499,8 @@ pub mod tests {
             shown_with: Vec::new(),
             kept: None,
             turned_down: Vec::new(),
+            hand: Vec::new(),
+            optional: Default::default(),
         };
         fs::create_dir_all(element::kept(&src)).unwrap();
         fs::copy(
