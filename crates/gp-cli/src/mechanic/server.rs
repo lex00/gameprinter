@@ -8744,7 +8744,6 @@ pub(crate) mod tests {
             "the picture proposal cards",
             "the sound proposal cards",
             "the sprite proposal cards",
-            "What is this?",
             "the old editor's features",
             "the 360 px layout",
             "the no-player message",
@@ -8754,6 +8753,12 @@ pub(crate) mod tests {
             if !check.contains(&format!("older(\"{name}\"")) {
                 left.push(format!("no older(\"{name}\", ...) in check-mechanic.mjs"));
             }
+        }
+        // What is this? is on the screen page now, with a test of its own.
+        if !check.contains("WHAT IS THIS? is on the screen page") {
+            left.push(
+                "check-mechanic.mjs has no test of WHAT IS THIS? on the screen page".to_string(),
+            );
         }
         if check.contains("page-check-on-the-screen-page") {
             left.push(
