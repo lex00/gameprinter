@@ -1130,7 +1130,7 @@ enum InterpCmd {
     /// The random-choice behaviour check: the model's branches at each
     /// `[[draws]]` site tested against the rule's own odds.
     Odds(odds::OddsArgs),
-    /// Run the scenario ladder: short generated presses, on the original
+    /// Run the scenarios: short generated presses, on the original
     /// and on the model from the original's state, measured apart.
     Scenarios(scenarios_cmd::ScenariosArgs),
     /// Record the original's random draws on an input, at the draw sites the

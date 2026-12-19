@@ -1,13 +1,13 @@
-// The game view's Scenarios (docs/inspector.md, "Scenarios"): the ladder by
+// The game view's Scenarios (docs/inspector.md, "Scenarios"): the scenarios by
 // tier with each sequence's mark, what differs, its score, what it needs,
 // and the one next step; the refine piece with what the loop is doing; and
 // the client's endpoints. The game and its numbers are made up.
 import { describe, expect, it } from "vitest";
 import { renderToString } from "react-dom/server";
-import { RefineOnScenario, ScenarioLadder, ScenarioSideBySide } from "../src/Scenarios";
-import { type Ladder, type LadderRow, type ScenariosState, ScenarioClient, byTier, mark, nextAction, nextRow, rowMark, tellingFrame, tierName } from "../src/scenariofold";
+import { RefineOnScenario, ScenarioTiers, ScenarioSideBySide } from "../src/Scenarios";
+import { type ScenarioList, type ScenarioRow, type ScenariosState, ScenarioClient, byTier, mark, nextAction, nextRow, rowMark, tellingFrame, tierName } from "../src/scenariofold";
 
-const row = (id: string, tier: number, state: LadderRow["state"], first?: number): LadderRow => ({
+const row = (id: string, tier: number, state: ScenarioRow["state"], first?: number): ScenarioRow => ({
   scenario: { id, name: `${id} name`, tier, mechanic: "platformer.jump", params: [], frames: 20, presses: ["a@0-4"], requires: tier > 1 ? ["t1.hop.tap"] : [], source: { kind: "generated" } },
   state,
   result: {
@@ -31,7 +31,7 @@ const row = (id: string, tier: number, state: LadderRow["state"], first?: number
   video: { input: "walk", from: 300, to: 320 },
 });
 
-const ladder: Ladder = {
+const list: ScenarioList = {
   state: "done",
   says: "First mismatch: t1.hop.tap name. The rebuilt Frog goes 8 px lower, from frame 9 (jump). Next: fix the jump's numbers.",
   bar_says: "exact on every measure",
@@ -55,40 +55,40 @@ describe("the scenarios section", () => {
     expect(mark("failing")).toBe("doesn't match");
     expect(tierName(1)).toBe("Each button alone");
     expect(tierName(0)).toBe("Played by you");
-    const t = byTier(ladder);
+    const t = byTier(list);
     expect(t.map((x) => [x.tier, x.rows.length, x.exact, x.total])).toEqual([
       [1, 2, 1, 2],
       [2, 1, 0, 1],
     ]);
-    expect(nextRow(ladder)?.scenario.id).toBe("t1.hop.tap");
+    expect(nextRow(list)?.scenario.id).toBe("t1.hop.tap");
     // A thumbnail shows the first split, else near the end.
-    expect(tellingFrame(ladder.scenarios[1])).toBe(309);
-    expect(tellingFrame(ladder.scenarios[0])).toBe(300);
+    expect(tellingFrame(list.scenarios[1])).toBe(309);
+    expect(tellingFrame(list.scenarios[0])).toBe(300);
   });
 
   it("marks the sequence a job is working on, and names the one next step", () => {
     const st: ScenariosState = { recording: "walk", state: "running", job: "refine", says: "Trying gravity", refine: { scenario: "t1.hop.tap", rounds: [], trying: { param: "entities.frog.jump.gravity", value: "0.25", mechanic: "platformer.jump" } } };
-    expect(rowMark(ladder.scenarios[1], st)).toBe("being worked on");
-    expect(rowMark(ladder.scenarios[0], st)).toBe("matches");
+    expect(rowMark(list.scenarios[1], st)).toBe("being worked on");
+    expect(rowMark(list.scenarios[0], st)).toBe("matches");
     expect(nextAction(undefined)).toBe("run");
     expect(nextAction(st)).toBe("wait");
-    expect(nextAction({ recording: "walk", state: "done", says: "", ladder })).toBe("refine");
-    expect(nextAction({ recording: "walk", state: "done", says: "", ladder: { ...ladder, next: null } })).toBe("record");
+    expect(nextAction({ recording: "walk", state: "done", says: "", scenarios: list })).toBe("refine");
+    expect(nextAction({ recording: "walk", state: "done", says: "", scenarios: { ...list, next: null } })).toBe("record");
   });
 
-  it("draws the ladder, one sequence's scores and the refine piece from props", () => {
-    const html = renderToString(<ScenarioLadder ladder={ladder} selected="t1.hop.tap" />);
+  it("draws the list, one sequence's scores and the refine piece from props", () => {
+    const html = renderToString(<ScenarioTiers list={list} selected="t1.hop.tap" />);
     expect(html).toContain("Each button alone: 1 of 2 match");
     expect(html).toContain("the rebuilt Frog goes 8 px lower, from frame 9 (jump)");
     expect(html).toContain("start here");
     expect(html).toContain("needs: t1.hop.tap name");
     expect(html).toContain("was 85% -&gt; now 100%");
     expect(html).toContain("0/1 measures, 85%");
-    const side = renderToString(<ScenarioSideBySide row={ladder.scenarios[1]} />);
+    const side = renderToString(<ScenarioSideBySide row={list.scenarios[1]} />);
     expect(side).toContain("18<!-- --> of <!-- -->21");
     expect(side).toContain("frame 9: 168 for 160");
     const st: ScenariosState = { recording: "walk", state: "done", says: "", refine: { scenario: "t1.hop.tap", rounds: [{ round: 1, param: "entities.frog.jump.gravity", old: "0.1875", new: "0.25" }], trying: null, result: { scenario: "t1.hop.tap", name: "", says: "t1.hop.tap name now passes; also fixes 3 other scenarios, none worse.", passes: true, changed: true, also_fixed: [], worse: [] } } };
-    const r = renderToString(<RefineOnScenario row={ladder.scenarios[1]} state={st} start={() => undefined} />);
+    const r = renderToString(<RefineOnScenario row={list.scenarios[1]} state={st} start={() => undefined} />);
     expect(r).toContain("Refine on this sequence");
     expect(r).toContain("0.1875 -&gt; 0.25");
     expect(r).toContain("none worse");

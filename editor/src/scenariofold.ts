@@ -49,7 +49,7 @@ export interface Scenario {
   source: { kind: "generated" } | { kind: "played"; when: string; by: string };
 }
 
-export interface LadderRow {
+export interface ScenarioRow {
   scenario: Scenario;
   state: SequenceState;
   result: ScenarioResult;
@@ -61,7 +61,7 @@ export interface LadderRow {
   video: { input: string; from: number; to: number };
 }
 
-export interface Ladder {
+export interface ScenarioList {
   state: "done";
   says: string;
   bar_says: string;
@@ -72,7 +72,7 @@ export interface Ladder {
   tiers: { tier: number; exact: number; passed: number; total: number }[];
   passed: number;
   locked: number;
-  scenarios: LadderRow[];
+  scenarios: ScenarioRow[];
   model: string | null;
 }
 
@@ -85,7 +85,7 @@ export interface ScenariosState {
   job?: "score" | "refine" | "auto";
   says: string;
   progress?: { k: number; n: number; scenario: string; name: string } | null;
-  ladder?: Ladder;
+  scenarios?: ScenarioList;
   refine?: { scenario: string; rounds: { round: number; param: string; old: string; new: string }[]; trying: { param: string; value: string; mechanic: string } | null; result?: RefineResult };
   auto?: { says?: string; steps?: { scenario: string; says: string; passes: boolean }[] };
   error?: string;
@@ -126,7 +126,7 @@ export function mark(s: SequenceState): string {
 }
 
 /** The mark for a row, with "being worked on" while a refine or auto job is on it. */
-export function rowMark(row: LadderRow, st?: ScenariosState): string {
+export function rowMark(row: ScenarioRow, st?: ScenariosState): string {
   if (st?.state === "running" && (st.refine?.scenario === row.scenario.id || st.progress?.scenario === row.scenario.id)) return "being worked on";
   return mark(row.state);
 }
@@ -152,9 +152,9 @@ export function tierName(t: number): string {
   }
 }
 
-/** The rows grouped by tier, in ladder order. */
-export function byTier(l: Ladder): { tier: number; rows: LadderRow[]; exact: number; total: number }[] {
-  const out: { tier: number; rows: LadderRow[]; exact: number; total: number }[] = [];
+/** The rows grouped by tier, in list order. */
+export function byTier(l: ScenarioList): { tier: number; rows: ScenarioRow[]; exact: number; total: number }[] {
+  const out: { tier: number; rows: ScenarioRow[]; exact: number; total: number }[] = [];
   for (const r of l.scenarios) {
     let t = out.find((x) => x.tier === r.scenario.tier);
     if (!t) {
@@ -168,7 +168,7 @@ export function byTier(l: Ladder): { tier: number; rows: LadderRow[]; exact: num
 }
 
 /** The frame a thumbnail shows, the original's: the first split, else the end of the presses. */
-export function tellingFrame(row: LadderRow): number {
+export function tellingFrame(row: ScenarioRow): number {
   const f = row.result.first;
   if (f) return f.original_frame;
   return Math.max(row.result.original_from, row.result.original_to - 30);
@@ -185,12 +185,12 @@ export function jobSays(st: ScenariosState | undefined): string {
 export function nextAction(st: ScenariosState | undefined): "run" | "refine" | "record" | "wait" {
   if (!st || st.state === "idle" || st.state === "failed" || st.state === "stopped") return "run";
   if (st.state === "running") return "wait";
-  if (st.ladder?.next) return "refine";
+  if (st.scenarios?.next) return "refine";
   return "record";
 }
 
-/** The row the ladder says to work on next. */
-export function nextRow(l: Ladder | undefined): LadderRow | undefined {
+/** The row the list says to work on next. */
+export function nextRow(l: ScenarioList | undefined): ScenarioRow | undefined {
   return l?.scenarios.find((r) => r.scenario.id === l.next);
 }
 

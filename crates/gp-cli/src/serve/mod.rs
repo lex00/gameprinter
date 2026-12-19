@@ -48,7 +48,6 @@ mod grid;
 pub(crate) mod jobs;
 mod journeys;
 mod labels;
-mod ladder;
 mod laya;
 mod lockstep;
 mod next;
@@ -88,7 +87,7 @@ const MODULES: &[fn() -> Vec<Route>] = &[
     tell::routes,
     clip_agent::routes,
     // The inspector's routes (wave 8): the recordings and their views, the
-    // game view's lockstep, moments, scenario ladder and point and tell.
+    // game view's lockstep, moments, scenarios and point and tell.
     recordings::routes,
     labels::routes,
     annotations::routes,
@@ -99,7 +98,6 @@ const MODULES: &[fn() -> Vec<Route>] = &[
     pair::routes,
     tiles::routes,
     lockstep::routes,
-    ladder::routes,
     point::routes,
     edits::routes,
     laya::routes,

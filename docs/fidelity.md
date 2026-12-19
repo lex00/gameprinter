@@ -56,7 +56,7 @@ How much of the game the run has evidence for:
 | Share | Weight | Of what |
 |---|---|---|
 | Levels | 35 | The game's levels with a scored clip. The game's levels are those the mapping's slots name (`[[slots.level]]`) and those the run's recordings reach, else the model's |
-| Mechanics and numbers | 30 | The player's mechanics and their numbers, as the scenario ladder exercises them (`gp_interp::scenario::ladder`), exercised by a scored clip's mechanic and params |
+| Mechanics and numbers | 30 | The player's mechanics and their numbers, as the scenarios exercise them (`gp_interp::scenario::generate`), exercised by a scored clip's mechanic and params |
 | Entity kinds | 35 | The model's entity kinds a scored clip measures: the player, each kind with a body paired across the two games in it ([bodies](interpreter.md#bodies-enemies-as-measures), `paired` on the clip's score), and any kind whose measure goes wrong. A start next to an enemy isn't enough on its own |
 
 A clip that can't start is no evidence: it counts neither for nor against. A start the rebuilt game can't begin at has no clips, so its level and its enemies stay uncovered, and the reason is said ("enemies aren't carried over yet (75 starts)").

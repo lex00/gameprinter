@@ -1,5 +1,5 @@
 //! `gp interp scenarios --refine` and `--auto`: the refinement loop on one
-//! scenario of the ladder, or on each open one in turn (game-printer's
+//! scenario of the list, or on each open one in turn (game-printer's
 //! scenario.rs `refine_one` and `auto`). The loop is `gp model refine
 //! --lockstep`'s ([`crate::refine::lockstep::run_scoped`]); a fit is
 //! written only if no other scenario gets worse, and the solvers
@@ -20,7 +20,7 @@ use gp_model::Model;
 use serde_json::{Value as Json, json};
 
 use crate::refine::lockstep;
-use crate::scenario::{Bench, Started, ladder_json, record_history, scenarios, score};
+use crate::scenario::{Bench, Started, record_history, scenarios, scenarios_json, score};
 
 /// How one model's results compare with another's, scenario by scenario.
 pub(crate) struct Change {
@@ -77,7 +77,7 @@ pub(crate) struct RefineArgs<'a> {
     pub played: &'a [Scenario],
     pub bar: Bar,
     /// The list is `played` alone (the background queue's pool of clips),
-    /// not the generated ladder, and needs no start of the bench's own.
+    /// not the generated scenarios, and needs no start of the bench's own.
     pub pool_only: bool,
 }
 
@@ -116,7 +116,7 @@ pub(crate) fn refine_one(
     let started = a.started(b, &model, &text)?;
     let list = a.list(&model, &b.hosted.exts);
     let Some(target) = list.iter().find(|s| s.id == id).cloned() else {
-        bail!("the ladder has no scenario `{id}`");
+        bail!("there is no scenario `{id}`");
     };
     let before = score(b, &model, &text, &started, &list, true, &mut |_, _, _| {})?;
     record_history(b, &started, &text, "before refine", &before);
@@ -224,7 +224,7 @@ pub(crate) fn refine_one(
     let out = lockstep::run_scoped(&args, &scope, &mut |p: &Json| {
         if p.get("round").is_some_and(Json::is_object) {
             round += 1;
-            // Each round changes the model: score the ladder again for
+            // Each round changes the model: score the scenarios again for
             // the history.
             if let Ok((m, t)) = b.model()
                 && let Ok(bm) = on(b, &m)
@@ -294,7 +294,7 @@ pub(crate) fn refine_one(
         "better": c.better,
         "worse": c.worse,
         "refine": out.json,
-        "ladder": ladder_json(&model2, &started, &list, &after, a.bar, &[], &history, &b.input),
+        "scenarios": scenarios_json(&model2, &started, &list, &after, a.bar, &[], &history, &b.input),
     }))
 }
 
@@ -319,7 +319,7 @@ pub(crate) fn auto(b: &Bench, a: &RefineArgs<'_>, progress: &mut dyn FnMut(&Json
             &mut |_, _, _| {},
         )?;
         let history = record_history(b, &started, &text, "auto", &results);
-        let ladder = ladder_json(
+        let list_json = scenarios_json(
             &model,
             &started,
             &list,
@@ -339,7 +339,9 @@ pub(crate) fn auto(b: &Bench, a: &RefineArgs<'_>, progress: &mut dyn FnMut(&Json
             .count();
         let Some(i) = scenario::next(&states) else {
             let says = format!("Every open sequence passes: passed {passed}; locked {locked}.");
-            return Ok(json!({"state": "done", "says": says, "steps": steps, "ladder": ladder}));
+            return Ok(
+                json!({"state": "done", "says": says, "steps": steps, "scenarios": list_json}),
+            );
         };
         let s = &list[i];
         let n = tried.entry(s.id.clone()).or_default();
@@ -350,7 +352,7 @@ pub(crate) fn auto(b: &Bench, a: &RefineArgs<'_>, progress: &mut dyn FnMut(&Json
                 s.name
             );
             return Ok(
-                json!({"state": "stuck", "says": says, "scenario": s.id, "steps": steps, "ladder": ladder}),
+                json!({"state": "stuck", "says": says, "scenario": s.id, "steps": steps, "scenarios": list_json}),
             );
         }
         let working = format!(
@@ -384,7 +386,7 @@ pub(crate) fn auto(b: &Bench, a: &RefineArgs<'_>, progress: &mut dyn FnMut(&Json
                 }
             );
             return Ok(
-                json!({"state": "stuck", "says": says, "scenario": r["scenario"], "question": r["refine"]["questions"][0], "steps": steps, "ladder": r["ladder"]}),
+                json!({"state": "stuck", "says": says, "scenario": r["scenario"], "question": r["refine"]["questions"][0], "steps": steps, "scenarios": r["scenarios"]}),
             );
         }
     }

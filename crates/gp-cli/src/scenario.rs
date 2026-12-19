@@ -26,7 +26,7 @@ use gp_sim::Fx;
 
 use crate::hosted::Source;
 
-/// Everything a ladder reads but the model: the working copy, the
+/// Everything a scenario run reads but the model: the working copy, the
 /// mapping, the assets, the ROM and the input.
 #[derive(Clone)]
 pub(crate) struct Bench {
@@ -660,7 +660,7 @@ fn score_one(
     s: &Scenario,
     cache: bool,
 ) -> Result<Ran> {
-    // A clip runs on its save point's input; the rest on the ladder's.
+    // A clip runs on its save point's input; the rest on the bench's.
     let own_input = b.for_start(s.start.as_ref())?;
     let sb = own_input.as_ref().unwrap_or(b);
     let st = match &s.start {
@@ -1101,11 +1101,11 @@ where
     Ok((r, probe))
 }
 
-// The scenario ladder (`gp interp scenarios`), ported from game-printer's
-// scenario.rs: the ladder's list, its scores, their history across model
-// changes, and the ladder as JSON with each scenario's state.
+// The scenarios (`gp interp scenarios`), ported from game-printer's
+// scenario.rs: their list, their scores, their history across model
+// changes, and the list as JSON with each scenario's state.
 
-/// The ladder for a model: its generated scenarios, then the played ones.
+/// The scenarios for a model: its generated scenarios, then the played ones.
 pub(crate) fn scenarios(
     model: &Model,
     exts: &gp_sim::Exts,
@@ -1113,7 +1113,7 @@ pub(crate) fn scenarios(
     tier: Option<u8>,
 ) -> Vec<Scenario> {
     let catalog = gp_interp::mechanics::catalog(model, exts);
-    let mut l = scenario::ladder(model, &catalog);
+    let mut l = scenario::generate(model, &catalog);
     if let Some(t) = tier {
         l.retain(|s| s.tier <= t);
     }
@@ -1237,10 +1237,10 @@ fn capital(s: &str) -> String {
         .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }
 
-/// The ladder as JSON, with each scenario's state, needs and unlocks, the
+/// The scenarios as JSON, with each scenario's state, needs and unlocks, the
 /// next one, and a sentence for each step.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn ladder_json(
+pub(crate) fn scenarios_json(
     model: &Model,
     started: &Started,
     list: &[Scenario],

@@ -21,7 +21,7 @@ Two crates make it up:
 | `gp interp translate MODEL --rom ROM --input LOG --frame N` | The original's state at frame N, or in a snapshot with `--snapshot FILE`, as a model state: a note for every part, loaded, approximated or missing. `--out FILE` writes the canonical state, which any runtime of the model loads with `load-state` |
 | `gp interp moments MODEL --rom ROM --input LOG [--kind KIND]` | The game's own moments in a run of the original and what the model does at each ([moments](#moments)) |
 | `gp interp slots MODEL --rom ROM --input LOG` | Measures the model's enemies against the original's enemy slots, one body a slot life |
-| `gp interp scenarios`, `draws`, `odds`, `reach` | The scenario ladder ([below](#scenarios-one-press-at-a-time)), the original's random draws, the random-choice check, and whether each level's goal can be reached |
+| `gp interp scenarios`, `draws`, `odds`, `reach` | The scenarios ([below](#scenarios-one-press-at-a-time)), the original's random draws, the random-choice check, and whether each level's goal can be reached |
 
 `translate`, `moments`, `slots`, `run` and `compare` read a recording's input from the store with `--recording ID`, as well as from `--input` or `--baseline`.
 
@@ -387,7 +387,7 @@ gp interp scenarios MODEL --rom ROM --recording FILE [--at FRAME] [--tier N] [--
 
 `--recording` here takes a baseline file or an input log file: the input played to the start.
 
-The function `gp_interp::scenario::ladder` generates the ladder from the model's input actions (`[input.actions]`) and the player's mechanics in the catalog, for any game. Each scenario has an ID and a name in plain words ("Jump, held 15 frames"). It has a tier and the mechanic it is about with that mechanic's numbers, and its presses as button spans in the input log format (`a@0-14`). It runs its presses and then 40 frames with nothing pressed, at most 120 frames (2 seconds).
+The function `gp_interp::scenario::generate` generates the scenarios from the model's input actions (`[input.actions]`) and the player's mechanics in the catalog, for any game. Each scenario has an ID and a name in plain words ("Jump, held 15 frames"). It has a tier and the mechanic it is about with that mechanic's numbers, and its presses as button spans in the input log format (`a@0-14`). It runs its presses and then 40 frames with nothing pressed, at most 120 frames (2 seconds).
 
 | Tier | Scenarios |
 |---|---|
@@ -402,19 +402,19 @@ The function `gp_interp::scenario::ladder` generates the ladder from the model's
 | Score | For each measure: frames together of the total, the first split, the largest and mean distance, the distances in doubling bins, the owning mechanics; and a headline, "9/10 measures, 96%" |
 | Pass bar | `--bar exact` (the default): no split on any mapped measure. `--bar 99%`: that share of every measure's frames within tolerance |
 | Needs | A scenario that presses one button needs "nothing pressed" to pass first; any other needs every scenario that presses each of its buttons alone. A played scenario needs the tier-1 scenarios of the mechanics whose measures the original moves in it, and can be opened by hand. Each scenario is locked, open, failing or passed, and lists what it needs and what it unlocks |
-| Next | The first open or failing scenario in ladder order: where refinement should start |
+| Next | The first open or failing scenario in list order: where refinement should start |
 | History | Each model (by its text's hash) adds its scores to the history, after every refine round too, so a scenario shows its trend, "was 86% -> now 100%", and when it got worse |
 | Cache | By the model, its assets, the mapping, the contract, the ROM, the input, the start and the scenario, under `$GP_HOME/work/scenarios/` |
 
-`--refine ID` runs the refinement loop on one scenario of a working copy: its input is the input to the start and then the scenario's presses, every run starts from the original's state at the start, only the scenario's mechanic's numbers are tried and only the measures it owns are held, and a fit is written only if no other scenario gets worse. Afterwards the whole ladder is scored again: "Jump, tapped for 1 frame now passes; also fixes 16 other scenarios, none worse." `--auto` repeats that on its own: the next open or failing scenario is refined until it passes, everything is scored again, and it stops when all open ones pass or one is stuck, with that scenario's question.
+`--refine ID` runs the refinement loop on one scenario of a working copy: its input is the input to the start and then the scenario's presses, every run starts from the original's state at the start, only the scenario's mechanic's numbers are tried and only the measures it owns are held, and a fit is written only if no other scenario gets worse. Afterwards every scenario is scored again: "Jump, tapped for 1 frame now passes; also fixes 16 other scenarios, none worse." `--auto` repeats that on its own: the next open or failing scenario is refined until it passes, everything is scored again, and it stops when all open ones pass or one is stuck, with that scenario's question.
 
-A played scenario has the same format with `"source": {"kind": "played", "when", "by"}`, its own start (the input and frame, or a snapshot) and its presses as an input log, and it runs the same way. A played start can name its own input: `"start": {"input", "frame", "log"}`, where `log` is an input log file from power-on (a path relative to `$GP_HOME`, or absolute) that the original plays to the frame in place of the ladder's input. Results are cached with the log's text in the key. `gp serve` saves one with `POST /api/capture/{run}/scenarios/played`.
+A played scenario has the same format with `"source": {"kind": "played", "when", "by"}`, its own start (the input and frame, or a snapshot) and its presses as an input log, and it runs the same way. A played start can name its own input: `"start": {"input", "frame", "log"}`, where `log` is an input log file from power-on (a path relative to `$GP_HOME`, or absolute) that the original plays to the frame in place of the bench's input. Results are cached with the log's text in the key. `gp serve` saves one with `POST /api/capture/{run}/scenarios/played`.
 
 The scenario format is 0.4.0 (`gp_interp::scenario::SCENARIO_VERSION`). Its versions added each result's first wrong frame per track (`tracks`) and the picture measure (`screen`) in 0.2.0, a start's optional `model_frame` in 0.3.0, and each result's `bodies` and a track's optional `reason` in 0.4.0. A reader of an older version reads a newer one, since the new fields are optional. Cached results are keyed by the version, so they are scored again.
 
 #### Many starts
 
-The ladder runs from one quiet start; `gp_interp::starts::find_starts` finds many in an input without anyone choosing them. One pass plays the input on the original and, on each frame it reads the controller after the mapping's start holds, reads the mapped measures:
+The scenarios run from one quiet start; `gp_interp::starts::find_starts` finds many in an input without anyone choosing them. One pass plays the input on the original and, on each frame it reads the controller after the mapping's start holds, reads the mapped measures:
 
 | Start | When |
 |---|---|
@@ -423,7 +423,7 @@ The ladder runs from one quiet start; `gp_interp::starts::find_starts` finds man
 
 Every start is a frame where every rule of the translated state is in its first state, so the player isn't dying or past the goal, whose time in the state the mapping doesn't carry over. A level played again in the same input adds nothing. Each start keeps the model's frame there as the lockstep counts it (one frame for each polled frame after the mapping's start), so a start taken from a snapshot of the original is the start `start_at` takes by playing the input to it. A start the rebuilt game can't begin from says why and is kept: the original's state there doesn't translate, the mapping can't say which level it is, the player isn't in the level, or the original has an object a start can't carry ([above](#carrying-the-originals-objects)).
 
-`scenario::clip_sequences` adds walks to the ladder: right held for each of a list of seconds ("Walk right 3 s"), the same with the run button, and a run then a jump at 1 second, each with the settle after it. `scenario::level_words` names a level in game words: the HUD label, the game's title for a model of one level, with the level's own words after a label two levels share.
+`scenario::clip_sequences` adds walks to the generated scenarios: right held for each of a list of seconds ("Walk right 3 s"), the same with the run button, and a run then a jump at 1 second, each with the settle after it. `scenario::level_words` names a level in game words: the HUD label, the game's title for a model of one level, with the level's own words after a label two levels share.
 
 ### The clip corpus
 

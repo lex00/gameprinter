@@ -1,4 +1,4 @@
-//! `gp interp scenarios`: the scenario ladder (gp_interp::scenario) run on
+//! `gp interp scenarios`: the scenarios (gp_interp::scenario) run on
 //! the original and the model from the original's state at one frame of an
 //! input, scored, with each scenario's state (locked, open, failing,
 //! passed), the next one to work on and a score history across model
@@ -9,7 +9,7 @@
 //! layout changed: the model runs through its game's module (`--module`)
 //! or the built-in interpreter, the original through `OriginalRuntime`;
 //! `--recording` takes an input log or a baseline file, since gameprinter
-//! has no recordings store yet; there is no run recorder, so the ladder's
+//! has no recordings store yet; there is no run recorder, so the scenarios'
 //! metrics aren't recorded; and `--refine` and `--auto` run gp model
 //! refine --lockstep's loop (crate::scenario_refine).
 
@@ -46,7 +46,7 @@ pub struct ScenariosArgs {
     /// a share of frames within tolerance, such as `99%`.
     #[arg(long, default_value = "exact")]
     pub bar: String,
-    /// A played scenario (its JSON) to run with the ladder; repeat for
+    /// A played scenario (its JSON) to run with the generated ones; repeat for
     /// more.
     #[arg(long, value_name = "FILE")]
     pub played: Vec<PathBuf>,
@@ -142,7 +142,7 @@ pub(crate) fn run(a: &ScenariosArgs, paths: &Paths) -> Result<Outcome> {
     let list = sc::scenarios(&model, &b.hosted.exts, &played, a.tier);
     let results = sc::score(&b, &model, &text, &started, &list, true, &mut |_, _, _| {})?;
     let history = sc::record_history(&b, &started, &text, "first run", &results);
-    let j = sc::ladder_json(
+    let j = sc::scenarios_json(
         &model,
         &started,
         &list,

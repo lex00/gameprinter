@@ -2,7 +2,7 @@
 // sequences of a few presses, each run on the original and on the rebuilt
 // game from the original's state at one quiet frame, and measured apart.
 // The pieces take props and assume no layout, so a guided page can reuse
-// them: the ladder list (ScenarioLadder), one sequence's side by side with
+// them: the scenarios by tier (ScenarioTiers), one sequence's side by side with
 // its scores (ScenarioSideBySide), and the refine button with what it is
 // doing (RefineOnScenario). ScenariosSection puts them together with the
 // one next step. The words come from the server and scenariofold.ts.
@@ -13,8 +13,8 @@ import { NesPlayer } from "./nesplayer";
 import { KEYS, frameLines, framesDue, modelSteps, padFromGamepad, padFromKeys, scriptFrom } from "./playfold";
 import { ModelPreview } from "./modelpreview";
 import {
-  type Ladder,
-  type LadderRow,
+  type ScenarioList,
+  type ScenarioRow,
   type ScenarioInput,
   type ScenariosState,
   RECORD_SECONDS,
@@ -44,24 +44,24 @@ function picture(rgba: Uint8ClampedArray<ArrayBuffer>): string {
   return c.toDataURL();
 }
 
-export interface ScenarioLadderProps {
-  ladder: Ladder;
+export interface ScenarioTiersProps {
+  list: ScenarioList;
   state?: ScenariosState;
   selected?: string;
-  onSelect?: (row: LadderRow) => void;
+  onSelect?: (row: ScenarioRow) => void;
   /** A picture of the original for a row, made when asked. */
-  thumb?: (row: LadderRow) => Promise<string>;
+  thumb?: (row: ScenarioRow) => Promise<string>;
 }
 
-/** The ladder by tier: each sequence a line with its mark, what differs, its score and what it needs. */
-export function ScenarioLadder({ ladder, state, selected, onSelect, thumb }: ScenarioLadderProps) {
+/** The list by tier: each sequence a line with its mark, what differs, its score and what it needs. */
+export function ScenarioTiers({ list, state, selected, onSelect, thumb }: ScenarioTiersProps) {
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
-  // One picture at a time, in ladder order.
+  // One picture at a time, in list order.
   useEffect(() => {
     if (!thumb) return;
     let live = true;
     (async () => {
-      for (const r of ladder.scenarios) {
+      for (const r of list.scenarios) {
         if (!live) return;
         const key = `${r.scenario.id}@${tellingFrame(r)}`;
         if (thumbs[key]) continue;
@@ -76,16 +76,16 @@ export function ScenarioLadder({ ladder, state, selected, onSelect, thumb }: Sce
     return () => {
       live = false;
     };
-  }, [ladder, thumb]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [list, thumb]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <div className="scenario-ladder" data-testid="scenario-ladder">
-      {byTier(ladder).map((t) => (
+    <div className="scenario-tiers" data-testid="scenario-tiers">
+      {byTier(list).map((t) => (
         <div key={t.tier} className="scenario-tier">
           <h4>{`${tierName(t.tier)}: ${t.exact} of ${t.total} match`}</h4>
           <ol>
             {t.rows.map((r) => {
               const key = `${r.scenario.id}@${tellingFrame(r)}`;
-              const here = ladder.start_here === r.scenario.id;
+              const here = list.start_here === r.scenario.id;
               return (
                 <li key={r.scenario.id} data-testid="scenario-row" data-state={r.state} className={`scenario-row ${r.state}${selected === r.scenario.id ? " selected" : ""}`}>
                   <button type="button" onClick={() => onSelect?.(r)} disabled={!onSelect}>
@@ -107,7 +107,7 @@ export function ScenarioLadder({ ladder, state, selected, onSelect, thumb }: Sce
 }
 
 export interface ScenarioSideBySideProps {
-  row: LadderRow;
+  row: ScenarioRow;
   /** The original's side: the input to the start and then the presses. */
   input?: ScenarioInput;
   player?: NesPlayer;
@@ -226,10 +226,10 @@ export function ScenarioSideBySide({ row, input, player, rom, previewSrc }: Scen
 }
 
 export interface RefineOnScenarioProps {
-  row: LadderRow;
+  row: ScenarioRow;
   state?: ScenariosState;
   /** Starts the loop on the row; the state then streams in. */
-  start: (row: LadderRow) => void;
+  start: (row: ScenarioRow) => void;
   stop?: () => void;
 }
 
@@ -376,7 +376,7 @@ export interface ScenariosSectionProps {
   preview?: boolean;
 }
 
-/** The Scenarios section: the one next step, the ladder, and the sequence picked. */
+/** The Scenarios section: the one next step, the list, and the sequence picked. */
 export function ScenariosSection({ api, run, recording, onFocus, seek, paused, preview }: ScenariosSectionProps) {
   const previewSrc = preview ? api.capturePreview(run, "index.html?control=1") : undefined;
   const client = useRef(new ScenarioClient(run));
@@ -385,7 +385,7 @@ export function ScenariosSection({ api, run, recording, onFocus, seek, paused, p
   }, [run]);
   const [st, setSt] = useState<ScenariosState>();
   const [error, setError] = useState<string>();
-  const [picked, setPicked] = useState<LadderRow>();
+  const [picked, setPicked] = useState<ScenarioRow>();
   const [input, setInput] = useState<ScenarioInput>();
   const [player, setPlayer] = useState<NesPlayer>();
   const [rom, setRom] = useState<Uint8Array>();
@@ -422,7 +422,7 @@ export function ScenariosSection({ api, run, recording, onFocus, seek, paused, p
   );
 
   const thumb = useCallback(
-    async (row: LadderRow) => {
+    async (row: ScenarioRow) => {
       const { player: p, rom: r } = await opened();
       const i = await inputOf(row.scenario.id);
       if (!i) throw new Error("no input");
@@ -435,7 +435,7 @@ export function ScenariosSection({ api, run, recording, onFocus, seek, paused, p
   );
 
   const pick = useCallback(
-    (row: LadderRow) => {
+    (row: ScenarioRow) => {
       setPicked(row);
       onFocus?.(row.result.original_from, row.result.original_to);
       seek?.(row.result.original_from);
@@ -450,8 +450,8 @@ export function ScenariosSection({ api, run, recording, onFocus, seek, paused, p
     p
       .then((r) => (r.started ? read() : setError(r.why)))
       .catch((e: Error) => setError(e.message));
-  const ladder = st?.ladder;
-  const next = nextRow(ladder);
+  const list = st?.scenarios;
+  const next = nextRow(list);
   const action = nextAction(st);
   if (!recording) return null;
   return (
@@ -461,7 +461,7 @@ export function ScenariosSection({ api, run, recording, onFocus, seek, paused, p
         {jobSays(st)}
         {st?.progress && ` (${st.progress.k} of ${st.progress.n})`}
       </p>
-      {ladder && <p className="scenarios-start">Start: {ladder.start.says}. Passing means {ladder.bar_says}.</p>}
+      {list && <p className="scenarios-start">Start: {list.start.says}. Passing means {list.bar_says}.</p>}
       <div className="scenarios-next">
         {action === "run" && (
           <button type="button" onClick={() => act(client.current.score(recording))}>
@@ -493,18 +493,18 @@ export function ScenariosSection({ api, run, recording, onFocus, seek, paused, p
         )}
       </div>
       {error && <p className="error">{error}</p>}
-      {(paused ?? ladder?.start.original_frame) !== undefined && (
+      {(paused ?? list?.start.original_frame) !== undefined && (
         <RecordSequence
-          at={(paused ?? ladder?.start.original_frame)!}
+          at={(paused ?? list?.start.original_frame)!}
           log={() => api.captureInputLog(run, recording)}
           open={async () => ({ player: await NesPlayer.load(api.playWasm()), rom: rom ?? (await api.captureRom(run)) })}
-          save={(log) => client.current.played(recording, (paused ?? ladder?.start.original_frame)!, log).then(read)}
+          save={(log) => client.current.played(recording, (paused ?? list?.start.original_frame)!, log).then(read)}
         />
       )}
-      {ladder && <ScenarioLadder ladder={ladder} state={st} selected={picked?.scenario.id} onSelect={pick} thumb={thumb} />}
+      {list && <ScenarioTiers list={list} state={st} selected={picked?.scenario.id} onSelect={pick} thumb={thumb} />}
       {picked && (
         <>
-          <ScenarioSideBySide row={ladder?.scenarios.find((r) => r.scenario.id === picked.scenario.id) ?? picked} input={input} player={player} rom={rom} previewSrc={previewSrc} />
+          <ScenarioSideBySide row={list?.scenarios.find((r) => r.scenario.id === picked.scenario.id) ?? picked} input={input} player={player} rom={rom} previewSrc={previewSrc} />
           <RefineOnScenario row={picked} state={st} start={(r) => act(client.current.refine(recording, r.scenario.id))} stop={() => client.current.stop().then(read)} />
         </>
       )}
