@@ -36,7 +36,7 @@ What it left behind:
 
 ## gp bench clips, scratch and report
 
-These grade the ROM-only tools on a game whose answer key is known. game-printer ran them on Moss Hop, its own homebrew, through its capture-run loop and against a ground truth written from Moss Hop's source. gameprinter runs them on a game package over its corpus, with the package's hand-written model and state mapping as the answer key. Each game's bench file is its own `bench.toml`, in its folder of the games checkout (the tool knows no game by name, so this repo holds none; `gp bench clips GAME` reads `GAME/bench.toml`); its paths are under the games checkout (`$GP_GAMES_DIR`, else `../games` beside the repo, or `--root`). Each bench runs its tools in a home of its own (`$GP_HOME/work/bench/GAME`, or `--work`) with a copy of the ROM, and writes `report.json` there. `gp bench clips` copies in, too, every other set the game's package.toml names that the person's ROM folder holds, so clips on another set score there; a set the folder doesn't hold is named in a line of the report (`sets_left_out`), and its clips are left out of the bench's copy of the corpus. Only crates/gp-cli/src/bench_grade.rs reads the answer key.
+These grade the ROM-only tools on a game whose answer key is known. game-printer ran them on Moss Hop, its own homebrew, through its capture-run loop and against a ground truth written from Moss Hop's source. gameprinter runs them on a game package over its corpus, with the package's hand-written model and state mapping as the answer key. Each game's bench file is its own `bench.toml`, in its folder of the games checkout (the tool knows no game by name, so this repo holds none but the test game's, below; `gp bench clips GAME` reads `GAME/bench.toml`); its paths are under the games checkout (`$GP_GAMES_DIR`, else `../games` beside the repo, or `--root`). `[bench] template` is the game's folder, which the bench copies; `[bench] corpus`, when given, is a folder whose files are laid over that copy, for a template that has no corpus of its own. A copy with no package.toml (a template names its ROM in template.toml) gets one with a scored ROM entry: the ROM's hash, the manifest's source and its `[recipe] asset_map`, read from the template's own place. Each bench runs its tools in a home of its own (`$GP_HOME/work/bench/GAME`, or `--work`) with a copy of the ROM, and writes `report.json` there. `gp bench clips` copies in, too, every other set the game's package.toml names that the person's ROM folder holds, so clips on another set score there; a set the folder doesn't hold is named in a line of the report (`sets_left_out`), and its clips are left out of the bench's copy of the corpus. Only crates/gp-cli/src/bench_grade.rs reads the answer key.
 
 `gp bench clips GAME` runs these stages:
 
@@ -57,6 +57,19 @@ A mutant is caught when a clip scores worse on it than on the real model: exact 
 Every row of `gp corpus score` has `seconds`, that clip's run in this score (a clip kept from the `--reuse` file keeps the earlier row's), and the bench's report has `pass_seconds`, each mutant's pass and its clips' seconds, for telling where a pass's time goes. A record written to a template's evidence/ leaves the seconds out, so the same score writes the same record.
 
 The headline estimates the share of the made mutants the corpus catches from the scored ones: each kind's caught share weighted by that kind's share of the made (kind k weighs made_k / made, over the kinds scored), with a 95% Wilson interval at the stratified sample's effective size, 1 / sum of w_k^2 / scored_k. With one kind, or every kind scored in proportion, that is the plain Wilson interval of caught of scored (12 of 20 gives 38.7% to 78.1%). Each kind's row has its own made count and interval. The report's `mutants.estimate` holds the share and the interval. The measures table keeps game-printer's rows. Elements found, unreachable directions told apart and inputs found need a ground truth written from the game's source, which Donkey Kong and Tapper don't have, so those rows say so.
+
+### Moss Hop
+
+The test game's clips bench runs in this repo, with no ported game and no ROM but the one built from source:
+
+```sh
+just mosshop
+gp bench clips games/mosshop/bench.toml --root . --json
+```
+
+Its template has no corpus, so the bench file's `[bench] corpus` is `games/mosshop/corpus`: each baseline's presses (`baselines/mosshop`) as a clip from frame 8, made with `gp input-log generate --baseline` and `gp clip presses --log --start 8`. The bench file keeps the dense search small (`dense_budget = 40`, `dense_keep = 4`) and scores every mutant made (`mutants = "all"`). Moss Hop's model has no `[stages] counter`, so `gp corpus reduce` counts it as one stage. On 2026-12-18 a dev build ran it in 100 s: 71 mutants made, none left out, 52 caught, an estimated 73.2% (95% interval 61.9% to 82.1%). The same bench with `catches = true` took 92 s and caught the same 52. Its 8 clips all run at once, so a pass that stops at its first worse clip has no clips left to skip.
+
+`crates/gp-cli/tests/bench_clips_mosshop.rs`, in `just test`'s slow lane (GP_SLOW_TESTS=1), runs it both ways with `--mutants 6` (about 35 s) and holds that it finishes, its 8 clips exact, and the caught sets the same.
 
 `gp bench scratch GAME` starts from a model holding only its header, in a sealed folder holding the ROM, the asset map and the package's corpus (template.toml, corpus.toml, inputs/) but no model, mapping or hooks, under `sandbox-exec` on macOS:
 

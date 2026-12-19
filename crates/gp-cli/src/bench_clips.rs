@@ -211,6 +211,11 @@ struct BenchFile {
 pub(crate) struct Head {
     /// The game's package folder, under the root.
     pub(crate) template: PathBuf,
+    /// A folder under the root whose files are laid over the bench's copy
+    /// of the package: a corpus (corpus.toml and inputs/) for a template
+    /// that has none of its own.
+    #[serde(default)]
+    pub(crate) corpus: Option<PathBuf>,
     /// The ROM, under the root; default: the one the package accepts.
     #[serde(default)]
     pub(crate) rom: Option<PathBuf>,
@@ -744,6 +749,76 @@ pub(crate) fn with_hooks(package: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A package.toml for the bench's copy `game` of a template that has none
+/// (`template`, a folder of template.toml and a model): one scored ROM
+/// entry, the ROM's hash `sha`, with the manifest's source and its asset
+/// map, which the copy reads by its path in the template's own place. The
+/// corpus tools read a package's ROM entry; a template names its ROM in
+/// template.toml instead. A copy that has a package.toml keeps it.
+pub(crate) fn package_of_template(template: &Path, game: &Path, sha: &str) -> Result<()> {
+    let out = game.join("package.toml");
+    let manifest = template.join("template.toml");
+    if out.exists() || !manifest.is_file() {
+        return Ok(());
+    }
+    let t: toml::Table = fs::read_to_string(&manifest)
+        .with_context(|| format!("reading {}", manifest.display()))?
+        .parse()
+        .with_context(|| manifest.display().to_string())?;
+    let get = |table: &str, key: &str| {
+        t.get(table)
+            .and_then(|v| v.get(key))
+            .and_then(Toml::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let id = get("template", "id");
+    let mut package = toml::Table::new();
+    package.insert("name".into(), id.clone().into());
+    package.insert("version".into(), "0.1.0".into());
+    package.insert("kind".into(), "game".into());
+    package.insert("title".into(), get("template", "title").into());
+    let mut entry = toml::Table::new();
+    let source = get("source", "id");
+    entry.insert(
+        "id".into(),
+        (if source.is_empty() { id } else { source }).into(),
+    );
+    entry.insert("role".into(), "scored".into());
+    entry.insert("sha256".into(), sha.into());
+    let platform = get("source", "platform");
+    entry.insert(
+        "platform".into(),
+        (if platform.is_empty() {
+            "nes".into()
+        } else {
+            platform
+        })
+        .into(),
+    );
+    let map = get("recipe", "asset_map");
+    if !map.is_empty() {
+        let at = template.join(&map);
+        let at = fs::canonicalize(&at)
+            .with_context(|| format!("{}: recipe.asset_map {map}", manifest.display()))?;
+        entry.insert("asset_map".into(), s(&at).into());
+    }
+    let mut rom = toml::Table::new();
+    rom.insert("entry".into(), Toml::Array(vec![Toml::Table(entry)]));
+    let mut all = toml::Table::new();
+    all.insert("package".into(), Toml::Table(package));
+    all.insert("rom".into(), Toml::Table(rom));
+    fs::write(
+        &out,
+        format!(
+            "# Written by gp bench clips for its copy of the template {}.\n{}",
+            template.display(),
+            toml::to_string(&all)?
+        ),
+    )?;
+    Ok(())
+}
+
 pub fn clips(paths: &Paths, a: &ClipsArgs) -> Result<Value> {
     let t0 = Instant::now();
     let mut times: BTreeMap<&'static str, f64> = BTreeMap::new();
@@ -778,6 +853,11 @@ pub fn clips(paths: &Paths, a: &ClipsArgs) -> Result<Value> {
     )?;
     let g = work.join("game");
     copy_dir(&template, &g)?;
+    if let Some(c) = &spec.bench.corpus {
+        let c = root.join(c);
+        copy_dir(&c, &g).with_context(|| format!("copying the corpus {}", c.display()))?;
+    }
+    package_of_template(&template, &g, &sha)?;
     let tools = Tools {
         gp: std::env::current_exe().context("finding the gp binary")?,
         home: work.join("home"),
@@ -1384,6 +1464,51 @@ after = 90
         assert_eq!(
             fs::read_to_string(g.join(crate::corpus_score::FILE)).unwrap(),
             before
+        );
+    }
+
+    /// A template names its ROM in template.toml and has no package.toml;
+    /// the bench's copy gets one, with the ROM's hash and the asset map at
+    /// its path from the template's own place, which the corpus tools
+    /// read. A copy with a package.toml keeps it.
+    #[test]
+    fn a_templates_copy_gets_a_package_naming_its_rom_and_asset_map() {
+        let d = tempfile::tempdir().unwrap();
+        let t = d.path().join("templates/made-up");
+        fs::create_dir_all(&t).unwrap();
+        fs::create_dir_all(d.path().join("assets")).unwrap();
+        fs::write(d.path().join("assets/made-up.toml"), "# a map\n").unwrap();
+        fs::write(
+            t.join("template.toml"),
+            "[template]\nid = \"made-up\"\ntitle = \"Made Up\"\n\n\
+             [source]\nid = \"madeup\"\nplatform = \"nes\"\naccepts = [\"aa\"]\n\n\
+             [recipe]\nasset_map = \"../../assets/made-up.toml\"\n",
+        )
+        .unwrap();
+        let g = d.path().join("work/game");
+        copy_dir(&t, &g).unwrap();
+        package_of_template(&t, &g, "bb").unwrap();
+        let p = gp_cli_kit::packages::Package::load(&g).unwrap();
+        assert_eq!(p.name, "made-up");
+        assert_eq!(p.entries.len(), 1);
+        let e = &p.entries[0];
+        assert_eq!(
+            (
+                e.id.as_str(),
+                e.role.as_str(),
+                e.sha256.as_str(),
+                e.platform.as_str()
+            ),
+            ("madeup", "scored", "bb", "nes")
+        );
+        let map = fs::canonicalize(d.path().join("assets/made-up.toml")).unwrap();
+        assert_eq!(e.asset_map, s(&map));
+        // Kept when there.
+        fs::write(g.join("package.toml"), "kept = 1\n").unwrap();
+        package_of_template(&t, &g, "cc").unwrap();
+        assert_eq!(
+            fs::read_to_string(g.join("package.toml")).unwrap(),
+            "kept = 1\n"
         );
     }
 

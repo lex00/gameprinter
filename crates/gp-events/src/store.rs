@@ -81,9 +81,17 @@ impl Store {
         )
     }
 
-    fn segments_path(&self, rom: &str, input: &str, first: u64, last: u64, byte: u16) -> PathBuf {
+    fn segments_path(
+        &self,
+        rom: &str,
+        input: &str,
+        first: u64,
+        last: u64,
+        byte: Option<u16>,
+    ) -> PathBuf {
+        let byte = byte.map_or_else(|| "none".to_owned(), |b| format!("{b:04x}"));
         self.dir(rom).join(format!(
-            "{input}.s{}-{first}-{last}-{byte:04x}.segments.json",
+            "{input}.s{}-{first}-{last}-{byte}.segments.json",
             crate::profile::SEGMENTS_VERSION
         ))
     }
@@ -96,7 +104,7 @@ impl Store {
         input: &str,
         first: u64,
         last: u64,
-        byte: u16,
+        byte: Option<u16>,
     ) -> Option<Vec<Segment>> {
         let text = fs::read_to_string(self.segments_path(rom, input, first, last, byte)).ok()?;
         serde_json::from_str(&text).ok()
@@ -108,7 +116,7 @@ impl Store {
         input: &str,
         first: u64,
         last: u64,
-        byte: u16,
+        byte: Option<u16>,
         s: &[Segment],
     ) -> std::io::Result<()> {
         write(

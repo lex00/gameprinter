@@ -380,7 +380,8 @@ pub struct Segment {
 
 /// Counts frames `first` to `last` of a run as [`run_window`] does, cut
 /// into stretches where RAM byte `byte` changes: a frame belongs to the
-/// value the byte holds as it begins. Each branch's flips (see
+/// value the byte holds as it begins. With no byte (a game with one
+/// stage) the window is one stretch, of value 0. Each branch's flips (see
 /// [`InsnStat::flips`]) are counted too, the last way carried across
 /// the cuts.
 pub fn run_segments(
@@ -389,7 +390,7 @@ pub fn run_segments(
     inputs: &[InputFrame],
     first: u64,
     last: u64,
-    byte: u16,
+    byte: Option<u16>,
 ) -> Result<Vec<Segment>, RunError> {
     run_segments_on(Nes::power_on(rom, power_on)?, 0, inputs, first, last, byte)
 }
@@ -402,7 +403,7 @@ pub fn run_segments_on(
     inputs: &[InputFrame],
     first: u64,
     last: u64,
-    byte: u16,
+    byte: Option<u16>,
 ) -> Result<Vec<Segment>, RunError> {
     let layout = Layout::of(nes.bus())?;
     let n = inputs.len() as u64;
@@ -414,7 +415,7 @@ pub fn run_segments_on(
     let mut out = Vec::new();
     let mut open: Option<(u8, u64)> = None;
     for f in first..=last {
-        let v = nes.peek(byte);
+        let v = byte.map_or(0, |b| nes.peek(b));
         match open {
             Some((w, from)) if w != v => {
                 out.push(Segment {
@@ -513,7 +514,7 @@ mod tests {
         let rom = rom();
         let inputs = vec![InputFrame::default(); 9];
         let plain = run_window(&rom, PowerOn::default(), &inputs, 6, 9).unwrap();
-        let segs = run_segments(&rom, PowerOn::default(), &inputs, 6, 9, 0x00).unwrap();
+        let segs = run_segments(&rom, PowerOn::default(), &inputs, 6, 9, Some(0x00)).unwrap();
         for at in [0usize, 3, 5] {
             let mut nes = Nes::power_on(&rom, PowerOn::default()).unwrap();
             for i in &inputs[..at] {
@@ -527,11 +528,25 @@ mod tests {
             };
             assert_eq!(run_window_on(restored(), at, &inputs, 6, 9).unwrap(), plain);
             assert_eq!(
-                run_segments_on(restored(), at, &inputs, 6, 9, 0x00).unwrap(),
+                run_segments_on(restored(), at, &inputs, 6, 9, Some(0x00)).unwrap(),
                 segs
             );
         }
         let nes = Nes::power_on(&rom, PowerOn::default()).unwrap();
         assert!(run_window_on(nes, 7, &inputs, 6, 9).is_err());
+    }
+
+    /// With no stage byte the window is one stretch, of value 0, counted
+    /// as the cut run counts it.
+    #[test]
+    fn a_window_with_no_byte_is_one_stretch() {
+        let rom = rom();
+        let inputs = vec![InputFrame::default(); 9];
+        let whole = run_segments(&rom, PowerOn::default(), &inputs, 6, 9, None).unwrap();
+        assert_eq!(whole.len(), 1);
+        assert_eq!((whole[0].value, whole[0].first, whole[0].last), (0, 6, 9));
+        let plain = run_window(&rom, PowerOn::default(), &inputs, 6, 9).unwrap();
+        assert_eq!(whole[0].profile.instructions, plain.instructions);
+        assert_eq!(whole[0].profile.frames, 4);
     }
 }

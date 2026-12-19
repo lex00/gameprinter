@@ -1,0 +1,87 @@
+# Moss Hop's clip corpus for `gp bench clips` (docs/benchmarks.md): each
+# baseline's presses (baselines/mosshop) as a clip from frame 8, written by
+# `gp input-log generate --baseline` and `gp clip presses`. The bench lays
+# this folder over its copy of templates/mosshop, which has no corpus.
+
+[corpus]
+format = "1.0.0"
+name = "mosshop-bench"
+version = "0.1.0"
+title = "Moss Hop's baselines as clips"
+recipes = "b3:37059eca1b5be1a76bf9c76cdedb8ded1b2461e2e8580e893728bf4399ba3baf"
+
+[target]
+game = "mosshop"
+rom = "44fcedf5050970a0ae6cf10c76ac80d9628f663416c22adb8432a43b0c953ec4"
+
+[[clip]]
+id = "mosshop.bump-block"
+name = "bump-block"
+source = "generated"
+start = "inputs/mosshop.bump-block.start.presses"
+presses = "inputs/mosshop.bump-block.presses"
+frames = 112
+why = "the presses of baselines/mosshop/bump-block.toml"
+
+[[clip]]
+id = "mosshop.coins-and-pit"
+name = "coins-and-pit"
+source = "generated"
+start = "inputs/mosshop.coins-and-pit.start.presses"
+presses = "inputs/mosshop.coins-and-pit.presses"
+frames = 252
+why = "the presses of baselines/mosshop/coins-and-pit.toml"
+
+[[clip]]
+id = "mosshop.finish-level"
+name = "finish-level"
+source = "generated"
+start = "inputs/mosshop.finish-level.start.presses"
+presses = "inputs/mosshop.finish-level.presses"
+frames = 292
+why = "the presses of baselines/mosshop/finish-level.toml"
+
+[[clip]]
+id = "mosshop.game-over"
+name = "game-over"
+source = "generated"
+start = "inputs/mosshop.game-over.start.presses"
+presses = "inputs/mosshop.game-over.presses"
+frames = 692
+why = "the presses of baselines/mosshop/game-over.toml"
+
+[[clip]]
+id = "mosshop.jump-height"
+name = "jump-height"
+source = "generated"
+start = "inputs/mosshop.jump-height.start.presses"
+presses = "inputs/mosshop.jump-height.presses"
+frames = 112
+why = "the presses of baselines/mosshop/jump-height.toml"
+
+[[clip]]
+id = "mosshop.slug-death"
+name = "slug-death"
+source = "generated"
+start = "inputs/mosshop.slug-death.start.presses"
+presses = "inputs/mosshop.slug-death.presses"
+frames = 232
+why = "the presses of baselines/mosshop/slug-death.toml"
+
+[[clip]]
+id = "mosshop.stomp-then-pit"
+name = "stomp-then-pit"
+source = "generated"
+start = "inputs/mosshop.stomp-then-pit.start.presses"
+presses = "inputs/mosshop.stomp-then-pit.presses"
+frames = 412
+why = "the presses of baselines/mosshop/stomp-then-pit.toml"
+
+[[clip]]
+id = "mosshop.walk-and-turn"
+name = "walk-and-turn"
+source = "generated"
+start = "inputs/mosshop.walk-and-turn.start.presses"
+presses = "inputs/mosshop.walk-and-turn.presses"
+frames = 112
+why = "the presses of baselines/mosshop/walk-and-turn.toml"

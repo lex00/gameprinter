@@ -145,7 +145,9 @@ fn parse_addr(s: &str) -> Result<u16> {
 /// The stage byte from `--stage-byte`, else from the model's `[stages]
 /// counter` and the mapping's field for it. A value is named by the
 /// model's `[stages] order` through the field's lookup; where two values
-/// look up one stage, the largest takes the name.
+/// look up one stage, the largest takes the name. A model with no `[stages]
+/// counter` (a game of one stage), or an arcade game's whose counter has
+/// no byte, is one stage, `all`, with no byte.
 fn stage_byte(t: &Path, given: Option<&str>, optional: bool) -> Result<StageByte> {
     let read = |f: &str| -> Option<toml::Value> {
         toml::from_str(&fs::read_to_string(t.join(f)).ok()?).ok()
@@ -184,7 +186,7 @@ fn stage_byte(t: &Path, given: Option<&str>, optional: bool) -> Result<StageByte
         Some(s) => parse_addr(s)?,
         None => match field.and_then(ram0) {
             Some(a) => a,
-            None if optional => {
+            None if optional || counter.is_none() => {
                 return Ok(StageByte {
                     addr: None,
                     names: [(0, "all".to_owned())].into(),
@@ -1141,7 +1143,7 @@ pub(crate) fn run(a: &ReduceArgs, paths: &Paths) -> Result<Outcome> {
         arcade_segs = by_run;
         (reader, run_segs)
     } else {
-        let addr = sb.addr.context("an NES stage byte")?;
+        let addr = sb.addr;
         let order: Vec<usize> = (0..runs.len()).collect();
         let done = crate::pool::map(
             &order,
@@ -1383,9 +1385,9 @@ pub(crate) fn run(a: &ReduceArgs, paths: &Paths) -> Result<Outcome> {
     // near-boundary compare classes differ from the kept members'.
     let mut fam_rows: Vec<Value> = Vec::new();
     let mut fam_text = String::new();
-    // An NES reduce cuts by its stage byte; an arcade one without a byte
-    // counts each window as one stage, as its runs are.
-    if a.values && (arcade || sb.addr.is_some()) {
+    // A reduce cuts by its stage byte; one without a byte counts each
+    // window as one stage, as its runs are.
+    if a.values {
         let starts: Vec<String> = runs
             .iter()
             .map(|(_, first, _, i)| start_key(&inputs[*i], *first))
@@ -1453,7 +1455,7 @@ pub(crate) fn run(a: &ReduceArgs, paths: &Paths) -> Result<Outcome> {
                 }
             }
             (Reader::Nes(map), _) => {
-                let addr = sb.addr.context("an NES stage byte")?;
+                let addr = sb.addr;
                 let order: Vec<usize> = (0..wins.len()).collect();
                 let done = crate::pool::map(
                     &order,
@@ -1833,6 +1835,34 @@ mod tests {
         assert!(kept2.contains(&0) && kept2.contains(&3));
         // The same input, the same choice.
         assert_eq!(cover(&feats, &need, &cost, &forced), kept);
+    }
+
+    /// A model with no `[stages] counter` is one stage with no byte; one
+    /// whose counter the mapping gives no byte is refused on the NES, and
+    /// a mapped one gives its byte.
+    #[test]
+    fn a_model_with_no_stage_counter_is_one_stage() {
+        let d = tempfile::tempdir().unwrap();
+        let t = d.path();
+        fs::write(t.join("model.toml"), "[model]\nname = \"made-up\"\n").unwrap();
+        let sb = stage_byte(t, None, false).unwrap();
+        assert_eq!(
+            (sb.addr, sb.text(), sb.name(0)),
+            (None, "none".into(), "all".into())
+        );
+        fs::write(
+            t.join("model.toml"),
+            "[model]\nname = \"made-up\"\n[stages]\ncounter = \"room\"\n",
+        )
+        .unwrap();
+        assert!(stage_byte(t, None, false).is_err());
+        assert_eq!(stage_byte(t, None, true).unwrap().addr, None);
+        fs::write(
+            t.join("mapping.toml"),
+            "[[field]]\npath = \"counters.room\"\nram = [0x42]\n",
+        )
+        .unwrap();
+        assert_eq!(stage_byte(t, None, false).unwrap().addr, Some(0x42));
     }
 
     #[test]

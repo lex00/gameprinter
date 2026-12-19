@@ -20,6 +20,14 @@ background_steps = 3
 # Clips the grid makes from its code part (`gp capture grid --drive`), so
 # the code matrix's targets have clips of their own in the run.
 drive = 16
+# `gp bench clips`: the template has no corpus, so the bench lays this one
+# over its copy (each baseline's presses as a clip), keeps the dense search
+# small and scores every mutant made (71 on 2026-12-18), so the bench ends
+# in minutes.
+corpus = "games/mosshop/corpus"
+dense_budget = 40
+dense_keep = 4
+mutants = "all"
 
 # The grader's files, from Moss Hop's source.
 [grade]
