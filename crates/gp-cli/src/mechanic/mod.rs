@@ -2295,6 +2295,14 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
             }
             return Err(e);
         }
+        // A report from play closes with its row (play_report.rs): here at
+        // once, as gp mechanic start's half-minute tick would.
+        if c.status == Some("done")
+            && let Some(g) = c.games
+            && let Err(e) = play_report::close_with_rows(paths, game, &g.join(game))
+        {
+            eprintln!("gp mechanic: {m}'s report couldn't be closed: {e:#}");
+        }
         // A row set asking with a clip and nothing in its talk gets its
         // sentence there as the question (GitHub issue 125).
         let asked = match c.status {
@@ -3354,6 +3362,41 @@ mod tests {
         );
         queue(&p, "hop", Some("jump"), &open).unwrap();
         queue(&p, "hop", Some("jump"), &done).unwrap();
+    }
+
+    /// #276: a report from play closes as its row is set done, with no
+    /// wait for gp mechanic start's tick; another row's done leaves it open.
+    #[test]
+    fn a_report_closes_when_its_row_is_set_done() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let games = tempfile::tempdir().unwrap();
+        let reports = games.path().join("hop/reports");
+        std::fs::create_dir_all(&reports).unwrap();
+        let file = reports.join("001.toml");
+        std::fs::write(&file, "row = \"report-frog\"\nstate = \"open\"\nwords = \"cut off\"\n").unwrap();
+        let state = || {
+            let t = std::fs::read_to_string(&file).unwrap();
+            toml::from_str::<toml::Value>(&t).unwrap()["state"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let set = |row: &str, status: &'static str| {
+            let c = RowChange {
+                status: Some(status),
+                measure_needed: Some("the person's look"),
+                games: Some(games.path()),
+                ..RowChange::blank()
+            };
+            queue(&p, "hop", Some(row), &c).unwrap();
+        };
+        set("report-frog", "next");
+        set("report-fly", "next");
+        set("report-fly", "done");
+        assert_eq!(state(), "open");
+        set("report-frog", "done");
+        assert_eq!(state(), "closed");
     }
 
     #[test]

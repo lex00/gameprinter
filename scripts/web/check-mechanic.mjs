@@ -52,6 +52,7 @@ const arcadeRom = opt("arcade-rom"), arcadeWasm = opt("arcade-wasm");
 // --only poses: the pose editor's reference controls, its prompt box and
 // its prompts in layers alone.
 // --only review: the own server's root and its ?review= alone.
+// --only reports: a report from play and WHAT IS THIS? alone.
 const only = process.argv.includes("--only") ? process.argv[process.argv.indexOf("--only") + 1] : null;
 // --arcade-game DIR: the arcade game's folder (the games repo's justfile
 // passes it): its name and roms.toml say what to play.
@@ -482,7 +483,6 @@ async function onTheScreenPage() {
   await older("the picture proposal cards", "the screen page has no proposal cards: a theme's journey on the first screen shows them (mechanic/journeys/journey.js)");
   await older("the sound proposal cards", "the screen page has no proposal cards: a theme's journey on the first screen shows them (mechanic/journeys/journey.js)");
   await older("the sprite proposal cards", "the screen page has no proposal cards: a theme's journey on the first screen shows them (mechanic/journeys/journey.js)");
-  await older("What is this?", "the screen page has no What is this?: the person tells their agent in the row's talk (SEND) instead");
   await older("the old editor's features", "the screen page has no editor: the refinement page (mechanic/refine.html) is where a model is edited");
 
   await older("the 360 px layout", async () => {
@@ -516,6 +516,97 @@ async function onTheScreenPage() {
     await p2.close();
     return `with no player built the screen page says why it couldn't start: ${why}`;
   });
+}
+
+/** A report from play on the screen page (GitHub issues 211 and 276), on
+ * gp serve with the mechanic open: a report POSTed to api/report as REPORT
+ * IT sends it, on a made-up theme's picture, shows on its row of the quest
+ * log as REPORT OPEN with OPEN ITS WORKSPACE, which opens the theme's pose
+ * workspace; the row set done with gp mechanic queue closes the report
+ * file at once and the page says REPORT CLOSED; and WHAT IS THIS? beside
+ * REPORT IT, on a box drawn on the screen, sends its ask to the open row's
+ * talk through gp serve's capture input. */
+async function reportsFromPlay() {
+  const theme = "report-check";
+  // The theme's run, one pose of a made-up figure, so its workspace has
+  // a rail to show.
+  const run = join(home, "work", "theme-runs", GAME, theme);
+  mkdirSync(join(run, "sheets"), { recursive: true });
+  writeFileSync(join(run, "sheets", "sheets.json"), JSON.stringify({ sheets: [{ id: "sheet-01", cells: [{ cell: "R01", slot: "entity.frog", label: "frog", pose: "sits", size: [16, 16] }] }] }));
+  const base = await gpServe(games);
+  gpRun(["mechanic", "start", GAME, MECH, "--port", new URL(base).port, "--games", games]);
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+
+  // The report, as sendReport posts it from MODEL ONLY with nothing kept
+  // of the play.
+  const body = { words: "the frog's legs are cut off", choice: "look", box: [96, 120, 16, 16], pictures: theme, view: "solo", side: "model", frame: 3, model_frame: 3, under: [{ what: "body", kind: "frog", picture: "sprites/frog_0.png" }] };
+  const posted = await fetch(`${base}mechanic/${GAME}/api/report`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const made = await posted.json().catch(() => ({}));
+  if (posted.status !== 200 || !made.row || !made.report) fail(`POST api/report answered ${posted.status} ${JSON.stringify(made)}`);
+  const file = join(games, made.report);
+  if (!/^state = "open"$/m.test(readFileSync(file, "utf8"))) fail(`the new report isn't open: ${readFileSync(file, "utf8")}`);
+  const reportLine = () => page.evaluate((m) => {
+    const li = document.querySelector(`#queue li[data-mechanic="${m}"]`);
+    const r = li?.querySelector(".qreport");
+    const a = r?.querySelector("a");
+    return r ? { text: r.textContent, tag: r.querySelector(".tag")?.textContent ?? "", href: a?.getAttribute("href") ?? null, link: a?.textContent ?? null } : null;
+  }, made.row);
+
+  // The quest log is the screen page's loop view (screen.html?page=loop),
+  // under WHAT THE AGENTS ARE DOING, opened: the screen view shows the
+  // screens alone.
+  const loopView = async () => {
+    await page.goto(`${base}mechanic/${GAME}/screen.html?page=loop`);
+    await until("the screen page's loop view", async () => (await text(page, "#title").catch(() => "")).startsWith(GAME), 60000);
+    if (!(await page.evaluate(() => document.querySelector("#agents").open))) await page.click("#agents summary");
+  };
+
+  // (1) The row on the screen page, with its link to the workspace.
+  await loopView();
+  const open = await until(`${made.row}'s report on the screen page`, reportLine, 30000);
+  if (open.tag !== "REPORT OPEN" || !open.text.includes(made.report) || open.link !== "OPEN ITS WORKSPACE" || !open.href?.startsWith("screen.html?") || new URLSearchParams(open.href.split("?")[1]).get("page") !== "poses" || new URLSearchParams(open.href.split("?")[1]).get("look") !== theme) fail(`the report's row on the screen page: ${JSON.stringify(open)}`);
+  await page.click(`#queue li[data-mechanic="${made.row}"] .qreport a`);
+  await page.waitForURL(/[?&]page=poses/);
+  await until("the theme's pose workspace", () => page.evaluate(() => !document.querySelector("#poses").hidden && !!document.querySelector("#pose-rail")?.getBoundingClientRect().height), 60000);
+  const at = new URL(page.url());
+  if (at.searchParams.get("look") !== theme || !at.pathname.endsWith(`/mechanic/${GAME}/screen.html`)) fail(`OPEN ITS WORKSPACE opened ${page.url()}`);
+  ok(`a report from play (${made.report}) shows on its row ${made.row} of the screen page's quest log (its loop view) as "${open.tag}" with ${open.link}, and following it opens ${theme}'s pose workspace (${at.search})`);
+
+  // (2) The row done: the report file closes at once, and the page says so.
+  gpRun(["mechanic", "queue", GAME, made.row, "--status", "done", "--note", "the legs are whole"]);
+  const closedFile = readFileSync(file, "utf8");
+  if (!/^state = "closed"$/m.test(closedFile) || !/^closed_ms = \d+$/m.test(closedFile)) fail(`the report file after its row was set done: ${closedFile}`);
+  await loopView();
+  const closed = await until(`${made.row}'s report closed on the screen page`, async () => { const r = await reportLine(); return r?.tag === "REPORT CLOSED" && r; }, 30000);
+  ok(`the row set done with gp mechanic queue closes ${made.report} at once (state = "closed", with closed_ms), and the screen page says "${closed.tag}" on the row`);
+
+  // (3) WHAT IS THIS? on a box drawn on the screen.
+  await page.goto(`${base}mechanic/${GAME}/`);
+  await until("the screen page", () => screenPageOpen(page), 60000);
+  const asks = [];
+  page.on("request", (r) => { if (r.method() === "POST" && r.url().includes(`/api/capture/${GAME}/input`)) asks.push(r.postDataJSON()); });
+  await until("the original playing", async () => (await frame(page)) > 30, 120000);
+  if ((await page.locator("#point-ask").count()) !== 1 || (await page.isVisible("#point-ask"))) fail("WHAT IS THIS? isn't on the screen page, or shows before POINT AND TELL");
+  await page.click("#point");
+  await until("point and tell open", () => page.isVisible("#point-tell"));
+  const ask = await page.evaluate(() => ({ text: document.querySelector("#point-ask").textContent, off: document.querySelector("#point-ask").disabled }));
+  if (ask.text !== "WHAT IS THIS?" || !ask.off) fail(`WHAT IS THIS? before a box: ${JSON.stringify(ask)}`);
+  const c = await page.locator("#a").boundingBox();
+  await page.mouse.click(c.x + c.width / 2, c.y + c.height / 2);
+  await until("WHAT IS THIS? takes a press", async () => !(await page.isDisabled("#point-ask")));
+  const replied = page.waitForResponse((r) => r.url().includes(`/api/capture/${GAME}/input`));
+  await page.click("#point-ask");
+  const reply = await replied;
+  const answer = await reply.json().catch(() => ({}));
+  const sent = asks.at(-1);
+  if (reply.status() !== 200 || answer.mechanic !== MECH || sent?.kind !== "request" || sent.text !== "what is this?" || sent.data?.ask !== "explain" || !sent.data?.rect || !Array.isArray(sent.data?.point?.things)) fail(`WHAT IS THIS? sent ${JSON.stringify(sent)} and gp serve answered ${reply.status()} ${JSON.stringify(answer)}`);
+  await until("point and tell put away", async () => !(await page.isVisible("#point-tell")));
+  const talk = await until("the ask in the row's talk", () => { const s = gpRun(["mechanic", "show", GAME, MECH]); return s.includes("what is this?") && s; }, 15000);
+  ok(`WHAT IS THIS? is on the screen page's point and tell, off until a box is drawn; pressed, it sent {"kind":"request","text":"what is this?","data":{"ask":"explain",...}} and the ask is turn ${answer.turn} of ${MECH}'s talk (${talk.split("\n").length} lines)`);
+  if (errors.length) fail(`the screen page threw: ${errors.join("; ")}`);
+  await page.close();
 }
 
 /** The arcade run on the screen page: the owner's romset (--arcade-game,
@@ -3034,6 +3125,10 @@ try {
     await arcade();
   } else if (only === "journeys") await journeysOnly();
   else if (only === "review") await main();
+  else if (only === "reports") {
+    await main();
+    await reportsFromPlay();
+  }
   else if (only === "poses") {
     await main();
     await poseReferences();
@@ -3074,6 +3169,7 @@ async function whole() {
   await besideTheOriginal();
   await copyTabs();
   await onTheScreenPage();
+  await reportsFromPlay();
   await poseReferences();
   await the_prompt_box_shows_the_whole_prompt_and_enter_sends_nothing();
   await posePromptLayers();
