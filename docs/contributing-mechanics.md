@@ -15,7 +15,7 @@ Each step says what exists in gameprinter and what doesn't yet.
 | Step | Exists | Not here yet |
 |---|---|---|
 | Setup and your ROM | `just setup`, `gp roms add`, `gp roms scan` | |
-| Seeing what a game is missing | `gp mechanic queue GAME`, `gp mechanic leads GAME`, `gp dataset rom`, `gp dataset gaps` | |
+| Seeing what a game is missing | `gp mechanic queue GAME`, `gp mechanic leads GAME`, `gp dataset rom` | |
 | Starting in one command | `gp mechanic start GAME [MECHANIC] [--prompt TEXT]`: the session folder, the page on this machine, and the line to give your agent | A save point near the mechanic to start from |
 | Playing and recording | Free play, F5 and F8 save points, and the controller's left and right triggers for save and load; clips as recipes from a save point | A record button of its own on the controller (R or the right bumper records) |
 | Saying what a clip shows | A note on each clip, handed off with the controller's A or Enter; the agent's words over the paused game, with choices picked with the controller (`gp mechanic say GAME MECHANIC TEXT --choice ... --show CLIP`) | |

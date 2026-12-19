@@ -25,7 +25,6 @@ mod build_folders;
 mod builds;
 mod bundle;
 mod capture;
-mod catalog;
 use gp_cli_kit::chrome;
 mod chunks;
 mod claims;
@@ -126,7 +125,6 @@ mod mutants;
 mod new_game_name;
 mod next;
 mod observe;
-mod odds;
 mod open;
 mod oracle;
 mod oracle_board;
@@ -194,7 +192,6 @@ mod slots;
 mod solve;
 mod sound;
 mod sound_ay;
-mod sound_ay_render;
 mod sprites;
 mod static_grade;
 mod steps;
@@ -206,7 +203,6 @@ mod template_build;
 mod template_cites;
 mod template_derive;
 mod template_extract;
-mod template_font;
 mod template_original;
 mod testroms;
 mod theme_ladder_loop;
@@ -363,13 +359,6 @@ enum Cmd {
     /// mapping: sprites followed from frame to frame, the RAM bytes that hold
     /// their positions, and a proposed `[slots]` section (docs/formats/tracks.md).
     Track(track::TrackArgs),
-    /// The pattern library's finders on a template, beside what its model
-    /// holds (docs/catalog-patterns.md). It lists each entity's patterns and
-    /// whether they are components or hooks, and the asset map sorted by
-    /// pattern. RAM slot arrays from the game's labels are set against the
-    /// mapping's [slots] and, with `--recording`, tracked objects fitted to
-    /// the behaviour patterns against the entities the mapping names.
-    Catalog(catalog::CatalogArgs),
     /// A template's level chunk catalog, listing the groups of cells its
     /// levels are built from (the format's objects and patterns mined from the
     /// decoded grids), what each does for the player and how they sit
@@ -1129,9 +1118,6 @@ enum InterpCmd {
     /// Measure the model's enemies (their components and `ext` hooks)
     /// against the original's enemy slots, slot life by slot life.
     Slots(slots::SlotsArgs),
-    /// The random-choice behaviour check: the model's branches at each
-    /// `[[draws]]` site tested against the rule's own odds.
-    Odds(odds::OddsArgs),
     /// Run the scenarios: short generated presses, on the original
     /// and on the model from the original's state, measured apart.
     Scenarios(scenarios_cmd::ScenariosArgs),
@@ -1232,8 +1218,6 @@ enum GameCmd {
         #[arg(short, long)]
         out: PathBuf,
     },
-    /// Print a built module's BLAKE3 hash.
-    Hash { file: PathBuf },
     /// Score a game from its package and the ROM alone, in this $GP_HOME:
     /// every clip and curve derived from the corpus plan and the ROM, played
     /// through the module, and the score record written to FILE. Exits 1
@@ -1352,8 +1336,6 @@ enum GameCmd {
 
 #[derive(Subcommand)]
 enum PackageCmd {
-    /// Print the hash of a package folder's hook code.
-    Hooks { dir: std::path::PathBuf },
     /// Print the changed package folders of the checkout, one a line
     /// (docs/packages.md, "Which packages changed"). A file is the nearest
     /// package folder's above it, so a theme's file is the theme's; a
@@ -1386,7 +1368,7 @@ enum PackageCmd {
         #[arg(long, requires = "since_pass")]
         same_gp_ok: bool,
         /// Only the packages whose hook code changed (a file under their
-        /// ext/, which `gp package hooks` hashes); with every package
+        /// ext/); with every package
         /// changed, every package with hook code. Gone ones aren't printed.
         #[arg(long)]
         module: bool,
@@ -1483,37 +1465,6 @@ enum TemplateCmd {
         #[arg(long, value_name = "DIR")]
         root: Option<PathBuf>,
     },
-    /// Write an asset-free copy of a template, with its asset map inside,
-    /// as a directory or, for an output ending in .zip, a zip archive with
-    /// fixed timestamps (the same template always packs to the same
-    /// bytes). Runs the asset-free checks first (gp package scan on a
-    /// package folder, and the pins when an accepted ROM is found) and
-    /// refuses a template that fails them.
-    Pack {
-        /// The template to pack.
-        dir: PathBuf,
-        /// The directory (which must not exist or be empty) or .zip file
-        /// to write.
-        #[arg(short, long)]
-        out: PathBuf,
-        /// The source ROM the checks compare with.
-        #[arg(long)]
-        rom: Option<PathBuf>,
-        /// Replace an existing .zip file.
-        #[arg(long)]
-        force: bool,
-    },
-    /// The font check (docs/templates.md, "The font check"): every
-    /// character the model writes (HUD counters and text, level labels,
-    /// screen text such as a turn screen's) has a glyph with ink, no two
-    /// characters share a tile, every charset in the asset map agrees with
-    /// the font's, and no other art draws a glyph's tile. Lists the font
-    /// bank's free tiles, the only ones a generator may put a new glyph in.
-    /// Exits 1 on any problem.
-    Font {
-        /// A template directory holding template.toml.
-        dir: PathBuf,
-    },
     /// Build the assets of a game made here (source.how = "authored") from
     /// its authored.toml: a data image that nothing plays (to
     /// $GP_HOME/work/images/), its asset map, and the lifted directory. Exits 1 when the asset map or
@@ -1570,22 +1521,6 @@ enum TemplateCmd {
         /// Write the stale files.
         #[arg(long)]
         write: bool,
-    },
-    /// Index the ROM addresses ($8000 and up, written `$C46B` or `0xC46B`;
-    /// on an arcade romset any inside the main CPU's program) that
-    /// templates' model.toml, mapping.toml, probes.toml, delta.toml and
-    /// hooks (the `[ext]` crate's sources, a derived template's base's)
-    /// cite, each with its files and lines and the routine of the code map
-    /// it is in, so a planner can see what is covered
-    /// (docs/code-reading.md).
-    Cites {
-        /// Template directories; their citations are indexed together.
-        #[arg(required = true)]
-        dirs: Vec<PathBuf>,
-        /// The ROM whose code map places the addresses. Default: the one
-        /// in $GP_ROM_DIR the first template accepts.
-        #[arg(long)]
-        rom: Option<PathBuf>,
     },
 }
 
@@ -1759,9 +1694,6 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
             cmd: InterpCmd::Slots(a),
         } => slots::run(a, &gp_evidence::Paths::from_env()?),
         Cmd::Interp {
-            cmd: InterpCmd::Odds(a),
-        } => odds::run(a, &gp_evidence::Paths::from_env()?),
-        Cmd::Interp {
             cmd: InterpCmd::Scenarios(a),
         } => scenarios_cmd::run(a, &gp_evidence::Paths::from_env()?),
         Cmd::Picture(a) => picture::run(a, &gp_evidence::Paths::from_env()?),
@@ -1780,7 +1712,6 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
         Cmd::Testroms { cmd } => testroms::command(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Oracle { cmd } => oracle::run(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Progress(a) => progress::run(a, &gp_evidence::Paths::from_env()?),
-        Cmd::Catalog(a) => catalog::run(a, &gp_evidence::Paths::from_env()?),
         // Nothing named to validate against: the check that fits the game.
         Cmd::Validate(a) if a.against.is_empty() && !a.store => {
             validate_fit::run(a, &gp_evidence::Paths::from_env()?, a.which)
@@ -1916,9 +1847,6 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
             cmd: GameCmd::Kit { out },
         } => module::kit(out),
         Cmd::Game {
-            cmd: GameCmd::Hash { file },
-        } => module::hash(file),
-        Cmd::Game {
             cmd: GameCmd::Score { dir, module, out },
         } => corpus_score::game_score(
             &gp_evidence::Paths::from_env()?,
@@ -1998,7 +1926,6 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
         Cmd::Mechanic { cmd } => mechanic::run(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Serve { opts } => serve::run(opts, &gp_evidence::Paths::from_env()?),
         Cmd::Package { cmd } => match cmd {
-            PackageCmd::Hooks { dir } => package::hooks(dir),
             PackageCmd::Changed {
                 root,
                 staged,
@@ -2116,37 +2043,6 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
                 &paths,
             )
         }
-        Cmd::Template {
-            cmd:
-                TemplateCmd::Pack {
-                    dir,
-                    out,
-                    rom,
-                    force,
-                },
-        } => template_extract::pack(
-            &level_kit::template_dir(dir)?,
-            out,
-            rom.as_deref(),
-            *force,
-            &gp_evidence::Paths::from_env()?,
-        ),
-        Cmd::Template {
-            cmd: TemplateCmd::Font { dir },
-        } => template_font::font_cmd(
-            &level_kit::template_dir(dir)?,
-            &gp_evidence::Paths::from_env()?,
-        ),
-        Cmd::Template {
-            cmd: TemplateCmd::Cites { dirs, rom },
-        } => template_cites::run(
-            &dirs
-                .iter()
-                .map(|d| level_kit::template_dir(d))
-                .collect::<Result<Vec<_>>>()?,
-            rom.as_deref(),
-            &gp_evidence::Paths::from_env()?,
-        ),
     }
 }
 

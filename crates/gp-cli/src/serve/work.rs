@@ -45,7 +45,7 @@
 //! | `GET /api/capture/{run}/agent/attempts/{n}/preview/{*file}` | A file of the attempt's trial preview |
 //! | `POST /api/capture/{run}/agent/approve` | `{attempt}`: keep this change |
 //!
-//! `gp agent note`, `attempt`, `done`, `approve`, `state` and `score`
+//! `gp agent note`, `attempt`, `done`, `state` and `score`
 //! write and read the same record (`crate::agent_cmd`).
 
 use std::collections::BTreeMap;

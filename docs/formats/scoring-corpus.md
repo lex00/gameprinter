@@ -77,7 +77,7 @@ The recipe-set hash is `b3:` and the BLAKE3 of `gp-corpus-recipes 1` and a line 
 | `model` | `hash` (BLAKE3 of its canonical tree), `short` and `name` |
 | `mapping` | `hash` (BLAKE3 of mapping.toml) and `schema` |
 | `contract` | BLAKE3 of fidelity.toml (of nothing when there is none) |
-| `module` | `{"hash": ...}`, the BLAKE3 of the hooks module the clips were played through (named with `--module`, or built for the game), as `gp game hash` prints it; null for a model with gp's own hooks alone. Added in 0.2.0 |
+| `module` | `{"hash": ...}`, the BLAKE3 of the hooks module the clips were played through (named with `--module`, or built for the game); null for a model with gp's own hooks alone. Added in 0.2.0 |
 | `runtime`, `gp` | The interpreter and scenario version; gp's version and build |
 | `results` | `clips`, `exact`, `errors`, `fidelity_permille`, `bars` (`held`, `met`) or null, and `picture`. `exact` is on state alone: clips whose state curve matches the original's. `picture` (added in 0.3.0) is the screen apart: `frames` compared, `frames_same` and `clips_same`, the clips whose every compared screen frame is the same |
 | `clips` | One row a clip: its result (`exact`, on state), curve, pairing and bars, and `screen` when its screen was compared: `sprites` and `background`, each `same` (frames within the screen tolerance) of `total` (frames compared) |

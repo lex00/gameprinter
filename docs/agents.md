@@ -55,7 +55,6 @@ The card shows it as `Attempt 2: the barrel rolls off the edge. Clip: 62% -> 81%
 | `gp agent note --run R [--clip C] --by driver [--on "..."] TEXT` | A note |
 | `gp agent attempt --run R --clip C --by driver --title T [--says S] [--worktree W] [--model-from M \| --model DIR] [--gp BIN] [--commit] [--shape] [--no-preview]` | An attempt, scored and previewed |
 | `gp agent done --run R [--clip C] --by driver [TEXT]` | The work stopped |
-| `gp agent approve --run R --attempt N` | Keep, from the command line |
 | `gp agent state --run R` | The record in words |
 | `gp agent score --run R --model DIR [--clip C] [--out DIR]` | Every active clip scored on a model folder with this build, as JSON |
 

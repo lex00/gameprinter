@@ -1,4 +1,4 @@
-//! What `gp findings confirm` runs on a mechanic session's clip: its video
+//! What `gp findings cut --confirm` runs on a mechanic session's clip: its video
 //! and its detectors.
 //!
 //! game-printer's gate called `gp mechanic video` (a `gp record` of the

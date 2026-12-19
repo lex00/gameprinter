@@ -28,7 +28,7 @@ Everything is then drawn by `gp_arcade::video::draw`, the board's own drawing, w
 | `board-sprites` | `mcr-sprites` | The sprites (`gfx2`), 32 by 32 |
 | `board-screen` | `mcr-screen` | A whole screen of the tile layer: 30 rows of 32 cells from `offset` in `maincpu`, two bytes a cell, low first (tile bits 0 to 9, flip x 10, flip y 11, colour bank 12 and 13, priority 14 and 15). Lifted as `NAME.toml`, `rows = [[...], ...]` of 30 rows of 32 cell words |
 | `board-palette` | `mcr-palette` | The 64 colours, two bytes each from `offset` in `maincpu`, unpacked as Tapper's loader ($600F) unpacks them into the board's 9 bits (red bits 6 to 8, blue 3 to 5, green 0 to 2). Lifted as `NAME.toml`, `colors = [...]` |
-| `board-font` | `mcr-font` | Background tiles (`gfx1`) that draw text, lifted as `mcr-tiles` are, with a `charset` as an NES map's (`[[0, "0123456789"]]`) whose numbers count from the asset's `first`: the tile a character is drawn with is `first` plus its number. The letters a theme or a new game draws text with on the board. `gp template font` checks it ([The font check](../templates.md#the-font-check)) |
+| `board-font` | `mcr-font` | Background tiles (`gfx1`) that draw text, lifted as `mcr-tiles` are, with a `charset` as an NES map's (`[[0, "0123456789"]]`) whose numbers count from the asset's `first`: the tile a character is drawn with is `first` plus its number. The letters a theme or a new game draws text with on the board. |
 
 A `rows` slot (`byte-rows`) gives `palette_writes` their bytes. Every board kind is presentation only: the simulation never reads it.
 

@@ -4,7 +4,7 @@
 //! (one NES game: JSR $F4ED at $C7E1) steps it as many times as the frame's
 //! spare CPU time allows, so a model that steps it as the game does (the
 //! retro profile) needs the frame's work in cycles. That work is a function
-//! of the RAM the frame's routines read (`gp cycles readset` shows it), and
+//! of the RAM the frame's routines read, and
 //! its branches compare that RAM, so the cost is the cycles of the path the
 //! routine's own code takes. [`cost`] runs a routine's code, from a slice of
 //! the user's ROM made by `gp cycles slice` under $GP_HOME/work, on a

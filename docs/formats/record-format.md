@@ -36,4 +36,4 @@ A later version of a kind is one more number in `record_format` and one step in 
 
 ## The check
 
-`gp theme formats GAME [THEME]` lists every record file of the game's folder (or of that theme's two folders) with a record that has no line or one this gp refuses, and exits 1 when there is one. It writes nothing.
+

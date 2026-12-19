@@ -10,8 +10,8 @@
 //! read as something it is not. A writer puts the line on with
 //! [`toml_text`], [`json_line`] or [`stamp`], so an old record gets it the
 //! next time it is written. `gp theme migrate` adds it to a theme's records
-//! that have none ([`migrate_text`]), and `gp theme formats` lists the
-//! record files of a game with no line or an unknown one ([`kind_of`]).
+//! that have none ([`migrate_text`]), and [`kind_of`] names a record
+//! file's kind.
 //!
 //! The kinds and their versions are here, in one place, so a later
 //! version of one is one more number and one step of [`migrate_text`].

@@ -26,7 +26,7 @@ The files are sorted by path, each path once, and nothing else is in the text: `
 
 ## Hook code
 
-A game whose model has hooks keeps their Rust code under `ext/`. The hook hash is the BLAKE3 of the `ext/` files' lines of the manifest (hash, size and path, the `ext/` taken off), so it changes with any byte of the hook code and with nothing else. A player built with that code is built with this hash, and a recording names it. `gp package hooks DIR` prints it for a package folder.
+A game whose model has hooks keeps their Rust code under `ext/`. The hook hash is the BLAKE3 of the `ext/` files' lines of the manifest (hash, size and path, the `ext/` taken off), so it changes with any byte of the hook code and with nothing else. A player built with that code is built with this hash, and a recording names it.
 
 ## Which packages changed
 
@@ -44,7 +44,7 @@ The rule:
 - A change to a game's ROM entries, its roms.toml or its package.toml, also changes every package inside its folder: a theme's scan with `--game-roms` compares the theme with them.
 - A file outside every package is sorted by the checkout's `changed.toml`. A change to a file `every` names is a change to every package. A change to one `none` names is none. A file in neither counts as every package, and a line on stderr names it, so a file nobody sorted never lets a change through untested. A checkout with no changed.toml says so, and every file outside the packages counts as every package.
 - A folder whose package.toml was deleted is printed as `FOLDER (gone: its package.toml was deleted)`.
-- `--module` keeps only the packages whose hook code changed, a changed file under their `ext/` (what `gp package hooks` hashes); when every package counts as changed, it keeps every package with an `ext/`. Gone packages aren't printed with it.
+- `--module` keeps only the packages whose hook code changed, a changed file under their `ext/`; when every package counts as changed, it keeps every package with an `ext/`. Gone packages aren't printed with it.
 
 With no package changed it prints nothing and says so on stderr. It exits 0 either way; `--json` gives the list, the gone, why every package counted and the unsorted files.
 

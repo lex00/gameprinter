@@ -33,7 +33,6 @@ game-printer's capture loop kept a run per model (`$GP_HOME/capture/RUN`: a copy
 | `gp capture list` | Every run, with the background work's round and state, as game-printer's printed them |
 | `gp capture background RUN` | The queue's state; `--steps N` scores the next N active clips not scored on the model as it stands here in the foreground and keeps each in the run's state; `--workers`, `--agents` and `--rescore-all` change what the run keeps; `--start` and `--stop` ask the running `gp serve` (`--server`, default `$GP_SERVE_URL` or http://127.0.0.1:7710), which starts every queue paused; `--history` prints the refine rounds |
 | `gp capture events RUN [--after N]` | The run's events from the running `gp serve`, one JSON object a line |
-| `gp capture schema` | The event format's JSON Schema, as game-printer's |
 
 Four were folded into the command that already does their job, with that command's output:
 

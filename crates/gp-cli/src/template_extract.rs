@@ -1,23 +1,18 @@
-//! `gp template extract` and `gp template pack` (docs/templates.md): a
-//! template turned into a working local copy from the person's own ROM,
-//! and an asset-free copy of a template for distribution.
+//! `gp template extract` (docs/templates.md): a template turned into a
+//! working local copy from the person's own ROM.
 //!
 //! Ported from game-printer's template.rs with the same flags, steps and
-//! files (extract.toml, recipe/asset-map.toml, a zip with fixed times).
+//! files (extract.toml, recipe/asset-map.toml).
 //! What gameprinter's layout changed: a template is a game's package folder
 //! or a folder of templates/; gameprinter has no full manifest check (the
 //! old `gp template check`), so extract holds the ROM to the template's
-//! pins as gameprinter's `gp template check` does, and pack runs gameprinter's
-//! asset-free checks instead: `gp package scan` on a package folder (every
-//! file sorted into ours, reference, from the ROM and needs rewrite) and,
-//! when an accepted ROM is found, the pins. Both work on an arcade game:
-//! the romset is found by its identity in $GP_ROM_DIR and lifted through
-//! the arcade map.
+//! pins as gameprinter's `gp template check` does. It works on an arcade
+//! game: the romset is found by its identity in $GP_ROM_DIR and lifted
+//! through the arcade map.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -498,126 +493,86 @@ pub(crate) fn extract(
     ))
 }
 
-/// The checks pack runs first: `gp package scan` on a package folder, and
-/// the pins against an accepted ROM when one is found.
-fn pack_checks(t: &Template, rom: Option<&Path>, paths: &Paths) -> Result<(Vec<Value>, String)> {
-    let mut problems = Vec::new();
-    let mut text = String::new();
-    if t.dir.join("package.toml").is_file() {
-        let given: Vec<PathBuf> = rom.map(Path::to_path_buf).into_iter().collect();
-        let scan = crate::package::scan::run(&t.dir, &given, &[], paths)?;
-        let _ = writeln!(text, "{}", scan.text);
-        if scan.exit != 0 {
-            problems.push(problem("package.toml", "gp package scan found a problem"));
-        }
-    }
-    match find_rom(t, rom, paths)? {
-        Some((path, _)) if t.str("recipe", "asset_map").is_some() => {
-            let c = crate::template::check(&t.dir, &path)?;
-            let _ = writeln!(text, "{}", c.text);
-            if c.exit != 0 {
-                problems.push(problem(MANIFEST_FILE, "the pins aren't what the ROM gives"));
-            }
-        }
-        Some(_) => {}
-        None => {
-            let _ = writeln!(
-                text,
-                "no ROM the template accepts in {}: the pins aren't checked",
-                paths.roms.display()
-            );
-        }
-    }
-    Ok((problems, text.trim_end().to_owned()))
-}
-
-/// `gp template pack DIR -o OUT`.
-pub(crate) fn pack(
-    dir: &Path,
-    out: &Path,
-    rom: Option<&Path>,
-    force: bool,
+/// The lifted files of a template, written into a fresh folder: an
+/// original's built from its authored.toml, a ROM template's lifted from
+/// the ROM it accepts (or `given`). None when there is no ROM.
+pub(crate) fn lifted_dir(
+    t: &Template,
+    given: Option<&Path>,
     paths: &Paths,
-) -> Result<Outcome> {
-    let out = &outside_repo(out, "packed templates")?;
-    let t = Template::load(dir)?;
-    let (problems, check_text) = pack_checks(&t, rom, paths)?;
-    if !problems.is_empty() {
-        return Ok(finish(
-            &t,
-            problems,
-            json!({}),
-            format!("{check_text}\nnot packed: the template isn't asset-free"),
+) -> Result<Result<tempfile::TempDir, String>> {
+    let Some((rom_path, _)) = crate::template_extract::find_rom(t, given, paths)? else {
+        return Ok(Err(
+            "no lifted files (no ROM the template accepts in $GP_ROM_DIR)".into(),
         ));
-    }
-    let entries = packed_entries(&t)?;
-    let is_zip = out
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-    let (kind, sha) = if is_zip {
-        if out.exists() && !force {
-            bail!("{} exists; give --force to replace it", out.display());
-        }
-        let bytes = zip_bytes(&entries)?;
-        write_plain(out, &bytes)?;
-        ("zip", Some(sha256_hex(&bytes)))
-    } else {
-        if out.exists()
-            && fs::read_dir(out)
-                .with_context(|| format!("reading {}", out.display()))?
-                .next()
-                .is_some()
-        {
-            bail!(
-                "{} isn't empty; pack writes only into a new or empty directory",
-                out.display()
-            );
-        }
-        for (rel, bytes) in &entries {
-            write_plain(&out.join(rel), bytes)?;
-        }
-        ("directory", None)
     };
-    let digest = lifted_digest(&entries);
-    let mut text = format!(
-        "{check_text}\npacked {} files into {} ({kind}); content digest {digest}",
-        entries.len(),
-        out.display()
-    );
-    if let Some(s) = &sha {
-        let _ = write!(text, ", archive sha256 {s}");
-    }
-    Ok(finish(
-        &t,
-        Vec::new(),
-        json!({
-            "out": out,
-            "kind": kind,
-            "files": entries.keys().collect::<Vec<_>>(),
-            "content_sha256": digest,
-            "archive_sha256": sha,
-        }),
-        text,
-    ))
-}
-
-/// A zip archive of the entries, sorted, with fixed times and permissions,
-/// so the same entries always give the same bytes.
-fn zip_bytes(entries: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
-    let mut cur = std::io::Cursor::new(Vec::new());
-    {
-        let mut zip = zip::ZipWriter::new(&mut cur);
-        let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .last_modified_time(zip::DateTime::DEFAULT)
-            .unix_permissions(0o644);
-        for (name, bytes) in entries {
-            zip.start_file(name.as_str(), opts)?;
-            zip.write_all(bytes)?;
+    let rom = fs::read(&rom_path).with_context(|| format!("reading {}", rom_path.display()))?;
+    let map_path = t.dir.join(t.str("recipe", "asset_map").unwrap_or_default());
+    let map_text =
+        fs::read_to_string(&map_path).with_context(|| format!("reading {}", map_path.display()))?;
+    // An arcade romset lifts through its arcade map, its files all its own.
+    if gp_assets::arcade::is_arcade(&map_text) {
+        let (files, _) =
+            gp_web_lift::arcade::lift_files(&rom, &map_text).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let work = paths.home.join("work");
+        fs::create_dir_all(&work).with_context(|| format!("creating {}", work.display()))?;
+        let tmp = tempfile::Builder::new()
+            .prefix("gp-lifted-")
+            .tempdir_in(&work)
+            .context("making a folder for the lifted files")?;
+        for f in &files {
+            let to = tmp.path().join(&f.name);
+            if let Some(d) = to.parent() {
+                fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+            }
+            fs::write(&to, &f.bytes).with_context(|| format!("writing {}", to.display()))?;
         }
-        zip.finish()?;
+        fs::write(tmp.path().join("assets.toml"), &map_text)?;
+        return Ok(Ok(tmp));
     }
-    Ok(cur.into_inner())
+    let map = gp_assets::AssetMap::parse(&map_text).map_err(anyhow::Error::msg)?;
+    let (files, _) = gp_assets::lift(&rom, &map, &map_text).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let work = paths.home.join("work");
+    fs::create_dir_all(&work).with_context(|| format!("creating {}", work.display()))?;
+    let tmp = tempfile::Builder::new()
+        .prefix("gp-lifted-")
+        .tempdir_in(&work)
+        .context("making a folder for the lifted files")?;
+    for f in &files {
+        let to = tmp.path().join(&f.name);
+        if let Some(d) = to.parent() {
+            fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+        }
+        fs::write(&to, &f.bytes).with_context(|| format!("writing {}", to.display()))?;
+    }
+    fs::write(tmp.path().join("assets.toml"), &map_text)?;
+    // A file the lift doesn't make (a sprite set `gp sprites capture`
+    // writes into the lifted folder) is taken from the template's usual
+    // lifted folder, where `gp theme kit` reads it too.
+    let usual = paths.home.join("work").join("assets").join(&map.source);
+    for a in &map.assets {
+        let to = tmp.path().join(a.file());
+        if !to.exists()
+            && let Ok(b) = fs::read(usual.join(a.file()))
+        {
+            fs::write(&to, b).with_context(|| format!("writing {}", to.display()))?;
+        }
+    }
+    let uncaptured: Vec<&str> = map
+        .assets
+        .iter()
+        .filter(|a| matches!(a, gp_assets::Asset::SpriteSet(_)))
+        .filter(|a| !tmp.path().join(a.file()).exists())
+        .map(gp_assets::Asset::name)
+        .collect();
+    if !uncaptured.is_empty() {
+        return Ok(Err(format!(
+            "the sprite set {} isn't captured in {} (gp sprites capture)",
+            uncaptured.join(", "),
+            usual.display()
+        )));
+    }
+    Ok(Ok(tmp))
 }
 
 #[cfg(test)]
@@ -625,16 +580,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_packed_manifest_points_at_the_packed_map_and_a_zip_is_the_same_bytes_twice() {
+    fn the_packed_manifest_points_at_the_packed_map() {
         let text = "[template]\nid = \"t\"\n\n[recipe]\nasset_map = \"assets/t.toml\"\nasset_map_sha256 = \"x\"\n";
         let packed = packed_manifest(text).unwrap();
         assert!(packed.contains("asset_map = \"recipe/asset-map.toml\""));
         assert!(packed.contains("asset_map_sha256 = \"x\""));
         assert!(packed_manifest("[template]\nid = \"t\"\n").is_err());
-        let entries = BTreeMap::from([
-            ("a.toml".to_owned(), b"a = 1\n".to_vec()),
-            ("b/c.toml".to_owned(), b"c = 2\n".to_vec()),
-        ]);
-        assert_eq!(zip_bytes(&entries).unwrap(), zip_bytes(&entries).unwrap());
     }
 }

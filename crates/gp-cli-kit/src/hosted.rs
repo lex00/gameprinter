@@ -181,7 +181,7 @@ impl Source {
         })
     }
 
-    /// The hooks module's hash (BLAKE3, as `gp game hash` prints it) when
+    /// The hooks module's hash (BLAKE3) when
     /// the model's hooks run in a game's module, else None.
     pub fn module_hash(&self) -> Option<&str> {
         self.module.as_ref().map(|_| self.hooks.as_str())
@@ -632,9 +632,9 @@ impl Runtime for Model {
     }
 }
 
-/// What `gp interp odds` and `gp interp slots` ask of a run, in this
-/// process or in its module (the module's `set-draw-script`, `draw-calls`
-/// and `step-hooks` calls).
+/// What `gp interp slots` asks of a run, in this process or in its
+/// module (the module's `set-draw-script`, `draw-calls` and `step-hooks`
+/// calls).
 impl Model {
     /// Gives the run a draws script whole: its origin, whether it is
     /// lenient, and whether it keeps the run's draw calls, which

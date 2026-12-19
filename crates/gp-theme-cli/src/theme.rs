@@ -171,12 +171,6 @@ pub enum ThemeCmd {
         #[arg(long)]
         rom: Option<PathBuf>,
     },
-    /// Print the theme format's JSON Schema with `theme`, or the stack
-    /// format's with `stack`.
-    Schema {
-        #[arg(value_parser = ["theme", "stack"])]
-        which: String,
-    },
     /// Paint a restyled-assets theme for a model from its roles: a sprite
     /// for each entity role and a cell for each tileset item role, in a
     /// paper-cutout style, as .pix files with a theme.toml naming them
@@ -539,27 +533,13 @@ pub enum ThemeCmd {
     /// with a record of a kind or version this gp does not read is named
     /// with it and left as it is, and the exit is 1.
     Migrate(crate::theme_migrate::MigrateArgs),
-    /// Check that every record file of a game (or of one of its themes)
-    /// has a format line this gp reads on every record in it: lists each
-    /// file with records that have none, and each record refused with its
-    /// kind and version. Exits 1 when there is one. Writes nothing.
-    Formats(crate::theme_migrate::FormatsArgs),
     /// A theme's verdicts (GitHub issue 209): the one type every
     /// approval-like fact is, the person's or a check's, in
-    /// THEME-src/verdicts.jsonl. Give one, list them, migrate the stores
-    /// before it, and check that every approval-like fact is one.
+    /// THEME-src/verdicts.jsonl. Give one, or migrate the stores before
+    /// it.
     Verdict {
         #[command(subcommand)]
         cmd: crate::theme_verdict::VerdictCmd,
-    },
-    /// The graded checks of a model-made candidate (GitHub issue 123):
-    /// pixel size against the approved picture and the theme, parts added
-    /// outside the approved picture's and the original's silhouettes, and
-    /// the distance from the approved colours; and each check's agreement
-    /// with the person's verdicts. Reads pictures only, no call.
-    Grade {
-        #[command(subcommand)]
-        cmd: crate::theme_grade::GradeCmd,
     },
     /// The records of a theme's pictures that are not a pose's
     /// (docs/theme-kit.md, "Elements"): which pictures have one, one
@@ -572,8 +552,8 @@ pub enum ThemeCmd {
     /// A theme's actors (GitHub issue 169): each a thing of its own the
     /// theme draws from sprites, with the board's sprites that are it,
     /// its pictures, its depth and its figures (art.txt's `#+ sprite`
-    /// lines are made from them). Import them from a theme, print or check
-    /// the lines made from them, and check them.
+    /// lines are made from them). Import them from a theme, check them,
+    /// and recolour one that is like another.
     Actor {
         #[command(subcommand)]
         cmd: crate::theme_actor::ActorCmd,
@@ -596,9 +576,9 @@ pub enum ThemeCmd {
     Models,
     /// A theme's poses, in its run (docs/theme-kit.md): make a character's
     /// poses and their sheet, edit a region of one, approve or keep one,
-    /// show and check its recipe and references, set its figure box, banks
-    /// and parts, prune old candidates, and move the run into the theme's
-    /// source and count and fill its paid calls.
+    /// show and check its recipe and references, set its banks and parts,
+    /// prune old candidates, and move the run into the theme's source and
+    /// count and fill its paid calls.
     Pose {
         #[command(subcommand)]
         cmd: crate::theme_pose::PoseCmd,
@@ -664,18 +644,6 @@ pub enum ThemeCmd {
     /// no call that would draw a cell the sheets wrote with no pose words:
     /// the dry run exits 1 naming them, and a paid run sends nothing.
     Generate(crate::theme_generate::GenerateArgs),
-    /// Keep a picture as a cast member's approved reference: a cell's
-    /// enhanced frame (`gp theme generate --enhance`) or a PNG of your own,
-    /// copied to approved/NAME.png in the folder that holds the run's
-    /// sheets, with approved/NAME.json saying where it came from (the run,
-    /// the cell, the prompt, the model, its sha256) and the one it
-    /// replaced, kept under approved/replaced/. Then `gp theme generate
-    /// --enhance` sends it with each frame of that member by itself;
-    /// --character still overrides it.
-    ///
-    /// Example: gp theme approve rooftop --character walker A07 --run
-    /// ~/work/rooftop-chars/run --sheets ~/work/rooftop-chars/sheets
-    Approve(crate::theme_approve::ApproveArgs),
     /// Check a theme a registry offers for a game on a ROM on this
     /// machine, and record the result in the game's by-game list
     /// (docs/theme-publishing.md, "Recheck"). The theme is read as the
@@ -818,15 +786,6 @@ fn assets_dir(m: &Model, assets: Option<&Path>, paths: &Paths) -> Result<PathBuf
 
 pub fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Result<Outcome> {
     match cmd {
-        ThemeCmd::Schema { which } => Ok(Outcome::ok(
-            json!({ "which": which }),
-            match which.as_str() {
-                "theme" => gp_theme::format::theme_schema(),
-                _ => gp_theme::format::stack_schema(),
-            }
-            .trim_end()
-            .to_owned(),
-        )),
         ThemeCmd::Check {
             model,
             theme,
@@ -1003,9 +962,7 @@ pub fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Result<Outco
         ThemeCmd::Prompts { cmd } => crate::theme_prompts::run(cmd, paths),
         ThemeCmd::Catalogue(args) => crate::theme_catalogue::run(args, paths),
         ThemeCmd::Migrate(args) => crate::theme_migrate::migrate(args, paths),
-        ThemeCmd::Formats(args) => crate::theme_migrate::formats(args, paths),
         ThemeCmd::Verdict { cmd } => crate::theme_verdict::run(cmd, paths),
-        ThemeCmd::Grade { cmd } => crate::theme_grade::run(cmd, paths),
         ThemeCmd::Element { cmd } => crate::theme_element::run(cmd, paths),
         ThemeCmd::Actor { cmd } => crate::theme_actor::run(cmd, paths),
         ThemeCmd::Build(args) => crate::theme_build::run(args, paths),
@@ -1056,7 +1013,6 @@ pub fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Result<Outco
             *verdicts,
         ),
         ThemeCmd::Generate(a) => crate::theme_generate::run(a, paths),
-        ThemeCmd::Approve(a) => crate::theme_approve::run(a, paths),
         ThemeCmd::Recheck(a) => crate::cli::cli().registry_recheck(a),
         ThemeCmd::Video {
             model,

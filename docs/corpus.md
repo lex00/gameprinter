@@ -2,7 +2,7 @@
 
 This corpus is recordings: long runs of an original kept in the store, mostly imported movies ([movies.md](movies.md)), that reach a game's levels. It isn't the scoring corpus a game is scored against ([formats/scoring-corpus.md](formats/scoring-corpus.md)), though a run here can be harvested into mechanic clips (`gp mechanic harvest GAME RECORDING`) that end up in it. Recordings of commercial games are private: they live in `$GP_STORE` and nothing here publishes them.
 
-Brought from game-printer's docs/corpus.md (its Milestone 1 corpus). The Super Mario Bros., Mega Man 2, Kirby's Adventure, Ninja Gaiden, Super Mario Bros. 2 and Gauntlet sections stay there, since those games aren't in gameprinter; the Donkey Kong section is here with its IDs and commands brought up to date. The recording IDs below are game-printer's store's; `gp mechanic import` doesn't copy store recordings, so they are in a store only if it was game-printer's.
+Brought from game-printer's docs/corpus.md (its Milestone 1 corpus). The Super Mario Bros., Mega Man 2, Kirby's Adventure, Ninja Gaiden, Super Mario Bros. 2 and Gauntlet sections stay there, since those games aren't in gameprinter; the Donkey Kong section is here with its IDs and commands brought up to date. The recording IDs below are game-printer's store's; they are in a store only if it was game-printer's.
 
 ## Donkey Kong (`donkey-kong-ju`)
 

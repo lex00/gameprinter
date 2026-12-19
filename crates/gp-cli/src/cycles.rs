@@ -30,22 +30,6 @@ pub enum CyclesCmd {
         #[arg(long)]
         rom: PathBuf,
     },
-    /// Each call of ROUTINE inside the NMI handler on an input: its cycles
-    /// and the RAM bytes it reads before writing them (not the stack). A
-    /// routine's cost is a function of these: `distinct read-states` with no
-    /// `ambiguous` one shows it.
-    Readset {
-        #[arg(long)]
-        rom: PathBuf,
-        #[command(flatten)]
-        input: InputArgs,
-        #[arg(long)]
-        from: u64,
-        #[arg(long)]
-        to: u64,
-        /// The routine's address, hex.
-        routine: String,
-    },
     /// Each call of each ROUTINE on an input against gp-cycles' cost of it,
     /// run on the RAM, registers and controller at the call.
     Check {
@@ -209,7 +193,6 @@ fn target_of(bus: &tetanes_core::bus::Bus, pc: u16) -> u16 {
 fn arcade(cmd: &CyclesCmd, paths: &Paths) -> Result<Option<Outcome>> {
     let rom = match cmd {
         CyclesCmd::Slice { rom }
-        | CyclesCmd::Readset { rom, .. }
         | CyclesCmd::Check { rom, .. }
         | CyclesCmd::Chain { rom, .. }
         | CyclesCmd::Split { rom, .. } => rom,
@@ -221,13 +204,6 @@ fn arcade(cmd: &CyclesCmd, paths: &Paths) -> Result<Option<Outcome>> {
     use crate::cycles_z80 as z;
     Ok(Some(match cmd {
         CyclesCmd::Slice { .. } => z::slice(&bytes, &paths.home)?,
-        CyclesCmd::Readset {
-            input,
-            from,
-            to,
-            routine,
-            ..
-        } => z::readset(&bytes, &input.read(paths)?, (*from, *to), routine)?,
         CyclesCmd::Check {
             input,
             from,
@@ -297,77 +273,6 @@ pub(crate) fn run(cmd: &CyclesCmd, paths: &Paths) -> Result<Outcome> {
             Ok(Outcome {
                 json: meta,
                 text: format!("wrote {}", dir.display()),
-                exit: 0,
-            })
-        }
-        CyclesCmd::Readset {
-            rom,
-            input,
-            from,
-            to,
-            routine,
-        } => {
-            use gp_events::footprint::{reads_memory, target};
-            use tetanes_core::cpu::Cpu;
-            let (bytes, _) = load(rom)?;
-            let log = input.read(paths)?;
-            let r = hex(routine)?;
-            let mut nes = Nes::power_on(&bytes, PowerOn::default()).map_err(anyhow::Error::msg)?;
-            let mut costs: BTreeMap<Vec<(u16, u8)>, BTreeSet<u64>> = BTreeMap::new();
-            let mut addrs: BTreeSet<u16> = BTreeSet::new();
-            let mut calls = 0u64;
-            for (i, fr) in log.frames.iter().enumerate().take(*to as usize) {
-                if (i as u64) + 1 < *from {
-                    nes.step(*fr).map_err(anyhow::Error::msg)?;
-                    continue;
-                }
-                let mut open: Option<OpenCall> = None;
-                let mut done: Vec<(u64, Vec<(u16, u8)>)> = vec![];
-                nes.step_with(*fr, |bus| {
-                    let pc = bus.cpu.pc;
-                    let c = bus.cpu.cycle;
-                    let op = bus.peek(pc);
-                    match &mut open {
-                        None => {
-                            if op == 0x20 && target_of(bus, pc) == r {
-                                open =
-                                    Some((c, bus.cpu.sp.wrapping_sub(2), vec![], BTreeSet::new()));
-                            }
-                        }
-                        Some((c0, sp, reads, seen)) => {
-                            let ins = Cpu::INSTR_REF[usize::from(op)];
-                            if reads_memory(ins.instr, ins.addr_mode)
-                                && let Some(t) = target(bus, pc, ins.instr, ins.addr_mode)
-                                && t < 0x800
-                                && !(0x100..0x200).contains(&t)
-                                && seen.insert(t)
-                            {
-                                reads.push((t, bus.peek(t)));
-                            }
-                            if op == 0x60 && bus.cpu.sp == *sp {
-                                done.push((c + 6 - *c0, std::mem::take(reads)));
-                                open = None;
-                            }
-                        }
-                    }
-                })
-                .map_err(anyhow::Error::msg)?;
-                for (cyc, reads) in done {
-                    calls += 1;
-                    addrs.extend(reads.iter().map(|(a, _)| *a));
-                    costs.entry(reads).or_default().insert(cyc);
-                }
-            }
-            let ambiguous = costs.values().filter(|v| v.len() > 1).count();
-            let list: Vec<String> = addrs.iter().map(|a| format!("{a:04x}")).collect();
-            Ok(Outcome {
-                json: json!({"calls": calls, "read_states": costs.len(), "ambiguous": ambiguous, "bytes": list}),
-                text: format!(
-                    "{calls} calls, {} distinct read-states, {ambiguous} ambiguous; {} bytes read: {}",
-                    costs.len(),
-                    list.len(),
-                    list.join(" ")
-                ),
                 exit: 0,
             })
         }
@@ -667,10 +572,6 @@ fn known_bytes(
     }
     Ok(Some(set))
 }
-
-/// A call being watched: its first cycle, the stack pointer inside it, the
-/// bytes read so far in order, and the addresses seen.
-type OpenCall = (u64, u8, Vec<(u16, u8)>, BTreeSet<u16>);
 
 /// `gp cycles chain`'s options past the run and the idle loop.
 #[derive(Clone, Copy)]

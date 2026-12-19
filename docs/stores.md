@@ -9,10 +9,10 @@ Paths: GAME is a game's folder in the games checkout, THEME a theme's name, RUN 
 | Store | Writer | Reader |
 |---|---|---|
 | `GAME/themes/THEME-src/pose-run/` (`poses/CELL.toml`, `CELL.candidates.jsonl`, `CELL.refs.json`, `prompts/`, `style/`, `sheets/`, the ledgers): the pose run | `gp theme generate`, `gp theme pose` (make, approve, unapprove, edit), the pose editor (gp serve's `/api/poses`), `gp_mcp::pose` and `gp_mcp::layers` | The same, `gp theme catalogue`, the theme ladder (`gp progress GAME/THEME`), `gp theme pending`, `gp theme fit` |
-| `GAME/themes/THEME-src/verdicts.jsonl`: every approval-like fact (issue 209) | `gp theme verdict give`, `gp theme pose approve` and `unapprove`, `gp theme pending say`, `gp theme grade --write`, the pending page | `gp theme verdict list`, `gp theme pending`, the theme ladder, the pending page (`mechanic/pending.rs`) |
+| `GAME/themes/THEME-src/verdicts.jsonl`: every approval-like fact (issue 209) | `gp theme verdict give`, `gp theme pose approve` and `unapprove`, `gp theme pending say`, the pending page | `gp theme pending`, the theme ladder, the pending page (`mechanic/pending.rs`) |
 | `GAME/themes/THEME-src/elements/ID.toml` and `ID.candidates.jsonl`: a picture that is no pose's | `gp theme element` (new, adopt, keep, generate) | `gp theme element check`, `gp theme catalogue`, `gp theme pending`, `gp theme picture regenerate` |
 | `GAME/themes/THEME-src/elements/proved/ID.jsonl`: a script record's proof | `gp theme element check --run-scripts` | `gp theme catalogue`, `gp progress GAME/THEME` |
-| `GAME/themes/THEME-src/actors/NAME.toml`: a theme's actors (issue 169) | `gp theme actor import --write` | `gp theme actor lines`, `gp theme build` |
+| `GAME/themes/THEME-src/actors/NAME.toml`: a theme's actors (issue 169) | `gp theme actor import --write` | `gp theme actor check`, `gp theme build` |
 | `GAME/themes/THEME-src/rooms/NAME.toml`: a theme's rooms | `gp theme build` | `gp theme build` |
 | `GAME/themes/THEME/`: the built package (`theme/look.txt`, `art.txt`, its pictures) | `gp theme build`, `gp theme fit`, `gp theme look stage` | The page's lift, `gp theme look check`, `gp theme look play`, `gp registry publish` |
 

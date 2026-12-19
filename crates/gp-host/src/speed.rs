@@ -10,9 +10,8 @@
 //!
 //! The POC loop measures the first three with its own clock around the MCP
 //! calls (so they are the tools' time, not a model's thinking time) and the
-//! fourth from the host's job record. `gp host speed` records them as run
-//! metrics and fails over budget; `budgets-cycle.toml` holds the same limits
-//! for the metrics database.
+//! fourth from the host's job record. `budgets-cycle.toml` holds the same
+//! limits for the metrics database.
 
 use serde::Serialize;
 

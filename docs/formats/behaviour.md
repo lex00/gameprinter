@@ -1,6 +1,6 @@
 # Behaviour records (`gp-behaviour 1`)
 
-A behaviour is what an actor shows when something happens in the game that the original doesn't show the same way: a glass that drains in a hand, a fountain that rises and falls, a guest who comes to the front while he drinks (GitHub issue 169; decisions 6 and 7 of issue 170). It is presentation only: the game's rules, timing and hit boxes stay the original's. Its record is `GAME/themes/NAME-src/behaviours/BEHAVIOUR.toml`. The code is `crates/gp-theme-records/src/behaviour.rs`; `gp theme actor behaviours GAME THEME` lists them and `gp theme actor check` holds them to their actors.
+A behaviour is what an actor shows when something happens in the game that the original doesn't show the same way: a glass that drains in a hand, a fountain that rises and falls, a guest who comes to the front while he drinks (GitHub issue 169; decisions 6 and 7 of issue 170). It is presentation only: the game's rules, timing and hit boxes stay the original's. Its record is `GAME/themes/NAME-src/behaviours/BEHAVIOUR.toml`. The code is `crates/gp-theme-records/src/behaviour.rs`; `gp theme actor check` holds them to their actors.
 
 | Field | What it holds |
 |---|---|
@@ -21,4 +21,4 @@ A behaviour is what an actor shows when something happens in the game that the o
 
 ## Its approval
 
-A behaviour is approved by the person after its clip, as a verdict naming the clip, its frames and the record's hash (`behaviour::hash`: the sha256 of the record's text with no verdict, so approving it changes no hash). The record keeps only the verdict's id, in `verdict`. A change to the record makes a new hash, so a verdict whose hash is not the record's no longer holds: the behaviour is "changed since approved" and its clip waits for the person again (`behaviour::approval`). Until gp reads the verdict record (issue 209), a verdict named holds as given; `gp theme actor behaviours` prints each record's hash for the verdict to name.
+A behaviour is approved by the person after its clip, as a verdict naming the clip, its frames and the record's hash (`behaviour::hash`: the sha256 of the record's text with no verdict, so approving it changes no hash). The record keeps only the verdict's id, in `verdict`. A change to the record makes a new hash, so a verdict whose hash is not the record's no longer holds: the behaviour is "changed since approved" and its clip waits for the person again (`behaviour::approval`). Until gp reads the verdict record (issue 209), a verdict named holds as given; `behaviour::hash` gives each record's hash for the verdict to name.

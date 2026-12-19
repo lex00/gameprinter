@@ -54,8 +54,7 @@ pub struct DrawScript {
     /// forgets [`Self::desync`] but not these.
     pub desyncs: Vec<(u64, String, String)>,
     /// When kept, each draw the rebuild makes, as its frame and site, in
-    /// order, whether or not the script holds one for it: what the
-    /// behaviour check (`gp interp odds`) reads of a free run.
+    /// order, whether or not the script holds one for it.
     pub calls: Option<Vec<(u64, String)>>,
     /// A forcing script: a draw it doesn't hold falls back to the hook's
     /// own, with no desync, so one draw of a frame can be set alone.

@@ -1,8 +1,8 @@
-//! `gp template cites`: the ROM addresses a template's model, state
-//! mapping, probes, delta and hooks cite, each with the routine of the code
-//! map it is in, so a planner can see which of a level's routines the
-//! template already covers (`gp reach --window ... --cites TEMPLATE`
-//! counts them per routine).
+//! The ROM addresses a template's model, state mapping, probes, delta and
+//! hooks cite, each with the routine of the code map it is in, so a
+//! planner can see which of a level's routines the template already
+//! covers (`gp reach --window ... --cites TEMPLATE` counts them per
+//! routine).
 //!
 //! A citation is an address of $8000 or more written `$C46B` or `0xC46B`
 //! in one of those files. The hooks are the `[ext] crate` of the template,
@@ -10,22 +10,15 @@
 //!
 //! On an arcade romset the program starts at $0000, so a citation there is
 //! any such address inside the main CPU's program (below its RAM), placed
-//! in the routines of gp-cli's Z80 code map (crate::code_z80), seeded from
-//! an idle run of 1800 frames from power-on.
+//! in the routines of gp-cli's Z80 code map (crate::code_z80).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use std::fmt::Write as _;
-
 use anyhow::{Context, Result};
-use gp_evidence::Paths;
-use gp_nes::codemap::{Va, va_hex};
-use serde_json::{Value, json};
+use gp_nes::codemap::Va;
 use toml::Value as Toml;
-
-use crate::Outcome;
 
 use crate::code::CodeMap;
 
@@ -121,7 +114,7 @@ pub(crate) fn index(dirs: &[PathBuf]) -> Result<(Index, Vec<String>)> {
 
 /// The index of every template in `dirs` for an arcade romset: every
 /// 4-digit address below the main CPU's program's end (its code starts at
-/// 0000), as `gp template cites` reads a romset's.
+/// 0000).
 pub(crate) fn index_romset(dirs: &[PathBuf], set: &gp_arcade::Romset) -> Result<Index> {
     let (mut idx, _) = index_from(dirs, 0)?;
     let end = crate::code_z80::program(set, 0).1;
@@ -167,215 +160,6 @@ pub(crate) fn by_routine(idx: &Index, map: &CodeMap) -> (BTreeMap<usize, Vec<u16
         }
     }
     (by, none)
-}
-
-/// The ROM the cites are placed in: the one given, else the first
-/// template's accepted ROM in $GP_ROM_DIR (an NES image or a romset).
-/// Named by its path, or by its romset or hash when found by hash.
-fn template_rom(
-    dirs: &[PathBuf],
-    rom: Option<&Path>,
-    paths: &Paths,
-) -> Option<(String, crate::roms::Rom)> {
-    if let Some(r) = rom {
-        return Some((r.display().to_string(), crate::roms::Rom::read(r).ok()?));
-    }
-    let d = dirs.first()?;
-    let t: Toml = toml::from_str(&fs::read_to_string(d.join("template.toml")).ok()?).ok()?;
-    if let Ok(p) = crate::model_static::template_rom(d, &t, paths) {
-        return Some((p.display().to_string(), crate::roms::Rom::read(&p).ok()?));
-    }
-    let accepts: Vec<String> = t
-        .get("source")?
-        .get("accepts")?
-        .as_array()?
-        .iter()
-        .filter_map(|x| x.as_str().map(str::to_owned))
-        .collect();
-    let mut found = crate::roms::find(&accepts, &[], &paths.roms).ok()?;
-    accepts.iter().find_map(|a| {
-        let r = found.remove(a)?;
-        Some((r.system.clone().unwrap_or_else(|| r.sha256.clone()), r))
-    })
-}
-
-/// Frames of the idle run that seeds an arcade code map.
-const IDLE_FRAMES: usize = 1800;
-
-/// A routine as the report prints it: name, element, start and size.
-struct Placed {
-    name: String,
-    element: String,
-    at: String,
-    size: u32,
-}
-
-/// `gp template cites`.
-pub(crate) fn run(dirs: &[PathBuf], rom: Option<&Path>, paths: &Paths) -> Result<Outcome> {
-    let found = template_rom(dirs, rom, paths);
-    let arcade = found
-        .as_ref()
-        .is_some_and(|(_, r)| r.platform == crate::roms::Platform::Arcade);
-    let set = match &found {
-        Some((_, r)) if arcade => Some(gp_arcade::Romset::from_zip(&r.bytes)?),
-        _ => None,
-    };
-    let (mut idx, files) = if arcade {
-        index_from(dirs, 0)?
-    } else {
-        index(dirs)?
-    };
-    if let Some(set) = &set {
-        // The main CPU's program; what is above it is RAM and the board.
-        let end = crate::code_z80::program(set, 0).1;
-        idx.retain(|a, _| u32::from(*a) < end);
-    }
-    let mut per_file: BTreeMap<&str, BTreeSet<u16>> = BTreeMap::new();
-    for (a, cites) in &idx {
-        for (f, _) in cites {
-            per_file.entry(f.as_str()).or_default().insert(*a);
-        }
-    }
-    let mut text = format!(
-        "{} ROM addresses cited in {} files ({})\n",
-        idx.len(),
-        files.len(),
-        per_file
-            .iter()
-            .map(|(f, s)| format!("{f} {}", s.len()))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    let cite_text = |a: u16| -> String {
-        let mut by: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-        for (f, l) in &idx[&a] {
-            by.entry(f.as_str()).or_default().push(*l);
-        }
-        by.iter()
-            .map(|(f, ls)| {
-                let ls: Vec<String> = ls.iter().map(usize::to_string).collect();
-                format!("{f}:{}", ls.join(","))
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let mut doc = json!({
-        "templates": dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>(),
-        "files": files,
-        "addresses": idx.iter().map(|(a, c)| (format!("{a:04X}"), c.iter().map(|(f, l)| format!("{f}:{l}")).collect::<Vec<_>>())).collect::<BTreeMap<_, _>>(),
-    });
-    let Some((label, rom)) = found else {
-        text.push_str("(no ROM found: give --rom to place them in routines)\n");
-        for a in idx.keys() {
-            let _ = writeln!(text, "{a:04X}  {}", cite_text(*a));
-        }
-        return Ok(Outcome::ok(doc, text.trim_end().to_owned()));
-    };
-    // Each routine of the code map, and the cited addresses in it.
-    let (routines, by, none): (Vec<Placed>, BTreeMap<usize, Vec<u16>>, Vec<u16>) = match &set {
-        None => {
-            let map = crate::code::CodeMap::of(&rom.bytes, &[])?;
-            let (by, none) = by_routine(&idx, &map);
-            let rs = map
-                .routines
-                .iter()
-                .map(|r| Placed {
-                    name: r.name.clone(),
-                    element: r.element.to_string(),
-                    at: va_hex(r.at),
-                    size: r.size,
-                })
-                .collect();
-            (rs, by, none)
-        }
-        Some(set) => {
-            // The descent from reset alone misses what the interrupt
-            // reaches, so the map is seeded from an idle run from power-on
-            // (the attract mode), as the NES map is from its vectors.
-            let idle = vec![gp_evidence::input_log::InputFrame::default(); IDLE_FRAMES];
-            let lv = crate::code_z80::run_input(set, &idle)?;
-            z80_by_routine(
-                &idx,
-                &crate::code_z80::CodeMap::of(set, 0, Some(&lv.cpus[0])),
-            )
-        }
-    };
-    let _ = writeln!(
-        text,
-        "{} of {} routines of the code map hold a cited address; {} addresses are in no routine (tables and data)",
-        by.len(),
-        routines.len(),
-        none.len()
-    );
-    let mut rows = Vec::new();
-    for (&i, addrs) in &by {
-        let r = &routines[i];
-        let _ = writeln!(
-            text,
-            "\n{} ({}) {}, size {}",
-            r.name, r.element, r.at, r.size
-        );
-        for a in addrs {
-            let _ = writeln!(text, "  {a:04X}  {}", cite_text(*a));
-        }
-        rows.push(json!({
-            "routine": r.name, "addr": r.at, "element": r.element,
-            "cited": addrs.iter().map(|a| format!("{a:04X}")).collect::<Vec<_>>(),
-        }));
-    }
-    if !none.is_empty() {
-        let _ = writeln!(text, "\nIn no routine:");
-        for a in &none {
-            let _ = writeln!(text, "  {a:04X}  {}", cite_text(*a));
-        }
-    }
-    doc["rom"] = Value::String(label);
-    doc["routines_cited"] = json!(by.len());
-    doc["routines"] = json!(routines.len());
-    doc["by_routine"] = json!(rows);
-    doc["in_no_routine"] = json!(none.iter().map(|a| format!("{a:04X}")).collect::<Vec<_>>());
-    Ok(Outcome::ok(doc, text.trim_end().to_owned()))
-}
-
-/// The cites placed in the Z80 code map's routines: a routine runs from its
-/// entry to the next one, and holds an address when one of its
-/// instructions covers it.
-fn z80_by_routine(
-    idx: &Index,
-    map: &crate::code_z80::CodeMap,
-) -> (Vec<Placed>, BTreeMap<usize, Vec<u16>>, Vec<u16>) {
-    let entries: Vec<(u16, &str)> = map.routines.iter().map(|(a, w)| (*a, *w)).collect();
-    let end = |i: usize| -> u32 {
-        entries
-            .get(i + 1)
-            .map_or(map.rom.len() as u32, |(a, _)| u32::from(*a))
-    };
-    let routines = entries
-        .iter()
-        .enumerate()
-        .map(|(i, (at, why))| Placed {
-            name: format!("Z80_{at:04X}"),
-            element: (*why).to_owned(),
-            at: format!("${at:04X}"),
-            size: end(i) - u32::from(*at),
-        })
-        .collect();
-    let covered = |a: u16| {
-        map.insns
-            .range(..=a)
-            .next_back()
-            .is_some_and(|(pc, i)| u32::from(a) < u32::from(*pc) + u32::from(i.len))
-    };
-    let mut by: BTreeMap<usize, Vec<u16>> = BTreeMap::new();
-    let mut none = Vec::new();
-    for &a in idx.keys() {
-        let i = entries.partition_point(|(at, _)| *at <= a).checked_sub(1);
-        match i {
-            Some(i) if covered(a) => by.entry(i).or_default().push(a),
-            _ => none.push(a),
-        }
-    }
-    (routines, by, none)
 }
 
 #[cfg(test)]

@@ -275,7 +275,6 @@ pub const READS_WITH: &[(&str, &[&str])] = &[
     ("level edit", DRY_RUN),
     ("loop clean", DRY_RUN),
     ("loop set-aside", DRY_RUN),
-    ("mechanic import", DRY_RUN),
     ("mechanic triage", DRY_RUN),
     ("model fmt", &["check"]),
     // gp progress SUBJECT (a game, or GAME/THEME for a theme's ladder)
@@ -412,7 +411,6 @@ pub const TABLE: &[Row] = &[
     r("game attest", J, PUBLISH),
     r("game build", J, Write),
     r("game fetch", J, Write),
-    r("game hash", D, Read),
     r("game kit", J, Write),
     r("game new", J, Write),
     r("game score", J, Write),
@@ -436,7 +434,6 @@ pub const TABLE: &[Row] = &[
     r("model schema", D, Read),
     r("model static", S, Write),
     r("package changed", D, Read),
-    r("package hooks", D, Read),
     // Writes only its own pass record under $GP_HOME/work, from a games
     // repo's just check-all, which runs outside the loop.
     r("package passed", D, Read),
@@ -478,22 +475,15 @@ pub const TABLE: &[Row] = &[
     r("serve", J, Rule::Refuse(SERVE)),
     r("template build", J, Write),
     r("template check", J, Read),
-    r("template cites", D, Read),
     r("template derive", J, Write),
     r("template extract", J, Write),
-    r("template font", D, Read),
-    r("template pack", J, Write),
     r("template served", J, Read),
     // An actor's records in THEME-src/actors (#169): import and skin
-    // write them, and skin its pictures, only with --write; lines, check
-    // and behaviours read the theme and write nothing.
-    r("theme actor behaviours", J, Read),
+    // write them, and skin its pictures, only with --write; check reads
+    // the theme and writes nothing.
     r("theme actor check", J, Read),
     r("theme actor import", J, Write),
-    r("theme actor lines", J, Read),
     r("theme actor skin", J, Write),
-    // Copies a picture and its record into the run's approved/ folder.
-    r("theme approve", J, Write),
     // Writes the theme's art.txt and look.txt from its records only with
     // --write (and the records with --take --write); else says what
     // would change.
@@ -511,11 +501,6 @@ pub const TABLE: &[Row] = &[
     // GAME/themes/NAME-src/elements, a plain write like theme fit and theme
     // look cut; without it, a list only.
     r("theme element adopt", J, Write),
-    // With --write writes an adopted record with one [kept] verdict for
-    // every picture of a theme with none (GitHub issue 214), new files in
-    // GAME/themes/NAME-src/elements of the games checkout, changing none
-    // that is there; without it, a list only.
-    r("theme element adopt-shipped", J, Write),
     // With --write writes one candidate's built outputs into the theme
     // (GAME/themes/NAME/theme) and the candidate's call into the record
     // (GAME/themes/NAME-src/elements), in the games checkout: the write
@@ -597,16 +582,7 @@ pub const TABLE: &[Row] = &[
     // Reads one element's record.
     r("theme element show", J, Read),
     r("theme fit", J, Write),
-    // Reads the record files of a game or a theme in the games checkout
-    // and writes nothing.
-    r("theme formats", J, Read),
     r("theme generate", J, Rule::Ask(Ask::Spend, DRY_RUN)),
-    // Reads pictures and a theme's records and grades candidates (GitHub
-    // issue 123); no call, no picture written. `pose --write` adds the
-    // checks' refusals as verdict lines to THEME-src/verdicts.jsonl.
-    r("theme grade files", J, Read),
-    r("theme grade pose", J, Write),
-    r("theme grade report", J, Read),
     r("theme kit", J, Write),
     r("theme look check", J, Read),
     r("theme look cells", J, Read),
@@ -704,9 +680,6 @@ pub const TABLE: &[Row] = &[
     // says are owed (in the games checkout for a linked run); no line is
     // taken away. Without it, a list only (WRITES_WITH). No call.
     r("theme pose backfill", J, Write),
-    // Writes one pose's record (its figure box) in the home's theme run,
-    // outside any repo; makes no call.
-    r("theme pose figure-box", J, Write),
     // With --write adds a [kept] table to approved poses' records in the
     // theme's source folder in the games checkout (pose-run) and in the
     // home's theme run alike, or in the home's alone for a theme with no
@@ -786,7 +759,6 @@ pub const TABLE: &[Row] = &[
     // another scale (GitHub issue 228).
     r("theme refit", J, Write),
     r("theme room draft", J, Write),
-    r("theme schema", D, Read),
     r("theme sheet", J, Write),
     r("theme sound accept", J, Rule::Refuse(PERSON_DECIDES_SOUND)),
     r("theme sound list", J, Read),
@@ -796,24 +768,17 @@ pub const TABLE: &[Row] = &[
     // A step's YES on the page runs it (theme-enhance-hand-steps-cards);
     // one called by an agent asks the same yes, and refuses a step whose
     // own card has none.
-    r("theme style list", J, Read),
     r("theme style new", J, Write),
-    r("theme style show", J, Read),
-    // Reads a theme's verdicts and records in the games checkout (GitHub
-    // issue 209); writes nothing.
-    r("theme verdict check", J, Read),
     // Adds one verdict line to THEME-src/verdicts.jsonl in the games
     // checkout: the person's word as they gave it, or an agent's. No call,
     // no picture.
     r("theme verdict give", J, Write),
-    r("theme verdict list", J, Read),
     // With --write adds the verdicts the older stores hold to
     // THEME-src/verdicts.jsonl, each once; without it, a list only.
     r("theme verdict migrate", J, Write),
     r("theme video", J, Write),
     r("theme words frame", J, Write),
     // Research, tests and the workflow's own tools.
-    r("agent approve", S, Write),
     r("agent attempt", S, Write),
     r("agent bench", D, Write),
     r("agent brief", S, Read),
@@ -844,11 +809,9 @@ pub const TABLE: &[Row] = &[
     // is unchanged.
     r("capture generate", S, Read),
     r("capture grid", S, Read),
-    r("capture impact", S, Read),
     r("capture list", S, Read),
     r("capture prune", S, Read),
     r("capture regenerate", S, Write),
-    r("capture schema", D, Read),
     // Turns the run's background queue on in the running gp serve, as
     // capture background --start does, with no agents.
     r("capture start", S, Write),
@@ -863,7 +826,6 @@ pub const TABLE: &[Row] = &[
             Base::Read,
         ),
     ),
-    r("catalog", S, Read),
     r("chunks", J, Write),
     // Keeps each clip's measure that held or rose as the board's (a fall
     // too with --accept), in the game's scoreboard.
@@ -882,10 +844,8 @@ pub const TABLE: &[Row] = &[
     r("coverage check", D, Read),
     r("cycles chain", S, Write),
     r("cycles check", S, Read),
-    r("cycles readset", S, Read),
     r("cycles slice", S, Read),
     r("cycles split", S, Write),
-    r("dataset gaps", S, Read),
     // With --key it reads a test set's answer key: still a read, and no
     // paid call.
     r("dataset grade", D, Read),
@@ -898,10 +858,8 @@ pub const TABLE: &[Row] = &[
     r("explore", S, Write),
     r("farm", S, Write),
     r("farm-topdown", S, Write),
-    r("findings confirm", S, Write),
     r("findings cut", S, Write),
     r("findings ingest", S, Write),
-    r("findings list", S, Read),
     r("gaps all", S, Write),
     r("gaps changes", S, Write),
     r("gaps drawn", S, Write),
@@ -910,14 +868,12 @@ pub const TABLE: &[Row] = &[
     r("host scenarios", J, Read),
     r("host search", J, Read),
     r("host serve", J, Rule::Refuse(SERVE)),
-    r("host speed", D, Read),
     r("input-log check", S, Read),
     r("input-log generate", S, Write),
     r("interp baselines", J, Write),
     r("interp compare", S, Read),
     r("interp draws", S, Write),
     r("interp moments", S, Read),
-    r("interp odds", S, Read),
     r("interp reach", J, Write),
     r("interp run", J, Write),
     r("interp scenarios", S, Write),
@@ -950,12 +906,9 @@ pub const TABLE: &[Row] = &[
     r("mechanic approve", J, Write),
     r("mechanic autoplay", S, Write),
     r("mechanic busy", J, Write),
-    r("mechanic clip-save", S, Write),
-    r("mechanic compare", J, Write),
     r("mechanic contacts", S, Write),
     laya("mechanic demo", S, Write, Laya::Always),
     r("mechanic harvest", S, Write),
-    r("mechanic import", D, Write),
     r("mechanic leads", S, Write),
     r("mechanic log", J, Write),
     r("mechanic pin", J, Write),
@@ -1026,13 +979,11 @@ pub const TABLE: &[Row] = &[
     r("scene find", S, Read),
     r("scene check", S, Read),
     r("scorecard", D, Read),
-    r("sealed leaks", J, Read),
     r("sealed score", J, Write),
     r("self check", J, Read),
     r("self commands", D, Read),
     r("self docs", D, Write),
     r("self features", D, Read),
-    r("self path", D, Read),
     // Installs this build in the person's own home (bin/gp); nothing
     // leaves the machine. The owner, 2026-12-03: never asked for a yes on it.
     r("self publish", D, Write),
@@ -1042,10 +993,8 @@ pub const TABLE: &[Row] = &[
     r("sound banks", J, Read),
     r("sound capture", S, Write),
     r("sound compare", S, Read),
-    r("sound decode", S, Write),
     r("sound drivers", S, Read),
     r("sound fidelity", S, Write),
-    r("sound render", J, Write),
     r("sprites capture", S, Write),
     r("sprites schema", D, Read),
     r("store gc", D, Write),

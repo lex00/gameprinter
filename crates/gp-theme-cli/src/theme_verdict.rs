@@ -8,14 +8,11 @@
 //!   `element/ID`, `behaviour/ACTOR/NAME` (approved after its clip),
 //!   `theme` (the theme as played, by its art.txt) or `file/PATH`. Its
 //!   version is `--sha`, else what the asset is now.
-//! - `list GAME THEME [ASSET]`: the verdicts, with whether each stands.
 //! - `migrate GAME THEME`: the verdict stores before this type as
 //!   verdicts: the home run's `verdicts.jsonl` (the pending page's and
 //!   `gp theme pending say`'s lines) and the records' `[approved]`,
 //!   `[kept]`, `[[turned_down]]` and `[unapproved]`. Without `--write` it
 //!   lists what it would add. The old file is left where it is.
-//! - `check GAME THEME`: every approval-like fact of the records is a
-//!   verdict; exits 1 naming each that is not.
 //!
 //! The pending page, the editors and `gp theme pending say` write their
 //! verdicts here too (crate::theme_verdicts::append), as they write their
@@ -73,13 +70,6 @@ pub enum VerdictCmd {
         #[arg(long)]
         round: Option<u32>,
     },
-    /// List a theme's verdicts (or one asset's), newest last, each with
-    /// whether it stands on the asset as it is now.
-    List {
-        #[command(flatten)]
-        at: Theme,
-        asset: Option<String>,
-    },
     /// The verdict stores before the one type as verdicts: the home run's
     /// verdicts.jsonl and the records' approvals, keeps, turned-down
     /// rounds and approvals taken off. Lists what it would add; --write
@@ -94,12 +84,6 @@ pub enum VerdictCmd {
         /// Add the verdicts.
         #[arg(long)]
         write: bool,
-    },
-    /// Check that every approval-like fact of the theme's records is a
-    /// verdict. Exits 1 naming each that is not. Writes nothing.
-    Check {
-        #[command(flatten)]
-        at: Theme,
     },
 }
 
@@ -208,20 +192,12 @@ pub fn run(cmd: &VerdictCmd, paths: &gp_evidence::Paths) -> Result<Outcome> {
                 ),
             ))
         }
-        VerdictCmd::List { at, asset } => {
-            let src = src_of(at)?;
-            list(&src, asset.as_deref())
-        }
         VerdictCmd::Migrate { at, run, write } => {
             let src = src_of(at)?;
             let run = run
                 .clone()
                 .unwrap_or_else(|| gp_mcp::pose::run_dir(&paths.home, &at.game, &at.theme));
             migrate(&src, &run, *write)
-        }
-        VerdictCmd::Check { at } => {
-            let src = src_of(at)?;
-            check(&src)
         }
     }
 }
@@ -269,37 +245,6 @@ pub(crate) fn give(
     v.round = round;
     verdict::append(src, std::slice::from_ref(&v))?;
     Ok(v)
-}
-
-fn list(src: &Path, asset: Option<&str>) -> Result<Outcome> {
-    let vs = verdict::read(src).map_err(anyhow::Error::msg)?;
-    let mut text = String::new();
-    let mut out = Vec::new();
-    let versions = Versions::new(src);
-    for v in vs
-        .iter()
-        .filter(|v| asset.is_none_or(|a| v.what.asset == a))
-    {
-        let now = versions.of(&v.what.asset);
-        let stands = match &now {
-            Some(n) => verdict::standing(&vs, &v.what.asset, n) == Some(v),
-            None => false,
-        };
-        let _ = writeln!(
-            text,
-            "{}{}",
-            v.words(),
-            if stands { "  (stands)" } else { "" }
-        );
-        out.push(json!({"verdict": v, "stands": stands}));
-    }
-    if out.is_empty() {
-        text.push_str("no verdicts\n");
-    }
-    Ok(Outcome::ok(
-        json!({"verdicts": out, "file": verdict::path(src)}),
-        text.trim_end().to_owned(),
-    ))
 }
 
 /// The verdicts the stores before the one type hold, in order: the run's
@@ -357,32 +302,6 @@ fn migrate(src: &Path, run: &Path, write: bool) -> Result<Outcome> {
         json!({"added": add, "had": have.len(), "write": write, "unread": unread, "file": verdict::path(src)}),
         text.trim_end().to_owned(),
     ))
-}
-
-fn check(src: &Path) -> Result<Outcome> {
-    let vs = verdict::read(src).map_err(anyhow::Error::msg)?;
-    let (records, unread) = verdict::theme_records(src);
-    let missing = verdict::unrecorded(&records, &vs);
-    let mut text = format!(
-        "{} records, {} verdicts: {} approval-like facts with no verdict\n",
-        records.len(),
-        vs.len(),
-        missing.len()
-    );
-    for m in &missing {
-        let _ = writeln!(text, "  {m}");
-    }
-    for u in &unread {
-        let _ = writeln!(text, "  not read: {u}");
-    }
-    if !missing.is_empty() {
-        text.push_str("gp theme verdict migrate GAME THEME --write gives each one its verdict.\n");
-    }
-    Ok(Outcome {
-        json: json!({"records": records.len(), "verdicts": vs.len(), "missing": missing, "unread": unread}),
-        text: text.trim_end().to_owned(),
-        exit: u8::from(!missing.is_empty()),
-    })
 }
 
 /// The theme source folder a run folder's verdicts also go to: a run
@@ -509,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn migrate_reads_the_runs_lines_once_and_check_passes_after() {
+    fn migrate_reads_the_runs_lines_once_and_leaves_no_fact_without_one() {
         let d = tempfile::tempdir().unwrap();
         let src = src_with_art(d.path());
         let run = d.path().join("run");
@@ -538,7 +457,8 @@ mod tests {
         // Again: nothing more.
         let o = migrate(&src, &run, true).unwrap();
         assert!(o.json["added"].as_array().unwrap().is_empty());
-        assert_eq!(check(&src).unwrap().exit, 0);
+        let (records, _) = verdict::theme_records(&src);
+        assert!(verdict::unrecorded(&records, &verdict::read(&src).unwrap()).is_empty());
     }
 
     #[test]

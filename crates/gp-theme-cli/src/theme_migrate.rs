@@ -1,5 +1,5 @@
-//! `gp theme migrate` and `gp theme formats` (GitHub issue 205): the format
-//! line of a game's and a theme's record files (gp_theme::record_format).
+//! `gp theme migrate` (GitHub issue 205): the format line of a game's and
+//! a theme's record files (gp_theme::record_format).
 //!
 //! `migrate GAME THEME` takes every record file of the theme
 //! (GAME/themes/THEME and GAME/themes/THEME-src in the games checkout) to
@@ -11,10 +11,6 @@
 //! sheets' plan (`sheets/sheets.json`) keeps only the sheets. Without `--write` it lists what it would
 //! change and writes nothing. A file with a record this gp does not read
 //! is named and left as it is, and the exit is 1.
-//!
-//! `formats GAME [THEME]` is the check: every record file of the game (or
-//! of that theme) has a format line this gp reads on every record in it.
-//! It lists the files that do not, and exits 1 when there is one.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -44,19 +40,6 @@ pub struct MigrateArgs {
     /// Rewrite the record files.
     #[arg(long)]
     pub write: bool,
-}
-
-#[derive(Args)]
-pub struct FormatsArgs {
-    /// The game, by its folder's name in the games checkout.
-    pub game: String,
-    /// Only this theme's folders (GAME/themes/THEME and THEME-src); without
-    /// it, the game's whole folder.
-    pub theme: Option<String>,
-    /// The games checkout (default: $GP_GAMES_DIR, else one found at,
-    /// above or beside the working folder).
-    #[arg(long, value_name = "DIR")]
-    pub games: Option<PathBuf>,
 }
 
 /// The games checkout given or found.
@@ -441,105 +424,6 @@ fn sheet_plans(dirs: &[PathBuf], refused: &mut Vec<Value>, games: &Path) -> Vec<
     out
 }
 
-pub fn formats(a: &FormatsArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> {
-    let games = games(a.games.as_deref())?;
-    let game_dir = games.join(&a.game);
-    if !game_dir.is_dir() {
-        bail!("{} is not there: no game {}", game_dir.display(), a.game);
-    }
-    let dirs = match &a.theme {
-        Some(t) => theme_dirs(&game_dir, t)?,
-        None => vec![game_dir],
-    };
-    let files = record_files(&dirs);
-    let mut bad: Vec<Value> = Vec::new();
-    let mut unreadable: Vec<String> = Vec::new();
-    // Records from before the format line that read as their kind's
-    // first format (a ledger's; GitHub issue 289): listed, no failure.
-    let mut first: Vec<String> = Vec::new();
-    for (f, kind) in &files {
-        let found = match fs::read_to_string(f) {
-            Ok(t) => record_format::survey(*kind, &t),
-            Err(e) => {
-                bad.push(json!({"file": shown(f, &games), "kind": kind.name(), "refused": [e.to_string()]}));
-                continue;
-            }
-        };
-        if !found.first.is_empty() {
-            first.push(format!(
-                "{}: {} record(s) with no format line, read as {}",
-                shown(f, &games),
-                found.first.len(),
-                kind.line_of(1)
-            ));
-        }
-        for (n, why) in &found.unreadable {
-            unreadable.push(format!("{} line {n}: {why}", shown(f, &games)));
-        }
-        if !found.ok() {
-            bad.push(json!({
-                "file": shown(f, &games),
-                "kind": kind.name(),
-                "missing": found.missing.len(),
-                "refused": found.refused.iter().map(|(n, why)| format!("{n}: {why}")).collect::<Vec<_>>(),
-            }));
-        }
-    }
-    let what = match &a.theme {
-        Some(t) => format!("{}/{t}", a.game),
-        None => a.game.clone(),
-    };
-    let mut text = if bad.is_empty() {
-        format!(
-            "{} record files of {what}: every record has a format line this gp reads",
-            files.len()
-        )
-    } else {
-        format!(
-            "{} record files of {what}: {} without a format line this gp reads on every record (gp theme migrate GAME THEME --write adds a missing one)",
-            files.len(),
-            bad.len()
-        )
-    };
-    for b in &bad {
-        let _ = write!(
-            text,
-            "\n  {} ({})",
-            b["file"].as_str().unwrap_or_default(),
-            b["kind"].as_str().unwrap_or_default()
-        );
-        if b["missing"].as_u64().is_some_and(|n| n > 0) {
-            let _ = write!(text, ": {} record(s) with no line", b["missing"]);
-        }
-        for r in b["refused"].as_array().into_iter().flatten() {
-            let _ = write!(text, "\n    refused {}", r.as_str().unwrap_or_default());
-        }
-    }
-    if !first.is_empty() {
-        let _ = write!(
-            text,
-            "\nRecords from before the format line, read as their kind's first format:"
-        );
-        for l in &first {
-            let _ = write!(text, "\n  {l}");
-        }
-    }
-    if !unreadable.is_empty() {
-        let _ = write!(
-            text,
-            "\nLines that are no record (they do not parse, so no reader takes them), left as they are:"
-        );
-        for u in &unreadable {
-            let _ = write!(text, "\n  {u}");
-        }
-    }
-    Ok(Outcome {
-        json: json!({"game": a.game, "theme": a.theme, "files": files.len(), "without": bad, "unreadable": unreadable, "first": first}),
-        text,
-        exit: u8::from(!bad.is_empty()),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -575,18 +459,6 @@ mod tests {
             dry_run: !write,
             write,
         }
-    }
-
-    fn formats_of(games: &Path) -> Outcome {
-        formats(
-            &FormatsArgs {
-                game: "hop".into(),
-                theme: None,
-                games: Some(games.to_owned()),
-            },
-            &crate::test_paths(games),
-        )
-        .unwrap()
     }
 
     /// GitHub issue 276: a source's kept enhance options with whole paths
@@ -666,11 +538,10 @@ mod tests {
             out.text
         );
         assert_eq!(fs::read_to_string(&pose).unwrap(), "cell = \"A01\"\n");
-        assert_eq!(formats_of(d.path()).exit, 1);
     }
 
     #[test]
-    fn a_write_adds_the_line_and_then_the_check_passes() {
+    fn a_write_adds_the_line_and_then_nothing_is_left() {
         let d = checkout();
         let src = d.path().join("hop/themes/moss-src");
         let out = migrate(&args(d.path(), true), &crate::test_paths(d.path())).unwrap();
@@ -696,8 +567,6 @@ mod tests {
             fs::read_to_string(src.join("pose-run/poses/A01.refs.json")).unwrap(),
             "{}"
         );
-        let check = formats_of(d.path());
-        assert_eq!(check.exit, 0, "{}", check.text);
         // Again, nothing is left to change.
         let again = migrate(&args(d.path(), true), &crate::test_paths(d.path())).unwrap();
         assert_eq!(again.json["changed"].as_array().unwrap().len(), 0);
@@ -732,44 +601,6 @@ mod tests {
         assert_eq!(gp_theme_records::picture::read_pose(&a02).unwrap(), None);
     }
 
-    /// GitHub issue 289: a run ledger's lines with no format line read as
-    /// gp-ledger 1 and are listed so, and the check passes; a line of a
-    /// newer format still fails it.
-    #[test]
-    fn a_ledgers_old_lines_read_as_the_first_format_and_a_newer_one_fails() {
-        let d = checkout();
-        migrate(&args(d.path(), true), &crate::test_paths(d.path())).unwrap();
-        let ledger = d.path().join("hop/themes/moss-src/pose-run/ledger.jsonl");
-        fs::write(
-            &ledger,
-            "{\"event\":\"submitting\"}\n{\"event\":\"downloaded\"}\n{\"format\":\"gp-ledger 1\",\"event\":\"ended\"}\n",
-        )
-        .unwrap();
-        let check = formats_of(d.path());
-        assert_eq!(check.exit, 0, "{}", check.text);
-        assert_eq!(
-            check.json["first"],
-            json!([
-                "hop/themes/moss-src/pose-run/ledger.jsonl: 2 record(s) with no format line, read as gp-ledger 1"
-            ]),
-            "{}",
-            check.text
-        );
-        assert!(
-            check
-                .text
-                .contains("\nRecords from before the format line, read as their kind's first format:\n  hop/themes/moss-src/pose-run/ledger.jsonl: 2 record(s)"),
-            "{}",
-            check.text
-        );
-        let mut t = fs::read_to_string(&ledger).unwrap();
-        t.push_str("{\"format\":\"gp-ledger 2\",\"event\":\"ended\"}\n");
-        fs::write(&ledger, t).unwrap();
-        let check = formats_of(d.path());
-        assert_eq!(check.exit, 1, "{}", check.text);
-        assert!(check.text.contains("\"gp-ledger 2\""), "{}", check.text);
-    }
-
     #[test]
     fn a_record_of_an_unknown_version_is_refused_by_name_and_left_as_it_is() {
         let d = checkout();
@@ -780,9 +611,6 @@ mod tests {
         assert_eq!(out.exit, 1);
         assert!(out.text.contains("\"gp-ledger 5\""), "{}", out.text);
         assert_eq!(fs::read_to_string(&ledger).unwrap(), text);
-        let check = formats_of(d.path());
-        assert_eq!(check.exit, 1);
-        assert!(check.text.contains("\"gp-ledger 5\""), "{}", check.text);
     }
 
     /// GitHub issue 281: a run with one record at version 2 already and

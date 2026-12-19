@@ -8,7 +8,8 @@
 //! hidden: it still runs, `gp self commands` lists it marked hidden, and
 //! CLI.md and `gp --help` leave it out. A skill's words alone don't make
 //! a command public. A command nothing reaches is deleted, and goes on
-//! scripts/check/gp-commands.py's DELETED.
+//! scripts/check/gp-commands.py's DELETED; so is a hidden one only a
+//! guide or a skill names, unless `KEPT` says why it stays.
 //!
 //! Each row names the command, who reaches it and the file that shows it
 //! (a `games:` file is in the games checkout, which isn't here to read).
@@ -34,8 +35,13 @@ pub(crate) enum By {
     Gp,
     /// The repo's own machinery: the justfile, a hook, a script, CI.
     Repo,
-    /// The games checkout's justfile, hooks and scripts.
+    /// The games checkout's justfile, hooks and scripts, or a game's
+    /// hook crate or model there that reads what it prints.
     Games,
+    /// A template's own files (its AGENTS.md, scenarios.toml, level kit),
+    /// which every copy of it carries, tell an agent working on the copy
+    /// to run it.
+    Template,
     /// Only tests run it.
     Test,
     /// Only a skill's words name it.
@@ -63,6 +69,7 @@ impl By {
             By::Gp => "gp",
             By::Repo => "repo",
             By::Games => "games",
+            By::Template => "template",
             By::Test => "test",
             By::Skill => "skill",
             By::Doc => "doc",
@@ -94,13 +101,12 @@ pub(crate) const REACH: &[Reach] = &[
     r("agent tells", Ladder, "crates/gp-cli/src/next.rs"),
     r("agent attempt", Page, "crates/gp-cli/src/serve/runner.rs"),
     r("agent done", Gp, "crates/gp-cli/src/agent_cmd.rs"),
-    r("agent approve", Doc, "docs/agents.md"),
     r("agent state", Gp, "crates/gp-cli/src/agent_cmd.rs"),
     r("agent integrate", Doc, "docs/agents.md"),
     r("agent bench", Doc, "docs/agents.md"),
     r("agent brief", Ladder, "crates/gp-cli/src/next.rs"),
     r("agent clips", Gp, "crates/gp-cli/src/agent_brief.rs"),
-    r("agent score", Skill, "skills/element-extraction/SKILL.md"),
+    r("agent score", Gp, "crates/gp-cli/src/serve/work.rs"),
     r("env", Repo, "scripts/check/test-binaries.py"),
     r("noop", Test, "crates/gp-theme-cli/src/ladder.rs"),
     r("input-log check", Doc, "site/src/content/docs/improve.md"),
@@ -113,8 +119,6 @@ pub(crate) const REACH: &[Reach] = &[
     r("scorecard", Gp, "crates/gp-cli/src/scorecard.rs"),
     r("findings ingest", Gp, "crates/gp-cli/src/findings.rs"),
     r("findings cut", Gp, "crates/gp-cli/src/findings.rs"),
-    r("findings confirm", Doc, "site/src/content/docs/bring.md"),
-    r("findings list", Gp, "crates/gp-cli/src/findings.rs"),
     r("localize", Gp, "crates/gp-cli/src/localize_z80.rs"),
     r("testroms fetch", Gp, "crates/gp-cli/src/testroms.rs"),
     r("testroms run", Repo, "justfile"),
@@ -130,7 +134,7 @@ pub(crate) const REACH: &[Reach] = &[
     r("oracle check", Repo, "justfile"),
     r("oracle board", Games, "games:justfile"),
     r("progress", Ladder, "crates/gp-cli/src/next.rs"),
-    r("assets proposal list", Doc, "docs/sprite-editing.md"),
+    r("assets proposal list", Gp, "crates/gp-mcp/src/sprite_proposal.rs"),
     r(
         "assets proposal accept",
         Mcp,
@@ -163,7 +167,7 @@ pub(crate) const REACH: &[Reach] = &[
     r("clip log", Gp, "crates/gp-cli/src/bench_scratch.rs"),
     r("clip presses", Ladder, "crates/gp-cli/src/steps.rs"),
     r("clip feasible", Page, "mechanic/screen.js"),
-    r("clip screen", Doc, "site/src/content/docs/bring.md"),
+    r("clip screen", Gp, "crates/gp-mcp/src/ladders.rs"),
     r("clip check", Ladder, "crates/gp-cli/src/next.rs"),
     r("clip play", Gp, "crates/gp-cli/src/clip_play.rs"),
     r("clip score", Page, "mechanic/screen.js"),
@@ -190,13 +194,8 @@ pub(crate) const REACH: &[Reach] = &[
     ),
     r("interp translate", Gp, "crates/gp-cli/src/lockstep.rs"),
     r("interp moments", Mcp, "crates/gp-mcp/src/moments.rs"),
-    r("interp slots", Skill, "skills/element-extraction/SKILL.md"),
-    r("interp odds", Doc, "docs/cycles.md"),
-    r(
-        "interp scenarios",
-        Skill,
-        "skills/element-extraction/SKILL.md",
-    ),
+    r("interp slots", Gp, "crates/gp-mcp/src/ladders.rs"),
+    r("interp scenarios", Gp, "crates/gp-mcp/src/ladders.rs"),
     r("interp draws", Gp, "crates/gp-cli/src/draws_find.rs"),
     r(
         "level difficulty",
@@ -212,7 +211,6 @@ pub(crate) const REACH: &[Reach] = &[
     r("level undo", Ladder, "crates/gp-cli/src/journeys.rs"),
     r("level verify", Ladder, "crates/gp-cli/src/journeys.rs"),
     r("track", Gp, "crates/gp-cli/src/agent_brief.rs"),
-    r("catalog", Doc, "docs/catalog-patterns.md"),
     r("chunks", Gp, "crates/gp-cli/src/schemas.rs"),
     r("validate", Mcp, "crates/gp-mcp/src/tools.rs"),
     r("coverage", Gp, "crates/gp-cli/src/attest.rs"),
@@ -223,25 +221,21 @@ pub(crate) const REACH: &[Reach] = &[
     r("gaps all", Gp, "crates/gp-cli/src/scorecard.rs"),
     r("video", Page, "crates/gp-cli/src/mechanic/evidence.rs"),
     r("sound capture", Mcp, "crates/gp-mcp/src/sound.rs"),
-    r("sound decode", Doc, "docs/capture-presentation.md"),
     r("sound fidelity", Gp, "crates/gp-cli/src/progress.rs"),
     r("sound compare", Test, "crates/gp-cli/tests/detectors.rs"),
-    r("sound render", Doc, "docs/formats/sound-banks.md"),
     r("sound banks", Gp, "crates/gp-sound/src/banks.rs"),
-    r("sound drivers", Gp, "crates/gp-cli/src/sound.rs"),
+    r("sound drivers", Doc, "docs/sources.md"),
     r("bench", Gp, "crates/gp-cli/src/bench_clips.rs"),
     r("bench clips", Gp, "crates/gp-cli/src/bench_clips.rs"),
     r("bench scratch", Gp, "crates/gp-cli/src/bench_clips.rs"),
     r("bench report", Test, "crates/gp-cli/src/bench_clips.rs"),
     r("dataset rom", Page, "crates/gp-cli/src/mechanic/detect.rs"),
-    r("dataset gaps", Doc, "docs/contributing-mechanics.md"),
     r("dataset grade", Test, "crates/gp-mcp/src/policy.rs"),
     r("sprites capture", Mcp, "crates/gp-mcp/src/ready.rs"),
     r("sprites schema", Test, "crates/gp-imagefmt/src/tests.rs"),
     r("game new", Ladder, "crates/gp-cli/src/next.rs"),
     r("game fetch", Person, "site/src/content/docs/improve.md"),
     r("game kit", Page, "crates/gp-cli/src/mechanic/review.rs"),
-    r("game hash", Doc, "docs/formats/scoring-corpus.md"),
     r("game score", Gp, "crates/gp-cli/src/attest.rs"),
     r("game attest", Test, "crates/gp-mcp/src/policy.rs"),
     r("game share", Ladder, "crates/gp-cli/src/journeys.rs"),
@@ -268,11 +262,10 @@ pub(crate) const REACH: &[Reach] = &[
     r("mechanic screen", Mcp, "crates/gp-mcp/src/tools.rs"),
     r("mechanic say", Mcp, "crates/gp-mcp/src/iterating.rs"),
     r("mechanic demo", Page, "crates/gp-cli/src/mechanic/demo.rs"),
-    r("mechanic import", Doc, "docs/corpus.md"),
     r("mechanic probe", Ladder, "crates/gp-cli/src/steps.rs"),
     r("mechanic queue", Ladder, "crates/gp-cli/src/steps.rs"),
     r("mechanic sweep", Gp, "crates/gp-cli/src/sweep.rs"),
-    r("mechanic harvest", Doc, "docs/corpus.md"),
+    r("mechanic harvest", Gp, "crates/gp-mcp/src/ladders.rs"),
     r("mechanic triage", Ladder, "crates/gp-cli/src/next.rs"),
     r(
         "mechanic autoplay",
@@ -285,15 +278,9 @@ pub(crate) const REACH: &[Reach] = &[
         "crates/gp-cli/src/mechanic/server.rs",
     ),
     r("mechanic video", Doc, "docs/video.md"),
-    r("mechanic compare", Doc, "site/src/content/docs/bring.md"),
-    r("mechanic clip-save", Doc, "site/src/content/docs/bring.md"),
-    r(
-        "mechanic leads",
-        Skill,
-        "skills/element-extraction/SKILL.md",
-    ),
-    r("labels show", Skill, "skills/element-extraction/SKILL.md"),
-    r("labels lookup", Doc, "docs/desync.md"),
+    r("mechanic leads", Gp, "crates/gp-mcp/src/ladders.rs"),
+    r("labels show", Gp, "crates/gp-mcp/src/ladders.rs"),
+    r("labels lookup", Gp, "crates/gp-mcp/src/ladders.rs"),
     r("labels check", Repo, "justfile"),
     r("labels propose", Gp, "crates/gp-cli/src/labels_propose.rs"),
     r("rule jump", Page, "mechanic/refine.html"),
@@ -307,13 +294,11 @@ pub(crate) const REACH: &[Reach] = &[
     r("scene find", Mcp, "crates/gp-mcp/src/scene_tools.rs"),
     r("scene check", Mcp, "crates/gp-mcp/src/scene_tools.rs"),
     r("sealed score", Page, "mechanic/screen.html"),
-    r("sealed leaks", Doc, "docs/sealed.md"),
     r(
         "theme check",
         Gp,
         "crates/gp-theme-cli/src/theme_generate.rs",
     ),
-    r("theme schema", Doc, "docs/formats/theme.md"),
     r("theme paint", Gp, "crates/gp-theme-cli/src/theme.rs"),
     r("theme kit", Ladder, "crates/gp-cli/src/journeys.rs"),
     r("theme refit", Gp, "crates/gp-theme-cli/src/theme_look.rs"),
@@ -395,8 +380,6 @@ pub(crate) const REACH: &[Reach] = &[
         Gp,
         "crates/gp-theme-cli/src/theme_style.rs",
     ),
-    r("theme style list", Doc, "docs/theme-kit.md"),
-    r("theme style show", Doc, "docs/theme-kit.md"),
     r(
         "theme words frame",
         Gp,
@@ -423,22 +406,12 @@ pub(crate) const REACH: &[Reach] = &[
         Gp,
         "crates/gp-theme-cli/src/theme_migrate.rs",
     ),
-    r("theme formats", Doc, "docs/formats/record-format.md"),
     r(
         "theme verdict give",
         Ladder,
         "crates/gp-theme-cli/src/theme_ladder/verdicts.rs",
     ),
-    r("theme verdict list", Doc, "docs/formats/verdict.md"),
-    r(
-        "theme verdict migrate",
-        Gp,
-        "crates/gp-theme-cli/src/theme_verdict.rs",
-    ),
-    r("theme verdict check", Doc, "docs/formats/verdict.md"),
-    r("theme grade files", Doc, "docs/theme-kit.md"),
-    r("theme grade pose", Doc, "docs/theme-kit.md"),
-    r("theme grade report", Doc, "docs/theme-kit.md"),
+    r("theme verdict migrate", Doc, "docs/formats/verdict.md"),
     r(
         "theme element check",
         Ladder,
@@ -450,7 +423,6 @@ pub(crate) const REACH: &[Reach] = &[
         Ladder,
         "crates/gp-theme-cli/src/theme_ladder.rs",
     ),
-    r("theme element adopt-shipped", Doc, "docs/theme-kit.md"),
     r(
         "theme element keep",
         Ladder,
@@ -498,14 +470,11 @@ pub(crate) const REACH: &[Reach] = &[
         Gp,
         "crates/gp-theme-cli/src/theme_pose.rs",
     ),
-    r("theme actor lines", Doc, "docs/formats/actor.md"),
     r("theme actor check", Doc, "docs/formats/actor.md"),
-    r("theme actor behaviours", Doc, "docs/formats/actor.md"),
     r("theme actor skin", Doc, "docs/formats/actor.md"),
     r("theme build", Gp, "crates/gp-theme-cli/src/theme_actor.rs"),
     r("theme models", Doc, "docs/theme-kit.md"),
     r("theme pose edit", Mcp, "crates/gp-mcp/src/picture_tools.rs"),
-    r("theme pose figure-box", Doc, "docs/theme-kit.md"),
     r("theme pose prune", Repo, "scripts/web/check-mechanic.mjs"),
     r(
         "theme pose show",
@@ -543,7 +512,7 @@ pub(crate) const REACH: &[Reach] = &[
         Gp,
         "crates/gp-theme-cli/src/theme_kit.rs",
     ),
-    r("theme pose part", Doc, "docs/theme-kit.md"),
+    r("theme pose part", Gp, "crates/gp-mcp/src/ladders.rs"),
     r(
         "theme pose approve",
         Mcp,
@@ -571,7 +540,6 @@ pub(crate) const REACH: &[Reach] = &[
         "crates/gp-mcp/src/picture_tools.rs",
     ),
     r("theme generate", Ladder, "crates/gp-cli/src/journeys.rs"),
-    r("theme approve", Doc, "docs/theme-kit.md"),
     r("theme recheck", Test, "crates/gp-mcp/src/policy.rs"),
     r("theme video", Test, "crates/gp-theme-cli/src/theme_run.rs"),
     r("registry serve", Person, "docs/host-your-own.md"),
@@ -599,7 +567,6 @@ pub(crate) const REACH: &[Reach] = &[
     r("page build", Mcp, "crates/gp-mcp/src/host.rs"),
     r("page check", Person, "docs/host-your-own.md"),
     r("page deploy", Mcp, "crates/gp-mcp/src/host.rs"),
-    r("package hooks", Doc, "docs/packages.md"),
     r(
         "package changed",
         Gp,
@@ -613,8 +580,6 @@ pub(crate) const REACH: &[Reach] = &[
         "crates/gp-cli/src/package/sources.rs",
     ),
     r("template extract", Gp, "crates/gp-cli/src/level_edit.rs"),
-    r("template pack", Doc, "docs/formats/theme.md"),
-    r("template font", Doc, "docs/formats/board-art.md"),
     r("template build", Ladder, "crates/gp-cli/src/journeys.rs"),
     r("template check", Gp, "crates/gp-cli/src/game_new.rs"),
     r("template served", Gp, "crates/gp-cli/src/level_kit.rs"),
@@ -623,7 +588,6 @@ pub(crate) const REACH: &[Reach] = &[
         Gp,
         "crates/gp-cli/src/template_derive.rs",
     ),
-    r("template cites", Doc, "docs/code-reading.md"),
     r("loop steps", Mcp, "crates/gp-mcp/src/steps.rs"),
     r("loop health", Mcp, "crates/gp-mcp/src/run.rs"),
     r("loop clean", Gp, "crates/gp-cli/src/build_folders.rs"),
@@ -632,7 +596,7 @@ pub(crate) const REACH: &[Reach] = &[
     r("loop replay", Gp, "crates/gp-cli/src/replay.rs"),
     r("loop set-aside", Ladder, "crates/gp-cli/src/steps.rs"),
     r("loop set", Ladder, "crates/gp-cli/src/steps.rs"),
-    r("loop wrong", Doc, "docs/loop.md"),
+    r("loop wrong", Gp, "crates/gp-mcp/src/policy.rs"),
     r("loop resume", Gp, "crates/gp-cli/src/wrong.rs"),
     r("loop hook", Test, "crates/gp-cli/src/loop_hook.rs"),
     r("worker env", Gp, "crates/gp-cli/src/worker.rs"),
@@ -648,14 +612,12 @@ pub(crate) const REACH: &[Reach] = &[
     r("watch detail", Mcp, "crates/gp-mcp/src/watch.rs"),
     r("watch point", Mcp, "crates/gp-mcp/src/watch.rs"),
     r("capture dense", Gp, "crates/gp-cli/src/bench_clips.rs"),
-    r("capture carry", Skill, "skills/element-extraction/SKILL.md"),
+    r("capture carry", Gp, "crates/gp-mcp/src/ladders.rs"),
     r("capture list", Gp, "crates/gp-cli/src/capture/run.rs"),
     r("capture events", Doc, "docs/capture.md"),
-    r("capture schema", Doc, "docs/capture.md"),
     r("capture background", Test, "crates/gp-mcp/src/policy.rs"),
     r("capture fidelity", Alias, "corpus score"),
     r("capture regenerate", Alias, "corpus score"),
-    r("capture impact", Doc, "docs/capture.md"),
     r("capture verify", Alias, "corpus verify"),
     r("capture start", Alias, "capture background"),
     r("capture watch", Doc, "docs/capture.md"),
@@ -681,17 +643,16 @@ pub(crate) const REACH: &[Reach] = &[
         "crates/gp-cli/tests/recordings.rs",
     ),
     r("recordings unretire", Gp, "crates/gp-cli/src/recordings.rs"),
-    r("movie import", Doc, "docs/corpus.md"),
+    r("movie import", Gp, "crates/gp-mcp/src/ladders.rs"),
     r("movie hashes", Gp, "crates/gp-cli/src/movie.rs"),
     r("movie diagnose", Gp, "crates/gp-cli/src/movie.rs"),
     r("code listing", Person, "plugin/agents/porter.md"),
     r("code tables", Test, "crates/gp-cli/tests/code_reading.rs"),
     r("reach", Gp, "crates/gp-cli/src/model_static_z80.rs"),
-    r("cycles slice", Doc, "docs/cycles.md"),
-    r("cycles readset", Doc, "docs/cycles.md"),
+    r("cycles slice", Games, "games:GAME/ext/src"),
     r("cycles check", Gp, "crates/gp-cli/src/cycles.rs"),
-    r("cycles chain", Doc, "docs/cycles.md"),
-    r("cycles split", Doc, "docs/cycles.md"),
+    r("cycles chain", Games, "games:GAME/ext/src"),
+    r("cycles split", Games, "games:GAME/ext/src"),
     r("element inputs", Person, "plugin/agents/porter.md"),
     r(
         "element explain",
@@ -708,10 +669,9 @@ pub(crate) const REACH: &[Reach] = &[
     r("farm", Gp, "crates/gp-cli/src/farm/blind.rs"),
     r("farm-topdown", Gp, "crates/gp-cli/src/farm/topdown.rs"),
     r("host serve", Mcp, "crates/gp-mcp/src/publish.rs"),
-    r("host scenarios", Doc, "docs/host.md"),
+    r("host scenarios", Template, "templates/mosshop/AGENTS.md"),
     r("host record", Mcp, "crates/gp-mcp/src/ready.rs"),
-    r("host search", Doc, "docs/host.md"),
-    r("host speed", Doc, "docs/host.md"),
+    r("host search", Template, "templates/mosshop/AGENTS.md"),
     r("mcp", Person, "AGENTS.md"),
     r("mcp setup", Mcp, "crates/gp-mcp/src/clients.rs"),
     r("store put", Test, "crates/gp-cli/tests/store.rs"),
@@ -721,7 +681,6 @@ pub(crate) const REACH: &[Reach] = &[
     r("store reindex", Gp, "crates/gp-cli/src/store.rs"),
     r("store unreferenced", Test, "crates/gp-cli/tests/store.rs"),
     r("store gc", Gp, "crates/gp-cli/src/recordings.rs"),
-    r("self path", Doc, "docs/landing.md"),
     r("self publish", Person, "AGENTS.md"),
     r("self docs", Repo, "justfile"),
     r("self schemas", Gp, "crates/gp-cli/src/agent_integrate.rs"),
@@ -730,6 +689,65 @@ pub(crate) const REACH: &[Reach] = &[
     r("self shell", Gp, "crates/gp-cli/src/docs_shell.rs"),
     r("self check", Person, "site/src/content/docs/install.md"),
 ];
+
+/// The hidden commands kept though only a guide or a skill names them
+/// (GitHub issue 276, from 204), each with why. Every other hidden
+/// command has a caller: gp, the repo's machinery, the games checkout, a
+/// template, a test or an alias. A guide's words alone are no caller
+/// (`a_hidden_command_has_a_caller`). An entry goes when its command gets
+/// a caller or is deleted.
+#[cfg(test)]
+pub(crate) const KEPT: &[(&str, &str)] = &[
+    ("agent bench", PERSON_GUIDE),
+    ("agent integrate", PERSON_GUIDE),
+    ("corpus diff", PERSON_GUIDE),
+    ("input-log check", PERSON_GUIDE),
+    ("loop stats", PERSON_GUIDE),
+    ("metrics check", PERSON_GUIDE),
+    ("metrics report", PERSON_GUIDE),
+    ("metrics time", PERSON_GUIDE),
+    ("model diff", PERSON_GUIDE),
+    ("model schema", PERSON_GUIDE),
+    ("runs list", PERSON_GUIDE),
+    ("capture events", FIXED_IN_276),
+    ("capture watch", FIXED_IN_276),
+    ("theme actor check", FIXED_IN_276),
+    ("theme actor skin", OPEN_IN_276),
+    ("theme pose calls", OPEN_IN_276),
+    ("theme pose guide", OPEN_IN_276),
+    (
+        "mechanic video",
+        "it runs gp video, the page's row of that public command: without it nothing reaches gp video",
+    ),
+    (
+        "sound drivers",
+        "it lists the names a roms.toml's sound_driver takes (docs/sources.md); its caller was sound decode, deleted here",
+    ),
+    (
+        "theme verdict migrate",
+        "its caller was theme verdict check, deleted here; it moves older stores into verdicts, an open row of issue 276",
+    ),
+    (
+        "theme models",
+        "its table holds what paid calls showed of each image model",
+    ),
+    (
+        "theme pose recipe-check",
+        "the tests of keep and recipe-fill read decisions through it, and the page says its words",
+    ),
+];
+
+/// Why a command a person's guide names is kept: the site's improve page
+/// or the loop's guide (both on the tests' PERSON list) tells the person
+/// to type it, though its row says the guide alone.
+#[cfg(test)]
+const PERSON_GUIDE: &str = "a person's guide (the site's improve page, docs/loop.md) tells them to type it";
+/// Why a command fixed under issue 276 is kept.
+#[cfg(test)]
+const FIXED_IN_276: &str = "issue 276 fixed it";
+/// Why a command an open row of issue 276 names is kept.
+#[cfg(test)]
+const OPEN_IN_276: &str = "an open row of issue 276 names it";
 
 /// Whether a command is public: something that makes it so reaches it.
 pub(crate) fn public(command: &str) -> bool {
@@ -1088,6 +1106,61 @@ mod tests {
                 Ok(_) => wrong.push(format!("{}: {} doesn't name it", r.command, r.at)),
                 Err(_) => wrong.push(format!("{}: no file {}", r.command, r.at)),
             }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Issue 276 (from 204): a hidden command has a caller. A row that is
+    /// a guide's or a skill's words alone (`Doc`, `Skill`) is no caller;
+    /// a hidden command with only such rows fails, unless it is on
+    /// [`KEPT`] with why. A row of gp's own must be its code, the repo's
+    /// its machinery, a template's its folder; the existing test holds
+    /// each file to name the command.
+    #[test]
+    fn a_hidden_command_has_a_caller() {
+        let machinery = |at: &str| {
+            at == "justfile"
+                || [".github/", ".githooks/", "scripts/"]
+                    .iter()
+                    .any(|p| at.starts_with(p))
+        };
+        let mut wrong = Vec::new();
+        for c in commands() {
+            if public(&c) {
+                continue;
+            }
+            let rows: Vec<&Reach> = REACH.iter().filter(|r| r.command == c).collect();
+            for r in &rows {
+                let ok = match r.by {
+                    By::Gp => r.at.starts_with("crates/") && !r.at.contains("/tests/"),
+                    By::Repo => machinery(r.at),
+                    By::Template => r.at.starts_with("templates/"),
+                    By::Games => r.at.starts_with("games:"),
+                    _ => true,
+                };
+                if !ok {
+                    wrong.push(format!("{c}: a {:?} row can't be {}", r.by, r.at));
+                }
+            }
+            let called = rows
+                .iter()
+                .any(|r| !matches!(r.by, By::Doc | By::Skill));
+            let kept = KEPT.iter().any(|(k, _)| *k == c);
+            if !called && !kept {
+                wrong.push(format!(
+                    "{c}: hidden, and only a guide or a skill names it ({}): delete it, or name its caller",
+                    rows.iter().map(|r| r.at).collect::<Vec<_>>().join(", ")
+                ));
+            }
+            if called && kept {
+                wrong.push(format!("{c}: has a caller, so it comes off KEPT"));
+            }
+        }
+        for (k, why) in KEPT {
+            if !commands().iter().any(|c| c == k) || public(k) {
+                wrong.push(format!("KEPT names {k}, which is no hidden command"));
+            }
+            assert!(!why.is_empty(), "{k} is kept with no why");
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }

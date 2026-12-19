@@ -21,7 +21,7 @@ Two crates make it up:
 | `gp interp translate MODEL --rom ROM --input LOG --frame N` | The original's state at frame N, or in a snapshot with `--snapshot FILE`, as a model state: a note for every part, loaded, approximated or missing. `--out FILE` writes the canonical state, which any runtime of the model loads with `load-state` |
 | `gp interp moments MODEL --rom ROM --input LOG [--kind KIND]` | The game's own moments in a run of the original and what the model does at each ([moments](#moments)) |
 | `gp interp slots MODEL --rom ROM --input LOG` | Measures the model's enemies against the original's enemy slots, one body a slot life |
-| `gp interp scenarios`, `draws`, `odds`, `reach` | The scenarios ([below](#scenarios-one-press-at-a-time)), the original's random draws, the random-choice check, and whether each level's goal can be reached |
+| `gp interp scenarios`, `draws`, `reach` | The scenarios ([below](#scenarios-one-press-at-a-time)), the original's random draws, and whether each level's goal can be reached |
 
 `translate`, `moments`, `slots`, `run` and `compare` read a recording's input from the store with `--recording ID`, as well as from `--input` or `--baseline`.
 

@@ -198,10 +198,6 @@ pub enum StyleCmd {
         #[arg(long)]
         force: bool,
     },
-    /// List the style cards, personal and shared.
-    List,
-    /// Print a style card.
-    Show { name: String },
 }
 
 /// The words no shareable card may hold: every template's denied words
@@ -289,56 +285,6 @@ pub fn run(cmd: &StyleCmd, paths: &Paths) -> Result<Outcome> {
             Ok(Outcome::ok(
                 json!({ "card": file }),
                 format!("wrote {}", file.display()),
-            ))
-        }
-        StyleCmd::List => {
-            let mut rows = Vec::new();
-            for (scope, dir) in [("personal", personal_dir(paths)), ("shared", shared_dir())] {
-                let Ok(rd) = fs::read_dir(&dir) else { continue };
-                let mut files: Vec<PathBuf> = rd
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.extension().is_some_and(|e| e == "toml"))
-                    .collect();
-                files.sort();
-                for f in files {
-                    match load(&f) {
-                        Ok(c) => rows.push(json!({ "scope": scope, "name": c.name, "title": c.title, "file": f, "board": c.board.is_some(), "turnarounds": c.turnaround.len() })),
-                        Err(e) => rows.push(json!({ "scope": scope, "file": f, "error": format!("{e:#}") })),
-                    }
-                }
-            }
-            let text = rows
-                .iter()
-                .map(|r| match r.get("error") {
-                    Some(e) => format!(
-                        "{:8}  {}  ERROR {e}",
-                        r["scope"].as_str().unwrap_or(""),
-                        r["file"]
-                    ),
-                    None => format!(
-                        "{:8}  {:20}  {}",
-                        r["scope"].as_str().unwrap_or(""),
-                        r["name"].as_str().unwrap_or(""),
-                        r["title"].as_str().unwrap_or("")
-                    ),
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            Ok(Outcome::ok(
-                json!({ "cards": rows }),
-                if text.is_empty() {
-                    "no style cards".into()
-                } else {
-                    text
-                },
-            ))
-        }
-        StyleCmd::Show { name } => {
-            let (card, file) = find(name, paths)?;
-            Ok(Outcome::ok(
-                json!({ "file": file, "card": card }),
-                format!("# {}\n{}", file.display(), card.text()),
             ))
         }
     }

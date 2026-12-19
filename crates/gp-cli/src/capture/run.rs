@@ -14,7 +14,6 @@
 //! |---|---|
 //! | `capture fidelity RUN` | `gp corpus score games/RUN --run RUN` (its fidelity line and record) |
 //! | `capture regenerate --template DIR --run RUN` | `gp corpus score DIR --run RUN` (every clip made again from the ROM and checked against its curve) |
-//! | `capture impact RUN --reuse FILE` | `gp corpus score games/RUN --run RUN --reuse FILE --impact` (what changed and the clips it would score again, scoring none) |
 //! | `capture verify RUN` | `gp corpus verify games/RUN --run RUN` |
 //!
 //! The queue's on and off live in the running `gp serve` (it starts every
@@ -163,14 +162,6 @@ pub(crate) fn list(paths: &Paths, g: &Games) -> Result<Outcome> {
         .collect::<Vec<_>>()
         .join("\n");
     Ok(Outcome::ok(json!({"runs": runs}), text))
-}
-
-/// `gp capture schema`.
-pub(crate) fn schema() -> Outcome {
-    Outcome::ok(
-        gp_capture::schema(),
-        gp_capture::schema_text().trim_end().to_owned(),
-    )
 }
 
 /// The server's address, as `host:port`: `--server`, else
@@ -419,8 +410,6 @@ pub(crate) fn corpus_score(
     game: &Path,
     run: &str,
     a: &ScoreArgs,
-    reuse: Option<PathBuf>,
-    impact: bool,
 ) -> Result<Outcome> {
     crate::corpus_score::run(
         &crate::corpus_score::CorpusCmd::Score {
@@ -431,8 +420,8 @@ pub(crate) fn corpus_score(
             assets: None,
             rom: a.rom.clone(),
             only: Vec::new(),
-            reuse,
-            impact,
+            reuse: None,
+            impact: false,
             stop_at_worse: false,
             write: None,
             remeasure: None,

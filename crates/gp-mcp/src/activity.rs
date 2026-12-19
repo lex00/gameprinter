@@ -305,7 +305,6 @@ const PHRASES: &[(&str, &str, &str)] = &[
     ("template extract", "fill", "a template from your ROM"),
     ("template build", "build", "the game's pictures and levels"),
     ("template served", "check", "the game holds no ROM data"),
-    ("template pack", "pack", "the game to publish"),
     ("run_preview", "play", "a preview of the game"),
     ("build_publish", "build", "the game for the browser"),
     ("model gate", "land", "a change to the game"),

@@ -55,7 +55,6 @@ pub(crate) mod detect;
 pub(crate) mod elements;
 mod evidence;
 pub(crate) use gp_cli_kit::mechanic_http as http;
-mod import;
 pub(crate) mod live;
 #[cfg(test)]
 mod page_files;
@@ -428,29 +427,6 @@ pub enum MechanicCmd {
         #[arg(long)]
         games: Option<PathBuf>,
     },
-    /// An old home's mechanic work for GAME, brought into this home: its
-    /// sessions (clips, conversation, watch files), the quest log, the
-    /// kept scores and the sealed runs. The old name is --old-name, else
-    /// the games checkout's corpus.toml `[import] prefix` (the old source id
-    /// its clips were imported under), else GAME. Nothing here is overwritten: a session this
-    /// home has but never used takes the old one's place; one with clips or
-    /// conversation of its own is kept and listed.
-    Import {
-        game: String,
-        /// The old home (game-printer's was ~/.game-printer).
-        #[arg(long)]
-        from: PathBuf,
-        /// The game's name in the old home.
-        #[arg(long)]
-        old_name: Option<String>,
-        /// The games checkout, for the corpus's import prefix (default: as
-        /// `mechanic start` finds it).
-        #[arg(long)]
-        games: Option<PathBuf>,
-        /// List what would be copied, and write nothing.
-        #[arg(long)]
-        dry_run: bool,
-    },
     /// Run the game's probe recipes, from its package folder's probes.toml.
     /// Each starts from power-on, a stored path or a mechanic clip at a
     /// frame, plays its steps (presses, a walk to a RAM value, presses held
@@ -786,45 +762,6 @@ pub enum MechanicCmd {
         #[arg(long)]
         rom: Option<PathBuf>,
     },
-    /// Answer a question that the measurements settle, with no model and no
-    /// judgement: the tallest jump of clip NEW against that of clip OLD,
-    /// measured from RAM (on an arcade game, whose player doesn't jump, how
-    /// far across each took the player). The person sees both clips
-    /// together and only checks that the measured jumps are the ones in the
-    /// clips.
-    Compare {
-        game: String,
-        mechanic: String,
-        new: u64,
-        old: u64,
-    },
-    /// Save a clip in the snapshot format from an input log that runs from
-    /// power-on: the frames before `--start` are stored once as a path, the
-    /// state there is hashed (and checked on load), and the clip keeps only
-    /// its own `--frames` frames. `--as N` writes it over clip N (to convert
-    /// a clip saved the old way); else it's the session's next clip.
-    ClipSave {
-        game: String,
-        mechanic: String,
-        /// An input log from power-on.
-        #[arg(long)]
-        log: PathBuf,
-        /// The frame the clip starts at.
-        #[arg(long)]
-        start: usize,
-        /// The clip's length in frames; by default the rest of the log.
-        #[arg(long)]
-        frames: Option<usize>,
-        /// A note for the clip.
-        #[arg(long, default_value = "")]
-        note: String,
-        /// Who made it: player or agent.
-        #[arg(long, default_value = "agent")]
-        by: String,
-        /// Write over this clip instead of adding one.
-        #[arg(long = "as")]
-        replace: Option<u64>,
-    },
     /// New mechanics to look at: every clip of every mechanic of GAME is
     /// replayed, and the routines and RAM bytes the ROM dataset says stage
     /// 0's runs reached but no clip did are grouped by the routine (one the
@@ -939,22 +876,6 @@ pub(crate) fn run(cmd: &MechanicCmd, paths: &Paths) -> Result<Outcome> {
                 },
             )
         }
-        MechanicCmd::Import {
-            game,
-            from,
-            old_name,
-            games,
-            dry_run,
-        } => import::run(
-            paths,
-            &import::Import {
-                game,
-                from,
-                old_name: old_name.as_deref(),
-                games: games.as_deref(),
-                dry_run: *dry_run,
-            },
-        ),
         MechanicCmd::Busy {
             game,
             mechanic,
@@ -1454,34 +1375,6 @@ pub(crate) fn run(cmd: &MechanicCmd, paths: &Paths) -> Result<Outcome> {
             clip,
             rom,
         } => evidence::clip_video(paths, game, mechanic, *clip, rom.as_deref()),
-        MechanicCmd::Compare {
-            game,
-            mechanic,
-            new,
-            old,
-        } => evidence::compare(paths, game, mechanic, *new, *old),
-        MechanicCmd::ClipSave {
-            game,
-            mechanic,
-            log,
-            start,
-            frames,
-            note,
-            by,
-            replace,
-        } => evidence::clip_save(
-            paths,
-            &evidence::ClipSave {
-                game,
-                mechanic,
-                log,
-                start: *start,
-                frames: *frames,
-                note,
-                by,
-                replace: *replace,
-            },
-        ),
         MechanicCmd::Autoplay { args } => autoplay::run(args),
         MechanicCmd::Leads { game, top, add } => {
             if !name_ok(game) {

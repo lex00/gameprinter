@@ -6,8 +6,8 @@
 //! writes its own output. `ingest` reads those and keeps one line a finding
 //! in `$GP_HOME/findings/GAME.ndjson` (format "finding 0.1"): what it is,
 //! which method found it, where, the lead's own evidence, and its status. A
-//! finding is a lead until a clip of real inputs reproduces it. `confirm` is
-//! the gate: the clip's start is checked against its saved state, its video
+//! finding is a lead until a clip of real inputs reproduces it. `cut
+//! --confirm` is the gate: the clip's start is checked against its saved state, its video
 //! is made (every frame checked as it's drawn), the detector named by the
 //! finding's kind runs again on the clip, and only if it fires is the
 //! finding confirmed.
@@ -55,26 +55,12 @@ pub enum FindingsCmd {
         #[arg(long)]
         confirm: bool,
     },
-    /// Run the confirm check on a finding. A finding with a clip is replayed from its
-    /// checked start, its video made (every frame checked), and the detector
-    /// its kind names run again. Confirmed only if the detector fires.
-    Confirm { game: String, id: String },
-    /// Counts by kind, method and status, and the top leads not yet
-    /// confirmed.
-    List {
-        game: String,
-        /// Only findings with this status: lead, clip, confirmed or rejected.
-        #[arg(long, value_parser = ["lead", "clip", "confirmed", "rejected"])]
-        status: Option<String>,
-    },
 }
 
 pub(crate) fn run(cmd: &FindingsCmd, paths: &Paths) -> Result<Outcome> {
     match cmd {
         FindingsCmd::Ingest { game } => ingest(paths, game),
-        FindingsCmd::Confirm { game, id } => confirm(paths, game, id),
         FindingsCmd::Cut { game, confirm } => cut(paths, game, *confirm),
-        FindingsCmd::List { game, status } => list(paths, game, status.as_deref()),
     }
 }
 
@@ -705,37 +691,6 @@ fn ingest(paths: &Paths, game: &str) -> Result<Outcome> {
     ))
 }
 
-fn confirm(paths: &Paths, game: &str, id: &str) -> Result<Outcome> {
-    let f = file_of(paths, game)?;
-    let mut rows = read_all(&f)?;
-    let Some(i) = rows.iter().position(|r| r["id"].as_str() == Some(id)) else {
-        bail!("no finding {id} for {game}: gp findings list {game}");
-    };
-    let r = rows[i].clone();
-    let (verdict, reason, video) = confirm_check(paths, game, &r);
-    let row = &mut rows[i];
-    row["status"] = json!(verdict);
-    row["reason"] = json!(reason);
-    if !video.is_null() {
-        row["video"] = video;
-    }
-    let out = row.clone();
-    write_all(&f, &rows)?;
-    Ok(Outcome::ok(
-        out.clone(),
-        format!(
-            "{id}: {verdict}. {reason}{}",
-            out["video"]["video"]
-                .as_str()
-                .map(|v| format!(
-                    "\nvideo {v} (sha256 {})",
-                    out["video"]["sha256"].as_str().unwrap_or("")
-                ))
-                .unwrap_or_default()
-        ),
-    ))
-}
-
 /// The confirm check's verdict, its reason, and the video when one was made.
 fn confirm_check(paths: &Paths, game: &str, r: &Value) -> (&'static str, String, Value) {
     let (Some(session), Some(n)) = (r["clip"]["session"].as_str(), r["clip"]["n"].as_u64()) else {
@@ -1298,35 +1253,6 @@ fn table(rows: &[Value]) -> String {
         );
     }
     s
-}
-
-fn list(paths: &Paths, game: &str, status: Option<&str>) -> Result<Outcome> {
-    let f = file_of(paths, game)?;
-    let rows: Vec<Value> = read_all(&f)?
-        .into_iter()
-        .filter(|r| status.is_none_or(|s| r["status"].as_str() == Some(s)))
-        .collect();
-    let mut text = format!("{} findings for {game}\n{}", rows.len(), table(&rows));
-    let open: Vec<&Value> = rows
-        .iter()
-        .filter(|r| matches!(r["status"].as_str(), Some("lead" | "clip")))
-        .take(10)
-        .collect();
-    if !open.is_empty() {
-        text.push_str("\nNot confirmed yet:\n");
-        for r in &open {
-            let _ = writeln!(
-                text,
-                "  {} {} ({}, {}): {}",
-                r["id"].as_str().unwrap_or(""),
-                r["kind"].as_str().unwrap_or(""),
-                r["method"].as_str().unwrap_or(""),
-                r["status"].as_str().unwrap_or(""),
-                r["what"].as_str().unwrap_or("")
-            );
-        }
-    }
-    Ok(Outcome::ok(json!({"findings": rows}), text))
 }
 
 #[cfg(test)]

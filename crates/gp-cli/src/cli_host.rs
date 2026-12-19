@@ -47,7 +47,7 @@ impl gp_theme_cli::cli::Cli for Host {
         given: Option<&Path>,
         paths: &Paths,
     ) -> Result<Result<tempfile::TempDir, String>> {
-        crate::template_font::lifted_dir(t, given, paths)
+        crate::template_extract::lifted_dir(t, given, paths)
     }
 
     fn rom_of_set(

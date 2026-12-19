@@ -13,7 +13,7 @@ Music and sound effects are model data. A recording of any NES game gives them a
 | Player | Songs and effects -> register writes, a frame at a time | `gp_sound::player` |
 | Synthesizer | Register writes -> 16-bit samples at 44,100 Hz | `gp_sound::synth` |
 | Fidelity | A song played back against the log it came from | `gp_sound::fidelity`, `gp sound fidelity` |
-| Drivers | Decoders for sound engines a pinned disassembly documents, and the registry | `gp_sound::drivers`, `gp sound decode`, `gp sound drivers` |
+| Drivers | Decoders for sound engines a pinned disassembly documents, and the registry | `gp_sound::drivers`, `gp sound drivers` |
 | Sound banks | Which instrument plays through the APU, a General MIDI program or a free SF2 or SFZ bank's patch | [sound-banks format](formats/sound-banks.md), `gp_sound::banks`, `crates/gp-sound-bank` |
 | Model | Asset kinds `songs` and `sound-effects`, a slot's capture recipe, `present.sound` | [model](model.md) (core 0.4.3) |
 | Themes | A restyled-audio tier: the same notes through another bank, by sound role | [theme format](formats/theme.md) (0.1.1) |
@@ -62,14 +62,7 @@ Drivers are named by the board or chip they drive. Which game uses which is the 
 | `nes-apu-music` | `nes-apu-music` | No: no asset map lifts the music data of a game on it yet. `gp sound capture` reads its songs from the APU log, and the model keeps the driver as state (`dk_sound`, below) |
 | `midway-ssio` | `ay-log` | Yes, from an AY register log: each run of frames where a channel sounds, ended by `--gap` frames (60 by default) of silence on all six channels, is a song, holding each channel's notes as `gp sound capture` makes them |
 
-`gp sound decode --source SOURCE` finds the source's asset map (`--maps DIR`, else `$GP_ASSETS`, else the tool's `assets/` and each game's `assets/` in the games checkout), and the driver by an asset's format or, failing that, by the games the registry lists. A driver with no decoder is refused in words. On Tapper, `--ay-log` names `gp sound capture`'s `ay.log` (or its folder):
-
-```sh
-gp sound capture --recording c0130f81267d --frames 1..3000 --name five
-gp sound decode --source tapper --ay-log $GP_HOME/work/sound/c0130f81267d/five --against $GP_HOME/work/sound/c0130f81267d/five/songs.json
-```
-
-`--song name=FIRST-LAST[@LOOP]` names a song by its frames instead (LOOP counted from FIRST). The songs go to `$GP_HOME/work/sound/decoded/SOURCE/songs.json` (`gp-ay-songs 0`, a `songs` list, each with its name, first and last frame, loop and channels). `--against` holds each decoded song to a capture's notes: the note starts (channel, frame, period) that match at the frame offset where most do, as an F1. On frames 1 to 2,999 of the five-level Tapper recording (c0130f81267d): three songs, the long one (frames 1,102 to 2,837) matching 794 of the capture's 935 notes, F1 0.918.
+The decoders are library code (`gp_sound::drivers`); no command runs them now (issue 276).
 
 game-printer's registry held Super Mario Bros.' decoder (`smb`, from SMBDIS.ASM's music routines, with an onset F1 of 0.895 on the ground theme against its capture) and two drivers without decoders, Mega Man 2's and Super Mario Bros. 2's. They were cut with those games.
 
@@ -103,7 +96,7 @@ A model can keep a game's sound driver as state instead of binding songs: its ho
 | Where | What plays them |
 |---|---|
 | Web preview | `Preview::step` takes the hooks' writes before each tick and the synthesizer plays them in place of the cues' player from the first frame that has any. `gp-web-prep` writes an empty `assets/sound.json` for a model with hooks that binds no sound, so the page turns audio on |
-| `gp interp run --apu-log FILE` | The writes as an untimed APU log, every write at cycle 0 of its frame; `gp sound render FILE --out FILE.wav` plays it |
+| `gp interp run --apu-log FILE` | The writes as an untimed APU log, every write at cycle 0 of its frame |
 | Bevy | The render crate's `sound` module, with the `audio` feature: `game_sim::ApuWrites` holds each tick's writes (worked out in the tick's first system, on the world before it, as the interpreter does), and from the first tick with any the synthesizer makes its 735 samples, streamed to one Bevy audio player (`ApuStream`, a source that never ends and plays silence while nothing waits; at most a fifth of a second waits, older samples are dropped). The cues' music stops then, as in the web preview. A muted channel plays at gain 0 |
 | game-printer's `gen conform` | `headless --apu-hashes FILE` writes each tick's writes' BLAKE3 (register, value, in order) a line a tick, and the suite compares them with the interpreter's `hook_apu` on every frame of every input, as it does the state hashes. A run whose states agree and whose writes don't says from which frame |
 
@@ -161,12 +154,6 @@ These were rows in game-printer's open questions: the Mega Man 2 and Super Mario
 
 ## On an arcade recording (AY-8910)
 
-`gp sound capture --recording ID` on an arcade recording (port wave 6) writes the register log of Tapper's two AY-8910s, `ay.log`, from the recording's `ay-write` events (or a replay with the event log on), and `songs.json`, each of the six channels' notes: runs of frames with one tone period while the mixer lets the tone through and the volume isn't 0, with the pitch in hertz (the chips' 2 MHz clock over 16 over the period) and the volume of each frame. `gp sound fidelity DIR` holds the notes to the log frame by frame (onsets, pitch, volume); `gp sound compare A/ay.log B/ay.log` holds one log to another (frames with the same writes, frames whose every channel's state is the same; exit 1 at the first that differs). The format is in `crates/gp-cli/src/sound_ay.rs`. With `--template` it also writes `requests.json`: the sound requests gp gaps finds at the sound board's latch in the frames (each request's frame, latch, ID and the routine that asked; on tapper-l1-set frames 1100 to 1300, 35 requests through latch 1), with the interface's evidence. None is bound to the model yet. `gp-songs` 0.2.0 (docs/formats/songs.md, the owner's decision of 2026-11-14) holds the AY's notes: the channels `ay0.a` to `ay1.c`, each chip's `ay0.noise` and `ay0.envelope`, the voices `tone`, `ay-noise` and `envelope`, and a top-level `clock`. Capture still writes them to `songs.json` (`gp-ay-songs 0`): an AY decoder to `gp-songs` and the bindings the NES has (step 8) are the next steps. The renders' loudness is the NES's only; `gp sound render` plays the log through milestone 3's AY synth (`gp_arcade::sound`), below.
+`gp sound capture --recording ID` on an arcade recording (port wave 6) writes the register log of Tapper's two AY-8910s, `ay.log`, from the recording's `ay-write` events (or a replay with the event log on), and `songs.json`, each of the six channels' notes: runs of frames with one tone period while the mixer lets the tone through and the volume isn't 0, with the pitch in hertz (the chips' 2 MHz clock over 16 over the period) and the volume of each frame. `gp sound fidelity DIR` holds the notes to the log frame by frame (onsets, pitch, volume); `gp sound compare A/ay.log B/ay.log` holds one log to another (frames with the same writes, frames whose every channel's state is the same; exit 1 at the first that differs). The format is in `crates/gp-cli/src/sound_ay.rs`. With `--template` it also writes `requests.json`: the sound requests gp gaps finds at the sound board's latch in the frames (each request's frame, latch, ID and the routine that asked; on tapper-l1-set frames 1100 to 1300, 35 requests through latch 1), with the interface's evidence. None is bound to the model yet. `gp-songs` 0.2.0 (docs/formats/songs.md, the owner's decision of 2026-11-14) holds the AY's notes: the channels `ay0.a` to `ay1.c`, each chip's `ay0.noise` and `ay0.envelope`, the voices `tone`, `ay-noise` and `envelope`, and a top-level `clock`. Capture still writes them to `songs.json` (`gp-ay-songs 0`): an AY decoder to `gp-songs` and the bindings the NES has (step 8) are the next steps. The renders' loudness is the NES's only.
 
 On Tapper (a 1,282-frame clip): 2,114 AY writes, notes by channel 0a 93, 0b 32, 0c 25, 1a 36, 1b 28, 1c 26; fidelity 240 of 240 onsets, pitch and volume on all 3,046 sounding channel frames. The same clip with the first tap 10 frames earlier: writes the same on 943 frames, channel states on 910, first differing at frame 865. The log's writes are, frame by frame, milestone 3's own AY write list (held to MAME's), on 900 frames (a test, skipped without tapper.zip).
-
-### Rendering and the decoder on AY
-
-`gp sound render` takes an `ay.log` or an AY song file (`gp-ay-songs 0`, from a capture or `gp sound decode`) as well, and plays it through milestone 3's board sound (`gp_arcade::sound`: the two AYs, the SSIO's duty-cycle volumes and its mute, MAME's resampling) into a stereo WAV at 48 kHz, AY 0 left and AY 1 right. The log keeps each frame's writes but not their times inside it, so every write lands at its frame's start, 30 frames a second. The SSIO's PROM sets the voices' loudness; `--rom` names the romset, else tapper's is looked for in `$GP_ROM_DIR`, and without one every voice plays at full volume. A song renders from the register writes its notes give (`--song`, `--loops` back to its `loop_frame`). `--banks` is the NES's and refused.
-
-On the five-level Tapper recording, the decoded song of frames 1,102 to 2,837 renders to 57.9 seconds. The code is `crates/gp-cli/src/sound_ay_render.rs`.

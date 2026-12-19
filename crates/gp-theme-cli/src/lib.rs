@@ -29,7 +29,6 @@ pub mod theme_frame_checks;
 pub mod theme_frame_words;
 pub mod theme_generate;
 pub mod theme_geometry;
-pub mod theme_grade;
 pub mod theme_hint;
 pub mod theme_kit;
 pub mod theme_ladder;

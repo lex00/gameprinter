@@ -1,10 +1,9 @@
 //! `gp host`: the local runtime host (Milestone 3; docs/host.md). `serve`
-//! runs it; `scenarios`, `record` and `speed` are the same pieces run once,
-//! without a server.
+//! runs it; `scenarios`, `record` and `search` are the same pieces run
+//! once, without a server.
 //!
 //! Brought from game-printer's host.rs. gameprinter has no run recorder,
-//! so `scenarios` and `speed` no longer record metrics (their JSON is as
-//! before), and `--json` comes from main.rs through [`JSON_OUT`], since
+//! so `scenarios` no longer records metrics (its JSON is as before), and `--json` comes from main.rs through [`JSON_OUT`], since
 //! `serve` prints its URL line as JSON with it.
 
 use std::fmt::Write as _;
@@ -16,7 +15,7 @@ use serde_json::{Value, json};
 
 use gp_evidence::Paths;
 use gp_host::local::{HostConfig, LocalHost};
-use gp_host::{Host, scenario, speed};
+use gp_host::{Host, scenario};
 
 use crate::Outcome;
 
@@ -124,26 +123,6 @@ pub enum HostCmd {
         window: Option<i64>,
         #[arg(long)]
         rounds: Option<usize>,
-    },
-    /// Hold speed measurements to their budgets: concept plan time, time to
-    /// the first playable link, tweak time.
-    Speed {
-        /// Seconds from the task start to a concept plan.
-        #[arg(long)]
-        plan: Option<f64>,
-        /// Seconds from the fork to the first playable link answering.
-        #[arg(long)]
-        first_link: Option<f64>,
-        /// Seconds from a model edit to its effect read back.
-        #[arg(long)]
-        tweak: Option<f64>,
-        /// Seconds from a model edit to the rebuilt link answering.
-        #[arg(long)]
-        tweak_link: Option<f64>,
-        /// Seconds from a ROM handed to `gp capture start` to the run's
-        /// first interpreter preview (its `speed.rom_to_preview_s` event).
-        #[arg(long)]
-        rom_to_preview: Option<f64>,
     },
 }
 
@@ -338,62 +317,6 @@ pub(crate) fn run(cmd: &HostCmd, paths: &Paths) -> Result<Outcome> {
                 exit: u8::from(r["goal_met"] != true),
                 json: r,
                 text,
-            })
-        }
-        HostCmd::Speed {
-            plan,
-            first_link,
-            tweak,
-            tweak_link,
-            rom_to_preview,
-        } => {
-            let mut verdicts = Vec::new();
-            for (name, v) in [
-                ("plan_s", plan),
-                ("first_link_s", first_link),
-                ("tweak_s", tweak),
-                ("tweak_link_s", tweak_link),
-                ("rom_to_preview_s", rom_to_preview),
-            ] {
-                if let Some(s) = v {
-                    let verdict = speed::judge(name, *s).map_err(anyhow::Error::msg)?;
-                    verdicts.push(verdict);
-                }
-            }
-            let mut text = String::new();
-            for t in speed::TARGETS {
-                match verdicts.iter().find(|v| v.name == t.name) {
-                    Some(v) => {
-                        let _ = writeln!(
-                            text,
-                            "{:<13} {:>7.2} s  budget {:>5.0} s  target {:>4.0} s  {}",
-                            t.name,
-                            v.seconds,
-                            t.budget_s,
-                            t.target_s,
-                            if !v.within_budget {
-                                "OVER BUDGET"
-                            } else if v.within_target {
-                                "on target"
-                            } else {
-                                "within budget"
-                            }
-                        );
-                    }
-                    None => {
-                        let _ = writeln!(
-                            text,
-                            "{:<13} budget {:>5.0} s  target {:>4.0} s  ({})",
-                            t.name, t.budget_s, t.target_s, t.what
-                        );
-                    }
-                }
-            }
-            let over = verdicts.iter().any(|v| !v.within_budget);
-            Ok(Outcome {
-                exit: u8::from(over),
-                json: json!({ "ok": !over, "measurements": verdicts, "targets": speed::TARGETS }),
-                text: text.trim_end().to_owned(),
             })
         }
     }

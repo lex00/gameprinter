@@ -1,7 +1,6 @@
 //! The code-reading tools (docs/code-reading.md) on made-up ROMs. Every
 //! program and table here is made up in the test. Brought from
-//! game-printer; its `roms diff` test comes with wave 1's `roms diff` and
-//! its `template cites` test with `template cites` (wave 9).
+//! game-printer; its `roms diff` test comes with wave 1's `roms diff`.
 
 use std::fs;
 use std::path::{Path, PathBuf};

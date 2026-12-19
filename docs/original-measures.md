@@ -119,13 +119,3 @@ gp interp slots MODEL --rom ROM --input LOG|--baseline FILE [--module WASM] [--f
 The model's enemies (their components and `ext` hooks) against the original's enemy slots. The original runs on the input and, for each slot life the state mapping's `[slots]` names, one body of that entity is stepped beside it with the player held where the original's is. Each compared value gets a line: the frames it agreed within a pixel, its largest error, and both sides' speed and period. `--trace ENTITY` prints every compared value of that entity's lives to stderr. It exits 1 if the model has no hooks for a mapped entity.
 
 Changed: a body is stepped outside a whole frame, so for a model whose hooks are in its module the module steps it, through the `step-hooks` call (`wit/game/game.wit`). `ext_hooks` names the module's hash.
-
-## gp interp odds
-
-```text
-gp interp odds MODEL --clips CLIPS_TOML|GAME... [--only ID,ID] [--rom ROM] [--module WASM] [--assets DIR] [--json]
-```
-
-The random-choice behaviour check. The model plays each clip with its own generator, and at each draw at a `[[draws]]` site the frame is run again from the state before it with the draw set to each of the 256 bytes. The bytes are grouped by the state they lead to: each group is a branch the rule takes there, and its share of the 256 is the rule's odds for it. Decisions with the same groups are pooled, and the model's count of each branch is tested against the odds with a chi-square test, failing below p 0.001; a pool with an expected count under 5 is reported and not tested. With `--rom`, the original's draws over each clip are put in the same groups and tested the same way, and the rebuild, given them in a resync lockstep, has to take each one. It exits 1 when a test fails. It is slow: allow about half an hour a clip.
-
-Changed: `--clips` also takes a game's package folder (its corpus plan). The command's own `--jobs` is gone; gp's global `--jobs` sets the clips run at once. A model whose hooks are in its module reads its draws through the `set-draw-script` and `draw-calls` calls, and a frame with a forced draw is given a call's deadline rather than a frame's, since a rare byte can take a branch that runs long.

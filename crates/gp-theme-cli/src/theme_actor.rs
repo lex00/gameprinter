@@ -8,17 +8,9 @@
 //!   its anchor (a part on the one actor whose figures hold it, or on an
 //!   actor of its own). Without `--write` it lists them and writes
 //!   nothing.
-//! - `lines GAME THEME`: art.txt's sprite lines made from the actors, and
-//!   with `--check` where they differ from art.txt's, sprite by sprite
-//!   (exit 1). The function that makes them is
-//!   `gp_theme_records::actor::art_lines`.
 //! - `check GAME THEME`: the actors' problems (a sprite in a bank two
 //!   actors list, an anchor its actor does not draw, a slot holding no
 //!   figure) and their behaviours'.
-//! - `behaviours GAME THEME`: the actors' behaviours
-//!   (`THEME-src/behaviours`, gp-theme-records' `behaviour`), each with
-//!   its actor, its trigger, its frames, its approval and the hash a
-//!   verdict names.
 //! - `skin GAME THEME --actor ACTOR`: an actor that is a recolour of
 //!   another (`like`, decision 5 of issue 170: no paid call) gets the
 //!   other's pictures recoloured by its `recolour`, written into
@@ -48,25 +40,11 @@ pub enum ActorCmd {
     /// anchor. Without --write it lists them and writes nothing; with it,
     /// it writes GAME/themes/THEME-src/actors/NAME.toml, over any there.
     Import(Where),
-    /// art.txt's sprite lines made from the theme's actors. With --check,
-    /// each sprite whose lines differ from art.txt's, and exit 1 when one
-    /// does.
-    Lines {
-        #[command(flatten)]
-        at: Where,
-        #[arg(long)]
-        check: bool,
-    },
     /// The theme's actors and their problems: a sprite in a bank two
     /// actors list as theirs, a figure's anchor its actor does not draw, a
     /// slot holding a figure no actor has, a behaviour of no actor or on a
     /// sprite its actor does not draw. Exit 1 when there is one.
     Check(Where),
-    /// The actors' behaviours (THEME-src/behaviours/NAME.toml): each one's
-    /// actor, the sprite that shows it, its frames, the depth it adds,
-    /// whether the person approved it (a verdict's id) and the record's
-    /// hash a verdict names. Exit 1 when one has a problem.
-    Behaviours(Where),
     /// Recolour the pictures of the actor ACTOR is like (its `like`) by its
     /// `recolour` pairs, for each of its sprites with no picture of its
     /// own: the pictures go in theme/art/skins/ACTOR and a `pic` line each
@@ -370,84 +348,7 @@ pub fn run(cmd: &ActorCmd, _paths: &gp_evidence::Paths) -> Result<Outcome> {
                 exit: u8::from(!ok),
             })
         }
-        ActorCmd::Lines { at, check } => {
-            let p = places(at)?;
-            let (actors, bad) = actor::read_resolved(&p.src);
-            if let Some(b) = bad.first() {
-                bail!("{b}");
-            }
-            let lines = actor::art_lines(&actors);
-            if !*check {
-                return Ok(Outcome::ok(json!({"lines": lines}), lines.join("\n")));
-            }
-            let art = fs::read_to_string(&p.art)
-                .map_err(|e| anyhow!("reading {}: {e}", p.art.display()))?;
-            let d = actor::differs(&actors, &art);
-            let text = if d.is_empty() {
-                format!(
-                    "the {} sprite lines made from {} actors are art.txt's, sprite by sprite",
-                    lines.len(),
-                    actors.len()
-                )
-            } else {
-                format!("{} sprites differ:\n  {}", d.len(), d.join("\n  "))
-            };
-            Ok(Outcome {
-                json: json!({"lines": lines.len(), "differs": d}),
-                text,
-                exit: u8::from(!d.is_empty()),
-            })
-        }
         ActorCmd::Skin { at, actor: name } => skin(at, name),
-        ActorCmd::Behaviours(w) => {
-            let p = places(w)?;
-            let (actors, mut problems) = actor::read_resolved(&p.src);
-            let (bs, bad) = behaviour::read_all(&p.src);
-            problems.extend(bad);
-            problems.extend(behaviour::problems(&bs, &actors));
-            // The verdict record (GitHub issue 209) is not read here yet:
-            // a verdict named holds as given.
-            let none = |_: &str| None;
-            let mut rows = Vec::new();
-            let mut text = format!("{} behaviours of {}/{}", bs.len(), w.game, w.theme);
-            for b in &bs {
-                let a = behaviour::approval(b, &none);
-                let h = behaviour::hash(b);
-                let _ = write!(
-                    text,
-                    "\n  {}: actor {}, on {}, {} frames{}, {}{}, hash {}",
-                    b.name,
-                    b.actor,
-                    if b.sprite.is_empty() { "-" } else { &b.sprite },
-                    b.frames.len(),
-                    if b.on.is_empty() {
-                        String::new()
-                    } else {
-                        format!(", depth +{} on {}", b.depth, b.on.join("|"))
-                    },
-                    a.word(),
-                    b.verdict
-                        .as_ref()
-                        .map(|v| format!(" (verdict {v})"))
-                        .unwrap_or_default(),
-                    &h[..12.min(h.len())]
-                );
-                rows.push(json!({
-                    "name": b.name, "actor": b.actor, "sprite": b.sprite,
-                    "frames": b.frames.len(), "figure": b.figure, "on": b.on,
-                    "depth": b.depth, "approval": a.word(), "verdict": b.verdict,
-                    "hash": h,
-                }));
-            }
-            for x in &problems {
-                let _ = write!(text, "\n  problem: {x}");
-            }
-            Ok(Outcome {
-                json: json!({"behaviours": rows, "problems": problems}),
-                text,
-                exit: u8::from(!problems.is_empty()),
-            })
-        }
         ActorCmd::Check(w) => {
             let p = places(w)?;
             let (raw, bad) = actor::read_all(&p.src);

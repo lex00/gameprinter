@@ -29,11 +29,9 @@ A sealed run's game is its folder under `$GP_HOME/sealed`, and its ROM is the `r
 
 With nothing under `$GP_HOME/sealed`, the guard reads nothing and refuses nothing.
 
-## The coordinator's two commands
+## The coordinator's command
 
-Two readers see what the guard refuses, and both are the coordinator's. A worker never runs them (docs/workers.md).
-
-`gp sealed leaks GAME` lists every stored recording, mechanic-session clip and corpus clip of the game that plays one of its sealed runs. It reads `$GP_HOME/sealed` itself but prints only each leak's kind, its ID (a recording's first 12 hex digits, a session clip's `SESSION:N`, a corpus clip's ID) and the name of the sealed run it matches, never frames or presses. The corpus is the game's package in the games checkout: GAME is its folder's name or a source ID its `roms.toml` lists (`--games` names the checkout).
+One reader sees what the guard refuses, and it is the coordinator's. A worker never runs it (docs/workers.md).
 
 `gp sealed score GAME RUN` scores a sealed run as `gp clip score` scores a clip, straight through and with resync. RUN is N for clip N the page sealed (`sealed-run/clips/NNN`), `SESSION:N` for a clip of another folder there, or a log's name. The model is the game's own, or `--model DIR`; a model with hooks runs in its module (`--module`), with its lifted assets (`--assets`, default `$GP_HOME/work/assets/SOURCE`), and the ROM is the one the package names, or `--rom`. It writes the files under `$GP_HOME/sealed/GAME/scores/RUN/` and adds a line to `$GP_HOME/sealed/GAME/ledger.txt`: the time, the run, the model's hash, the frames together straight through and with resync, and the longest stretch. Nothing goes to `$GP_HOME/work` or the start cache.
 

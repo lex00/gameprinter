@@ -67,8 +67,6 @@ When you write a game's data by hand (`source.how = "authored"`, with an `author
 A few more template commands (`docs/templates.md` has them in full):
 
 - `gp template extract DIR` makes a copy of a template filled from your own ROM, in `~/.gameprinter/work/templates/ID`. It runs the lift, its round trip and `gp model check` with every slot filled, and records each hash in `extract.toml`.
-- `gp template pack DIR -o OUT.zip` runs the asset-free checks, then writes the template and its asset map as a zip that comes out the same bytes every time.
-- `gp template font DIR` checks the HUD font. Every character the model writes needs a glyph, and no other art may draw a glyph's tile.
 - `gp template check DIR --original` is for a template derived from a game (`[derive] from` in `template.toml`). It compares each stage with the game's and refuses one that shares 0.6 of its cells or 0.5 of its ladders in the same places, or that has a data line of its built files in the game's lifted files. The game's files are lifted in memory from your ROM and never written.
 
 ## Derived templates, baselines and the level kit
@@ -80,8 +78,6 @@ A template can be a small change on top of another, such as a hack of a game, or
 `gp level kit GAME` writes `level-kit/kit.toml` and `level-kit/level-kit.md`, which tell a designer how to make a stage by hand. It reads them from the model, the asset map and the hand-written `level-kit/rules.toml` ([the level kit](https://github.com/lex00/gameprinter/blob/main/docs/level-kit.md)). `gp game new` writes a stub rules file and the first kit.
 
 `gp chunks GAME` reads the model's levels from their lifted assets and finds the groups of cells they're built from, with what each does for the player. Those include the format's own objects (a Donkey Kong stage's rows and columns of tiles), connected pieces, gaps, and patterns mined from the grid. The catalog holds the game's levels, so it goes to `~/.gameprinter/work/chunks/GAME/chunks.json` and never into a git checkout ([level chunks](https://github.com/lex00/gameprinter/blob/main/docs/chunks.md)). `--module` gives it the game's built module for the reachability tests.
-
-`gp catalog GAME` compares what the model holds with the pattern library ([catalog patterns](https://github.com/lex00/gameprinter/blob/main/docs/catalog-patterns.md)). It lists each entity's patterns as components or hooks (`--module` reads the hooks from the game's module), sorts the asset map by pattern, and checks the RAM slot arrays in the game's labels against the mapping's `[slots]`. With `--recording ID` it also fits a recording's tracked objects to the behaviour patterns.
 
 Moss Hop has three siblings, games we wrote as models with no old game behind them: Badge In (`templates/badge-in`, badge in before the standup), Signal Failure (`templates/signal-failure`, make the train) and Swing State (`templates/swing-state`, a campaign trail). Each one is built from its `authored.toml` with `gp template build`, and its runs are model baselines you can replay with `gp interp baselines templates/badge-in`. `just originals` builds and checks all three (`docs/originals.md`).
 

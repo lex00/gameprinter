@@ -1,8 +1,8 @@
 # Catalog patterns
 
-> Brought from game-printer with wave 9 of the port. The pattern library and its rounds are game-printer's record of Super Mario Bros., Mega Man 2 and Super Mario Bros. 2 and are kept as they were; those games' code is cut here. In gameprinter, `gp catalog GAME` takes a folder, an id under `templates/` or a game in the games checkout; it reads the asset map the game's `template.toml` names, the labels `gp labels` finds, and the hooks of the game's module with `--module` (else those built into gp). The behaviour finder tracks NES and arcade recordings alike (gp track reads both), so on Tapper it fits the tracked sprites of a store recording. The `catalog.<template>.*` metrics aren't recorded, since `gp catalog` doesn't hand them to the run recorder yet.
+> Brought from game-printer with wave 9 of the port. The pattern library and its rounds are game-printer's record of Super Mario Bros., Mega Man 2 and Super Mario Bros. 2 and are kept as they were; those games' code is cut here. In gameprinter the command that ran the finders was deleted in issue 276, with no caller; the finders' code (`gp_track::behaviour`) stays, and this page is the record.
 
-This page is the pattern library: the general shapes behind what three NES games (Super Mario Bros., Mega Man 2's Wood Man stage and Super Mario Bros. 2's world 1-1) do, found by putting their hooks, asset maps, RAM layouts and facts side by side. Each pattern has its parameters, the games that instance it, what the model holds it as (a component, an asset kind, a hook that names it), and how capture finds it in any game. `gp catalog <template>` runs the finders and prints what they found beside what the model holds.
+This page is the pattern library: the general shapes behind what three NES games (Super Mario Bros., Mega Man 2's Wood Man stage and Super Mario Bros. 2's world 1-1) do, found by putting their hooks, asset maps, RAM layouts and facts side by side. Each pattern has its parameters, the games that instance it, what the model holds it as (a component, an asset kind, a hook that names it), and how capture finds it in any game. game-printer's catalog command ran the finders and printed what they found beside what the model holds.
 
 Status: Milestone 2, step 8 (the catalog loop). The rule behind it is the user's (2026-10-28): every fix for one game is a general mechanic, primitive or asset kind that a later game can use, and game specifics are data. A hook stays only as a last resort, and its `Ext::describe` names the pattern it is an instance of (`like`), so `gp model mechanics` and the scorecard can count it as debt.
 
@@ -19,7 +19,7 @@ Status: Milestone 2, step 8 (the catalog loop). The rule behind it is the user's
 
 ## Behaviour patterns
 
-Each enemy and moving object of the three games is one or more of these. The trace signature is what `gp catalog`'s behaviour classifier looks for in a track's positions (docs/formats/tracks.md); the labels are the routine names that tend to go with it.
+Each enemy and moving object of the three games is one or more of these. The trace signature is what the catalog's behaviour classifier looks for in a track's positions (docs/formats/tracks.md); the labels are the routine names that tend to go with it.
 
 ### oscillate
 
@@ -155,7 +155,7 @@ The player's run and jump, with the game's own arithmetic.
 
 ## Asset patterns
 
-The three asset maps hold 1,251 assets in 21 formats. They fall into a few kinds, which `gp catalog`'s table-shape classifier names from each entry's format, shape and name:
+The three asset maps hold 1,251 assets in 21 formats. They fall into a few kinds, which the catalog's table-shape classifier names from each entry's format, shape and name:
 
 | Pattern | Formats | Shape | Instances | Model kind |
 |---|---|---|---|---|
@@ -205,7 +205,7 @@ Facts come in clusters that recur across games: each cluster is one place in a g
 
 ## The finders
 
-`gp catalog` runs these on a template, with whatever the machine has: the asset map is in the repo, labels are under `$GP_HOME/work` (docs/formats/labels.md), and traces come from store recordings.
+The catalog ran these on a template, with whatever the machine has: the asset map is in the repo, labels are under `$GP_HOME/work` (docs/formats/labels.md), and traces come from store recordings.
 
 | Finder | Input | What it proposes |
 |---|---|---|
@@ -222,11 +222,11 @@ Each round compares the games, turns the strongest patterns into components, ass
 |---|---|---|---|---|
 | Start (fce1dec) | | 13 / 13 | 3 / 2 | 5 / 3 |
 | 1 | Platformer 0.4.1: `oscillate`, `leave_view`, `hop.pattern`, `hop.every` and `hop.phase`. The red paratroopa, the buster shot, the Tweeter and the jumping Ninji are data. Every hook's `like` is a pattern name from this page | 12 / 11 | 2 / 1 | 3 / 3 |
-| 2 | Platformer 0.4.1 `leap`: the podoboo and the falling log are data. `gp catalog` with its four finders; `gp_track::behaviour` | 10 / 10 | 2 / 1 | 2 / 2 |
+| 2 | Platformer 0.4.1 `leap`: the podoboo and the falling log are data. The catalog with its four finders; `gp_track::behaviour` | 10 / 10 | 2 / 1 | 2 / 2 |
 | 3 | Platformer 0.4.1 `shuttle`, `orbit` and `orbit_part`: the flying green paratroopa, the five firebars and their fireballs are data. The hammer brother's `like` is `throw` | 8 / 7 | 2 / 1 | 2 / 2 |
 | 4 | The table-shape classifier learns collision, timing and chance, and screen-layout tables; `just catalog` in the ROM tier | 8 / 7 | 2 / 1 | 2 / 2 |
 
-Each round's numbers from `gp catalog` (parameter facts in general components against those in hooks, the asset maps' assets the table-shape classifier places, the slot arrays the labels give, and the behaviour finder on 30,000 frames of a store recording each) and `gp model derive` (the share of hand-written facts derived from what their evidence cites, all of them agreeing):
+Each round's numbers from the catalog (parameter facts in general components against those in hooks, the asset maps' assets the table-shape classifier places, the slot arrays the labels give, and the behaviour finder on 30,000 frames of a store recording each) and `gp model derive` (the share of hand-written facts derived from what their evidence cites, all of them agreeing):
 
 | Round | Game | Parameter facts, components / hooks | Assets classified | Labels: arrays, mapping's slots found | Behaviour: mapped kinds that agree | Derived |
 |---|---|---|---|---|---|---|

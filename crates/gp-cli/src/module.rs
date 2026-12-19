@@ -755,16 +755,6 @@ pub(crate) fn built_already(dir: &Path) -> Option<PathBuf> {
         .map(|(_, d)| d.0.clone())
 }
 
-pub fn hash(file: &Path) -> Result<Outcome> {
-    let bytes = fs::read(file).with_context(|| file.display().to_string())?;
-    let h = blake3::hash(&bytes).to_hex().to_string();
-    Ok(Outcome {
-        json: json!({ "hash": h }),
-        text: h,
-        exit: 0,
-    })
-}
-
 /// The bytes of each data segment and custom section of a Wasm file, by name.
 pub fn data_parts(wasm: &[u8]) -> Result<Vec<(String, &[u8])>> {
     fn leb(b: &[u8], at: &mut usize) -> Result<u64> {

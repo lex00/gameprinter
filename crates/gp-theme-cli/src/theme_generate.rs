@@ -110,7 +110,7 @@ pub struct GenerateArgs {
     /// case aside) also picks that character's own frame words (`gp theme
     /// words frame --character`) for a cell whose pose names nobody.
     /// Without it, --enhance sends each cast member's frames with the
-    /// member's approved picture (`gp theme approve`); with it, only these
+    /// member's approved picture (approved/NAME.png); with it, only these
     /// go.
     #[arg(long = "character", value_name = "TAG=FILE")]
     pub character: Vec<String>,

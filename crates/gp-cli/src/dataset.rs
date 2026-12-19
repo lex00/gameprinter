@@ -1,6 +1,5 @@
-//! `gp dataset rom` and `gp dataset gaps`: stage 0's ROM dataset
-//! (docs/formats/rom-dataset.md) written from one ROM, and the open rows of
-//! several read back. `gp dataset grade`: a dataset graded against its
+//! `gp dataset rom`: stage 0's ROM dataset (docs/formats/rom-dataset.md)
+//! written from one ROM. `gp dataset grade`: a dataset graded against its
 //! game's key. Ported from game-printer's dataset.rs.
 
 use std::path::PathBuf;
@@ -38,16 +37,6 @@ pub enum DatasetCmd {
         #[arg(long, default_value_t = 1)]
         seed: u64,
     },
-    /// What ROM datasets still leave open, ranked: open rows by kind and
-    /// by what would settle them, RAM bytes by the role the runs suggest,
-    /// and constants with no unit, per dataset and over all of them. Reads
-    /// the datasets only, never a key: the list the next rule is picked
-    /// from (docs/research/extraction-ledger.md).
-    Gaps {
-        /// ROM dataset folders.
-        #[arg(required = true)]
-        dirs: Vec<PathBuf>,
-    },
     /// Grade a ROM dataset against its game's key
     /// (docs/formats/rom-dataset-key.md) and print the stage 0 scorecard's
     /// column for the ROM. The coverage rows run the ROM with stage 0's
@@ -79,7 +68,6 @@ pub(crate) fn run(cmd: &DatasetCmd, paths: &Paths) -> Result<Outcome> {
             rom,
             counts,
         } => crate::rom_grade::cli(dataset, key.as_deref(), rom.as_deref(), *counts, paths),
-        DatasetCmd::Gaps { dirs } => crate::rom_dataset::gaps(dirs),
         DatasetCmd::Rom {
             rom,
             out,

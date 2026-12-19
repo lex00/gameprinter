@@ -479,8 +479,7 @@ pub enum AssetKind {
     SpriteSet,
     /// Songs as notes per channel, with their patterns, instruments and
     /// tempo in frames (`gp-songs`, written by `gp sound capture` from a
-    /// recording's APU register log or by `gp sound decode` from a known
-    /// driver's data; docs/formats/songs.md). Presentation only. Since
+    /// recording's APU register log; docs/formats/songs.md). Presentation only. Since
     /// core 0.4.3.
     Songs,
     /// Sound effects in the same form, each tied to the model event it

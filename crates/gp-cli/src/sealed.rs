@@ -12,8 +12,8 @@
 //! ([`overlaps`]). Another game's sealed runs never block a play: a sealed
 //! run applies only to plays of the same game ([`applies`]).
 //!
-//! Only the coordinator's `gp sealed score` and `gp sealed leaks` read what
-//! the guard refuses, and `score` writes what it finds under
+//! Only the coordinator's `gp sealed score` reads what the guard refuses,
+//! and it writes what it finds under
 //! `$GP_HOME/sealed/GAME/` alone.
 //!
 //! Ported from game-printer's sealed.rs. Games are named against the games
@@ -81,18 +81,6 @@ pub enum SealedCmd {
         #[arg(long)]
         games: Option<PathBuf>,
     },
-    /// List every stored recording, mechanic-session clip and corpus clip of a
-    /// game that plays one of its sealed runs, the ones every other tool
-    /// refuses. Only the coordinator runs this command. It reads
-    /// $GP_HOME/sealed itself, but prints only each leak's ID and the name of
-    /// the sealed run it matches, never frames or presses.
-    Leaks {
-        /// The game, as for `score`.
-        game: String,
-        /// The games checkout, as for `score`.
-        #[arg(long)]
-        games: Option<PathBuf>,
-    },
 }
 
 pub(crate) fn run(cmd: &SealedCmd, paths: &Paths) -> Result<Outcome> {
@@ -117,7 +105,6 @@ pub(crate) fn run(cmd: &SealedCmd, paths: &Paths) -> Result<Outcome> {
             },
             games.as_deref(),
         ),
-        SealedCmd::Leaks { game, games } => leaks(paths, game, games.as_deref()),
     }
 }
 
@@ -129,134 +116,6 @@ fn game_dir(game: &str, games: Option<&Path>) -> Result<PathBuf> {
         .with_context(|| format!("no game {game} in {}", checkout.display()))
 }
 
-/// One thing that plays a sealed run: what it is, its ID and the run.
-struct Leak {
-    kind: &'static str,
-    id: String,
-    run: String,
-}
-
-/// Every stored recording, session clip and corpus clip of `game` that
-/// plays one of its sealed runs. Recordings are read without the guard,
-/// since finding what it refuses is the point; nothing of a run but its
-/// name is printed.
-fn leaks(paths: &Paths, game: &str, games: Option<&Path>) -> Result<Outcome> {
-    let home = &paths.home;
-    let runs = runs(home, game);
-    let mut found: Vec<Leak> = Vec::new();
-    let mut push = |kind, id: String, r: &Run| {
-        found.push(Leak {
-            kind,
-            id,
-            run: name_of(home, &r.file),
-        });
-    };
-    let mut checked = [0usize; 3];
-    if !runs.is_empty() {
-        // Stored recordings of the game ([`applies`]).
-        if let Ok(store) = gp_evidence::Store::open_existing(&paths.store) {
-            let registry = quiet_registry();
-            let listing = gp_evidence::recordings::list_checked(&store)?;
-            for e in gp_evidence::recordings::unique(listing.entries) {
-                let Ok(m) = gp_evidence::recordings::load_manifest_unguarded(&store, &e.id) else {
-                    continue;
-                };
-                let play = ident(registry.as_ref(), &of_recording(&store, &m), []);
-                let of_game: Vec<&Run> = runs.iter().filter(|r| applies(&play, &r.ident)).collect();
-                if of_game.is_empty() {
-                    continue;
-                }
-                let Some(k) = recording_keys(&store, &m) else {
-                    continue;
-                };
-                checked[0] += 1;
-                if let Some(r) = matching(of_game, &k, 0) {
-                    push("recording", e.id.to_hex()[..12].to_owned(), r);
-                }
-            }
-        }
-        // The game's mechanic sessions: $GP_HOME/mechanics/GAME/SESSION/clips.
-        let mut logs = Vec::new();
-        if let Ok(rd) = fs::read_dir(home.join("mechanics").join(game)) {
-            for s in rd.flatten() {
-                let Ok(cd) = fs::read_dir(s.path().join("clips")) else {
-                    continue;
-                };
-                for c in cd.flatten() {
-                    let p = c.path();
-                    if p.extension().is_some_and(|x| x == "log") {
-                        logs.push(p);
-                    }
-                }
-            }
-        }
-        logs.sort();
-        for p in logs {
-            let Ok((log, start)) = full_frames(home, &p) else {
-                continue;
-            };
-            checked[1] += 1;
-            if let Some(r) = matching(&runs, &keys(&log), start) {
-                let session = p
-                    .parent()
-                    .and_then(Path::parent)
-                    .and_then(Path::file_name)
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let n = p.file_stem().map(|n| n.to_string_lossy().into_owned());
-                push(
-                    "session clip",
-                    format!("{session}:{}", n.unwrap_or_default()),
-                    r,
-                );
-            }
-        }
-        // The game's corpus: its package's plan, or an older clips.toml,
-        // read without the guard's filter.
-        if let Ok(dir) = game_dir(game, games) {
-            let set = match crate::plan::load(&dir)? {
-                Some(p) => Some(p.set),
-                None => {
-                    let f = dir.join(crate::clipset::FILE);
-                    match fs::read_to_string(&f) {
-                        Ok(text) => Some(crate::clipset::parse(&text, &f)?),
-                        Err(_) => None,
-                    }
-                }
-            };
-            for r in set.iter().flat_map(|s| &s.clips) {
-                let Ok(Some((log, start))) = crate::clipset::recipe_log(&dir, r) else {
-                    continue;
-                };
-                checked[2] += 1;
-                if let Some(s) = matching(&runs, &keys(&log), start) {
-                    push("corpus clip", r.id.clone(), s);
-                }
-            }
-        }
-    }
-    let mut text = format!(
-        "{game}: {} sealed run{}; checked {} recordings, {} session clips, {} corpus clips; {} play a sealed run",
-        runs.len(),
-        if runs.len() == 1 { "" } else { "s" },
-        checked[0],
-        checked[1],
-        checked[2],
-        found.len(),
-    );
-    for l in &found {
-        text.push_str(&format!("\n  {} {} plays {}", l.kind, l.id, l.run));
-    }
-    Ok(Outcome::ok(
-        json!({
-            "game": game,
-            "sealed_runs": runs.len(),
-            "checked": {"recordings": checked[0], "session_clips": checked[1], "corpus_clips": checked[2]},
-            "leaks": found.iter().map(|l| json!({"kind": l.kind, "id": l.id, "sealed_run": l.run})).collect::<Vec<_>>(),
-        }),
-        text,
-    ))
-}
 
 /// An input frame as one number: the buttons, and the reset in bit 32.
 pub(crate) fn key(buttons: u32, reset: bool) -> u64 {
@@ -1041,18 +900,12 @@ mod tests {
         assert!(applies(&Ident::default(), &a(Some("y"), None, &[])));
     }
 
-    /// A sealed run under $GP_HOME/sealed/GAME is found, a session clip
-    /// that plays it is refused, and leaks names that clip and nothing of
-    /// the run but its name.
+    /// A sealed run under $GP_HOME/sealed/GAME is found, and a session
+    /// clip that plays it is refused.
     #[test]
-    fn sealed_runs_are_found_refused_and_listed_as_leaks() {
+    fn sealed_runs_are_found_and_refused() {
         let d = tempfile::tempdir().unwrap();
         let home = d.path().to_path_buf();
-        let paths = Paths {
-            home: home.clone(),
-            store: home.join("store"),
-            roms: home.join("roms"),
-        };
         let sealed = home.join("sealed/g");
         fs::create_dir_all(&sealed).unwrap();
         let run = log_of(30, &["right@5-20"]);
@@ -1079,12 +932,6 @@ mod tests {
         }
         assert!(refuse_clip_in(&home, &runs, &session, 1).is_err());
         assert!(refuse_clip_in(&home, &runs, &session, 2).is_ok());
-        let o = leaks(&paths, "g", Some(&home.join("no-games"))).unwrap();
-        assert_eq!(o.json["sealed_runs"], 1);
-        assert_eq!(o.json["checked"]["session_clips"], 2);
-        assert_eq!(o.json["leaks"][0]["id"], "walk:001");
-        assert_eq!(o.json["leaks"][0]["sealed_run"], "g/run-1.log");
-        assert!(!o.text.contains("right"), "{}", o.text);
         assert!(sealed_logs(&home, "g").len() == 1);
         assert!(run_file(&home, "g", "run-1").is_ok());
         assert!(run_file(&home, "g", "../g/run-1").is_err());

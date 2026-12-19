@@ -1,16 +1,13 @@
-//! A clip as evidence: `gp mechanic video` (its video, checked as drawn),
-//! `contacts` (where the player's head hit something, side hits, rests,
-//! stomps, items and hurts, with the RAM bytes each changed), `compare`
-//! (two clips' tallest jumps, measured) and `clip-save` (a clip from an
-//! input log that runs from power-on).
+//! A clip as evidence: `gp mechanic video` (its video, checked as drawn)
+//! and `contacts` (where the player's head hit something, side hits,
+//! rests, stomps, items and hurts, with the RAM bytes each changed).
 //!
 //! Ported from game-printer's mechanic.rs (`clip_video`,
-//! `head_hits_and_boxes` and `measure_overlay`, `compare_text` and
-//! `clip_jumps`, the `ClipSave` arm). The ROM is the game's in the games
-//! checkout (the set chosen for it, else the scored one: `--rom` chooses,
-//! where game-printer noted it in the session), and starts are replayed
-//! through [`super::paths::original_at`], so every command runs on an
-//! arcade romset too:
+//! `head_hits_and_boxes` and `measure_overlay`, `clip_jumps`). The ROM is
+//! the game's in the games checkout (the set chosen for it, else the
+//! scored one: `--rom` chooses, where game-printer noted it in the
+//! session), and starts are replayed through
+//! [`super::paths::original_at`], so both run on an arcade romset too:
 //!
 //! - `video` records the clip with `gp record --source SET` and draws it
 //!   with `gp video`, which draws the board's picture on arcade.
@@ -20,11 +17,6 @@
 //!   .y, two RAM addresses on an arcade board). On arcade a head hit must
 //!   rise for two frames: a one-frame rise is a move between rows (a
 //!   player stepping from one row to the next), not a jump.
-//! - `compare` measures jumps from the game's mapping on the NES
-//!   (demo::measure_jumps, as `gp mechanic say --judge` does). An arcade
-//!   game's player doesn't jump, so there it compares the player's place
-//!   through the mapping: how far across the clip took them and the rows
-//!   they stood on.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -39,7 +31,7 @@ use super::detect as m;
 use super::paths as clip_paths;
 use super::session::Session;
 use crate::Outcome;
-use crate::original::{OriginalRuntime, Platform};
+use crate::original::OriginalRuntime;
 
 /// The game's folder and its ROM, and the set's id; `rom` chooses the set
 /// first (kept for the game, as `gp mechanic start --rom` keeps it). Else
@@ -159,220 +151,6 @@ pub(crate) fn clip_video(
             "{} (frames {frames}, recording {id}, hash {hash})",
             png.display()
         ),
-    ))
-}
-
-// ---- clip-save -------------------------------------------------------------
-
-/// What `gp mechanic clip-save` was asked.
-pub(crate) struct ClipSave<'a> {
-    pub game: &'a str,
-    pub mechanic: &'a str,
-    pub log: &'a Path,
-    pub start: usize,
-    pub frames: Option<usize>,
-    pub note: &'a str,
-    pub by: &'a str,
-    pub replace: Option<u64>,
-}
-
-/// `gp mechanic clip-save`: the frames before `start` stored once as a
-/// path, the state there hashed, and the clip keeping only its own frames.
-pub(crate) fn clip_save(paths: &Paths, a: &ClipSave) -> Result<Outcome> {
-    let s = Session::open(paths, a.game, a.mechanic)?;
-    let text = fs::read_to_string(a.log)?;
-    let (_, bytes, _) = game_rom(paths, a.game, None, Some(&text))?;
-    let parsed = InputLog::parse(&text).map_err(|e| anyhow::anyhow!("{}: {e}", a.log.display()))?;
-    let start = a.start;
-    if start >= parsed.frames.len() {
-        bail!(
-            "the log has {} frames, none after {start}",
-            parsed.frames.len()
-        );
-    }
-    let end = a.frames.map_or(parsed.frames.len(), |f| {
-        (start + f).min(parsed.frames.len())
-    });
-    let mut prefix = parsed.clone();
-    prefix.frames.truncate(start);
-    let (sha, _) = clip_paths::put_path(&paths.home, &prefix.to_text())?;
-    let o = clip_paths::original_at(&paths.home, &bytes, &sha, start)?;
-    let mut own = parsed.clone();
-    own.frames = parsed.frames[start..end].to_vec();
-    let (mut t, text) = clip_paths::clip_fields(&sha, start, &own);
-    t.insert("state".into(), o.state_hex()?.into());
-    let n = match a.replace {
-        Some(n) => {
-            if !s.dir.join(format!("clips/{n:03}.toml")).is_file() {
-                bail!("no clip {n} in this session to write over");
-            }
-            t.insert("by".into(), a.by.into());
-            t.insert("note".into(), a.note.into());
-            fs::write(s.dir.join(format!("clips/{n:03}.log")), &text)?;
-            fs::write(
-                s.dir.join(format!("clips/{n:03}.toml")),
-                toml::to_string(&t)?,
-            )?;
-            n
-        }
-        None => s.add_clip_meta(t, &text, a.note, a.by)?,
-    };
-    Ok(Outcome::ok(
-        json!({"clip": n, "path": sha, "start": start, "frames": end - start}),
-        format!(
-            "clip {n}: path {sha}, start {start}, {} frames",
-            end - start
-        ),
-    ))
-}
-
-// ---- compare ---------------------------------------------------------------
-
-/// The heights of a clip's jumps, in the order they happened.
-fn rises(j: &[Value]) -> Vec<i64> {
-    j.iter().filter_map(|v| v["rose_px"].as_i64()).collect()
-}
-
-/// The measured answer to "how does clip NEW's jump compare with clip
-/// OLD's": their tallest jumps, the same height or by how many pixels apart.
-fn compare_text(new: u64, a: &[Value], old: u64, b: &[Value]) -> (String, Value) {
-    let (ra, rb) = (rises(a), rises(b));
-    let (Some(ta), Some(tb)) = (ra.iter().max(), rb.iter().max()) else {
-        return (
-            format!(
-                "I found no jump to compare: clip {new} has {} and clip {old} has {}.",
-                ra.len(),
-                rb.len()
-            ),
-            json!("none"),
-        );
-    };
-    let d = ta - tb;
-    let v = match d {
-        0 => "same",
-        d if d > 0 => "higher",
-        _ => "lower",
-    };
-    let text = format!(
-        "The see-through player is clip {old}. The solid one is clip {new}.\n{}\n\nNothing to answer: this was measured.",
-        match d {
-            0 => format!("Their highest jumps are the same height, {ta} px."),
-            d if d > 0 =>
-                format!("Clip {new}'s highest jump is {d} px higher ({ta} px against {tb} px)."),
-            d => format!(
-                "Clip {new}'s highest jump is {} px lower ({ta} px against {tb} px).",
-                -d
-            ),
-        }
-    );
-    (
-        text,
-        json!({"verdict": v, "new_px": ta, "old_px": tb, "by": "measurement"}),
-    )
-}
-
-/// Where a clip took the player, from the game's mapping: the x it went
-/// from and to, and the rows (y values held 8 frames or more) it stood on.
-fn clip_places(paths: &Paths, s: &Session, n: u64, rom: &[u8], game_dir: &Path) -> Result<Value> {
-    let (xb, yb) = super::demo::player_bytes(game_dir)?;
-    let (text, start) = clip_paths::full_log(&paths.home, &s.dir, n)?;
-    let log = InputLog::parse(&text).map_err(|e| anyhow::anyhow!("clip {n}: {e}"))?;
-    let mut prefix = log.clone();
-    prefix.frames.truncate(start);
-    let (sha, _) = clip_paths::put_path(&paths.home, &prefix.to_text())?;
-    let mut o = clip_paths::original_at(&paths.home, rom, &sha, start)?;
-    let (mut xs, mut ys) = (Vec::new(), Vec::new());
-    for f in &log.frames[start..] {
-        super::probe::step(&mut o, f)?;
-        if let Some(b) = xb {
-            xs.push(i64::from(super::probe::peek(&o, b)?));
-        }
-        ys.push(i64::from(super::probe::peek(&o, yb)?));
-    }
-    let mut rows: Vec<i64> = Vec::new();
-    let mut i = 0;
-    while i < ys.len() {
-        let mut j = i;
-        while j + 1 < ys.len() && ys[j + 1] == ys[i] {
-            j += 1;
-        }
-        if j + 1 - i >= 8 && !rows.contains(&ys[i]) {
-            rows.push(ys[i]);
-        }
-        i = j + 1;
-    }
-    let (lo, hi) = (xs.iter().min().copied(), xs.iter().max().copied());
-    Ok(json!({"x_min": lo, "x_max": hi, "x_span_px": hi.zip(lo).map(|(h, l)| h - l), "rows": rows}))
-}
-
-/// The measured answer for a game whose player doesn't jump: how far
-/// across each clip took the player, and the rows each stood on.
-fn compare_places_text(new: u64, a: &Value, old: u64, b: &Value) -> (String, Value) {
-    let (Some(sa), Some(sb)) = (a["x_span_px"].as_i64(), b["x_span_px"].as_i64()) else {
-        return (
-            format!(
-                "I found no place to compare: the game's mapping names no player x for clips {new} and {old}."
-            ),
-            json!("none"),
-        );
-    };
-    let d = sa - sb;
-    let v = match d {
-        0 => "same",
-        d if d > 0 => "wider",
-        _ => "narrower",
-    };
-    let rows = |x: &Value| x["rows"].as_array().map_or(0, Vec::len);
-    let text = format!(
-        "The see-through player is clip {old}. The solid one is clip {new}.\n{} Clip {new} stood on {} row(s), clip {old} on {}.\n\nNothing to answer: this was measured.",
-        match d {
-            0 => format!("Both went {sa} px across."),
-            d if d > 0 =>
-                format!("Clip {new} went {d} px farther across ({sa} px against {sb} px)."),
-            d => format!(
-                "Clip {new} went {} px less far across ({sa} px against {sb} px).",
-                -d
-            ),
-        },
-        rows(a),
-        rows(b)
-    );
-    (
-        text,
-        json!({"verdict": v, "new_px": sa, "old_px": sb, "by": "measurement", "measure": "x span"}),
-    )
-}
-
-/// `gp mechanic compare`: a turn in the session with the measured answer.
-pub(crate) fn compare(
-    paths: &Paths,
-    game: &str,
-    mechanic: &str,
-    new: u64,
-    old: u64,
-) -> Result<Outcome> {
-    let s = Session::open(paths, game, mechanic)?;
-    let (dir, rom, _) = game_rom(paths, game, None, clip_log(paths, &s, new).as_deref())?;
-    clip_ref(&s, mechanic, new)?;
-    clip_ref(&s, mechanic, old)?;
-    let (text, answer, measured) = if Platform::of_file(&rom) == Platform::Arcade {
-        let a = clip_places(paths, &s, new, &rom, &dir)?;
-        let b = clip_places(paths, &s, old, &rom, &dir)?;
-        let (t, ans) = compare_places_text(new, &a, old, &b);
-        (t, ans, json!({"new": a, "old": b}))
-    } else {
-        let a = super::demo::measure_jumps(paths, &s, new, &rom, &dir)?;
-        let b = super::demo::measure_jumps(paths, &s, old, &rom, &dir)?;
-        let (t, ans) = compare_text(new, &a, old, &b);
-        (t, ans, json!({"new": a, "old": b}))
-    };
-    let t = json!({"by": "agent", "text": text, "show": new, "against": old,
-        "answer": answer, "measured": measured,
-        "choices": ["Yes, those are the jumps I see", "No, a jump is missing or extra"]});
-    let n = s.turn(t)?;
-    Ok(Outcome::ok(
-        json!({"turn": n, "answer": answer}),
-        format!("said (turn {n}): {text}"),
     ))
 }
 
@@ -790,29 +568,6 @@ pub(crate) fn contacts(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn compare_says_which_jump_is_higher() {
-        let j = |px: i64| json!({"rose_px": px});
-        let (_, v) = compare_text(2, &[j(20), j(35)], 1, &[j(30)]);
-        assert_eq!(
-            (v["verdict"].as_str(), v["new_px"].as_i64()),
-            (Some("higher"), Some(35))
-        );
-        let (t, v) = compare_text(2, &[], 1, &[j(30)]);
-        assert_eq!(v, json!("none"));
-        assert!(t.contains("no jump"));
-    }
-
-    #[test]
-    fn compare_of_places_measures_the_walk_across() {
-        let p = |span: i64| json!({"x_span_px": span, "rows": [48, 96]});
-        let (t, v) = compare_places_text(5, &p(40), 4, &p(60));
-        assert_eq!(v["verdict"], "narrower");
-        assert!(t.contains("20 px less far"), "{t}");
-        let (_, v) = compare_places_text(5, &json!({"x_span_px": null}), 4, &p(1));
-        assert_eq!(v, json!("none"));
-    }
 
     #[test]
     fn a_fall_off_the_screen_is_seen_in_the_y_byte() {

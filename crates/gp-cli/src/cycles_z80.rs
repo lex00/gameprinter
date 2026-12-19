@@ -355,7 +355,7 @@ struct Open {
 /// before writing them, and its cost run alone.
 type Call = (u16, u64, Vec<(u16, u8)>, Option<u64>);
 
-/// `readset` and `check`: each call of the routines in `routines` in
+/// `check`: each call of the routines in `routines` in
 /// frames FROM to TO, with its cycles, the RAM bytes it read before
 /// writing them, and with `predict` its cost run alone.
 fn calls(
@@ -450,40 +450,6 @@ pub(crate) fn slice(bytes: &[u8], home: &Path) -> Result<Outcome> {
     Ok(Outcome {
         json: meta,
         text: format!("wrote {}", dir.display()),
-        exit: 0,
-    })
-}
-
-/// `gp cycles readset` on a romset.
-pub(crate) fn readset(
-    bytes: &[u8],
-    log: &InputLog,
-    window: (u64, u64),
-    routine: &str,
-) -> Result<Outcome> {
-    let set = romset(bytes)?;
-    let r = routine_hex(routine)?;
-    let mut costs: BTreeMap<Vec<(u16, u8)>, BTreeSet<u64>> = BTreeMap::new();
-    let mut addrs: BTreeSet<u16> = BTreeSet::new();
-    let found = calls(&set, log, window, &[r], false)?;
-    let n = found.len() as u64;
-    for (_, cyc, reads, _) in found {
-        addrs.extend(reads.iter().map(|(a, _)| *a));
-        costs.entry(reads).or_default().insert(cyc);
-    }
-    let ambiguous = costs.values().filter(|v| v.len() > 1).count();
-    let list: Vec<String> = addrs.iter().map(|a| format!("{a:04x}")).collect();
-    let cyc: BTreeSet<u64> = costs.values().flatten().copied().collect();
-    Ok(Outcome {
-        json: json!({"calls": n, "read_states": costs.len(), "ambiguous": ambiguous, "bytes": list,
-                     "cycles": cyc.iter().collect::<Vec<_>>()}),
-        text: format!(
-            "{n} calls, {} distinct read-states, {ambiguous} ambiguous; {} bytes read: {}\ncycles a call: {}",
-            costs.len(),
-            list.len(),
-            list.join(" "),
-            cyc.iter().map(u64::to_string).collect::<Vec<_>>().join(" ")
-        ),
         exit: 0,
     })
 }

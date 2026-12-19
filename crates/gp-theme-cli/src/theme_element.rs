@@ -237,43 +237,6 @@ pub enum ElementCmd {
         #[arg(long, value_name = "DIR")]
         theme_dir: Option<PathBuf>,
     },
-    /// Adopt a whole theme as it ships, with one keep verdict (decision 16
-    /// of GitHub issue 170, issue 214): an adopted record for every
-    /// picture art.txt draws that has no record, a pose's picture too
-    /// when the source folder keeps no pose run (pose-run/poses), each
-    /// named by its file as `adopt` names one, with the file's sha256,
-    /// size and art.txt lines, and each with the same `[kept]` table
-    /// (by, at, why). `check --records` then passes. Refused, with
-    /// nothing written: an empty --why, a day that is not YYYY-MM-DD, and
-    /// a theme where nothing lacks a record. Without --write it writes
-    /// nothing: it lists the records it would write and their count.
-    /// With it, it writes them to GAME/themes/THEME-src/elements and
-    /// changes no file that is there.
-    AdoptShipped {
-        /// The game, by its folder's name in the games checkout.
-        game: String,
-        /// The theme, by its folder's name in GAME/themes.
-        theme: String,
-        /// Why it is kept as shipped, in words: each record's `kept.why`.
-        #[arg(long, value_name = "TEXT")]
-        why: String,
-        /// Who decided, a word (default: owner).
-        #[arg(long, value_name = "WHO")]
-        by: Option<String>,
-        /// The day of the decision, as YYYY-MM-DD (default: today, UTC).
-        #[arg(long, value_name = "DATE")]
-        at: Option<String>,
-        /// Write the records. Without it, a list only.
-        #[arg(long)]
-        write: bool,
-        /// The theme's source folder, in place of GAME/themes/THEME-src.
-        #[arg(long, value_name = "DIR")]
-        src: Option<PathBuf>,
-        /// The theme's theme/ folder (art.txt and the pictures), in place
-        /// of GAME/themes/THEME/theme.
-        #[arg(long, value_name = "DIR")]
-        theme_dir: Option<PathBuf>,
-    },
     /// Record the decision that adopted pictures are kept as the theme
     /// ships them and counted, not made again: write a `[kept]` table
     /// (`by`, who decided; `at`, the day; `why`, in words) at the end of
@@ -1874,10 +1837,6 @@ fn proof_words(e: &Entry) -> String {
 fn classes(build: bool) -> &'static [&'static str] {
     if build { &CLASSES } else { &HASH_CLASSES }
 }
-
-/// A difference in words: `3 pixels differ (7.5%), mean 1.25 a channel`.
-#[path = "theme_element_shipped.rs"]
-mod shipped;
 
 /// What `check --records` says of the pictures with no record: that
 /// each has one, or each that has none and that the check refuses them.
@@ -3543,27 +3502,6 @@ pub fn run(cmd: &ElementCmd, paths: &Paths) -> Result<Outcome> {
                     all_unrecorded: *all_unrecorded,
                     write: *write,
                 },
-            )
-        }
-        ElementCmd::AdoptShipped {
-            game,
-            theme,
-            why,
-            by,
-            at,
-            write,
-            src,
-            theme_dir,
-        } => {
-            let f = folders(game, theme, theme_dir.as_ref(), src.as_ref())?;
-            shipped::adopt_shipped(
-                &f,
-                &element::Kept {
-                    by: by.clone().unwrap_or_else(|| "owner".to_owned()),
-                    at: at.clone().unwrap_or_else(today),
-                    why: why.trim().to_owned(),
-                },
-                *write,
             )
         }
         ElementCmd::Keep {

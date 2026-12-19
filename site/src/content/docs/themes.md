@@ -300,7 +300,6 @@ The older way to make a theme comes from game-printer, the tool before this one.
 | Command | What it does |
 |---|---|
 | `gp theme kit GAME --rom ROM -o DIR` | Writes the kit, and from your ROM its local part (the tiles each frame is cut into) under `~/.gameprinter/work/theme-kits/` |
-| `gp theme style list` | The style cards: how a theme looks, apart from any game |
 | `gp theme sheet GAME --style CARD -o DIR` | Starting grids and prompts for an image model |
 | `gp theme generate GAME --style CARD --dry-run` | The image model calls a theme would take and their cost. A real run pays Runway, so it needs `--yes` and your own key |
 | `gp theme fit GAME --sheets DIR -o THEME` | Fits filled grids (or `--art DIR`) to the game's slots |

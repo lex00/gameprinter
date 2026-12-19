@@ -1,6 +1,5 @@
 //! The published gp: `$GP_HOME/bin/gp`, a link to `$GP_HOME/bin/gp-<commit>`,
-//! which `gp self publish` moves (docs/landing.md, "Published builds"), and
-//! `gp self path`, which names the file behind the link.
+//! which `gp self publish` moves (docs/landing.md, "Published builds").
 //! A publish never goes backwards, and each one that takes the link is a
 //! line of `$GP_HOME/bin/published.jsonl` (docs/loop.md, "One line
 //! publishes gp").
@@ -21,10 +20,6 @@ const KEEP: usize = 8;
 
 #[derive(Subcommand)]
 pub enum SelfCmd {
-    /// Print the newest published build: the file $GP_HOME/bin/gp points
-    /// at, the newest commit gp was published for. A worker that isn't changing Rust runs this build instead of
-    /// building gp. Exits 1 when none is published yet.
-    Path,
     /// Publish this binary as the build of the commit checked out here, as
     /// a change to gp is published once it lands (docs/landing.md, "A commit
     /// lands it"). `just publish` builds and publishes in one. Refuses a
@@ -107,7 +102,6 @@ pub(crate) fn run(cmd: &SelfCmd, paths: &Paths) -> Result<Outcome> {
             as_installed,
             strict,
         } => crate::self_check::run(paths, *as_installed, *strict),
-        SelfCmd::Path => self_path(paths),
         SelfCmd::Publish => self_publish(paths),
         SelfCmd::Docs { file, check } => crate::cli_doc::run(file, *check),
         SelfCmd::Schemas { dir, check } => crate::schemas::run(dir, *check),
@@ -132,31 +126,6 @@ pub(crate) fn run(cmd: &SelfCmd, paths: &Paths) -> Result<Outcome> {
 }
 
 /// What `$GP_HOME/bin/gp` points at, with its commit.
-fn self_path(paths: &Paths) -> Result<Outcome> {
-    let link = paths.home.join("bin").join("gp");
-    let real = fs::canonicalize(&link).with_context(|| {
-        format!(
-            "no build is published at {}: run `just publish`, or `gp self publish` from a build",
-            link.display()
-        )
-    });
-    let real = match real {
-        Ok(r) => r,
-        Err(e) => {
-            return Ok(Outcome {
-                json: json!({"path": null, "link": link, "error": format!("{e:#}")}),
-                text: format!("{e:#}"),
-                exit: 1,
-            });
-        }
-    };
-    let commit = commit_of(&real);
-    Ok(Outcome::ok(
-        json!({"path": real, "link": link, "commit": commit}),
-        real.display().to_string(),
-    ))
-}
-
 fn commit_of(real: &Path) -> Option<String> {
     real.file_name()
         .and_then(|n| n.to_str())
@@ -738,7 +707,7 @@ mod tests {
     }
 
     /// The link moves forward and never back; a build published out of
-    /// order stays beside it and `self path` still names the linked file.
+    /// order stays beside it and the link still names its file.
     #[test]
     fn the_link_only_moves_forward() {
         let dir = tempfile::tempdir().unwrap();
@@ -751,13 +720,7 @@ mod tests {
         let commit = |n: &str| git(&repo, &["rev-parse", n]).unwrap();
         let older = commit("HEAD~1");
         let newer = commit("HEAD");
-        let paths = Paths {
-            home: home.clone(),
-            store: home.join("store"),
-            roms: home.join("roms"),
-        };
-        let none = self_path(&paths).unwrap();
-        assert_eq!(none.exit, 1, "{}", none.text);
+        assert!(!home.join("bin/gp").exists());
         let mut lines = Vec::new();
         publish(&home, &exe, &newer, &repo, &repo, None, &mut lines).unwrap();
         let published = home.join("bin").join(format!("gp-{}", &newer[..12]));
@@ -788,7 +751,6 @@ mod tests {
                 .join(format!("gp-{}", &older[..12]))
                 .exists()
         );
-        assert_eq!(self_path(&paths).unwrap().exit, 0);
         // The log has the one publish, which replaced nothing.
         let log = published_log(&home);
         assert_eq!(log.len(), 1, "{log:?}");

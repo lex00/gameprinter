@@ -6,8 +6,8 @@
 //!
 //! A run is a game of the games checkout (`--games`, else $GP_GAMES_DIR),
 //! named by its folder, as in `gp serve`. Every command of game-printer's
-//! `gp agent` is here: `note`, `tell`, `tells`, `attempt`, `integrate`,
-//! `done`, `approve`, `state`, `bench`, `brief`, `clips` and `score`
+//! `gp agent` but `approve` is here: `note`, `tell`, `tells`, `attempt`,
+//! `integrate`, `done`, `state`, `bench`, `brief`, `clips` and `score`
 //! (agent_brief.rs, agent_bench.rs, agent_integrate.rs, serve/tell.rs).
 
 use std::path::PathBuf;
@@ -158,14 +158,6 @@ pub enum AgentCmd {
         by: String,
         #[arg(default_value = "")]
         text: String,
-    },
-    /// Keep an attempt (what the page's keep does): marks it approved and
-    /// writes it to $GP_HOME/work/agents/approved.json for the driver.
-    Approve {
-        #[arg(long)]
-        run: String,
-        #[arg(long)]
-        attempt: u64,
     },
     /// Who is working on what, and the attempts, in words.
     State {
@@ -475,18 +467,6 @@ pub fn run(args: &AgentArgs, paths: &Paths) -> anyhow::Result<Outcome> {
             v["line"] = json!(line);
             v["keepable"] = json!(a.keepable());
             Ok(Outcome::ok(v, line))
-        }
-        AgentCmd::Approve { run, attempt } => {
-            let r = run_of(run)?;
-            let a = work::approve_attempt_as(&paths.home, &r, *attempt, None)?;
-            Ok(Outcome::ok(
-                json!(a),
-                format!(
-                    "Kept attempt {}: written to {} for the driver to merge.",
-                    a.n,
-                    work::approved_file(&paths.home).display()
-                ),
-            ))
         }
         AgentCmd::State { run } => {
             let r = run_of(run)?;

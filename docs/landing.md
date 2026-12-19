@@ -85,13 +85,9 @@ The players the page plays with (`gp_play.wasm`, `gp_arcade_play.wasm` and `gp_c
 
 `just check` doesn't build the editor; `just publish` runs `just editor` first. Publishing is all or nothing: a tree with `mechanic/` and the editor's sources whose `editor/dist/index.html` is missing publishes no build, no page and no link, and says which is missing. `gp loop health` says PROBLEM when the published gp has no `mechanic/` or `editor/dist` in its `.pages` folder, or when a running gp serve found no editor to serve (its start line said the editor isn't built).
 
-```text
-gp=$($GP_HOME/bin/gp self path) && "$gp" corpus score ...
-```
-
 The published gp is a `fastdev` build with no features (`cargo build --profile fastdev -p gp-cli`, as `just publish` does). One build differs from it, on purpose: a release (`just release-build`), built in the `release` profile with the `bundle` feature, which carries the page's files in the binary.
 
-`gp self path` prints the file behind the link, to hold one build through a long job, and exits 1 when none is published. `just publish` publishes the build of the commit checked out here.
+`just publish` publishes the build of the commit checked out here.
 
 ## Affected clips
 

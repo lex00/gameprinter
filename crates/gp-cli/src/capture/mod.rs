@@ -58,8 +58,6 @@ pub enum CaptureCmd {
         #[command(flatten)]
         server: run::Server,
     },
-    /// Print the event format's JSON Schema (`schema/capture-events.json`).
-    Schema,
     /// The run's background queue (docs/show.md, "The background work").
     /// It shows the queue's state, or scores clips here in the foreground.
     /// A job scores the next active clip not scored on the model as it
@@ -87,17 +85,6 @@ pub enum CaptureCmd {
         /// The ROM; by default the one in $GP_ROM_DIR the package names.
         #[arg(long)]
         rom: Option<PathBuf>,
-    },
-    /// What a change since an earlier score reaches (docs/landing.md,
-    /// "Affected clips"), and how many of the run's clips it would score
-    /// again by what each read. Scores none: `gp corpus score GAME --run
-    /// RUN --reuse FILE --impact`.
-    Impact {
-        #[command(flatten)]
-        score: run::ScoreArgs,
-        /// An earlier `gp --json corpus score` output of the run's game.
-        #[arg(long)]
-        reuse: PathBuf,
     },
     /// Make every clip again from the ROM and check every curve hash:
     /// `gp corpus verify GAME --run RUN`. Exits 1 on any difference.
@@ -135,11 +122,10 @@ pub fn run(cmd: &CaptureCmd, paths: &Paths) -> Result<Outcome> {
         CaptureCmd::Carry(a) => carry::cli(paths, a),
         CaptureCmd::List { games } => run::list(paths, games),
         CaptureCmd::Events { run, after, server } => run::events(run, *after, server, &paths.home),
-        CaptureCmd::Schema => Ok(run::schema()),
         CaptureCmd::Background(a) => run::background(paths, a),
         CaptureCmd::Fidelity(a) => {
             let game = run::game_of(paths, &a.games, &a.run)?;
-            run::corpus_score(paths, &game, &a.run, a, None, false)
+            run::corpus_score(paths, &game, &a.run, a)
         }
         CaptureCmd::Regenerate {
             template,
@@ -156,13 +142,7 @@ pub fn run(cmd: &CaptureCmd, paths: &Paths) -> Result<Outcome> {
                 module: module.clone(),
                 rom: rom.clone(),
             },
-            None,
-            false,
         ),
-        CaptureCmd::Impact { score, reuse } => {
-            let game = run::game_of(paths, &score.games, &score.run)?;
-            run::corpus_score(paths, &game, &score.run, score, Some(reuse.clone()), true)
-        }
         CaptureCmd::Start(a) => runs::start(paths, a),
         CaptureCmd::Watch(a) => runs::watch(paths, a),
         CaptureCmd::Grid(a) => runs::grid(paths, a),

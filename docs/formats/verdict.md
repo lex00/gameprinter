@@ -30,8 +30,6 @@ The page has one button a kind the person gives: APPROVE, KEEP, SEND BACK and UN
 ## Commands
 
 - `gp theme verdict give GAME THEME KIND ASSET [--sha SHA] [--reason WORDS]` gives one. Its version is what the asset is now unless `--sha` names one.
-- `gp theme verdict list GAME THEME [ASSET]` lists them, with whether each stands.
 - `gp theme verdict migrate GAME THEME [--write]` turns the stores before this type into verdicts: the home run's `verdicts.jsonl` and the records' `[approved]`, `[kept]`, `[[turned_down]]` and `[unapproved]`. Each fact is added once.
-- `gp theme verdict check GAME THEME` exits 1 naming each approval-like fact of the records with no verdict.
 
 The pending page, the pose editor, the elements panel and `gp theme pending say` keep writing their run's line, and the same verdict goes to the theme's source when it is on the machine. The ladder (`gp progress GAME/THEME`) reads approvals from the verdicts once the file is there, and its Played stage is the owner's `approve` on `theme`.

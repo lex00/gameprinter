@@ -4,7 +4,7 @@ folder in the games checkout in gameprinter (games/GAME). -->
 
 # Themes
 
-A theme restyles a game by role without touching its model (ARCHITECTURE.md, "Themes"). This page is the theme format and the stack format, version 0.1.3, how stacks resolve, the readability check, the Style checks, and where a theme is drawn. The Rust types in `crates/gp-theme/src/format.rs` are the definition. `schema/theme.json` and `schema/theme-stack.json` are generated from them (`gp theme schema theme|stack`), and a test fails when either is stale.
+A theme restyles a game by role without touching its model (ARCHITECTURE.md, "Themes"). This page is the theme format and the stack format, version 0.1.3, how stacks resolve, the readability check, the Style checks, and where a theme is drawn. The Rust types in `crates/gp-theme/src/format.rs` are the definition. `schema/theme.json` and `schema/theme-stack.json` are generated from them, and a test fails when either is stale.
 
 A theme is presentation only. It lives in the `present` side of every runtime: the generator's pictures, the web preview's canvas, the Bevy build's render crate, the CPU frames of `gp theme video` and `gp video`. Nothing in the simulation reads it, so no state hash can depend on it, and floats are fine throughout.
 
@@ -301,7 +301,7 @@ The path is relative to the pointing folder and must name `TEMPLATE/themes/ID` i
 | `scripts/web/build-lift.sh` | Ships the pointer, naming the target by its folder in the bundle, when the target's template is in the bundle; otherwise ships the target's files in its place |
 | `gp theme check` | Read the target (`--theme` may name the pointer folder) |
 | `gp template check` | Accepts a `themes/paper/` that is a pointer whose target checks and whose `for` names the template's model |
-| `gp template pack`, `gp package scan`, the asset-free scan | Read the target's files under the pointer's folder name, so a packed template stands alone |
+| `gp package scan`, the asset-free scan | Read the target's files under the pointer's folder name, so a packed template stands alone |
 
 A missing target is refused with the file and the reason, and so is a target that is itself a pointer (a chain or a loop). An absolute path and a path outside the templates folder are refused the same way. From 2026-11-04 to 2026-11-06 Donkey Kong's paper theme was kept once, in `templates/donkey-kong-ju/themes/paper/`, painted from Original Edition (the model with more slots) with `gp theme paint templates/donkey-kong-oe --for donkey_kong`; JU passes over the two restyles of slots it lacks. `templates/donkey-kong-oe/themes/paper/` held only `same_as.toml`. Since 2026-11-06 it is in `templates/donkey-kong-oe/themes/paper/` and for `donkey_kong_oe` alone, and the public page's lift ships a pointer to it for the Donkey Kong (JU) ROM the template loads to play (scripts/web/build-lift.sh). The tests are `gp_theme::same_as::tests` (made-up folders) and `gp_web_lift::tests::a_shared_theme_is_offered_on_both_models` (two made-up versions of Rivet Rodeo's template sharing one paper theme, each lifted, the two looks byte for byte the same).
 
