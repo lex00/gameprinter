@@ -62,6 +62,12 @@ fn append_with(path: &Path, text: &str, sync: bool) -> io::Result<()> {
         .create(true)
         .append(true)
         .open(path)?;
+    // Held from the look at the file's end to the write: without it an
+    // append that reads the tail while another's write is half in the file
+    // takes it for an unfinished line and puts an empty line before its
+    // own (seen on Linux, GitHub issue 118). Let go when `f` is dropped;
+    // a target with no file locks appends without one.
+    let _ = f.lock();
     let mut out = String::with_capacity(text.len() + 2);
     if !ends_whole(&mut f)? {
         out.push('\n');

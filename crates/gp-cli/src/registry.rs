@@ -3441,6 +3441,10 @@ mod command_tests {
             assert!(ok, "git {args:?}");
         };
         git(&["init", "-q"]);
+        // The reindex commits in this repo itself: it needs an author
+        // where the machine has none set (GitHub's runner).
+        git(&["config", "user.email", "test@example.org"]);
+        git(&["config", "user.name", "Test"]);
         let commit_all = || {
             git(&["add", "-A"]);
             git(&["commit", "-qm", "made up"]);
