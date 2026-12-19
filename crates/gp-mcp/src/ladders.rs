@@ -10,6 +10,10 @@
 //! count, its step's command) stays with the reader, keyed by the rung's
 //! key; the order and the names are only here. A test of this module
 //! fails when another file holds a step table.
+//!
+//! Every rung is reached (GitHub issue 276): gp-cli's ladder_reach walks
+//! each ladder from an empty state through its reader, and [`unreached`]
+//! says which rung nothing leads to, the walk and the hints together.
 
 use serde::Serialize;
 
@@ -548,11 +552,12 @@ pub const HINTS: &[Hint] = &[
         "no_game",
         "gp model check, gp template check and gp package scan",
     ),
-    h(
+    hs(
         "game new",
         &NEW,
         "start",
-        "name it, then gp template build DIR to see it play",
+        "name",
+        "gp template build DIR to see it play",
     ),
     h(
         "model check",
@@ -1097,12 +1102,8 @@ pub const HINTS: &[Hint] = &[
         "published",
         "gp registry check --for GAME --theme NAME",
     ),
-    h(
-        "registry check",
-        &HOST,
-        "check",
-        "open the public page with r= set to your registry",
-    ),
+    // No next of its own: the host road's next rung, sharing the link.
+    h("registry check", &HOST, "check", ""),
     h(
         "registry check",
         &ROM_THEME,
@@ -1187,13 +1188,138 @@ pub const HINTS: &[Hint] = &[
         "with --write only when you meant to change how the game plays",
     ),
     h("game share", &NEW, "share", ""),
+    h(
+        "page build",
+        &HOST,
+        "page",
+        "gp page deploy PAGE_DIR --worker NAME --dry-run, then without it after the person's yes",
+    ),
+    h("page deploy", &HOST, "page", ""),
 ];
+
+/// What is wrong with how `l`'s rungs are reached (GitHub issue 276, "A
+/// reach test per workflow"), given `walked`: the rungs its reader named
+/// as where a subject stands, state after state, from an empty one. A
+/// rung is reached when the walk names it, when a hint of `hints` sits at
+/// it (or in its range), or when it comes just after a hint's last rung
+/// and that hint says no next of its own (it prints the ladder's next
+/// rung). Says each rung nothing leads to, and each rung the walk or a
+/// hint names that the ladder lacks. Empty when all is well.
+pub fn unreached_with(l: &Ladder, walked: &[&str], hints: &[Hint]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut reached = vec![false; l.rungs.len()];
+    for k in walked {
+        match l.at(k) {
+            Some((n, _)) => reached[n - 1] = true,
+            None => out.push(format!(
+                "the walk names rung {k}, which the {} ladder lacks",
+                l.kind
+            )),
+        }
+    }
+    for h in hints.iter().filter(|h| h.ladder.kind == l.kind) {
+        let mut places = Vec::new();
+        for k in [h.at, h.to].into_iter().filter(|k| !k.is_empty()) {
+            match l.at(k) {
+                Some((n, _)) => places.push(n),
+                None => out.push(format!(
+                    "the hint of gp {} names rung {k}, which the {} ladder lacks",
+                    h.cmd, l.kind
+                )),
+            }
+        }
+        if places.len() != [h.at, h.to].iter().filter(|k| !k.is_empty()).count() {
+            continue;
+        }
+        let (Some(&from), Some(&to)) = (places.first(), places.last()) else {
+            continue;
+        };
+        for r in &mut reached[from - 1..to] {
+            *r = true;
+        }
+        if h.next.is_empty() && to < reached.len() {
+            reached[to] = true;
+        }
+    }
+    for (i, r) in l.rungs.iter().enumerate() {
+        if !reached[i] {
+            out.push(format!(
+                "nothing leads to rung {} of the {} ladder, {}",
+                i + 1,
+                l.kind,
+                r.key
+            ));
+        }
+    }
+    out
+}
+
+/// [`unreached_with`] with every command's hint ([`HINTS`]).
+pub fn unreached(l: &Ladder, walked: &[&str]) -> Vec<String> {
+    unreached_with(l, walked, HINTS)
+}
+
+/// The keys of `l` in its order: the walk of a ladder that only a skill
+/// or a person walks, which no code names a rung of.
+pub fn in_order(l: &Ladder) -> Vec<&'static str> {
+    l.rungs.iter().map(|r| r.key).collect()
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
+
+    /// GitHub issue 276: the reach check finds a rung nothing leads to
+    /// and a rung a hint or a walk names that the ladder lacks; a hint
+    /// with no next of its own leads to the rung after it.
+    #[test]
+    fn a_rung_nothing_leads_to_and_a_hint_naming_a_missing_rung_are_found() {
+        const L: Ladder = Ladder {
+            kind: "made-up",
+            name: "a made-up ladder",
+            skill: None,
+            mcp: &[],
+            doc: None,
+            rungs: &[
+                r("a", "A", Agent, ""),
+                r("b", "B", Agent, ""),
+                r("c", "C", Agent, ""),
+                r("d", "D", Agent, ""),
+            ],
+        };
+        // The walk names a and b; a hint at b with no next leads to c.
+        let leads = [h("x", &L, "b", "")];
+        assert_eq!(
+            unreached_with(&L, &["a", "b"], &leads),
+            ["nothing leads to rung 4 of the made-up ladder, d"]
+        );
+        // A range reaches each rung in it.
+        let range = [hs("y", &L, "b", "d", "something else")];
+        assert!(unreached_with(&L, &["a"], &range).is_empty());
+        // A hint with its own next leads nowhere past its rung.
+        let says = [h("z", &L, "c", "something else")];
+        assert_eq!(
+            unreached_with(&L, &["a", "b"], &says),
+            ["nothing leads to rung 4 of the made-up ladder, d"]
+        );
+        // A rung the ladder lacks, named by a hint or by the walk.
+        let missing = [h("w", &L, "e", "")];
+        assert_eq!(
+            unreached_with(&L, &["a", "b", "c", "d", "f"], &missing),
+            [
+                "the walk names rung f, which the made-up ladder lacks",
+                "the hint of gp w names rung e, which the made-up ladder lacks",
+            ]
+        );
+        // Another ladder's hints are not this one's.
+        let other = [h("v", &ROAD, "which_game", "")];
+        assert_eq!(
+            unreached_with(&L, &in_order(&L), &other),
+            Vec::<String>::new()
+        );
+    }
 
     /// Every `.rs` file of the workspace's crates but this one, with its
     /// test code cut off: a file named tests.rs or under a tests/ folder

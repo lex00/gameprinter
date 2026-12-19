@@ -177,6 +177,11 @@ impl Step {
 
 pub fn host(a: &HostArgs) -> Result<Outcome> {
     let f = gather(a)?;
+    Ok(road(a, &f))
+}
+
+/// The road from what the checkout holds.
+fn road(a: &HostArgs, f: &Facts) -> Outcome {
     let in_catalog = |name: &str| {
         f.catalog
             .as_ref()
@@ -385,11 +390,81 @@ pub fn host(a: &HostArgs) -> Result<Outcome> {
             "game": game, "theme": a.theme, "theme_listed": theme_listed,
         },
     });
-    Ok(Outcome {
+    Outcome {
         json,
         text: text.join("\n"),
         exit: 0,
-    })
+    }
+}
+
+/// The host road walked from no checkout to a theme listed (GitHub issue
+/// 276, crate::ladder_reach): the key of the step that is now, at each
+/// state, as the road's JSON names it.
+#[cfg(test)]
+pub(crate) fn walk() -> Vec<&'static str> {
+    let a = HostArgs {
+        dir: None,
+        github: None,
+        theme: Some("acme/harbor"),
+        theme_dir: None,
+        game: Some("acme/rooftop"),
+    };
+    let entry = gp_package::registry::CatalogEntry {
+        name: "acme/harbor".into(),
+        kind: "content".into(),
+        title: "Harbor".into(),
+        latest: "1.0.0".into(),
+        id: "id".into(),
+        for_games: vec!["acme/rooftop".into()],
+    };
+    let catalog = Catalog {
+        format: "1".into(),
+        registry: "acme".into(),
+        signed: String::new(),
+        expires: String::new(),
+        package: vec![entry],
+    };
+    let states = [
+        Facts::default(),
+        Facts {
+            git: true,
+            github: Some(("acme".into(), "registry".into())),
+            ..Facts::default()
+        },
+        Facts {
+            git: true,
+            github: Some(("acme".into(), "registry".into())),
+            registry: true,
+            ..Facts::default()
+        },
+        Facts {
+            git: true,
+            github: Some(("acme".into(), "registry".into())),
+            registry: true,
+            granted: vec!["acme".into()],
+            ..Facts::default()
+        },
+        Facts {
+            git: true,
+            github: Some(("acme".into(), "registry".into())),
+            registry: true,
+            granted: vec!["acme".into()],
+            catalog: Some(catalog),
+            ..Facts::default()
+        },
+    ];
+    states
+        .iter()
+        .map(|f| {
+            let o = road(&a, f);
+            let name = o.json["stage"]["name"].as_str().unwrap_or("").to_owned();
+            gp_mcp::ladders::HOST
+                .rungs
+                .iter()
+                .find(|r| r.name == name)
+                .map_or("", |r| r.key)
+        })
+        .collect()
 }
 
 #[cfg(test)]

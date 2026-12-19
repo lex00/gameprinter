@@ -92,6 +92,8 @@ mod labels;
 mod labels_propose;
 mod land;
 mod laya;
+#[cfg(test)]
+mod ladder_reach;
 mod leads;
 mod level_edit;
 mod level_kit;

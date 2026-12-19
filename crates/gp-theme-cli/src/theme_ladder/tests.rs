@@ -293,6 +293,40 @@ fn next(l: &Ladder) -> &Next {
     l.next.as_ref().expect("a next step")
 }
 
+/// The made-up theme walked up the ladder from its first unfinished
+/// stage (GitHub issue 276, gp-cli's ladder_reach): the first unfinished
+/// stage's key at each point, as the test below takes it, until no
+/// measured stage but Rebuilds is left. The stages after it are not
+/// measured, so none of them is ever the first unfinished one.
+pub fn walk() -> Vec<String> {
+    let m = made();
+    let mut out = Vec::new();
+    let mut at = |m: &Made| out.push(first(&m.ladder()).to_owned());
+    at(&m);
+    m.adopt_the_rest();
+    m.approve("R01", false);
+    at(&m);
+    m.approve("R01", true);
+    m.approve("R02", false);
+    at(&m);
+    m.approve("R02", true);
+    at(&m);
+    m.guest_lacks_only_gp();
+    at(&m);
+    let mut shelf = element::read(&m.src, "shelf").unwrap();
+    shelf.class = None;
+    element::write(&m.src, &shelf).unwrap();
+    at(&m);
+    fs::copy(m.theme.join("art/tile.png"), m.src.join("swatch.png")).unwrap();
+    fs::remove_file(element::record_path(&m.src, "sign")).unwrap();
+    m.adopt_the_rest();
+    layers::save(&m.run, "global", "Soft chalk.", "person").unwrap();
+    at(&m);
+    layers::save(&m.run, "global", cat::GLOBAL, "person").unwrap();
+    at(&m);
+    out
+}
+
 /// GitHub issue 116, landing 2: the made-up theme taken up the ladder a
 /// stage at a time. At each point the first unfinished stage, its count
 /// and its one step (who, the command or the page, why) are what the
