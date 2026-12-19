@@ -103,6 +103,7 @@ import { openStorage } from "./storage.js";
 import { ModuleHost } from "./module-host.js";
 import { artFiles, readArt, readPieces, roomAgainAfter } from "./theme-files.js";
 import { alignTurn, firstSends } from "./board-boot.js";
+import { seekDraw } from "./seek-draw.js";
 
 const t = (window.__gp = { marks: {}, hashes: [], results: null, error: null });
 // In control mode each step of the load is told to the page around the
@@ -3711,6 +3712,8 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
     if (start) m.p.loadState(start);
     else if (keptStart !== null) m.p.keptLoad(keptStart);
     m.at = 0;
+    // Nothing drawn of it since (seek-draw.js).
+    m.drawn = null;
     // The watched model starts again, and so does its board's sound.
     if (m === watched && sound) {
       sound.restart();
@@ -3751,12 +3754,15 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
     }
     reset(still);
   };
+  const clampFrame = (n) => Math.max(0, Math.min(Number(n) || 0, steps.length));
+  const heardTo = (m, to) => m === watched && soundOn && to > m.at && to - m.at <= HEARD_STEPS;
   // `live`: frames the page around pushed as the person plays, after
   // which a scene's start rule is asked (never on a seek or a replay).
-  const step = (m, n, live = false) => {
-    const to = Math.max(0, Math.min(Number(n) || 0, steps.length));
+  // `heard`: whether the steps are heard, when a seek steps in two goes.
+  const step = (m, n, live = false, heard = null) => {
+    const to = clampFrame(n);
     if (to < m.at) reset(m);
-    const heard = m === watched && soundOn && to > m.at && to - m.at <= HEARD_STEPS;
+    heard ??= heardTo(m, to);
     if (heard) sound?.wake();
     while (m.at < to) {
       const [b, r] = steps[m.at];
@@ -3776,10 +3782,18 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
       if (!live) scenes?.passed();
     }
   };
+  // A jump draws the frame before the one it shows first, as playing
+  // through does: an arcade board's sprites are drawn from the frame
+  // drawn before (seek-draw.js, GitHub issue 276).
   const seek = (n, live = false) => {
-    step(watched, n, live);
-    // A scene started paints itself from the page around's next frame.
-    if (!scenes?.playing) draw(watched.p);
+    const to = clampFrame(n);
+    const heard = heardTo(watched, to);
+    seekDraw(watched, to, {
+      stepTo: (f) => step(watched, f, live, heard),
+      draw: () => draw(watched.p),
+      // A scene started paints itself from the page around's next frame.
+      stop: () => !!scenes?.playing,
+    });
   };
   const tell = (m) => parent.postMessage(m, location.origin);
   // Messages that came while the kept high scores were read, handled in
