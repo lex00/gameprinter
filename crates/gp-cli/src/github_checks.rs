@@ -29,6 +29,12 @@
 //! is a PROBLEM of its own already, and runs cancelled or still going are
 //! nothing a tools row fixes, so nothing is filed and health's exit is not
 //! changed by it.
+//!
+//! And one more, for gameprinter too (GitHub issue 276): how long main's
+//! checks were red over the last week ([`red_week`], [`red_line`]), from
+//! the settled runs each read keeps beside its lines ([`keep_settled`]):
+//! no other call to GitHub. A week with no red is an OK line; red hours
+//! are a RED line, which is no PROBLEM either.
 
 use serde_json::{Value, json};
 use std::io::Read;
@@ -894,6 +900,172 @@ fn green_read(which: Repo, repo: &Path, now: u64) -> Value {
     }
 }
 
+/// How far back [`red_week`] counts.
+const WEEK_MS: u64 = 7 * DAY_MS;
+
+/// When a run of `gh run list --json` ended (its `updatedAt`, else when it
+/// was made), in ms.
+fn run_end_ms(r: &Value) -> Option<u64> {
+    ["updatedAt", "createdAt"]
+        .iter()
+        .find_map(|k| r[*k].as_str().and_then(crate::store::rfc3339_seconds))
+        .map(|s| (s * 1000.0) as u64)
+}
+
+/// The settled runs of main kept for [`red_week`] (GitHub issue 276): the
+/// runs of `runs`, a `gh run list --json` with `databaseId` and
+/// `updatedAt`, that passed or failed, merged into `kept` (the last read's)
+/// by run id, so a run read again (run again, say) takes its new end. A
+/// run that ended over a week before `now` is dropped, but for each
+/// workflow's newest such run, which says whether main was red when the
+/// week began. Each is `{id, workflow, conclusion, at_ms}`, oldest first.
+pub(crate) fn keep_settled(kept: &Value, runs: &Value, now: u64) -> Value {
+    let mut all: Vec<Value> = kept.as_array().cloned().unwrap_or_default();
+    for r in runs.as_array().into_iter().flatten() {
+        let c = r["conclusion"].as_str().unwrap_or("");
+        let w = r["workflowName"].as_str().unwrap_or("");
+        let (Some(id), Some(at)) = (r["databaseId"].as_u64(), run_end_ms(r)) else {
+            continue;
+        };
+        if r["status"] != json!("completed") || !settled(c) || w.is_empty() {
+            continue;
+        }
+        all.retain(|k| k["id"].as_u64() != Some(id));
+        all.push(json!({"id": id, "workflow": w, "conclusion": c, "at_ms": at}));
+    }
+    all.sort_by_key(|k| k["at_ms"].as_u64().unwrap_or(0));
+    let start = now.saturating_sub(WEEK_MS);
+    let before: Vec<u64> = {
+        let mut newest: Vec<(&str, u64)> = Vec::new();
+        for k in &all {
+            let at = k["at_ms"].as_u64().unwrap_or(0);
+            if at >= start {
+                continue;
+            }
+            let w = k["workflow"].as_str().unwrap_or("");
+            let id = k["id"].as_u64().unwrap_or(0);
+            match newest.iter_mut().find(|(n, _)| *n == w) {
+                Some(n) => n.1 = id,
+                None => newest.push((w, id)),
+            }
+        }
+        newest.into_iter().map(|(_, id)| id).collect()
+    };
+    all.retain(|k| {
+        k["at_ms"].as_u64().unwrap_or(0) >= start
+            || k["id"].as_u64().is_some_and(|id| before.contains(&id))
+    });
+    Value::Array(all)
+}
+
+/// How long main was red over the week before a time, by [`red_week`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RedWeek {
+    /// The time in the week some check of main was red, in ms.
+    pub red_ms: u64,
+    /// The red spells: a spell starts when a check fails while none is
+    /// red, and ends when every check that failed has passed again.
+    pub spells: usize,
+    /// When the count starts: a week before the time, or the first run
+    /// kept when that is later (before it gp can't say).
+    pub from_ms: u64,
+}
+
+/// How long main's checks were red in the week before `now`, from
+/// [`keep_settled`]'s runs: a workflow is red from a failed run's end to
+/// the end of its next run that passed, or to `now`, and main is red while
+/// any workflow is. None when no run is kept.
+pub(crate) fn red_week(kept: &Value, now: u64) -> Option<RedWeek> {
+    let runs: Vec<(&str, bool, u64)> = kept
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|k| {
+            Some((
+                k["workflow"].as_str()?,
+                failed(k["conclusion"].as_str()?),
+                k["at_ms"].as_u64()?,
+            ))
+        })
+        .collect();
+    let first = runs.iter().map(|r| r.2).min()?;
+    let start = now.saturating_sub(WEEK_MS);
+    let mut spans: Vec<(u64, u64)> = Vec::new();
+    let mut workflows: Vec<&str> = runs.iter().map(|r| r.0).collect();
+    workflows.sort_unstable();
+    workflows.dedup();
+    for w in workflows {
+        let mut mine: Vec<(bool, u64)> = runs
+            .iter()
+            .filter(|r| r.0 == w)
+            .map(|r| (r.1, r.2))
+            .collect();
+        mine.sort_by_key(|r| r.1);
+        let mut red_since = None;
+        for (red, at) in mine {
+            match (red, red_since) {
+                (true, None) => red_since = Some(at),
+                (false, Some(s)) => {
+                    spans.push((s, at));
+                    red_since = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(s) = red_since {
+            spans.push((s, now));
+        }
+    }
+    let mut clipped: Vec<(u64, u64)> = spans
+        .into_iter()
+        .map(|(a, b)| (a.max(start), b.min(now)))
+        .filter(|(a, b)| a < b)
+        .collect();
+    clipped.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::new();
+    for (a, b) in clipped {
+        match merged.last_mut() {
+            Some(m) if a <= m.1 => m.1 = m.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    Some(RedWeek {
+        red_ms: merged.iter().map(|(a, b)| b - a).sum(),
+        spells: merged.len(),
+        from_ms: first.max(start),
+    })
+}
+
+/// [`red_week`] as health's line, with its tag: OK when no check of main
+/// was red, RED with the hours when one was, UNREAD when no run is kept.
+/// None of them is a PROBLEM: a check failing now is a problem of its own.
+pub(crate) fn red_line(r: Option<RedWeek>, repo: Repo, now: u64) -> String {
+    let repo = repo.name();
+    let Some(r) = r else {
+        return format!(
+            "UNREAD   How long main of {repo} was red on GitHub in the last week: no finished run of its checks is kept yet"
+        );
+    };
+    let span = if r.from_ms <= now.saturating_sub(WEEK_MS) {
+        "in the last week".to_owned()
+    } else {
+        format!(
+            "in the {:.1} h since {}, when the runs gp keeps begin",
+            now.saturating_sub(r.from_ms) as f64 / 3_600_000.0,
+            crate::worker_runs::day_of(r.from_ms)
+        )
+    };
+    if r.red_ms == 0 {
+        format!("OK       Main of {repo} was never red on GitHub {span}: no check of it failed")
+    } else {
+        format!(
+            "RED      Main of {repo} was red on GitHub for {:.1} h {span}, in {} spell(s), each from a check failing to its next pass",
+            r.red_ms as f64 / 3_600_000.0,
+            r.spells
+        )
+    }
+}
+
 /// The `gh` to run: $GP_GH, else gh on the PATH, else Homebrew's (gp serve
 /// started from launchd has a short PATH).
 fn gh() -> String {
@@ -994,6 +1166,10 @@ fn gh_out(repo: &Path, args: &[&str]) -> Result<String, String> {
 /// hand), a games job waiting over an hour for the self-hosted runner
 /// starts it ([`start_runner`]).
 pub(crate) fn read_now(home: &Path, which: Repo, repo: &Path, now: u64, start: bool) -> Value {
+    // The settled runs the last read kept, for the week's red time.
+    let was_settled = kept(home, which)
+        .map(|v| v["settled"].clone())
+        .unwrap_or(Value::Null);
     let runs = gh_out(
         repo,
         &[
@@ -1004,7 +1180,7 @@ pub(crate) fn read_now(home: &Path, which: Repo, repo: &Path, now: u64, start: b
             "--limit",
             "60",
             "--json",
-            "databaseId,workflowName,headSha,status,conclusion,url,createdAt",
+            "databaseId,workflowName,headSha,status,conclusion,url,createdAt,updatedAt",
         ],
     )
     .and_then(|o| {
@@ -1012,7 +1188,13 @@ pub(crate) fn read_now(home: &Path, which: Repo, repo: &Path, now: u64, start: b
     });
     let runs = match runs {
         Ok(r) => r,
-        Err(why) => return json!({"read_ms": now, "unread": why}),
+        Err(why) => {
+            let mut v = json!({"read_ms": now, "unread": why});
+            if which == Repo::Gameprinter && !was_settled.is_null() {
+                v["settled"] = was_settled;
+            }
+            return v;
+        }
     };
     let mut lines = Vec::new();
     for s in standings(&runs, which) {
@@ -1076,6 +1258,8 @@ pub(crate) fn read_now(home: &Path, which: Repo, repo: &Path, now: u64, start: b
     // repo (GitHub issue 122).
     if which == Repo::Gameprinter {
         lines.push(green_read(which, repo, now));
+        let settled = keep_settled(&was_settled, &runs, now);
+        return json!({"read_ms": now, "lines": lines, "settled": settled});
     }
     json!({"read_ms": now, "lines": lines})
 }
@@ -1193,7 +1377,8 @@ pub(crate) fn held(home: &Path) -> Option<Vec<String>> {
 /// repo's: Ok lines, Err problems with the lines that go under each, and an
 /// UNREAD line for a repo gh couldn't say of. The Ok lines are OK, WAITING,
 /// LOW (under half of the last day's commits with a green check,
-/// [`green_line`]) and UNREAD for that count alone.
+/// [`green_line`]) and UNREAD for that count alone, and the week's red
+/// time as OK, RED or UNREAD ([`red_line`]).
 pub(crate) fn health_lines(home: &Path, now: u64) -> Vec<Result<String, (String, Vec<String>)>> {
     REPOS
         .iter()
@@ -1237,6 +1422,11 @@ fn repo_lines(home: &Path, repo: Repo, now: u64) -> Vec<Result<String, (String, 
                 .collect();
             out.push(Err((p.to_owned(), under)));
         }
+    }
+    // How long main was red over the week before now (GitHub issue 276).
+    if v.get("settled").is_some() {
+        let r = red_week(&v["settled"], now);
+        out.push(Ok(format!("{} ({read})", red_line(r, repo, now))));
     }
     out
 }
@@ -1498,6 +1688,120 @@ mod tests {
             ..s[0].clone()
         };
         assert_eq!(unpushed_line(&going, 2), None);
+    }
+
+    /// GitHub issue 276: how long main's checks were red over the last
+    /// week, from made-up runs as `gh run list --json` prints them (newest
+    /// first) and a fixed clock, through the kept read to health's line.
+    #[test]
+    fn health_counts_the_hours_mains_checks_were_red_in_the_last_week() {
+        let ms = |t: &str| (crate::store::rfc3339_seconds(t).unwrap() * 1000.0) as u64;
+        let now = ms("2026-12-18T12:00:00Z");
+        let r = |w: &str, id: u64, status: &str, c: &str, end: &str| {
+            json!({"workflowName": w, "databaseId": id, "headSha": "a", "status": status,
+                   "conclusion": c, "createdAt": "2026-11-01T00:00:00Z", "updatedAt": end})
+        };
+        let runs = json!([
+            // site failed two hours ago and hasn't passed since: 2 h.
+            r("site", 9, "completed", "failure", "2026-12-18T10:00:00Z"),
+            r("check", 8, "in_progress", "", "2026-12-18T11:00:00Z"),
+            // A cancelled run says nothing.
+            r("check", 7, "completed", "cancelled", "2026-12-14T00:00:00Z"),
+            // check-web red 00:00 to 03:00 and check 02:00 to 04:00: one
+            // spell of 4 h.
+            r("check", 6, "completed", "success", "2026-12-13T04:00:00Z"),
+            r(
+                "check-web",
+                5,
+                "completed",
+                "success",
+                "2026-12-13T03:00:00Z"
+            ),
+            r("check", 4, "completed", "failure", "2026-12-13T02:00:00Z"),
+            r(
+                "check-web",
+                3,
+                "completed",
+                "failure",
+                "2026-12-13T00:00:00Z"
+            ),
+            // check red from before the week to six hours into it: 6 h.
+            r("check", 2, "completed", "success", "2026-12-11T18:00:00Z"),
+            r("check", 1, "completed", "failure", "2026-12-10T00:00:00Z"),
+            // Older than check's last run before the week: dropped.
+            r("check", 0, "completed", "success", "2026-12-01T00:00:00Z"),
+        ]);
+        let settled = keep_settled(&Value::Null, &runs, now);
+        let ids: Vec<u64> = settled
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| k["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            [1, 2, 3, 4, 5, 6, 9],
+            "oldest first; no cancelled, going or old run"
+        );
+        let week = red_week(&settled, now).unwrap();
+        assert_eq!(week.red_ms, 12 * 3_600_000, "6 h + 4 h + 2 h");
+        assert_eq!(week.spells, 3);
+        assert_eq!(week.from_ms, now - WEEK_MS);
+        // Kept and read again: the next read keeps them, and run 9 run
+        // again and passed an hour ago ends site's spell there.
+        let again = keep_settled(
+            &settled,
+            &json!([r("site", 9, "completed", "success", "2026-12-18T11:00:00Z")]),
+            now,
+        );
+        assert_eq!(red_week(&again, now).unwrap().red_ms, 10 * 3_600_000);
+        // Through a home's kept read to health: a RED line, no PROBLEM.
+        let home = tempfile::tempdir().unwrap();
+        keep(
+            home.path(),
+            Repo::Gameprinter,
+            &json!({"read_ms": now - 60_000, "lines": [], "settled": settled}),
+        );
+        assert_eq!(
+            health_lines(home.path(), now),
+            vec![Ok("RED      Main of gameprinter was red on GitHub for 12.0 h in the last week, in 3 spell(s), each from a check failing to its next pass (read 1 min ago)".to_owned())]
+        );
+        // A week with no red: a plain OK line.
+        let green = keep_settled(
+            &Value::Null,
+            &json!([
+                r("check", 2, "completed", "success", "2026-12-17T00:00:00Z"),
+                r("check", 1, "completed", "success", "2026-12-01T00:00:00Z"),
+            ]),
+            now,
+        );
+        keep(
+            home.path(),
+            Repo::Gameprinter,
+            &json!({"read_ms": now, "lines": [], "settled": green}),
+        );
+        assert_eq!(
+            health_lines(home.path(), now),
+            vec![Ok("OK       Main of gameprinter was never red on GitHub in the last week: no check of it failed (read under a minute ago)".to_owned())]
+        );
+        // Runs kept for less than a week say from when; none kept says so.
+        let short = keep_settled(
+            &Value::Null,
+            &json!([r(
+                "check",
+                1,
+                "completed",
+                "failure",
+                "2026-12-17T12:00:00Z"
+            )]),
+            now,
+        );
+        assert_eq!(
+            red_line(red_week(&short, now), Repo::Gameprinter, now),
+            "RED      Main of gameprinter was red on GitHub for 24.0 h in the 24.0 h since 2026-12-17, when the runs gp keeps begin, in 1 spell(s), each from a check failing to its next pass"
+        );
+        assert_eq!(red_week(&json!([]), now), None);
+        assert!(red_line(None, Repo::Gameprinter, now).starts_with("UNREAD   "));
     }
 
     #[test]

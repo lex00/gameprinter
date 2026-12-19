@@ -342,6 +342,15 @@ The loop's own trouble becomes rows of the tools log with no one noticing first 
   ```
 
   The first number, the commits under a green check, is the one held against half of the commits: at least half is an OK line, and so is a day with no commit. Under half is a LOW line, which is no PROBLEM: health's exit doesn't change and no trouble row is filed, since a check that fails is already a PROBLEM of its own above, and cancelled runs and runs still going are nothing a tools row fixes. When git or `gh` gives no list for this count alone, its line is UNREAD with why. The count is kept with the rest of the read and asked as often. The counting is `green_commits` and the words `green_line` in github_checks.rs; the tests are `the_last_days_commits_are_counted_against_the_runs_of_check` and `the_days_commits_are_origin_mains_and_a_low_share_is_no_problem`.
+
+  One more line says how long main of gameprinter was red over the last week (GitHub issue 276). Each read keeps the settled runs of its `gh run list` (passed or failed, with when each ended) beside its lines, merged with the last read's by run id, so no other call goes to GitHub. A workflow is red from a failed run's end to the end of its next run that passed, and main is red while any workflow is. A week with no red is an OK line; a red one is a RED line with its hours and spells, which is no PROBLEM either; with less than a week kept, the line says from when it counts; with no run kept, it is UNREAD:
+
+  ```
+  OK       Main of gameprinter was never red on GitHub in the last week: no check of it failed (read under a minute ago)
+  RED      Main of gameprinter was red on GitHub for 12.0 h in the last week, in 3 spell(s), each from a check failing to its next pass (read 1 min ago)
+  ```
+
+  The keeping is `keep_settled`, the counting `red_week` and the words `red_line` in github_checks.rs; the test is `health_counts_the_hours_mains_checks_were_red_in_the_last_week`.
 - hand: gp serve started within the hour after the one before it stopped (its heartbeat, `work/loop/runner-PID.json`), unless the server that started it set `GP_SERVE_RELOADED`; and `gp mechanic queue GAME ROW --status S` run with no `GP_STEP` and no `GP_WORKER` while the runner goes. So that passing on the person's words isn't one, `gp mechanic say` from outside a step on a row next or in line leaves its status as it is (the turn is a word for its next worker); on 2026-11-22 the session's say on shoved-bartender-head-wraps set it asking you (its note asked for a card), and setting it next again filed a trouble row. A say on a queued row with no session yet makes the session from the row's note (as `busy` and `log` do), so the words reach it as a turn, and `--status S` on a row whose status is already S (a note added beside it) files nothing; on 2026-11-22 say refused fill-speed-when-played for want of a session and the session's `--status next --note` on it, already next, filed a trouble row.
 - worker: a step whose workers failed `fail_tries` tries, filed by the runner with the row's game and each try's ending, the row parked waiting on `tools/TROUBLE-ROW` ([The runner's limits](#the-runners-limits)).
 
