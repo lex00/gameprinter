@@ -1,4 +1,4 @@
-# Room records (`gp-room 1`)
+# Room records (`gp-room 1` and `gp-room 2`)
 
 A room is the background layer a theme draws: a screen's tiles and pieces and what they do as the game plays, the stage's pieces, and the letters and digits, which are the room named `text` (GitHub issue 207; decision 15 of issue 170). Its record is `GAME/themes/NAME-src/rooms/ROOM.toml`. The code is `crates/gp-theme-records/src/room.rs`.
 
@@ -20,3 +20,9 @@ A room split in planes with a depth each is how a theme can draw a figure betwee
 ## Not yet
 
 The room-piece originals are in three places: `element-originals/` and the pieces of the theme's run in the home, and the theme's `theme/pieces/`. The record names the pictures the room draws from `theme/pieces/`; the run's copies are not moved into one store yet.
+
+## Version 2: pieces with places
+
+A version 2 room is a list of pieces ([format-v1.md](format-v1.md); GitHub issue 296). Each `[[piece]]` has a `name`, its picture `art`, its `size` and where it is drawn (`at`), and where it stands in the game's terms: a `lane` (left out: behind every lane) and a `distance` along it. `over_actors = true` puts it in front of an actor at its very place. A piece may carry a `transform`.
+
+An actor is in front of a piece or behind it by their places, so the same piece can hide one actor and stand behind another. `gp theme actor check` refuses a version 2 room that keeps an `[[art]]`, `[[made_from]]` or `[[frame_checks]]` block.

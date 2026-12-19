@@ -19,6 +19,12 @@
 //! - [`build`]: the theme's built files (art.txt, the made-from and
 //!   frame-check facts) cut onto the records and made from them again
 //!   (GitHub issue 208).
+//! - [`place`]: places in the game's terms, the view that turns one into a
+//!   place on the screen, a draw's transform, and depth by place (GitHub
+//!   issue 296).
+//! - [`line_layer`]: a picture drawn line by line (GitHub issue 296).
+//! - [`data`]: a game's data layer, the board's names for its bodies and
+//!   rooms, which no version 2 actor or room holds (GitHub issue 296).
 //! - [`sound`]: a sound's record, of the picture record's shape (GitHub
 //!   issue 179); the format alone.
 //! - [`verdict`]: the one verdict type, every approval-like fact of a
@@ -27,8 +33,11 @@
 pub mod actor;
 pub mod behaviour;
 pub mod build;
+pub mod data;
 pub mod element;
+pub mod line_layer;
 pub mod picture;
+pub mod place;
 pub mod pose;
 pub mod room;
 pub mod sheets;

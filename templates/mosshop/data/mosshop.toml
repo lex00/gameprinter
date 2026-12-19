@@ -1,0 +1,28 @@
+format = "gp-data 1"
+set = "mosshop"
+
+[[body]]
+name = "player"
+
+[[body.pose]]
+name = "stand"
+builds = ["frame-1-0.png"]
+
+[[body.pose]]
+name = "dying"
+builds = ["frame-0-0.png"]
+
+[[body]]
+name = "slug"
+
+[[body.pose]]
+name = "crawl"
+builds = ["frame-3-0.png"]
+
+[[body.pose]]
+name = "flat"
+builds = ["frame-2-0.png"]
+
+[[room]]
+name = "start"
+screen = "main"

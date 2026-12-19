@@ -1,0 +1,207 @@
+//! A per-line layer (GitHub issue 296, decision 5 of the format issue
+//! 278): one picture drawn line by line, each screen line taking its own
+//! row of the picture at its own scale and shift. A floor in perspective
+//! and a road that bends are both this. Its record is
+//! `THEME-src/line-layers/NAME.toml` (`format = "gp-line-layer 1"`).
+//!
+//! The record holds a few `[[key]]` lines; the lines between two keys are
+//! theirs in proportion ([`LineLayer::lines`]). It stands on a lane like a
+//! room's piece, so [`crate::place::order`] sorts it with the actors.
+//! No painter draws one yet: that is the painters' issue (297).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use gp_theme::record_format::{self, Kind};
+
+/// One part in this many of a line's scale.
+pub const SCALE_ONE: i64 = 1024;
+
+/// A per-line layer's record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LineLayer {
+    /// Its name, the file's too.
+    pub name: String,
+    /// The theme's picture file.
+    pub art: String,
+    /// The lane it stands on. Left out: behind every lane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<i64>,
+    /// How far along the lane it stands.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub distance: i64,
+    /// Its key lines, from the top one down: two or more.
+    #[serde(default, rename = "key", skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<Line>,
+}
+
+/// One screen line of a layer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Line {
+    /// The screen line, in game pixels from the top.
+    pub row: i64,
+    /// The picture's row drawn on it, in sixteenths of a picture pixel.
+    pub src: i64,
+    /// How wide a picture pixel is drawn, in 1024ths of a game pixel.
+    pub scale: i64,
+    /// Where the picture's middle is from the screen's, in sixteenths of
+    /// a game pixel.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub shift: i64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+/// The line layers folder of a theme's source folder.
+pub fn dir(src: &Path) -> PathBuf {
+    src.join("line-layers")
+}
+
+/// A layer's record file.
+pub fn path(src: &Path, name: &str) -> PathBuf {
+    dir(src).join(format!("{name}.toml"))
+}
+
+/// A layer's record from its text.
+pub fn from_text(text: &str) -> Result<LineLayer, String> {
+    let l: LineLayer = record_format::read_toml(Kind::LineLayer, text)?;
+    if l.keys.len() < 2 {
+        return Err(format!(
+            "it has {} `[[key]]` line(s); a layer needs its top and its bottom",
+            l.keys.len()
+        ));
+    }
+    for w in l.keys.windows(2) {
+        if w[1].row <= w[0].row {
+            return Err(format!(
+                "its key at row {} is not below the one at row {}",
+                w[1].row, w[0].row
+            ));
+        }
+    }
+    if let Some(k) = l.keys.iter().find(|k| k.scale <= 0) {
+        return Err(format!("its key at row {} has no width", k.row));
+    }
+    Ok(l)
+}
+
+/// A layer's record as its file's text.
+pub fn to_text(l: &LineLayer) -> Result<String, String> {
+    record_format::toml_text(Kind::LineLayer, l)
+}
+
+/// Reads a theme's layer.
+pub fn read(src: &Path, name: &str) -> Result<LineLayer, String> {
+    let p = path(src, name);
+    fs::read_to_string(&p)
+        .map_err(|e| format!("{}: {e}", p.display()))
+        .and_then(|t| from_text(&t).map_err(|e| format!("{}: {e}", p.display())))
+}
+
+/// Writes a theme's layer.
+pub fn write(src: &Path, l: &LineLayer) -> Result<PathBuf, String> {
+    if !crate::actor::name_ok(&l.name) {
+        return Err(format!(
+            "{:?} can't name a layer: lower-case letters, digits, `-` and `_`",
+            l.name
+        ));
+    }
+    let p = path(src, &l.name);
+    fs::create_dir_all(dir(src)).map_err(|e| e.to_string())?;
+    fs::write(&p, to_text(l)?).map_err(|e| e.to_string())?;
+    Ok(p)
+}
+
+impl LineLayer {
+    /// Every screen line of the layer, from its first key's row to its
+    /// last's: a line between two keys has their numbers in proportion,
+    /// rounded down.
+    pub fn lines(&self) -> Vec<Line> {
+        let mut out = Vec::new();
+        for w in self.keys.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let span = b.row - a.row;
+            for row in a.row..b.row {
+                let t = row - a.row;
+                let mid = |x: i64, y: i64| x + (y - x) * t / span;
+                out.push(Line {
+                    row,
+                    src: mid(a.src, b.src),
+                    scale: mid(a.scale, b.scale),
+                    shift: mid(a.shift, b.shift),
+                });
+            }
+        }
+        out.extend(self.keys.last());
+        out
+    }
+
+    /// The layer as [`crate::place::order`] sorts it, with the pieces.
+    pub fn thing(&self) -> crate::place::Thing {
+        crate::place::Thing {
+            name: self.name.clone(),
+            piece: true,
+            lane: self.lane,
+            distance: self.distance,
+            over_actors: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FLOOR: &str = "format = \"gp-line-layer 1\"\nname = \"floor\"\nart = \"pieces/floor.png\"\nlane = 0\n\n\
+        [[key]]\nrow = 120\nsrc = 0\nscale = 256\n\n\
+        [[key]]\nrow = 124\nsrc = 64\nscale = 1024\nshift = -32\n";
+
+    #[test]
+    fn a_line_layer_reads_and_writes_whole() {
+        let l = from_text(FLOOR).unwrap();
+        assert_eq!(to_text(&l).unwrap(), FLOOR);
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), &l).unwrap();
+        assert_eq!(read(d.path(), "floor").unwrap(), l);
+        assert_eq!(l.thing().lane, Some(0));
+    }
+
+    #[test]
+    fn the_lines_between_two_keys_are_theirs_in_proportion() {
+        let l = from_text(FLOOR).unwrap();
+        let lines = l.lines();
+        assert_eq!(
+            lines.iter().map(|x| x.row).collect::<Vec<_>>(),
+            [120, 121, 122, 123, 124]
+        );
+        assert_eq!(
+            lines.iter().map(|x| x.src).collect::<Vec<_>>(),
+            [0, 16, 32, 48, 64]
+        );
+        assert_eq!(
+            lines.iter().map(|x| x.scale).collect::<Vec<_>>(),
+            [256, 448, 640, 832, 1024]
+        );
+        assert_eq!(
+            lines.iter().map(|x| x.shift).collect::<Vec<_>>(),
+            [0, -8, -16, -24, -32]
+        );
+    }
+
+    #[test]
+    fn a_layer_with_one_key_or_keys_out_of_order_is_refused() {
+        let one = "name = \"f\"\nart = \"a.png\"\n[[key]]\nrow = 1\nsrc = 0\nscale = 1024\n";
+        assert!(from_text(one).unwrap_err().contains("top and its bottom"));
+        let up = format!("{one}[[key]]\nrow = 0\nsrc = 0\nscale = 1024\n");
+        assert!(from_text(&up).unwrap_err().contains("not below"));
+        let thin = format!("{one}[[key]]\nrow = 2\nsrc = 0\nscale = 0\n");
+        assert!(from_text(&thin).unwrap_err().contains("no width"));
+    }
+}

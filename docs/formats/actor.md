@@ -1,4 +1,4 @@
-# Actor records (`gp-actor 1`)
+# Actor records (`gp-actor 1` and `gp-actor 2`)
 
 An actor is anything a theme draws from the board's sprites and gives pictures to: a guest, the server, a mug, a tap (GitHub issue 169). Its record is `GAME/themes/NAME-src/actors/ACTOR.toml`. The code is `crates/gp-theme-records/src/actor.rs`; the commands are `gp theme actor import`, `lines` and `check` (`crates/gp-theme-cli/src/theme_actor.rs`).
 
@@ -24,3 +24,15 @@ An actor's behaviours are records of their own, `THEME-src/behaviours/NAME.toml`
 `gp theme actor skin GAME THEME --actor ACTOR` draws a recolour: for each `pic` line of art.txt drawing a sprite of the actor it is `like`, whose name less its bank is one of its own sprites with no `pic` line of its own, it makes that picture recoloured into `theme/art/skins/ACTOR/` and the same line for its own sprite (`actor::skins`). A pixel within 96 (the sum of its channels' differences) of a pair's first colour takes the nearest pair's, each channel scaled by the second over the first, so a shaded colour keeps its steps; any other pixel stays (`actor::recolour_pixel`). The lines go on the actor's record as one chunk, written again on each run, and `gp theme build GAME THEME --write` puts them in art.txt. A sprite with its own poses keeps them: where the person refused the recolour, the actor's own pictures are drawn. No paid call; without `--write` it lists the lines.
 
 `gp theme pose make --actor ACTOR` makes the actor's poses: its identity is the character, and a cell whose picture draws a sprite that is not the actor's is a problem, so a pose made for one actor can't land in another's bank.
+
+## Version 2: the actor in the game's terms
+
+A version 2 actor says what it is in the game, and names nothing of the board's ([format-v1.md](format-v1.md); GitHub issue 296).
+
+| Field | What it holds |
+|---|---|
+| `body` | The game's body it is, by the name the game's data layer gives it |
+| `[place]` | How its place is read: `lane`, `distance` and `height`, each a whole number or the name of a field of the body (`x`). Its screen place stays the body's own |
+| `[[pose]]` | Its poses: `name` (the data layer's name for the pose), `art` (the theme's picture), `size`, `at` and an optional `transform` |
+
+A record is written as version 2 once it holds one of these, and as version 1 until then. `gp theme actor check` refuses a version 2 actor that has `sprites`, `shares`, a figure's `anchors`, an input's `build` or `builds`, or an `[[art]]`, `[[made_from]]` or `[[frame_checks]]` block: those name the board's sprites, tiles and pixel tests, which belong in the data layer.

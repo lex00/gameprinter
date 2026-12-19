@@ -1,0 +1,24 @@
+format = "gp-data 1"
+set = "second"
+
+[[body]]
+name = "player"
+
+[[body.pose]]
+name = "stand"
+builds = ["sprite-hero-04", "sprite-hero-05"]
+
+[[body.pose]]
+name = "dying"
+builds = ["sprite-hero-11"]
+
+[[body]]
+name = "slug"
+
+[[body.pose]]
+name = "crawl"
+builds = ["sprite-foe-20"]
+
+[[body.pose]]
+name = "flat"
+builds = ["sprite-foe-21"]

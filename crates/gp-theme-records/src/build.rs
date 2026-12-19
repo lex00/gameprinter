@@ -95,6 +95,11 @@ pub struct Plan {
     pub made_from: Vec<Chunk>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frame_checks: Vec<Chunk>,
+    /// The set of the game's data layer the theme is built on
+    /// (`GAME/data/SET.toml`, crate::data): the board's pictures of each
+    /// pose of its version 2 actors (GitHub issue 296). Empty: none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub data: String,
 }
 
 impl Plan {
@@ -170,6 +175,9 @@ pub struct Records<'a> {
     pub actors: &'a [Actor],
     pub rooms: &'a [Room],
     pub behaviours: &'a [Behaviour],
+    /// The game's data layer the plan names, for the version 2 actors'
+    /// `pic` lines (the plan's `poses NAME` entries).
+    pub data: Option<&'a crate::data::Data>,
 }
 
 const THEME: &str = "theme";
@@ -273,8 +281,46 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
     let mut last_figure: Option<usize> = None;
     let mut placed_b: BTreeSet<&str> = BTreeSet::new();
     let mut last_behaviour: Option<usize> = None;
+    let mut placed_p: BTreeSet<&str> = BTreeSet::new();
+    let mut last_poses: Option<usize> = None;
+    // A version 2 actor's `pic` lines, from the game's data layer.
+    let poses = |a: &Actor, problems: &mut Vec<String>| -> Vec<String> {
+        let Some(d) = r.data else {
+            problems.push(format!(
+                "actor {}: it has poses, and the theme's build plan names no data layer (`data` in [build])",
+                a.name
+            ));
+            return Vec::new();
+        };
+        let (lines, bad) = crate::data::pic_lines(std::slice::from_ref(a), d);
+        problems.extend(bad);
+        lines
+    };
     for (i, e) in order.iter().enumerate() {
         let e = e.trim();
+        if let Some(name) = e.strip_prefix("poses ") {
+            match r
+                .actors
+                .iter()
+                .find(|a| a.name == name && !a.poses.is_empty())
+            {
+                Some(a) if s == Stream::Art => {
+                    if !placed_p.insert(a.name.as_str()) {
+                        problems.push(format!(
+                            "entry {}: the poses of {name} are placed twice",
+                            i + 1
+                        ));
+                    }
+                    segments.push(poses(a, &mut problems));
+                    last_poses = Some(i);
+                }
+                _ => {
+                    problems.push(format!("entry {}: no actor {name} with poses", i + 1));
+                    segments.push(Vec::new());
+                }
+            }
+            continue;
+        }
         if let Some(name) = e.strip_prefix("behaviour ") {
             match r.behaviours.iter().find(|b| b.name == name) {
                 Some(b) if s == Stream::Art => {
@@ -349,6 +395,19 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
         }
     }
     if s == Stream::Art {
+        for a in r.actors {
+            if a.poses.is_empty() || placed_p.contains(a.name.as_str()) {
+                continue;
+            }
+            let lines = poses(a, &mut problems);
+            match last_poses {
+                Some(i) => after.entry(i).or_default().extend(lines),
+                None => tail.extend(lines),
+            }
+        }
+        if !problems.is_empty() {
+            return Err(problems);
+        }
         for a in r.actors {
             for f in &a.figures {
                 if placed.contains(f.name.as_str()) {
@@ -884,6 +943,61 @@ mod tests {
     use super::*;
     use crate::actor::Figure;
 
+    /// GitHub issue 296: a version 2 actor's `pic` lines are made from
+    /// the game's data layer, where the plan's `poses NAME` entry puts
+    /// them, or last; with no data layer the build names the actor.
+    #[test]
+    fn a_version_2_actor_s_pic_lines_come_from_the_data_layer() {
+        let hopper = crate::actor::from_text(
+            "format = \"gp-actor 2\"\nname = \"hopper\"\nbody = \"player\"\n\n\
+             [[pose]]\nname = \"stand\"\nart = \"art/hopper.png\"\nsize = [16, 16]\n",
+        )
+        .unwrap();
+        let data = crate::data::from_text(
+            "set = \"first\"\n[[body]]\nname = \"player\"\n[[body.pose]]\nname = \"stand\"\n\
+             builds = [\"frame-1-0.png\"]\n",
+        )
+        .unwrap();
+        let mut plan = Plan {
+            art_order: "theme\nposes hopper\ntheme\n".into(),
+            art: vec![
+                Chunk {
+                    lines: "scale 4".into(),
+                },
+                Chunk {
+                    lines: "# the end".into(),
+                },
+            ],
+            data: "first".into(),
+            ..Plan::default()
+        };
+        let actors = [hopper];
+        let made = |plan: &Plan, data: Option<&crate::data::Data>| {
+            assemble(
+                Stream::Art,
+                &Records {
+                    plan,
+                    actors: &actors,
+                    rooms: &[],
+                    behaviours: &[],
+                    data,
+                },
+            )
+        };
+        assert_eq!(
+            made(&plan, Some(&data)).unwrap().unwrap(),
+            "scale 4\npic frame-1-0.png art/hopper.png 16 16 0 0\n# the end\n"
+        );
+        let e = made(&plan, None).unwrap_err();
+        assert!(e[0].contains("names no data layer"), "{e:?}");
+        // With no entry of its own, the lines come last.
+        plan.art_order = "theme\ntheme\n".into();
+        assert_eq!(
+            made(&plan, Some(&data)).unwrap().unwrap(),
+            "scale 4\n# the end\npic frame-1-0.png art/hopper.png 16 16 0 0\n"
+        );
+    }
+
     fn actors() -> Vec<Actor> {
         vec![
             Actor {
@@ -935,6 +1049,7 @@ stage_piece door pieces/door.png 64 64
                 actors: a,
                 rooms: r,
                 behaviours: &[],
+                data: None,
             },
         )
         .unwrap()
@@ -1173,6 +1288,7 @@ fit model nothing-known
             actors: &a,
             rooms: &rooms,
             behaviours: &[],
+            data: None,
         };
         assert_eq!(assemble(Stream::Art, &r), Ok(None));
     }
@@ -1193,6 +1309,7 @@ fit model nothing-known
                 actors: &[],
                 rooms: &[],
                 behaviours: &[],
+                data: None,
             },
         )
         .unwrap_err();
@@ -1273,6 +1390,7 @@ fit model nothing-known
                 actors: &a,
                 rooms: &rooms,
                 behaviours: &bs,
+                data: None,
             },
         )
         .unwrap()
@@ -1288,6 +1406,7 @@ fit model nothing-known
                 actors: &a,
                 rooms: &rooms,
                 behaviours: &moved,
+                data: None,
             },
         )
         .unwrap()

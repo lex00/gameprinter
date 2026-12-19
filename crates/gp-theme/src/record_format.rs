@@ -55,11 +55,22 @@ pub enum Kind {
     /// `THEME-src/verdicts.jsonl` (and a game's `verdicts.jsonl`, its
     /// locked looks'; GitHub issue 209).
     Verdict,
+    /// A view's record, `THEME-src/views/NAME.toml`: how a place in the
+    /// game's terms becomes a place on the screen (GitHub issue 296).
+    View,
+    /// A per-line layer's record, `THEME-src/line-layers/NAME.toml`: a
+    /// picture drawn line by line, each with its own source row, scale and
+    /// shift (GitHub issue 296).
+    LineLayer,
+    /// A game's data layer for one set of its ROMs, `GAME/data/SET.toml`:
+    /// the board's names for each body and room, which no actor or room
+    /// record holds (GitHub issue 296).
+    Data,
 }
 
 impl Kind {
     /// Every kind.
-    pub const ALL: [Kind; 13] = [
+    pub const ALL: [Kind; 16] = [
         Kind::Pose,
         Kind::PoseCandidate,
         Kind::Element,
@@ -73,6 +84,9 @@ impl Kind {
         Kind::Theme,
         Kind::Sound,
         Kind::Verdict,
+        Kind::View,
+        Kind::LineLayer,
+        Kind::Data,
     ];
 
     /// The kind's name, the format line's first word.
@@ -91,6 +105,9 @@ impl Kind {
             Kind::Theme => "gp-theme",
             Kind::Sound => "gp-sound",
             Kind::Verdict => "gp-verdict",
+            Kind::View => "gp-view",
+            Kind::LineLayer => "gp-line-layer",
+            Kind::Data => "gp-data",
         }
     }
 
@@ -98,9 +115,12 @@ impl Kind {
     /// pose's and an element's record is the one picture record
     /// (gp-theme-records' `picture`; GitHub issue 206), the same type for
     /// both; `gp theme migrate` rewrites a version 1 record to it.
+    /// Version 2 of an actor's and a room's record is the one in the
+    /// game's terms (GitHub issue 296): gp-theme-records writes a record
+    /// at version 1 until it holds something only version 2 has.
     pub fn current(self) -> u32 {
         match self {
-            Kind::Pose | Kind::Element => 2,
+            Kind::Pose | Kind::Element | Kind::Actor | Kind::Room => 2,
             _ => 1,
         }
     }
@@ -306,6 +326,9 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
         "behaviours" if record => Some(Kind::Behaviour),
         "rooms" if record => Some(Kind::Room),
         "sounds" if record => Some(Kind::Sound),
+        "views" if record => Some(Kind::View),
+        "line-layers" if record => Some(Kind::LineLayer),
+        "data" if record => Some(Kind::Data),
         p if name == "theme.toml" && p.ends_with("-src") => Some(Kind::Theme),
         p if name == "verdicts.jsonl" && p.ends_with("-src") => Some(Kind::Verdict),
         _ => None,

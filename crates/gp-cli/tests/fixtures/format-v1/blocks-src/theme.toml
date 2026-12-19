@@ -1,0 +1,15 @@
+format = "gp-theme 1"
+
+[build]
+art_order = """
+theme
+poses hopper
+poses slug
+"""
+data = "mosshop"
+
+[[build.art]]
+lines = """
+gp-art 1
+scale 6
+limit off"""

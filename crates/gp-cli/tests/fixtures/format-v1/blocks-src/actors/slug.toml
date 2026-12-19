@@ -1,0 +1,18 @@
+format = "gp-actor 2"
+name = "slug"
+body = "slug"
+
+[place]
+lane = 0
+distance = "x"
+height = "y"
+
+[[pose]]
+name = "crawl"
+art = "art/slug-crawl.png"
+size = [16, 16]
+
+[[pose]]
+name = "flat"
+art = "art/slug-flat.png"
+size = [16, 16]

@@ -1,0 +1,9 @@
+format = "gp-view 1"
+name = "flat"
+kind = "flat"
+
+[[lane]]
+lane = 0
+origin = [0, 0]
+along = [1, 0]
+up = [0, 1]

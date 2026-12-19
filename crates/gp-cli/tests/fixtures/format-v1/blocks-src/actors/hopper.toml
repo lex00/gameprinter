@@ -1,0 +1,19 @@
+format = "gp-actor 2"
+name = "hopper"
+identity = "hopper"
+body = "player"
+
+[place]
+lane = 0
+distance = "x"
+height = "y"
+
+[[pose]]
+name = "stand"
+art = "art/hopper-stand.png"
+size = [16, 16]
+
+[[pose]]
+name = "dying"
+art = "art/hopper-dying.png"
+size = [16, 16]

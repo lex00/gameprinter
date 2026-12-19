@@ -357,6 +357,11 @@ pub fn run(cmd: &ActorCmd, _paths: &gp_evidence::Paths) -> Result<Outcome> {
             let mut problems = bad;
             problems.extend(actor::problems(&actors));
             problems.extend(actor::anchor_problems(&raw, &p.src));
+            // A version 2 actor or room names nothing of the board's: the
+            // game's data layer does (GitHub issue 296).
+            let (rooms, bad_rooms) = gp_theme_records::room::read_all(&p.src);
+            problems.extend(bad_rooms);
+            problems.extend(gp_theme_records::data::board_names(&raw, &rooms));
             // The figures in the order art.txt gives them: the plan's.
             let plan = gp_theme_records::theme::read(&p.src)
                 .map(|t| t.build)
@@ -595,6 +600,49 @@ mod tests {
         actors_in(d.path());
         let o = check(d.path());
         assert_eq!((o.exit, o.text.as_str()), (0, "2 actors, no problem"));
+    }
+
+    /// GitHub issue 296: a version 2 actor that names a sprite of the
+    /// board's is refused, and so is a version 2 room that keeps copied
+    /// lines; the same actor without the name passes.
+    #[test]
+    fn actor_check_refuses_a_version_2_record_that_names_the_board() {
+        let d = tempfile::tempdir().unwrap();
+        let src = actors_in(d.path());
+        let hopper = "format = \"gp-actor 2\"\nname = \"hopper\"\nbody = \"player\"\n\n\
+            [place]\nlane = 0\ndistance = \"x\"\n\n\
+            [[pose]]\nname = \"stand\"\nart = \"art/hopper.png\"\nsize = [16, 16]\n";
+        let file = actor::path(&src, "hopper");
+        std::fs::write(&file, hopper).unwrap();
+        let o = check(d.path());
+        assert_eq!((o.exit, o.text.as_str()), (0, "3 actors, no problem"));
+        std::fs::write(
+            &file,
+            hopper.replace("body = ", "sprites = [\"sprite-hero-04@0\"]\nbody = "),
+        )
+        .unwrap();
+        let o = check(d.path());
+        assert_eq!(o.exit, 1, "{}", o.text);
+        assert!(
+            o.text
+                .contains("actor hopper: `sprites` names the board's sprite sprite-hero-04@0"),
+            "{}",
+            o.text
+        );
+        std::fs::write(&file, hopper).unwrap();
+        std::fs::create_dir_all(gp_theme_records::room::dir(&src)).unwrap();
+        std::fs::write(
+            gp_theme_records::room::dir(&src).join("start.toml"),
+            "format = \"gp-room 2\"\nname = \"start\"\n\n[[art]]\nlines = \"#+ room_mask 3 4\"\n",
+        )
+        .unwrap();
+        let o = check(d.path());
+        assert_eq!(o.exit, 1, "{}", o.text);
+        assert!(
+            o.text.contains("room start: 1 `[[art]]` block(s)"),
+            "{}",
+            o.text
+        );
     }
 
     /// GitHub issue 276: a figure anchored on another actor's sprite is

@@ -177,6 +177,29 @@ pub fn leaves(spec: &Spec, w: &World) -> Vec<(Vec<Step>, Value)> {
     out
 }
 
+/// One field of a body as a whole number, by the name the state gives it
+/// (`x`, `y`, `hp`): a fixed-point value in whole pixels (rounded down), a
+/// flag as 0 or 1. None for a body or a field that is not there, and for
+/// a field of words. A theme's place reads its lane, distance and height
+/// through this (GitHub issue 296).
+pub fn body_field(spec: &Spec, w: &World, body: usize, field: &str) -> Option<i64> {
+    let b = w.bodies.get(body)?;
+    let kind = spec.kinds.get(b.kind)?;
+    let origin = spec.levels.get(w.level)?.origin;
+    let mut found = None;
+    body_leaves(kind, body, b, origin, &mut |name, item, value| {
+        if name == field && item.is_none() && found.is_none() {
+            found = match value {
+                Value::Fixed(raw) => Some(Fx::from_raw(raw).floor()),
+                Value::Int(n) => Some(n),
+                Value::Flag(f) => Some(i64::from(f)),
+                _ => None,
+            };
+        }
+    });
+    found
+}
+
 /// The leaves before the entities: the frame, level, generator and input.
 fn head_leaves(spec: &Spec, w: &World, out: &mut Vec<(Vec<Step>, Value)>) {
     let key = |k: &str| Step::Key(k.to_owned());

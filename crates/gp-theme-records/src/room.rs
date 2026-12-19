@@ -58,6 +58,95 @@ pub struct Room {
     /// Its lines of the frame checks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frame_checks: Vec<Chunk>,
+    /// Version 2 (GitHub issue 296): its pieces, each a picture with a
+    /// place of its own. An actor is in front of a piece or behind it by
+    /// their places (crate::place::order), not by a depth typed on either.
+    #[serde(default, rename = "piece", skip_serializing_if = "Vec::is_empty")]
+    pub pieces: Vec<Piece>,
+    /// Whether the record was read as version 2 ([`Room::version`]).
+    #[serde(skip)]
+    pub v2: bool,
+}
+
+/// A piece of a version 2 room: one picture, where it is drawn and where
+/// it stands in the game's terms.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Piece {
+    pub name: String,
+    /// The theme's picture file.
+    pub art: String,
+    /// Its size in game pixels.
+    pub size: [i64; 2],
+    /// Where its top left is on the room, in game pixels.
+    pub at: [i64; 2],
+    /// The lane it stands on. Left out: behind every lane (a back wall).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<i64>,
+    /// How far along the lane it stands.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub distance: i64,
+    /// Whether an actor at its very place is behind it. Left out: in
+    /// front of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub over_actors: bool,
+    /// A transform on the draw. Left out: the identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<crate::place::Transform>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+impl Piece {
+    /// The piece as [`crate::place::order`] sorts it.
+    pub fn thing(&self) -> crate::place::Thing {
+        crate::place::Thing {
+            name: self.name.clone(),
+            piece: true,
+            lane: self.lane,
+            distance: self.distance,
+            over_actors: self.over_actors,
+        }
+    }
+}
+
+impl Room {
+    /// The version its record is written as: 2 when it was read as 2 or
+    /// holds a piece, else 1.
+    pub fn version(&self) -> u32 {
+        if self.v2 || !self.pieces.is_empty() {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// What a version 2 record holds that only the game's data layer may:
+    /// the copied lines, which place pieces by the board's tiles and
+    /// pixels. Empty for a version 1 record.
+    pub fn board_names(&self) -> Vec<String> {
+        if self.version() < 2 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (what, chunks) in [
+            ("art", &self.art),
+            ("made_from", &self.made_from),
+            ("frame_checks", &self.frame_checks),
+        ] {
+            if !chunks.is_empty() {
+                out.push(format!(
+                    "room {}: {} `[[{what}]]` block(s) of copied lines, which name the board's sprites, tiles and pixel tests",
+                    self.name,
+                    chunks.len()
+                ));
+            }
+        }
+        out
+    }
 }
 
 /// A plane of a room: a depth the pieces on it are drawn at.
@@ -89,12 +178,17 @@ pub fn name_ok(name: &str) -> bool {
 
 /// A room's record from its text.
 pub fn from_text(text: &str) -> Result<Room, String> {
-    record_format::read_toml(Kind::Room, text)
+    let (n, t) = record_format::toml_table(Kind::Room, text)?;
+    let mut r: Room = t
+        .try_into()
+        .map_err(|e: toml::de::Error| e.to_string().trim_end().to_owned())?;
+    r.v2 = n >= 2;
+    Ok(r)
 }
 
 /// A room's record as its file's text.
 pub fn to_text(r: &Room) -> Result<String, String> {
-    record_format::toml_text(Kind::Room, r)
+    record_format::toml_text_of(Kind::Room, r.version(), r)
 }
 
 /// Every room of the theme whose source folder is `src`, by name, and a

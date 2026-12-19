@@ -1515,6 +1515,7 @@ dependencies = [
  "gp-present",
  "gp-runtime",
  "gp-sim",
+ "gp-theme-records",
  "schemars",
  "serde",
  "serde_json",

@@ -776,6 +776,63 @@ end = 192
         assert!(high.goal_path.is_none(), "{:?}", high.stands);
     }
 
+    /// GitHub issue 296: the flat view gives Moss Hop's screen places
+    /// frame for frame. Each body's place in the game's terms (its lane,
+    /// its distance and its height, as the test theme's actors read them
+    /// from the body) goes through the view to the very pixel the body is
+    /// at today, on every frame of a run to the goal, jumps and all.
+    #[test]
+    fn the_flat_view_gives_moss_hop_s_screen_places_frame_for_frame() {
+        use gp_theme_records::{actor, place};
+        let view = place::from_text(include_str!(concat!(
+            "../../gp-cli/tests/fixtures/format-v1/blocks-src",
+            "/views/flat.toml"
+        )))
+        .unwrap();
+        assert_eq!(view.kind, place::FLAT);
+        let actors = [
+            actor::from_text(include_str!(concat!(
+                "../../gp-cli/tests/fixtures/format-v1/blocks-src",
+                "/actors/hopper.toml"
+            )))
+            .unwrap(),
+            actor::from_text(include_str!(concat!(
+                "../../gp-cli/tests/fixtures/format-v1/blocks-src",
+                "/actors/slug.toml"
+            )))
+            .unwrap(),
+        ];
+        let spec = spec(level(3, &[]));
+        let p = playthrough(&spec, 0, &NativeSim(&Exts::new()))
+            .unwrap()
+            .expect("a run");
+        let mut w = World::power_on(&spec);
+        let (mut frames, mut places, mut jumped) = (0, 0, false);
+        for &b in &p.buttons {
+            step_with_ext(&spec, &mut w, b, &Exts::new());
+            frames += 1;
+            for (i, body) in w.bodies.iter().enumerate() {
+                let kind = &spec.kinds[body.kind].name;
+                let Some(a) = actors.iter().find(|a| a.body.as_deref() == Some(kind)) else {
+                    continue;
+                };
+                let field = |f: &str| crate::state::body_field(&spec, &w, i, f);
+                let at = a.place.as_ref().unwrap().at(&field).unwrap();
+                assert_eq!(
+                    view.screen(at).unwrap(),
+                    [body.x.floor(), body.y.floor()],
+                    "frame {frames}, body {i} ({kind})"
+                );
+                jumped |= kind == "player" && !body.on_ground;
+                places += 1;
+            }
+        }
+        assert!(
+            frames > 100 && places > frames && jumped,
+            "{frames} {places} {jumped}"
+        );
+    }
+
     /// The search plays the level with its slugs in it, and its buttons
     /// replay to the goal from power-on in the same simulation.
     #[test]

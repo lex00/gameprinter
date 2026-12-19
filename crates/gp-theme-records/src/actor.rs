@@ -93,6 +93,110 @@ pub struct Actor {
     /// Its lines of the frame checks the fit ran on its pictures.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frame_checks: Vec<crate::build::Chunk>,
+    /// Version 2 (GitHub issue 296): the game's body it is, by the name
+    /// the game's data layer gives it (crate::data). The record names no
+    /// sprite of the board: the data layer does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// Version 2: how its place in the game's terms is read (a lane, a
+    /// distance along it, a height over it). Its screen place stays the
+    /// body's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<crate::place::Place>,
+    /// Version 2: its poses, each the picture it shows in that pose.
+    #[serde(default, rename = "pose", skip_serializing_if = "Vec::is_empty")]
+    pub poses: Vec<Shown>,
+    /// Whether the record was read as version 2. A record is written as
+    /// version 2 when this is set or it holds a version 2 field
+    /// ([`Actor::version`]).
+    #[serde(skip)]
+    pub v2: bool,
+}
+
+/// A pose of a version 2 actor: the picture drawn for it, by the pose's
+/// name in the game's data layer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shown {
+    /// The pose's name, the data layer's too (`stand`, `walk-1`).
+    pub name: String,
+    /// The theme's picture file.
+    pub art: String,
+    /// Its size in game pixels.
+    pub size: [i64; 2],
+    /// Where its top left is from the body's, in game pixels.
+    #[serde(default, skip_serializing_if = "is_origin")]
+    pub at: [i64; 2],
+    /// A transform on the draw. Left out: the identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<crate::place::Transform>,
+}
+
+fn is_origin(v: &[i64; 2]) -> bool {
+    *v == [0, 0]
+}
+
+impl Actor {
+    /// The version its record is written as: 2 when it was read as 2 or
+    /// holds a body, a place or a pose, else 1, so a record from before
+    /// the format reads and writes as it did.
+    pub fn version(&self) -> u32 {
+        if self.v2 || self.body.is_some() || self.place.is_some() || !self.poses.is_empty() {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// What a version 2 record holds that only the game's data layer may:
+    /// a name of the board's (a sprite code, a tile code) or a pixel test.
+    /// Empty for a version 1 record, which is held to nothing here.
+    pub fn board_names(&self) -> Vec<String> {
+        if self.version() < 2 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let n = &self.name;
+        for s in &self.sprites {
+            out.push(format!("actor {n}: `sprites` names the board's sprite {s}"));
+        }
+        for s in &self.shares {
+            out.push(format!("actor {n}: `shares` names the board's sprite {s}"));
+        }
+        for f in &self.figures {
+            for a in &f.anchors {
+                out.push(format!(
+                    "actor {n}: figure {} is anchored on the board's sprite {a}",
+                    f.name
+                ));
+            }
+            for i in &f.inputs {
+                for b in i
+                    .builds
+                    .iter()
+                    .chain(Some(&i.build).filter(|b| !b.is_empty()))
+                {
+                    out.push(format!(
+                        "actor {n}: figure {}'s input {} looks for the board's sprite {b}",
+                        f.name, i.name
+                    ));
+                }
+            }
+        }
+        for (what, chunks) in [
+            ("art", &self.art),
+            ("made_from", &self.made_from),
+            ("frame_checks", &self.frame_checks),
+        ] {
+            if !chunks.is_empty() {
+                out.push(format!(
+                    "actor {n}: {} `[[{what}]]` block(s) of copied lines, which name the board's sprites, tiles and pixel tests",
+                    chunks.len()
+                ));
+            }
+        }
+        out
+    }
 }
 
 /// A sprite of an actor's own: drawn in place of its anchors (or as a part
@@ -214,12 +318,17 @@ pub fn name_ok(name: &str) -> bool {
 
 /// An actor's record from its text.
 pub fn from_text(text: &str) -> Result<Actor, String> {
-    record_format::read_toml(Kind::Actor, text)
+    let (n, t) = record_format::toml_table(Kind::Actor, text)?;
+    let mut a: Actor = t
+        .try_into()
+        .map_err(|e: toml::de::Error| e.to_string().trim_end().to_owned())?;
+    a.v2 = n >= 2;
+    Ok(a)
 }
 
 /// An actor's record as its file's text.
 pub fn to_text(a: &Actor) -> Result<String, String> {
-    record_format::toml_text(Kind::Actor, a)
+    record_format::toml_text_of(Kind::Actor, a.version(), a)
 }
 
 /// Every actor of the theme whose source folder is `src`, by name, and a

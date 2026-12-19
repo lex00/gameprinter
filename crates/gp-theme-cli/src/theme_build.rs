@@ -106,6 +106,10 @@ pub(crate) struct Loaded {
     /// The actors' behaviours (`THEME-src/behaviours`): their lines are
     /// made from them.
     pub behaviours: Vec<Behaviour>,
+    /// The game's data layer the build plan names (`data` in [build];
+    /// GitHub issue 296): `GAME/data/SET.toml`, the game's folder being
+    /// the one that holds `themes/`.
+    pub data: Option<gp_theme_records::data::Data>,
 }
 
 pub(crate) fn load(src: &Path) -> Result<Loaded> {
@@ -124,12 +128,22 @@ pub(crate) fn load(src: &Path) -> Result<Loaded> {
     if let Some(b) = bad.first() {
         bail!("{b}");
     }
+    let data = if settings.build.data.is_empty() {
+        None
+    } else {
+        let game = src
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| anyhow!("{}: not in a game's themes folder", src.display()))?;
+        Some(gp_theme_records::data::read(game, &settings.build.data).map_err(anyhow::Error::msg)?)
+    };
     Ok(Loaded {
         settings,
         actors,
         resolved,
         rooms,
         behaviours,
+        data,
     })
 }
 
@@ -144,6 +158,7 @@ impl Loaded {
                 actors: &self.actors,
                 rooms: &self.rooms,
                 behaviours: &self.behaviours,
+                data: self.data.as_ref(),
             },
         )
         .map_err(|p| {
@@ -287,6 +302,7 @@ pub(crate) fn take(f: &Folders, write: bool) -> Result<Taken> {
         resolved: Vec::new(),
         rooms,
         behaviours: l.behaviours.clone(),
+        data: l.data.clone(),
     };
     for ((s, text), (_, c)) in texts.iter().zip(&cuts) {
         let made = after.built(*s)?.unwrap_or_default();
