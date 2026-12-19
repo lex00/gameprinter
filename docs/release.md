@@ -13,6 +13,16 @@ The scripts don't refuse anyone. `just release`, `just release-on-main` (`script
 3. `just release` (or `just release 0.2.0`) runs from any checkout of gameprinter and never reads local main (GitHub issue 192). It fetches origin's main and makes a throwaway worktree of that commit, `$GP_HOME/work/release/tree`, builds gp there and runs the preflight (below) in it. When the preflight passes and origin's main is still the commit it checked, it dispatches the workflow from main and removes the worktree; a refusal removes it too, and dispatches nothing. A `tree` folder left there means another release runs or one was cut off, and the release refuses to start, naming it. Builds go to `$GP_HOME/work/release/target`, kept between releases. Run from `~/.gameprinter/work/release-main` it works as from any other checkout: that checkout is no longer where a release is made, and nothing lands there. `auto` takes the next version from the commits since the last release: gp's commits aren't conventional commits, so on 0.x that is the next patch. A minor or major release names its version.
 4. `just release` then waits for the run. Once the run passes it puts the released version on main (below) and publishes gp at the released commit: `just publish` in `$GP_HOME/work/release/published`, a worktree kept for the published build's files, checked out at the stamp commit on top of the released one (it carries the version) or, when origin's main has more on it by then, at the released commit itself. A failed run leaves main and the published gp alone. If the wait is cut short (Ctrl-C, a closed terminal), run `just release-on-main latest` once the run has passed, and `just publish` in a checkout at the released commit.
 
+### When the run fails before the cut
+
+A run that fails before its `cut` job has built, tagged and published nothing (0.1.23's `gate` job timed out reaching github.com). The failed run then counts as a failed check on the commit, so `just release VERSION` again is refused by the preflight's cut-plan ("is not green"). Don't cut again. Run the failed jobs again and finish by hand (GitHub issue 299):
+
+1. `gh run list --workflow release.yml --limit 1` names the run, and `gh run view RUN --log-failed` shows what failed.
+2. `gh run rerun RUN --failed`, then `gh run watch RUN --exit-status`.
+3. Once it passes: `just release-on-main VERSION`, then `just publish` in `$GP_HOME/work/release/published` at the released commit, as step 4 above does.
+
+A run that fails at or after the cut is another matter: look at what the release holds on GitHub before running anything again.
+
 ## The preflight
 
 `just release` first runs `gp tool preflight LABEL` (crates/gp-cli/src/tool_preflight.rs) in its throwaway worktree of origin's main, and stops when it refuses, before anything is dispatched, built for upload or pushed. It is there for three things the audit of 2026-12-01 found (GitHub issue 85). A release ships origin's main, since the workflow is dispatched from there, and on that day local main was 13 landings ahead of it; the worktree of a fresh fetch makes the checks run on the commit that ships (GitHub issue 192). The landings of that time left the slow tests out and never ran `just check-web`, so both first failed on GitHub, after the push. And the release's own refusals ran about 25 minutes in, after every build (below).
