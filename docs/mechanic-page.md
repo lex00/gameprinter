@@ -1391,8 +1391,13 @@ The page is exactly one window tall and never scrolls
   800px), the figure's box, and the candidates in one strip that scrolls
   sideways (`#pose-candidates`, 168px tall, 120px in a short window).
   Under it the bar (`#pose-bar`) stays: the models, COPY PROMPT,
-  GENERATE, APPROVE, UNLOCK with why APPROVE is off, and the status line
-  (`#pose-making`), where the anchor's question also stands.
+  GENERATE, APPROVE, UNLOCK with why APPROVE is off, SEND BACK with the
+  box for its words (`#pose-back-words`), and the status line
+  (`#pose-making`), where the anchor's question also stands. SEND BACK
+  posts the candidate shown and the words to the pending page's route
+  (`api/pending/sent-back`): a `sent_back` line in the run's
+  verdicts.jsonl, no call made. It is off with no words, and not shown on
+  an approved pose, which UNLOCK opens (its record's `approved = false`).
 - The right (`#pose-right`): the prompt (the box or the bands, each shut
   to one line, the layer editor under them) and the references.
 
@@ -1492,8 +1497,8 @@ Landing 4 of issue 115 (2026-12-02) changed these parts of the centre:
   picture was pruned stand behind one tile, N PRUNED
   (`#pose-pruned-open`), which opens their lines under the strip
   (`#pose-pruned`: round, model, credits, and that the words are kept).
-- An approved pose's bar. UNLOCK is first; GENERATE, APPROVE and why
-  APPROVE is off are not shown, since none takes a press until UNLOCK;
+- An approved pose's bar. UNLOCK is first; GENERATE, APPROVE, why
+  APPROVE is off and SEND BACK are not shown, since none takes a press until UNLOCK;
   the models are behind MODELS: NAME (`#pose-models-fold`), which opens
   them under the row. The bar is one row at 1280 wide.
 - The model ticked. When a pose opens, one model is ticked: its approved

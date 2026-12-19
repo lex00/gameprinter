@@ -1739,6 +1739,23 @@ async function poseReferences() {
   if (!same(lastBody(), { box: null }) || cleared !== null || (await figure()).fields.join("") !== "") fail(`CLEAR sent ${posts.at(-1).body}, the pose keeps ${JSON.stringify(cleared)} and the fields hold ${(await figure()).fields}`);
   ok(`a pose's figure box is set from its four fields (SET sent {"box":[8,4,16,12]}), drawn on the original at ${boxed.rect.join(",")}, and cleared (CLEAR sent {"box":null}); SET with a field empty sent nothing`);
 
+  // SEND BACK (GitHub issue 276): off until there are words for why; with
+  // them, the candidate shown goes back as a sent_back line in the run's
+  // verdicts.jsonl, through the pending page's route, and no call is made.
+  const verdicts = () => existsSync(join(run, "verdicts.jsonl")) ? readFileSync(join(run, "verdicts.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+  const backBefore = verdicts().length;
+  const backOff = await page.evaluate(() => ({ off: document.querySelector("#pose-send-back").disabled, title: document.querySelector("#pose-send-back").title, shown: document.querySelector("#pose-send-back").getBoundingClientRect().height > 0 }));
+  if (!backOff.shown || !backOff.off || !backOff.title.includes("say what is wrong")) fail(`SEND BACK with no words: ${JSON.stringify(backOff)}`);
+  const backWords = "the bar on the left is too thick";
+  await page.fill("#pose-back-words", backWords);
+  if (await page.isDisabled("#pose-send-back")) fail("SEND BACK is still off with words in its box");
+  await page.click("#pose-send-back");
+  const back = await until("the send-back in verdicts.jsonl", () => verdicts().slice(backBefore).find((v) => v.kind === "sent_back"));
+  if (back.cell !== "R02" || back.words !== backWords || back.by !== "page" || back.pictures?.length !== 1 || back.pictures[0].sha256 !== sha(lopsided) || back.pictures[0].round !== 1 || verdicts().length !== backBefore + 1) fail(`SEND BACK wrote ${JSON.stringify(verdicts().slice(backBefore))}`);
+  const backSaid = await until("SENT BACK on the bar", async () => { const t = await text(page, "#pose-making"); return t.startsWith("SENT BACK") && t; });
+  if ((await page.inputValue("#pose-back-words")) !== "" || !(await page.isDisabled("#pose-send-back"))) fail("SEND BACK left its words in the box or stayed on");
+  ok(`SEND BACK is off with no words; with "${backWords}" it wrote a sent_back line for R02's candidate (round 1) in the run's verdicts.jsonl, by "page", and the bar says "${backSaid.slice(0, 40)}..."`);
+
   // An approved pose's controls are disabled.
   await page.click('#pose-list li button:has-text("ALL SPRITES")');
   await openPose("R01");
@@ -1814,9 +1831,18 @@ async function poseReferences() {
   await until("R01 as a look anchor", () => page.isVisible("#pose-anchor"));
   const ownLocked = await page.evaluate(() => { const c = document.querySelector("#pose-own-on"); return c ? { on: c.checked, off: c.disabled, label: c.parentElement.textContent.trim() } : null; });
   if (!ownLocked || ownLocked.on || !ownLocked.off || !ownLocked.label.startsWith("@own")) fail(`an approved look anchor's @own control: ${JSON.stringify(ownLocked)}`);
+  const r01 = join(run, "poses", "R01.toml");
+  if (!/^approved = true$/m.test(readFileSync(r01, "utf8"))) fail(`R01's record isn't approved before UNLOCK: ${readFileSync(r01, "utf8")}`);
   await page.click("#pose-unlock");
   await until("R01 open again", () => page.evaluate(() => { const c = document.querySelector("#pose-own-on"); return !!c && !c.disabled; }));
   if (await page.isVisible("#pose-recipe")) fail("an unlocked pose still shows a recipe line");
+  // UNLOCK's verdict on disk (GitHub issue 276): the record's approval
+  // off (no `approved = true`, no `[approved]` table), its picked picture
+  // kept; and SEND BACK shows on the pose opened again.
+  const unlocked = readFileSync(r01, "utf8");
+  if (/^approved = true$/m.test(unlocked) || /^\[approved\]$/m.test(unlocked) || !unlocked.includes(sha(even))) fail(`UNLOCK left R01's record as ${unlocked}`);
+  if (!(await page.isVisible("#pose-send-back"))) fail("SEND BACK isn't shown on a pose UNLOCK opened");
+  ok(`UNLOCK took the approval off R01's record on disk (${r01.slice(run.length + 1)}), its picked picture kept, and the bar shows SEND BACK again`);
   await page.check("#pose-own-on");
   await until("@own among the references", async () => (await tags()).includes("own"));
   if (!/\/R01\/refs(\?|$)/.test(posts.at(-1).url) || !same(lastBody(), { own: true })) fail(`turning @own on sent ${posts.at(-1).url} ${posts.at(-1).body}`);

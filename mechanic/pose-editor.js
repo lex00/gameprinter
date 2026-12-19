@@ -954,8 +954,26 @@ function render(v) {
     w.textContent = why;
     u.after(w);
   }
+  backable();
   // NUDGE, UPLOAD, EDIT IN and MARK (pose-hand.js) follow the pick.
   hand.render();
+}
+
+/** The candidate SEND BACK and APPROVE take: the picked one, else the last
+ *  with a picture. */
+function chosen() {
+  return picked ?? withPicture(shown).at(-1)?.sha256 ?? null;
+}
+
+/** SEND BACK takes a press with a candidate to send and words for why, on
+ *  a pose not approved. */
+function backable() {
+  const b = $("pose-send-back");
+  const why = !open || !shown ? "no pose open" : shown.approved ? "UNLOCK first" : !chosen() ? "no candidate yet" : !$("pose-back-words").value.trim() ? "say what is wrong in the box beside it first" : "";
+  b.disabled = !!why;
+  b.title = why
+    ? `SEND BACK can't be pressed: ${why}`
+    : "Sends the picked candidate back with your words: kept as your verdict in the run's verdicts.jsonl, for your agent to read. No call is made";
 }
 
 // The figure box the server last gave for the pose shown: the four fields
@@ -1506,8 +1524,28 @@ $("pose-fb-clear").addEventListener("click", () => void sendFigureBox(null));
 $("pose-approve").addEventListener("click", async () => {
   if (!open) return;
   $("pose-making").textContent = "APPROVING: fitting it into the theme...";
-  const v = await post("approve", { sha256: picked ?? withPicture(shown).at(-1)?.sha256, by: "editor" });
+  const v = await post("approve", { sha256: chosen(), by: "editor" });
   if (v) { render(v); void list(); }
+});
+// SEND BACK: the pending page's send-back route (mechanic/pending.rs), on
+// the candidate shown with the words in its box. It approves nothing and
+// makes no call. Keys typed in the box are its own, not the game's.
+for (const k of ["keydown", "keyup", "keypress"]) {
+  $("pose-back-words").addEventListener(k, (ev) => ev.stopPropagation());
+}
+$("pose-back-words").addEventListener("input", backable);
+$("pose-send-back").addEventListener("click", async () => {
+  const cell = open, sha = chosen(), words = $("pose-back-words").value.trim();
+  if (!cell || !sha || !words || shown?.approved) return;
+  const r = await fetch(`api/pending/sent-back?look=${encodeURIComponent(theme())}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cell, sha256s: [sha], words }),
+  });
+  const v = await r.json().catch(() => ({}));
+  if (!r.ok) { $("pose-making").textContent = v.error ?? `SEND BACK: ${r.status}`; return; }
+  if (open !== cell) return;
+  $("pose-back-words").value = "";
+  backable();
+  $("pose-making").textContent = `SENT BACK round ${v.verdict?.pictures?.[0]?.round ?? "?"}: "${words}". Your agent reads it with gp theme pending`;
 });
 
 // Prompts in layers (pose-layers.js): the bands of a layered pose, the

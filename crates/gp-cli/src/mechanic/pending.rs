@@ -22,7 +22,8 @@
 //! the elements panel's own (`api/elements/ID/approve`, each element's
 //! `approve`) the same way. The page has no SEND BACK (the owner's 2026-12-08 word: one
 //! control is enough); the route takes one all the same, for a page or a
-//! tool that sends it. KEEP APPROVED, on a pose or an element approved
+//! tool that sends it: the pose workspace's SEND BACK sends the candidate
+//! it shows with the words in its box (GitHub issue 276). KEEP APPROVED, on a pose or an element approved
 //! with rounds made since that nobody judged, posts to
 //! `api/pending/keep-approved`.
 

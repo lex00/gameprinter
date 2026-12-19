@@ -522,6 +522,10 @@ body:not(.pose-open) #pose-list .rail-element { width: 260px; }
    group at the work size, the nudge row and the mark view under the stage. */
 #pose-hand { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 #pose-bar.locked #pose-hand { display: none; }
+/* SEND BACK and its words: not on an approved pose, which UNLOCK opens. */
+#pose-back { display: inline-flex; align-items: center; gap: 4px; }
+#pose-back-words { width: 22ch; }
+#pose-bar.locked #pose-back { display: none; }
 #pose-nudge, #pose-mark-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 8px 0; }
 #pose-nudge[hidden], #pose-mark-panel[hidden] { display: none; }
 #pose-nudge-says { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--muted); }
