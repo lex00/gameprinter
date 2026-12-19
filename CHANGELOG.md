@@ -2,6 +2,20 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.24
+
+Eight small leftovers of the work before the rebuild.
+
+The page. A jump to a frame on an arcade board draws the frame before it first, so its sprites are the ones playing through draws. The pose workspace has SEND BACK with a box for the words, on a pose that is not approved. A row set done with `gp mechanic queue` closes its report from play at once. Browser tests now hold a report's row and link, REPORT CLOSED, WHAT IS THIS? and UNLOCK.
+
+Verdicts. A reject through `candidate_review` writes a refuse verdict and no send-back. The pending list, the pending page and `candidate_show` say the picture was rejected. A reject needs the games checkout, where the verdict is kept.
+
+Commands. 36 hidden commands that only a guide named are gone, and a test refuses a hidden command with no caller. The scenario ladder is called scenarios in code, the page and the docs; the refine, auto and score JSON hold the list under `scenarios`, and an older saved state is still read.
+
+Ladders. Each ladder has a reach test: every rung is led to by `next`, a journey or a hint. Three rungs nothing led to are reached now: a new game's name, and a host's share and page steps.
+
+Checks. A push of words alone builds no Rust and runs no Rust test on GitHub; the next full push runs the tests that read the docs. `gp loop health` says how long main's checks were red in the last week.
+
 ## gp 0.1.23
 
 `gp bench clips` runs on Moss Hop, the test game, in about a minute and a half, so the bench needs no ported game. Moss Hop has a clip corpus of eight clips (`games/mosshop/corpus/`), and a bench file can lay a corpus over its template with `[bench] corpus`. Two faults that stopped it are fixed: the bench's copy of a template gets the `package.toml` the corpus tools read, and `gp corpus reduce` counts a model with no stage counter as one stage. A slow test runs the bench both ways and holds that the same mutants are caught with and without stopping at the first worse clip.
