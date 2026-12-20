@@ -2085,6 +2085,7 @@ fn added_checks(
             "scene" => "`#+ scene` takes a new scene's name (lowercase letters, digits, - and _), its file in the theme folder, and then nothing or the word `settings` and the title of its row on the settings screen".to_owned(),
             "scene_when" => "`#+ scene_when` comes after its scene's `#+ scene` line and takes the scene's name, then nothing or the word `once`, then one or more tests of the model's counters, COUNTER CMP VALUE, CMP one of < <= == != >= >, with nothing before them or `after` tests `then` before them".to_owned(),
             "when" => "`#+ when` takes one or more tests of the model's counters, COUNTER CMP VALUE, CMP one of < <= == != >= >, and then a whole `pic`, `timed` or `also` line".to_owned(),
+            "room_place" => "`#+ room_place` takes a class its room gives, a lane and a distance (whole numbers), `over` or `under`, then nothing or the word `unplaced`".to_owned(),
             "room_scroll" => "`#+ room_scroll` takes one piece (no `a|b` list) after a `#+ room` line, the stage pixels it slides, DX (negative for left), and the game frames each slide takes, EVERY (1 or more), once for a piece in a room".to_owned(),
             "sprite" => "`#+ sprite` takes a new sprite's name (lowercase letters, digits, - and _), then nothing or `depth N`".to_owned(),
             "sprite_anchor" => "`#+ sprite_anchor` comes after its sprite's `#+ sprite` line and takes the sprite's name and one or more of the game's pictures".to_owned(),
@@ -2093,7 +2094,7 @@ fn added_checks(
             "sprite_frame" => "`#+ sprite_frame` comes after its sprite's `#+ sprite` line and takes the sprite's name, a frame number from 1 not given before (with `left` after it, one not given a left picture before), the art, its size W H and its offset DX DY".to_owned(),
             "sprite_slot" => "`#+ sprite_slot` takes a sprite or a slot of one given before (`guest` or `guest/mug`), a new slot's name, a sprite given before, then any of `under`, `at DX DY`, `on INPUT|INPUT...` and `frame INPUT`, `frame K`, `frame board`, `frame every N` or `frame age [N]`, each once".to_owned(),
             "" => "it says nothing after `#+`".to_owned(),
-            w => format!("no page knows `#+ {w}`; the lines are `#+ draw_scale`, `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under`, the sprite lines (`#+ sprite`, `sprite_depth`, `sprite_anchor`, `sprite_input`, `sprite_frame`, `sprite_slot`) and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_mask`), and `#+ recolor`"),
+            w => format!("no page knows `#+ {w}`; the lines are `#+ draw_scale`, `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under`, the sprite lines (`#+ sprite`, `sprite_depth`, `sprite_anchor`, `sprite_input`, `sprite_frame`, `sprite_slot`) and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_place`, `room_mask`), and `#+ recolor`"),
         };
         r.add(
             Group::Files,

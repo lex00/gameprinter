@@ -311,6 +311,23 @@ pub struct Stage {
     /// Boxes `[x, y, w, h]` in game pixels where the stage is drawn again
     /// over the bodies (a room's `#+ room_front`).
     pub front: Vec<[i64; 4]>,
+    /// Cells of a room that stand at a place (a room's `#+ room_place`;
+    /// GitHub issue 307): on a screen drawn by place, the stage is drawn
+    /// again over them in depth order with the bodies that have a place.
+    pub stands: Vec<Stand>,
+}
+
+/// Cells of a room standing at a place (`#+ room_place`): the boxes `[x,
+/// y, w, h]` in game pixels they make, the lane, the distance, whether a
+/// body at its very place is behind them, and whether the bodies with no
+/// place are drawn behind them too.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Stand {
+    pub boxes: Vec<[i64; 4]>,
+    pub lane: i64,
+    pub distance: i64,
+    pub over_actors: bool,
+    pub unplaced: bool,
 }
 
 type Grid = Vec<Vec<bool>>;
@@ -498,6 +515,7 @@ pub fn build(r: &StageRules, l: &LevelRules, w: usize, h: usize, px: &[[u8; 4]])
         draws: Vec::new(),
         ladders: Vec::new(),
         front: Vec::new(),
+        stands: Vec::new(),
     };
     // Ladders, under the floors.
     if let Some((rail, _)) = piece("rail") {

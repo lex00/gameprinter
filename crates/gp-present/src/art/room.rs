@@ -108,6 +108,13 @@
 //! - `#+ room_front C0 R0 C1 R1`: the room drawn again over the bodies in
 //!   the cells from column C0, row R0 to column C1, row R1: a wall a body
 //!   walks or is thrown into hides it there.
+//! - `#+ room_place CLASS LANE DISTANCE over|under [unplaced]`: the
+//!   class's cells stand at a place (GitHub issue 307). On a screen drawn
+//!   by place, the room is drawn again over them in depth order with the
+//!   bodies that have a place: on LANE at DISTANCE, in front of a body at
+//!   its very place (`over`) or behind it. With the word `unplaced` last,
+//!   the bodies with no place are drawn before it, so it hides them too.
+//!   On a screen not drawn by place the line draws nothing.
 //!
 //! The pieces are drawn in the order of their lines, the last on top, over
 //! the stage's backdrop.
@@ -393,6 +400,19 @@ pub struct RoomRules {
     pub front: Vec<[usize; 4]>,
     /// `#+ room_scroll`: the pieces whose draws slide as the game plays.
     pub scrolls: Vec<Scroll>,
+    /// `#+ room_place`: classes of cells that stand at a place (GitHub
+    /// issue 307).
+    pub stands: Vec<StandRule>,
+}
+
+/// `#+ room_place CLASS LANE DISTANCE over|under [unplaced]`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StandRule {
+    pub class: String,
+    pub lane: i64,
+    pub distance: i64,
+    pub over_actors: bool,
+    pub unplaced: bool,
 }
 
 fn number(s: &str) -> Option<u16> {
@@ -500,6 +520,28 @@ impl RoomRules {
                     }
                 }
                 room.classes.push(c);
+            }
+            ["room_place", class, lane, distance, tie, more @ ..] => {
+                let room = rooms.last_mut().ok_or(())?;
+                if !room.classes.iter().any(|c| c.name == *class) {
+                    return Err(());
+                }
+                let unplaced = match more {
+                    [] => false,
+                    ["unplaced"] => true,
+                    _ => return Err(()),
+                };
+                room.stands.push(StandRule {
+                    class: (*class).to_owned(),
+                    lane: lane.parse().map_err(|_| ())?,
+                    distance: distance.parse().map_err(|_| ())?,
+                    over_actors: match *tie {
+                        "over" => true,
+                        "under" => false,
+                        _ => return Err(()),
+                    },
+                    unplaced,
+                });
             }
             ["room_front", c0, r0, c1, r1] => {
                 let room = rooms.last_mut().ok_or(())?;
@@ -779,6 +821,56 @@ pub fn classify(r: &RoomRules, cells: &Cells) -> Vec<Vec<bool>> {
     out
 }
 
+/// The boxes `[x, y, w, h]` in screen pixels that the grid's cells make
+/// (cells `size` pixels square): each row's runs of cells, a run joined
+/// with the same run of the rows below it. Each cell is in one box.
+#[must_use]
+pub fn cell_boxes(grid: &[bool], cols: usize, rows: usize, size: i64) -> Vec<[i64; 4]> {
+    let at = |c: usize, r: usize| grid.get(r * cols + c).copied().unwrap_or(false);
+    // Each run as `[c0, c1, r0, r1]`, still open while its last row is the
+    // row before.
+    let mut done: Vec<[usize; 4]> = Vec::new();
+    let mut open: Vec<[usize; 4]> = Vec::new();
+    for r in 0..rows {
+        let mut runs: Vec<[usize; 2]> = Vec::new();
+        let mut c = 0;
+        while c < cols {
+            if !at(c, r) {
+                c += 1;
+                continue;
+            }
+            let c0 = c;
+            while c < cols && at(c, r) {
+                c += 1;
+            }
+            runs.push([c0, c - 1]);
+        }
+        let mut next: Vec<[usize; 4]> = Vec::new();
+        for o in open.drain(..) {
+            if let Some(k) = runs.iter().position(|x| *x == [o[0], o[1]]) {
+                runs.remove(k);
+                next.push([o[0], o[1], o[2], r]);
+            } else {
+                done.push(o);
+            }
+        }
+        next.extend(runs.into_iter().map(|[c0, c1]| [c0, c1, r, r]));
+        open = next;
+    }
+    done.extend(open);
+    done.sort_by_key(|b| (b[2], b[0]));
+    done.into_iter()
+        .map(|[c0, c1, r0, r1]| {
+            [
+                c0 as i64 * size,
+                r0 as i64 * size,
+                (c1 - c0 + 1) as i64 * size,
+                (r1 - r0 + 1) as i64 * size,
+            ]
+        })
+        .collect()
+}
+
 /// The boxes `[c0, r0, c1, r1)` of the grid's groups (cells side by side or
 /// one above the other), in the order their first cell is met row by row.
 #[must_use]
@@ -1015,8 +1107,23 @@ pub fn build_seeded(st: &StageRules, r: &RoomRules, cells: &Cells, seed: u64) ->
                 ]
             })
             .collect(),
+        stands: Vec::new(),
     };
     let classes = classify(r, cells);
+    // The classes that stand at a place, each as the boxes its cells make
+    // (GitHub issue 307).
+    for st in &r.stands {
+        let Some(k) = r.classes.iter().position(|c| c.name == st.class) else {
+            continue;
+        };
+        out.stands.push(super::stage::Stand {
+            boxes: cell_boxes(&classes[k], cols, rows, cells.size),
+            lane: st.lane,
+            distance: st.distance,
+            over_actors: st.over_actors,
+            unplaced: st.unplaced,
+        });
+    }
     // The scrolled pieces by their number in the stage's pieces.
     let scrolls: Vec<(u32, i64, u64)> = r
         .scrolls
@@ -1397,6 +1504,69 @@ mod tests {
         RoomRules::line(&mut rooms, Some(&st), &w, 1).unwrap();
         let w: Vec<&str> = "room_front 2 0 1 0".split_whitespace().collect();
         assert!(RoomRules::line(&mut rooms, Some(&st), &w, 2).is_err());
+    }
+
+    /// GitHub issue 307: `#+ room_place` stands a class's cells at a
+    /// place. A box of cells is one box, as `#+ room_front` gives it; a
+    /// class of any shape is boxes that hold each of its cells once. A
+    /// class the room has not got, or a word it does not know, is refused.
+    #[test]
+    fn a_rooms_cells_stand_at_a_place_in_boxes() {
+        let (st, r) = rules(&[
+            "room s",
+            "room_cells box col=0-2 row=1-3",
+            "room_cells bar tile=2",
+            "room_place box 0 40 over unplaced",
+            "room_place bar 1 -3 under",
+        ]);
+        assert_eq!(
+            r.stands[0],
+            StandRule {
+                class: "box".into(),
+                lane: 0,
+                distance: 40,
+                over_actors: true,
+                unplaced: true,
+            }
+        );
+        let room = build(&st, &r, &screen());
+        let z = screen().size;
+        assert_eq!(room.stage.stands[0].boxes, vec![[0, z, 3 * z, 3 * z]]);
+        assert_eq!(
+            (room.stage.stands[1].lane, room.stage.stands[1].distance),
+            (1, -3)
+        );
+        // The bar: columns 2 to 6 of row 3, one box.
+        assert_eq!(room.stage.stands[1].boxes, vec![[2 * z, 3 * z, 5 * z, z]]);
+        // Nothing of the stage is drawn otherwise.
+        let (_, plain) = rules(&["room s", "room_cells box col=0-2 row=1-3"]);
+        assert_eq!(build(&st, &plain, &screen()).stage.draws, room.stage.draws);
+        // An L of cells: each row's run, joined down while it is the same.
+        let mut grid = vec![false; 4 * 3];
+        for i in [0, 1, 4, 5, 8, 9, 10] {
+            grid[i] = true;
+        }
+        assert_eq!(
+            cell_boxes(&grid, 4, 3, 8),
+            vec![[0, 0, 16, 16], [0, 16, 24, 8]]
+        );
+        let mut rooms = Vec::new();
+        for (n, l) in ["room s", "room_cells c tile=1"].iter().enumerate() {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            RoomRules::line(&mut rooms, Some(&st), &w, n + 1).unwrap();
+        }
+        for bad in [
+            "room_place d 0 0 over",
+            "room_place c 0 0 above",
+            "room_place c x 0 over",
+            "room_place c 0 0 over all",
+        ] {
+            let w: Vec<&str> = bad.split_whitespace().collect();
+            assert!(
+                RoomRules::line(&mut rooms, Some(&st), &w, 3).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     /// A piece name's alternatives are each picked about as often over

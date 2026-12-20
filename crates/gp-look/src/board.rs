@@ -6365,6 +6365,98 @@ asset = "stage2"
         );
     }
 
+    /// GitHub issue 307: a version 1 `#+ room_front` box and the same box
+    /// said as cells that stand at a place paint the same. The box's cells
+    /// stand on the view's front lane, nearer than any body, over the
+    /// bodies at their place, with the bodies with no place behind them
+    /// (`unplaced`). The can has a place; the lamp has none.
+    #[test]
+    fn a_front_box_said_as_cells_at_a_place_paints_the_same() {
+        use gp_present::art::Src;
+        let dir = tempfile::tempdir().unwrap();
+        let (_, art, w) = two_bodies(dir.path());
+        let room = "gp-art 1\nscale 2\nstage 2 0 0 0 0 0 0\nstage_piece brick brick.png 64 64\n\
+                    #+ room stage\n#+ room_cells back bank=1\n";
+        let pics =
+            "pic sprite-player-02 can.png 32 32 0 0\npic sprite-player-03 lamp.png 32 32 0 0\n";
+        let view = "#+ view flat\n#+ lane 0 0 0 1 0 0 1 more\n#+ place sprite-player-02 0 x 0\n";
+        let themed = |text: &str| {
+            let mut theme = art.theme(text).unwrap();
+            assert!(
+                theme.art.rules.skipped.is_empty(),
+                "{:?}",
+                theme.art.rules.skipped
+            );
+            let t = art.themed(&mut theme, &w, &[true; 2], &[0, 1]).unwrap();
+            let named = t
+                .frame
+                .draws
+                .iter()
+                .map(|d| match d.src {
+                    Src::Art(k) => (theme.art.files[k as usize].clone(), d.clip),
+                    Src::Stage(_) => ("room".to_owned(), d.clip),
+                    s => (format!("{s:?}"), d.clip),
+                })
+                .collect::<Vec<_>>();
+            (t.frame.draws, t.picture.pens, named)
+        };
+        let front = themed(&format!(
+            "{room}#+ room_fill back brick\n#+ room_front 0 20 31 29\n{pics}"
+        ));
+        let stand = |place: &str, with_view: bool| {
+            themed(&format!(
+                "{room}#+ room_cells front col=0-31 row=20-29\n#+ room_fill back brick\n\
+                 #+ room_place front {place}\n{pics}{}",
+                if with_view { view } else { "" }
+            ))
+        };
+        let u = gp_present::art::ART_SUB;
+        let s = |f: &str| f.to_owned();
+        let boxed = Some([0, 320 * u, 512 * u, 160 * u]);
+        assert_eq!(
+            front.2,
+            [
+                (s("room"), None),
+                (s("can.png"), None),
+                (s("lamp.png"), None),
+                (s("room"), boxed),
+            ]
+        );
+        // The same draws, and the same board's picture under them.
+        let same = stand("0 9999 over unplaced", true);
+        assert_eq!(same.0, front.0);
+        assert_eq!(same.1, front.1);
+        // With no `unplaced`, the lamp with no place is drawn after it.
+        assert_eq!(
+            stand("0 9999 over", true).2,
+            [
+                (s("room"), None),
+                (s("can.png"), None),
+                (s("room"), boxed),
+                (s("lamp.png"), None),
+            ]
+        );
+        // Behind the can's place, the can is drawn over it.
+        assert_eq!(
+            stand("0 10 over unplaced", true).2,
+            [
+                (s("room"), None),
+                (s("lamp.png"), None),
+                (s("room"), boxed),
+                (s("can.png"), None),
+            ]
+        );
+        // On a screen not drawn by place, the line draws nothing.
+        assert_eq!(
+            stand("0 9999 over unplaced", false).2,
+            [
+                (s("room"), None),
+                (s("can.png"), None),
+                (s("lamp.png"), None),
+            ]
+        );
+    }
+
     /// Two bodies each drawing their own sprite (2 or 3) beside a sprite
     /// they share (1): with `pic sprite-player-02` and `#+ with
     /// sprite-player-02 pic sprite-player-01`, the body showing 2 is all

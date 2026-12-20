@@ -31,6 +31,9 @@
 //!   ([`crate::place::lines`]).
 //! - `#+ transform BUILD a b c d e f`: the transform on the art drawn for
 //!   the build's picture.
+//! - A room's `#+ room_place` lines ([`super::room`]): cells of the room
+//!   that stand at a place. The room is drawn again over them in depth
+//!   order (GitHub issue 307).
 //!
 //! `gp theme build` makes these lines from a theme's version 2 records.
 
@@ -312,6 +315,16 @@ impl DepthRules {
     }
 }
 
+/// A room's cells that stand at a place, as a frame draws them: the
+/// screen's picture, its size in game pixels and the stands its room was
+/// built with (GitHub issue 307).
+#[derive(Debug, Clone, Copy)]
+pub struct Stands<'a> {
+    pub level: u32,
+    pub size: [i64; 2],
+    pub stands: &'a [super::stage::Stand],
+}
+
 /// Which screens a piece or a layer is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum On {
@@ -432,7 +445,10 @@ impl Depth {
     /// With a view, each piece and layer of the screen and each body
     /// whose picture has a place are sorted back to front
     /// ([`place::order`]) and drawn from `mark`; a body with no place
-    /// keeps its turn after them.
+    /// keeps its turn after them. The room's cells that stand at a place
+    /// (`stands`) are sorted with them, each the room drawn again cut to
+    /// its boxes; one that hides the bodies with no place has them drawn
+    /// just before it (GitHub issue 307).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn apply(
         &self,
@@ -441,6 +457,7 @@ impl Depth {
         [ox, oy]: [i64; 2],
         mark: usize,
         set: Option<&str>,
+        stands: Option<Stands>,
         out: &mut ArtFrame,
         counters: super::Holds,
         fields: Fields,
@@ -507,6 +524,32 @@ impl Depth {
             });
             groups.push(vec![d]);
         }
+        // The room's cells that stand at a place: the room again, cut to
+        // each of their boxes.
+        let mut unplaced: Vec<bool> = vec![false; groups.len()];
+        if let Some(st) = stands {
+            let [lw, lh] = st.size;
+            for t in st.stands {
+                let draws = t
+                    .boxes
+                    .iter()
+                    .map(|&[x, y, w, h]| {
+                        let mut d =
+                            ArtDraw::new(Src::Stage(st.level), ox * u, oy * u, lw * u, lh * u);
+                        d.clip = Some([(ox + x) * u, (oy + y) * u, w * u, h * u]);
+                        d
+                    })
+                    .collect();
+                things.push(Thing {
+                    piece: true,
+                    lane: Some(t.lane),
+                    distance: t.distance,
+                    over_actors: t.over_actors,
+                });
+                groups.push(draws);
+                unplaced.push(t.unplaced);
+            }
+        }
         // The bodies with a place, each with every draw that is its own.
         let mut rest: Vec<ArtDraw> = Vec::new();
         let mut of_body: Vec<(usize, usize)> = Vec::new();
@@ -543,9 +586,15 @@ impl Depth {
         let by =
             place::order(&rules.lanes, &things).unwrap_or_else(|_| (0..things.len()).collect());
         let mut groups: Vec<Option<Vec<ArtDraw>>> = groups.into_iter().map(Some).collect();
+        let mut rest = Some(rest);
         for i in by {
+            // The bodies with no place, before the first stand that hides
+            // them.
+            if unplaced.get(i).copied().unwrap_or(false) {
+                out.draws.extend(rest.take().unwrap_or_default());
+            }
             out.draws.extend(groups[i].take().unwrap_or_default());
         }
-        out.draws.extend(rest);
+        out.draws.extend(rest.unwrap_or_default());
     }
 }

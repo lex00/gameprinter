@@ -258,6 +258,7 @@ pub(crate) fn cut(theme: &Path, file: &str, cells_of: &mut CellsOf) -> Result<Cu
                     places: vec![narrowed(p, &piece)],
                     front: Vec::new(),
                     scrolls: Vec::new(),
+                    stands: Vec::new(),
                 };
                 let built = room::build(st, &one, grid);
                 let draws: Vec<&StageDraw> = built

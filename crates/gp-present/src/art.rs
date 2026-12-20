@@ -3102,18 +3102,41 @@ impl Painter {
                 body(&mut out, i);
             }
         }
+        // The room's cells that stand at a place (`#+ room_place`; GitHub
+        // issue 307), on a screen drawn by place. Where one hides the
+        // bodies with no place, their fading ghosts are drawn with them.
+        let stands = match (s.level, stage) {
+            (Some(l), Some(st)) if !st.stands.is_empty() => Some(depth::Stands {
+                level: l,
+                size: own(l),
+                stands: &st.stands,
+            }),
+            _ => None,
+        };
+        let ghosts_first = art.depth.by_place(s.level)
+            && stands
+                .as_ref()
+                .is_some_and(|x| x.stands.iter().any(|t| t.unplaced));
+        if ghosts_first {
+            for (d, a) in &f.ghosts {
+                plain(&mut out, d, d.x + ox, d.y + oy, *a);
+            }
+        }
         art.depth.apply(
             &art.rules.depth,
             s,
             [ox, oy],
             mark,
             art.room_set.as_deref(),
+            stands,
             &mut out,
             counters,
             fields,
         );
-        for (d, a) in &f.ghosts {
-            plain(&mut out, d, d.x + ox, d.y + oy, *a);
+        if !ghosts_first {
+            for (d, a) in &f.ghosts {
+                plain(&mut out, d, d.x + ox, d.y + oy, *a);
+            }
         }
         // A room's `#+ room_front` boxes: the room again over the bodies,
         // cut to each box.
