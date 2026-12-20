@@ -85,6 +85,57 @@ How the package scan buckets a scene: `routine` and `pc` are reference keys, `im
 
 Each step is a fact with evidence: `evidence."scenes.demo.steps[2]"` gives the clip, the frames and the listing's line it came from, `observed` when `gp scene find` drafted it.
 
+## More step kinds
+
+A routine that branches, loops, calls another routine or writes the game's own counters is a scene too. Each key here is a named feature.
+
+| Key | Feature | What it does |
+|---|---|---|
+| `set` with `counter` | `scene.counters` | Writes a counter in place of an actor's field. A name with `{}` is a family (`row_{}` is `row_0`, `row_1` and so on) and `index` picks one |
+| `set` with `sub`, `xor`, `and` or `or` | `scene.ops` | Combines the value with what is there, as `add` does |
+| `field = "word2.b1"` | `scene.byte_field` | One byte of a word, `b0` the lowest. The word's other bytes are kept |
+| `when` | `scene.branch` | The step is passed over on a frame its test fails. A wait passed over takes no frame |
+| `label` and `goto = { to, when }` | `scene.branch` | The scene goes on from the labelled step when the test holds. A jump takes no frame |
+| `emit` | `scene.counters` | A model event fires |
+| `make` | `scene.actors` | A body of a `lazy` actor is made |
+| `clear = { entity or actor, where }` | `scene.actors` | Bodies of an entity, or of one of the scene's own actors, leave at once |
+| `call = { scene }` or `call = { by, cases }` | `scene.call` | A callable scene runs and the caller goes on when it ends. Its waits are counted like the caller's own. With `by` the value picks the scene from `cases`, each an address or a number |
+| `wait` with `frames` and `until` | `scene.wait_either` | The wait ends on whichever comes first |
+
+A test also takes `not_equals`, `bits` (the value is masked first) and `index`. A value also takes `word` (an actor's word by number), `index`, and a sum: `signed` reads the byte as signed, then `times`, `plus` or `minus`, then `and`.
+
+An actor is one body unless it says more (`scene.actors`):
+
+| Key | What it does |
+|---|---|
+| `count = N` | The actor is N bodies. A step or a value names one by `index`, and `all = true` writes every one |
+| `lazy = true` | No body is made when the scene starts. A `make` step makes each, and a step with no `index` means the newest |
+| `bind = { where, nth, make }` | The actor is a body the level already has, found on every step and never removed by the scene. `where` keeps the bodies whose field holds a value, `nth` picks one of them, and `make` makes one when none matches |
+
+A scene with no `while` is callable (`scene.call`). Its actors are all bound. A `call` step runs it, a rule's action `run:SCENE` runs it at once on the frame the transition is taken, and a hook runs it with `ExtCx::run_scene`.
+
+```toml
+[scenes.pour]
+routine = "$C480"
+
+[scenes.pour.actors.tap]
+entity = "tap"
+bind = { where = { field = "word0.b0", equals = { counter = "bar" } } }
+
+[[scenes.pour.steps]]
+pc = "$C480"
+label = "again"
+set = { actor = "tap", field = "word1.b0", xor = { value = 1 } }
+
+[[scenes.pour.steps]]
+pc = "$C484"
+wait = { frames = { value = 4 } }
+
+[[scenes.pour.steps]]
+pc = "$C488"
+goto = { to = "again", when = { counter = "pours", below = { value = 3 } } }
+```
+
 ## The scene player
 
 One core system, `scenes`, plays every scene of every model (`gp_sim::scenes`). A model with a scene lists it in `model.systems` where the original runs its scene routine among the frame's other work, so the order is stated as every other system's is; a model with none doesn't list it, and steps as it did before scenes.
@@ -96,7 +147,7 @@ One core system, `scenes`, plays every scene of every model (`gp_sim::scenes`). 
 | End | After the last step the scene fires its `then` event (a model event, `model.events`), so the game's rule moves on as the original's routine does when it sets the next game state. The actors stay while the `while` state holds and go when it is left |
 | Freezing | A state's `stops` can name `scenes`, as any system that moves things. A scene runs on frames the world is frozen only when the model says so, with `stops` on the other systems instead |
 | The actors' own systems | A body a scene drives runs no other system: the platformer systems leave it where the scene puts it. An actor with `free = true` keeps its components, for a demo in which the scene only sets where a body starts |
-| A start in the middle (planned, build row scene-mapping) | A clip or a resync that starts in the middle of a scene needs the scene's step and its wait's count. The state mapping gains `[[scenes]]`: the scene's `name`, the address of the routine's step byte with `cases` from its values to step numbers, and the wait's counter byte. A start loads the step and the count, and the actors as bodies from the slots the mapping already reads |
+| A start in the middle | Feature `mapping.scenes`. The state mapping's `[[scenes]]` gives the bytes that hold the address a wait goes on from and the bytes of the frames left ([state mapping](formats/state-mapping.md), "A start in the middle of a scene"). A start whose address a wait step cites, in the scene or in one it calls, enters the scene's state and sets its step, its wait's count and its calls |
 | The state | The canonical state gains each running scene's step and wait count. Its version is a hash of the layout's code, so this changes it with no one counting |
 | Its record | `gp_sim::mechanic::COMPONENTS` gains `core.scene`, class `flow`. A hook a scene replaces leaves the catalog's debt, and a game whose only hooks were scenes runs in the page's own build, with no module |
 
@@ -189,7 +240,7 @@ Each row waits on the one before it (`--waits-on`), but scene-find and scene-mcp
 | scene-format | Built: `scenes` in `gp_model::model` (`gp_model::scene`) with its schema, the features, and `gp model check`'s reference checks | `cargo test -p gp-model scene` (a made-up model with a scene parses, formats back the same, and is refused with an actor of no entity, a `while` of no state and a `then` of no event) and `gp self schemas --check schema` |
 | scene-player | Built: the `scenes` system (`gp_sim::scenes`), the canonical state's scene runs, each actor's own kind, and the record `core.scene` | `cargo test -p gp-interp compile::scene` (on a made-up game, a scene of a set, a wait of 3 frames, a wait until with `each`, and a copy from another actor: the cat's x frame by frame is the expected list, and `then` fires on the last step's frame) |
 | scene-lift-sources | Built: `imm`, `table` and `row_from` read from the lift as the interpreter compiles the model (`gp_interp::compile`'s `scene`) | `cargo test -p gp-interp compile::scene`, the scene player's test (a made-up lift's code slot and table give each value at its address, and an `imm` outside every code span is refused by its path) |
-| scene-mapping | The state mapping's `[[scenes]]`, so a start in the middle of a scene loads its step and wait | `cargo test -p gp-interp mapping::tests::a_start_mid_scene_loads_its_step` (a made-up mapping and RAM: the start is at the step the step byte's case names, with the wait's count) |
+| scene-mapping | Built: the state mapping's `[[scenes]]`, so a start in the middle of a scene loads its step, wait and calls | `cargo test -p gp-interp compile::scene` (`a_start_mid_scene_loads_its_step`, `a_start_mid_call_loads_its_stack`: a made-up mapping and RAM, the start at the wait whose address the bytes hold) |
 | scene-find | Built for an arcade romset: `gp scene find ROM --clips SET --only CLIP --frames A..B [--routine ADDR]`, the draft from the code the clip ran | `cargo test -p gp-cli --bin gp scene_find` (a made-up trace that waits 8 frames on a counter and writes a slot's x from an immediate and another slot's x from the first's: the draft has the set, the wait and the copy in order, each with its `pc` and source address, and parses as a model's scene; a made-up Z80 store takes its source from the load before it) |
 | scene-find-ines | Built: the iNES ROM's reader for `gp scene find` and `gp scene check`, a clip's window as the 6502 ran it: calls (a `JSR` or an interrupt), returns, each branch's way and each write with where its value came from (an immediate, a row of the program, RAM, a count up or down) | `cargo test -p gp-cli --bin gp scene_nes` (made-up instructions read in order, and a made-up iNES image whose NMI calls a routine that writes an immediate: the call, the write and its source in the trace) |
 | scene-mcp-tool | Built: the MCP tools `scene_find` and `scene_check` (`gp_mcp::scene_tools`) over `gp scene find --json` and `gp scene check --json` | `cargo test -p gp-mcp scene_tools` (the tools are listed with their schemas and arms in `call`, and over a stand-in gp the reply is gp's, its values addresses) |

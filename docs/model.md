@@ -550,8 +550,25 @@ change = [{ every = 24, by = -1 }]
 | `remove-body:<counter>` | Core (feature `action.remove_body`): the body whose ID plus one the counter holds leaves the level, if there is one, and the counter goes to 0, firing no event, for a body a hook names by its ID |
 | `add:<to>:<from>` | Core (feature `action.add`): counter `to` changes by counter `from`'s value as it is, as a change would (bounds, wrapping and their events included); `from` is unchanged. Donkey Kong adds the bonus timer to the score 90 frames after a stage is cleared ($CB0F calls $CC24) |
 | `emit:<event>` | Core (feature `action.emit`): the event fires, an event of the core, a counter, a declared extension or the model's own. A death that a rule ends once the body reaches a depth fires the model's own event there, and the game's rule takes the life on it |
+| `run:<scene>` | Core (feature `scene.call`): the callable scene runs at once, on the frame the transition is taken ([scripted scenes](scripted-scenes.md), "More step kinds") |
+| `set-all:<entity>:<field>:<value>` | Core (feature `action.set_all`): every active body of the entity has the field put at `value`. The fields are those a scene writes, a byte of a word included (`word1.b0`) |
+| `copy:<to>:<from>` | Core (feature `action.copy`): counter `to` is put at counter `from`'s value, held within its `min` and `max`, firing no event |
+| `gone-next:<entity>` | Core (feature `action.gone_next`): every active body of the entity is left out of the next frame's picture only. The entity has a `board_sprite.gone_next` ([board art](formats/board-art.md), "A frame without the body's sprites") |
 | `become:<entity>` | Core, an entity's machine only: that instance is replaced by a new instance of `<entity>` at its position, facing the same way, in its initial state |
 | `kill-player` | Platformer: `player.died` fires. Moss Hop's rule takes it on `player.fell`, the pit event |
+
+A state's `hides_next` (feature `state.hides_next`) lists entities left out of the next frame's picture on each frame that ends in the state, as `gone-next:` does once.
+
+A transition's `after_from` (feature `transition.after_from`) takes its frames from a value in place of `after`. A game machine's reads a byte of the ROM's code (`{ imm = "$C44D", code = ["code_c400"] }`) or a row of a table's column (`{ table = "SLOT.COLUMN", row = 1 }`) when the model loads, so the model holds no number of the ROM's. Any machine's reads a counter as the transition is tested (`{ counter = "wait" }`).
+
+A counter can follow a game machine in place of changing by events:
+
+| Key | Feature | What the counter is |
+|---|---|---|
+| `of_state = { machine, values, at }` | `counter.of_state` | The number `values` gives the machine's state, and 0 in a state not listed. `at = "start"` (the default) reads the state as the frame starts, so the frame a state is entered still reads the one before. `at = "end"` reads it as the frame ends |
+| `time_of = { machine, at }` | `counter.time_of` | The frames the machine has been in its state. A state with `keep_time` goes on from the state before |
+
+A hook, a scene or a picture reads such a counter as any other. It has no `change`.
 
 Feature `cost.frame` is the original's CPU cycles for a frame's work, for a game that steps its random generator in the time the frame's work leaves ([cycles](cycles.md), "The cost model"). Its settings are `base` and `[[cost.terms]]`, under a top-level `[cost]`. A term has `cycles`, `tests` that must all hold, and with `per` (an entity) counts once for each active body of it that passes `per_tests`. A test reads one thing and holds when it is `at_least` and `below` its bounds. It reads a `counter` as the frame started (`at = "start"`, the default) or as it ends (`at = "end"`), or an action `held` this frame or `held_before` it (1 or 0). It may also read an action's bits on controller 1's `pad` as pressed this frame (feature `cost.frame_pad`), or a game machine's `state` as the frame started (`machine:state`, 1 or 0). In `per_tests` it may read a body's `ext` `word`. The `pad` test sees the bits as a controller routine reads them. Neither `keep_direction` nor a turn's controller has changed them yet, and a hook's held actions haven't either. `routine` names the code the term stands for. The simulation sums the terms at the end of the frame, before the `hook_last` hooks, in whole cycles; a hook that runs a routine of the original's adds what its branches cost (`ExtCx::add_cycles`), and a hook reads the sum (`ExtCx::frame_cycles`). Nothing else reads it. Donkey Kong's idle loop steps its random register in the cycles the sum leaves before the next NMI.
 

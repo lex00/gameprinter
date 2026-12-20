@@ -227,7 +227,55 @@ cycles = [{ steps = { slot = "lights", row = 0 } }, { steps = { slot = "lights",
 |---|---|
 | `steps` | Required: where the list starts, a `rows` slot's row read from `column` three bytes a step (the frames it waits, the colour slot it writes, the colour) up to a zero frames byte or the row's end |
 
-The model draws the level's colours without them. `gp theme kit GAME --rom ROM` lists each cycle's steps in the kit's local part (`board_cycles` in local.json), from the person's own lift, so a theme's flashes can keep the board's time.
+| `when` | Feature `level.board.cycles.played`: counter tests. With it the cycle is played while every test holds. An empty list always plays |
+
+A cycle without `when` is only listed: the model draws the level's colours without it. `gp theme kit GAME --rom ROM` lists each cycle's steps in the kit's local part (`board_cycles` in local.json), from the person's own lift, so a theme's flashes can keep the board's time.
+
+A played cycle writes its colours as the program does. A step is taken when the wait of the step before falls below 0, so a step whose frames byte is N shows for N + 1 frames, and after the last step the list goes round. The colour slot is a palette RAM address, as a `palette_writes` entry's `at`. The world keeps each cycle's step and the frames it still waits, so a picture is still drawn from one frame's state, and a start in the middle loads them ([state mapping](state-mapping.md), "A colour cycle's place").
+
+## A screen picked by a counter
+
+A game that draws one of several screens by a number it holds (a rank, a room) keeps the screens' addresses in a table. `present.board.screen_by` (feature `present.board.screen_by`) follows it:
+
+```toml
+[present.board.screen_by]
+counter = "rank"
+words = { slot = "screen_ptrs" }
+```
+
+| Key | Meaning |
+|---|---|
+| `counter` | Required: the counter's value is the row of `words` |
+| `words` | Required: a `rows` slot and a `column` (default 0). The two bytes there, low first, are a screen's address |
+| `when` | Counter tests. Without them it always holds |
+
+The screen drawn is the `board-screen` slot of the model that the lift places at that address, in place of the look's own. An address that is no such slot leaves the look's screen.
+
+## Objects that are no body
+
+A program that copies a row of fixed objects into sprite RAM (a room's furniture) has no body for them. `present.board.groups` (feature `present.board.groups`) draws them:
+
+```toml
+[[present.board.groups]]
+entity = "decor"
+count = 9
+rows = "room_objects"
+entry = 20
+row_via = { counter = "room", words = [{ slot = "room_ptrs" }] }
+while = [{ counter = "mode", cmp = "==", value = 0 }]
+```
+
+| Key | Meaning |
+|---|---|
+| `entity` | Required: an entity with a `board_sprite`. The objects are drawn and named as its sprites, so a theme names their pictures as that entity's |
+| `count` | Required: how many objects |
+| `rows` | Required: a `rows` slot. Each object is four bytes of its row from `column`: y, flags, picture and x, as a sprite entry holds them |
+| `row` | The row, without `row_via`. Default 0 |
+| `row_via` | The row found from a counter: the counter's value is a row of the first of `words`, the address there is a row of the next, and the last address is the row of `rows`. An address that is no row draws nothing |
+| `entry` | The first sprite entry they take. Default 0 |
+| `while` | Counter tests. Drawn only while every one holds |
+
+In a picture's list each object is numbered as a body after the world's bodies.
 
 ## An entity's board sprite
 
@@ -270,6 +318,56 @@ flags = { word = 1, byte = 2 }       # and its flags
 | `flip_when_facing_left` | As the body's own |
 
 Once every body has its own entry, the k-th of a body's other sprites drawn (k from 0) takes the entry k+1 after the body's own, as the program copies it there, so it stacks with its body; when that entry is taken or past 127 it takes the lowest entry still free, in the bodies' order. A sprite is drawn over the entries below its own and under those above. The screen measure puts a box over it down to its body (`gp picture`), as it does the body's own sprite. The board lists the sprites it draws (`gp picture --sprites`' model side, `gp theme look where`) in sprite RAM's order, lowest entry first, as the original's are listed, so the two lists read in the same draw order.
+
+An extra sprite takes more keys (feature `sprite.board.extra.play`):
+
+| Key | Meaning |
+|---|---|
+| `when` | Drawn only while it holds: `rules` (for each game machine named, the states it may be in), `states` (the body's own machine's), `bytes` (tests of bytes of the body's words: `word`, `byte`, and `mask`, `at_least`, `below` or `equals`) and `counters` |
+| `hidden_states` | States of the body's machine it isn't drawn in |
+| `y` | A byte source (below). Its y is that byte as the sprite entry holds it, in place of the body's y. 0 draws nothing |
+| `offset_facing_left` | The offset while the body faces left, in place of `offset` |
+| `nudge` | A list of `{ states, offset }`: more offset in those states of the body's machine |
+| `repeat = { count, max, step }` | Drawn `count` times (a byte source) and never more than `max`, each a `step` on from the one before |
+| `anchor = { entity, index_from }` | Placed from another entity's body: the one `index_from` (a byte source) counts to among that entity's bodies in play. With no such body it isn't drawn |
+| `entry = { pool }` | Drawn in a block of a pool of sprite entries |
+
+A byte source is one of `{ number = N }`, `{ word = W, byte = B }` (a byte of the body's words), `{ slot = "ROWS", row = R, column = C }` with an optional `row_from = { word, byte }` added to the row, and `{ imm = "$ADDR", code = ["SLOT"] }` (a byte of the ROM's code, as a scene's `imm`).
+
+A pool (feature `present.board.entry_pools`) is blocks of sprite entries that bodies take in turn:
+
+```toml
+[present.board.entry_pools.mugs]
+first = 40
+size = 2
+blocks = 8
+```
+
+A body with an extra sprite that shows in the pool takes the first block no body holds and keeps it while one of those sprites shows. The k-th of its sprites there takes the block's k-th entry. With no block free the sprite is placed as any extra is. The world keeps who holds each block.
+
+### Clips
+
+A routine that sets an object's picture from a list every few frames is a clip (feature `sprite.board.clips`). The first clip whose `when` holds draws the body's own sprite. With none the sprite is drawn from `picture` and `flags`.
+
+```toml
+[[entities.customer.board_sprite.clips]]
+when = { states = ["walk"], bytes = [{ word = 3, mask = 0x01 }] }
+every = 8
+clock = "slot"
+frames = [
+  { picture = { slot = "walk_codes", column = 0, row_from = { word = 2 } } },
+  { picture = { slot = "walk_codes", column = 1, row_from = { word = 2 } }, flip = true },
+]
+```
+
+| Key | Meaning |
+|---|---|
+| `when` | As an extra sprite's. Empty: always |
+| `frames` | Required: the pictures in order, going round. Each has `picture` (a byte source), and optionally `flags` (else the sprite's own) and `flip` |
+| `every` or `every_from` | Required, one of them: the frames each picture lasts, a number or a byte source |
+| `clock` | `body` (the default): the frames the body has been in play. `slot`: the frames any body has been in play at this body's place in the list of bodies, which outlasts the body |
+
+The world keeps both clocks for every body of a model with a clip.
 
 ### A frame without the body's sprites
 

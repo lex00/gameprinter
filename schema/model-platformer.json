@@ -4,12 +4,36 @@
       "additionalProperties": false,
       "description": "A body a scene drives.",
       "properties": {
+        "bind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `scene.actors`: the actor is a body of the entity that the\nlevel has, found on every step and never removed by the scene."
+        },
+        "count": {
+          "description": "Feature `scene.actors`: the actor is this many bodies, which a step\nor a value names by `index`, in the order they were made.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "entity": {
           "description": "The entity it is a body of.",
           "type": "string"
         },
         "free": {
           "description": "Feature `scene.free_actor`: the actor keeps its own components, for\na scene that only sets where a body starts.",
+          "type": "boolean"
+        },
+        "lazy": {
+          "description": "Feature `scene.actors`: no body is made when the scene starts; a\n`make` step makes each, and a step with no `index` means the newest.",
           "type": "boolean"
         },
         "slot": {
@@ -26,6 +50,45 @@
       "required": [
         "entity"
       ],
+      "type": "object"
+    },
+    "AfterFrom": {
+      "additionalProperties": false,
+      "description": "Where a transition's frames come from (feature\n`transition.after_from`): exactly one of `imm`, `table` and `counter`.",
+      "properties": {
+        "code": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "counter": {
+          "description": "A counter, read as the transition is tested.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "imm": {
+          "description": "The byte at this address of the ROM's code, read from the `code`\nslots as a scene's `imm` is. A game machine's transition only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "row": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "table": {
+          "description": "A column of a `table` slot, `SLOT.COLUMN`, at `row`. A game\nmachine's transition only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "AssetKind": {
@@ -220,6 +283,39 @@
       ],
       "type": "string"
     },
+    "Bind": {
+      "additionalProperties": false,
+      "description": "Which of an entity's live bodies a bound actor is.",
+      "properties": {
+        "make": {
+          "description": "One is made, with the `where` field set, when none matches.",
+          "type": "boolean"
+        },
+        "nth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which of them, in body order; the first without it."
+        },
+        "where": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Where"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only bodies whose field holds the value."
+        }
+      },
+      "type": "object"
+    },
     "Blink": {
       "additionalProperties": false,
       "description": "A sprite's blink. Presentation only.",
@@ -236,6 +332,24 @@
       },
       "required": [
         "every"
+      ],
+      "type": "object"
+    },
+    "BoardAnchor": {
+      "additionalProperties": false,
+      "description": "The body an extra sprite is placed from, in place of its own: one of\nanother entity's bodies in play.",
+      "properties": {
+        "entity": {
+          "type": "string"
+        },
+        "index_from": {
+          "$ref": "#/$defs/BoardSource",
+          "description": "Which of them, counting from 0 in the order of the bodies. With no\nsuch body the extra isn't drawn."
+        }
+      },
+      "required": [
+        "entity",
+        "index_from"
       ],
       "type": "object"
     },
@@ -268,6 +382,107 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "BoardByteTest": {
+      "additionalProperties": false,
+      "description": "A test of one byte of a body's words: every key given must hold.",
+      "properties": {
+        "at_least": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "below": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "byte": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "equals": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mask": {
+          "description": "Some bit of the mask is set in the byte.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "word": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "word"
+      ],
+      "type": "object"
+    },
+    "BoardClip": {
+      "additionalProperties": false,
+      "description": "Pictures a body's sprite takes in turn (feature `sprite.board.clips`).",
+      "properties": {
+        "clock": {
+          "description": "Which count of frames picks the picture: `body` (the default), the\nframes the body has been in play, or `slot`, the frames any body\nhas been in play in this body's place in the list of bodies, which\noutlasts the body.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "every": {
+          "description": "The frames each picture lasts. Give this or `every_from`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "every_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The frames each picture lasts, from a value."
+        },
+        "frames": {
+          "description": "Its pictures, in order, going round.",
+          "items": {
+            "$ref": "#/$defs/BoardFrame"
+          },
+          "type": "array"
+        },
+        "when": {
+          "$ref": "#/$defs/BoardWhen",
+          "description": "What must hold for the clip to draw. Empty: always."
+        }
+      },
+      "required": [
+        "frames"
+      ],
       "type": "object"
     },
     "BoardCounter": {
@@ -340,10 +555,92 @@
         "steps": {
           "$ref": "#/$defs/RowByte",
           "description": "Where the list starts, lifted: a `rows` slot's row, read from\n`column` three bytes a step up to a zero frames byte or the row's\nend."
+        },
+        "when": {
+          "description": "Feature `level.board.cycles.played`: the cycle is played, its\ncolours written as the board's program writes them, while every\none of these counter tests holds. A step whose frames byte is N\nshows for N + 1 frames. Without `when` the cycle is only listed.",
+          "items": {
+            "$ref": "#/$defs/Guard"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [
         "steps"
+      ],
+      "type": "object"
+    },
+    "BoardEntry": {
+      "additionalProperties": false,
+      "description": "The sprite entries an extra sprite is drawn in.",
+      "properties": {
+        "pool": {
+          "description": "A name of `present.board.entry_pools`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pool"
+      ],
+      "type": "object"
+    },
+    "BoardEntryPool": {
+      "additionalProperties": false,
+      "description": "Blocks of sprite entries bodies take in turn (feature\n`present.board.entry_pools`): `blocks` blocks of `size` entries from\nentry `first`. A body with an extra sprite that draws in the pool takes\nthe first block no body holds and keeps it while one of those sprites\nshows.",
+      "properties": {
+        "blocks": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "first": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "size": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "first",
+        "size",
+        "blocks"
+      ],
+      "type": "object"
+    },
+    "BoardExtraRepeat": {
+      "additionalProperties": false,
+      "description": "An extra sprite drawn several times, each a `step` from the one before.",
+      "properties": {
+        "count": {
+          "$ref": "#/$defs/BoardSource",
+          "description": "How many are drawn."
+        },
+        "max": {
+          "description": "The most drawn, whatever `count` says.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "step": {
+          "items": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [
+        "count",
+        "max",
+        "step"
       ],
       "type": "object"
     },
@@ -408,6 +705,95 @@
       },
       "required": [
         "pose"
+      ],
+      "type": "object"
+    },
+    "BoardFrame": {
+      "additionalProperties": false,
+      "description": "One picture of a clip.",
+      "properties": {
+        "flags": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Without it, the sprite's own `flags`."
+        },
+        "flip": {
+          "description": "Mirrored left to right, on top of the flags' flip.",
+          "type": "boolean"
+        },
+        "picture": {
+          "$ref": "#/$defs/BoardSource"
+        }
+      },
+      "required": [
+        "picture"
+      ],
+      "type": "object"
+    },
+    "BoardGroup": {
+      "additionalProperties": false,
+      "description": "Objects the board draws that are no body (feature\n`present.board.groups`): `count` objects read from a row of a `rows`\nslot, four bytes each (y, flags, picture, x, as a sprite entry holds\nthem), drawn and named as `entity`'s sprites.",
+      "properties": {
+        "column": {
+          "description": "The first object's byte in the row.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "entity": {
+          "description": "An entity with a `board_sprite`.",
+          "type": "string"
+        },
+        "entry": {
+          "description": "The first sprite entry they take; later ones follow.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "row": {
+          "description": "The row, without `row_via`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "row_via": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardRowVia"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The row found from a counter."
+        },
+        "rows": {
+          "description": "A slot of kind `rows`.",
+          "type": "string"
+        },
+        "while": {
+          "description": "Drawn only while every one of these counter tests holds.",
+          "items": {
+            "$ref": "#/$defs/Guard"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "entity",
+        "count",
+        "rows"
       ],
       "type": "object"
     },
@@ -555,6 +941,33 @@
       },
       "required": [
         "when"
+      ],
+      "type": "object"
+    },
+    "BoardNudge": {
+      "additionalProperties": false,
+      "description": "An extra sprite's place in named states of its body's machine.",
+      "properties": {
+        "offset": {
+          "description": "Added to the extra's offset.",
+          "items": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "states": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "states",
+        "offset"
       ],
       "type": "object"
     },
@@ -729,10 +1142,131 @@
       ],
       "type": "object"
     },
+    "BoardRowVia": {
+      "additionalProperties": false,
+      "description": "A row found by following addresses: the counter's value is a row of\nthe first of `words`; the two bytes there, low first, are the address\nof a row of the next, and the last one's are the address of the row\nwanted. An address that is no row of its table draws nothing.",
+      "properties": {
+        "counter": {
+          "type": "string"
+        },
+        "words": {
+          "items": {
+            "$ref": "#/$defs/RowWord"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "counter",
+        "words"
+      ],
+      "type": "object"
+    },
+    "BoardScreenBy": {
+      "additionalProperties": false,
+      "description": "The screen a counter picks (feature `present.board.screen_by`): the\ncounter's value is a row of `words`, and the address there is that of\none of the model's `board-screen` slots, drawn in place of the look's\nscreen. An address that is no such slot leaves the look's own.",
+      "properties": {
+        "counter": {
+          "type": "string"
+        },
+        "when": {
+          "description": "Only while every one of these counter tests holds.",
+          "items": {
+            "$ref": "#/$defs/Guard"
+          },
+          "type": "array"
+        },
+        "words": {
+          "$ref": "#/$defs/RowWord"
+        }
+      },
+      "required": [
+        "counter",
+        "words"
+      ],
+      "type": "object"
+    },
+    "BoardSource": {
+      "additionalProperties": false,
+      "description": "A byte the board's picture reads: exactly one of `number`, `word` (a\nbyte of the body's words), `slot` (a byte of a `rows` slot) and `imm`\n(a byte of the ROM's code).",
+      "properties": {
+        "byte": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "code": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "column": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "imm": {
+          "description": "An address of the ROM's code, read from the `code` slots as a\nscene's `imm` is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "number": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "row": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "row_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardByte"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A byte of the body's words added to `row`."
+        },
+        "slot": {
+          "description": "A slot of kind `rows`, read at `row` and `column`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "word": {
+          "description": "One of the body's `ext` words, 0 to 3, read at `byte`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "BoardSprite": {
       "additionalProperties": false,
       "description": "Feature `sprite.board`: a body drawn as one of an arcade board's\nsprites. The board draws a sprite from four bytes of its sprite RAM (y,\nflags, picture, x); the body's position stands for y and x, and this\nsays where the other two come from: the body's words, which a state\nmapping loads from the game's object slots (the program copies those\nbytes to sprite RAM), or numbers the model fixes. Presentation only.",
       "properties": {
+        "clips": {
+          "description": "Feature `sprite.board.clips`: pictures the body's own sprite takes\nin turn while a test holds, as a routine that sets an object's\npicture from a list every few frames. The first clip whose `when`\nholds draws; with none the sprite is drawn from `picture` and\n`flags`.",
+          "items": {
+            "$ref": "#/$defs/BoardClip"
+          },
+          "type": "array"
+        },
         "extra": {
           "description": "Feature `sprite.board.extra`: more sprites the board draws for the\nsame object, as a program that copies an object's second sprite\n(something it holds) into the next entry of sprite RAM. Each is\ndrawn while its picture isn't 0: the k-th drawn in the entry k+1\nafter the body's own, or when that one is taken in the lowest\nentry free after every body's own.",
           "items": {
@@ -810,6 +1344,28 @@
       "additionalProperties": false,
       "description": "Another sprite a body is drawn with (feature `sprite.board.extra`): its\nplace from the body's, and its picture and flags.",
       "properties": {
+        "anchor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardAnchor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Placed from another entity's body."
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardEntry"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Drawn in a block of a pool of sprite entries."
+        },
         "flags": {
           "anyOf": [
             {
@@ -825,6 +1381,20 @@
           "description": "Mirrored left to right, on top of the flags' flip, while the body\nfaces left.",
           "type": "boolean"
         },
+        "hidden_states": {
+          "description": "The states of the body's machine it isn't drawn in.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "nudge": {
+          "description": "More offset in named states of the body's machine.",
+          "items": {
+            "$ref": "#/$defs/BoardNudge"
+          },
+          "type": "array"
+        },
         "offset": {
           "description": "Its x and y from the body's, in the body's position units.",
           "items": {
@@ -835,9 +1405,48 @@
           "minItems": 2,
           "type": "array"
         },
+        "offset_facing_left": {
+          "description": "The offset while the body faces left, in place of `offset`.",
+          "items": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "picture": {
           "$ref": "#/$defs/BoardByte",
           "description": "The picture byte. A picture of 0 draws nothing."
+        },
+        "repeat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardExtraRepeat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Drawn several times."
+        },
+        "when": {
+          "$ref": "#/$defs/BoardWhen",
+          "description": "Drawn only while this holds."
+        },
+        "y": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its y, in place of the body's y and the offset's. A y of 0 draws\nnothing."
         }
       },
       "required": [
@@ -881,6 +1490,44 @@
         "at",
         "high"
       ],
+      "type": "object"
+    },
+    "BoardWhen": {
+      "additionalProperties": false,
+      "description": "Tests the board's picture makes of the game and of one body: every one\ngiven must hold.",
+      "properties": {
+        "bytes": {
+          "description": "Tests of bytes of the body's words.",
+          "items": {
+            "$ref": "#/$defs/BoardByteTest"
+          },
+          "type": "array"
+        },
+        "counters": {
+          "description": "Counter tests.",
+          "items": {
+            "$ref": "#/$defs/Guard"
+          },
+          "type": "array"
+        },
+        "rules": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "For each game machine named, the states it may be in.",
+          "type": "object"
+        },
+        "states": {
+          "description": "The states of the body's own machine it may be in.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
       "type": "object"
     },
     "Bounce": {
@@ -1032,6 +1679,36 @@
         "full",
         "short_by"
       ],
+      "type": "object"
+    },
+    "Call": {
+      "additionalProperties": false,
+      "description": "A call: `scene`, or the scene whose case address `by` equals.",
+      "properties": {
+        "by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cases": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "With `by`: a scene for each number, written as an address (`$563D`)\nor a decimal number. A value none names calls nothing.",
+          "type": "object"
+        },
+        "scene": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "Camera": {
@@ -1323,6 +2000,35 @@
           "type": [
             "string",
             "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Clear": {
+      "additionalProperties": false,
+      "description": "Every live body of an entity, or of one of the scene's own actors, or\nthose of them whose field holds a value.",
+      "properties": {
+        "actor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "where": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Where"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -1964,6 +2670,17 @@
             "null"
           ]
         },
+        "of_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OfState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `counter.of_state`: the counter is a number for each state\nof a game machine, and 0 in a state not listed. Nothing else\nchanges it."
+        },
         "restarts_clock": {
           "description": "Feature `counter.restarts_clock`: a level start that sets the counter (the level's\n`counters`) also starts its `every` clocks over, as a scrolling\ngame's InitializeArea clears GameTimerCtrlTimer with the other frame\ntimers when an area starts.",
           "type": "boolean"
@@ -1986,6 +2703,17 @@
         "start": {
           "format": "int64",
           "type": "integer"
+        },
+        "time_of": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimeOf"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `counter.time_of`: the counter is the frames a game machine\nhas been in its state. Nothing else changes it."
         },
         "wrap": {
           "type": "boolean"
@@ -3059,6 +3787,29 @@
       },
       "required": [
         "x"
+      ],
+      "type": "object"
+    },
+    "Goto": {
+      "additionalProperties": false,
+      "description": "A jump to a labelled step, when the test holds; it takes no frame.",
+      "properties": {
+        "to": {
+          "type": "string"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Test"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "to"
       ],
       "type": "object"
     },
@@ -5261,6 +6012,36 @@
       ],
       "type": "object"
     },
+    "OfState": {
+      "additionalProperties": false,
+      "description": "A counter that says which state a game machine is in.",
+      "properties": {
+        "at": {
+          "description": "`start` (the default): the state as the frame starts, so the frame\na state is entered still reads the one before. `end`: the state as\nthe frame ends.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machine": {
+          "description": "The machine, a name of `rules`.",
+          "type": "string"
+        },
+        "values": {
+          "additionalProperties": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "description": "The counter's value in each state named.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "machine",
+        "values"
+      ],
+      "type": "object"
+    },
     "Orbit": {
       "additionalProperties": false,
       "description": "A pivot that turns an angle and carries parts around it (since 0.4.1).\nOn its first frame it moves by `place` and spawns `parts` of the entity\n`part` where it is. Then each frame (only while its x is inside the view\nwith `in_view`) its angle moves by `spin` steps of the `angles` in a\nturn (negative: the other way); landing on an angle in `skip` it goes a\nstep on. The\nangle is kept in 256ths of a step in the body's mechanic word 0. A\nfirebar.",
@@ -5801,6 +6582,31 @@
       "additionalProperties": false,
       "description": "How an arcade board's picture stands to the model's state, for every\nlevel the board draws (docs/formats/board-art.md). Presentation only.",
       "properties": {
+        "entry_pools": {
+          "additionalProperties": {
+            "$ref": "#/$defs/BoardEntryPool"
+          },
+          "description": "Feature `present.board.entry_pools`: blocks of sprite entries, by\nname, that extra sprites draw in.",
+          "type": "object"
+        },
+        "groups": {
+          "description": "Feature `present.board.groups`: objects drawn that are no body.",
+          "items": {
+            "$ref": "#/$defs/BoardGroup"
+          },
+          "type": "array"
+        },
+        "screen_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardScreenBy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `present.board.screen_by`: the screen a counter picks."
+        },
         "sprites_lag": {
           "default": 1,
           "description": "Feature `present.board.sprites_lag`: the frames the board's sprites\nare behind its state, 0 or 1. A game that copies its objects into\nsprite RAM as a frame starts, before it moves them, shows each\nframe's objects as they stood a frame before while its tile layer\nis the frame's own: 1, the default. 0 for a game that copies them\nafter it moves them, so a frame's sprites are its own bodies.",
@@ -5945,6 +6751,24 @@
       "required": [
         "slot",
         "row"
+      ],
+      "type": "object"
+    },
+    "RowWord": {
+      "additionalProperties": false,
+      "description": "Two bytes of each row of a `rows` slot, an address low byte first.",
+      "properties": {
+        "column": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "slot": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "slot"
       ],
       "type": "object"
     },
@@ -6257,13 +7081,15 @@
           ]
         },
         "while": {
-          "description": "The rule state the scene plays in, `MACHINE.STATE`: it starts on\nthe frame the state is entered.",
-          "type": "string"
+          "description": "The rule state the scene plays in, `MACHINE.STATE`: it starts on\nthe frame the state is entered. Without it (feature `scene.call`)\nthe scene is callable: a `call` step, a rule's `run:` action or a\nhook runs it.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
-        "routine",
-        "while"
+        "routine"
       ],
       "type": "object"
     },
@@ -6454,10 +7280,13 @@
     },
     "Set": {
       "additionalProperties": false,
-      "description": "A write of one field of one actor: `from` a value, or `add` an amount.",
+      "description": "A write of one field of one actor, or of a counter (feature\n`scene.counters`): `from` a value, or the value combined with what is\nthere by `add`, or by `sub`, `xor`, `and` or `or` (feature `scene.ops`).",
       "properties": {
         "actor": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "add": {
           "anyOf": [
@@ -6469,9 +7298,33 @@
             }
           ]
         },
+        "all": {
+          "description": "Every body of the actor.",
+          "type": "boolean"
+        },
+        "and": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "counter": {
+          "description": "A counter in place of an actor's field. A name with `{}` is one of\na family (`row_{}`: `row_0`, `row_1` and so on), picked by `index`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "field": {
-          "description": "`x`, `y`, `vx`, `vy`, `facing`, `shown` or `word0` to `word3`\n([`FIELDS`]).",
-          "type": "string"
+          "description": "`x`, `y`, `vx`, `vy`, `facing`, `shown`, `word0` to `word3`\n([`FIELDS`]), or one byte of a word, `word0.b0` to `word3.b7`\n(feature `scene.byte_field`).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "from": {
           "anyOf": [
@@ -6482,12 +7335,49 @@
               "type": "null"
             }
           ]
+        },
+        "index": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which of an actor's bodies (feature `scene.actors`), or which of a\nfamily's counters."
+        },
+        "or": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sub": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "xor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
-      "required": [
-        "actor",
-        "field"
-      ],
       "type": "object"
     },
     "SfxBinding": {
@@ -7452,6 +8342,13 @@
           ],
           "description": "Since core 0.4.13, an entity's state only: what entering it does to\nthe entity's standing. `leave` takes it off the ground, as a\nscrolling game's ForceInjury sets Player_State to 1 though the\nplayer stays where it is; `land` puts it back on the ground if there is ground\nunder it, as PlayerBGCollision does on the first frame\nPlayerCtrlRoutine runs again, though PlayerMovementSubs doesn't move\nthe player while it shrinks."
         },
+        "hides_next": {
+          "description": "Feature `state.hides_next`, a game machine's state: entities, each\nwith a `board_sprite.gone_next`, whose bodies are left out of the\nnext frame's picture on every frame that ends in this state, as a\ngame that empties its objects on every frame of a screen.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "holds": {
           "description": "Since core 0.4.12: counters whose `every` changes wait while the\nworld starts a frame in this state: the frames still count, up to\nthe change, and the change is made on the first frame after the\nstate that comes round to it. A scrolling game's RunGameTimer leaves\nwhile the player is below the screen, though DecTimers goes on counting\nGameTimerCtrlTimer down to 0.",
           "items": {
@@ -7577,8 +8474,62 @@
     },
     "Step": {
       "additionalProperties": false,
-      "description": "One step: a write or a wait, citing its instruction.",
+      "description": "One step, citing its instruction: exactly one of `set`, `wait`,\n`goto`, `emit`, `make`, `clear` and `call`.",
       "properties": {
+        "call": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Call"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `scene.call`: a callable scene runs, its waits counted."
+        },
+        "clear": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Clear"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `scene.actors`: bodies of an entity leave at once."
+        },
+        "emit": {
+          "description": "Feature `scene.counters`: a model event fires.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "goto": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Goto"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `scene.branch`: the scene goes on from a labelled step."
+        },
+        "label": {
+          "description": "Feature `scene.branch`: a name a `goto` jumps to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "make": {
+          "description": "Feature `scene.actors`: a body of this `lazy` actor is made, at the\nworld's end.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "pc": {
           "description": "The instruction the step models, by address.",
           "type": "string"
@@ -7602,6 +8553,17 @@
               "type": "null"
             }
           ]
+        },
+        "when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Test"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `scene.branch`: the step is passed over on a frame this\ntest fails; a wait passed over takes no frame."
         }
       },
       "required": [
@@ -7725,6 +8687,14 @@
             }
           ]
         },
+        "bits": {
+          "description": "Feature `scene.branch`: a mask put on the tested value first.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "counter": {
           "type": [
             "string",
@@ -7746,6 +8716,28 @@
             "string",
             "null"
           ]
+        },
+        "index": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which of the actor's bodies or of the family's counters."
+        },
+        "not_equals": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `scene.branch`."
         }
       },
       "type": "object"
@@ -7811,6 +8803,26 @@
       ],
       "type": "object"
     },
+    "TimeOf": {
+      "additionalProperties": false,
+      "description": "A counter that is a game machine's time in its state.",
+      "properties": {
+        "at": {
+          "description": "`start` (the default) or `end`, as [`OfState::at`].",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machine": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "machine"
+      ],
+      "type": "object"
+    },
     "Touch": {
       "oneOf": [
         {
@@ -7858,6 +8870,17 @@
             "integer",
             "null"
           ]
+        },
+        "after_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AfterFrom"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `transition.after_from`: the frames from a value, in place\nof `after`."
         },
         "align": {
           "description": "Since core 0.4.12, with `after`: once the time is up, it is taken\nonly on a frame whose number (the frame count from power-on) is a\nmultiple of this. A scrolling game's HandleChangeSize steps the\nshrink on frames whose FrameCounter is a multiple of 4, so its end\ndepends on that counter's phase.",
@@ -7969,7 +8992,7 @@
     },
     "Value": {
       "additionalProperties": false,
-      "description": "A value a step uses: exactly one of its kinds.",
+      "description": "A value a step uses: exactly one of its kinds, then worked on (feature\n`scene.ops`) in this order: `signed`, `times`, `plus` and `minus`,\n`and`.",
       "properties": {
         "actor": {
           "description": "Feature `scene.from_actor`: another actor's field.",
@@ -7978,8 +9001,18 @@
             "null"
           ]
         },
+        "and": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "counter": {
-          "description": "A counter of the model.",
+          "description": "A counter of the model, or with `{}` in its name one of a family.",
           "type": [
             "string",
             "null"
@@ -7997,6 +9030,29 @@
             "string",
             "null"
           ]
+        },
+        "index": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which of the actor's bodies or of the family's counters."
+        },
+        "minus": {
+          "items": {
+            "$ref": "#/$defs/Value"
+          },
+          "type": "array"
+        },
+        "plus": {
+          "items": {
+            "$ref": "#/$defs/Value"
+          },
+          "type": "array"
         },
         "row": {
           "format": "uint32",
@@ -8016,11 +9072,25 @@
             }
           ]
         },
+        "signed": {
+          "description": "The low byte read as a signed number, -128 to 127.",
+          "type": "boolean"
+        },
         "table": {
           "description": "Feature `scene.from_table`: a column of a `table` slot,\n`SLOT.COLUMN`, at `row` (or at the row `row_from` gives).",
           "type": [
             "string",
             "null"
+          ]
+        },
+        "times": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "value": {
@@ -8030,6 +9100,10 @@
             "integer",
             "null"
           ]
+        },
+        "word": {
+          "description": "With `imm`: two bytes, the low one first, as a 16-bit load's\noperand.",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -8076,7 +9150,7 @@
     },
     "Wait": {
       "additionalProperties": false,
-      "description": "A wait: so many frames, or until a test holds, with writes made on\neach frame it holds.",
+      "description": "A wait: so many frames, until a test holds, or with both whichever\ncomes first (feature `scene.wait_either`), with writes made on each\nframe it holds.",
       "properties": {
         "each": {
           "description": "Feature `scene.wait_each`: writes made on every frame of the wait.",
@@ -8358,6 +9432,23 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "Where": {
+      "additionalProperties": false,
+      "description": "A body's field holding a value.",
+      "properties": {
+        "equals": {
+          "$ref": "#/$defs/Value"
+        },
+        "field": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "field",
+        "equals"
+      ],
       "type": "object"
     },
     "WordTest": {

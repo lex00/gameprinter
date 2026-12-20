@@ -335,6 +335,37 @@ A model's presentation keeps each body's animation beside the world: the clip it
 
 A translation notes them `loaded` and leaves the world as it is. After each load the lockstep reads them from the original and hands them to the screen measure (`Screens::animation`), which starts the body's animation there (`Animator::seed`): the clip the body's state picks, at that picture, with that much time on the timer. A game that draws before it steps has a timer just set again on the frame it stepped, so a timer equal to the clip's time shows the picture before `frame`.
 
+## A colour cycle's place
+
+A played colour cycle ([board art](board-art.md), "Colour cycles") keeps the step showing and the frames it still waits. Two paths load them, both presentation (`presentation = true` is required):
+
+| Path | What the original's value is |
+|---|---|
+| `present.cycles[i].step` | The step the level's `i`th played cycle shows, from 0 |
+| `present.cycles[i].wait` | The frames that step still waits |
+
+A start that loads a step takes the cycle to have gone round, so the colours of its later steps stand too.
+
+## A start in the middle of a scene
+
+A scene ([scripted scenes](../scripted-scenes.md)) started from the original's state would begin at its first step. `[[scenes]]` (feature `mapping.scenes`) says where the original keeps its place:
+
+```toml
+[[scenes]]
+name = "demo"
+place = [0x40, 0x41]
+wait = [0x42]
+```
+
+| Key | Meaning |
+|---|---|
+| `name` | Required: a scene of the model with a `while` |
+| `place` | Required: the 1 or 2 RAM bytes, low first, that hold the address the routine goes on from after its wait |
+| `wait` | The RAM bytes, low first, that hold the wait's frames left. Without it none are left |
+| `note` | Why |
+
+The address is matched to the `pc` of a wait step of the scene, or of a scene it calls. A start with a match enters the scene's `while` state and sets the step, the wait's count (its frames less those left) and the calls that lead there. A start with no match leaves the scene as the base world has it, and the load notes say which.
+
 ## The level grid
 
 A game keeps its level's cells in RAM, and some of them change before a clip starts: a coin taken, a block bumped. The model's level has every coin, so a start past one would have it back. `[cells]` (feature `cells`) says where the original keeps the cells around the view. A translation reads the byte of each cell in view whose kind in the model is one of `kinds`, and empties the cell where the byte is 0; the note on `levels.<name>.tiles` says how many.

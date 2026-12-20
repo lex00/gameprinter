@@ -6,7 +6,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 
 ## Core
 
-156 features.
+181 features.
 
 | Feature | Since | What | Paths |
 |---|---|---|---|
@@ -59,6 +59,25 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `transition.pressed` |  | A transition taken on a frame an input action is newly pressed | `**.transition.*.pressed` |
 | `input.turn` |  | Players taking turns each play from their own controller, by a counter | `input.turn` |
 | `stages` |  | The original's stages in order, a stand-in level playing each stage the model has no level for, a counter saying which | `stages` |
+| `scene` |  | Scripted scenes: steps a script plays rather than the player, each a write of an actor's field or a wait of so many frames, citing its instruction (docs/scripted-scenes.md) | `scenes` |
+| `scene.wait_until` |  | A scene's wait until a test on an actor's field or a counter holds | `scenes.*.steps.wait.until` |
+| `scene.wait_each` |  | Writes a scene makes on every frame of a wait | `scenes.*.steps.wait.each` |
+| `scene.from_table` |  | A scene's value read from a row of a table slot's column | `scenes.**.table` |
+| `scene.from_actor` |  | A scene's value read from another actor's field | `scenes.*.steps.**.from.actor`, `scenes.*.steps.**.at_least.actor`, `scenes.*.steps.**.below.actor`, `scenes.*.steps.**.equals.actor` |
+| `scene.free_actor` |  | A scene's actor that keeps its own components | `scenes.*.actors.*.free` |
+| `scene.byte_field` |  | A scene's write or read of one byte of a body's word (`word2.b1`), the word's other bytes kept | `scenes.**.field=*.b*` |
+| `scene.ops` |  | A scene's value worked on (`signed`, `times`, `plus`, `minus`, `and`, an `imm` of two bytes) and a write that combines (`sub`, `xor`, `and`, `or`) | `scenes.**.signed`, `scenes.**.times`, `scenes.**.plus`, `scenes.**.minus`, `scenes.**.and`, `scenes.**.word`, `scenes.**.sub`, `scenes.**.xor`, `scenes.**.or` |
+| `scene.branch` |  | A scene's step passed over when a test fails (`when`), a jump to a labelled step (`goto`), and a test's `not_equals` and `bits` | `scenes.*.steps.when`, `scenes.*.steps.label`, `scenes.*.steps.goto`, `scenes.**.not_equals`, `scenes.**.bits` |
+| `scene.counters` |  | A scene's write of a counter, a counter of a family picked by an index (`row_{}`), and a step that fires an event (`emit`) | `scenes.*.steps.set.counter`, `scenes.*.steps.wait.each.counter`, `scenes.*.steps.emit`, `scenes.**.counter=*{}*` |
+| `scene.actors` |  | A scene's actor bound to a body the level has (`bind`), an actor of several bodies (`count`, `index`, `all`), and steps that make a body (`make`) and take bodies away (`clear`) | `scenes.*.actors.*.bind`, `scenes.*.actors.*.count`, `scenes.*.actors.*.lazy`, `scenes.*.steps.make`, `scenes.*.steps.clear`, `scenes.**.index`, `scenes.**.all` |
+| `scene.call` |  | A callable scene (one with no `while`), run by a step's `call`, a rule's `run:<scene>` action or a hook | `scenes.*.steps.call`, `**.states.*.transition.do=run:*` |
+| `action.set_all` |  | The action `set-all:<entity>:<field>:<value>`, which puts a field of every active body of an entity at a value | `**.states.*.transition.do=set-all:*` |
+| `action.copy` |  | The action `copy:<to>:<from>`, which puts a counter at another's value | `**.states.*.transition.do=copy:*` |
+| `action.gone_next` |  | The action `gone-next:<entity>`, which leaves every active body of an entity out of the next frame's picture | `**.states.*.transition.do=gone-next:*` |
+| `transition.after_from` |  | A transition's frames from a value: a byte of the ROM's code, a row of a table or a counter | `**.states.*.transition.after_from` |
+| `counter.of_state` |  | A counter that is a number for each state of a game machine | `counters.*.of_state` |
+| `counter.time_of` |  | A counter that is a game machine's time in its state | `counters.*.time_of` |
+| `state.hides_next` |  | A game machine's state that leaves entities' bodies out of the next frame's picture on every frame ending in it | `rules.*.states.*.hides_next` |
 | `stages.skip` |  | Stages the game passes over: the stage counter steps on past each, as a version of the game without that stage does | `stages.skip` |
 | `present.hud.field_when` |  | A HUD field drawn only while counter tests hold | `present.hud.field.*.when` |
 | `present.screens` |  | Whole screens shown in place of the level while a rule state holds, from update strings, with sprites a counter moves | `present.screens` |
@@ -67,6 +86,12 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `asset.board` |  | The asset kinds of an arcade board's own pictures (`board-tiles`, `board-sprites`, `board-screen`, `board-palette`, `board-font`), lifted from the player's romset | `assets.*.kind=board-tiles`, `assets.*.kind=board-sprites`, `assets.*.kind=board-screen`, `assets.*.kind=board-palette`, `assets.*.kind=board-font` |
 | `sprite.board` |  | A body drawn as one of an arcade board's sprites, its picture and flags read from its words or fixed | `entities.*.board_sprite` |
 | `sprite.board.extra` |  | A body drawn with more of an arcade board's sprites than its own, as an object's second sprite, each at its own place from the body's with its own picture and flags | `entities.*.board_sprite.extra` |
+| `sprite.board.clips` |  | A board sprite's pictures taken in turn while a test of the game and the body holds, each from a number, a word, a table or the code, every few frames by the body's clock or its place's | `entities.*.board_sprite.clips` |
+| `sprite.board.extra.play` |  | An extra board sprite drawn while a test holds, hidden in named states, at a y of its own, with another offset facing left or in named states, repeated, placed from another entity's body, or in a block of a pool of sprite entries | `entities.*.board_sprite.extra.when`, `entities.*.board_sprite.extra.hidden_states`, `entities.*.board_sprite.extra.y`, `entities.*.board_sprite.extra.offset_facing_left`, `entities.*.board_sprite.extra.nudge`, `entities.*.board_sprite.extra.repeat`, `entities.*.board_sprite.extra.anchor`, `entities.*.board_sprite.extra.entry` |
+| `present.board.entry_pools` |  | Blocks of an arcade board's sprite entries that bodies' extra sprites take in turn and keep while they show | `present.board.entry_pools` |
+| `present.board.groups` |  | Objects an arcade board draws that are no body, read from a table row found from a counter, while counter tests hold | `present.board.groups` |
+| `present.board.screen_by` |  | The screen an arcade board draws picked by a counter through a table of the screens' addresses | `present.board.screen_by` |
+| `level.board.cycles.played` |  | A board's colour cycle played while counter tests hold, each step's colour written when the step before has waited its frames | `levels.*.present.board.cycles.when` |
 | `sprite.board.hidden` |  | A body whose arcade board sprites are left out on the frames a bit or byte of its words says, while the body stays in play | `entities.*.board_sprite.hidden` |
 | `sprite.board.gone_next` |  | A body whose arcade board sprites are left out of the next frame's picture after the frames a bit or byte of its words says, but still drawn on a frame drawn from its own bodies, such as a clip's first | `entities.*.board_sprite.gone_next` |
 | `sprite.board.poses` |  | A body's poses named in the model, each the picture codes a column of a rows table holds, grouped by its rows and with a toggled code, so a theme kit names each code by its pose | `entities.*.board_sprite.poses` |
@@ -298,7 +323,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 
 ## State mapping
 
-70 features.
+71 features.
 
 | Feature | Since | What | Paths |
 |---|---|---|---|
@@ -324,6 +349,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `cells` | schema 14 | Where the original keeps its level grid, so a translation knows which cells have been taken | `cells` |
 | `rest.y_frac` | schema 15 | A slot rest's `y_frac`, the fraction of the height a slot's last object left | `slots.rest.path=y_frac` |
 | `slots.held` | schema 15 | The slots' `held`: an object that keeps its slot after its life ends | `slots.held`, `slots.group.held` |
+| `mapping.scenes` |  | `[[scenes]]`: where a scene of the model is at a start in the middle of it, by the address its wait goes on from and the frames left | `scenes` |
 | `pending` | schema 16 | `[[pending]]`: changes to a counter the original holds back, loaded as the model's waiting changes | `pending` |
 | `slot.time_hp` | schema 17 | The slot fields `time` and `hp` | `slots.field.path=time`, `slots.field.path=hp`, `slots.group.field.path=time`, `slots.group.field.path=hp` |
 | `field.names` | schema 17 | A field's `names`: values by number | `field.names`, `slots.field.names`, `slots.group.field.names` |

@@ -89,6 +89,13 @@
         }
       ]
     },
+    "scenes": {
+      "description": "Feature `mapping.scenes`: where each scene is at a start in the\nmiddle of it.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SceneAt"
+      }
+    },
     "schema": {
       "type": "integer",
       "format": "uint32",
@@ -755,7 +762,6 @@
       ]
     },
     "Pending": {
-      "description": "Changes to a counter the original holds back in `count` slots of its\nown, each with a byte that says how much and a timer. A slot changes\nthe counter on the frame it reads its timer as `at`, so a timer above\nthat is a change still to come. One platformer's floatey numbers hold\nan award this way.",
       "type": "object",
       "properties": {
         "amount": {
@@ -823,6 +829,49 @@
           "type": "string",
           "const": "nmi"
         }
+      ]
+    },
+    "SceneAt": {
+      "description": "Changes to a counter the original holds back in `count` slots of its\nown, each with a byte that says how much and a timer. A slot changes\nthe counter on the frame it reads its timer as `at`, so a timer above\nthat is a change still to come. One platformer's floatey numbers hold\nan award this way.\nWhere a scene of the model is in the original's RAM (feature\n`mapping.scenes`), for a start in the middle of it. A game that waits\nby returning to its main loop keeps the address the wait goes on from\nand the frames left; the address is matched to the `pc` of a wait step\nof the scene, or of a scene it calls. A start with a match enters the\nscene's `while` state and sets its step, its wait's count and its\ncalls. One with none leaves the scene as the base world has it.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The scene, a name of the model's `scenes` with a `while`.",
+          "type": "string"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "place": {
+          "description": "The RAM bytes that hold the address, the low byte first: 1 or 2.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        },
+        "wait": {
+          "description": "The RAM bytes that hold the wait's frames left, the low byte\nfirst. Without it, none are left.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "place"
       ]
     },
     "Scope": {
