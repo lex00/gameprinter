@@ -2,6 +2,16 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.35
+
+Scenes in a hook's turn, and arithmetic on board values.
+
+Scenes. A hook steps a scene on `while_counters` in its own turn with `cx.step_scene(NAME)`, and the scenes system does not step it again that frame. A scene on `while_counters` with bound actors can be run at once by a `call`, a `run:` action or a hook. A scene's `enter` list says the step a start enters it at by tests on counters, and a state mapping's `[[scenes]]` entry with no `place` uses it.
+
+Board sprites. A byte source takes `times`, `plus`, `minus`, `and`, `or` and `xor`. `row_from` is a whole source, so a row can be a sum. A `when` byte test reads a byte of a `rows` slot. A clip with `clock = "turns"` goes on each time the body's `turn_on` byte runs out, and `turn_from` gives the count a start loads.
+
+The state. The board's state gained the clips' turns, so its version changed. A state saved by an older gp is refused.
+
 ## gp 0.1.34
 
 Theme format v1 holds a fit's facts and gives a room's cells a depth.
