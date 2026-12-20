@@ -292,7 +292,8 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
     let mut last_behaviour: Option<usize> = None;
     let mut placed_p: BTreeSet<&str> = BTreeSet::new();
     let mut last_poses: Option<usize> = None;
-    // A version 2 actor's `pic` lines, from the game's data layer.
+    // A version 2 actor's `pic` lines, from the game's data layer, and
+    // its poses' made-from facts and frame checks (GitHub issue 305).
     let poses = |a: &Actor, problems: &mut Vec<String>| -> Vec<String> {
         let Some(d) = r.data else {
             problems.push(format!(
@@ -301,7 +302,12 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
             ));
             return Vec::new();
         };
-        let (lines, bad) = crate::data::pic_lines(std::slice::from_ref(a), d);
+        let one = std::slice::from_ref(a);
+        let (lines, bad) = match s {
+            Stream::Art => crate::data::pic_lines(one, d),
+            Stream::MadeFrom => crate::data::made_from_lines(one, d),
+            Stream::FrameChecks => crate::data::frame_check_lines(one, d),
+        };
         problems.extend(bad);
         lines
     };
@@ -313,7 +319,7 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
                 .iter()
                 .find(|a| a.name == name && !a.poses.is_empty())
             {
-                Some(a) if s == Stream::Art => {
+                Some(a) => {
                     if !placed_p.insert(a.name.as_str()) {
                         problems.push(format!(
                             "entry {}: the poses of {name} are placed twice",
@@ -403,17 +409,20 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
             }
         }
     }
-    if s == Stream::Art {
-        for a in r.actors {
-            if a.poses.is_empty() || placed_p.contains(a.name.as_str()) {
-                continue;
-            }
-            let lines = poses(a, &mut problems);
-            match last_poses {
-                Some(i) => after.entry(i).or_default().extend(lines),
-                None => tail.extend(lines),
-            }
+    for a in r.actors {
+        if a.poses.is_empty() || placed_p.contains(a.name.as_str()) {
+            continue;
         }
+        let lines = poses(a, &mut problems);
+        match last_poses {
+            Some(i) => after.entry(i).or_default().extend(lines),
+            None => tail.extend(lines),
+        }
+    }
+    if s != Stream::Art && !problems.is_empty() {
+        return Err(problems);
+    }
+    if s == Stream::Art {
         // The new format's own lines, last: the view, each room's
         // pieces, the per-line layers.
         let has_pieces = r.rooms.iter().any(|x| !x.pieces.is_empty());

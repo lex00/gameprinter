@@ -106,6 +106,10 @@ pub struct Actor {
     /// Version 2: its poses, each the picture it shows in that pose.
     #[serde(default, rename = "pose", skip_serializing_if = "Vec::is_empty")]
     pub poses: Vec<Shown>,
+    /// Written as note lines above the lines its poses make (GitHub issue
+    /// 305).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: crate::shown::Note,
     /// Whether the record was read as version 2. A record is written as
     /// version 2 when this is set or it holds a version 2 field
     /// ([`Actor::version`]).
@@ -120,9 +124,12 @@ pub struct Actor {
 pub struct Shown {
     /// The pose's name, the data layer's too (`stand`, `walk-1`).
     pub name: String,
-    /// The theme's picture file.
+    /// The theme's picture file. Left out: the pose draws no picture of
+    /// its own, only its entries below (GitHub issue 305).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub art: String,
     /// Its size in game pixels.
+    #[serde(default, skip_serializing_if = "is_origin")]
     pub size: [i64; 2],
     /// Where its top left is from the body's, in game pixels.
     #[serde(default, skip_serializing_if = "is_origin")]
@@ -130,10 +137,86 @@ pub struct Shown {
     /// A transform on the draw. Left out: the identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<crate::place::Transform>,
+    /// Written as note lines above the pose's lines (GitHub issue 305).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: crate::shown::Note,
+    /// The picture record its picture came from, by id (a pose's cell or
+    /// an element's name). The build writes its made-from facts from that
+    /// record (GitHub issue 305).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+    /// How the fit placed its picture (`model` or `outline`), written as
+    /// a made-from fact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<String>,
+    /// Made for its pictures of the board's some other way than from a
+    /// picture record: a `placed` made-from fact.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub placed: bool,
+    /// The frame check the fit ran on its picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<Check>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timed: Vec<crate::shown::Draw>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<crate::shown::Draw>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<crate::shown::With>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<crate::shown::When>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recolor: Vec<crate::shown::Recolor>,
+    /// What `picture` is, found when the theme is read
+    /// ([`fill_pictures`]); never written.
+    #[serde(skip)]
+    pub from: Option<PictureFrom>,
+}
+
+/// A frame check's result: the picture file's sha256 when it was checked,
+/// and what it found (`ok` when nothing).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    pub sha256: String,
+    pub says: String,
+}
+
+/// The picture record a pose names, as a build reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PictureFrom {
+    /// A pose's record, laid out in this sheet.
+    Cell { sheet: String },
+    /// An element's record, or a pose's with no cell.
+    Whole,
 }
 
 fn is_origin(v: &[i64; 2]) -> bool {
     *v == [0, 0]
+}
+
+/// Finds what each picture record the poses of `actors` name is, in the
+/// theme whose source folder is `src`: a pose's record with its sheet, or
+/// an element's. A record that is not there leaves `from` empty, and the
+/// build names it.
+pub fn fill_pictures(actors: &mut [Actor], src: &Path) {
+    for a in actors.iter_mut() {
+        for p in &mut a.poses {
+            let Some(id) = &p.picture else { continue };
+            let pose = src.join("pose-run").join("poses").join(format!("{id}.toml"));
+            p.from = if let Ok(t) = fs::read_to_string(&pose) {
+                Some(
+                    crate::picture::read_pose_text(&t)
+                        .ok()
+                        .and_then(|r| r.draws)
+                        .map_or(PictureFrom::Whole, |d| PictureFrom::Cell { sheet: d.sheet }),
+                )
+            } else if crate::element::read(src, id).is_ok() {
+                Some(PictureFrom::Whole)
+            } else {
+                None
+            };
+        }
+    }
 }
 
 impl Actor {

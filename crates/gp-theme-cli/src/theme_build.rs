@@ -118,10 +118,13 @@ pub(crate) struct Loaded {
 
 pub(crate) fn load(src: &Path) -> Result<Loaded> {
     let settings = theme::read(src).map_err(anyhow::Error::msg)?;
-    let (actors, bad) = actor::read_all(src);
+    let (mut actors, bad) = actor::read_all(src);
     if let Some(b) = bad.first() {
         bail!("{b}");
     }
+    // The picture records the poses name, for their made-from facts
+    // (GitHub issue 305).
+    actor::fill_pictures(&mut actors, src);
     let mut resolved = actors.clone();
     actor::resolve(&mut resolved, src);
     let (rooms, bad) = room::read_all(src);

@@ -18,12 +18,16 @@
 //! becomes a version 2 actor, with the board's names it held (its
 //! sprites, its shares, its figures' anchors and the sprites their
 //! inputs look for) in its body of the game's data layer,
-//! `GAME/data/SET.toml`. Every block of copied lines (`[[art]]`,
-//! `[[made_from]]`, `[[frame_checks]]`) of an actor or a room is listed
-//! as not moved, with its record and its line count, and nothing of it
-//! is written: the moved actor has none, and a room's record is left as
-//! it is. The rooms and the actors' pictures are written anew as pieces
-//! and poses.
+//! `GAME/data/SET.toml`. Each structured line of the actor's blocks
+//! becomes a pose or an entry of one (gp-theme-records' `blocks`; GitHub
+//! issue 305): `pic`, `timed`, `also`, `#+ with`, `#+ when`, `#+
+//! recolor`, the made-from facts `cell`, `fit` and `placed`, the frame
+//! checks and the notes above them. Each line no record says is listed
+//! by its record and why, and written nowhere. The build plan then names
+//! the data layer, and each moved actor's first entry becomes its `poses`
+//! entry. Every block of a room's copied lines is listed as not moved,
+//! with its record and its line count, and the room's record is left as
+//! it is.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -55,8 +59,8 @@ pub struct MigrateArgs {
     pub write: bool,
     /// Go on to format v1: move the verdicts to their one store and each
     /// version 1 actor to version 2, the board's names it held going to
-    /// its body in GAME/data/SET.toml. The blocks of copied lines are
-    /// listed and not moved. Example: --data first
+    /// its body in GAME/data/SET.toml and its structured lines to poses.
+    /// What no record says is listed and not moved. Example: --data first
     #[arg(long, value_name = "SET")]
     pub data: Option<String>,
 }
@@ -389,33 +393,63 @@ fn format_v1(a: &MigrateArgs, set: &str, games: &Path, home: &Path) -> Result<(V
         }
     };
     let (mut moved, mut left) = (Vec::new(), Vec::new());
-    let mut had = 0usize;
-    for was in &actors {
-        let Some(l) = data::lift(was) else {
-            had += 1;
-            continue;
-        };
+    let mut lines_left: Vec<gp_theme_records::blocks::Left> = Vec::new();
+    let had = actors.iter().filter(|x| x.version() >= 2).count();
+    // Each version 1 actor with its blocks read into poses (GitHub issue
+    // 305), its body with its poses in the data layer.
+    let all = gp_theme_records::blocks::move_actors(&actors, &mut layer, &src);
+    for m in &all {
         if a.write {
-            actor::write(&src, &l.actor).map_err(anyhow::Error::msg)?;
+            actor::write(&src, &m.actor).map_err(anyhow::Error::msg)?;
         }
         let _ = writeln!(
             text,
-            "  actors/{}: {} version 2, the body {}; {} of the board's names {} to the data layer",
-            was.name,
+            "  actors/{}: {} version 2, the body {}; {} of the board's names {} to the data layer; {} poses, {} lines of its blocks moved, {} not",
+            m.actor.name,
             if a.write { "is now" } else { "would become" },
-            l.body.name,
-            l.names,
+            m.body.name,
+            m.names,
             if a.write { "went" } else { "would go" },
+            m.actor.poses.len(),
+            m.converted,
+            m.left.len(),
         );
-        moved.push(json!({"actor": was.name, "body": l.body.name, "names": l.names}));
-        data::put_body(&mut layer, l.body);
-        left.extend(l.left);
+        moved.push(json!({
+            "actor": m.actor.name,
+            "body": m.body.name,
+            "names": m.names,
+            "poses": m.actor.poses.len(),
+            "lines_moved": m.converted,
+            "lines_left": m.left.len(),
+        }));
+        lines_left.extend(m.left.iter().cloned());
     }
     for r in &rooms {
         left.extend(data::left_of_room(r));
     }
     if !moved.is_empty() && a.write {
         data::write(&game, &layer).map_err(anyhow::Error::msg)?;
+    }
+    // The build plan: the data layer named, each moved actor's entries its
+    // poses' (GitHub issue 305).
+    let mut settings = gp_theme_records::theme::read(&src).map_err(anyhow::Error::msg)?;
+    let mut plan_json = Value::Null;
+    if !all.is_empty() && settings.build.has(gp_theme_records::build::Stream::Art) {
+        let dropped = gp_theme_records::blocks::rewrite_plan(&mut settings.build, set, &all);
+        if a.write {
+            gp_theme_records::theme::write(&src, &settings).map_err(anyhow::Error::msg)?;
+        }
+        let _ = writeln!(
+            text,
+            "  theme.toml: [build] {} the data layer {set} and each moved actor's poses; {} entries of actors with no poses or placed before {} dropped",
+            if a.write { "names" } else { "would name" },
+            dropped.len(),
+            if a.write { "were" } else { "would be" },
+        );
+        for d in &dropped {
+            let _ = writeln!(text, "    dropped {d}");
+        }
+        plan_json = json!({"data": set, "dropped": dropped});
     }
     let _ = writeln!(
         text,
@@ -425,10 +459,24 @@ fn format_v1(a: &MigrateArgs, set: &str, games: &Path, home: &Path) -> Result<(V
         if a.write { "are in" } else { "would be in" },
         shown(&file, games),
     );
+    if !lines_left.is_empty() {
+        let _ = writeln!(
+            text,
+            "Not moved: {} lines of the actors' blocks no record says. Nothing of them is written:",
+            lines_left.len()
+        );
+        for l in &lines_left {
+            let _ = writeln!(
+                text,
+                "  not moved {} [[{}]]: {} ({})",
+                l.record, l.block, l.line, l.why
+            );
+        }
+    }
     let lines: usize = left.iter().map(|l| l.lines).sum();
     let _ = writeln!(
         text,
-        "Not moved: {} blocks of copied lines, {lines} lines. Nothing of them is written; the rooms and these actors' pictures are written anew as pieces and poses.",
+        "Not moved: {} blocks of the rooms' copied lines, {lines} lines. Nothing of them is written; the rooms are written anew as pieces.",
         left.len()
     );
     for l in &left {
@@ -440,7 +488,7 @@ fn format_v1(a: &MigrateArgs, set: &str, games: &Path, home: &Path) -> Result<(V
     }
     if !a.write && !moved.is_empty() {
         text.push_str(
-            "Nothing written: with --write each actor above is rewritten without its blocks, which stay only in git's history.\n",
+            "Nothing written: with --write each actor above is rewritten with its poses and without its blocks, which stay only in git's history.\n",
         );
     }
     Ok((
@@ -451,6 +499,8 @@ fn format_v1(a: &MigrateArgs, set: &str, games: &Path, home: &Path) -> Result<(V
             "had_it": had,
             "not_moved": left,
             "not_moved_lines": lines,
+            "lines_not_moved": lines_left,
+            "plan": plan_json,
         }),
         text,
     ))
@@ -595,10 +645,12 @@ mod tests {
         }
     }
 
-    /// GitHub issue 298: with `--data`, a version 1 actor becomes a
-    /// version 2 actor with the board's names in the game's data layer,
-    /// every block of copied lines is listed with its record and line
-    /// count and written nowhere, and a dry run writes nothing.
+    /// GitHub issues 298 and 305: with `--data`, a version 1 actor becomes
+    /// a version 2 actor with the board's names in the game's data layer
+    /// and its structured lines as poses; a line no record says and every
+    /// block of a room's copied lines is listed and written nowhere; the
+    /// build plan names the data layer and the actor's poses; a dry run
+    /// writes nothing; and the theme then builds the same art.txt.
     #[test]
     fn the_step_to_format_v1_moves_actors_and_lists_the_copied_blocks() {
         use gp_theme_records::{actor, data};
@@ -608,13 +660,17 @@ mod tests {
         fs::create_dir_all(src.join("rooms")).unwrap();
         let porter = "format = \"gp-actor 1\"\nname = \"porter\"\nsprites = [\"walk-1@0\"]\n\n\
             [[figure]]\nname = \"porter-body\"\nanchors = [\"walk-1@0\"]\n\n\
-            [[art]]\nlines = \"\"\"\npic walk-1@0 art/porter.png 16 24 0 0\n\
+            [[art]]\nlines = \"\"\"\n# the porter\npic walk-1@0 art/porter.png 16 24 0 0\n\
             timed walk-1@0 4\"\"\"\n";
         let hall = "format = \"gp-room 1\"\nname = \"hall\"\n\n[[art]]\n\
             lines = \"\"\"\n#+ room hall sets=a\n#+ room_at hall door 0 0\n\
             #+ room_front hall 0 0 8 8\"\"\"\n";
+        let settings = "format = \"gp-theme 1\"\n\n[build]\n\
+            art_order = \"\"\"\ntheme\nactor porter\nfigure porter-body\nactor porter\n\"\"\"\n\n\
+            [[build.art]]\nlines = \"gp-art 1\"\n";
         fs::write(src.join("actors/porter.toml"), porter).unwrap();
         fs::write(src.join("rooms/hall.toml"), hall).unwrap();
+        fs::write(src.join("theme.toml"), settings).unwrap();
         let home = tempfile::tempdir().unwrap();
         let paths = crate::test_paths(home.path());
         let before = actor::art_lines(&actor::read_all(&src).0);
@@ -622,52 +678,47 @@ mod tests {
         let mut a = args(d.path(), false);
         a.data = Some("first".into());
         let dry = migrate(&a, &paths).unwrap();
-        assert!(
-            dry.text.contains("actors/porter: would become version 2"),
-            "{}",
-            dry.text
-        );
-        assert!(
-            dry.text
-                .contains("not moved actors/porter: [[art]] block 1, 2 lines"),
-            "{}",
-            dry.text
-        );
-        assert!(
-            dry.text
-                .contains("not moved rooms/hall: [[art]] block 1, 3 lines"),
-            "{}",
-            dry.text
-        );
-        assert!(
-            dry.text
-                .contains("Not moved: 2 blocks of copied lines, 5 lines"),
-            "{}",
-            dry.text
-        );
+        for want in [
+            "actors/porter: would become version 2",
+            "1 poses, 2 lines of its blocks moved, 1 not",
+            "not moved actors/porter [[art]]: timed walk-1@0 4 (a `timed` line it can't read)",
+            "not moved rooms/hall: [[art]] block 1, 3 lines",
+            "Not moved: 1 blocks of the rooms' copied lines, 3 lines",
+            "theme.toml: [build] would name the data layer first",
+            "dropped art_order entry 4: actor porter",
+        ] {
+            assert!(dry.text.contains(want), "{want}: {}", dry.text);
+        }
         assert_eq!(
             fs::read_to_string(src.join("actors/porter.toml")).unwrap(),
             porter
         );
+        assert_eq!(fs::read_to_string(src.join("theme.toml")).unwrap(), settings);
         assert!(!d.path().join("hop/data").exists());
 
         a.write = true;
         a.dry_run = false;
         let done = migrate(&a, &paths).unwrap();
         assert_eq!(done.json["format_v1"]["actors"][0]["names"], 2);
-        assert_eq!(done.json["format_v1"]["not_moved_lines"], 5);
+        assert_eq!(done.json["format_v1"]["actors"][0]["poses"], 1);
+        assert_eq!(done.json["format_v1"]["not_moved_lines"], 3);
         let now = fs::read_to_string(src.join("actors/porter.toml")).unwrap();
         assert!(now.starts_with("format = \"gp-actor 2\""), "{now}");
+        assert!(now.contains("art = \"art/porter.png\""), "{now}");
+        assert!(now.contains("note = \"the porter\""), "{now}");
         let layer = fs::read_to_string(d.path().join("hop/data/first.toml")).unwrap();
-        // Nothing of a block is written, and no name of the board's is
-        // left on the actor.
-        for gone in ["pic walk", "timed", "art/porter.png", "walk-1@0"] {
+        // No name of the board's is left on the actor, and no line not
+        // moved is written anywhere.
+        for gone in ["pic walk", "timed", "walk-1@0"] {
             assert!(!now.contains(gone), "{gone} in {now}");
         }
-        for gone in ["pic walk", "timed", "art/porter.png", "room_front"] {
+        for gone in ["pic walk", "timed", "room_front"] {
             assert!(!layer.contains(gone), "{gone} in {layer}");
         }
-        assert!(layer.contains("walk-1@0"), "{layer}");
+        assert!(layer.contains("builds = [\"walk-1@0\"]"), "{layer}");
+        let plan = gp_theme_records::theme::read(&src).unwrap().build;
+        assert_eq!(plan.data, "first");
+        assert_eq!(plan.art_order, "theme\nposes porter\nfigure porter-body\n");
         // The room's record is as it was.
         assert_eq!(
             fs::read_to_string(src.join("rooms/hall.toml")).unwrap(),
@@ -681,6 +732,18 @@ mod tests {
             &data::read(&d.path().join("hop"), "first").unwrap(),
         );
         assert_eq!(actor::art_lines(&back), before);
+        // The theme builds from the records: its art.txt is the moved
+        // lines, the figure's, and the room's block, which no entry places.
+        let l = crate::theme_build::load(&src).unwrap();
+        let art = l.built(gp_theme_records::build::Stream::Art).unwrap().unwrap();
+        assert_eq!(
+            art,
+            format!(
+                "gp-art 1\n# the porter\npic walk-1@0 art/porter.png 16 24 0 0\n{}\n\
+                 #+ room hall sets=a\n#+ room_at hall door 0 0\n#+ room_front hall 0 0 8 8\n",
+                before.join("\n")
+            )
+        );
         // Again: nothing more to move.
         let again = migrate(&a, &paths).unwrap();
         assert!(

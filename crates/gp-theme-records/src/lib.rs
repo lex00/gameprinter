@@ -25,6 +25,10 @@
 //!   place on the screen, a draw's transform, and depth by place (GitHub
 //!   issue 296).
 //! - [`line_layer`]: a picture drawn line by line (GitHub issue 296).
+//! - [`shown`]: what a version 2 actor's pose draws besides its own
+//!   picture, and its notes (GitHub issue 305).
+//! - [`blocks`]: a version 1 actor's copied lines read into version 2
+//!   poses, and what could not be (GitHub issue 305).
 //! - [`data`]: a game's data layer, the board's names for its bodies and
 //!   rooms, which no version 2 actor or room holds (GitHub issue 296).
 //! - [`sound`]: a sound's record, of the picture record's shape (GitHub
@@ -34,6 +38,7 @@
 
 pub mod actor;
 pub mod behaviour;
+pub mod blocks;
 pub mod build;
 pub mod data;
 pub mod element;
@@ -44,6 +49,7 @@ pub mod pose;
 pub mod room;
 pub mod room_lines;
 pub mod sheets;
+pub mod shown;
 pub mod sound;
 pub mod theme;
 pub mod verdict;

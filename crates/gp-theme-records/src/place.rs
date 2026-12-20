@@ -33,6 +33,10 @@ pub enum Source {
     Fixed(i64),
     /// The body's field of that name in the game's model (`x`, `row`).
     Field(String),
+    /// A counter of the game's model (`{ counter = "bar" }`). A painter
+    /// reads it for a lane only, the lane of the view whose number it
+    /// holds (GitHub issue 305).
+    Counter { counter: String },
 }
 
 impl Default for Source {
@@ -44,9 +48,22 @@ impl Default for Source {
 impl Source {
     /// Its value this frame: `field` gives a field of the body.
     pub fn value(&self, field: &dyn Fn(&str) -> Option<i64>) -> Result<i64, String> {
+        self.value_in(field, &|_| None)
+    }
+
+    /// Its value this frame: `field` gives a field of the body, `counter`
+    /// a counter of the model.
+    pub fn value_in(
+        &self,
+        field: &dyn Fn(&str) -> Option<i64>,
+        counter: &dyn Fn(&str) -> Option<i64>,
+    ) -> Result<i64, String> {
         match self {
             Source::Fixed(n) => Ok(*n),
             Source::Field(f) => field(f).ok_or_else(|| format!("the body has no field {f:?}")),
+            Source::Counter { counter: c } => {
+                counter(c).ok_or_else(|| format!("the model has no counter {c:?}"))
+            }
         }
     }
 }

@@ -187,7 +187,8 @@ pub fn write(game: &Path, d: &Data) -> Result<PathBuf, String> {
 
 /// art.txt's `pic` lines for a theme's version 2 actors on one data
 /// layer: for each pose of each actor, a line for each of the board's
-/// pictures the data layer gives that pose of its body. The second list
+/// pictures the data layer gives that pose of its body, with the lines of
+/// its entries (crate::shown) and the notes above them. The second list
 /// is what does not join: an actor with no body in the data layer, or a
 /// pose the body has not got there.
 pub fn pic_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<String>) {
@@ -203,6 +204,8 @@ pub fn pic_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<String>) {
             ));
             continue;
         };
+        let resolve = |other: Option<&str>, pose: &str| resolve(data, other.unwrap_or(body), pose);
+        let mut first = true;
         for p in &a.poses {
             let Some(bp) = b.poses.iter().find(|x| x.name == p.name) else {
                 problems.push(format!(
@@ -211,20 +214,177 @@ pub fn pic_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<String>) {
                 ));
                 continue;
             };
-            for build in &bp.builds {
-                lines.push(format!(
-                    "pic {build} {} {} {} {} {}",
-                    p.art, p.size[0], p.size[1], p.at[0], p.at[1]
+            if first {
+                lines.extend(crate::shown::note_lines(&a.note));
+                first = false;
+            }
+            lines.extend(crate::shown::note_lines(&p.note));
+            match pose_lines(a, p, &bp.builds, &resolve) {
+                Ok(l) => lines.extend(l),
+                Err(e) => problems.push(format!("actor {}: pose {}: {e}", a.name, p.name)),
+            }
+        }
+    }
+    (lines, problems)
+}
+
+/// The board's pictures of a body's pose in a data layer.
+fn resolve(data: &Data, body: &str, pose: &str) -> Result<Vec<String>, String> {
+    data.bodies
+        .iter()
+        .find(|b| b.name == body)
+        .ok_or_else(|| format!("the set {} has no body {body}", data.set))?
+        .poses
+        .iter()
+        .find(|p| p.name == pose)
+        .map(|p| p.builds.clone())
+        .ok_or_else(|| format!("the set {} has no pose {pose} of the body {body}", data.set))
+}
+
+/// One pose's lines, for each of its pictures of the board's: its own
+/// `pic`, `#+ place` and `#+ transform`, then its entries', each with its
+/// note above it.
+fn pose_lines(
+    a: &Actor,
+    p: &crate::actor::Shown,
+    builds: &[String],
+    resolve: crate::shown::Resolve,
+) -> Result<Vec<String>, String> {
+    use crate::shown::{self as s, Kind, note_lines};
+    let mut out = Vec::new();
+    for build in builds {
+        if !p.art.is_empty() {
+            out.push(format!(
+                "pic {build} {} {} {} {} {}",
+                p.art, p.size[0], p.size[1], p.at[0], p.at[1]
+            ));
+            if let Some(place) = &a.place {
+                out.push(format!("#+ place {build} {}", place_words(place)?));
+            }
+            if let Some(t) = p.transform.filter(|t| !t.is_identity()) {
+                out.push(format!("#+ transform {build} {}", six(t)));
+            }
+        }
+        for d in &p.timed {
+            out.extend(note_lines(&d.note));
+            out.push(s::draw_line(d, Kind::Timed, build, resolve)?);
+        }
+        for d in &p.also {
+            out.extend(note_lines(&d.note));
+            out.push(s::draw_line(d, Kind::Also, build, resolve)?);
+        }
+        for w in &p.with {
+            out.extend(note_lines(&w.note));
+            out.push(format!(
+                "#+ with {} {}",
+                s::shows_words(&w.shows, resolve)?,
+                s::draw_line(&w.draw, w.draw.kind, build, resolve)?
+            ));
+        }
+        for w in &p.when {
+            out.extend(note_lines(&w.note));
+            out.push(format!(
+                "#+ when {} {}",
+                s::test_words(&w.test)?,
+                s::draw_line(&w.draw, w.draw.kind, build, resolve)?
+            ));
+        }
+        for r in &p.recolor {
+            out.extend(note_lines(&r.note));
+            out.push(s::recolor_line(r, build)?);
+        }
+    }
+    Ok(out)
+}
+
+/// The made-from facts of a theme's version 2 actors' poses on one data
+/// layer (GitHub issue 305): for each picture record the poses of an
+/// actor name, in the order first named, `cell SHEET ID NAME...` (a
+/// pose's record) or `placed NAME...` (an element's), and `fit HOW
+/// NAME...` for the poses that say how they were fitted; then `placed
+/// NAME...` for the poses made another way.
+pub fn made_from_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<String>) {
+    use crate::actor::PictureFrom;
+    let (mut lines, mut problems) = (Vec::new(), Vec::new());
+    for a in actors {
+        let Some(body) = &a.body else { continue };
+        let mut groups: Vec<(&str, Vec<&crate::actor::Shown>)> = Vec::new();
+        let mut placed: Vec<String> = Vec::new();
+        for p in &a.poses {
+            match &p.picture {
+                Some(id) => match groups.iter_mut().find(|(g, _)| g == id) {
+                    Some((_, v)) => v.push(p),
+                    None => groups.push((id, vec![p])),
+                },
+                None if p.placed => match resolve(data, body, &p.name) {
+                    Ok(b) => placed.extend(b),
+                    Err(e) => problems.push(format!("actor {}: {e}", a.name)),
+                },
+                None => {}
+            }
+        }
+        for (id, poses) in groups {
+            let (mut names, mut fitted, mut how) = (Vec::new(), Vec::new(), None);
+            for p in &poses {
+                match resolve(data, body, &p.name) {
+                    Ok(b) => {
+                        if let Some(f) = &p.fit {
+                            how.get_or_insert(f.as_str());
+                            fitted.extend(b.iter().cloned());
+                        }
+                        names.extend(b);
+                    }
+                    Err(e) => problems.push(format!("actor {}: {e}", a.name)),
+                }
+            }
+            match &poses[0].from {
+                Some(PictureFrom::Cell { sheet }) => {
+                    lines.push(format!("cell {sheet} {id} {}", names.join(" ")));
+                }
+                Some(PictureFrom::Whole) => lines.push(format!("placed {}", names.join(" "))),
+                None => {
+                    problems.push(format!(
+                        "actor {}: pose {} names the picture record {id}, which the theme has not got",
+                        a.name, poses[0].name
+                    ));
+                    continue;
+                }
+            }
+            if let Some(h) = how {
+                lines.push(format!("fit {h} {}", fitted.join(" ")));
+            }
+        }
+        if !placed.is_empty() {
+            lines.push(format!("placed {}", placed.join(" ")));
+        }
+    }
+    (lines, problems)
+}
+
+/// The frame checks of a theme's version 2 actors' poses on one data
+/// layer (GitHub issue 305): `NAME ID SHA256 SAYS` for each picture of
+/// the board's of each pose with a check, the picture record's id its
+/// cell.
+pub fn frame_check_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<String>) {
+    let (mut lines, mut problems) = (Vec::new(), Vec::new());
+    for a in actors {
+        let Some(body) = &a.body else { continue };
+        for p in &a.poses {
+            let Some(c) = &p.check else { continue };
+            let Some(id) = &p.picture else {
+                problems.push(format!(
+                    "actor {}: pose {} has a frame check and names no picture record",
+                    a.name, p.name
                 ));
-                if let Some(place) = &a.place {
-                    match place_words(place) {
-                        Ok(w) => lines.push(format!("#+ place {build} {w}")),
-                        Err(e) => problems.push(format!("actor {}: {e}", a.name)),
+                continue;
+            };
+            match resolve(data, body, &p.name) {
+                Ok(b) => {
+                    for n in b {
+                        lines.push(format!("{n} {id} {} {}", c.sha256, c.says));
                     }
                 }
-                if let Some(t) = p.transform.filter(|t| !t.is_identity()) {
-                    lines.push(format!("#+ transform {build} {}", six(t)));
-                }
+                Err(e) => problems.push(format!("actor {}: {e}", a.name)),
             }
         }
     }
@@ -236,24 +396,26 @@ fn six(t: crate::place::Transform) -> String {
     w.join(" ")
 }
 
-/// A place's three words on a `#+ place` line: a whole number, or `x` or
-/// `y`, the body's own place, which is what a painter reads of a body
-/// today. Another field is named: no painter reads it yet.
+/// A place's three words on a `#+ place` line: a whole number, `x` or
+/// `y` (the body's own place), `field:NAME` (another field of the body)
+/// or `counter:NAME` (a counter of the model, for the lane only).
 fn place_words(p: &crate::place::Place) -> Result<String, String> {
     use crate::place::Source;
-    let word = |s: &Source| match s {
+    let word = |s: &Source, lane: bool| match s {
         Source::Fixed(n) => Ok(n.to_string()),
         Source::Field(f) if f == "x" || f == "y" => Ok(f.clone()),
-        Source::Field(f) => Err(format!(
-            "its place reads the body's field {f:?}; a painter reads `x` and `y` only"
+        Source::Field(f) => Ok(format!("field:{f}")),
+        Source::Counter { counter } if lane => Ok(format!("counter:{counter}")),
+        Source::Counter { counter } => Err(format!(
+            "its place reads the counter {counter:?} for a distance or height; a counter gives a lane only"
         )),
     };
     Ok(format!(
         "{} {} {}",
-        word(&p.lane)?,
-        word(&p.distance)?,
+        word(&p.lane, true)?,
+        word(&p.distance, false)?,
         match &p.height {
-            Some(h) => word(h)?,
+            Some(h) => word(h, false)?,
             None => "0".to_owned(),
         }
     ))
@@ -460,11 +622,13 @@ pub fn lift(a: &Actor) -> Option<Lifted> {
 }
 
 /// Puts a body in a data layer: in place of the one of its name, else
-/// last. The poses the layer had for it stay.
+/// last. A body with no poses keeps the poses the layer had for it.
 pub fn put_body(d: &mut Data, mut body: Body) {
     match d.bodies.iter_mut().find(|b| b.name == body.name) {
         Some(b) => {
-            body.poses = std::mem::take(&mut b.poses);
+            if body.poses.is_empty() {
+                body.poses = std::mem::take(&mut b.poses);
+            }
             *b = body;
         }
         None => d.bodies.push(body),
@@ -636,13 +800,25 @@ mod tests {
         actors[0].poses[0].transform = Some(crate::place::Transform::IDENTITY);
         let (lines, _) = pic_lines(&actors, &d);
         assert_eq!(lines.len(), 2);
-        // A place that reads a field no painter reads is named.
+        // A place reads another field of the body, or a counter for its
+        // lane (GitHub issue 305); a counter for a distance is named.
         actors[0].place.as_mut().unwrap().lane = crate::place::Source::Field("row".into());
+        let (lines, _) = pic_lines(&actors, &d);
+        assert_eq!(lines[1], "#+ place a field:row x y");
+        actors[0].place.as_mut().unwrap().lane = crate::place::Source::Counter {
+            counter: "bar".into(),
+        };
+        let (lines, _) = pic_lines(&actors, &d);
+        assert_eq!(lines[1], "#+ place a counter:bar x y");
+        actors[0].place.as_mut().unwrap().distance = crate::place::Source::Counter {
+            counter: "bar".into(),
+        };
         let (_, problems) = pic_lines(&actors, &d);
         assert!(
-            problems.iter().any(|p| p.contains("field \"row\"")),
+            problems.iter().any(|p| p.contains("a counter gives a lane only")),
             "{problems:?}"
         );
+        actors[0].place.as_mut().unwrap().distance = crate::place::Source::Field("x".into());
         actors[0].body = Some("slug".into());
         let (lines, problems) = pic_lines(&actors, &d);
         assert!(lines.is_empty());
