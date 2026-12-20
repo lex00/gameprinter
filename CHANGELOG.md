@@ -2,6 +2,14 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.34
+
+Theme format v1 holds a fit's facts and gives a room's cells a depth.
+
+Actors. A pose holds the made-from facts a fit writes: `kept`, `not_placed` and `placed_with`. A pose's picture, fit and check take notes. `gp theme migrate` moves all of them, so no made-from or frame-check fact is left behind.
+
+Rooms. A piece laid by cells takes `lane`, `distance`, `over_actors` and `over_unplaced`: its cells are drawn again in depth order with the bodies, which is what a version 1 `room_front` box did. A text line says a counter's tile that is no digit. A data layer's room names other screens it places whole with `placed_screens`.
+
 ## gp 0.1.33
 
 Theme format v1 says the last lines a large theme held as text.
