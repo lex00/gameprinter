@@ -426,12 +426,15 @@ pub const TABLE: &[Row] = &[
     r("model derive", S, Write),
     r("model diff", J, Read),
     r("model fmt", J, Write),
+    // Rewrite the model's files between one model.toml and its parts.
+    r("model join", J, Write),
     r("model mechanics", S, Read),
     r("model mutants", D, Write),
     r("model propose", S, Write),
     r("model questions", J, Write),
     r("model refine", J, Write),
     r("model schema", D, Read),
+    r("model split", J, Write),
     r("model static", S, Write),
     r("package changed", D, Read),
     // Writes only its own pass record under $GP_HOME/work, from a games
