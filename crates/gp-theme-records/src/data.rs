@@ -205,7 +205,7 @@ pub fn pic_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<String>) {
             continue;
         };
         let resolve = |other: Option<&str>, pose: &str| resolve(data, other.unwrap_or(body), pose);
-        let mut first = true;
+        lines.extend(crate::shown::note_lines(&a.note));
         for p in &a.poses {
             let Some(bp) = b.poses.iter().find(|x| x.name == p.name) else {
                 problems.push(format!(
@@ -214,10 +214,6 @@ pub fn pic_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<String>) {
                 ));
                 continue;
             };
-            if first {
-                lines.extend(crate::shown::note_lines(&a.note));
-                first = false;
-            }
             lines.extend(crate::shown::note_lines(&p.note));
             match pose_lines(a, p, &bp.builds, &resolve) {
                 Ok(l) => lines.extend(l),
@@ -302,7 +298,8 @@ fn pose_lines(
 /// actor name, in the order first named, `cell SHEET ID NAME...` (a
 /// pose's record) or `placed NAME...` (an element's), and `fit HOW
 /// NAME...` for the poses that say how they were fitted; then `placed
-/// NAME...` for the poses made another way.
+/// NAME...` for the poses made another way, and `fit HOW NAME...` for
+/// the poses with no picture record that say how they were fitted.
 pub fn made_from_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<String>) {
     use crate::actor::PictureFrom;
     let (mut lines, mut problems) = (Vec::new(), Vec::new());
@@ -357,6 +354,22 @@ pub fn made_from_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<Strin
         if !placed.is_empty() {
             lines.push(format!("placed {}", placed.join(" ")));
         }
+        // How the poses with no picture record were fitted (a part a pose
+        // of another cell holds), by how, in the order first said.
+        let mut fits: Vec<(&str, Vec<String>)> = Vec::new();
+        for p in a.poses.iter().filter(|p| p.picture.is_none()) {
+            let Some(how) = &p.fit else { continue };
+            match resolve(data, body, &p.name) {
+                Ok(b) => match fits.iter_mut().find(|(h, _)| h == how) {
+                    Some((_, v)) => v.extend(b),
+                    None => fits.push((how, b)),
+                },
+                Err(e) => problems.push(format!("actor {}: {e}", a.name)),
+            }
+        }
+        for (how, names) in fits {
+            lines.push(format!("fit {how} {}", names.join(" ")));
+        }
     }
     (lines, problems)
 }
@@ -364,14 +377,14 @@ pub fn made_from_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<Strin
 /// The frame checks of a theme's version 2 actors' poses on one data
 /// layer (GitHub issue 305): `NAME ID SHA256 SAYS` for each picture of
 /// the board's of each pose with a check, the picture record's id its
-/// cell.
+/// cell: the check's own, else the pose's.
 pub fn frame_check_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<String>) {
     let (mut lines, mut problems) = (Vec::new(), Vec::new());
     for a in actors {
         let Some(body) = &a.body else { continue };
         for p in &a.poses {
             let Some(c) = &p.check else { continue };
-            let Some(id) = &p.picture else {
+            let Some(id) = c.picture.as_ref().or(p.picture.as_ref()) else {
                 problems.push(format!(
                     "actor {}: pose {} has a frame check and names no picture record",
                     a.name, p.name

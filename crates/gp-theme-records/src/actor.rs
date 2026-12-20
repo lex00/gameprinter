@@ -177,6 +177,10 @@ pub struct Shown {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Check {
+    /// The picture record it was checked against, where that is not the
+    /// pose's own (a part another pose's cell holds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
     pub sha256: String,
     pub says: String,
 }
@@ -220,6 +224,12 @@ pub fn fill_pictures(actors: &mut [Actor], src: &Path) {
 }
 
 impl Actor {
+    /// Whether the build makes lines of its own from its poses: a version
+    /// 2 actor with a pose or a note.
+    pub fn has_pose_lines(&self) -> bool {
+        !self.poses.is_empty() || (self.body.is_some() && self.note.is_some())
+    }
+
     /// The version its record is written as: 2 when it was read as 2 or
     /// holds a body, a place or a pose, else 1, so a record from before
     /// the format reads and writes as it did.

@@ -285,10 +285,40 @@ fn item(l: &str) -> Result<Item, String> {
         ),
         Item::Recolor(b, r) => shown::recolor_line(r, b)?,
     };
-    if made != l {
+    // An offset of `-0` is the offset `+0`, which is how it is written.
+    if made != l && made != plus_zero(l) {
         return Err(format!("the records would write it as {made:?}"));
     }
     Ok(it)
+}
+
+/// A `#+ with` line's offsets of `-0` written `+0`, in its words before
+/// its rule.
+fn plus_zero(l: &str) -> String {
+    let Some(rest) = l.strip_prefix("#+ with ") else {
+        return l.to_owned();
+    };
+    let mut words: Vec<String> = Vec::new();
+    let mut in_rule = false;
+    for w in rest.split(' ') {
+        in_rule |= matches!(w, "pic" | "timed" | "also");
+        if in_rule || !w.contains('*') {
+            words.push(w.to_owned());
+            continue;
+        }
+        let c: Vec<char> = w.chars().collect();
+        let mut out = String::with_capacity(w.len());
+        for (i, ch) in c.iter().enumerate() {
+            let zero = *ch == '-'
+                && i > 0
+                && c[i - 1].is_ascii_digit()
+                && c.get(i + 1) == Some(&'0')
+                && !c.get(i + 2).is_some_and(char::is_ascii_digit);
+            out.push(if zero { '+' } else { *ch });
+        }
+        words.push(out);
+    }
+    format!("#+ with {}", words.join(" "))
 }
 
 /// A pose's name made from `words` (the theme's picture file it draws,
@@ -434,23 +464,49 @@ fn read_art(was: &Actor, a: &mut Actor, body: &mut Body, left: &mut Vec<Left>) -
     converted
 }
 
-/// The first pose of `a` with a picture of its own that shows the board's
-/// picture `build` in `body`.
-fn pose_of<'a>(a: &'a mut Actor, body: &Body, build: &str) -> Option<&'a mut Shown> {
-    a.poses.iter_mut().find(|p| {
-        !p.art.is_empty()
-            && body
-                .poses
-                .iter()
-                .any(|x| x.name == p.name && x.builds.len() == 1 && x.builds[0] == build)
-    })
+/// The pose of `a` that shows the board's picture `build` alone in
+/// `body`: the first with a picture of its own, else the first with none.
+/// With no such pose, a pose with no picture of its own is added for it,
+/// to hold its facts.
+fn pose_of(a: &mut Actor, body: &mut Body, build: &str) -> usize {
+    let alone = |p: &Shown| {
+        body.poses
+            .iter()
+            .any(|x| x.name == p.name && x.builds.len() == 1 && x.builds[0] == build)
+    };
+    if let Some(i) = a
+        .poses
+        .iter()
+        .position(|p| !p.art.is_empty() && alone(p))
+        .or_else(|| a.poses.iter().position(alone))
+    {
+        return i;
+    }
+    let name = pose_name(build, &|n| a.poses.iter().any(|p| p.name == n));
+    a.poses.push(Shown {
+        name: name.clone(),
+        ..Shown::default()
+    });
+    body.poses.retain(|p| p.name != name);
+    body.poses.push(BodyPose {
+        name,
+        builds: vec![build.to_owned()],
+    });
+    a.poses.len() - 1
 }
 
 /// Reads an actor's `[[made_from]]` and `[[frame_checks]]` blocks onto its
-/// poses, and lists each line it can't.
-fn read_facts(was: &Actor, a: &mut Actor, body: &Body, left: &mut Vec<Left>) -> Vec<String> {
+/// poses, and lists each line it can't. Returns the made-from lines and
+/// the frame checks read, which the records are then held to.
+fn read_facts(
+    was: &Actor,
+    a: &mut Actor,
+    body: &mut Body,
+    left: &mut Vec<Left>,
+) -> (Vec<String>, Vec<String>) {
     let record = format!("actors/{}", was.name);
     let mut took: Vec<String> = Vec::new();
+    let mut checks: Vec<String> = Vec::new();
     let mut leave = |block: &'static str, line: &str, why: &str| {
         left.push(Left {
             record: record.clone(),
@@ -465,43 +521,39 @@ fn read_facts(was: &Actor, a: &mut Actor, body: &Body, left: &mut Vec<Left>) -> 
             continue;
         }
         let w: Vec<&str> = l.split_whitespace().collect();
-        let ok = match w.as_slice() {
-            ["cell", _, cell, names @ ..] if !names.is_empty() => names.iter().all(|n| {
-                pose_of(a, body, n).is_some_and(|p| {
-                    p.picture.is_none() && {
-                        p.picture = Some((*cell).to_owned());
-                        true
-                    }
-                })
-            }),
-            ["fit", how, names @ ..] if !names.is_empty() => names.iter().all(|n| {
-                pose_of(a, body, n).is_some_and(|p| {
-                    p.fit = Some((*how).to_owned());
-                    true
-                })
-            }),
+        match w.as_slice() {
+            ["cell", _, cell, names @ ..] if !names.is_empty() => {
+                let i: Vec<usize> = names.iter().map(|n| pose_of(a, body, n)).collect();
+                if i.iter().any(|k| a.poses[*k].picture.is_some()) {
+                    leave(
+                        "made_from",
+                        l,
+                        "a pose it names has a picture record from another line",
+                    );
+                    continue;
+                }
+                for k in i {
+                    a.poses[k].picture = Some((*cell).to_owned());
+                }
+            }
+            ["fit", how, names @ ..] if !names.is_empty() => {
+                for n in names {
+                    let k = pose_of(a, body, n);
+                    a.poses[k].fit = Some((*how).to_owned());
+                }
+            }
             ["placed", names @ ..] if !names.is_empty() && !names.contains(&"with") => {
-                names.iter().all(|n| {
-                    pose_of(a, body, n).is_some_and(|p| {
-                        p.placed = true;
-                        true
-                    })
-                })
+                for n in names {
+                    let k = pose_of(a, body, n);
+                    a.poses[k].placed = true;
+                }
             }
             _ => {
                 leave("made_from", l, "no record says this made-from fact");
                 continue;
             }
-        };
-        if ok {
-            took.push(l.to_owned());
-        } else {
-            leave(
-                "made_from",
-                l,
-                "it names a picture of the board's no pose of the actor draws",
-            );
         }
+        took.push(l.to_owned());
     }
     for l in was.frame_checks.iter().flat_map(|c| c.lines.split('\n')) {
         if crate::build::is_note(l) {
@@ -514,32 +566,36 @@ fn read_facts(was: &Actor, a: &mut Actor, body: &Body, left: &mut Vec<Left>) -> 
             leave("frame_checks", l, "a frame check it can't read");
             continue;
         };
-        match pose_of(a, body, name) {
-            Some(p) if p.picture.as_deref() == Some(cell) && p.check.is_none() => {
-                p.check = Some(Check {
-                    sha256: sha.to_owned(),
-                    says: says.to_owned(),
-                });
-            }
-            Some(_) => {
-                leave(
-                    "frame_checks",
-                    l,
-                    "the pose that draws it names another picture record, or has a check",
-                );
-                continue;
-            }
-            None => {
-                leave(
-                    "frame_checks",
-                    l,
-                    "it names a picture of the board's no pose of the actor draws",
-                );
-                continue;
-            }
+        let k = pose_of(a, body, name);
+        let p = &mut a.poses[k];
+        if p.check.is_some() {
+            leave("frame_checks", l, "the pose that draws it has a check from another line");
+            continue;
         }
+        // Checked against another picture record than the pose's own (a
+        // part another pose owns): the check names it.
+        let picture = (p.picture.as_deref() != Some(cell)).then(|| cell.to_owned());
+        p.check = Some(Check {
+            picture,
+            sha256: sha.to_owned(),
+            says: says.to_owned(),
+        });
+        checks.push(l.to_owned());
     }
-    took
+    (took, checks)
+}
+
+/// Each made-from fact a line says, one for each name: `cell SHEET ID`,
+/// `fit HOW` or `placed`, with the name.
+fn facts_of(l: &str) -> Vec<(String, String)> {
+    let w: Vec<&str> = l.split_whitespace().collect();
+    let (what, names): (String, &[&str]) = match w.as_slice() {
+        ["cell", sheet, cell, names @ ..] => (format!("cell {sheet} {cell}"), names),
+        ["fit", how, names @ ..] => (format!("fit {how}"), names),
+        ["placed", names @ ..] => ("placed".to_owned(), names),
+        _ => return Vec::new(),
+    };
+    names.iter().map(|n| (what.clone(), (*n).to_owned())).collect()
 }
 
 /// Gives each name of the board's an entry of `a` holds (another body's
@@ -618,13 +674,13 @@ fn name_poses(a: &mut Actor, own: &str, layer: &mut Data) {
 /// poses. The picture records the facts name are found in the theme whose
 /// source folder is `src`. A version 2 actor is not moved.
 pub fn move_actors(actors: &[Actor], layer: &mut Data, src: &Path) -> Vec<Moved> {
-    let mut out: Vec<(Moved, Vec<String>)> = Vec::new();
+    let mut out: Vec<(Moved, (Vec<String>, Vec<String>))> = Vec::new();
     for was in actors {
         let Some(l) = data::lift(was) else { continue };
         let (mut a, mut body) = (l.actor, l.body);
         let mut left = Vec::new();
         let converted = read_art(was, &mut a, &mut body, &mut left);
-        let took = read_facts(was, &mut a, &body, &mut left);
+        let took = read_facts(was, &mut a, &mut body, &mut left);
         data::put_body(layer, body.clone());
         out.push((
             Moved {
@@ -643,38 +699,48 @@ pub fn move_actors(actors: &[Actor], layer: &mut Data, src: &Path) -> Vec<Moved>
         name_poses(&mut m.actor, &own, layer);
     }
     // The facts the records make, held to the lines they came from.
-    for (m, took) in &mut out {
+    for (m, (took, checks)) in &mut out {
         if let Some(b) = layer.bodies.iter().find(|b| b.name == m.body.name) {
             m.body = b.clone();
         }
         crate::actor::fill_pictures(std::slice::from_mut(&mut m.actor), src);
         let (made, problems) = data::made_from_lines(std::slice::from_ref(&m.actor), layer);
         let record = format!("actors/{}", m.actor.name);
-        let mut have: BTreeMap<&str, usize> = BTreeMap::new();
-        for l in &made {
-            *have.entry(l.as_str()).or_default() += 1;
+        // Held fact by fact: a line may be split or joined another way.
+        let mut have: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for f in made.iter().flat_map(|l| facts_of(l)) {
+            *have.entry(f).or_default() += 1;
         }
+        let mut wrong: Vec<&String> = Vec::new();
         for l in took.iter() {
-            match have.get_mut(l.as_str()) {
-                Some(n) if *n > 0 => {
-                    *n -= 1;
-                    m.converted += 1;
+            let mut all = true;
+            for f in facts_of(l) {
+                match have.get_mut(&f) {
+                    Some(n) if *n > 0 => *n -= 1,
+                    _ => all = false,
                 }
-                _ => m.left.push(Left {
-                    record: record.clone(),
-                    block: "made_from",
-                    line: l.clone(),
-                    why: "the records make the facts of its pictures another way".to_owned(),
-                }),
+            }
+            if all {
+                m.converted += 1;
+            } else {
+                wrong.push(l);
             }
         }
-        for (l, n) in have {
+        for l in wrong {
+            m.left.push(Left {
+                record: record.clone(),
+                block: "made_from",
+                line: l.clone(),
+                why: "the records make the facts of its pictures another way".to_owned(),
+            });
+        }
+        for ((what, name), n) in have {
             for _ in 0..n {
                 m.left.push(Left {
                     record: record.clone(),
                     block: "made_from",
-                    line: l.to_owned(),
-                    why: "the records make this line, which the block had not".to_owned(),
+                    line: format!("{what} {name}"),
+                    why: "the records make this fact, which the block had not".to_owned(),
                 });
             }
         }
@@ -686,7 +752,34 @@ pub fn move_actors(actors: &[Actor], layer: &mut Data, src: &Path) -> Vec<Moved>
                 why: p,
             });
         }
-        m.converted += m.actor.poses.iter().filter(|p| p.check.is_some()).count();
+        // The frame checks, line for line.
+        let (made, problems) = data::frame_check_lines(std::slice::from_ref(&m.actor), layer);
+        let mut have: BTreeMap<&str, usize> = BTreeMap::new();
+        for l in &made {
+            *have.entry(l.as_str()).or_default() += 1;
+        }
+        for l in checks.iter() {
+            match have.get_mut(l.as_str()) {
+                Some(n) if *n > 0 => {
+                    *n -= 1;
+                    m.converted += 1;
+                }
+                _ => m.left.push(Left {
+                    record: record.clone(),
+                    block: "frame_checks",
+                    line: l.clone(),
+                    why: "the records make this check another way".to_owned(),
+                }),
+            }
+        }
+        for p in problems {
+            m.left.push(Left {
+                record: record.clone(),
+                block: "frame_checks",
+                line: String::new(),
+                why: p,
+            });
+        }
     }
     out.into_iter().map(|(m, _)| m).collect()
 }
@@ -694,7 +787,7 @@ pub fn move_actors(actors: &[Actor], layer: &mut Data, src: &Path) -> Vec<Moved>
 /// Rewrites the theme's build plan for the moved actors (GitHub issue
 /// 305): the data layer `set` named, and in each order the first `actor
 /// NAME` entry of a moved actor becomes `poses NAME` (dropped for an
-/// actor with no pose), its later entries dropped. Returns the entries
+/// actor with no pose and no note), its later entries dropped. Returns the entries
 /// dropped, each with its order and number.
 pub fn rewrite_plan(plan: &mut Plan, set: &str, moved: &[Moved]) -> Vec<String> {
     plan.data = set.to_owned();
@@ -713,7 +806,7 @@ pub fn rewrite_plan(plan: &mut Plan, set: &str, moved: &[Moved]) -> Vec<String> 
                 .and_then(|n| moved.iter().find(|m| m.actor.name == n));
             let line = match m {
                 None => Some(e.to_owned()),
-                Some(m) if !m.actor.poses.is_empty() && !seen.contains(&m.actor.name.as_str()) => {
+                Some(m) if m.actor.has_pose_lines() && !seen.contains(&m.actor.name.as_str()) => {
                     seen.push(&m.actor.name);
                     Some(format!("poses {}", m.actor.name))
                 }
@@ -951,6 +1044,9 @@ pic tap-09 art/tap.png 32 32 0 0
         let e = item("#+ mask_sprite a b edge=art").err().unwrap();
         assert!(e.contains("`#+ mask_sprite`"), "{e}");
         assert!(item("#+ with a*1+0 pic b art/b.png 8 8 0 0").is_ok());
+        assert!(item("#+ with a*1-0&c*1+2-0 pic b art/b.png 8 8 0 -0").is_err());
+        assert!(item("#+ with a*1-0&c*1+2-0 pic b art/b.png 8 8 0 0").is_ok());
+        assert!(item("#+ with a*1-0 pic b art/b0-0.png 8 8 0 0").is_ok());
         assert!(item("#+ when shown == 2 also b art/b.png 8 8 0 0 to=4").is_ok());
         assert!(item("#+ recolor b 1=- 2=#00ff00").is_ok());
     }

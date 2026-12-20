@@ -317,7 +317,7 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
             match r
                 .actors
                 .iter()
-                .find(|a| a.name == name && !a.poses.is_empty())
+                .find(|a| a.name == name && a.has_pose_lines())
             {
                 Some(a) => {
                     if !placed_p.insert(a.name.as_str()) {
@@ -330,7 +330,10 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
                     last_poses = Some(i);
                 }
                 _ => {
-                    problems.push(format!("entry {}: no actor {name} with poses", i + 1));
+                    problems.push(format!(
+                        "entry {}: no actor {name} with poses or a note",
+                        i + 1
+                    ));
                     segments.push(Vec::new());
                 }
             }
@@ -410,7 +413,7 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
         }
     }
     for a in r.actors {
-        if a.poses.is_empty() || placed_p.contains(a.name.as_str()) {
+        if !a.has_pose_lines() || placed_p.contains(a.name.as_str()) {
             continue;
         }
         let lines = poses(a, &mut problems);
