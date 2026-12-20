@@ -828,7 +828,9 @@ mod tests {
         };
         let (_, problems) = pic_lines(&actors, &d);
         assert!(
-            problems.iter().any(|p| p.contains("a counter gives a lane only")),
+            problems
+                .iter()
+                .any(|p| p.contains("a counter gives a lane only")),
             "{problems:?}"
         );
         actors[0].place.as_mut().unwrap().distance = crate::place::Source::Field("x".into());

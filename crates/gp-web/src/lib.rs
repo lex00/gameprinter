@@ -717,7 +717,9 @@ impl Preview {
             at.and_then(|i| world.counters.get(i))
                 .is_some_and(|x| gp_present::art::cmp_holds(cmp, *x, v))
         };
-        let a = self.painter.frame_when(art, p, &f, height, &holds);
+        // A place's field of a body (GitHub issue 305), by its number.
+        let fields = |i: usize, name: &str| gp_interp::state::body_field(spec, world, i, name);
+        let a = self.painter.frame_by(art, p, &f, height, &holds, &fields);
         let draws: Vec<serde_json::Value> = a
             .draws
             .iter()

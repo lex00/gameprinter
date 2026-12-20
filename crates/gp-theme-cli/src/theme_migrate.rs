@@ -693,7 +693,10 @@ mod tests {
             fs::read_to_string(src.join("actors/porter.toml")).unwrap(),
             porter
         );
-        assert_eq!(fs::read_to_string(src.join("theme.toml")).unwrap(), settings);
+        assert_eq!(
+            fs::read_to_string(src.join("theme.toml")).unwrap(),
+            settings
+        );
         assert!(!d.path().join("hop/data").exists());
 
         a.write = true;
@@ -735,7 +738,10 @@ mod tests {
         // The theme builds from the records: its art.txt is the moved
         // lines, the figure's, and the room's block, which no entry places.
         let l = crate::theme_build::load(&src).unwrap();
-        let art = l.built(gp_theme_records::build::Stream::Art).unwrap().unwrap();
+        let art = l
+            .built(gp_theme_records::build::Stream::Art)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             art,
             format!(

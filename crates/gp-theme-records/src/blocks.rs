@@ -340,7 +340,11 @@ fn pose_name(words: &str, taken: &dyn Fn(&str) -> bool) -> String {
             }
         })
         .collect();
-    let base = if base.is_empty() { "pose".to_owned() } else { base };
+    let base = if base.is_empty() {
+        "pose".to_owned()
+    } else {
+        base
+    };
     let mut name = base.clone();
     let mut n = 2;
     while taken(&name) {
@@ -517,7 +521,11 @@ fn read_facts(
     };
     for l in was.made_from.iter().flat_map(|c| c.lines.split('\n')) {
         if crate::build::is_note(l) {
-            leave("made_from", l, "no record says a note of the made-from facts");
+            leave(
+                "made_from",
+                l,
+                "no record says a note of the made-from facts",
+            );
             continue;
         }
         let w: Vec<&str> = l.split_whitespace().collect();
@@ -557,11 +565,16 @@ fn read_facts(
     }
     for l in was.frame_checks.iter().flat_map(|c| c.lines.split('\n')) {
         if crate::build::is_note(l) {
-            leave("frame_checks", l, "no record says a note of the frame checks");
+            leave(
+                "frame_checks",
+                l,
+                "no record says a note of the frame checks",
+            );
             continue;
         }
         let mut w = l.splitn(4, ' ');
-        let (Some(name), Some(cell), Some(sha), Some(says)) = (w.next(), w.next(), w.next(), w.next())
+        let (Some(name), Some(cell), Some(sha), Some(says)) =
+            (w.next(), w.next(), w.next(), w.next())
         else {
             leave("frame_checks", l, "a frame check it can't read");
             continue;
@@ -569,7 +582,11 @@ fn read_facts(
         let k = pose_of(a, body, name);
         let p = &mut a.poses[k];
         if p.check.is_some() {
-            leave("frame_checks", l, "the pose that draws it has a check from another line");
+            leave(
+                "frame_checks",
+                l,
+                "the pose that draws it has a check from another line",
+            );
             continue;
         }
         // Checked against another picture record than the pose's own (a
@@ -595,7 +612,10 @@ fn facts_of(l: &str) -> Vec<(String, String)> {
         ["placed", names @ ..] => ("placed".to_owned(), names),
         _ => return Vec::new(),
     };
-    names.iter().map(|n| (what.clone(), (*n).to_owned())).collect()
+    names
+        .iter()
+        .map(|n| (what.clone(), (*n).to_owned()))
+        .collect()
 }
 
 /// Gives each name of the board's an entry of `a` holds (another body's
@@ -917,7 +937,11 @@ pic tap-09 art/tap.png 32 32 0 0
         let (server, tap) = (&moved[0], &moved[1]);
         // No name of the board's on a moved actor.
         for m in &moved {
-            assert!(m.actor.board_names().is_empty(), "{:?}", m.actor.board_names());
+            assert!(
+                m.actor.board_names().is_empty(),
+                "{:?}",
+                m.actor.board_names()
+            );
         }
         // A pose is named by the theme's picture it draws.
         let names: Vec<&str> = tap.actor.poses.iter().map(|p| p.name.as_str()).collect();
@@ -950,8 +974,10 @@ pic tap-09 art/tap.png 32 32 0 0
         assert_eq!(w.shows[0][0].body.as_deref(), Some("server"));
         assert_eq!(w.shows[0][1].body, None);
         assert!(
-            layer.bodies.iter().any(|b| b.name == "tap"
-                && b.poses.iter().any(|p| p.builds == ["arm-07"])),
+            layer
+                .bodies
+                .iter()
+                .any(|b| b.name == "tap" && b.poses.iter().any(|p| p.builds == ["arm-07"])),
             "{layer:?}"
         );
 

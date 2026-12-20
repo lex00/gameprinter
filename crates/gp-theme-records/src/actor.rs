@@ -206,7 +206,10 @@ pub fn fill_pictures(actors: &mut [Actor], src: &Path) {
     for a in actors.iter_mut() {
         for p in &mut a.poses {
             let Some(id) = &p.picture else { continue };
-            let pose = src.join("pose-run").join("poses").join(format!("{id}.toml"));
+            let pose = src
+                .join("pose-run")
+                .join("poses")
+                .join(format!("{id}.toml"));
             p.from = if let Ok(t) = fs::read_to_string(&pose) {
                 Some(
                     crate::picture::read_pose_text(&t)

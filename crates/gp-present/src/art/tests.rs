@@ -1887,6 +1887,46 @@ fn a_piece_of_some_sets_is_drawn_on_those_sets_only() {
     assert_eq!(bad.skipped.len(), 1);
 }
 
+/// GitHub issue 305: a place reads its lane from a counter of the model
+/// (the lane whose number it holds) or from a field of the body. A
+/// counter for a distance is refused.
+#[test]
+fn a_place_reads_its_lane_from_a_counter_or_a_field() {
+    let p = present();
+    let a = art("scale 6\n\
+        pic hero.png a/server.png 16 16 0 0\n\
+        pic foe.png a/mug.png 16 16 0 0\n\
+        #+ view flat\n\
+        #+ lane 0 0 0 1 0 0 1 more\n\
+        #+ lane 1 0 0 1 0 0 1 more\n\
+        #+ place hero.png counter:bar x y\n\
+        #+ place foe.png field:row x y\n");
+    // The server past the mug, on one lane: the mug is behind him.
+    let f = framed(Scene {
+        level: Some(0),
+        bodies: vec![draw(1, 60, 100), draw(2, 40, 100)],
+        ..Scene::default()
+    });
+    let on = |bar: i64, row: i64| {
+        let holds = move |c: &str, cmp: &str, v: i64| c == "bar" && cmp == "==" && v == bar;
+        let fields = move |i: usize, name: &str| (i == 1 && name == "row").then_some(row);
+        art_names(
+            &a,
+            &Painter::new().frame_by(&a, &p, &f, 224, &holds, &fields),
+        )
+    };
+    assert_eq!(on(0, 0), ["a/mug.png", "a/server.png"]);
+    // The mug on the front lane by its field: in front of him.
+    assert_eq!(on(0, 1), ["a/server.png", "a/mug.png"]);
+    // Both on the front lane: by distance again.
+    assert_eq!(on(1, 1), ["a/mug.png", "a/server.png"]);
+    // A counter that holds no lane's number: the server drawn in his turn.
+    assert_eq!(on(7, 1).len(), 2);
+    let r = ArtRules::read("gp-art 1\n#+ place hero.png 0 counter:bar 0\n").unwrap();
+    assert!(r.depth.places.is_empty());
+    assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
+}
+
 /// GitHub issue 297: a theme on the new format reads no cut rule. The
 /// same lines without `#+ view flat` keep theirs.
 #[test]

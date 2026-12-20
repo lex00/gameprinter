@@ -2767,6 +2767,22 @@ impl Painter {
         height: u32,
         counters: Holds,
     ) -> ArtFrame {
+        self.frame_by(art, p, f, height, counters, &|_, _| None)
+    }
+
+    /// [`Painter::frame_when`] with the bodies' fields too: `fields` gives
+    /// a field of a body by its number in the scene, for a place that
+    /// reads one (`#+ place BUILD field:NAME ...`; GitHub issue 305).
+    #[must_use]
+    pub fn frame_by(
+        &self,
+        art: &Art,
+        p: &Present,
+        f: &Framed,
+        height: u32,
+        counters: Holds,
+        fields: depth::Fields,
+    ) -> ArtFrame {
         let s: &Scene = &f.scene;
         let win = f.window;
         let (ox, oy) = (-win.x, -win.y);
@@ -3084,6 +3100,8 @@ impl Painter {
             mark,
             art.room_set.as_deref(),
             &mut out,
+            counters,
+            fields,
         );
         for (d, a) in &f.ghosts {
             plain(&mut out, d, d.x + ox, d.y + oy, *a);

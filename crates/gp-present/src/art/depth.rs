@@ -10,8 +10,10 @@
 //!   front as the lines come: where distance 0 is, one step of distance,
 //!   one step of height, and which end is in front.
 //! - `#+ place BUILD LANE DISTANCE HEIGHT`: the place of a body that shows
-//!   the build's picture, each a whole number or `x` or `y`, the body's
-//!   own place in game pixels.
+//!   the build's picture, each a whole number, `x` or `y` (the body's own
+//!   place in game pixels), `field:NAME` (another field of the body) or,
+//!   for the lane only, `counter:NAME` (the lane whose number a counter
+//!   of the model holds; GitHub issue 305).
 //! - `#+ piece SCREEN NAME ART W H X Y LANE DISTANCE over|under [a b c d
 //!   e f]`: a room's piece on the screen picture SCREEN (`-`: every
 //!   screen), drawn at X Y of the room, standing on LANE (`-`: behind
@@ -37,29 +39,60 @@ use crate::place::{self, IDENTITY, Lane, Thing};
 use crate::{Present, Scene};
 
 /// Where one number of a place comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum From {
     Fixed(i64),
     /// The body's place across, in game pixels.
     X,
     /// The body's place down, in game pixels.
     Y,
+    /// Another field of the body in the game's model (`field:NAME`;
+    /// GitHub issue 305).
+    Field(String),
+    /// A counter of the game's model (`counter:NAME`), for a lane only:
+    /// the lane of the view whose number it holds.
+    Counter(String),
 }
+
+/// A body's field this frame: the body's number in the scene and the
+/// field's name. None for one it has not got.
+pub type Fields<'a> = &'a dyn Fn(usize, &str) -> Option<i64>;
 
 impl From {
     fn read(w: &str) -> Result<From, ()> {
+        let word = |n: &str| {
+            !n.is_empty()
+                && n.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+        };
         match w {
             "x" => Ok(From::X),
             "y" => Ok(From::Y),
+            w if w.starts_with("field:") && word(&w[6..]) => Ok(From::Field(w[6..].to_owned())),
+            w if w.starts_with("counter:") && word(&w[8..]) => Ok(From::Counter(w[8..].to_owned())),
             n => n.parse().map(From::Fixed).map_err(|_| ()),
         }
     }
 
-    fn value(self, x: i64, y: i64) -> i64 {
+    /// Its value for body `i` at `x`, `y`: a counter's is the lane of
+    /// `lanes` it holds the number of. None when it can't be read.
+    fn value(
+        &self,
+        i: usize,
+        [x, y]: [i64; 2],
+        lanes: &[Lane],
+        counters: super::Holds,
+        fields: Fields,
+    ) -> Option<i64> {
         match self {
-            From::Fixed(n) => n,
-            From::X => x,
-            From::Y => y,
+            From::Fixed(n) => Some(*n),
+            From::X => Some(x),
+            From::Y => Some(y),
+            From::Field(f) => fields(i, f),
+            From::Counter(c) => lanes
+                .iter()
+                .find(|l| counters(c, "==", l.lane))
+                .map(|l| l.lane),
         }
     }
 }
@@ -183,12 +216,19 @@ impl DepthRules {
                     },
                 });
             }
-            ["place", build, lane, distance, height] => self.places.push(PlaceRule {
-                build: (*build).to_owned(),
-                lane: From::read(lane)?,
-                distance: From::read(distance)?,
-                height: From::read(height)?,
-            }),
+            ["place", build, lane, distance, height] => {
+                let (distance, height) = (From::read(distance)?, From::read(height)?);
+                // A counter gives a lane only.
+                if matches!(distance, From::Counter(_)) || matches!(height, From::Counter(_)) {
+                    return Err(());
+                }
+                self.places.push(PlaceRule {
+                    build: (*build).to_owned(),
+                    lane: From::read(lane)?,
+                    distance,
+                    height,
+                });
+            }
             [
                 "piece",
                 screen,
@@ -319,7 +359,7 @@ impl Depth {
         let mut places = vec![None; n];
         for r in &rules.places {
             if let Some(i) = pic(&r.build) {
-                places[i as usize] = Some([r.lane, r.distance, r.height]);
+                places[i as usize] = Some([r.lane.clone(), r.distance.clone(), r.height.clone()]);
             }
         }
         let mut transforms = vec![None; n];
@@ -379,6 +419,7 @@ impl Depth {
     /// whose picture has a place are sorted back to front
     /// ([`place::order`]) and drawn from `mark`; a body with no place
     /// keeps its turn after them.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn apply(
         &self,
         rules: &DepthRules,
@@ -387,6 +428,8 @@ impl Depth {
         mark: usize,
         set: Option<&str>,
         out: &mut ArtFrame,
+        counters: super::Holds,
+        fields: Fields,
     ) {
         let pic_of = |i: usize| s.bodies.get(i).copied().flatten();
         for d in &mut out.draws {
@@ -455,12 +498,15 @@ impl Depth {
         let mut of_body: Vec<(usize, usize)> = Vec::new();
         for d in out.draws.split_off(mark.min(out.draws.len())) {
             let placed = match d.of {
-                Of::Body(i) => {
-                    pic_of(i).and_then(|b| Some((i, b, (*self.places.get(b.pic as usize)?)?)))
-                }
+                Of::Body(i) => pic_of(i).and_then(|b| {
+                    let [lane, distance, _] = self.places.get(b.pic as usize)?.as_ref()?;
+                    let v = |f: &From| f.value(i, [b.x, b.y], &rules.lanes, counters, fields);
+                    // A place it can't read this frame: drawn in its turn.
+                    Some((i, v(lane)?, v(distance)?))
+                }),
                 _ => None,
             };
-            let Some((i, b, [lane, distance, _])) = placed else {
+            let Some((i, lane, distance)) = placed else {
                 rest.push(d);
                 continue;
             };
@@ -471,8 +517,8 @@ impl Depth {
             of_body.push((i, groups.len()));
             things.push(Thing {
                 piece: false,
-                lane: Some(lane.value(b.x, b.y)),
-                distance: distance.value(b.x, b.y),
+                lane: Some(lane),
+                distance,
                 over_actors: false,
             });
             groups.push(vec![d]);
