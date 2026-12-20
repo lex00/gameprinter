@@ -694,7 +694,8 @@ fn name_poses(a: &mut Actor, own: &str, layer: &mut Data) {
 /// poses. The picture records the facts name are found in the theme whose
 /// source folder is `src`. A version 2 actor is not moved.
 pub fn move_actors(actors: &[Actor], layer: &mut Data, src: &Path) -> Vec<Moved> {
-    let mut out: Vec<(Moved, (Vec<String>, Vec<String>))> = Vec::new();
+    type Facts = (Vec<String>, Vec<String>);
+    let mut out: Vec<(Moved, Facts)> = Vec::new();
     for was in actors {
         let Some(l) = data::lift(was) else { continue };
         let (mut a, mut body) = (l.actor, l.body);
