@@ -8,7 +8,7 @@ description = "Plays platform_9 from its start to its goal; found by gp interp r
 recorded = "search"
 frames = 668
 holds = ["a@1-49", "b@1-49", "right@1-49", "b@66-105", "right@66-105", "a@98-142", "a@148-207", "a@219-271", "right@219-271", "a@273-348", "right@273-348", "a@359-398", "right@359-374", "b@407-446", "right@407-446", "a@439-491", "a@500-563", "b@572-611", "right@572-611", "a@604-604"]
-digest = "379f12c38a0ba9478c18bb312ae4f2004f1a0f2da78b91659c6ab5767ad3f54a"
+digest = "878bc2e56d8e07d48b86de1433bd63e5966ec1cd03f9e2620df439a53217fea1"
 
 [[expect]]
 frame = 668

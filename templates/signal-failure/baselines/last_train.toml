@@ -8,7 +8,7 @@ description = "Plays last_train from its start to its goal; found by gp interp r
 recorded = "search"
 frames = 840
 holds = ["a@1-1", "b@1-36", "right@1-36", "a@53-105", "b@53-105", "right@53-105", "a@108-171", "b@108-171", "right@108-171", "b@188-235", "right@188-235", "a@220-220", "b@259-335", "right@259-335", "a@291-335", "a@343-402", "b@343-402", "right@343-402", "a@404-448", "right@404-448", "a@456-515", "right@456-515", "right@526-565", "a@558-632", "b@643-706", "right@643-706", "a@675-675", "b@710-719", "right@710-719", "b@736-775", "right@736-775", "a@768-809"]
-digest = "3ca38fe9289cb73f503f16eaf75f713e4b9003f9161cbfe9424bb8ab72fa0661"
+digest = "24ce9fe6ce3a66b9de6946276d2c97f675f22492c395b5d7629c7a63e3c7171d"
 
 [[expect]]
 frame = 840
