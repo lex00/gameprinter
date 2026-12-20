@@ -1850,13 +1850,14 @@ fn a_screen_that_keeps_its_cut_rules_is_not_drawn_by_place() {
     let out = Painter::new().frame(&a, &p, &scene(6), 224);
     assert_eq!(out.draws[0].src, Src::Own(6));
     assert_eq!(art_names(&a, &out), ["a/server.png", "a/mug.png"]);
-    // A view with no screen keeping its cut rules reads none, as before.
-    assert!(
-        art(&format!("{BY_PLACE}#+ mask_sprite foe.png\n"))
-            .rules
-            .mask_sprite
-            .is_empty()
-    );
+    // A screen that keeps its cut rules has no piece a mask draws again.
+    assert_eq!(a.piece_files(Some(0)).len(), 2);
+    assert!(a.piece_files(Some(6)).is_empty());
+    // A view with no screen keeping its cut rules still reads its masks:
+    // a mask holds on every screen (GitHub issue 306).
+    let a = art(&format!("{BY_PLACE}#+ mask_sprite foe.png\n"));
+    assert_eq!(a.rules.mask_sprite, ["foe.png"]);
+    assert_eq!(a.piece_files(Some(6)).len(), 2);
 }
 
 /// GitHub issue 305, item 11: a piece with `sets=` is drawn on a lift of
@@ -1927,10 +1928,11 @@ fn a_place_reads_its_lane_from_a_counter_or_a_field() {
     assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
 }
 
-/// GitHub issue 297: a theme on the new format reads no cut rule. The
-/// same lines without `#+ view flat` keep theirs.
+/// GitHub issues 297 and 306: a theme on the new format reads its masks
+/// as a theme with no view does. A mask is the board's own, and holds on
+/// a screen drawn by place too.
 #[test]
-fn a_theme_on_the_new_format_reads_no_cut_rule() {
+fn a_theme_on_the_new_format_reads_its_masks() {
     let cuts = "pic hero.png a/h.png 16 16 0 0\n#+ mask_sprite hero.png foe.png edge=art\n";
     let old = ArtRules::read(&format!("gp-art 1\n{cuts}")).unwrap();
     assert_eq!(old.mask_sprite.len(), 2);
@@ -1938,7 +1940,8 @@ fn a_theme_on_the_new_format_reads_no_cut_rule() {
     assert!(!old.depth.view);
     let new = ArtRules::read(&format!("gp-art 1\n{cuts}#+ view flat\n")).unwrap();
     assert!(new.depth.view);
-    assert!(new.mask_sprite.is_empty() && new.mask_edge.is_empty());
+    assert_eq!(new.mask_sprite, old.mask_sprite);
+    assert_eq!(new.mask_edge, old.mask_edge);
 }
 
 /// GitHub issue 297: a transform is on every art draw of a body whose

@@ -4,8 +4,9 @@
 //! builder ([`super::Painter::frame_when`]) feeds every painter, so the
 //! page and the Rust painter draw the same order.
 //!
-//! - `#+ view flat`: the theme is on the new format. Its cut rules
-//!   (`#+ room_front`, `#+ mask_sprite`) are not read.
+//! - `#+ view flat`: the theme is on the new format. Its `#+ room_front`
+//!   boxes are not drawn. A `#+ mask_sprite` holds on every screen (GitHub
+//!   issue 306).
 //! - `#+ lane N OX OY AX AY UX UY more|less`: a lane of the view, back to
 //!   front as the lines come: where distance 0 is, one step of distance,
 //!   one step of height, and which end is in front.
@@ -23,8 +24,7 @@
 //!   A screen with a piece of its own is drawn by its pieces: the board's
 //!   screen is not drawn under them (GitHub issue 305).
 //! - `#+ view_cuts SCREEN...`: those screens keep their cut rules (`#+
-//!   room_front`, `#+ mask_sprite`) and are not drawn by place, as a
-//!   theme with no view. A room not yet in pieces stands beside one that
+//!   room_front`) and are not drawn by place, as a theme with no view. A room not yet in pieces stands beside one that
 //!   is (GitHub issue 305).
 //! - `#+ line_layer SCREEN NAME ART LANE DISTANCE` and `#+ line_key NAME
 //!   ROW SRC SCALE SHIFT`: a picture drawn line by line between its keys
@@ -408,6 +408,20 @@ impl Depth {
                 .pieces
                 .iter()
                 .any(|(_, on)| matches!(on, On::Screen(Some(p)) if Some(*p) == level))
+    }
+
+    /// The art files of the pieces on the screen `level`, when it is drawn
+    /// by place, in the order of their lines.
+    #[must_use]
+    pub fn piece_files(&self, level: Option<u32>) -> Vec<u32> {
+        if !self.by_place(level) {
+            return Vec::new();
+        }
+        self.pieces
+            .iter()
+            .filter(|(_, on)| on.shows(level))
+            .map(|(f, _)| *f)
+            .collect()
     }
 
     /// Puts a frame's draws in order by place. `mark` is where the bodies

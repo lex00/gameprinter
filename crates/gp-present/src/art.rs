@@ -142,7 +142,9 @@
 //!   order ([`ArtRules::mask_sprite`]). With `edge=art` on the line,
 //!   within a game pixel of the mask's edge (either side) only the
 //!   room's top piece there is drawn again, so its own clear pixels make
-//!   the edge at the art's scale ([`top_piece`]).
+//!   the edge at the art's scale ([`top_piece`]). It holds on every
+//!   screen, a screen drawn by place too: there the room drawn again is
+//!   the screen's stage and its placed pieces (GitHub issue 306).
 //! - `#+ room SCREEN...`, `#+ room_cells`, `#+ room_fill`, `#+ room_run`,
 //!   `#+ room_box`, `#+ room_at`, `#+ room_react` and `#+ room_scroll`: an
 //!   arcade game's screens built from the stage's pieces on the cells of the screen the player's lift gives
@@ -698,13 +700,10 @@ impl ArtRules {
             r.rule(&w)
                 .map_err(|()| format!("art rules line {}: `{line}`", n + 2))?;
         }
-        // A theme on the new format draws depth by place: its cut rules
-        // are not read (GitHub issue 297), unless a screen keeps them
-        // (`#+ view_cuts`, GitHub issue 305).
-        if r.depth.view && r.depth.cuts.is_empty() {
-            r.mask_sprite.clear();
-            r.mask_edge.clear();
-        }
+        // A theme on the new format draws depth by place, and its
+        // `#+ room_front` boxes hold only on a screen `#+ view_cuts` names
+        // (GitHub issues 297 and 305). A mask is the board's own: it holds
+        // on every screen, a screen drawn by place too (GitHub issue 306).
         Ok(r)
     }
 
@@ -2092,12 +2091,22 @@ impl Art {
         Ok(self.stages[pic as usize].as_ref().expect("just built"))
     }
 
-    /// Whether the cut rules (`#+ room_front`, `#+ mask_sprite`) hold on
-    /// the screen `level`: the theme has no view, or `#+ view_cuts` names
-    /// the screen (GitHub issue 305).
+    /// Whether the cut rule `#+ room_front` holds on the screen `level`:
+    /// the theme has no view, or `#+ view_cuts` names the screen (GitHub
+    /// issue 305). A `#+ mask_sprite` holds on every screen (GitHub issue
+    /// 306).
     #[must_use]
     pub fn cut_rules_on(&self, level: Option<u32>) -> bool {
         !self.depth.by_place(level)
+    }
+
+    /// The art files of the pieces placed on the screen `level` by place
+    /// (`#+ piece`), in the order of their lines: what a mask draws again
+    /// on a screen of pieces (GitHub issue 306). Empty for a screen not
+    /// drawn by place.
+    #[must_use]
+    pub fn piece_files(&self, level: Option<u32>) -> Vec<u32> {
+        self.depth.piece_files(level)
     }
 
     /// The screens the look builds rooms of (`#+ room`), by picture

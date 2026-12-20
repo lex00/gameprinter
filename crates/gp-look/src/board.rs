@@ -2407,10 +2407,14 @@ impl BoardArt {
     /// nothing is hidden. A mask with no themed body under it in the
     /// board's order adds nothing. Written for a theme whose room's front
     /// boxes, drawn on every frame over every body in whole cells, cut the
-    /// guests standing in a doorway the board shows whole.
+    /// guests standing in a doorway the board shows whole. On a screen
+    /// drawn by place, the room drawn again is its stage and its placed
+    /// pieces (`level_of`, the screen; GitHub issue 306).
+    #[allow(clippy::too_many_arguments)]
     fn mask_sprites(
         &self,
         art: &gp_present::art::Art,
+        level_of: Option<u32>,
         full: &Picture,
         scene_of: &[Option<usize>],
         frame: u64,
@@ -2422,13 +2426,25 @@ impl BoardArt {
         if names.is_empty() {
             return;
         }
-        let Some(level) = draws
+        let level = draws
             .iter()
             .find(|d| d.of == Of::Level && !matches!(d.src, Src::Own(_)))
+            .cloned();
+        // On a screen drawn by place, its placed pieces are the room too
+        // (GitHub issue 306).
+        let files = art.piece_files(level_of);
+        let pieces: Vec<gp_present::art::ArtDraw> = draws
+            .iter()
+            .filter(|d| {
+                d.of == Of::Other
+                    && d.clip.is_none()
+                    && matches!(d.src, Src::Art(f) if files.contains(&f))
+            })
             .cloned()
-        else {
+            .collect();
+        if level.is_none() && pieces.is_empty() {
             return;
-        };
+        }
         // By scene body: the entry of the sprite it is drawn for.
         let mut entry_of: Vec<Option<usize>> = Vec::new();
         for (k, s) in scene_of.iter().enumerate() {
@@ -2485,14 +2501,21 @@ impl BoardArt {
                 .iter()
                 .any(|n| *n == banked || *n == plain);
             let (boxes, ring) = self.mask_edge_boxes(m, edge);
-            let origin = [level.x / u, level.y / u];
             let whole = |clip: [i64; 4], cuts: &mut Vec<gp_present::art::ArtDraw>| {
-                let mut d = level.clone();
-                d.clip = Some(clip);
-                cuts.push(d);
-                if let Src::Stage(l) = level.src {
-                    cuts.extend(art.moving_draws(l, frame, origin, Some(clip)));
-                    cuts.extend(art.live_draws(l, frame, origin, Some(clip), holds));
+                if let Some(level) = &level {
+                    let mut d = level.clone();
+                    d.clip = Some(clip);
+                    cuts.push(d);
+                    if let Src::Stage(l) = level.src {
+                        let origin = [level.x / u, level.y / u];
+                        cuts.extend(art.moving_draws(l, frame, origin, Some(clip)));
+                        cuts.extend(art.live_draws(l, frame, origin, Some(clip), holds));
+                    }
+                }
+                for p in &pieces {
+                    let mut d = p.clone();
+                    d.clip = Some(clip);
+                    cuts.push(d);
                 }
             };
             for [x, y, w, h] in boxes {
@@ -2503,8 +2526,10 @@ impl BoardArt {
             // the top draw is no whole piece.
             for [x, y, w, h] in ring {
                 let clip = [x * u, y * u, w * u, h * u];
-                let top = match level.src {
-                    Src::Stage(l) => art.top_piece_draws(l, origin, clip),
+                let top = match level.as_ref().map(|l| (l.src, [l.x / u, l.y / u])) {
+                    Some((Src::Stage(l), origin)) if pieces.is_empty() => {
+                        art.top_piece_draws(l, origin, clip)
+                    }
                     _ => None,
                 };
                 match top {
@@ -3035,9 +3060,17 @@ impl BoardArt {
             draws.splice(board_at..board_at, under);
         }
         self.show_through(&theme.art.rules.show_through, &full, &scene_of, &mut draws);
-        if theme.art.cut_rules_on(framed.scene.level) {
-            self.mask_sprites(&theme.art, &full, &scene_of, w.frame, holds, &mut draws);
-        }
+        // A mask is the board's own: it holds on every screen, one drawn
+        // by place too (GitHub issue 306).
+        self.mask_sprites(
+            &theme.art,
+            framed.scene.level,
+            &full,
+            &scene_of,
+            w.frame,
+            holds,
+            &mut draws,
+        );
         let mut picture = if omit.screen
             || omit.bodies.iter().any(|b| *b)
             || omit.cells.iter().any(|c| *c)
@@ -6267,6 +6300,69 @@ asset = "stage2"
             assert!(x >= 99 * u && y >= 99 * u, "{clip:?}");
             assert!(x + cw <= 117 * u && y + ch <= 133 * u, "{clip:?}");
         }
+    }
+
+    /// GitHub issue 306: a mask holds on a screen drawn by place. With a
+    /// view, a room laid by cells is drawn again over the can where the
+    /// mask is, as with no view. On a screen of placed pieces, the pieces
+    /// are the room drawn again.
+    #[test]
+    fn a_mask_sprite_holds_on_a_screen_drawn_by_place() {
+        use gp_present::art::Src;
+        let dir = tempfile::tempdir().unwrap();
+        let (_, art, mut w) = two_bodies(dir.path());
+        w.bodies[1].x = w.bodies[0].x;
+        w.bodies[1].ext[1] = 0x0103;
+        let mut lamp = w.bodies[0];
+        lamp.ext[1] = 0x0303;
+        w.bodies.push(lamp);
+        let pics =
+            "pic sprite-player-02 can.png 32 32 0 0\npic sprite-player-03 lamp.png 32 32 0 0\n";
+        let rule = "#+ mask_sprite sprite-player-01\n";
+        let drawn = |rules: &str| {
+            let mut theme = art
+                .theme(&format!("gp-art 1\n{rules}{pics}{rule}"))
+                .unwrap();
+            assert!(
+                theme.art.rules.skipped.is_empty(),
+                "{:?}",
+                theme.art.rules.skipped
+            );
+            let t = art.themed(&mut theme, &w, &[true; 3], &[0, 1, 2]).unwrap();
+            t.frame
+                .draws
+                .iter()
+                .map(|d| match d.src {
+                    Src::Art(k) => (theme.art.files[k as usize].clone(), d.clip),
+                    Src::Stage(_) => ("room".to_owned(), d.clip),
+                    s => (format!("{s:?}"), d.clip),
+                })
+                .collect::<Vec<_>>()
+        };
+        let u = gp_present::art::ART_SUB;
+        let s = |f: &str| f.to_owned();
+        let left = Some([100 * u, 100 * u, 16 * u, 32 * u]);
+        let cells = "scale 2\nstage 2 0 0 0 0 0 0\nstage_piece brick brick.png 64 64\n\
+                     #+ room stage\n#+ room_cells back bank=1\n#+ room_fill back brick\n";
+        let want = [
+            (s("room"), None),
+            (s("can.png"), None),
+            (s("room"), left),
+            (s("lamp.png"), None),
+        ];
+        assert_eq!(drawn(cells), want, "no view");
+        assert_eq!(drawn(&format!("{cells}#+ view flat\n")), want, "a view");
+        let placed = "scale 2\n#+ view flat\n#+ piece stage wall wall.png 256 240 0 0 - 0 under\n";
+        assert_eq!(
+            drawn(placed),
+            [
+                (s("wall.png"), None),
+                (s("can.png"), None),
+                (s("wall.png"), left),
+                (s("lamp.png"), None),
+            ],
+            "the placed piece over the can where the mask is"
+        );
     }
 
     /// Two bodies each drawing their own sprite (2 or 3) beside a sprite
