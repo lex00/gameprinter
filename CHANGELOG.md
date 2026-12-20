@@ -2,6 +2,16 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.32
+
+Theme format v1 says what a large theme's records hold.
+
+Migrate. `gp theme migrate --data SET --write` moves an actor's lines to poses: its pictures, `with`, `also`, `timed`, `when` and `recolor` lines, its made-from facts, its frame checks and its notes. It keeps a line only when the record builds that same line and lists the rest by name. It rewrites the build plan, so the theme builds after it.
+
+Actors. A pose names its picture record, and the build writes its made-from and frame-check facts. A pose takes `with`, `also`, `timed`, `when` and `recolor`. Every record takes a `note`. A place reads its lane from a counter or a body's field.
+
+Rooms. A version 2 room's pieces draw the screen in place of the board's own, and the look check counts them. A piece is laid by cells with a fill or a mask, takes frames, tests on counters, drift, scroll and alternatives, and may be for some ROM sets or several screens. The view is per room: a version 1 room keeps its cut rules beside rooms in pieces.
+
 ## gp 0.1.31
 
 Scenes and board sprites read more of the game.
