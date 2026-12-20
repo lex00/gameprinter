@@ -110,6 +110,14 @@ pub struct Actor {
     /// 305).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: crate::shown::Note,
+    /// Written above the `#+ mask_sprite` line its poses that mask make
+    /// (GitHub issue 306).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_note: crate::shown::Note,
+    /// Version 2: cycles of the stage's pictures drawn under its body
+    /// (GitHub issue 306).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub under: Vec<crate::shown::Under>,
     /// Whether the record was read as version 2. A record is written as
     /// version 2 when this is set or it holds a version 2 field
     /// ([`Actor::version`]).
@@ -137,6 +145,19 @@ pub struct Shown {
     /// A transform on the draw. Left out: the identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<crate::place::Transform>,
+    /// Its picture only in some rooms (GitHub issue 306). Left out: in
+    /// every room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<crate::shown::On>,
+    /// The board's sprite of this pose masks: where the board draws it,
+    /// the room is drawn again over the bodies drawn before it (GitHub
+    /// issue 306; `#+ mask_sprite`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mask: bool,
+    /// `art`: with `mask`, the room's top piece alone near the mask's edge,
+    /// so its own clear pixels make the edge.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mask_edge: String,
     /// Written as note lines above the pose's lines (GitHub issue 305).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: crate::shown::Note,
@@ -206,23 +227,30 @@ pub fn fill_pictures(actors: &mut [Actor], src: &Path) {
     for a in actors.iter_mut() {
         for p in &mut a.poses {
             let Some(id) = &p.picture else { continue };
-            let pose = src
-                .join("pose-run")
-                .join("poses")
-                .join(format!("{id}.toml"));
-            p.from = if let Ok(t) = fs::read_to_string(&pose) {
-                Some(
-                    crate::picture::read_pose_text(&t)
-                        .ok()
-                        .and_then(|r| r.draws)
-                        .map_or(PictureFrom::Whole, |d| PictureFrom::Cell { sheet: d.sheet }),
-                )
-            } else if crate::element::read(src, id).is_ok() {
-                Some(PictureFrom::Whole)
-            } else {
-                None
-            };
+            p.from = picture_from(src, id);
         }
+    }
+}
+
+/// What the picture record `id` of the theme whose source folder is `src`
+/// is: a pose's record with its sheet, or an element's. None when it is
+/// not there.
+pub fn picture_from(src: &Path, id: &str) -> Option<PictureFrom> {
+    let pose = src
+        .join("pose-run")
+        .join("poses")
+        .join(format!("{id}.toml"));
+    if let Ok(t) = fs::read_to_string(&pose) {
+        Some(
+            crate::picture::read_pose_text(&t)
+                .ok()
+                .and_then(|r| r.draws)
+                .map_or(PictureFrom::Whole, |d| PictureFrom::Cell { sheet: d.sheet }),
+        )
+    } else if crate::element::read(src, id).is_ok() {
+        Some(PictureFrom::Whole)
+    } else {
+        None
     }
 }
 
@@ -237,7 +265,12 @@ impl Actor {
     /// holds a body, a place or a pose, else 1, so a record from before
     /// the format reads and writes as it did.
     pub fn version(&self) -> u32 {
-        if self.v2 || self.body.is_some() || self.place.is_some() || !self.poses.is_empty() {
+        if self.v2
+            || self.body.is_some()
+            || self.place.is_some()
+            || !self.poses.is_empty()
+            || !self.under.is_empty()
+        {
             2
         } else {
             1

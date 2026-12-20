@@ -21,7 +21,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::data::{Data, RoomData};
-use crate::room::{Lay, Piece, PieceArt, Room};
+use crate::room::{Lay, Piece, PieceArt, Room, TextLine};
+use crate::shown::note_lines;
 
 /// A class of a screen's cells, as the data layer gives it: the cells for
 /// which every test holds (`#+ room_cells`).
@@ -272,11 +273,13 @@ pub fn placed_lines(rooms: &[Room], data: &Data) -> (Vec<String>, Vec<String>) {
             ));
             continue;
         }
-        lines.extend(crate::shown::note_lines(&r.note));
+        if !notes_in_chunks(r) {
+            lines.extend(note_lines(&r.note));
+        }
         for (n, screen) in screens.iter().enumerate() {
             for p in &placed {
                 if n == 0 {
-                    lines.extend(crate::shown::note_lines(&p.note));
+                    lines.extend(note_lines(&p.note));
                 }
                 let mut l = format!(
                     "#+ piece {screen} {} {} {} {} {} {} {} {} {}",
@@ -542,15 +545,24 @@ pub fn cell_lines(rooms: &[Room], data: &Data, before: &[String]) -> (Vec<String
                 }
             }
         }
-        for e in listed {
+        // The room's note above its first block, unless its placed pieces
+        // or its own lines have it; a piece's note above its lines in the
+        // first block that lays it (GitHub issue 306).
+        let mut noted: Vec<usize> = Vec::new();
+        let room_note = !notes_in_chunks(r) && r.pieces.iter().all(Piece::by_cells);
+        for (k, e) in listed.into_iter().enumerate() {
             let mut head = format!("#+ room {}", screens_of(&[e]).join(" "));
             if !e.sets.is_empty() {
                 head.push_str(&format!(" sets={}", e.sets.join(",")));
             }
-            let mut block = vec![head];
+            let mut block = Vec::new();
+            if k == 0 && room_note {
+                block.extend(note_lines(&r.note));
+            }
+            block.push(head);
             block.extend(e.cells.iter().map(CellClass::line));
             let mut scrolls: Vec<(String, [i64; 2])> = Vec::new();
-            for p in &pieces {
+            for (i, p) in pieces.iter().enumerate() {
                 match covers(&p.sets, &e.sets) {
                     Ok(true) => {}
                     Ok(false) => continue,
@@ -560,7 +572,13 @@ pub fn cell_lines(rooms: &[Room], data: &Data, before: &[String]) -> (Vec<String
                     }
                 }
                 match lay_lines(p, e) {
-                    Ok(l) => block.extend(l),
+                    Ok(l) => {
+                        if !noted.contains(&i) {
+                            noted.push(i);
+                            block.extend(note_lines(&p.note));
+                        }
+                        block.extend(l);
+                    }
                     Err(why) => {
                         problems.push(format!("room {}: piece {}: {why}", r.name, p.name));
                         continue;
@@ -604,6 +622,235 @@ pub fn cell_lines(rooms: &[Room], data: &Data, before: &[String]) -> (Vec<String
     }
     out.extend(blocks);
     (out, problems)
+}
+
+/// Whether a version 2 room's note is written in its own lines (the
+/// stage's or the text's) rather than above its pieces.
+fn notes_in_chunks(r: &Room) -> bool {
+    !r.parts.is_empty() || r.stage.is_some() || !r.stage_pieces.is_empty()
+}
+
+/// The stage's lines of the room `stage` at version 2 (GitHub issue 306):
+/// its `stage` line, then a `stage_piece` line for each picture, each with
+/// its note above it.
+fn stage_lines(r: &Room) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    if let Some(st) = &r.stage {
+        if !(1..=16).contains(&st.scale) {
+            return Err(format!("the stage's scale is 1 to 16, not {}", st.scale));
+        }
+        out.extend(note_lines(&st.note));
+        let [a, b] = st.backdrop;
+        out.push(format!(
+            "stage {} {} {} {} {} {} {}",
+            st.scale, a[0], a[1], a[2], b[0], b[1], b[2]
+        ));
+    }
+    for p in &r.stage_pieces {
+        if !name_ok(&p.name) {
+            return Err(format!(
+                "{:?} can't name a picture of the stage: lower-case letters, digits, `-` and `_`",
+                p.name
+            ));
+        }
+        if p.size[0] <= 0 || p.size[1] <= 0 {
+            return Err(format!("the stage's picture {} has no size", p.name));
+        }
+        out.extend(note_lines(&p.note));
+        out.push(format!(
+            "stage_piece {} {} {} {}",
+            p.name, p.art, p.size[0], p.size[1]
+        ));
+    }
+    Ok(out)
+}
+
+/// One line of the room `text`, or why it is not one.
+fn text_line(t: &TextLine) -> Result<String, String> {
+    let picture = !t.letter.is_empty() || !t.counter.is_empty();
+    let kinds = [
+        !t.letter.is_empty(),
+        !t.counter.is_empty(),
+        t.center.is_some(),
+        !t.say.is_empty(),
+        !t.off.is_empty(),
+    ];
+    if kinds.iter().filter(|k| **k).count() != 1 {
+        return Err(
+            "a text line is one of a `letter`, a `counter` with its `digit`, a `center`, a `say` or an `off`"
+                .to_owned(),
+        );
+    }
+    if !picture && (!t.art.is_empty() || t.size != [0, 0] || t.at != [0, 0] || t.placed) {
+        return Err(
+            "`art`, `size`, `at` and `placed` are for a letter's or a digit's picture".to_owned(),
+        );
+    }
+    if t.digit.is_some() != !t.counter.is_empty() {
+        return Err("a `counter` takes a `digit`, and only it".to_owned());
+    }
+    if (!t.words.is_empty()) != (!t.say.is_empty()) {
+        return Err("a `say` takes its `words`, and only it".to_owned());
+    }
+    if !t.when.is_empty() && t.off.is_empty() {
+        return Err("only an `off` takes a `when`".to_owned());
+    }
+    let draw = |name: String| -> Result<String, String> {
+        if t.art.is_empty() || t.size[0] <= 0 || t.size[1] <= 0 {
+            return Err(format!("the picture {name} has no `art` and `size`"));
+        }
+        Ok(format!(
+            "pic {name} {} {} {} {} {}",
+            t.art, t.size[0], t.size[1], t.at[0], t.at[1]
+        ))
+    };
+    if !t.letter.is_empty() {
+        return draw(format!("letter-{}", t.letter));
+    }
+    if let Some(d) = t.digit {
+        return draw(format!("counter-{}-{d}", t.counter));
+    }
+    if let Some(c) = &t.center {
+        let w: Vec<String> = c.iter().map(i64::to_string).collect();
+        if c.len() != 2 && c.len() != 4 {
+            return Err("a `center` is `[X0, X1]` or `[X0, X1, Y0, Y1]`".to_owned());
+        }
+        return Ok(format!("#+ text_center {}", w.join(" ")));
+    }
+    if !t.say.is_empty() {
+        return Ok(format!("#+ text_say {} {}", t.say, t.words));
+    }
+    if t.when.is_empty() {
+        Ok(format!("#+ counter_off {}", t.off))
+    } else {
+        Ok(format!(
+            "#+ counter_off {} when {}",
+            t.off,
+            test_words(&t.when)?.join(" ")
+        ))
+    }
+}
+
+/// The name of a text line's picture, for its `placed` fact.
+fn text_picture(t: &TextLine) -> Option<String> {
+    if !t.letter.is_empty() {
+        Some(format!("letter-{}", t.letter))
+    } else {
+        t.digit.map(|d| format!("counter-{}-{d}", t.counter))
+    }
+}
+
+/// A version 2 room's own lines of art.txt (GitHub issue 306), each a
+/// chunk the build plan's `room NAME` entries place in turn: each part of
+/// the room `text`, or the stage's lines of the room `stage` as one. The
+/// room's note is above the first. Empty for a room of pieces alone, whose
+/// lines come after every entry's.
+pub fn art_chunks(r: &Room) -> Result<Vec<Vec<String>>, Vec<String>> {
+    let mut out: Vec<Vec<String>> = Vec::new();
+    let mut problems = Vec::new();
+    if r.stage.is_some() || !r.stage_pieces.is_empty() {
+        match stage_lines(r) {
+            Ok(l) => out.push(l),
+            Err(e) => problems.push(format!("room {}: {e}", r.name)),
+        }
+    }
+    for (i, part) in r.parts.iter().enumerate() {
+        let mut lines = note_lines(&part.note);
+        for t in &part.lines {
+            match text_line(t) {
+                Ok(l) => {
+                    lines.extend(note_lines(&t.note));
+                    lines.push(l);
+                }
+                Err(e) => problems.push(format!("room {}: part {}: {e}", r.name, i + 1)),
+            }
+        }
+        out.push(lines);
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    if let Some(first) = out.first_mut() {
+        let mut l = note_lines(&r.note);
+        l.append(first);
+        *first = l;
+    }
+    Ok(out)
+}
+
+/// A version 2 room's made-from facts (GitHub issue 306): for each picture
+/// record its pieces name, in the order first named, `cell SHEET ID
+/// PIECE...` (a pose's record) or `placed PIECE...` (an element's), each
+/// piece once; with `placed`, `placed SCREEN...` for each listing of the
+/// room in the data layer, each screen once; and `placed NAME...` for the
+/// letters and digits each part of the room `text` places whole.
+pub fn made_from_lines(r: &Room, data: Option<&Data>) -> (Vec<String>, Vec<String>) {
+    use crate::actor::PictureFrom;
+    let (mut lines, mut problems) = (Vec::new(), Vec::new());
+    let mut groups: Vec<(&str, Option<&PictureFrom>, Vec<&str>)> = Vec::new();
+    for p in &r.pieces {
+        let Some(id) = &p.picture else { continue };
+        match groups.iter_mut().find(|(g, ..)| g == id) {
+            Some((_, _, names)) => {
+                if !names.contains(&p.name.as_str()) {
+                    names.push(&p.name);
+                }
+            }
+            None => groups.push((id, p.from.as_ref(), vec![&p.name])),
+        }
+    }
+    for (id, from, names) in groups {
+        match from {
+            Some(PictureFrom::Cell { sheet }) => {
+                lines.push(format!("cell {sheet} {id} {}", names.join(" ")));
+            }
+            Some(PictureFrom::Whole) => lines.push(format!("placed {}", names.join(" "))),
+            None => problems.push(format!(
+                "room {}: piece {} names the picture record {id}, which the theme has not got",
+                r.name, names[0]
+            )),
+        }
+    }
+    if r.placed {
+        match data {
+            Some(d) => {
+                let listed = entries(d, &r.name);
+                if listed.is_empty() {
+                    problems.push(format!(
+                        "room {}: it is `placed`, and the set {} has no room {}",
+                        r.name, d.set, r.name
+                    ));
+                }
+                let mut said: Vec<String> = Vec::new();
+                for e in listed {
+                    let new: Vec<String> = screens_of(&[e])
+                        .into_iter()
+                        .filter(|s| !said.contains(s))
+                        .collect();
+                    if !new.is_empty() {
+                        lines.push(format!("placed {}", new.join(" ")));
+                        said.extend(new);
+                    }
+                }
+            }
+            None => problems.push(format!(
+                "room {}: it is `placed`, and the theme's build plan names no data layer",
+                r.name
+            )),
+        }
+    }
+    for part in &r.parts {
+        let names: Vec<String> = part
+            .lines
+            .iter()
+            .filter(|t| t.placed)
+            .filter_map(text_picture)
+            .collect();
+        if !names.is_empty() {
+            lines.push(format!("placed {}", names.join(" ")));
+        }
+    }
+    (lines, problems)
 }
 
 /// The screens of a theme's version 1 rooms (their `#+ room` lines): with
@@ -1169,5 +1416,258 @@ sets = ["moss2"]
             rules.depth.replaced(),
             ["level-glade.png", "level-glade2.png"]
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_306 {
+    use super::*;
+    use crate::actor::PictureFrom;
+    use crate::build::{self, Chunk, Plan, Records, Stream};
+
+    /// A made-up pond, its pieces laid by cells, each with a note, and a
+    /// piece made from a pose's picture record.
+    const POND: &str = r#"format = "gp-room 2"
+name = "pond"
+note = "The pond, under a grey sky."
+placed = true
+
+[[piece]]
+name = "water"
+art = "pieces/pond/water.png"
+size = [8, 8]
+cells = "wet"
+picture = "B01"
+note = "Ripples, two pixels deep."
+
+[[piece]]
+name = "reed"
+art = "pieces/pond/reed.png"
+size = [8, 8]
+cells = "dry"
+picture = "B01"
+note = "Reeds where the bank is dry."
+
+[[piece]]
+name = "stone"
+art = "pieces/pond/stone.png"
+size = [8, 8]
+cells = "dry"
+lay = "at"
+at = [1, 0]
+picture = "stone"
+"#;
+
+    fn pond_data() -> Data {
+        crate::data::from_text(
+            "format = \"gp-data 1\"\nset = \"mosshop\"\n\n\
+             [[room]]\nname = \"pond\"\nscreen = \"level-pond.png\"\nsets = [\"moss\"]\n\n\
+             [[room.cells]]\nname = \"wet\"\ntiles = [\"0x01\"]\n\n\
+             [[room.cells]]\nname = \"dry\"\ntiles = [\"0x02\"]\n\n\
+             [[room]]\nname = \"pond\"\nscreen = \"level-pond.png\"\nscreens = [\"level-pond2.png\"]\nsets = [\"moss2\"]\n\n\
+             [[room.cells]]\nname = \"wet\"\ntiles = [\"0x11\"]\n\n\
+             [[room.cells]]\nname = \"dry\"\ntiles = [\"0x12\"]\n",
+        )
+        .unwrap()
+    }
+
+    fn pond() -> Room {
+        let mut r = crate::room::from_text(POND).unwrap();
+        r.pieces[0].from = Some(PictureFrom::Cell {
+            sheet: "sheet-02".into(),
+        });
+        r.pieces[1].from = r.pieces[0].from.clone();
+        r.pieces[2].from = Some(PictureFrom::Whole);
+        r
+    }
+
+    /// GitHub issue 306, item 5: the room's note is above its first block
+    /// of pieces laid by cells, and each laid piece's note above its lines
+    /// in the first block that lays it.
+    #[test]
+    fn notes_of_pieces_laid_by_cells_are_above_their_lines() {
+        let before = ["stage 2 0 0 0 0 0 0".to_owned()];
+        let (lines, problems) = cell_lines(&[pond()], &pond_data(), &before);
+        assert!(problems.is_empty(), "{problems:?}");
+        let text = lines.join("\n");
+        let want_head = "# The pond, under a grey sky.\n#+ room level-pond.png sets=moss\n";
+        // The pieces' stage pictures first, then the first block.
+        assert!(text.contains(&format!("16 16\n{want_head}")), "{text}");
+        // Each note once, in the first block, right above its piece.
+        for (note, line) in [
+            ("# Ripples, two pixels deep.", "#+ room_fill wet water"),
+            ("# Reeds where the bank is dry.", "#+ room_fill dry reed"),
+        ] {
+            assert_eq!(text.matches(note).count(), 1, "{text}");
+            assert!(text.contains(&format!("{note}\n{line}")), "{text}");
+        }
+        // The lines the painter reads are as without notes.
+        let mut bare = pond();
+        bare.note = None;
+        bare.pieces.iter_mut().for_each(|p| p.note = None);
+        let (plain, _) = cell_lines(&[bare], &pond_data(), &before);
+        let rules: Vec<&String> = lines.iter().filter(|l| !l.starts_with("# ")).collect();
+        assert_eq!(rules, plain.iter().collect::<Vec<_>>());
+    }
+
+    /// GitHub issue 306, item 4: a piece's picture record is its made-from
+    /// fact, as a pose's is, and a `placed` room says `placed` for each of
+    /// its screens once.
+    #[test]
+    fn a_piece_s_picture_and_a_placed_room_are_made_from_facts() {
+        let (lines, problems) = made_from_lines(&pond(), Some(&pond_data()));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            lines,
+            [
+                "cell sheet-02 B01 water reed",
+                "placed stone",
+                "placed level-pond.png",
+                "placed level-pond2.png",
+            ]
+        );
+        // A picture record the theme has not got is a problem.
+        let mut r = pond();
+        r.pieces[2].from = None;
+        let (_, problems) = made_from_lines(&r, Some(&pond_data()));
+        assert!(problems[0].contains("stone"), "{problems:?}");
+        // The record reads back the same.
+        let text = crate::room::to_text(&pond()).unwrap();
+        let mut back = crate::room::from_text(&text).unwrap();
+        back.pieces.iter_mut().for_each(|p| p.from = None);
+        let mut want = pond();
+        want.pieces.iter_mut().for_each(|p| p.from = None);
+        assert_eq!(back, want, "{text}");
+    }
+
+    /// The room `stage` and the room `text` at version 2.
+    const STAGE: &str = r#"format = "gp-room 2"
+name = "stage"
+stage = { scale = 4, backdrop = [[40, 30, 60], [20, 16, 30]], note = "The stage: four pixels to a game pixel." }
+
+[[stage_piece]]
+name = "brick"
+art = "stage/brick.png"
+size = [32, 32]
+note = "A brick of the wall."
+"#;
+
+    const TEXT: &str = r#"format = "gp-room 2"
+name = "text"
+note = "Moss Hop's letters."
+
+[[part]]
+note = "The letters, placed whole."
+
+[[part.text]]
+letter = "A"
+art = "text/a.png"
+size = [8, 8]
+placed = true
+
+[[part.text]]
+counter = "score"
+digit = 0
+art = "text/score-0.png"
+size = [8, 8]
+at = [0, -1]
+placed = true
+
+[[part]]
+
+[[part.text]]
+center = [8, 22, 3, 3]
+note = "The title is centred."
+
+[[part.text]]
+say = "start"
+words = "PRESS START"
+
+[[part.text]]
+off = "lives"
+when = "stage == 0"
+"#;
+
+    /// GitHub issue 306, item 6: the stage's line is a field of the room
+    /// `stage`, and the room `text` has a structured form; each `room`
+    /// entry of the build plan places its next part, and the letters
+    /// placed whole are made-from facts.
+    #[test]
+    fn the_stage_and_the_text_rooms_build_their_lines() {
+        let rooms = vec![
+            crate::room::from_text(STAGE).unwrap(),
+            crate::room::from_text(TEXT).unwrap(),
+        ];
+        for r in &rooms {
+            assert_eq!(r.version(), 2);
+            let text = crate::room::to_text(r).unwrap();
+            assert_eq!(&crate::room::from_text(&text).unwrap(), r, "{text}");
+        }
+        let plan = Plan {
+            art_order: "theme\nroom stage\nroom text\npic hero\nroom text\n".into(),
+            made_from_order: "room text\n".into(),
+            art: vec![Chunk {
+                lines: "gp-art 1".into(),
+            }],
+            ..Plan::default()
+        };
+        let made = |s| {
+            build::assemble(
+                s,
+                &Records {
+                    plan: &plan,
+                    actors: &[],
+                    rooms: &rooms,
+                    behaviours: &[],
+                    data: None,
+                    view: None,
+                    layers: &[],
+                },
+            )
+        };
+        // The plan's `pic hero` entry is no record: name the problem, and
+        // build with it gone.
+        assert!(made(Stream::Art).is_err());
+        let plan = Plan {
+            art_order: "theme\nroom stage\nroom text\nroom text\n".into(),
+            ..plan
+        };
+        let made = |s| {
+            build::assemble(
+                s,
+                &Records {
+                    plan: &plan,
+                    actors: &[],
+                    rooms: &rooms,
+                    behaviours: &[],
+                    data: None,
+                    view: None,
+                    layers: &[],
+                },
+            )
+            .unwrap()
+            .unwrap()
+        };
+        assert_eq!(
+            made(Stream::Art),
+            "gp-art 1\n\
+             # The stage: four pixels to a game pixel.\n\
+             stage 4 40 30 60 20 16 30\n\
+             # A brick of the wall.\n\
+             stage_piece brick stage/brick.png 32 32\n\
+             # Moss Hop's letters.\n\
+             # The letters, placed whole.\n\
+             pic letter-A text/a.png 8 8 0 0\n\
+             pic counter-score-0 text/score-0.png 8 8 0 -1\n\
+             # The title is centred.\n\
+             #+ text_center 8 22 3 3\n\
+             #+ text_say start PRESS START\n\
+             #+ counter_off lives when stage == 0\n"
+        );
+        assert_eq!(made(Stream::MadeFrom), "placed letter-A counter-score-0\n");
+        // A line of two kinds is refused.
+        let mut bad = rooms[1].clone();
+        bad.parts[0].lines[0].say = "start".into();
+        assert!(art_chunks(&bad).is_err());
     }
 }

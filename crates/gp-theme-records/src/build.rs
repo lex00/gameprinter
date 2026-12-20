@@ -283,6 +283,34 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
         return Ok(None);
     }
     let mut problems = Vec::new();
+    // A version 2 room's own chunks, made from its record (GitHub issue
+    // 306): the text's parts and the stage's lines of art.txt, and its
+    // made-from facts.
+    let mut built: BTreeMap<String, Vec<Chunk>> = BTreeMap::new();
+    for x in r.rooms.iter().filter(|x| x.version() >= 2) {
+        let lines: Vec<Vec<String>> = match s {
+            Stream::Art => crate::room_lines::art_chunks(x).unwrap_or_else(|e| {
+                problems.extend(e);
+                Vec::new()
+            }),
+            Stream::MadeFrom => {
+                let (l, bad) = crate::room_lines::made_from_lines(x, r.data);
+                problems.extend(bad);
+                if l.is_empty() { Vec::new() } else { vec![l] }
+            }
+            Stream::FrameChecks => Vec::new(),
+        };
+        built.insert(
+            format!("room {}", x.name),
+            lines
+                .into_iter()
+                .map(|l| Chunk {
+                    lines: l.join("\n"),
+                })
+                .collect(),
+        );
+    }
+    let chunks_of = |key: &str| built.get(key).cloned().or_else(|| r.chunks(s, key));
     let mut segments: Vec<Vec<String>> = Vec::new();
     let mut used: BTreeMap<String, usize> = BTreeMap::new();
     let mut last: BTreeMap<String, usize> = BTreeMap::new();
@@ -371,7 +399,7 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
             }
             continue;
         }
-        let Some(chunks) = r.chunks(s, e) else {
+        let Some(chunks) = chunks_of(e) else {
             problems.push(format!("entry {}: no record {e}", i + 1));
             segments.push(Vec::new());
             continue;
@@ -402,7 +430,7 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
     let mut after: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     let mut tail: Vec<String> = Vec::new();
     for key in r.keys() {
-        let chunks = r.chunks(s, &key).unwrap_or_default();
+        let chunks = chunks_of(&key).unwrap_or_default();
         let n = used.get(&key).copied().unwrap_or(0);
         for c in chunks.iter().skip(n) {
             let lines = c.lines.split('\n').map(str::to_owned);
@@ -426,6 +454,37 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
         return Err(problems);
     }
     if s == Stream::Art {
+        // The lines before the new format's own, whose `stage` line gives
+        // the stage the pieces laid by cells and the cycles under bodies
+        // need.
+        let mut before: Vec<String> = Vec::new();
+        for (i, seg) in segments.iter().enumerate() {
+            before.extend(seg.iter().cloned());
+            before.extend(after.get(&i).into_iter().flatten().cloned());
+        }
+        // The cycles drawn under the actors' bodies (GitHub issue 306),
+        // after every entry's lines, so after the `stage` line.
+        if r.actors.iter().any(|a| !a.under.is_empty()) {
+            match r.data {
+                Some(d) => {
+                    let (lines, bad) = crate::data::under_lines(r.actors, d);
+                    if !lines.is_empty()
+                        && !before.iter().chain(&tail).any(|l| l.starts_with("stage "))
+                    {
+                        problems.push(
+                            "an actor's `[[under]]` draws the stage's pictures, and art.txt has no `stage` line before it"
+                                .to_owned(),
+                        );
+                    }
+                    tail.extend(lines);
+                    problems.extend(bad);
+                }
+                None => problems.push(
+                    "an actor has an `[[under]]`, and the theme's build plan names no data layer (`data` in [build])"
+                        .to_owned(),
+                ),
+            }
+        }
         // The new format's own lines, last: the view, each room's
         // pieces, the per-line layers.
         let has_pieces = r.rooms.iter().any(|x| !x.pieces.is_empty());
@@ -459,11 +518,7 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
                     problems.extend(bad);
                     // The pieces laid by cells: after every line before
                     // them, whose `stage` line gives their scale.
-                    let mut before: Vec<String> = Vec::new();
-                    for (i, seg) in segments.iter().enumerate() {
-                        before.extend(seg.iter().cloned());
-                        before.extend(after.get(&i).into_iter().flatten().cloned());
-                    }
+                    let mut before = before.clone();
                     before.extend(tail.iter().cloned());
                     let (lines, bad) = crate::room_lines::cell_lines(r.rooms, d, &before);
                     tail.extend(lines);

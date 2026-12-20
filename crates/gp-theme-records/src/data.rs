@@ -59,6 +59,10 @@ pub struct Body {
     /// The board's names its actor's figures read, by the figure's name.
     #[serde(default, rename = "figure", skip_serializing_if = "Vec::is_empty")]
     pub figures: Vec<BodyFigure>,
+    /// The board's entity it is, as an `#+ under` line names it (its
+    /// pictures are `sprite-ENTITY-CODE`; GitHub issue 306).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub entity: String,
 }
 
 /// The board's names of one figure of a body's actor.
@@ -215,10 +219,140 @@ pub fn pic_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<String>) {
                 continue;
             };
             lines.extend(crate::shown::note_lines(&p.note));
-            match pose_lines(a, p, &bp.builds, &resolve) {
+            match pose_lines(a, p, &bp.builds, &resolve, data) {
                 Ok(l) => lines.extend(l),
                 Err(e) => problems.push(format!("actor {}: pose {}: {e}", a.name, p.name)),
             }
+        }
+        match mask_lines(a, b) {
+            Ok(l) => lines.extend(l),
+            Err(e) => problems.push(format!("actor {}: {e}", a.name)),
+        }
+    }
+    (lines, problems)
+}
+
+/// An actor's `#+ mask_sprite` lines (GitHub issue 306): the board's
+/// pictures of its poses that mask, in the order of its poses, on one
+/// line, and those that mask with `edge = "art"` on a second, with the
+/// actor's `mask_note` above the first. `body` is its body in the data
+/// layer.
+pub fn mask_lines(a: &Actor, body: &Body) -> Result<Vec<String>, String> {
+    let mut plain: Vec<String> = Vec::new();
+    let mut edged: Vec<String> = Vec::new();
+    for p in a.poses.iter().filter(|p| p.mask) {
+        let Some(bp) = body.poses.iter().find(|x| x.name == p.name) else {
+            continue;
+        };
+        match p.mask_edge.as_str() {
+            "" => plain.extend(bp.builds.iter().cloned()),
+            "art" => edged.extend(bp.builds.iter().cloned()),
+            e => return Err(format!("pose {}: `mask_edge` is `art`, not {e:?}", p.name)),
+        }
+    }
+    if let Some(p) = a.poses.iter().find(|p| !p.mask && !p.mask_edge.is_empty()) {
+        return Err(format!(
+            "pose {}: `mask_edge` is for a pose that masks",
+            p.name
+        ));
+    }
+    let mut out = Vec::new();
+    if plain.is_empty() && edged.is_empty() {
+        if a.mask_note.is_some() {
+            return Err("it has a `mask_note` and no pose that masks".to_owned());
+        }
+        return Ok(out);
+    }
+    out.extend(crate::shown::note_lines(&a.mask_note));
+    if !plain.is_empty() {
+        out.push(format!("#+ mask_sprite {}", plain.join(" ")));
+    }
+    if !edged.is_empty() {
+        out.push(format!("#+ mask_sprite {} edge=art", edged.join(" ")));
+    }
+    Ok(out)
+}
+
+/// The screens of `rooms` (GitHub issue 306): each room's screens in the
+/// data layer, else the screen of the room's own name, each once.
+pub fn screens_of_rooms(rooms: &[String], data: &Data) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for r in rooms {
+        let listed: Vec<&RoomData> = data.rooms.iter().filter(|x| &x.name == r).collect();
+        let screens: Vec<String> = if listed.is_empty() {
+            vec![r.clone()]
+        } else {
+            listed
+                .iter()
+                .flat_map(|x| std::iter::once(&x.screen).chain(&x.screens))
+                .cloned()
+                .collect()
+        };
+        for s in screens {
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+/// art.txt's `#+ under` lines of a theme's version 2 actors (GitHub issue
+/// 306): each actor's `[[under]]` entries, with their notes, the board's
+/// entity its body is in the data layer, on its rooms' screens.
+pub fn under_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<String>) {
+    let (mut lines, mut problems) = (Vec::new(), Vec::new());
+    for a in actors.iter().filter(|a| !a.under.is_empty()) {
+        let Some(body) = &a.body else {
+            problems.push(format!(
+                "actor {}: an `[[under]]` is for a version 2 actor with a body",
+                a.name
+            ));
+            continue;
+        };
+        let Some(b) = data.bodies.iter().find(|b| &b.name == body) else {
+            problems.push(format!(
+                "actor {}: the set {} has no body {body}",
+                a.name, data.set
+            ));
+            continue;
+        };
+        if b.entity.is_empty() {
+            problems.push(format!(
+                "actor {}: it has an `[[under]]`, and the body {body} names no `entity` in the set {}",
+                a.name, data.set
+            ));
+            continue;
+        }
+        for u in &a.under {
+            if u.frames.is_empty() || u.frames.iter().any(|f| f.hold == 0) {
+                problems.push(format!(
+                    "actor {}: an `[[under]]` has frames, each held 1 game frame or more",
+                    a.name
+                ));
+                continue;
+            }
+            lines.extend(crate::shown::note_lines(&u.note));
+            let steps: Vec<String> = u
+                .frames
+                .iter()
+                .map(|f| format!("{}:{}", f.name, f.hold))
+                .collect();
+            let rule = format!(
+                "under {} {} {} {}",
+                b.entity,
+                u.at[0],
+                u.at[1],
+                steps.join(" ")
+            );
+            lines.push(if u.rooms.is_empty() {
+                format!("#+ {rule}")
+            } else {
+                format!(
+                    "#+ on {} {rule}",
+                    screens_of_rooms(&u.rooms, data).join(" ")
+                )
+            });
         }
     }
     (lines, problems)
@@ -245,13 +379,38 @@ fn pose_lines(
     p: &crate::actor::Shown,
     builds: &[String],
     resolve: crate::shown::Resolve,
+    data: &Data,
 ) -> Result<Vec<String>, String> {
     use crate::shown::{self as s, Kind, note_lines};
     let mut out = Vec::new();
+    // A pose limited to some rooms (GitHub issue 306): `#+ on SCREEN...
+    // [x=A-B]` before its picture's rule.
+    let on = match &p.on {
+        None => String::new(),
+        Some(o) => {
+            if o.rooms.is_empty() {
+                return Err("its `on` names no room".to_owned());
+            }
+            let mut w = format!("#+ on {}", screens_of_rooms(&o.rooms, data).join(" "));
+            if let Some([x0, x1]) = o.x {
+                if x0 > x1 {
+                    return Err(format!(
+                        "its `on` takes columns {x0} to {x1}, the first past the last"
+                    ));
+                }
+                w.push_str(&format!(" x={x0}-{x1}"));
+            }
+            w.push(' ');
+            w
+        }
+    };
+    if !on.is_empty() && p.art.is_empty() {
+        return Err("its `on` is for its own picture, and it draws none".to_owned());
+    }
     for build in builds {
         if !p.art.is_empty() {
             out.push(format!(
-                "pic {build} {} {} {} {} {}",
+                "{on}pic {build} {} {} {} {} {}",
                 p.art, p.size[0], p.size[1], p.at[0], p.at[1]
             ));
             if let Some(place) = &a.place {

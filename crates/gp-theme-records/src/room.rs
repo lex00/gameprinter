@@ -66,6 +66,24 @@ pub struct Room {
     /// Written as note lines above its pieces' lines (GitHub issue 305).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: crate::shown::Note,
+    /// Its screens' pictures are placed whole (GitHub issue 306): a
+    /// `placed SCREEN...` made-from fact for each listing of the room in
+    /// the data layer, each screen once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub placed: bool,
+    /// The room `stage`: the stage's scale and backdrop, its `stage` line
+    /// (GitHub issue 306).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<StageLine>,
+    /// The room `stage`: pictures of the stage no piece names, each a
+    /// `stage_piece` line.
+    #[serde(default, rename = "stage_piece", skip_serializing_if = "Vec::is_empty")]
+    pub stage_pieces: Vec<StagePiece>,
+    /// The room `text`: its letters' and digits' pictures and its text
+    /// rules, in parts. Each `room text` entry of the build plan places the
+    /// next part (GitHub issue 306).
+    #[serde(default, rename = "part", skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<TextPart>,
     /// Whether the record was read as version 2 ([`Room::version`]).
     #[serde(skip)]
     pub v2: bool,
@@ -166,6 +184,104 @@ pub struct Piece {
     /// Written as note lines above its line (GitHub issue 305).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: crate::shown::Note,
+    /// What `picture` is, found when the theme is read
+    /// ([`fill_pictures`]); never written.
+    #[serde(skip)]
+    pub from: Option<crate::actor::PictureFrom>,
+}
+
+/// The stage's `stage SCALE R G B R G B` line, in the room `stage`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageLine {
+    /// Stage pixels to a game pixel, 1 to 16.
+    pub scale: i64,
+    /// The backdrop's gradient: the colour at the top and at the bottom,
+    /// each `[R, G, B]`.
+    pub backdrop: [[u8; 3]; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: crate::shown::Note,
+}
+
+/// A picture of the stage, `stage_piece NAME ART W H`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StagePiece {
+    pub name: String,
+    pub art: String,
+    /// Its size in the stage's pixels.
+    pub size: [i64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: crate::shown::Note,
+}
+
+/// A part of the room `text`: lines placed together.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextPart {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: crate::shown::Note,
+    #[serde(default, rename = "text", skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<TextLine>,
+}
+
+/// One line of the room `text`. It is one of these:
+///
+/// - a letter's picture: `letter` (`A`, `x33c`), `art`, `size`, `at`;
+/// - a counter's digit's picture: `counter`, `digit`, `art`, `size`, `at`;
+/// - `center = [X0, X1]` or `[X0, X1, Y0, Y1]`: the text lines in that box
+///   drawn centred (`#+ text_center`);
+/// - `say` (a text's slot) and `words`: the text in the theme's words
+///   (`#+ text_say`);
+/// - `off` (a counter) and an optional `when` test: the counter left out
+///   (`#+ counter_off`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextLine {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub letter: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub counter: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digit: Option<u8>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub art: String,
+    #[serde(default, skip_serializing_if = "is_origin")]
+    pub size: [i64; 2],
+    #[serde(default, skip_serializing_if = "is_origin")]
+    pub at: [i64; 2],
+    /// A letter's or digit's picture placed whole: a `placed` made-from
+    /// fact.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub placed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center: Option<Vec<i64>>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub say: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub words: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub off: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub when: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: crate::shown::Note,
+}
+
+fn is_origin(v: &[i64; 2]) -> bool {
+    *v == [0, 0]
+}
+
+/// Finds what each picture record the pieces of `rooms` name is, in the
+/// theme whose source folder is `src` (GitHub issue 306), as
+/// [`crate::actor::fill_pictures`] does for poses.
+pub fn fill_pictures(rooms: &mut [Room], src: &Path) {
+    for r in rooms.iter_mut() {
+        for p in &mut r.pieces {
+            let Some(id) = &p.picture else { continue };
+            p.from = crate::actor::picture_from(src, id);
+        }
+    }
 }
 
 /// How a piece is laid over its cells.
@@ -234,7 +350,13 @@ impl Room {
     /// The version its record is written as: 2 when it was read as 2 or
     /// holds a piece, else 1.
     pub fn version(&self) -> u32 {
-        if self.v2 || !self.pieces.is_empty() {
+        if self.v2
+            || !self.pieces.is_empty()
+            || self.placed
+            || self.stage.is_some()
+            || !self.stage_pieces.is_empty()
+            || !self.parts.is_empty()
+        {
             2
         } else {
             1

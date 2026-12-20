@@ -83,6 +83,19 @@ pub struct Shows {
     pub dx: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dy: Option<i64>,
+    /// The offsets of 0 written `-0`, as the line was read (`dx`, `dy`):
+    /// the build keeps the sign (GitHub issue 306). Left out: `+0`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub minus_zero: Vec<String>,
+}
+
+/// An offset's word on a `#+ with` line: `-0` for a 0 written so.
+fn offset_word(n: i64, minus: bool) -> String {
+    if n == 0 && minus {
+        "-0".to_owned()
+    } else {
+        format!("{n:+}")
+    }
 }
 
 /// What a draw is: a picture in the pose's place, one over it, or one on
@@ -201,6 +214,49 @@ pub struct Recolor {
     pub note: Note,
 }
 
+/// A pose limited to some rooms (GitHub issue 306): its picture is drawn
+/// only on their screens, and with `x` only where the body's box starts
+/// in that range of the screen's columns (`#+ on`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct On {
+    /// The rooms, by name. The data layer gives each one's screens; a room
+    /// it does not list is the screen of its own name.
+    pub rooms: Vec<String>,
+    /// `[A, B]`: the columns, in game pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<[i64; 2]>,
+}
+
+/// One step of a cycle drawn under a body: a picture of the stage and the
+/// game frames it is held.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    /// The stage's picture, by name (a `stage_piece`).
+    pub name: String,
+    pub hold: u64,
+}
+
+/// `[[under]]` of an actor (GitHub issue 306): a cycle of the stage's
+/// pictures drawn under its body, whatever its pose (`#+ under`). With
+/// `rooms`, only on their screens (`#+ on ... under`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Under {
+    /// The rooms, by name, as [`On`] names them. Left out: every screen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rooms: Vec<String>,
+    /// Its middle from the middle of the body's box, and its top from the
+    /// box's bottom row, in screen pixels.
+    #[serde(default, skip_serializing_if = "is_origin")]
+    pub at: [i64; 2],
+    #[serde(rename = "frame")]
+    pub frames: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Note,
+}
+
 /// Gives a body's pose its pictures of the board's, by the game's data
 /// layer: the body (None, the actor's own) and the pose.
 pub type Resolve<'a> = &'a dyn Fn(Option<&str>, &str) -> Result<Vec<String>, String>;
@@ -279,10 +335,11 @@ pub fn shows_words(groups: &[Vec<Shows>], resolve: Resolve) -> Result<String, St
             let mut tail = String::new();
             if let Some(n) = s.count {
                 tail.push_str(&format!("*{n}"));
+                let minus = |k: &str| s.minus_zero.iter().any(|m| m == k);
                 if let Some(dx) = s.dx {
-                    tail.push_str(&format!("{dx:+}"));
+                    tail.push_str(&offset_word(dx, minus("dx")));
                     if let Some(dy) = s.dy {
-                        tail.push_str(&format!("{dy:+}"));
+                        tail.push_str(&offset_word(dy, minus("dy")));
                     }
                 }
             }
@@ -370,6 +427,7 @@ mod tests {
             count,
             dx,
             dy,
+            ..Shows::default()
         };
         let groups = vec![
             vec![shows("server", "reach", Some(1), Some(0), None)],
@@ -385,6 +443,10 @@ mod tests {
             shows_words(&groups, &resolve).unwrap(),
             "arm-03*1+0 arm-06*1-12+4&tap-09 arm-07*1-12+4&tap-09"
         );
+        // GitHub issue 306: an offset of 0 read as `-0` is written so.
+        let mut minus = groups[0].clone();
+        minus[0].minus_zero = vec!["dx".into()];
+        assert_eq!(shows_words(&[minus], &resolve).unwrap(), "arm-03*1-0");
         let d = Draw {
             kind: Kind::Timed,
             art: "art/burst.png".into(),

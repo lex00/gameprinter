@@ -127,10 +127,12 @@ pub(crate) fn load(src: &Path) -> Result<Loaded> {
     actor::fill_pictures(&mut actors, src);
     let mut resolved = actors.clone();
     actor::resolve(&mut resolved, src);
-    let (rooms, bad) = room::read_all(src);
+    let (mut rooms, bad) = room::read_all(src);
     if let Some(b) = bad.first() {
         bail!("{b}");
     }
+    // And the pieces name, for theirs (GitHub issue 306).
+    room::fill_pictures(&mut rooms, src);
     let (behaviours, bad) = behaviour::read_all(src);
     if let Some(b) = bad.first() {
         bail!("{b}");

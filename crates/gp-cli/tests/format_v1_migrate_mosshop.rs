@@ -92,7 +92,10 @@ lines = """
 pic frame-1-0.png art/hopper-stand.png 16 16 0 0
 pic frame-0-0.png art/hopper-dying.png 16 16 0 0
 # He blinks while a slug lies flat beside him.
-#+ with frame-2-0.png*1+16 pic frame-1-0.png art/hopper-blink.png 16 16 0 0"""
+#+ with frame-2-0.png*1+16 pic frame-1-0.png art/hopper-blink.png 16 16 0 0
+#+ with frame-2-0.png*1-0 pic frame-1-0.png art/hopper-blink.png 16 16 0 0
+# In the glade's left half he wears a hat.
+#+ on level-glade.png x=0-127 pic frame-1-0.png art/hopper-hat.png 16 16 0 0"""
 
 [[made_from]]
 lines = "placed frame-1-0.png frame-0-0.png"
@@ -108,7 +111,9 @@ pic frame-3-0.png art/slug-crawl.png 16 16 0 0
 also frame-3-0.png art/slug-trail.png 16 8 0 8 every=4
 #+ when lives == 1 pic frame-3-0.png art/slug-angry.png 16 16 0 0
 pic frame-2-0.png art/slug-flat.png 16 16 0 0
-#+ recolor frame-2-0.png 3=-"""
+#+ recolor frame-2-0.png 3=-
+# A flat slug hides what stands behind it.
+#+ mask_sprite frame-2-0.png edge=art"""
 
 [[made_from]]
 lines = "placed frame-3-0.png frame-2-0.png"
@@ -207,6 +212,7 @@ fn a_version_1_theme_migrates_builds_and_passes_the_look_check() {
         "hopper-stand",
         "hopper-dying",
         "hopper-blink",
+        "hopper-hat",
         "slug-crawl",
         "slug-trail",
         "slug-angry",
@@ -258,6 +264,18 @@ fn a_version_1_theme_migrates_builds_and_passes_the_look_check() {
     assert!(hopper.starts_with("format = \"gp-actor 2\""), "{hopper}");
     assert!(!hopper.contains("frame-"), "{hopper}");
     assert!(hopper.contains("placed = true"), "{hopper}");
+    // GitHub issue 306: the `on` line is a pose limited to a room, the
+    // `-0` keeps its sign, and the mask is on the slug's pose.
+    assert!(
+        hopper.contains("[pose.on]") || hopper.contains("on = {"),
+        "{hopper}"
+    );
+    assert!(hopper.contains("minus_zero"), "{hopper}");
+    let slug = std::fs::read_to_string(src.join("actors/slug.toml")).unwrap();
+    assert!(
+        slug.contains("mask = true") && slug.contains("mask_note"),
+        "{slug}"
+    );
     let settings = std::fs::read_to_string(src.join("theme.toml")).unwrap();
     assert!(settings.contains("data = \"mosshop\""), "{settings}");
     assert!(settings.contains("poses hopper\nposes slug"), "{settings}");
