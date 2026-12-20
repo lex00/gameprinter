@@ -6984,7 +6984,7 @@ asset = "stage2"
             &[("pics", 0x100, &[&[0, 1, 3], &[0, 2, 0]])],
         );
         let mut w = World::power_on(&spec);
-        let mut run = |w: &mut World, frames: usize| {
+        let run = |w: &mut World, frames: usize| {
             (0..frames)
                 .map(|_| {
                     gp_sim::board::tick(&spec, w);
@@ -7248,7 +7248,7 @@ asset = "stage2"
         let base = colour(&w);
         let (a, b) = (video::color_9bit(0x07), video::color_9bit(0x38));
         assert!(base != a && base != b && a != b);
-        let mut run = |w: &mut World, frames: usize| {
+        let run = |w: &mut World, frames: usize| {
             (0..frames)
                 .map(|_| {
                     gp_sim::board::tick(&spec, w);

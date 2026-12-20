@@ -1,0 +1,114 @@
+# A made-up addition to Moss Hop's model for the web parity check
+# (docs/web.md, "Parity"): scenes that branch, call and write counters, a
+# rule action that runs a scene, a transition timed from a counter, the
+# actions `copy:` and `set-all:`, and counters that follow a machine.
+# scripts/web/parity/features.py appends it to a copy of the template, so
+# the web build and the native interpreter play these features on the same
+# inputs. None of it is Moss Hop's.
+
+[counters.parity_phase]
+of_state = { machine = "parity", values = { tock = 2 }, at = "end" }
+
+[counters.parity_time]
+time_of = { machine = "game" }
+
+[counters.parity_sum]
+
+[counters.parity_copy]
+
+[counters.parity_wait]
+start = 7
+
+[rules.parity]
+initial = "tick"
+
+[[rules.parity.states.tick.transition]]
+to = "tock"
+after_from = { counter = "parity_wait" }
+do = ["run:parity_add", "copy:parity_copy:parity_sum"]
+
+[[rules.parity.states.tock.transition]]
+to = "tick"
+after = 5
+do = ["set-all:slug:word1.b1:7"]
+
+[scenes.parity_add]
+routine = "$8000"
+
+[[scenes.parity_add.steps]]
+pc = "$8000"
+set = { counter = "parity_sum", add = { value = 3 } }
+
+[[scenes.parity_add.steps]]
+pc = "$8002"
+set = { counter = "parity_sum", xor = { value = 5 } }
+
+[scenes.parity_loop]
+routine = "$8010"
+while = "parity.tick"
+
+[[scenes.parity_loop.steps]]
+pc = "$8010"
+label = "again"
+wait = { frames = { value = 2 } }
+
+[[scenes.parity_loop.steps]]
+pc = "$8012"
+call = { scene = "parity_add" }
+
+[[scenes.parity_loop.steps]]
+pc = "$8014"
+when = { counter = "parity_sum", bits = 1, not_equals = { value = 0 } }
+set = { counter = "parity_wait", xor = { value = 2 } }
+
+[[scenes.parity_loop.steps]]
+pc = "$8016"
+goto = { to = "again" }
+
+[evidence."counters.parity_phase"]
+source = "inferred"
+confidence = 50
+note = "Made up for the web parity check"
+
+[[evidence."counters.parity_phase".refs]]
+at = "scripts/web/parity/features.toml:1"
+
+[evidence."counters.parity_time"]
+source = "inferred"
+confidence = 50
+note = "Made up for the web parity check"
+
+[[evidence."counters.parity_time".refs]]
+at = "scripts/web/parity/features.toml:1"
+
+[evidence."counters.parity_wait"]
+source = "inferred"
+confidence = 50
+note = "Made up for the web parity check"
+
+[[evidence."counters.parity_wait".refs]]
+at = "scripts/web/parity/features.toml:1"
+
+[evidence."rules.parity"]
+source = "inferred"
+confidence = 50
+note = "Made up for the web parity check"
+
+[[evidence."rules.parity".refs]]
+at = "scripts/web/parity/features.toml:1"
+
+[evidence."scenes.parity_add"]
+source = "inferred"
+confidence = 50
+note = "Made up for the web parity check"
+
+[[evidence."scenes.parity_add".refs]]
+at = "scripts/web/parity/features.toml:1"
+
+[evidence."scenes.parity_loop"]
+source = "inferred"
+confidence = 50
+note = "Made up for the web parity check"
+
+[[evidence."scenes.parity_loop".refs]]
+at = "scripts/web/parity/features.toml:1"

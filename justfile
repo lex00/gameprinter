@@ -675,6 +675,12 @@ web-parity: build mosshop
     out={{quote(target / "web" / "mosshop")}}
     scripts/web/build-preview.sh "$out" templates/mosshop "$assets" > /dev/null
     scripts/web/parity.sh "$out" templates/mosshop "$assets" scripts/web/parity/mosshop.toml | grep -v '^{'
+    # The same inputs on a made-up model that uses the scene, rule and
+    # counter features (scripts/web/parity/features.toml).
+    made={{quote(target / "web" / "features-model")}}
+    python3 -I scripts/web/parity/features.py templates/mosshop "$made"
+    scripts/web/build-preview.sh "$out-features" "$made" "$assets" > /dev/null
+    scripts/web/parity.sh "$out-features" "$made" "$assets" scripts/web/parity/mosshop.toml | grep -v '^{'
 
 # Build a registry in a folder on this machine and the page that installs from it.
 local-registry GAMES THEME:
