@@ -70,6 +70,12 @@ pub struct Room {
 
 /// A piece of a version 2 room: one picture, where it is drawn and where
 /// it stands in the game's terms.
+///
+/// A piece is placed on the room at `at`, or laid by cells (`cells`, GitHub
+/// issue 305): over a class of the screen's cells the game's data layer
+/// gives, as a fill, a mask, a box or at each cell. A piece laid by cells is
+/// drawn with the room, behind every lane. It may take a behaviour and
+/// alternatives ([`crate::room_lines`] makes its lines).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Piece {
@@ -78,7 +84,9 @@ pub struct Piece {
     pub art: String,
     /// Its size in game pixels.
     pub size: [i64; 2],
-    /// Where its top left is on the room, in game pixels.
+    /// Where its top left is on the room, in game pixels. Laid at each of
+    /// its cells (`lay = "at"`), its top left from each cell's.
+    #[serde(default)]
     pub at: [i64; 2],
     /// The lane it stands on. Left out: behind every lane (a back wall).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,6 +101,100 @@ pub struct Piece {
     /// A transform on the draw. Left out: the identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<crate::place::Transform>,
+    /// The ROM sets it is drawn on. Left out: every set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sets: Vec<String>,
+    /// Laid by cells: the class of the screen's cells it is laid over, by
+    /// the name the data layer's room gives it. Left out: placed at `at`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cells: String,
+    /// How it is laid over its cells. Left out: a fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lay: Option<Lay>,
+    /// Laid only on its cells' pixels that pass this test of the data
+    /// layer's room, by name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mask: String,
+    /// `art`: with a mask, its own picture's clear pixels give the edge.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub edge: String,
+    /// Its size in the stage's pixels, when that is not `size` times the
+    /// stage's scale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_size: Option<[i64; 2]>,
+    /// The game frames its own picture shows before the next of its
+    /// frames, as a cycle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<u64>,
+    /// The cycle's other pictures, in turn after its own.
+    #[serde(default, rename = "frame", skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<PieceArt>,
+    /// Pictures drawn in its place while every test of the model's
+    /// counters holds; the first that holds wins.
+    #[serde(default, rename = "when", skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<PieceArt>,
+    /// `[VX, VY, PER]`: it moves VX, VY game pixels every PER game frames
+    /// and wraps round the screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift: Option<[i64; 3]>,
+    /// Each placement shows the cycle this many game frames on from the
+    /// one before.
+    #[serde(default, skip_serializing_if = "is_zero_u")]
+    pub stagger: u64,
+    /// The stagger goes by the row of cells, not by the placement.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stagger_rows: bool,
+    /// `[DX, EVERY]`: every draw of it slides DX stage pixels every EVERY
+    /// game frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll: Option<[i64; 2]>,
+    /// Other pictures it may be, each as likely: one is picked by the
+    /// room's seed, the same on every screen.
+    #[serde(default, rename = "alt", skip_serializing_if = "Vec::is_empty")]
+    pub alts: Vec<PieceArt>,
+    /// The pick's key: alternatives of the same count and key pick the
+    /// same place in their lists. Left out: by the pictures' names.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pick: String,
+}
+
+/// How a piece is laid over its cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lay {
+    /// Repeated over the cells at its own size from the screen's top left.
+    Fill,
+    /// At its own size at each cell, its top left `at` from the cell's.
+    At,
+    /// Over each group of the cells, as large as the group's box.
+    Box,
+}
+
+/// Another picture of a piece: a frame of its cycle, a picture drawn
+/// while a test holds, or an alternative.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PieceArt {
+    /// Its name, as the piece's own.
+    pub name: String,
+    pub art: String,
+    /// Left out: the piece's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[i64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_size: Option<[i64; 2]>,
+    /// A frame: the game frames it shows. Left out: 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<u64>,
+    /// A picture drawn while a test holds: `COUNTER CMP VALUE`, several
+    /// one after another (`stage >= 2 lives > 0`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub test: String,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_u(n: &u64) -> bool {
+    *n == 0
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -101,6 +203,11 @@ fn is_zero(n: &i64) -> bool {
 }
 
 impl Piece {
+    /// Whether it is laid by cells, not placed.
+    pub fn by_cells(&self) -> bool {
+        !self.cells.is_empty()
+    }
+
     /// The piece as [`crate::place::order`] sorts it.
     pub fn thing(&self) -> crate::place::Thing {
         crate::place::Thing {
@@ -267,11 +374,19 @@ impl Room {
         out
     }
 
-    /// Its tiles' and pieces' pictures: each picture file its lines draw,
-    /// once, in the order found.
+    /// Its tiles' and pieces' pictures: each picture file its pieces draw,
+    /// then each its lines draw, once, in the order found.
     pub fn pictures(&self) -> Vec<String> {
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
+        for p in &self.pieces {
+            let more = p.frames.iter().chain(&p.when).chain(&p.alts);
+            for a in std::iter::once(&p.art).chain(more.map(|x| &x.art)) {
+                if seen.insert(a.clone()) {
+                    out.push(a.clone());
+                }
+            }
+        }
         for l in self.art_lines() {
             let Some(w) = rule_words(l) else { continue };
             for x in w {
@@ -300,14 +415,24 @@ impl Room {
             .collect()
     }
 
-    /// What is wrong with it: two planes of one name.
+    /// What is wrong with it: two planes of one name, and each piece's
+    /// fields that do not go together ([`crate::room_lines::piece_problems`]).
     pub fn problems(&self) -> Vec<String> {
         let mut seen = BTreeSet::new();
-        self.planes
+        let mut out: Vec<String> = self
+            .planes
             .iter()
             .filter(|p| !seen.insert(p.name.as_str()))
             .map(|p| format!("two planes are named {}", p.name))
-            .collect()
+            .collect();
+        for p in &self.pieces {
+            out.extend(
+                crate::room_lines::piece_problems(p)
+                    .into_iter()
+                    .map(|e| format!("piece {}: {e}", p.name)),
+            );
+        }
+        out
     }
 }
 

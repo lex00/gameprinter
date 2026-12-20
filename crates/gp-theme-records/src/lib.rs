@@ -16,6 +16,8 @@
 //!   original doesn't show the same way, its lines of art.txt and its
 //!   approval (GitHub issue 169).
 //! - [`room`]: a room, the background layer (GitHub issue 207).
+//! - [`room_lines`]: the art.txt lines a version 2 room's pieces make,
+//!   placed or laid by cells (GitHub issue 305).
 //! - [`build`]: the theme's built files (art.txt, the made-from and
 //!   frame-check facts) cut onto the records and made from them again
 //!   (GitHub issue 208).
@@ -40,6 +42,7 @@ pub mod picture;
 pub mod place;
 pub mod pose;
 pub mod room;
+pub mod room_lines;
 pub mod sheets;
 pub mod sound;
 pub mod theme;

@@ -419,6 +419,11 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
         let has_pieces = r.rooms.iter().any(|x| !x.pieces.is_empty());
         if let Some(v) = r.view {
             tail.extend(crate::data::view_lines(v));
+            // A room not yet in pieces keeps its cut rules (GitHub issue
+            // 305).
+            if has_pieces {
+                tail.extend(crate::room_lines::view_cuts(r.rooms));
+            }
         } else if has_pieces || !r.layers.is_empty() {
             problems.push(
                 "the theme has pieces or per-line layers, and its build plan names no view (`view` in [build])"
@@ -426,9 +431,29 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
             );
         }
         if has_pieces {
+            // A piece whose fields don't go together is named, not drawn
+            // as something else (GitHub issue 305).
+            for x in r.rooms.iter().filter(|x| !x.pieces.is_empty()) {
+                problems.extend(
+                    x.problems()
+                        .into_iter()
+                        .map(|e| format!("room {}: {e}", x.name)),
+                );
+            }
             match r.data {
                 Some(d) => {
                     let (lines, bad) = crate::data::piece_lines(r.rooms, d);
+                    tail.extend(lines);
+                    problems.extend(bad);
+                    // The pieces laid by cells: after every line before
+                    // them, whose `stage` line gives their scale.
+                    let mut before: Vec<String> = Vec::new();
+                    for (i, seg) in segments.iter().enumerate() {
+                        before.extend(seg.iter().cloned());
+                        before.extend(after.get(&i).into_iter().flatten().cloned());
+                    }
+                    before.extend(tail.iter().cloned());
+                    let (lines, bad) = crate::room_lines::cell_lines(r.rooms, d, &before);
                     tail.extend(lines);
                     problems.extend(bad);
                 }

@@ -96,7 +96,10 @@ pub struct BodyPose {
     pub builds: Vec<String>,
 }
 
-/// A room of the game: the board's name for its screen.
+/// A room of the game: the board's name for its screen, and what a piece
+/// laid by cells needs of the board (GitHub issue 305): the classes of the
+/// screen's cells and the tests of their pixels. A room may be listed once
+/// for each group of ROM sets whose screens differ in their tile codes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoomData {
@@ -104,6 +107,19 @@ pub struct RoomData {
     pub name: String,
     /// The board's name for the screen.
     pub screen: String,
+    /// More screens it is, which the same classes of cells skin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screens: Vec<String>,
+    /// The ROM sets these cells are of. Left out: every set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sets: Vec<String>,
+    /// The classes of its cells, in order: a class's `not` names one
+    /// before it.
+    #[serde(default, rename = "cells", skip_serializing_if = "Vec::is_empty")]
+    pub cells: Vec<crate::room_lines::CellClass>,
+    /// The tests of its cells' pixels a mask names.
+    #[serde(default, rename = "mask", skip_serializing_if = "Vec::is_empty")]
+    pub masks: Vec<crate::room_lines::PixelMask>,
 }
 
 /// The data folder of a game's folder.
@@ -277,38 +293,10 @@ fn lane_word(l: Option<i64>) -> String {
 }
 
 /// art.txt's `#+ piece` lines for a theme's version 2 rooms, each piece
-/// on the screen the data layer gives its room.
+/// placed on each screen the data layer gives its room
+/// ([`crate::room_lines::placed_lines`]).
 pub fn piece_lines(rooms: &[Room], data: &Data) -> (Vec<String>, Vec<String>) {
-    let (mut lines, mut problems) = (Vec::new(), Vec::new());
-    for r in rooms.iter().filter(|r| !r.pieces.is_empty()) {
-        let screen = match screen_of(&r.name, data) {
-            Ok(s) => s,
-            Err(e) => {
-                problems.push(format!("room {}: {e}", r.name));
-                continue;
-            }
-        };
-        for p in &r.pieces {
-            let mut l = format!(
-                "#+ piece {screen} {} {} {} {} {} {} {} {} {}",
-                p.name,
-                p.art,
-                p.size[0],
-                p.size[1],
-                p.at[0],
-                p.at[1],
-                lane_word(p.lane),
-                p.distance,
-                if p.over_actors { "over" } else { "under" }
-            );
-            if let Some(t) = p.transform.filter(|t| !t.is_identity()) {
-                l.push(' ');
-                l.push_str(&six(t));
-            }
-            lines.push(l);
-        }
-    }
-    (lines, problems)
+    crate::room_lines::placed_lines(rooms, data)
 }
 
 /// art.txt's `#+ line_layer` and `#+ line_key` lines for a theme's
@@ -558,6 +546,7 @@ mod tests {
             rooms: vec![RoomData {
                 name: "start".into(),
                 screen: "level-0".into(),
+                ..RoomData::default()
             }],
         }
     }

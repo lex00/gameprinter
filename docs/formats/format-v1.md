@@ -138,7 +138,8 @@ This gp reads both versions. A version 1 record stays version 1 when it is writt
 | `#+ view flat` | The theme is drawn by place |
 | `#+ lane N OX OY AX AY UX UY more\|less` | Lane N: its origin on the screen, a step along it, a step up, and which end is nearer |
 | `#+ place PICTURE LANE DISTANCE HEIGHT` | Where the body showing this picture of the game's is. Each is a number, or `x` or `y`: the body's own place |
-| `#+ piece SCREEN NAME ART W H X Y LANE DISTANCE over\|under [a b c d e f]` | A room's piece on the screen the data layer gives its room. Lane `-` is behind every lane |
+| `#+ piece SCREEN NAME ART W H X Y LANE DISTANCE over\|under [a b c d e f] [sets=A,B]` | A room's piece on each screen the data layer gives its room. Lane `-` is behind every lane. With `sets=`, on those ROM sets only |
+| `#+ view_cuts SCREEN...` | The screens of version 1 rooms: they keep their cut rules and are not drawn by place |
 | `#+ line_layer SCREEN NAME ART LANE DISTANCE` | A per-line layer; screen `-` is every screen |
 | `#+ line_key NAME ROW SRC SCALE SHIFT` | One key of it |
 | `#+ transform PICTURE a b c d e f` | The transform of the pose showing this picture |
@@ -147,7 +148,11 @@ A place reads the body's `x` and `y` today. A place that reads another field is 
 
 Depth. The frame holds the placed bodies, the pieces and the layers in paint order, farthest first. An actor is on its side of each piece by their places, whichever the game lists first. A body with no place is drawn after, as before.
 
-The cut rules. A theme with a view reads no `#+ room_front` and no `mask_sprite` or `mask_edge`: the lines are read and not used. Depth is by place alone.
+The cut rules. A theme with a view reads no `#+ room_front` and no `mask_sprite` or `mask_edge`: the lines are read and not used. Depth is by place alone. A screen `#+ view_cuts` names is the exception: it keeps its cut rules and is drawn as a theme with no view (GitHub issue 305).
+
+A screen of pieces. On a screen a placed piece names, the board's screen is not drawn under the pieces.
+
+A piece laid by cells makes today's `#+ room` lines, so it is drawn as those lines always were ([room.md](room.md), "Laid by cells").
 
 A transform. A draw with one is turned about the middle of its box. With the identity, or none, a draw is painted by the same steps as before, so its pixels are the same.
 
