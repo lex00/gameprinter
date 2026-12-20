@@ -19,7 +19,7 @@ use std::path::Path;
 use gp_arcade::video::{self, Gfx};
 use gp_assets::arcade::{ArcadeAsset, ArcadeMap, Format};
 use gp_model::Model;
-use gp_model::model::{AssetKind, BoardByte};
+use gp_model::model::{AssetKind, BoardSource};
 use gp_sim::{Spec, World};
 
 /// The sprite RAM's entries on the 91490 board's sprite board (0x200
@@ -209,7 +209,9 @@ enum Byte {
 }
 
 impl Byte {
-    fn of(b: &BoardByte) -> Self {
+    /// A plain source's byte; one beyond a word or a number is read from
+    /// the board's play, and stands as 0 here.
+    fn of(b: &BoardSource) -> Self {
         match (b.word, b.number) {
             (Some(w), _) => Byte::Word(w as usize, b.byte),
             (None, n) => Byte::Number(n.unwrap_or(0) as u8),
@@ -1155,7 +1157,7 @@ impl BoardArt {
                         .extra
                         .iter()
                         .map(|e| ExtraSprite {
-                            offset: e.offset,
+                            offset: [e.offset[0].fixed(), e.offset[1].fixed()],
                             picture: Byte::of(&e.picture),
                             flags: e.flags.as_ref().map(Byte::of),
                             flip_when_facing_left: e.flip_when_facing_left,
@@ -1388,7 +1390,7 @@ impl BoardArt {
             let mut pooled: Vec<(usize, usize)> = Vec::new();
             for (n, e) in k.extra.iter().enumerate() {
                 let keys = play.and_then(|p| p.extras.get(n));
-                let picture = e.picture.read(b);
+                let picture = keys.map_or_else(|| e.picture.read(b), |x| x.picture.read(w, b));
                 // How many are drawn: one while its picture is set, or
                 // what its keys say (a test, a hidden state, a repeat).
                 let count = match keys {
@@ -1398,7 +1400,10 @@ impl BoardArt {
                 if count == 0 {
                     continue;
                 }
-                let mut flags = e.flags.map_or(0, |f| f.read(b));
+                let mut flags = match keys {
+                    Some(x) => x.flags.as_ref().map_or(0, |f| f.read(w, b)),
+                    None => e.flags.map_or(0, |f| f.read(b)),
+                };
                 if e.flip_when_facing_left && b.facing_left {
                     flags ^= 0x10;
                 }
@@ -1406,7 +1411,7 @@ impl BoardArt {
                 let from = keys
                     .and_then(|x| x.placed_from(w, i))
                     .map_or(b, |j| &w.bodies[j]);
-                let offset = keys.map_or(e.offset, |x| x.offset(e.offset, b));
+                let offset = keys.map_or(e.offset, |x| x.offset(w, b));
                 let step = keys
                     .and_then(|x| x.repeat.as_ref())
                     .map_or([0, 0], |r| r.step);
@@ -1419,7 +1424,7 @@ impl BoardArt {
                     // A y of its own is the entry's byte as it is.
                     let ey = keys
                         .and_then(|x| x.y.as_ref())
-                        .map_or(ey, |y| i64::from(y.read(b)) + i64::from(c * step[1]));
+                        .map_or(ey, |y| i64::from(y.read(w, b)) + i64::from(c * step[1]));
                     // In its pool's block, the k-th of the body's sprites
                     // there the k-th entry of the block; else the k-th one
                     // drawn wants the k-th entry after the body's.
@@ -1448,13 +1453,20 @@ impl BoardArt {
                     extras.push((i, n, want, [ey as u8, flags, picture, ex as u8]));
                 }
             }
-            let mut flags = k.flags.map_or(0, |f| f.read(b));
-            let mut picture = k.picture.read(b);
+            // Feature `sprite.board.values`: its picture and flags as the
+            // board's play reads them, when it plays.
+            let mut flags = match play.filter(|p| p.picture.is_some()) {
+                Some(p) => p.flags.as_ref().map_or(0, |f| f.read(w, b)),
+                None => k.flags.map_or(0, |f| f.read(b)),
+            };
+            let mut picture = play
+                .and_then(|p| p.picture.as_ref())
+                .map_or_else(|| k.picture.read(b), |s| s.read(w, b));
             // Feature `sprite.board.clips`: the picture its clip is on.
             if let Some(f) = play.and_then(|p| p.frame(w, i)) {
-                picture = f.picture.read(b);
+                picture = f.picture.read(w, b);
                 if let Some(fl) = &f.flags {
-                    flags = fl.read(b);
+                    flags = fl.read(w, b);
                 }
                 if f.flip {
                     flags ^= 0x10;
@@ -6919,12 +6931,22 @@ asset = "stage2"
         map_more: &str,
         tables: &[(&str, u32, &[&[u8]])],
     ) -> (Spec, BoardArt) {
-        lift(dir);
-        let mut map = std::fs::read_to_string(dir.join("assets.toml")).unwrap() + map_more;
-        let mut text = MODEL.replace(
+        let text = MODEL.replace(
             "flags = { word = 1 }\n",
             &format!("flags = {{ word = 1 }}\n{sprite}"),
         ) + more;
+        played_text(dir, text, map_more, tables)
+    }
+
+    /// [`played`] of a whole model's text.
+    fn played_text(
+        dir: &Path,
+        mut text: String,
+        map_more: &str,
+        tables: &[(&str, u32, &[&[u8]])],
+    ) -> (Spec, BoardArt) {
+        lift(dir);
+        let mut map = std::fs::read_to_string(dir.join("assets.toml")).unwrap() + map_more;
         for (name, at, rows) in tables {
             map += &format!(
                 "\n[[asset]]\nname = \"{name}\"\nformat = \"byte-rows\"\nregion = \"maincpu\"\noffset = {at}\ncount = {}\nwidth = {}\n",
@@ -7147,6 +7169,152 @@ asset = "stage2"
         assert_eq!(held(&w), [(0, 3), (2, 40), (1, 42)]);
         let back = World::from_canonical(&spec, &w.canonical()).unwrap();
         assert_eq!(held(&back), held(&w));
+    }
+
+    /// Each sprite drawn: (body, which extra, code, flags, left, top).
+    fn sprites(art: &BoardArt, w: &World) -> Vec<(usize, Option<usize>, u16, u8, i64, i64)> {
+        let n = w.bodies.len();
+        art.draw(w, &vec![true; n], &vec![u32::MAX; n])
+            .unwrap()
+            .drawn
+            .iter()
+            .map(|d| (d.body, d.extra, d.code, d.flags, d.rect[0], d.rect[1]))
+            .collect()
+    }
+
+    /// Features `sprite.board.from_counter`, `sprite.board.from_entity`,
+    /// `sprite.board.when_clear` and `sprite.board.values`: the body's own
+    /// picture from a table at a row a counter gives, its flags from the
+    /// first live player's word, and an extra drawn while a counter's bit
+    /// is set and a bit of the body's word is clear, its picture another
+    /// body's word.
+    #[test]
+    fn board_sprite_reads_counters_and_another_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = MODEL.replace(
+            "picture = { word = 1, byte = 1 }\nflags = { word = 1 }\n",
+            "picture = { slot = \"pics\", row_from = { counter = \"bar\" } }\n\
+                 flags = { word = 1, entity = \"player\" }\n\n\
+                 [[entities.player.board_sprite.extra]]\n\
+                 offset = [16, 0]\n\
+                 picture = { word = 2, entity = \"player\" }\n\
+                 when = { bytes = [{ counter = \"bar\", mask = 2 }, { word = 3, clear = 1 }] }\n",
+        ) + "\n[counters.bar]\n";
+        let (spec, art) = played_text(
+            dir.path(),
+            text,
+            "",
+            &[("pics", 0x100, &[&[1], &[2], &[3]])],
+        );
+        let mut w = World::power_on(&spec);
+        let b = w.bodies[0];
+        w.bodies.push(b);
+        w.bodies[0].ext[1] = 3;
+        w.bodies[0].ext[2] = 3;
+        w.bodies[1].ext[2] = 2;
+        w.bodies[1].ext[3] = 1;
+        let own = |w: &World| {
+            sprites(&art, w)
+                .iter()
+                .filter(|d| d.1.is_none())
+                .map(|d| (d.2, d.3))
+                .collect::<Vec<_>>()
+        };
+        // Row 0 of the table for both; both take the first body's flags.
+        // The counter's bit 1 is clear, so no extra.
+        assert_eq!(own(&w), [(1, 3), (1, 3)]);
+        assert_eq!(sprites(&art, &w).len(), 2);
+        // The counter at 2: row 2, and the extra shows on the first body
+        // only (the second's bit 0 is set), with the first body's picture.
+        set_counter(&spec, &mut w, "bar", 2);
+        assert_eq!(own(&w), [(3, 3), (3, 3)]);
+        let extras: Vec<_> = sprites(&art, &w)
+            .into_iter()
+            .filter(|d| d.1.is_some())
+            .map(|d| (d.0, d.2))
+            .collect();
+        assert_eq!(extras, [(0, 3)]);
+        // The second body's bit cleared: its extra reads the first's word
+        // too.
+        w.bodies[1].ext[3] = 0;
+        let extras: Vec<_> = sprites(&art, &w)
+            .into_iter()
+            .filter(|d| d.1.is_some())
+            .map(|d| (d.0, d.2))
+            .collect();
+        assert_eq!(extras, [(0, 3), (1, 3)]);
+        // The first body gone: the second is the first live player.
+        w.bodies[0].alive = false;
+        let d = sprites(&art, &w);
+        let second: Vec<_> = d.iter().filter(|d| d.0 == 1).map(|d| (d.2, d.3)).collect();
+        assert_eq!(second, [(3, 0), (2, 0)]);
+    }
+
+    /// Feature `sprite.board.clips.from_byte`: a clip's frame is its first
+    /// frame from one byte plus a count from another over `every`, round
+    /// its frames, whatever the clock says.
+    #[test]
+    fn board_clip_runs_from_a_body_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, art) = played(
+            dir.path(),
+            "\n[[entities.player.board_sprite.clips]]\nevery = 2\nfirst_from = { word = 2 }\ncount_from = { word = 2, byte = 1 }\nframes = [{ picture = { number = 1 } }, { picture = { number = 2 } }, { picture = { number = 3 } }]\n",
+            "",
+            "",
+            &[],
+        );
+        let mut w = World::power_on(&spec);
+        let at = |w: &mut World, v: i64| {
+            w.bodies[0].ext[2] = v;
+            entries(&art, w)[0].1
+        };
+        assert_eq!(at(&mut w, 0x0000), 1);
+        assert_eq!(at(&mut w, 0x0100), 1);
+        assert_eq!(at(&mut w, 0x0300), 2);
+        assert_eq!(at(&mut w, 0x0301), 3);
+        assert_eq!(at(&mut w, 0x0502), 2);
+        // The clock goes on; the frame stays with the byte.
+        for _ in 0..5 {
+            gp_sim::board::tick(&spec, &mut w);
+        }
+        assert_eq!(entries(&art, &w)[0].1, 2);
+    }
+
+    /// Feature `sprite.board.values`: an extra's offsets, picture, flags
+    /// and repeat count read from a byte, a counter, a table's row and
+    /// another body's word.
+    #[test]
+    fn extra_keys_take_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, art) = played(
+            dir.path(),
+            "\n[[entities.player.board_sprite.extra]]\noffset = [{ word = 2 }, { counter = \"lift\" }]\noffset_facing_left = [-8, 0]\npicture = { slot = \"pics\", row = 1 }\nflags = { counter = \"bar\", byte = 1 }\nrepeat = { count = { word = 3, entity = \"player\" }, max = 3, step = [4, 0] }\n",
+            "\n[counters.bar]\n\n[counters.lift]\n",
+            "",
+            &[("pics", 0x100, &[&[1], &[3]])],
+        );
+        let mut w = World::power_on(&spec);
+        w.bodies[0].x = gp_sim::Fx::from_int(100);
+        w.bodies[0].y = gp_sim::Fx::from_int(100);
+        w.bodies[0].ext[2] = 12;
+        w.bodies[0].ext[3] = 2;
+        set_counter(&spec, &mut w, "lift", 6);
+        set_counter(&spec, &mut w, "bar", 0x0100);
+        let d = sprites(&art, &w);
+        let (x, y) = (d[0].4, d[0].5);
+        let u = i64::from(video::UNIT);
+        let extras: Vec<_> = d.iter().filter(|d| d.1.is_some()).collect();
+        assert_eq!(extras.len(), 2);
+        assert_eq!((extras[0].2, extras[0].3), (3, 1));
+        assert_eq!((extras[0].4, extras[0].5), (x + 12 * u, y - 6 * u));
+        assert_eq!(extras[1].4, x + 16 * u);
+        // Facing left, the fixed offset.
+        w.bodies[0].facing_left = true;
+        let d = sprites(&art, &w);
+        assert_eq!((d[1].4, d[1].5), (x - 8 * u, y));
+        // No count: none drawn.
+        w.bodies[0].ext[3] = 0;
+        assert_eq!(sprites(&art, &w).len(), 1);
     }
 
     /// Feature `present.board.groups`: nine objects from the row of a

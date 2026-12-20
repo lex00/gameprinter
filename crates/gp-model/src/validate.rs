@@ -246,7 +246,7 @@ struct Checker {
 /// `present.board.groups` and `present.board.screen_by`): every name is
 /// one of the model's and every byte in range.
 fn board_play(c: &mut Checker, model: &Model) {
-    use crate::model::{BoardSource, BoardWhen, PresentBoard};
+    use crate::model::{BoardByte, BoardOffset, BoardSource, BoardWhen, PresentBoard};
     let rows = |c: &mut Checker, at: String, slot: &str| match model.assets.get(slot) {
         None => c.add(at, format!("no asset slot named `{slot}`")),
         Some(a) if a.kind != AssetKind::Rows => {
@@ -254,15 +254,58 @@ fn board_play(c: &mut Checker, model: &Model) {
         }
         Some(_) => {}
     };
+    // A counter or an entity a byte is read from (features
+    // `sprite.board.from_counter` and `sprite.board.from_entity`).
+    let named = |c: &mut Checker,
+                 at: &str,
+                 word: Option<u32>,
+                 entity: &Option<String>,
+                 counter: &Option<String>| {
+        if let Some(e) = entity {
+            if !model.entities.contains_key(e) {
+                c.add(format!("{at}.entity"), format!("no entity type `{e}`"));
+            }
+            if word.is_none() {
+                c.add(
+                    format!("{at}.entity"),
+                    "goes with `word`: the word read of that entity's body",
+                );
+            }
+        }
+        if let Some(k) = counter
+            && !model.counters.contains_key(k)
+        {
+            c.add(format!("{at}.counter"), format!("no counter named `{k}`"));
+        }
+    };
+    let row_from = |c: &mut Checker, at: String, r: &BoardByte| {
+        if usize::from(r.word.is_some()) + usize::from(r.counter.is_some()) != 1 {
+            c.add(at.clone(), "one of `word` and `counter`");
+        }
+        if r.number.is_some() {
+            c.add(
+                at.clone(),
+                "a row is read from a byte; a `number` goes in `row`",
+            );
+        }
+        if r.word.is_some_and(|w| w > 3) || r.byte > 7 {
+            c.add(at.clone(), "`word` is 0 to 3 and `byte` 0 to 7");
+        }
+        named(c, &at, r.word, &r.entity, &r.counter);
+    };
     let source = |c: &mut Checker, at: String, s: &BoardSource| {
         let given = [
             s.number.is_some(),
             s.word.is_some(),
             s.slot.is_some(),
             s.imm.is_some(),
+            s.counter.is_some(),
         ];
         if given.iter().filter(|g| **g).count() != 1 {
-            c.add(at.clone(), "one of `number`, `word`, `slot` and `imm`");
+            c.add(
+                at.clone(),
+                "one of `number`, `word`, `slot`, `imm` and `counter`",
+            );
         }
         if s.number.is_some_and(|n| n > 255) {
             c.add(at.clone(), "`number` is 0 to 255");
@@ -270,6 +313,7 @@ fn board_play(c: &mut Checker, model: &Model) {
         if s.word.is_some_and(|w| w > 3) || s.byte > 7 {
             c.add(at.clone(), "`word` is 0 to 3 and `byte` 0 to 7");
         }
+        named(c, &at, s.word, &s.entity, &s.counter);
         if let Some(slot) = &s.slot {
             rows(c, format!("{at}.slot"), slot);
         }
@@ -277,12 +321,7 @@ fn board_play(c: &mut Checker, model: &Model) {
             if s.slot.is_none() {
                 c.add(format!("{at}.row_from"), "goes with `slot`");
             }
-            if r.word.is_none_or(|w| w > 3) || r.byte > 7 {
-                c.add(
-                    format!("{at}.row_from"),
-                    "a `word`, 0 to 3, and a `byte`, 0 to 7",
-                );
-            }
+            row_from(c, format!("{at}.row_from"), r);
         }
         if let Some(i) = &s.imm {
             if !crate::scene::is_address(i) {
@@ -344,13 +383,22 @@ fn board_play(c: &mut Checker, model: &Model) {
         states(c, format!("{at}.states"), entity, &w.states);
         for (i, b) in w.bytes.iter().enumerate() {
             let bat = format!("{at}.bytes[{i}]");
-            if b.word > 3 || b.byte > 7 {
+            if usize::from(b.word.is_some()) + usize::from(b.counter.is_some()) != 1 {
+                c.add(bat.clone(), "one of `word` and `counter`");
+            }
+            if b.word.is_some_and(|w| w > 3) || b.byte > 7 {
                 c.add(bat.clone(), "`word` is 0 to 3 and `byte` 0 to 7");
             }
-            if b.mask.is_none() && b.at_least.is_none() && b.below.is_none() && b.equals.is_none() {
+            named(c, &bat, b.word, &b.entity, &b.counter);
+            if b.mask.is_none()
+                && b.clear.is_none()
+                && b.at_least.is_none()
+                && b.below.is_none()
+                && b.equals.is_none()
+            {
                 c.add(
                     bat,
-                    "one of `mask`, `at_least`, `below` and `equals` at least",
+                    "one of `mask`, `clear`, `at_least`, `below` and `equals` at least",
                 );
             }
         }
@@ -362,6 +410,17 @@ fn board_play(c: &mut Checker, model: &Model) {
             continue;
         };
         let bat = format!("entities.{name}.board_sprite");
+        // Feature `sprite.board.values`: a picture or flags beyond a word
+        // or a number.
+        let rich = |c: &mut Checker, at: String, s: &BoardSource| {
+            if !s.is_plain() {
+                source(c, at, s);
+            }
+        };
+        rich(c, format!("{bat}.picture"), &b.picture);
+        if let Some(f) = &b.flags {
+            rich(c, format!("{bat}.flags"), f);
+        }
         for (i, clip) in b.clips.iter().enumerate() {
             let cat = format!("{bat}.clips[{i}]");
             when(c, format!("{cat}.when"), name, &clip.when);
@@ -387,9 +446,37 @@ fn board_play(c: &mut Checker, model: &Model) {
             {
                 c.add(format!("{cat}.clock"), "`body` or `slot`");
             }
+            // Feature `sprite.board.clips.from_byte`.
+            if let Some(f) = &clip.first_from {
+                source(c, format!("{cat}.first_from"), f);
+            }
+            if let Some(n) = &clip.count_from {
+                source(c, format!("{cat}.count_from"), n);
+                if clip.clock.is_some() {
+                    c.add(
+                        format!("{cat}.clock"),
+                        "`count_from` takes the place of the clock, so give no `clock`",
+                    );
+                }
+            }
         }
         for (i, x) in b.extra.iter().enumerate() {
             let xat = format!("{bat}.extra[{i}]");
+            rich(c, format!("{xat}.picture"), &x.picture);
+            if let Some(f) = &x.flags {
+                rich(c, format!("{xat}.flags"), f);
+            }
+            let offsets = x.offset.iter().map(|o| ("offset", o)).chain(
+                x.offset_facing_left
+                    .iter()
+                    .flatten()
+                    .map(|o| ("offset_facing_left", o)),
+            );
+            for (k, (key, o)) in offsets.enumerate() {
+                if let BoardOffset::From(s) = o {
+                    source(c, format!("{xat}.{key}[{}]", k % 2), s);
+                }
+            }
             when(c, format!("{xat}.when"), name, &x.when);
             states(c, format!("{xat}.hidden_states"), name, &x.hidden_states);
             if let Some(y) = &x.y {
@@ -1006,7 +1093,9 @@ pub fn validate(model: &Model) -> Vec<Problem> {
                             .map(move |f| (format!("extra[{i}].flags"), f)),
                     )
                 }));
-            for (part, v) in bytes {
+            // A source beyond a word or a number (feature
+            // `sprite.board.values`) is checked with the board's play.
+            for (part, v) in bytes.filter(|(_, v)| v.is_plain()) {
                 let here = format!("{bat}.{part}");
                 match (v.word, v.number) {
                     (Some(_), Some(_)) | (None, None) => {
@@ -2137,6 +2226,8 @@ pub fn validate(model: &Model) -> Vec<Problem> {
     }
 
     // Presentation.
+    // The board's play: an entity's clips and extras need no `present`.
+    board_play(&mut c, model);
     if let Some(pr) = &model.present {
         if let Some(sc) = &pr.screen {
             let [w, h] = sc.size;
@@ -2209,7 +2300,6 @@ pub fn validate(model: &Model) -> Vec<Problem> {
                 }
             }
         }
-        board_play(&mut c, model);
         // Feature `present.board.sprites_lag`.
         if let Some(b) = &pr.board
             && b.sprites_lag > 1

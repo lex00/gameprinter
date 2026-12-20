@@ -21,7 +21,7 @@ use std::path::Path;
 use anyhow::{Result, anyhow};
 use gp_look::board::{BoardArt, CELL_SIZE, SCREEN_SIZE, SPRITE_SIZE};
 use gp_model::Model;
-use gp_model::model::BoardByte;
+use gp_model::model::BoardSource;
 
 use crate::theme_kit::{ArtSlot, Kit, Local, entity_id, role_label, role_words};
 
@@ -45,7 +45,7 @@ pub(crate) fn is_board(a: &ArtSlot) -> bool {
 
 /// A picture code the model fixes: the picture byte's number with the
 /// ninth bit from a fixed flags byte (bit 3), None when a word gives it.
-fn fixed_code(picture: &BoardByte, flags: Option<&BoardByte>) -> Option<u16> {
+fn fixed_code(picture: &BoardSource, flags: Option<&BoardSource>) -> Option<u16> {
     let p = picture.number?;
     let high = match flags {
         None => 0,

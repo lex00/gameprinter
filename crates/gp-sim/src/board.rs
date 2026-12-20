@@ -27,24 +27,26 @@ pub struct Board {
 /// One kind's clips and what its extra sprites play.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct KindBoard {
+    /// Its sprite's own picture and flags bytes, when the board plays
+    /// (feature `sprite.board.values`). None: read from the model.
+    pub picture: Option<Source>,
+    pub flags: Option<Source>,
     pub clips: Vec<Clip>,
     /// As the model's `board_sprite.extra` lists them.
     pub extras: Vec<Extra>,
 }
 
-/// A byte the picture reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Source {
-    Const(u8),
-    /// A byte of the body's `ext` word: (word, byte).
-    Word(usize, u32),
-    /// A column of a table, one value a row, at `row` plus a byte of the
-    /// body's words.
-    Table {
-        column: Vec<u8>,
-        row: usize,
-        row_from: Option<(usize, u32)>,
-    },
+/// A byte of the game's state the picture reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByteOf {
+    /// A byte of the drawn body's `ext` word: (word, byte).
+    Own(usize, u32),
+    /// A byte of a word of the first live body of a kind (feature
+    /// `sprite.board.from_entity`): (kind, word, byte). 0 with none.
+    Body(usize, usize, u32),
+    /// A byte of a counter's value (feature `sprite.board.from_counter`):
+    /// (counter, byte).
+    Counter(usize, u32),
 }
 
 fn byte_of(b: &Body, word: usize, byte: u32) -> u8 {
@@ -53,20 +55,69 @@ fn byte_of(b: &Body, word: usize, byte: u32) -> u8 {
         .map_or(0, |v| ((*v >> (8 * byte.min(7))) & 0xff) as u8)
 }
 
-impl Source {
+impl ByteOf {
     #[must_use]
-    pub fn read(&self, b: &Body) -> u8 {
+    pub fn read(self, w: &World, b: &Body) -> u8 {
+        match self {
+            Self::Own(word, k) => byte_of(b, word, k),
+            Self::Body(kind, word, k) => w
+                .bodies
+                .iter()
+                .find(|o| o.alive && !o.waiting && o.kind == kind)
+                .map_or(0, |o| byte_of(o, word, k)),
+            Self::Counter(c, k) => w
+                .counters
+                .get(c)
+                .map_or(0, |v| ((*v >> (8 * k.min(7))) & 0xff) as u8),
+        }
+    }
+}
+
+/// A byte the picture reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Const(u8),
+    Byte(ByteOf),
+    /// A column of a table, one value a row, at `row` plus a byte.
+    Table {
+        column: Vec<u8>,
+        row: usize,
+        row_from: Option<ByteOf>,
+    },
+}
+
+impl Source {
+    /// Its byte this frame, for body `b` of world `w`.
+    #[must_use]
+    pub fn read(&self, w: &World, b: &Body) -> u8 {
         match self {
             Self::Const(n) => *n,
-            Self::Word(w, k) => byte_of(b, *w, *k),
+            Self::Byte(of) => of.read(w, b),
             Self::Table {
                 column,
                 row,
                 row_from,
             } => {
-                let r = row + row_from.map_or(0, |(w, k)| usize::from(byte_of(b, w, k)));
+                let r = row + row_from.map_or(0, |of| usize::from(of.read(w, b)));
                 column.get(r).copied().unwrap_or(0)
             }
+        }
+    }
+}
+
+/// An extra sprite's offset on one axis (feature `sprite.board.values`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Offset {
+    Fixed(i32),
+    From(Source),
+}
+
+impl Offset {
+    #[must_use]
+    pub fn read(&self, w: &World, b: &Body) -> i32 {
+        match self {
+            Self::Fixed(n) => *n,
+            Self::From(s) => i32::from(s.read(w, b)),
         }
     }
 }
@@ -84,9 +135,11 @@ pub struct Cond {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ByteTest {
-    pub word: usize,
-    pub byte: u32,
+    pub of: ByteOf,
+    /// Some bit of it is set.
     pub mask: Option<u8>,
+    /// Every bit of it is clear (feature `sprite.board.when_clear`).
+    pub clear: Option<u8>,
     pub at_least: Option<u8>,
     pub below: Option<u8>,
     pub equals: Option<u8>,
@@ -110,8 +163,9 @@ impl Cond {
                 .is_some_and(|ms| states.contains(&ms.state))
         }) && (self.states.is_empty() || self.states.contains(&b.state))
             && self.bytes.iter().all(|t| {
-                let v = byte_of(b, t.word, t.byte);
+                let v = t.of.read(w, b);
                 t.mask.is_none_or(|m| v & m != 0)
+                    && t.clear.is_none_or(|m| v & m == 0)
                     && t.at_least.is_none_or(|n| v >= n)
                     && t.below.is_none_or(|n| v < n)
                     && t.equals.is_none_or(|n| v == n)
@@ -129,6 +183,10 @@ pub struct Clip {
     pub every: Source,
     /// Counted by the body's place in the list of bodies, not the body.
     pub slot_clock: bool,
+    /// The frame it starts on (feature `sprite.board.clips.from_byte`).
+    pub first: Option<Source>,
+    /// The count that picks the frame, in place of the clock.
+    pub count: Option<Source>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,12 +203,18 @@ impl KindBoard {
     pub fn frame(&self, w: &World, i: usize) -> Option<&Frame> {
         let b = w.bodies.get(i)?;
         let clip = self.clips.iter().find(|c| c.when.holds(w, b))?;
-        let clock = w.board.clocks.get(i).copied().unwrap_or([0; 2]);
-        // The clock counts from 1 on the body's first frame.
-        let t = clock[usize::from(clip.slot_clock)].saturating_sub(1);
-        let every = u32::from(clip.every.read(b)).max(1);
+        let t = match &clip.count {
+            Some(c) => u32::from(c.read(w, b)),
+            None => {
+                let clock = w.board.clocks.get(i).copied().unwrap_or([0; 2]);
+                // The clock counts from 1 on the body's first frame.
+                clock[usize::from(clip.slot_clock)].saturating_sub(1)
+            }
+        };
+        let every = u32::from(clip.every.read(w, b)).max(1);
+        let first = clip.first.as_ref().map_or(0, |f| usize::from(f.read(w, b)));
         clip.frames
-            .get((t / every) as usize % clip.frames.len().max(1))
+            .get((first + (t / every) as usize) % clip.frames.len().max(1))
     }
 }
 
@@ -159,10 +223,12 @@ impl KindBoard {
 pub struct Extra {
     /// Its picture byte: 0 draws nothing.
     pub picture: Source,
+    pub flags: Option<Source>,
+    pub offset: [Offset; 2],
     pub when: Cond,
     pub hidden_states: Vec<usize>,
     pub y: Option<Source>,
-    pub offset_facing_left: Option<[i32; 2]>,
+    pub offset_facing_left: Option<[Offset; 2]>,
     /// (the states, the offset added in them).
     pub nudge: Vec<(Vec<usize>, [i32; 2])>,
     pub repeat: Option<Repeat>,
@@ -191,7 +257,7 @@ impl Extra {
         let Some(a) = &self.anchor else {
             return Some(i);
         };
-        let nth = usize::from(a.index_from.read(w.bodies.get(i)?));
+        let nth = usize::from(a.index_from.read(w, w.bodies.get(i)?));
         w.bodies
             .iter()
             .enumerate()
@@ -210,26 +276,26 @@ impl Extra {
         };
         if !self.when.holds(w, b)
             || self.hidden_states.contains(&b.state)
-            || self.picture.read(b) == 0
-            || self.y.as_ref().is_some_and(|y| y.read(b) == 0)
+            || self.picture.read(w, b) == 0
+            || self.y.as_ref().is_some_and(|y| y.read(w, b) == 0)
             || self.placed_from(w, i).is_none()
         {
             return 0;
         }
         match &self.repeat {
-            Some(r) => usize::from(r.count.read(b)).min(r.max as usize),
+            Some(r) => usize::from(r.count.read(w, b)).min(r.max as usize),
             None => 1,
         }
     }
 
-    /// The extra's offset from the body it is placed from, given the
-    /// model's own `offset`.
+    /// The extra's offset from the body it is placed from, for body `b`.
     #[must_use]
-    pub fn offset(&self, base: [i32; 2], b: &Body) -> [i32; 2] {
-        let mut o = match self.offset_facing_left {
+    pub fn offset(&self, w: &World, b: &Body) -> [i32; 2] {
+        let pair = match &self.offset_facing_left {
             Some(left) if b.facing_left => left,
-            _ => base,
+            _ => &self.offset,
         };
+        let mut o = [pair[0].read(w, b), pair[1].read(w, b)];
         for (states, by) in &self.nudge {
             if states.contains(&b.state) {
                 o = [o[0] + by[0], o[1] + by[1]];

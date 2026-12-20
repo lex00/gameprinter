@@ -355,13 +355,27 @@
     },
     "BoardByte": {
       "additionalProperties": false,
-      "description": "One byte of a board sprite's entry: a byte of one of the body's `ext`\nwords, or a number the model fixes. Give `word` or `number`.",
+      "description": "A byte a table's row is read at: a byte of one of the body's `ext`\nwords, of another entity's first live body's (`entity`) or of a\ncounter's value (`counter`). Give `word` or `counter`.",
       "properties": {
         "byte": {
           "description": "Which byte of the word, 0 the lowest: a mapping that reads two\nbytes into one word (`ram = [flags, picture]`) puts the first at\nbyte 0 and the second at byte 1. Default 0.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "counter": {
+          "description": "Feature `sprite.board.from_counter`: a counter of the model, read\nat `byte`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entity": {
+          "description": "Feature `sprite.board.from_entity`: `word` of the first live body\nof this entity, in place of the drawn body.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "number": {
           "description": "The byte itself, when the model fixes it.",
@@ -386,7 +400,7 @@
     },
     "BoardByteTest": {
       "additionalProperties": false,
-      "description": "A test of one byte of a body's words: every key given must hold.",
+      "description": "A test of one byte: of a word of the body's (`word`), of a word of\nanother entity's first live body (`word` and `entity`) or of a\ncounter's value (`counter`). Every key given must hold.",
       "properties": {
         "at_least": {
           "format": "uint32",
@@ -409,6 +423,29 @@
           "minimum": 0,
           "type": "integer"
         },
+        "clear": {
+          "description": "Feature `sprite.board.when_clear`: every bit of this mask is clear\nin the byte.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "counter": {
+          "description": "Feature `sprite.board.from_counter`: a byte of a counter's value.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entity": {
+          "description": "Feature `sprite.board.from_entity`: `word` of the first live body\nof this entity.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "equals": {
           "format": "uint32",
           "minimum": 0,
@@ -429,12 +466,12 @@
         "word": {
           "format": "uint32",
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
-      "required": [
-        "word"
-      ],
       "type": "object"
     },
     "BoardClip": {
@@ -447,6 +484,17 @@
             "string",
             "null"
           ]
+        },
+        "count_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `sprite.board.clips.from_byte`: the count of frames that\npicks the picture, from a value, in place of the clock: a byte the\ngame keeps for its own picture's count."
         },
         "every": {
           "description": "The frames each picture lasts. Give this or `every_from`.",
@@ -467,6 +515,17 @@
             }
           ],
           "description": "The frames each picture lasts, from a value."
+        },
+        "first_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `sprite.board.clips.from_byte`: the frame the clip starts\non, from a value. Default 0."
         },
         "frames": {
           "description": "Its pictures, in order, going round.",
@@ -971,6 +1030,18 @@
       ],
       "type": "object"
     },
+    "BoardOffset": {
+      "anyOf": [
+        {
+          "format": "int32",
+          "type": "integer"
+        },
+        {
+          "$ref": "#/$defs/BoardSource"
+        }
+      ],
+      "description": "An extra sprite's offset on one axis (feature `sprite.board.values`):\na number, or a byte source read as a number 0 to 255."
+    },
     "BoardPose": {
       "additionalProperties": false,
       "description": "One pose of a board-drawn body (feature `sprite.board.poses`): its\ncodes are byte `column` of each row of the `rows` table `rows` (or of\nrow `row` alone), plus `plus`, and with `toggle` each code xor it too,\nas a program that flips a code's low bit for a two-picture walk.",
@@ -1188,9 +1259,10 @@
     },
     "BoardSource": {
       "additionalProperties": false,
-      "description": "A byte the board's picture reads: exactly one of `number`, `word` (a\nbyte of the body's words), `slot` (a byte of a `rows` slot) and `imm`\n(a byte of the ROM's code).",
+      "description": "A byte the board's picture reads: exactly one of `number`, `word` (a\nbyte of the body's words), `slot` (a byte of a `rows` slot), `imm` (a\nbyte of the ROM's code) and `counter` (a byte of a counter's value).",
       "properties": {
         "byte": {
+          "description": "The byte of `word` or of `counter`, 0 the lowest.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -1205,6 +1277,20 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "counter": {
+          "description": "Feature `sprite.board.from_counter`: a counter of the model, read\nat `byte`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entity": {
+          "description": "Feature `sprite.board.from_entity`: `word` is read from the first\nlive body of this entity, in place of the drawn body. With none\nit reads 0.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "imm": {
           "description": "An address of the ROM's code, read from the `code` slots as a\nscene's `imm` is.",
@@ -1235,7 +1321,7 @@
               "type": "null"
             }
           ],
-          "description": "A byte of the body's words added to `row`."
+          "description": "A byte added to `row`: of the body's words, another body's or a\ncounter's."
         },
         "slot": {
           "description": "A slot of kind `rows`, read at `row` and `column`.",
@@ -1284,13 +1370,13 @@
         "flags": {
           "anyOf": [
             {
-              "$ref": "#/$defs/BoardByte"
+              "$ref": "#/$defs/BoardSource"
             },
             {
               "type": "null"
             }
           ],
-          "description": "The flags byte (byte 1 of the entry), as the board reads it: bit 3\nthe picture's ninth bit, bits 0 and 1 the colour bank inverted,\nbit 4 a flip left to right, bit 5 a flip top to bottom. Without\nit, 0."
+          "description": "The flags byte (byte 1 of the entry), as the board reads it: bit 3\nthe picture's ninth bit, bits 0 and 1 the colour bank inverted,\nbit 4 a flip left to right, bit 5 a flip top to bottom. Without\nit, 0. A byte source, as `picture`."
         },
         "flip_when_facing_left": {
           "description": "Mirrored left to right, on top of the flags' flip, while the body\nfaces left.",
@@ -1319,8 +1405,8 @@
           "description": "Feature `sprite.board.hidden`: the frames the board draws none of\nthe body's sprites (its own and its `extra`) while the body stays\nwhere it is, as a program that empties its draw list for a frame\nand so copies none of an object it still places: one arcade game's\nbar setup ($4937 calls $5E99, which empties the list at $E11A)\nleaves its player out of sprite RAM for a frame."
         },
         "picture": {
-          "$ref": "#/$defs/BoardByte",
-          "description": "The picture byte (byte 2 of the entry): the sprite's number, its\nninth bit in the flags."
+          "$ref": "#/$defs/BoardSource",
+          "description": "The picture byte (byte 2 of the entry): the sprite's number, its\nninth bit in the flags. A byte source: a word's byte or a number,\nand (feature `sprite.board.values`) a row of a slot, the code, a\ncounter or another body's word."
         },
         "poses": {
           "description": "Feature `sprite.board.poses`: the body's poses, each the picture\ncodes a column of a `rows` table holds, so a theme kit names each\ncode by its pose from the model (`gp theme kit GAME --rom ROM`)\nin place of a list written by hand from contact sheets. What the\nprogram draws is still read from `picture`; this only names it.",
@@ -1369,7 +1455,7 @@
         "flags": {
           "anyOf": [
             {
-              "$ref": "#/$defs/BoardByte"
+              "$ref": "#/$defs/BoardSource"
             },
             {
               "type": "null"
@@ -1396,10 +1482,9 @@
           "type": "array"
         },
         "offset": {
-          "description": "Its x and y from the body's, in the body's position units.",
+          "description": "Its x and y from the body's, in the body's position units. Each a\nnumber or (feature `sprite.board.values`) a byte source.",
           "items": {
-            "format": "int32",
-            "type": "integer"
+            "$ref": "#/$defs/BoardOffset"
           },
           "maxItems": 2,
           "minItems": 2,
@@ -1408,8 +1493,7 @@
         "offset_facing_left": {
           "description": "The offset while the body faces left, in place of `offset`.",
           "items": {
-            "format": "int32",
-            "type": "integer"
+            "$ref": "#/$defs/BoardOffset"
           },
           "maxItems": 2,
           "minItems": 2,
@@ -1419,8 +1503,8 @@
           ]
         },
         "picture": {
-          "$ref": "#/$defs/BoardByte",
-          "description": "The picture byte. A picture of 0 draws nothing."
+          "$ref": "#/$defs/BoardSource",
+          "description": "The picture byte, a byte source as the body's own. A picture of 0\ndraws nothing."
         },
         "repeat": {
           "anyOf": [
@@ -1497,7 +1581,7 @@
       "description": "Tests the board's picture makes of the game and of one body: every one\ngiven must hold.",
       "properties": {
         "bytes": {
-          "description": "Tests of bytes of the body's words.",
+          "description": "Tests of bytes of the body's words, another body's or a counter's.",
           "items": {
             "$ref": "#/$defs/BoardByteTest"
           },

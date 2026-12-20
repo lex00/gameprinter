@@ -312,9 +312,9 @@ flags = { word = 1, byte = 2 }       # and its flags
 
 | Key | Meaning |
 |---|---|
-| `offset` | Its x and y from the body's position, in the position's units. Default `[0, 0]` |
-| `picture` | Required: its picture byte. 0 draws nothing |
-| `flags` | Its flags byte. Default 0 |
+| `offset` | Its x and y from the body's position, in the position's units. Default `[0, 0]`. Each may be a byte source in place of a number (feature `sprite.board.values`), read as 0 to 255 |
+| `picture` | Required: its picture byte, a byte source (below). 0 draws nothing |
+| `flags` | Its flags byte, a byte source. Default 0 |
 | `flip_when_facing_left` | As the body's own |
 
 Once every body has its own entry, the k-th of a body's other sprites drawn (k from 0) takes the entry k+1 after the body's own, as the program copies it there, so it stacks with its body; when that entry is taken or past 127 it takes the lowest entry still free, in the bodies' order. A sprite is drawn over the entries below its own and under those above. The screen measure puts a box over it down to its body (`gp picture`), as it does the body's own sprite. The board lists the sprites it draws (`gp picture --sprites`' model side, `gp theme look where`) in sprite RAM's order, lowest entry first, as the original's are listed, so the two lists read in the same draw order.
@@ -323,16 +323,38 @@ An extra sprite takes more keys (feature `sprite.board.extra.play`):
 
 | Key | Meaning |
 |---|---|
-| `when` | Drawn only while it holds: `rules` (for each game machine named, the states it may be in), `states` (the body's own machine's), `bytes` (tests of bytes of the body's words: `word`, `byte`, and `mask`, `at_least`, `below` or `equals`) and `counters` |
+| `when` | Drawn only while it holds: `rules` (for each game machine named, the states it may be in), `states` (the body's own machine's), `bytes` (tests of bytes, below) and `counters` |
 | `hidden_states` | States of the body's machine it isn't drawn in |
 | `y` | A byte source (below). Its y is that byte as the sprite entry holds it, in place of the body's y. 0 draws nothing |
-| `offset_facing_left` | The offset while the body faces left, in place of `offset` |
+| `offset_facing_left` | The offset while the body faces left, in place of `offset`. Each a number or a byte source, as `offset` |
 | `nudge` | A list of `{ states, offset }`: more offset in those states of the body's machine |
 | `repeat = { count, max, step }` | Drawn `count` times (a byte source) and never more than `max`, each a `step` on from the one before |
 | `anchor = { entity, index_from }` | Placed from another entity's body: the one `index_from` (a byte source) counts to among that entity's bodies in play. With no such body it isn't drawn |
 | `entry = { pool }` | Drawn in a block of a pool of sprite entries |
 
-A byte source is one of `{ number = N }`, `{ word = W, byte = B }` (a byte of the body's words), `{ slot = "ROWS", row = R, column = C }` with an optional `row_from = { word, byte }` added to the row, and `{ imm = "$ADDR", code = ["SLOT"] }` (a byte of the ROM's code, as a scene's `imm`).
+A byte source is one of these:
+
+| Source | The byte |
+|---|---|
+| `{ number = N }` | N, 0 to 255 |
+| `{ word = W, byte = B }` | Byte B of the drawn body's `ext[W]` |
+| `{ word = W, byte = B, entity = "NAME" }` | Byte B of `ext[W]` of the first live body of entity NAME, in body order (feature `sprite.board.from_entity`). With no such body it reads 0 |
+| `{ counter = "NAME", byte = B }` | Byte B of the counter's value (feature `sprite.board.from_counter`). `byte` defaults to 0, the low byte |
+| `{ slot = "ROWS", row = R, column = C }` | A byte of a `rows` slot. An optional `row_from` adds a byte to the row: `{ word, byte }`, `{ word, byte, entity }` or `{ counter, byte }` |
+| `{ imm = "$ADDR", code = ["SLOT"] }` | A byte of the ROM's code, as a scene's `imm` |
+
+A test in `bytes` reads a byte the same way: `word` and `byte` (with `entity` or not), or `counter` and `byte`. Then every key given must hold: `mask` (some bit of it is set), `clear` (every bit of it is clear, feature `sprite.board.when_clear`), `at_least`, `below` and `equals`. Give one of them at least.
+
+```toml
+[[entities.cart.board_sprite.extra]]
+offset = [{ word = 2 }, -4]                      # x from a byte of the body's words
+picture = { slot = "cart_codes", row_from = { counter = "round" } }
+flags = { counter = "round", byte = 1 }
+when = { bytes = [{ word = 1, entity = "player", mask = 0x80 }, { word = 3, clear = 0x01 }] }
+repeat = { count = { counter = "riders" }, max = 4, step = [8, 0] }
+```
+
+`gp model check` refuses a counter the model doesn't declare, an entity it hasn't, an `entity` without a `word`, and a source that gives two of `number`, `word`, `slot`, `imm` and `counter`.
 
 A pool (feature `present.board.entry_pools`) is blocks of sprite entries that bodies take in turn:
 
@@ -366,8 +388,20 @@ frames = [
 | `frames` | Required: the pictures in order, going round. Each has `picture` (a byte source), and optionally `flags` (else the sprite's own) and `flip` |
 | `every` or `every_from` | Required, one of them: the frames each picture lasts, a number or a byte source |
 | `clock` | `body` (the default): the frames the body has been in play. `slot`: the frames any body has been in play at this body's place in the list of bodies, which outlasts the body |
+| `first_from` | A byte source: the frame the clip starts on. Default 0 (feature `sprite.board.clips.from_byte`) |
+| `count_from` | A byte source: the count that picks the frame, in place of the clock (feature `sprite.board.clips.from_byte`). Give no `clock` with it |
 
 The world keeps both clocks for every body of a model with a clip.
+
+The frame shown is `(first + count / every)` round the frames. A game that keeps its own picture's count in a byte of the object is drawn in step with it by `count_from`. The picture then follows the byte and not the frames since the body appeared:
+
+```toml
+[[entities.lamp.board_sprite.clips]]
+every = 4
+first_from = { word = 2 }              # the frame the game starts it on
+count_from = { word = 2, byte = 1 }    # the count the game keeps
+frames = [{ picture = { number = 0x20 } }, { picture = { number = 0x21 } }]
+```
 
 ### A frame without the body's sprites
 
@@ -450,7 +484,7 @@ Row r of one part's pose goes with row r of the others' (a part whose pose has a
 
 A board may draw a figure from parts of two poses: one body's sprite of one pose with parts of another (a bartender's torso of one pose over his walking legs as he kicks). `gp theme sheet` gave a pose a cell only when it had a picture no pose before it draws, so such a figure, declared or not, had no cell when other poses' cells draw each of its pictures, its halves were made apart and need not meet (GitHub issue 261). `gp theme look sheet` writes each figure its recorded plays showed as one into names.toml's `[together]`: for each sprite of a body that declares figures, it and each sprite touching it (within 32 board pixels across and down) of the same body or of an entity its figures take parts of, as `PICTURE@X,Y` from their box's top left (`,flipped` after a part drawn flipped), with the frames it showed in; a figure whose own sprite is drawn flipped is given unflipped, so facing either way it is one. `gp theme kit` marks `"together": true` each pose in `board_figures` with the same pictures as one of them (colour banks aside), and adds each other one whose every part is a picture of the body's figures and that no one pose has all the pictures of (nor the poses it is cut for flipped), marked so and named `seen together in the recorded plays`, after the model's poses. It says how many it marked and added, and each that gets a cell only by it. `gp theme sheet` gives a figure marked `together` a cell unless one cell before it draws all its pictures (colour banks aside), though other poses' cells draw each of them, and `gp theme pose codes` adds it to a run whose sheets were written before. A fit of its cell holds each of its parts, whose first cell is another pose's, to its other parts by `#+ with` (`theme_fit_large::held_beside`), so its pictures are drawn only in that figure. Without `[together]` (a names.toml written before it) nothing is marked and the sheets are as they were. Tests: `theme_board_kit::tests::a_figure_the_plays_show_from_two_poses_gets_a_cell_of_its_own`, `theme_sheet::tests::a_pose_the_plays_showed_whole_gets_a_cell_though_two_cells_draw_its_pictures`, `theme_pose_codes::tests::a_figure_of_two_poses_parts_is_added_though_each_picture_has_a_cell`.
 
-Each of `picture` and `flags` is `{ word = W, byte = B }`, byte B (0 the lowest, default 0) of the body's `ext[W]` (W 0 to 3), or `{ number = N }`, N 0 to 255. A state mapping that reads two bytes into one word (`ram = [flags, picture]`) puts the first at byte 0 and the second at byte 1, so one word holds both.
+Each of `picture` and `flags` is `{ word = W, byte = B }`, byte B (0 the lowest, default 0) of the body's `ext[W]` (W 0 to 3), or `{ number = N }`, N 0 to 255. A state mapping that reads two bytes into one word (`ram = [flags, picture]`) puts the first at byte 0 and the second at byte 1, so one word holds both. Each may also be any other byte source above (feature `sprite.board.values`): a row of a slot, the code, a counter or another body's word. `picture = { counter = "round" }` draws the picture the counter holds.
 
 The body's position gives the entry's x and y. With the mapping's `board_units = true` (feature `platform.board_units`) the position is the board's own units, from the screen's top left with y down, and the board draws the 32 by 32 picture with its top left there, each unit two screen pixels: the entry holds the bytes that draw it there, `(x + 3, 241 - y)` (`gp_arcade::video::sprite_bytes`). Without it the position is the sprite RAM's own bytes, as the mapping reads them from the game's object slots (Tapper's model today), the entry holds them as they are, and the board draws the picture with its top left at `(x - 3, 241 - y)` units (`gp_arcade::video::sprite_place`). The two draw the same picture of the same frame, and a theme's picture of a sprite lands in the same place either way. An entity with a `board_sprite` is drawn only by the board; a body of an entity without one is still drawn by tile kind over the board's picture, placed the board's way.
 

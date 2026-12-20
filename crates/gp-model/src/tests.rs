@@ -374,6 +374,137 @@ fn board_art_is_checked() {
     }
 }
 
+/// Features `sprite.board.from_counter`, `sprite.board.from_entity`,
+/// `sprite.board.when_clear`, `sprite.board.clips.from_byte` and
+/// `sprite.board.values`: a board sprite's bytes read from a counter or
+/// another body's word, a test of clear bits, a clip's frame from a byte,
+/// and an extra's keys as values. Each misuse is refused by its path.
+#[test]
+fn board_sprite_values_are_checked() {
+    let slots = "[assets.sprites]\nkind = \"board-sprites\"\nrole = \"graphics\"\n\n\
+                 [assets.colors]\nkind = \"board-palette\"\nrole = \"palettes\"\n\n\
+                 [assets.pokes]\nkind = \"rows\"\nrole = \"palettes\"\n\n\
+                 [assets.blocks]";
+    let board = |sprite: &str| {
+        edit("[assets.blocks]", slots)
+            .replace(
+                "[entities.hero.run]",
+                &format!("[entities.hero.board_sprite]\n{sprite}\n\n[entities.hero.run]"),
+            )
+            .replace(
+                "[[levels.one.spawn]]\nentity = \"hero\"",
+                "[levels.one.present.board]\npalette = \"colors\"\n\n[[levels.one.spawn]]\nentity = \"hero\"",
+            )
+    };
+    let good = board(
+        "slot = \"sprites\"\n\
+         picture = { slot = \"pokes\", column = 1, row_from = { counter = \"deaths\" } }\n\
+         flags = { word = 0, entity = \"blob\" }\n\n\
+         [[entities.hero.board_sprite.clips]]\n\
+         when = { bytes = [{ counter = \"deaths\", clear = 1 }, { word = 1, entity = \"blob\", mask = 2 }] }\n\
+         every = 2\n\
+         first_from = { word = 2 }\n\
+         count_from = { counter = \"deaths\", byte = 1 }\n\
+         frames = [{ picture = { number = 1 } }, { picture = { word = 1, entity = \"blob\" } }]\n\n\
+         [[entities.hero.board_sprite.extra]]\n\
+         offset = [{ counter = \"deaths\" }, -4]\n\
+         offset_facing_left = [{ word = 3, entity = \"blob\" }, 0]\n\
+         picture = { counter = \"deaths\" }\n\
+         flags = { slot = \"pokes\", row = 1 }\n\
+         repeat = { count = { word = 1, entity = \"blob\" }, max = 3, step = [8, 0] }",
+    );
+    let p = problems(&good);
+    assert!(!p.iter().any(|x| x.contains("board")), "{p:?}");
+    let m = Model::parse(&good).unwrap();
+    for f in [
+        "sprite.board.from_counter",
+        "sprite.board.from_entity",
+        "sprite.board.when_clear",
+        "sprite.board.clips.from_byte",
+        "sprite.board.values",
+    ] {
+        assert!(m.features_used().contains(f), "{f}");
+    }
+    // The canonical text reads back as the same model.
+    assert_eq!(Model::parse(&m.to_toml()).unwrap(), m);
+    // Plain numbers and words read as they always did, and use none of
+    // the new features.
+    let plain = board(
+        "slot = \"sprites\"\npicture = { word = 1, byte = 1 }\nflags = { number = 3 }\n\n\
+         [[entities.hero.board_sprite.extra]]\noffset = [16, 0]\npicture = { word = 2 }\n\
+         when = { bytes = [{ word = 2, mask = 1 }] }",
+    );
+    let m = Model::parse(&plain).unwrap();
+    let b = m.entities["hero"].core.board_sprite.as_ref().unwrap();
+    assert!(b.picture.is_plain());
+    assert_eq!(
+        b.extra[0].offset,
+        [
+            crate::model::BoardOffset::Number(16),
+            crate::model::BoardOffset::Number(0)
+        ]
+    );
+    assert!(m.to_toml().contains("offset = [16, 0]"), "{}", m.to_toml());
+    for f in [
+        "sprite.board.from_counter",
+        "sprite.board.from_entity",
+        "sprite.board.when_clear",
+        "sprite.board.clips.from_byte",
+        "sprite.board.values",
+    ] {
+        assert!(!m.features_used().contains(f), "{f}");
+    }
+    let base = "slot = \"sprites\"\npicture = { word = 1 }";
+    for (more, path, message) in [
+        (
+            "\n\n[[entities.hero.board_sprite.extra]]\npicture = { counter = \"lives\" }",
+            "entities.hero.board_sprite.extra[0].picture.counter",
+            "no counter named `lives`",
+        ),
+        (
+            "\n\n[[entities.hero.board_sprite.clips]]\nevery = 1\nframes = [{ picture = { word = 1, entity = \"ghost\" } }]",
+            "entities.hero.board_sprite.clips[0].frames[0].picture.entity",
+            "no entity type `ghost`",
+        ),
+        (
+            "\n\n[[entities.hero.board_sprite.clips]]\nevery = 1\nframes = [{ picture = { slot = \"pokes\", row_from = { counter = \"deaths\", entity = \"blob\" } } }]",
+            "entities.hero.board_sprite.clips[0].frames[0].picture.row_from.entity",
+            "goes with `word`",
+        ),
+        (
+            "\n\n[[entities.hero.board_sprite.clips]]\nwhen = { bytes = [{ word = 1, counter = \"deaths\", clear = 1 }] }\nevery = 1\nframes = [{ picture = { number = 1 } }]",
+            "entities.hero.board_sprite.clips[0].when.bytes[0]",
+            "one of `word` and `counter`",
+        ),
+        (
+            "\n\n[[entities.hero.board_sprite.clips]]\nwhen = { bytes = [{ counter = \"deaths\" }] }\nevery = 1\nframes = [{ picture = { number = 1 } }]",
+            "entities.hero.board_sprite.clips[0].when.bytes[0]",
+            "`clear`",
+        ),
+        (
+            "\n\n[[entities.hero.board_sprite.clips]]\nevery = 1\nclock = \"slot\"\ncount_from = { word = 1 }\nframes = [{ picture = { number = 1 } }]",
+            "entities.hero.board_sprite.clips[0].clock",
+            "give no `clock`",
+        ),
+        (
+            "\n\n[[entities.hero.board_sprite.extra]]\noffset = [0, { counter = \"lives\" }]\npicture = { number = 1 }",
+            "entities.hero.board_sprite.extra[0].offset[1].counter",
+            "no counter named `lives`",
+        ),
+        (
+            "\n\n[[entities.hero.board_sprite.extra]]\npicture = { counter = \"deaths\", word = 1 }",
+            "entities.hero.board_sprite.extra[0].picture",
+            "one of `number`, `word`, `slot`, `imm` and `counter`",
+        ),
+    ] {
+        let p = problems(&board(&format!("{base}{more}")));
+        assert!(
+            p.iter().any(|x| x.starts_with(path) && x.contains(message)),
+            "{path}: {message}: {p:?}"
+        );
+    }
+}
+
 #[test]
 fn validation_finds_broken_references() {
     let cases = [

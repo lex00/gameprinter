@@ -10,8 +10,8 @@ use gp_assets::map::{Asset, AssetMap};
 use gp_model::Model;
 use gp_model::model as mm;
 use gp_sim::board::{
-    Anchor, Board, ByteTest, Clip, Cond, Cycle, Extra, Frame, Group, KindBoard, Pool, Repeat,
-    ScreenBy, Source,
+    Anchor, Board, ByteOf, ByteTest, Clip, Cond, Cycle, Extra, Frame, Group, KindBoard, Offset,
+    Pool, Repeat, ScreenBy, Source,
 };
 use gp_sim::spec::Guard;
 
@@ -73,8 +73,15 @@ impl Tables<'_> {
         if let Some(n) = s.number {
             return Ok(Source::Const(n as u8));
         }
-        if let Some(w) = s.word {
-            return Ok(Source::Word(w as usize, s.byte));
+        let n = Names { model: self.model };
+        if s.word.is_some() || s.counter.is_some() {
+            return Ok(Source::Byte(n.byte_of(
+                at,
+                s.word,
+                s.byte,
+                s.entity.as_deref(),
+                s.counter.as_deref(),
+            )?));
         }
         if let Some(i) = &s.imm {
             let (model, assets) = (self.model, self.assets);
@@ -98,8 +105,31 @@ impl Tables<'_> {
             row_from: s
                 .row_from
                 .as_ref()
-                .and_then(|b| b.word.map(|w| (w as usize, b.byte))),
+                .map(|b| {
+                    n.byte_of(
+                        &format!("{at}.row_from"),
+                        b.word,
+                        b.byte,
+                        b.entity.as_deref(),
+                        b.counter.as_deref(),
+                    )
+                })
+                .transpose()?,
         })
+    }
+
+    fn offset(&mut self, at: &str, o: &mm::BoardOffset) -> Result<Offset, String> {
+        Ok(match o {
+            mm::BoardOffset::Number(n) => Offset::Fixed(*n),
+            mm::BoardOffset::From(s) => Offset::From(self.source(at, s)?),
+        })
+    }
+
+    fn offsets(&mut self, at: &str, p: &[mm::BoardOffset; 2]) -> Result<[Offset; 2], String> {
+        Ok([
+            self.offset(&format!("{at}[0]"), &p[0])?,
+            self.offset(&format!("{at}[1]"), &p[1])?,
+        ])
     }
 }
 
@@ -109,6 +139,33 @@ struct Names<'a> {
 }
 
 impl Names<'_> {
+    /// A byte of the drawn body's words, of a word of another entity's
+    /// first live body, or of a counter's value.
+    fn byte_of(
+        &self,
+        at: &str,
+        word: Option<u32>,
+        byte: u32,
+        entity: Option<&str>,
+        counter: Option<&str>,
+    ) -> Result<ByteOf, String> {
+        match (word, entity, counter) {
+            (Some(w), None, None) => Ok(ByteOf::Own(w as usize, byte)),
+            (Some(w), Some(e), None) => Ok(ByteOf::Body(
+                self.kind(&format!("{at}.entity"), e)?,
+                w as usize,
+                byte,
+            )),
+            (None, None, Some(c)) => Ok(ByteOf::Counter(
+                self.counter(&format!("{at}.counter"), c)?,
+                byte,
+            )),
+            _ => Err(format!(
+                "{at}: one of `word` (with `entity` or not) and `counter`"
+            )),
+        }
+    }
+
     fn counter(&self, at: &str, name: &str) -> Result<usize, String> {
         self.model
             .counters
@@ -174,15 +231,24 @@ impl Names<'_> {
             bytes: w
                 .bytes
                 .iter()
-                .map(|b| ByteTest {
-                    word: b.word as usize,
-                    byte: b.byte,
-                    mask: b.mask.map(|v| v as u8),
-                    at_least: b.at_least.map(|v| v as u8),
-                    below: b.below.map(|v| v as u8),
-                    equals: b.equals.map(|v| v as u8),
+                .enumerate()
+                .map(|(i, b)| {
+                    Ok(ByteTest {
+                        of: self.byte_of(
+                            &format!("{at}.bytes[{i}]"),
+                            b.word,
+                            b.byte,
+                            b.entity.as_deref(),
+                            b.counter.as_deref(),
+                        )?,
+                        mask: b.mask.map(|v| v as u8),
+                        clear: b.clear.map(|v| v as u8),
+                        at_least: b.at_least.map(|v| v as u8),
+                        below: b.below.map(|v| v as u8),
+                        equals: b.equals.map(|v| v as u8),
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, String>>()?,
             counters: self.guards(&format!("{at}.counters"), &w.counters)?,
         })
     }
@@ -193,10 +259,12 @@ impl Names<'_> {
 pub(super) fn compile(model: &Model, assets: &Lifted) -> Result<Board, String> {
     let present = mm::PresentBoard::of(model);
     let plays = model.entities.values().any(|e| {
-        e.core
-            .board_sprite
-            .as_ref()
-            .is_some_and(|b| !b.clips.is_empty() || !b.extra.is_empty())
+        e.core.board_sprite.as_ref().is_some_and(|b| {
+            !b.clips.is_empty()
+                || !b.extra.is_empty()
+                || !b.picture.is_plain()
+                || b.flags.as_ref().is_some_and(|f| !f.is_plain())
+        })
     }) || present.is_some_and(|b| {
         !b.groups.is_empty() || b.screen_by.is_some() || !b.entry_pools.is_empty()
     }) || model.levels.values().any(|l| {
@@ -258,23 +326,40 @@ pub(super) fn compile(model: &Model, assets: &Lifted) -> Result<Board, String> {
                     }
                 },
                 slot_clock: c.clock.as_deref() == Some("slot"),
+                first: c
+                    .first_from
+                    .as_ref()
+                    .map(|s| t.source(&format!("{cat}.first_from"), s))
+                    .transpose()?,
+                count: c
+                    .count_from
+                    .as_ref()
+                    .map(|s| t.source(&format!("{cat}.count_from"), s))
+                    .transpose()?,
             });
         }
         let mut extras = Vec::new();
         for (i, x) in b.extra.iter().enumerate() {
             let xat = format!("{bat}.extra[{i}]");
             extras.push(Extra {
-                picture: match (x.picture.word, x.picture.number) {
-                    (Some(w), _) => Source::Word(w as usize, x.picture.byte),
-                    (None, v) => Source::Const(v.unwrap_or(0) as u8),
-                },
+                picture: t.source(&format!("{xat}.picture"), &x.picture)?,
+                flags: x
+                    .flags
+                    .as_ref()
+                    .map(|s| t.source(&format!("{xat}.flags"), s))
+                    .transpose()?,
+                offset: t.offsets(&format!("{xat}.offset"), &x.offset)?,
+                offset_facing_left: x
+                    .offset_facing_left
+                    .as_ref()
+                    .map(|p| t.offsets(&format!("{xat}.offset_facing_left"), p))
+                    .transpose()?,
                 when: n.cond(&format!("{xat}.when"), name, &x.when)?,
                 hidden_states: n.states(&format!("{xat}.hidden_states"), name, &x.hidden_states)?,
                 y: x.y
                     .as_ref()
                     .map(|s| t.source(&format!("{xat}.y"), s))
                     .transpose()?,
-                offset_facing_left: x.offset_facing_left,
                 nudge: x
                     .nudge
                     .iter()
@@ -323,7 +408,16 @@ pub(super) fn compile(model: &Model, assets: &Lifted) -> Result<Board, String> {
                     .transpose()?,
             });
         }
-        kinds.push(KindBoard { clips, extras });
+        kinds.push(KindBoard {
+            picture: Some(t.source(&format!("{bat}.picture"), &b.picture)?),
+            flags: b
+                .flags
+                .as_ref()
+                .map(|s| t.source(&format!("{bat}.flags"), s))
+                .transpose()?,
+            clips,
+            extras,
+        });
     }
     let mut cycles = Vec::new();
     for (name, l) in &model.levels {
