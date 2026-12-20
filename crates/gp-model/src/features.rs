@@ -79,7 +79,7 @@ pub fn used(tree: &toml::Value, registry: &[Feature]) -> BTreeSet<&'static str> 
         .iter()
         .filter(|f| {
             f.paths.iter().any(|p| {
-                let steps: Vec<&str> = p.split('.').collect();
+                let steps = steps_of(p);
                 meets(tree, &steps)
             })
         })
@@ -153,6 +153,22 @@ fn children(v: &toml::Value) -> Vec<&toml::Value> {
     }
 }
 
+/// A feature path's steps: split at its dots, but a last step
+/// `key=value` keeps the dots of its value.
+pub(crate) fn steps_of(path: &str) -> Vec<&str> {
+    let (keys, value) = match path.find('=') {
+        Some(eq) => {
+            let start = path[..eq].rfind('.').map_or(0, |d| d + 1);
+            (&path[..start.saturating_sub(1)], Some(&path[start..]))
+        }
+        None => (path, None),
+    };
+    keys.split('.')
+        .filter(|k| !k.is_empty())
+        .chain(value)
+        .collect()
+}
+
 fn meets(node: &toml::Value, steps: &[&str]) -> bool {
     let Some((step, rest)) = steps.split_first() else {
         return set(node);
@@ -172,9 +188,14 @@ fn meets(node: &toml::Value, steps: &[&str]) -> bool {
                 let Some(v) = node.as_table().and_then(|t| t.get(key)) else {
                     return false;
                 };
-                // A value ending in `*` matches by its start (`do=emit:*`).
+                // A value ending in `*` matches by its start (`do=emit:*`),
+                // and one that starts with `*` too by what it holds
+                // (`field=*.b*`).
                 let hit = |x: &toml::Value| match want.strip_suffix('*') {
-                    Some(start) => x.as_str().is_some_and(|s| s.starts_with(start)),
+                    Some(start) => x.as_str().is_some_and(|s| match start.strip_prefix('*') {
+                        Some(mid) => s.contains(mid),
+                        None => s.starts_with(start),
+                    }),
                     None => x.as_str() == Some(want),
                 };
                 return match v {

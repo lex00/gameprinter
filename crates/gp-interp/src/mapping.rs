@@ -54,6 +54,11 @@ pub const SHOT_REST_PATHS: [&str; 3] = ["x_frac", "y_frac", "vy_frac"];
 /// picture its clip is at, and the frames left on its animation timer.
 pub const PRESENT_PARTS: [&str; 2] = ["frame", "timer"];
 
+/// The parts of a played colour cycle a `present.cycles[i]` path names
+/// (feature `level.board.cycles.played`): the step showing and the frames
+/// it still waits. `i` counts the level's played cycles.
+pub const CYCLE_PARTS: [&str; 2] = ["step", "wait"];
+
 #[derive(Debug, Clone, PartialEq, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Mapping {
@@ -1152,10 +1157,12 @@ impl Mapping {
                 }
                 let one = p.segments.len() == 3
                     && p.segments[1].index.is_some()
-                    && PRESENT_PARTS.contains(&p.segments[2].name.as_str());
+                    && (PRESENT_PARTS.contains(&p.segments[2].name.as_str())
+                        || (p.segments[1].name == "cycles"
+                            && CYCLE_PARTS.contains(&p.segments[2].name.as_str())));
                 if !one {
                     return Err(format!(
-                        "{}: a present path is present.<kind>[i].frame or .timer",
+                        "{}: a present path is present.<kind>[i].frame or .timer, or present.cycles[i].step or .wait",
                         f.path
                     ));
                 }

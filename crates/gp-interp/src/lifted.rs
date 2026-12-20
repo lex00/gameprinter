@@ -201,6 +201,11 @@ pub fn simulation_slots(model: &Model) -> Vec<&String> {
     for slot in gp_model::scene::slots(model) {
         slots.extend(model.assets.get_key_value(slot).map(|(k, _)| k));
     }
+    // The tables the board's play reads: the simulation keeps its clocks,
+    // blocks and steps.
+    for slot in gp_model::model::PresentBoard::play_slots(model) {
+        slots.extend(model.assets.get_key_value(slot).map(|(k, _)| k));
+    }
     slots
 }
 

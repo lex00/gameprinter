@@ -283,6 +283,9 @@ pub struct Spec {
     /// Feature `scene`: the model's scripted scenes, which the `scenes`
     /// system plays ([`crate::scenes`]).
     pub scenes: Vec<crate::scenes::Scene>,
+    /// What the board's picture plays (features `sprite.board.clips`,
+    /// `present.board.entry_pools` and the rest of [`crate::board`]).
+    pub board: crate::board::Board,
 }
 
 /// Core `cost.frame`: `base` plus each term whose tests hold, summed at

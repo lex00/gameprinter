@@ -841,6 +841,7 @@ pub fn end_frame_ext(spec: &Spec, w: &mut World, f: &mut Frame, exts: &Exts) {
         }
     }
     follow(spec, w, true);
+    crate::board::tick(spec, w);
     // Feature `state.hides_next`: a frame that ends in such a state.
     for m in 0..spec.machines.len().min(w.machines.len()) {
         let state = w.machines[m].state;
@@ -6631,6 +6632,7 @@ mod tests {
             stages: None,
             cost: None,
             scenes: Vec::new(),
+            board: crate::board::Board::default(),
         }
     }
 

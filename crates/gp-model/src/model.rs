@@ -1017,6 +1017,242 @@ pub struct BoardSprite {
     /// `poses`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub figures: Vec<BoardFigure>,
+    /// Feature `sprite.board.clips`: pictures the body's own sprite takes
+    /// in turn while a test holds, as a routine that sets an object's
+    /// picture from a list every few frames. The first clip whose `when`
+    /// holds draws; with none the sprite is drawn from `picture` and
+    /// `flags`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<BoardClip>,
+}
+
+/// Pictures a body's sprite takes in turn (feature `sprite.board.clips`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardClip {
+    /// What must hold for the clip to draw. Empty: always.
+    #[serde(default, skip_serializing_if = "BoardWhen::is_empty")]
+    pub when: BoardWhen,
+    /// Its pictures, in order, going round.
+    pub frames: Vec<BoardFrame>,
+    /// The frames each picture lasts. Give this or `every_from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every: Option<u32>,
+    /// The frames each picture lasts, from a value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_from: Option<BoardSource>,
+    /// Which count of frames picks the picture: `body` (the default), the
+    /// frames the body has been in play, or `slot`, the frames any body
+    /// has been in play in this body's place in the list of bodies, which
+    /// outlasts the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<String>,
+}
+
+/// One picture of a clip.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardFrame {
+    pub picture: BoardSource,
+    /// Without it, the sprite's own `flags`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flags: Option<BoardSource>,
+    /// Mirrored left to right, on top of the flags' flip.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip: bool,
+}
+
+/// A byte the board's picture reads: exactly one of `number`, `word` (a
+/// byte of the body's words), `slot` (a byte of a `rows` slot) and `imm`
+/// (a byte of the ROM's code).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardSource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+    /// One of the body's `ext` words, 0 to 3, read at `byte`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub byte: u32,
+    /// A slot of kind `rows`, read at `row` and `column`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub row: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub column: u32,
+    /// A byte of the body's words added to `row`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_from: Option<BoardByte>,
+    /// An address of the ROM's code, read from the `code` slots as a
+    /// scene's `imm` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imm: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub code: Vec<String>,
+}
+
+/// Tests the board's picture makes of the game and of one body: every one
+/// given must hold.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardWhen {
+    /// For each game machine named, the states it may be in.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rules: BTreeMap<String, Vec<String>>,
+    /// The states of the body's own machine it may be in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<String>,
+    /// Tests of bytes of the body's words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bytes: Vec<BoardByteTest>,
+    /// Counter tests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub counters: Vec<Guard>,
+}
+
+impl BoardWhen {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+            && self.states.is_empty()
+            && self.bytes.is_empty()
+            && self.counters.is_empty()
+    }
+}
+
+/// A test of one byte of a body's words: every key given must hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardByteTest {
+    pub word: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub byte: u32,
+    /// Some bit of the mask is set in the byte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_least: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub below: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equals: Option<u32>,
+}
+
+/// An extra sprite's place in named states of its body's machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardNudge {
+    pub states: Vec<String>,
+    /// Added to the extra's offset.
+    pub offset: [i32; 2],
+}
+
+/// An extra sprite drawn several times, each a `step` from the one before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardExtraRepeat {
+    /// How many are drawn.
+    pub count: BoardSource,
+    /// The most drawn, whatever `count` says.
+    pub max: u32,
+    pub step: [i32; 2],
+}
+
+/// The body an extra sprite is placed from, in place of its own: one of
+/// another entity's bodies in play.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardAnchor {
+    pub entity: String,
+    /// Which of them, counting from 0 in the order of the bodies. With no
+    /// such body the extra isn't drawn.
+    pub index_from: BoardSource,
+}
+
+/// The sprite entries an extra sprite is drawn in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardEntry {
+    /// A name of `present.board.entry_pools`.
+    pub pool: String,
+}
+
+/// Blocks of sprite entries bodies take in turn (feature
+/// `present.board.entry_pools`): `blocks` blocks of `size` entries from
+/// entry `first`. A body with an extra sprite that draws in the pool takes
+/// the first block no body holds and keeps it while one of those sprites
+/// shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardEntryPool {
+    pub first: u32,
+    pub size: u32,
+    pub blocks: u32,
+}
+
+/// Objects the board draws that are no body (feature
+/// `present.board.groups`): `count` objects read from a row of a `rows`
+/// slot, four bytes each (y, flags, picture, x, as a sprite entry holds
+/// them), drawn and named as `entity`'s sprites.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardGroup {
+    /// An entity with a `board_sprite`.
+    pub entity: String,
+    pub count: u32,
+    /// A slot of kind `rows`.
+    pub rows: String,
+    /// The row, without `row_via`.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub row: u32,
+    /// The first object's byte in the row.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub column: u32,
+    /// The row found from a counter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_via: Option<BoardRowVia>,
+    /// The first sprite entry they take; later ones follow.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub entry: u32,
+    /// Drawn only while every one of these counter tests holds.
+    #[serde(default, rename = "while", skip_serializing_if = "Vec::is_empty")]
+    pub while_: Vec<Guard>,
+}
+
+/// A row found by following addresses: the counter's value is a row of
+/// the first of `words`; the two bytes there, low first, are the address
+/// of a row of the next, and the last one's are the address of the row
+/// wanted. An address that is no row of its table draws nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardRowVia {
+    pub counter: String,
+    pub words: Vec<RowWord>,
+}
+
+/// Two bytes of each row of a `rows` slot, an address low byte first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RowWord {
+    pub slot: String,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub column: u32,
+}
+
+/// The screen a counter picks (feature `present.board.screen_by`): the
+/// counter's value is a row of `words`, and the address there is that of
+/// one of the model's `board-screen` slots, drawn in place of the look's
+/// screen. An address that is no such slot leaves the look's own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardScreenBy {
+    pub counter: String,
+    pub words: RowWord,
+    /// Only while every one of these counter tests holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<Guard>,
 }
 
 /// One pose of a figure made of several board sprites (feature
@@ -1211,6 +1447,31 @@ pub struct BoardSpriteExtra {
     /// faces left.
     #[serde(default, skip_serializing_if = "is_false")]
     pub flip_when_facing_left: bool,
+    /// Drawn only while this holds.
+    #[serde(default, skip_serializing_if = "BoardWhen::is_empty")]
+    pub when: BoardWhen,
+    /// The states of the body's machine it isn't drawn in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_states: Vec<String>,
+    /// Its y, in place of the body's y and the offset's. A y of 0 draws
+    /// nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<BoardSource>,
+    /// The offset while the body faces left, in place of `offset`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_facing_left: Option<[i32; 2]>,
+    /// More offset in named states of the body's machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nudge: Vec<BoardNudge>,
+    /// Drawn several times.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<BoardExtraRepeat>,
+    /// Placed from another entity's body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<BoardAnchor>,
+    /// Drawn in a block of a pool of sprite entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<BoardEntry>,
 }
 
 /// One byte of a board sprite's entry: a byte of one of the body's `ext`
@@ -1292,6 +1553,12 @@ pub struct BoardCycle {
     /// `column` three bytes a step up to a zero frames byte or the row's
     /// end.
     pub steps: RowByte,
+    /// Feature `level.board.cycles.played`: the cycle is played, its
+    /// colours written as the board's program writes them, while every
+    /// one of these counter tests holds. A step whose frames byte is N
+    /// shows for N + 1 frames. Without `when` the cycle is only listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<Vec<Guard>>,
 }
 
 /// A string drawn in an arcade board's tile layer (feature
@@ -1907,13 +2174,95 @@ pub struct PresentBoard {
     /// after it moves them, so a frame's sprites are its own bodies.
     #[serde(default = "one_frame")]
     pub sprites_lag: u32,
+    /// Feature `present.board.entry_pools`: blocks of sprite entries, by
+    /// name, that extra sprites draw in.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub entry_pools: BTreeMap<String, BoardEntryPool>,
+    /// Feature `present.board.groups`: objects drawn that are no body.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<BoardGroup>,
+    /// Feature `present.board.screen_by`: the screen a counter picks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_by: Option<BoardScreenBy>,
 }
 
 impl Default for PresentBoard {
     fn default() -> Self {
         Self {
             sprites_lag: one_frame(),
+            entry_pools: BTreeMap::new(),
+            groups: Vec::new(),
+            screen_by: None,
         }
+    }
+}
+
+impl PresentBoard {
+    /// The model's `present.board`, if it has one.
+    #[must_use]
+    pub fn of(model: &Model) -> Option<&Self> {
+        model.present.as_ref().and_then(|p| p.board.as_ref())
+    }
+
+    /// Every `rows` slot the board's play reads (clips, extras, groups,
+    /// the screen a counter picks and the cycles played): the simulation
+    /// keeps their clocks, blocks and steps, so its lift holds them.
+    #[must_use]
+    pub fn play_slots(model: &Model) -> Vec<&str> {
+        fn source<'a>(out: &mut Vec<&'a str>, s: &'a BoardSource) {
+            out.extend(s.slot.as_deref());
+            out.extend(s.code.iter().map(String::as_str));
+        }
+        let mut out = Vec::new();
+        for e in model.entities.values() {
+            let Some(b) = &e.core.board_sprite else {
+                continue;
+            };
+            for c in &b.clips {
+                for f in &c.frames {
+                    source(&mut out, &f.picture);
+                    if let Some(fl) = &f.flags {
+                        source(&mut out, fl);
+                    }
+                }
+                if let Some(e) = &c.every_from {
+                    source(&mut out, e);
+                }
+            }
+            for x in &b.extra {
+                if let Some(y) = &x.y {
+                    source(&mut out, y);
+                }
+                if let Some(r) = &x.repeat {
+                    source(&mut out, &r.count);
+                }
+                if let Some(a) = &x.anchor {
+                    source(&mut out, &a.index_from);
+                }
+            }
+        }
+        if let Some(b) = Self::of(model) {
+            for g in &b.groups {
+                out.push(g.rows.as_str());
+                for w in g.row_via.iter().flat_map(|v| &v.words) {
+                    out.push(w.slot.as_str());
+                }
+            }
+            if let Some(s) = &b.screen_by {
+                out.push(s.words.slot.as_str());
+            }
+        }
+        for l in model.levels.values() {
+            let Some(b) = l.core.present.as_ref().and_then(|p| p.board.as_ref()) else {
+                continue;
+            };
+            for c in b.cycles.iter().filter(|c| c.when.is_some()) {
+                out.push(c.steps.slot.as_str());
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 }
 

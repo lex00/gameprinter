@@ -61,6 +61,13 @@ pub struct BoardArt {
     /// The romset the lift was made from (`source.toml`), None when it
     /// doesn't say: a theme's rooms are built on the sets they name.
     set: Option<String>,
+    /// What the picture plays (the spec's [`gp_sim::board::Board`]):
+    /// clips, the extra sprites' keys, pools, groups, the screen a
+    /// counter picks and the cycles played.
+    play: gp_sim::board::Board,
+    /// For `present.board.screen_by`: each `board-screen` slot one of its
+    /// addresses names, as (address, slot, video RAM).
+    picked: Vec<(u32, String, Vec<u8>)>,
 }
 
 #[derive(Clone)]
@@ -1165,6 +1172,24 @@ impl BoardArt {
                 }))
             })
             .collect::<Result<Vec<_>, String>>()?;
+        // Feature `present.board.screen_by`: the screens its addresses
+        // name, each read as a look's screen is.
+        let mut picked = Vec::new();
+        if let Some(by) = &spec.board.screen_by {
+            for (slot, s) in &model.assets {
+                if s.kind != AssetKind::BoardScreen {
+                    continue;
+                }
+                let a = slot_asset(model, &map, slot, AssetKind::BoardScreen)
+                    .map_err(|e| format!("present.board.screen_by: {e}"))?;
+                if by.words.contains(&a.offset)
+                    && !picked.iter().any(|p: &(u32, _, _)| p.0 == a.offset)
+                {
+                    let v = screen_of(slot).map_err(|e| format!("present.board.screen_by: {e}"))?;
+                    picked.push((a.offset, slot.clone(), v));
+                }
+            }
+        }
         // The board indexes 1024 tiles; a sprite's number wraps at the
         // region's sprites.
         let tiles = match ts.as_deref() {
@@ -1204,6 +1229,8 @@ impl BoardArt {
                 .and_then(|b| String::from_utf8(b).ok())
                 .and_then(|t| t.parse::<toml::Table>().ok())
                 .and_then(|t| t.get("set")?.as_str().map(str::to_owned)),
+            play: spec.board.clone(),
+            picked,
         }))
     }
 
@@ -1355,31 +1382,87 @@ impl BoardArt {
             // The entry's bytes: the position's own, or in the board's
             // units those that draw the sprite there.
             let (x, y) = KindSprite::bytes(self.board_units, b.x.floor(), b.y.floor());
+            let play = self.play.kinds.get(b.kind);
             let mut shown_extras = 0;
+            // By pool: how many of the body's sprites its block holds.
+            let mut pooled: Vec<(usize, usize)> = Vec::new();
             for (n, e) in k.extra.iter().enumerate() {
+                let keys = play.and_then(|p| p.extras.get(n));
                 let picture = e.picture.read(b);
-                if picture == 0 {
+                // How many are drawn: one while its picture is set, or
+                // what its keys say (a test, a hidden state, a repeat).
+                let count = match keys {
+                    Some(x) => x.count(w, i),
+                    None => usize::from(picture != 0),
+                };
+                if count == 0 {
                     continue;
                 }
-                // The k-th one drawn wants the k-th entry after the body's.
-                let want = r + 1 + shown_extras;
-                shown_extras += 1;
                 let mut flags = e.flags.map_or(0, |f| f.read(b));
                 if e.flip_when_facing_left && b.facing_left {
                     flags ^= 0x10;
                 }
-                let (ex, ey) = KindSprite::bytes(
-                    self.board_units,
-                    b.x.floor() + i64::from(e.offset[0]),
-                    b.y.floor() + i64::from(e.offset[1]),
-                );
-                extras.push((i, n, want, [ey as u8, flags, picture, ex as u8]));
+                // The body it is placed from: its own, or its anchor's.
+                let from = keys
+                    .and_then(|x| x.placed_from(w, i))
+                    .map_or(b, |j| &w.bodies[j]);
+                let offset = keys.map_or(e.offset, |x| x.offset(e.offset, b));
+                let step = keys
+                    .and_then(|x| x.repeat.as_ref())
+                    .map_or([0, 0], |r| r.step);
+                for c in 0..count as i32 {
+                    let (ex, ey) = KindSprite::bytes(
+                        self.board_units,
+                        from.x.floor() + i64::from(offset[0] + c * step[0]),
+                        from.y.floor() + i64::from(offset[1] + c * step[1]),
+                    );
+                    // A y of its own is the entry's byte as it is.
+                    let ey = keys
+                        .and_then(|x| x.y.as_ref())
+                        .map_or(ey, |y| i64::from(y.read(b)) + i64::from(c * step[1]));
+                    // In its pool's block, the k-th of the body's sprites
+                    // there the k-th entry of the block; else the k-th one
+                    // drawn wants the k-th entry after the body's.
+                    let block = keys
+                        .and_then(|x| x.pool)
+                        .and_then(|p| Some((p, self.play.block_of(w, i, p)?)));
+                    let want = match block {
+                        Some((p, first)) => {
+                            let at = match pooled.iter_mut().find(|q| q.0 == p) {
+                                Some(q) => {
+                                    q.1 += 1;
+                                    q.1 - 1
+                                }
+                                None => {
+                                    pooled.push((p, 1));
+                                    0
+                                }
+                            };
+                            first + at
+                        }
+                        None => {
+                            shown_extras += 1;
+                            r + shown_extras
+                        }
+                    };
+                    extras.push((i, n, want, [ey as u8, flags, picture, ex as u8]));
+                }
             }
             let mut flags = k.flags.map_or(0, |f| f.read(b));
+            let mut picture = k.picture.read(b);
+            // Feature `sprite.board.clips`: the picture its clip is on.
+            if let Some(f) = play.and_then(|p| p.frame(w, i)) {
+                picture = f.picture.read(b);
+                if let Some(fl) = &f.flags {
+                    flags = fl.read(b);
+                }
+                if f.flip {
+                    flags ^= 0x10;
+                }
+            }
             if k.flip_when_facing_left && b.facing_left {
                 flags ^= 0x10;
             }
-            let picture = k.picture.read(b);
             if !omit.bodies.get(i).copied().unwrap_or(false) && !omit.parts.contains(&(i, None)) {
                 ram[r * 4..r * 4 + 4].copy_from_slice(&[y as u8, flags, picture, x as u8]);
             }
@@ -1429,20 +1512,80 @@ impl BoardArt {
                 flags,
             });
         }
+        // Feature `present.board.groups`: objects that are no body, each
+        // in its entry from the group's first, numbered after the bodies.
+        let mut object = w.bodies.len();
+        for g in &self.play.groups {
+            for (k, bytes) in g.objects(w).iter().enumerate() {
+                let (i, r) = (object, g.entry + k);
+                object += 1;
+                if look.sprites_off || r >= ENTRIES || taken[r] {
+                    continue;
+                }
+                taken[r] = true;
+                if !omit.bodies.get(i).copied().unwrap_or(false) && !omit.parts.contains(&(i, None))
+                {
+                    ram[r * 4..r * 4 + 4].copy_from_slice(bytes);
+                }
+                let [y, flags, picture, x] = *bytes;
+                let (px, py) = video::sprite_place(i32::from(x), i32::from(y));
+                let u = i64::from(video::UNIT);
+                let code = (u16::from(picture) + 256 * u16::from((flags >> 3) & 1))
+                    % self.gfx.sprites.len().max(1) as u16;
+                drawn.push(Drawn {
+                    body: i,
+                    extra: None,
+                    kind: g.kind,
+                    entry: r,
+                    rect: [i64::from(px) * u, i64::from(py) * u, 32, 32],
+                    code,
+                    flags,
+                });
+            }
+        }
         // In sprite RAM's order, as the board draws them and as the
         // original's sprites are listed (row
         // look-where-model-list-in-body-order: listed by body, a model's
         // list read as another draw order than the original's).
         drawn.sort_by_key(|d| d.entry);
         let omit_cells = (!omit.cells.is_empty()).then_some(omit.cells.as_slice());
-        let (videoram, cells) = level.cells_with(&look.videoram, w, omit_cells);
+        // Feature `present.board.screen_by`: the screen a counter picks,
+        // in place of the look's.
+        let by = self
+            .play
+            .screen_by
+            .as_ref()
+            .and_then(|s| s.address(w))
+            .and_then(|a| self.picked.iter().find(|p| p.0 == a));
+        let (screen, stage, base) = match by {
+            Some((_, slot, v)) => (Some(slot.clone()), None, v),
+            None => (look.screen.clone(), look.stage.clone(), &look.videoram),
+        };
+        let (videoram, cells) = level.cells_with(base, w, omit_cells);
+        // Feature `level.board.cycles.played`: the colours its cycles have
+        // written, over the look's.
+        let mut palette = look.palette;
+        for (c, st) in self
+            .play
+            .cycles
+            .get(w.level)
+            .into_iter()
+            .flatten()
+            .zip(&w.board.cycles)
+        {
+            for (at, colour) in c.writes(*st) {
+                if let Some(p) = palette.get_mut(at as usize / 2) {
+                    *p = video::color_9bit(u16::from(colour) | (u16::from(at as u8 & 1) << 8));
+                }
+            }
+        }
         if !paint {
             return Some(Picture {
                 pens: Vec::new(),
-                palette: look.palette,
+                palette,
                 drawn,
-                screen: look.screen.clone(),
-                stage: look.stage.clone(),
+                screen,
+                stage,
                 cells,
                 recolor: Vec::new(),
             });
@@ -1471,10 +1614,10 @@ impl BoardArt {
         }
         Some(Picture {
             pens,
-            palette: look.palette,
+            palette,
             drawn,
-            screen: look.screen.clone(),
-            stage: look.stage.clone(),
+            screen,
+            stage,
             cells,
             recolor: Vec::new(),
         })
@@ -2440,7 +2583,7 @@ impl BoardArt {
     /// (a body with no sprite drawn is not unseen, nor one with a mask
     /// pixel, which hides the sprites under it).
     fn unseen(&self, w: &World, full: &Picture, bare: Option<&Picture>) -> Vec<bool> {
-        let n = w.bodies.len();
+        let n = bodies_of(w, &full.drawn);
         let Some(bare) = bare else {
             return vec![false; n];
         };
@@ -2498,7 +2641,7 @@ impl BoardArt {
     ) -> Option<Themed> {
         use gp_present::art::{ArtDraw, Of, Src};
         let full = self.draw(w, shown, rank)?;
-        let n = w.bodies.len();
+        let n = bodies_of(w, &full.drawn);
         let pic = |name: &str| theme.index.get(name).copied();
         // A body the board draws in the colours already under it (a tap
         // kept in place on a screen that hides it) shows nothing there:
@@ -2969,6 +3112,17 @@ fn pixel_boxes(r: [i64; 4], on: impl Fn(i64, i64) -> bool) -> Vec<[i64; 4]> {
         }
     }
     boxes
+}
+
+/// How many bodies a picture draws by: the world's, and after them each
+/// object of a group (`present.board.groups`), which is no body.
+fn bodies_of(w: &World, drawn: &[Drawn]) -> usize {
+    drawn
+        .iter()
+        .map(|d| d.body + 1)
+        .max()
+        .unwrap_or(0)
+        .max(w.bodies.len())
 }
 
 fn by_body(drawn: &[Drawn]) -> Vec<usize> {
@@ -6752,5 +6906,407 @@ asset = "stage2"
             new_theme.art.files[..old_theme.art.files.len()],
             old_theme.art.files[..]
         );
+    }
+
+    /// The made-up cab with `sprite` more of the player's board sprite,
+    /// `more` more of the model, `map_more` more of the asset map, and
+    /// each of `tables` a byte table at an address (a `rows` slot of its
+    /// name).
+    fn played(
+        dir: &Path,
+        sprite: &str,
+        more: &str,
+        map_more: &str,
+        tables: &[(&str, u32, &[&[u8]])],
+    ) -> (Spec, BoardArt) {
+        lift(dir);
+        let mut map = std::fs::read_to_string(dir.join("assets.toml")).unwrap() + map_more;
+        let mut text = MODEL.replace(
+            "flags = { word = 1 }\n",
+            &format!("flags = {{ word = 1 }}\n{sprite}"),
+        ) + more;
+        for (name, at, rows) in tables {
+            map += &format!(
+                "\n[[asset]]\nname = \"{name}\"\nformat = \"byte-rows\"\nregion = \"maincpu\"\noffset = {at}\ncount = {}\nwidth = {}\n",
+                rows.len(),
+                rows[0].len()
+            );
+            let lines: Vec<String> = rows.iter().map(|r| format!("{r:?}")).collect();
+            std::fs::write(
+                dir.join(format!("{name}.toml")),
+                format!("rows = [{}]\n", lines.join(", ")),
+            )
+            .unwrap();
+            text += &format!(
+                "\n[assets.{name}]\nkind = \"rows\"\nrole = \"graphics\"\n[assets.{name}.from]\nsource = \"cab\"\nasset = \"{name}\"\n"
+            );
+        }
+        std::fs::write(dir.join("assets.toml"), map).unwrap();
+        let model = Model::parse(&text).unwrap();
+        let errs: Vec<_> = gp_model::validate::validate(&model)
+            .into_iter()
+            .filter(|p| p.message != "no evidence covers this fact")
+            .collect();
+        assert!(errs.is_empty(), "{errs:?}");
+        let lifted = gp_interp::Lifted::read_dir(dir, &model).unwrap();
+        let spec = gp_interp::compile::compile(&model, &lifted).unwrap();
+        let art = BoardArt::load(&model, &spec, dir).unwrap().unwrap();
+        (spec, art)
+    }
+
+    /// (entry, code, flags) of each sprite drawn, in sprite RAM's order.
+    fn entries(art: &BoardArt, w: &World) -> Vec<(usize, u16, u8)> {
+        let n = w.bodies.len();
+        art.draw(w, &vec![true; n], &vec![u32::MAX; n])
+            .unwrap()
+            .drawn
+            .iter()
+            .map(|d| (d.entry, d.code, d.flags))
+            .collect()
+    }
+
+    fn set_counter(spec: &Spec, w: &mut World, name: &str, v: i64) {
+        let i = spec.counters.index_of(name).unwrap();
+        w.counters[i] = v;
+    }
+
+    /// Feature `sprite.board.clips`: a clip's pictures come from a column
+    /// of a table at a row a byte of the body's words picks, and change
+    /// every so many frames of the body's clock.
+    #[test]
+    fn board_clip_toggles_row_column_every_n() {
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, art) = played(
+            dir.path(),
+            "\n[[entities.player.board_sprite.clips]]\nevery = 3\nframes = [{ picture = { slot = \"pics\", column = 1, row_from = { word = 2 } } }, { picture = { slot = \"pics\", column = 2, row_from = { word = 2 } }, flags = { number = 1 }, flip = true }]\n",
+            "",
+            "",
+            &[("pics", 0x100, &[&[0, 1, 3], &[0, 2, 0]])],
+        );
+        let mut w = World::power_on(&spec);
+        let mut run = |w: &mut World, frames: usize| {
+            (0..frames)
+                .map(|_| {
+                    gp_sim::board::tick(&spec, w);
+                    let d = entries(&art, w);
+                    (d[0].1, d[0].2)
+                })
+                .collect::<Vec<_>>()
+        };
+        // Row 0: pictures 1 and 3, three frames each; the second with its
+        // own flags, flipped.
+        assert_eq!(
+            run(&mut w, 7),
+            [
+                (1, 0),
+                (1, 0),
+                (1, 0),
+                (3, 0x11),
+                (3, 0x11),
+                (3, 0x11),
+                (1, 0)
+            ]
+        );
+        // Row 1 by the word's byte: pictures 2 and 0.
+        w.bodies[0].ext[2] = 1;
+        assert_eq!(run(&mut w, 3), [(2, 0), (2, 0), (0, 0x11)]);
+        // The clocks are part of the state a picture is drawn from.
+        let back = World::from_canonical(&spec, &w.canonical()).unwrap();
+        assert_eq!(back.board, w.board);
+        assert_eq!(entries(&art, &back), entries(&art, &w));
+    }
+
+    /// A clip on the `slot` clock goes on where the body before it in
+    /// that place left it; one on the `body` clock starts again.
+    #[test]
+    fn board_clip_slot_clock_survives_new_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, art) = played(
+            dir.path(),
+            "\n[[entities.player.board_sprite.clips]]\nwhen = { bytes = [{ word = 2, mask = 1 }] }\nevery = 2\nclock = \"slot\"\nframes = [{ picture = { number = 1 } }, { picture = { number = 3 } }]\n\n[[entities.player.board_sprite.clips]]\nevery = 2\nframes = [{ picture = { number = 1 } }, { picture = { number = 3 } }]\n",
+            "",
+            "",
+            &[],
+        );
+        let mut w = World::power_on(&spec);
+        for _ in 0..3 {
+            gp_sim::board::tick(&spec, &mut w);
+        }
+        // Three frames in: both clocks on their second picture.
+        assert_eq!(entries(&art, &w)[0].1, 3);
+        // The body goes and another takes its place.
+        w.bodies[0].alive = false;
+        gp_sim::board::tick(&spec, &mut w);
+        w.bodies[0].alive = true;
+        gp_sim::board::tick(&spec, &mut w);
+        // By the body's clock it is on its first frame, picture 1.
+        assert_eq!(entries(&art, &w)[0].1, 1);
+        // By the place's clock it is on the fourth, still picture 3.
+        w.bodies[0].ext[2] = 1;
+        assert_eq!(entries(&art, &w)[0].1, 3);
+    }
+
+    /// The keys of an extra sprite: drawn while its test holds, as many
+    /// times as a byte says up to its most, each a step on; one with a y
+    /// of its own is drawn there, and not at all at y 0.
+    #[test]
+    fn extra_when_and_repeat_draws_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, art) = played(
+            dir.path(),
+            "\n[[entities.player.board_sprite.extra]]\noffset = [16, 0]\noffset_facing_left = [-16, 0]\npicture = { number = 3 }\nwhen = { counters = [{ counter = \"bar\", cmp = \"==\", value = 1 }] }\nrepeat = { count = { word = 2, byte = 1 }, max = 3, step = [8, 0] }\n\n[[entities.player.board_sprite.extra]]\npicture = { number = 2 }\ny = { word = 2, byte = 2 }\n",
+            "\n[counters.bar]\n",
+            "",
+            &[],
+        );
+        let mut w = World::power_on(&spec);
+        w.bodies[0].ext[1] = 0x0203;
+        let xs = |w: &World| {
+            let n = w.bodies.len();
+            art.draw(w, &vec![true; n], &vec![u32::MAX; n])
+                .unwrap()
+                .drawn
+                .iter()
+                .map(|d| (d.extra, d.code, d.rect[0], d.rect[1]))
+                .collect::<Vec<_>>()
+        };
+        let own = xs(&w);
+        assert_eq!(own.len(), 1);
+        let (x, y) = (own[0].2, own[0].3);
+        let u = i64::from(video::UNIT);
+        // Its test fails: none, whatever the count.
+        w.bodies[0].ext[2] = 0x0200;
+        assert_eq!(xs(&w).len(), 1);
+        // Two, each a step on from the offset.
+        set_counter(&spec, &mut w, "bar", 1);
+        assert_eq!(
+            xs(&w)[1..],
+            [(Some(0), 3, x + 16 * u, y), (Some(0), 3, x + 24 * u, y)]
+        );
+        // Five asked: its most, three. Facing left they start from the
+        // other offset.
+        w.bodies[0].ext[2] = 0x0500;
+        assert_eq!(xs(&w).len(), 4);
+        w.bodies[0].facing_left = true;
+        assert_eq!(xs(&w)[1].2, x - 16 * u);
+        w.bodies[0].facing_left = false;
+        // The second extra has a y of its own: drawn at that byte.
+        w.bodies[0].ext[2] = 0x40_0000;
+        let d = xs(&w);
+        assert_eq!(d.len(), 2);
+        assert_eq!((d[1].0, d[1].1), (Some(1), 2));
+        let (_, py) = video::sprite_place(0, 0x40);
+        assert_eq!(d[1].3, i64::from(py) * u);
+    }
+
+    /// Feature `present.board.entry_pools`: a body's extra sprite is
+    /// drawn in the block its body holds, the first free when it began to
+    /// show, kept while it shows.
+    #[test]
+    fn extra_pool_keeps_first_free_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, art) = played(
+            dir.path(),
+            "\n[[entities.player.board_sprite.extra]]\noffset = [16, 0]\npicture = { word = 2 }\nentry = { pool = \"mugs\" }\n",
+            "\n[present.board.entry_pools.mugs]\nfirst = 40\nsize = 2\nblocks = 2\n",
+            "",
+            &[],
+        );
+        let mut w = World::power_on(&spec);
+        for x in [100, 150] {
+            let mut b = w.bodies[0].clone();
+            b.x = gp_sim::Fx::from_int(x);
+            w.bodies.push(b);
+        }
+        // The extras' entries, by body.
+        let held = |w: &World| {
+            let n = w.bodies.len();
+            art.draw(w, &vec![true; n], &vec![u32::MAX; n])
+                .unwrap()
+                .drawn
+                .iter()
+                .filter(|d| d.extra.is_some())
+                .map(|d| (d.body, d.entry))
+                .collect::<Vec<_>>()
+        };
+        w.bodies[0].ext[2] = 3;
+        w.bodies[1].ext[2] = 3;
+        gp_sim::board::tick(&spec, &mut w);
+        assert_eq!(held(&w), [(0, 40), (1, 42)]);
+        // The first stops showing: the second keeps its block.
+        w.bodies[0].ext[2] = 0;
+        gp_sim::board::tick(&spec, &mut w);
+        assert_eq!(held(&w), [(1, 42)]);
+        // A third takes the first block, now free; a fourth showing finds
+        // none and is drawn after its body as any extra is.
+        w.bodies[2].ext[2] = 3;
+        gp_sim::board::tick(&spec, &mut w);
+        assert_eq!(held(&w), [(2, 40), (1, 42)]);
+        w.bodies[0].ext[2] = 3;
+        gp_sim::board::tick(&spec, &mut w);
+        assert_eq!(held(&w), [(0, 3), (2, 40), (1, 42)]);
+        let back = World::from_canonical(&spec, &w.canonical()).unwrap();
+        assert_eq!(held(&back), held(&w));
+    }
+
+    /// Feature `present.board.groups`: nine objects from the row of a
+    /// table whose address a counter's row of another table holds, drawn
+    /// from the group's first entry while its counter tests hold.
+    #[test]
+    fn group_draws_nine_from_pointed_row() {
+        let dir = tempfile::tempdir().unwrap();
+        // Row k: nine objects, picture 1 + k, x 8 apart.
+        let row = |k: u8| -> Vec<u8> { (0..9u8).flat_map(|o| [0x80, 0, 1 + k, 8 * o]).collect() };
+        let (r0, r1) = (row(0), row(1));
+        let (spec, art) = played(
+            dir.path(),
+            "",
+            "\n[counters.bar]\n[counters.room]\n\n[[present.board.groups]]\nentity = \"player\"\ncount = 9\nrows = \"objs\"\nentry = 20\nrow_via = { counter = \"room\", words = [{ slot = \"ptrs\" }] }\nwhile = [{ counter = \"bar\", cmp = \"==\", value = 0 }]\n",
+            "",
+            &[
+                // The addresses of the rows of `objs`, and one that is no
+                // row of it.
+                (
+                    "ptrs",
+                    0x100,
+                    &[&[0x00, 0x02], &[0x24, 0x02], &[0x01, 0x02]],
+                ),
+                ("objs", 0x200, &[&r0, &r1]),
+            ],
+        );
+        let mut w = World::power_on(&spec);
+        let group = |w: &World| entries(&art, w)[1..].to_vec();
+        let want = |code: u16| (20..29).map(|e| (e, code, 0)).collect::<Vec<_>>();
+        assert_eq!(group(&w), want(1));
+        set_counter(&spec, &mut w, "room", 1);
+        assert_eq!(group(&w), want(2));
+        // They are named and numbered as bodies after the world's.
+        let n = w.bodies.len();
+        let p = art.draw(&w, &vec![true; n], &vec![u32::MAX; n]).unwrap();
+        assert_eq!(
+            p.drawn[1..].iter().map(|d| d.body).collect::<Vec<_>>(),
+            (n..n + 9).collect::<Vec<_>>()
+        );
+        assert!(p.drawn[1..].iter().all(|d| d.kind == p.drawn[0].kind));
+        // An address that is no row, or a test that fails: none.
+        set_counter(&spec, &mut w, "room", 2);
+        assert!(group(&w).is_empty());
+        set_counter(&spec, &mut w, "room", 1);
+        set_counter(&spec, &mut w, "bar", 1);
+        assert!(group(&w).is_empty());
+    }
+
+    /// Feature `present.board.screen_by`: the screen whose address the
+    /// counter's row of a table holds.
+    #[test]
+    fn screen_by_word_rank() {
+        let dir = tempfile::tempdir().unwrap();
+        let row = vec!["0x0001"; 32].join(", ");
+        let rows = vec![format!("[{row}]"); 30].join(",\n");
+        std::fs::write(dir.path().join("stage2.toml"), format!("rows = [{rows}]\n")).unwrap();
+        let (spec, art) = played(
+            dir.path(),
+            "",
+            "\n[counters.rank]\n\n[present.board.screen_by]\ncounter = \"rank\"\nwords = { slot = \"scr\" }\n\n[assets.stage2]\nkind = \"board-screen\"\nrole = \"layout\"\n[assets.stage2.from]\nsource = \"cab\"\nasset = \"stage2\"\n",
+            "\n[[asset]]\nname = \"stage2\"\nformat = \"mcr-screen\"\nregion = \"maincpu\"\noffset = 1024\n",
+            // Rank 0 the level's own screen (at 0), rank 1 the other (at
+            // $400), rank 2 no screen's address.
+            &[("scr", 0x300, &[&[0x00, 0x00], &[0x00, 0x04], &[0x34, 0x12]])],
+        );
+        let mut w = World::power_on(&spec);
+        let screen = |w: &World| {
+            let p = art.draw(w, &[true], &[u32::MAX]).unwrap();
+            (p.screen.clone().unwrap(), p.pens[0] & 0x3f)
+        };
+        let own = screen(&w);
+        assert_eq!(own.0, "stage");
+        set_counter(&spec, &mut w, "rank", 1);
+        let other = screen(&w);
+        assert_eq!(other.0, "stage2");
+        assert_ne!(other.1, own.1);
+        set_counter(&spec, &mut w, "rank", 2);
+        assert_eq!(screen(&w), own);
+        set_counter(&spec, &mut w, "rank", 7);
+        assert_eq!(screen(&w), own);
+    }
+
+    /// Feature `level.board.cycles.played`: a step whose frames byte is N
+    /// shows for N + 1 frames, the list goes round, and it waits while
+    /// its counter test fails.
+    #[test]
+    fn cycle_step_lasts_n_plus_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, art) = played(
+            dir.path(),
+            "",
+            "\n[counters.bar]\n\n[[levels.main.present.board.cycles]]\nsteps = { slot = \"cyc\" }\nwhen = [{ counter = \"bar\", cmp = \"==\", value = 0 }]\n",
+            "",
+            &[("cyc", 0x100, &[&[2, 0x2A, 0x07, 1, 0x2A, 0x38, 0]])],
+        );
+        let mut w = World::power_on(&spec);
+        let colour = |w: &World| art.draw(w, &[true], &[u32::MAX]).unwrap().palette[0x2A / 2];
+        let base = colour(&w);
+        let (a, b) = (video::color_9bit(0x07), video::color_9bit(0x38));
+        assert!(base != a && base != b && a != b);
+        let mut run = |w: &mut World, frames: usize| {
+            (0..frames)
+                .map(|_| {
+                    gp_sim::board::tick(&spec, w);
+                    colour(w)
+                })
+                .collect::<Vec<_>>()
+        };
+        // 2 frames asked: three shown. 1 asked: two. Then round again.
+        assert_eq!(run(&mut w, 7), [a, a, a, b, b, a, a]);
+        // It waits while its test fails, and goes on after.
+        set_counter(&spec, &mut w, "bar", 1);
+        assert_eq!(run(&mut w, 4), [a; 4]);
+        set_counter(&spec, &mut w, "bar", 0);
+        assert_eq!(run(&mut w, 2), [a, b]);
+        // The step and its wait are the state's, and the state view's.
+        let back = World::from_canonical(&spec, &w.canonical()).unwrap();
+        assert_eq!(back.board.cycles, vec![[1, 1, 1]]);
+        assert_eq!(colour(&back), b);
+    }
+
+    /// The action `gone-next:ENTITY` leaves the entity's bodies out of
+    /// the next frame's picture only: drawn on the action's frame, missing
+    /// on the next, back on the one after.
+    #[test]
+    fn gone_next_hides_only_the_next_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, art) = played(
+            dir.path(),
+            "gone_next = { word = 3, byte = 7, bit = 6 }\n",
+            "\n[rules.game]\ninitial = \"play\"\n\n[rules.game.states.play]\n\n[[rules.game.states.play.transition]]\nafter = 10\nto = \"rest\"\ndo = [\"gone-next:player\"]\n\n[rules.game.states.rest]\n",
+            "",
+            &[],
+        );
+        let mut w = World::power_on(&spec);
+        let mut lag = SpriteLag::default();
+        let mut seen = Vec::new();
+        let mut acted = None;
+        for _ in 0..14 {
+            gp_sim::step(&spec, &mut w, 0);
+            if acted.is_none() && w.machines[0].state == 1 {
+                acted = Some(seen.len());
+            }
+            let shown = vec![true; w.bodies.len()];
+            let (dw, shown) = lag
+                .lagged(&art, &w, &shown)
+                .unwrap_or_else(|| (w.clone(), shown.clone()));
+            let n = dw.bodies.len();
+            seen.push(
+                art.draw(&dw, &shown, &vec![u32::MAX; n])
+                    .unwrap()
+                    .drawn
+                    .len(),
+            );
+        }
+        let at = acted.expect("the transition was taken");
+        assert_eq!(at, 9, "taken on frame 10");
+        let mut want = vec![1; 14];
+        want[at + 1] = 0;
+        assert_eq!(seen, want);
     }
 }

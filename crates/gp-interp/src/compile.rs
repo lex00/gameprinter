@@ -22,6 +22,7 @@ use gp_sim::spec::{
 
 use crate::lifted::Lifted;
 
+mod board;
 mod scene;
 
 /// The core schema and extension versions this interpreter runs, as
@@ -665,6 +666,7 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
         stages,
         cost,
         scenes,
+        board: board::compile(model, assets)?,
     })
 }
 

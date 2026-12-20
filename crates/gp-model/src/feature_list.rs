@@ -441,7 +441,7 @@ pub const FEATURES: &[Feature] = &[
         "scene.byte_field",
         "",
         "A scene's write or read of one byte of a body's word (`word2.b1`), the word's other bytes kept",
-        &["scenes.**.field=word*.b*"],
+        &["scenes.**.field=*.b*"],
     ),
     core(
         "scene.ops",
@@ -597,6 +597,51 @@ pub const FEATURES: &[Feature] = &[
         "",
         "A body drawn with more of an arcade board's sprites than its own, as an object's second sprite, each at its own place from the body's with its own picture and flags",
         &["entities.*.board_sprite.extra"],
+    ),
+    core(
+        "sprite.board.clips",
+        "",
+        "A board sprite's pictures taken in turn while a test of the game and the body holds, each from a number, a word, a table or the code, every few frames by the body's clock or its place's",
+        &["entities.*.board_sprite.clips"],
+    ),
+    core(
+        "sprite.board.extra.play",
+        "",
+        "An extra board sprite drawn while a test holds, hidden in named states, at a y of its own, with another offset facing left or in named states, repeated, placed from another entity's body, or in a block of a pool of sprite entries",
+        &[
+            "entities.*.board_sprite.extra.when",
+            "entities.*.board_sprite.extra.hidden_states",
+            "entities.*.board_sprite.extra.y",
+            "entities.*.board_sprite.extra.offset_facing_left",
+            "entities.*.board_sprite.extra.nudge",
+            "entities.*.board_sprite.extra.repeat",
+            "entities.*.board_sprite.extra.anchor",
+            "entities.*.board_sprite.extra.entry",
+        ],
+    ),
+    core(
+        "present.board.entry_pools",
+        "",
+        "Blocks of an arcade board's sprite entries that bodies' extra sprites take in turn and keep while they show",
+        &["present.board.entry_pools"],
+    ),
+    core(
+        "present.board.groups",
+        "",
+        "Objects an arcade board draws that are no body, read from a table row found from a counter, while counter tests hold",
+        &["present.board.groups"],
+    ),
+    core(
+        "present.board.screen_by",
+        "",
+        "The screen an arcade board draws picked by a counter through a table of the screens' addresses",
+        &["present.board.screen_by"],
+    ),
+    core(
+        "level.board.cycles.played",
+        "",
+        "A board's colour cycle played while counter tests hold, each step's colour written when the step before has waited its frames",
+        &["levels.*.present.board.cycles.when"],
     ),
     core(
         "sprite.board.hidden",
@@ -2038,7 +2083,8 @@ mod tests {
         properties(&schema, &mut props);
         for f in FEATURES {
             for p in f.paths {
-                let last = p.split('.').rfind(|s| *s != "*" && *s != "**").unwrap();
+                let steps = crate::features::steps_of(p);
+                let last = *steps.iter().rfind(|s| **s != "*" && **s != "**").unwrap();
                 let key = last.split_once('=').map_or(last, |(k, _)| k);
                 assert!(
                     props.contains(key),

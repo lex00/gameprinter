@@ -858,6 +858,36 @@ fn set(
     match (name(0), name(1), name(2)) {
         // A body's animation is the presentation's, not the world's: the
         // screen measure loads it (`Screens::animation`).
+        // A played colour cycle's place (`present.cycles[i].step` and
+        // `.wait`): the step showing and the frames it still waits. A
+        // start in the middle takes the cycle to have gone round, so the
+        // colours of its later steps stand too.
+        (Some("present"), Some("cycles"), Some(part))
+            if crate::mapping::CYCLE_PARTS.contains(&part) =>
+        {
+            let Some(gp_model::path::Index::At(k)) = seg[1].index else {
+                return Err("a cycle's path names one cycle".into());
+            };
+            let k = usize::try_from(k).map_err(|_| "a bad index")?;
+            let count = spec.board.cycles.get(w.level).map_or(0, Vec::len);
+            if k >= count {
+                return Err(format!(
+                    "the level plays {count} cycles, and this names cycle {k}"
+                ));
+            }
+            if w.board.cycles.len() < count {
+                w.board.cycles.resize(count, gp_sim::board::CYCLE_START);
+            }
+            let (n, why) = int("a cycle's step or wait")?;
+            let st = &mut w.board.cycles[k];
+            if part == "step" {
+                st[0] = n;
+                st[2] = 1;
+            } else {
+                st[1] = n;
+            }
+            Ok(why)
+        }
         (Some("present"), Some(k), Some(_)) => {
             if spec.kinds.iter().any(|x| x.name == k) {
                 Ok(None)

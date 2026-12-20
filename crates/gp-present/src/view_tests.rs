@@ -205,6 +205,7 @@ fn spec() -> Spec {
         stages: None,
         cost: None,
         scenes: Vec::new(),
+        board: gp_sim::board::Board::default(),
     };
     s.kinds.push(crate::tests::kind("hero"));
     s

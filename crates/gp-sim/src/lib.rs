@@ -30,6 +30,7 @@
 /// 1.1 added [`Ext::sound_requests`].
 pub const SIM_API: &str = "1.1";
 
+pub mod board;
 pub mod draws;
 pub mod ext;
 pub mod fx;

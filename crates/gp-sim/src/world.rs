@@ -237,6 +237,10 @@ pub struct World {
     /// picture this frame: their bodies' `gone_next` bits are cleared as
     /// the next frame begins.
     pub gone_next: Vec<u32>,
+    /// What the board's picture keeps from frame to frame
+    /// ([`crate::board`]): clip clocks, blocks of sprite entries held and
+    /// the steps of the colour cycles.
+    pub board: crate::board::BoardState,
     /// The spec's profile, from [`Spec::profile`]: not in the canonical
     /// state, which is the same in every profile, but in the hash.
     pub profile: Option<String>,
@@ -644,6 +648,25 @@ impl World {
         for k in &self.gone_next {
             out.extend_from_slice(&k.to_le_bytes());
         }
+        let b = &self.board;
+        out.extend_from_slice(&(b.clocks.len() as u32).to_le_bytes());
+        for c in &b.clocks {
+            out.extend_from_slice(&c[0].to_le_bytes());
+            out.extend_from_slice(&c[1].to_le_bytes());
+        }
+        out.extend_from_slice(&(b.pools.len() as u32).to_le_bytes());
+        for p in &b.pools {
+            out.extend_from_slice(&(p.len() as u32).to_le_bytes());
+            for h in p {
+                out.extend_from_slice(&h.to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&(b.cycles.len() as u32).to_le_bytes());
+        for c in &b.cycles {
+            for v in c {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
         out
     }
 
@@ -934,6 +957,23 @@ impl World {
                 ));
             }
             w.gone_next.push(k);
+        }
+        for _ in 0..r.count(8)? {
+            w.board.clocks.push([r.u32()?, r.u32()?]);
+        }
+        for _ in 0..r.count(4)? {
+            let mut held = Vec::new();
+            for _ in 0..r.count(4)? {
+                held.push(r.u32()?);
+            }
+            w.board.pools.push(held);
+        }
+        for _ in 0..r.count(24)? {
+            let mut c = [0i64; 3];
+            for v in &mut c {
+                *v = r.u64()? as i64;
+            }
+            w.board.cycles.push(c);
         }
         if r.at != bytes.len() {
             return Err(format!(

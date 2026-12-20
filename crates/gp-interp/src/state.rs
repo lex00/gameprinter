@@ -334,6 +334,22 @@ fn tail_leaves(spec: &Spec, w: &World, out: &mut Vec<(Vec<Step>, Value)>) {
     for (c, v) in spec.counters.iter().zip(&w.counters) {
         out.push((vec![key("counters"), key(&c.name)], Value::Int(*v)));
     }
+    // The level's played colour cycles (`present.cycles[i]`).
+    let cycles = spec.board.cycles.get(w.level).map_or(0, Vec::len);
+    for i in 0..cycles {
+        let st = w
+            .board
+            .cycles
+            .get(i)
+            .copied()
+            .unwrap_or(gp_sim::board::CYCLE_START);
+        for (k, part) in crate::mapping::CYCLE_PARTS.iter().enumerate() {
+            out.push((
+                vec![key("present"), key("cycles"), Step::Item(i), key(part)],
+                Value::Int(st[k]),
+            ));
+        }
+    }
     let mut tick = 0;
     for c in &spec.counters {
         let n = every_changes(c);

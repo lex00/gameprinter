@@ -109,6 +109,7 @@ fn spec() -> Spec {
         stages: None,
         cost: None,
         scenes: Vec::new(),
+        board: gp_sim::board::Board::default(),
     }
 }
 

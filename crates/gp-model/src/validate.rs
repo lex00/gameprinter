@@ -241,6 +241,250 @@ struct Checker {
     problems: Vec<Problem>,
 }
 
+/// What the board's picture plays (features `sprite.board.clips`, the
+/// keys of `sprite.board.extra`, `present.board.entry_pools`,
+/// `present.board.groups` and `present.board.screen_by`): every name is
+/// one of the model's and every byte in range.
+fn board_play(c: &mut Checker, model: &Model) {
+    use crate::model::{BoardSource, BoardWhen, PresentBoard};
+    let rows = |c: &mut Checker, at: String, slot: &str| match model.assets.get(slot) {
+        None => c.add(at, format!("no asset slot named `{slot}`")),
+        Some(a) if a.kind != AssetKind::Rows => {
+            c.add(at, format!("slot `{slot}` isn't a rows slot"));
+        }
+        Some(_) => {}
+    };
+    let source = |c: &mut Checker, at: String, s: &BoardSource| {
+        let given = [
+            s.number.is_some(),
+            s.word.is_some(),
+            s.slot.is_some(),
+            s.imm.is_some(),
+        ];
+        if given.iter().filter(|g| **g).count() != 1 {
+            c.add(at.clone(), "one of `number`, `word`, `slot` and `imm`");
+        }
+        if s.number.is_some_and(|n| n > 255) {
+            c.add(at.clone(), "`number` is 0 to 255");
+        }
+        if s.word.is_some_and(|w| w > 3) || s.byte > 7 {
+            c.add(at.clone(), "`word` is 0 to 3 and `byte` 0 to 7");
+        }
+        if let Some(slot) = &s.slot {
+            rows(c, format!("{at}.slot"), slot);
+        }
+        if let Some(r) = &s.row_from {
+            if s.slot.is_none() {
+                c.add(format!("{at}.row_from"), "goes with `slot`");
+            }
+            if r.word.is_none_or(|w| w > 3) || r.byte > 7 {
+                c.add(
+                    format!("{at}.row_from"),
+                    "a `word`, 0 to 3, and a `byte`, 0 to 7",
+                );
+            }
+        }
+        if let Some(i) = &s.imm {
+            if !crate::scene::is_address(i) {
+                c.add(
+                    format!("{at}.imm"),
+                    format!("`{i}` isn't an address ($ and hex digits)"),
+                );
+            }
+            if s.code.is_empty() {
+                c.add(format!("{at}.code"), "an `imm` is read from `code` slots");
+            }
+        }
+        for slot in &s.code {
+            if !model.assets.contains_key(slot) {
+                c.add(format!("{at}.code"), format!("no asset slot `{slot}`"));
+            }
+        }
+    };
+    let guards = |c: &mut Checker, at: String, when: &[crate::model::Guard]| {
+        for (i, g) in when.iter().enumerate() {
+            if !model.counters.contains_key(&g.counter) {
+                c.add(
+                    format!("{at}[{i}].counter"),
+                    format!("no counter named `{}`", g.counter),
+                );
+            }
+        }
+    };
+    let states = |c: &mut Checker, at: String, entity: &str, names: &[String]| {
+        let m = model
+            .entities
+            .get(entity)
+            .and_then(|e| e.core.machine.as_ref());
+        for n in names {
+            if !m.is_some_and(|m| m.states.contains_key(n)) {
+                c.add(
+                    at.clone(),
+                    format!("`{entity}`'s machine has no state `{n}`"),
+                );
+            }
+        }
+    };
+    let when = |c: &mut Checker, at: String, entity: &str, w: &BoardWhen| {
+        for (machine, names) in &w.rules {
+            match model.rules.get(machine) {
+                None => c.add(
+                    format!("{at}.rules"),
+                    format!("no rule machine `{machine}`"),
+                ),
+                Some(m) => {
+                    for n in names {
+                        if !m.states.contains_key(n) {
+                            c.add(format!("{at}.rules.{machine}"), format!("no state `{n}`"));
+                        }
+                    }
+                }
+            }
+        }
+        states(c, format!("{at}.states"), entity, &w.states);
+        for (i, b) in w.bytes.iter().enumerate() {
+            let bat = format!("{at}.bytes[{i}]");
+            if b.word > 3 || b.byte > 7 {
+                c.add(bat.clone(), "`word` is 0 to 3 and `byte` 0 to 7");
+            }
+            if b.mask.is_none() && b.at_least.is_none() && b.below.is_none() && b.equals.is_none() {
+                c.add(
+                    bat,
+                    "one of `mask`, `at_least`, `below` and `equals` at least",
+                );
+            }
+        }
+        guards(c, format!("{at}.counters"), &w.counters);
+    };
+    let pools = PresentBoard::of(model).map(|b| &b.entry_pools);
+    for (name, e) in &model.entities {
+        let Some(b) = &e.core.board_sprite else {
+            continue;
+        };
+        let bat = format!("entities.{name}.board_sprite");
+        for (i, clip) in b.clips.iter().enumerate() {
+            let cat = format!("{bat}.clips[{i}]");
+            when(c, format!("{cat}.when"), name, &clip.when);
+            if clip.frames.is_empty() {
+                c.add(format!("{cat}.frames"), "a clip needs a frame at least");
+            }
+            for (k, f) in clip.frames.iter().enumerate() {
+                source(c, format!("{cat}.frames[{k}].picture"), &f.picture);
+                if let Some(fl) = &f.flags {
+                    source(c, format!("{cat}.frames[{k}].flags"), fl);
+                }
+            }
+            match (&clip.every, &clip.every_from) {
+                (Some(0), None) => c.add(format!("{cat}.every"), "at least 1 frame"),
+                (Some(_), None) => {}
+                (None, Some(s)) => source(c, format!("{cat}.every_from"), s),
+                _ => c.add(cat.clone(), "give exactly one of `every` and `every_from`"),
+            }
+            if clip
+                .clock
+                .as_deref()
+                .is_some_and(|k| k != "body" && k != "slot")
+            {
+                c.add(format!("{cat}.clock"), "`body` or `slot`");
+            }
+        }
+        for (i, x) in b.extra.iter().enumerate() {
+            let xat = format!("{bat}.extra[{i}]");
+            when(c, format!("{xat}.when"), name, &x.when);
+            states(c, format!("{xat}.hidden_states"), name, &x.hidden_states);
+            if let Some(y) = &x.y {
+                source(c, format!("{xat}.y"), y);
+            }
+            for (k, n) in x.nudge.iter().enumerate() {
+                states(c, format!("{xat}.nudge[{k}].states"), name, &n.states);
+            }
+            if let Some(r) = &x.repeat {
+                source(c, format!("{xat}.repeat.count"), &r.count);
+                if r.max == 0 {
+                    c.add(format!("{xat}.repeat.max"), "at least 1");
+                }
+            }
+            if let Some(a) = &x.anchor {
+                if !model.entities.contains_key(&a.entity) {
+                    c.add(
+                        format!("{xat}.anchor.entity"),
+                        format!("no entity type `{}`", a.entity),
+                    );
+                }
+                source(c, format!("{xat}.anchor.index_from"), &a.index_from);
+            }
+            if let Some(en) = &x.entry
+                && !pools.is_some_and(|p| p.contains_key(&en.pool))
+            {
+                c.add(
+                    format!("{xat}.entry.pool"),
+                    format!("`{}` is no pool of present.board.entry_pools", en.pool),
+                );
+            }
+        }
+    }
+    let Some(b) = PresentBoard::of(model) else {
+        return;
+    };
+    for (name, p) in &b.entry_pools {
+        if p.size == 0 || p.blocks == 0 {
+            c.add(
+                format!("present.board.entry_pools.{name}"),
+                "a pool has a block at least, of an entry at least",
+            );
+        }
+    }
+    for (i, g) in b.groups.iter().enumerate() {
+        let gat = format!("present.board.groups[{i}]");
+        if !model
+            .entities
+            .get(&g.entity)
+            .is_some_and(|e| e.core.board_sprite.is_some())
+        {
+            c.add(
+                format!("{gat}.entity"),
+                format!("`{}` is no entity with a board_sprite", g.entity),
+            );
+        }
+        if g.count == 0 {
+            c.add(format!("{gat}.count"), "at least 1");
+        }
+        rows(c, format!("{gat}.rows"), &g.rows);
+        if let Some(v) = &g.row_via {
+            if !model.counters.contains_key(&v.counter) {
+                c.add(
+                    format!("{gat}.row_via.counter"),
+                    format!("no counter named `{}`", v.counter),
+                );
+            }
+            if v.words.is_empty() {
+                c.add(
+                    format!("{gat}.row_via.words"),
+                    "a table of addresses at least",
+                );
+            }
+            for (k, w) in v.words.iter().enumerate() {
+                rows(c, format!("{gat}.row_via.words[{k}].slot"), &w.slot);
+            }
+        }
+        guards(c, format!("{gat}.while"), &g.while_);
+    }
+    if let Some(sb) = &b.screen_by {
+        if !model.counters.contains_key(&sb.counter) {
+            c.add(
+                "present.board.screen_by.counter",
+                format!("no counter named `{}`", sb.counter),
+            );
+        }
+        rows(
+            c,
+            "present.board.screen_by.words.slot".into(),
+            &sb.words.slot,
+        );
+        guards(c, "present.board.screen_by.when".into(), &sb.when);
+    }
+}
+
 impl Checker {
     fn add(&mut self, path: impl Into<String>, message: impl Into<String>) {
         self.problems.push(Problem {
@@ -1556,6 +1800,9 @@ pub fn validate(model: &Model) -> Vec<Problem> {
                 }
                 // Feature `level.board.cycles`.
                 for (i, y) in b.cycles.iter().enumerate() {
+                    if let Some(when) = &y.when {
+                        guards(&mut c, format!("{bat}.cycles[{i}].when"), when);
+                    }
                     byte(&mut c, format!("{bat}.cycles[{i}].steps"), &y.steps);
                 }
             }
@@ -1962,6 +2209,7 @@ pub fn validate(model: &Model) -> Vec<Problem> {
                 }
             }
         }
+        board_play(&mut c, model);
         // Feature `present.board.sprites_lag`.
         if let Some(b) = &pr.board
             && b.sprites_lag > 1
