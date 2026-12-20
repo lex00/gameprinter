@@ -2,6 +2,10 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.30
+
+A model in parts. A game's folder holds `model.toml` and, optionally, part files `model/NAME.toml`, read as one model. `gp model fmt` keeps a model's layout: with a `model/` folder it writes each level's board to `model/board-LEVEL.toml`, the scenes to `model/scenes.toml` and the evidence to `model/evidence.toml`. `gp model split` makes the folder and `gp model join` goes back. A key given in two files is refused with both named.
+
 ## gp 0.1.29
 
 A scene reads a `rows` slot. `table = "SLOT"` with no column is the slot's bytes in row order, and `row` or `row_from` is the byte's place among them. A place past the end reads 0.
