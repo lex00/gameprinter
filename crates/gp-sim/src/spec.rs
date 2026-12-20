@@ -181,6 +181,18 @@ pub enum Do {
     /// level, if there is one, and the counter goes to 0
     /// (`remove-body:<counter>`, feature `action.remove_body`).
     RemoveBody(usize),
+    /// A callable scene, by index, runs at once (`run:<scene>`, feature
+    /// `scene.call`).
+    Run(usize),
+    /// Every active body of this entity type has the field put at the
+    /// value (`set-all:<entity>:<field>:<value>`, feature `action.set_all`).
+    SetAll(usize, crate::scenes::Field, i64),
+    /// The first counter is put at the second's value, within its bounds,
+    /// firing no event (`copy:<to>:<from>`, feature `action.copy`).
+    Copy(usize, usize),
+    /// Every active body of this entity type is left out of the next
+    /// frame's picture (`gone-next:<entity>`, feature `action.gone_next`).
+    GoneNext(usize),
 }
 
 impl Do {
@@ -209,6 +221,10 @@ impl Do {
             Self::Clear(_) => "clear",
             Self::Respawn(_) => "respawn",
             Self::RemoveBody(_) => "remove-body",
+            Self::Run(_) => "run",
+            Self::SetAll(..) => "set-all",
+            Self::Copy(..) => "copy",
+            Self::GoneNext(_) => "gone-next",
         }
     }
 
@@ -479,6 +495,10 @@ pub struct Kind {
     pub ext_tables: std::collections::BTreeMap<String, Vec<i64>>,
     /// It takes none of a level's `spawn_slots`.
     pub no_slot: bool,
+    /// The word and the bits of it that leave a body out of the next
+    /// frame's picture (the entity's `board_sprite.gone_next`), which
+    /// `gone-next:` and a state's `hides_next` set.
+    pub gone_next: Option<(usize, i64)>,
     /// Core `entity.hook_through_stops`: its hook runs on a frame a state's
     /// `stops` lists its system ([`crate::systems::run_stopped_ext`]).
     pub hook_through_stops: bool,
@@ -1746,6 +1766,10 @@ pub struct State {
 /// (core 0.4.12). The game's states and the entities' have the same.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Part {
+    /// Feature `state.hides_next`, a game machine's state: the kinds whose
+    /// bodies are left out of the next frame's picture on every frame that
+    /// ends in the state.
+    pub hides_next: Vec<usize>,
     /// A part freeze: these systems don't run on a frame that starts in
     /// the state. A whole `freeze` stops every system that moves anyway.
     pub stops: Vec<System>,

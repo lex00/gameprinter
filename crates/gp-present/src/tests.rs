@@ -54,6 +54,7 @@ pub(crate) fn kind(name: &str) -> Kind {
         ext_params: Default::default(),
         ext_tables: Default::default(),
         no_slot: false,
+        gone_next: None,
         hook_through_stops: false,
         hook_frame_start: false,
         hook_first: false,

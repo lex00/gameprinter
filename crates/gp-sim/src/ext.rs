@@ -151,6 +151,8 @@ pub type Exts = BTreeMap<String, Box<dyn Ext>>;
 /// What a hook asks for, applied in order when it returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
+    /// Run a callable scene at once, by index (feature `scene.call`).
+    RunScene(usize),
     /// Fire an event, handled as the components' events are.
     Fire(EventKind, Option<usize>),
     /// Add an entity of this kind at this position.
@@ -479,6 +481,20 @@ impl ExtCx<'_> {
 
     pub fn remove(&mut self, id: usize) {
         self.requests.push(Request::Remove(id));
+    }
+
+    /// Asks for the model's callable scene of this name to run at once,
+    /// in its turn among this hook's requests (feature `scene.call`): its
+    /// steps up to its end or its first wait that holds. Returns false
+    /// when the model has no scene of that name.
+    pub fn run_scene(&mut self, name: &str) -> bool {
+        match self.spec.scenes.iter().position(|s| s.name == name) {
+            Some(i) => {
+                self.requests.push(Request::RunScene(i));
+                true
+            }
+            None => false,
+        }
     }
 
     /// Asks for body `id` to become `body`, a changed copy of it from the

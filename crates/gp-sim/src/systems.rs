@@ -210,6 +210,15 @@ pub fn turn_pad(spec: &Spec, w: &World, pads: [u8; 2]) -> u8 {
 /// [`begin_frame`] with each controller's bits ([`turn_pad`]).
 pub fn begin_frame_pads(spec: &Spec, w: &mut World, pads: [u8; 2]) -> Frame {
     drop_removed(spec, w);
+    // The bodies an action or a state left out of this frame's picture
+    // are back for the next (`gone-next:`, `hides_next`).
+    for k in std::mem::take(&mut w.gone_next) {
+        if let Some((word, mask)) = spec.kinds.get(k as usize).and_then(|k| k.gone_next) {
+            for b in w.bodies.iter_mut().filter(|b| b.kind == k as usize) {
+                b.ext[word] &= !mask;
+            }
+        }
+    }
     let (start_counters, start_states) = if spec.cost.is_some() {
         (
             w.counters.clone(),
@@ -830,6 +839,14 @@ pub fn end_frame_ext(spec: &Spec, w: &mut World, f: &mut Frame, exts: &Exts) {
             run_hook(spec, w, f, i, exts, Phase::Step);
         }
     }
+    // Feature `state.hides_next`: a frame that ends in such a state.
+    for m in 0..spec.machines.len().min(w.machines.len()) {
+        let state = w.machines[m].state;
+        for i in 0..spec.machines[m].states[state].part.hides_next.len() {
+            let kind = spec.machines[m].states[state].part.hides_next[i];
+            gone_next(spec, w, kind);
+        }
+    }
 }
 
 /// Core `cost.frame`: the model's terms for this frame, `base` and each
@@ -1191,6 +1208,20 @@ fn skipped_stage(spec: &Spec, w: &World, i: usize) -> bool {
     })
 }
 
+/// Leaves every active body of `kind` out of the next frame's picture:
+/// its `gone_next` bits are set, and cleared as the next frame begins.
+pub fn gone_next(spec: &Spec, w: &mut World, kind: usize) {
+    let Some((word, mask)) = spec.kinds.get(kind).and_then(|k| k.gone_next) else {
+        return;
+    };
+    for b in w.bodies.iter_mut().filter(|b| b.kind == kind && b.alive) {
+        b.ext[word] |= mask;
+    }
+    if !w.gone_next.contains(&(kind as u32)) {
+        w.gone_next.push(kind as u32);
+    }
+}
+
 /// Does an action of a transition. `remove` belongs to an entity's
 /// machine, which handles it.
 fn act(spec: &Spec, w: &mut World, f: &mut Frame, action: Do) {
@@ -1281,6 +1312,17 @@ fn act(spec: &Spec, w: &mut World, f: &mut Frame, action: Do) {
                 b.alive = false;
             }
         }
+        Do::Run(scene) => crate::scenes::run_now(spec, w, f, scene),
+        Do::SetAll(kind, field, v) => {
+            for b in w.bodies.iter_mut().filter(|b| b.kind == kind && b.alive) {
+                field.put(b, v);
+            }
+        }
+        Do::Copy(to, from) => {
+            let v = w.counters[from];
+            act(spec, w, f, Do::Set(to, v));
+        }
+        Do::GoneNext(kind) => gone_next(spec, w, kind),
         Do::Respawn(kind) => {
             // With `stages`, the spawns of the level that plays the stage
             // the counter names: after a goal has stepped the stage, the
@@ -3336,6 +3378,7 @@ fn run_hook(spec: &Spec, w: &mut World, f: &mut Frame, i: usize, exts: &Exts, ph
                     b.alive = false;
                 }
             }
+            Request::RunScene(scene) => crate::scenes::run_now(spec, w, f, scene),
             Request::Spawn {
                 kind,
                 x,
@@ -6305,6 +6348,7 @@ mod tests {
                     ext_params: Default::default(),
                     ext_tables: Default::default(),
                     no_slot: false,
+                    gone_next: None,
                     hook_through_stops: false,
                     hook_frame_start: false,
                     hook_first: false,
@@ -6375,6 +6419,7 @@ mod tests {
                     ext_params: Default::default(),
                     ext_tables: Default::default(),
                     no_slot: false,
+                    gone_next: None,
                     hook_through_stops: false,
                     hook_frame_start: false,
                     hook_first: false,

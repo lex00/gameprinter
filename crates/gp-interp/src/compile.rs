@@ -127,6 +127,14 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
             .ok_or(format!("{at}: there's no entity `{name}`"))
     };
 
+    let scene_of = |at: &str, name: &str| {
+        model
+            .scenes
+            .iter()
+            .position(|(k, sc)| k == name && sc.while_state.is_none())
+            .ok_or(format!("{at}: there's no callable scene `{name}`"))
+    };
+
     let counter_names: Vec<&String> = model.counters.keys().collect();
     let mut events: Vec<String> = BUILTIN_EVENTS.iter().map(|e| (*e).to_owned()).collect();
     for c in &counter_names {
@@ -212,6 +220,7 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
                         &action,
                         Some(&kind_of),
                         &kind_of,
+                        &scene_of,
                     )?,
                 });
             }
@@ -320,6 +329,7 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
                 &action,
                 None,
                 &kind_of,
+                &scene_of,
             )?;
             if !s.set.is_empty() {
                 return Err(format!(
@@ -329,7 +339,14 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
             states.push(State {
                 name: sname.clone(),
                 freeze: s.freeze,
-                part: part(&format!("{at}.states.{sname}"), s, &counter_of)?,
+                part: gp_sim::spec::Part {
+                    hides_next: s
+                        .hides_next
+                        .iter()
+                        .map(|e| kind_of(&format!("{at}.states.{sname}.hides_next"), e))
+                        .collect::<Result<_, _>>()?,
+                    ..part(&format!("{at}.states.{sname}"), s, &counter_of)?
+                },
                 transitions,
             });
         }
@@ -1193,6 +1210,16 @@ fn entity_kind(
             .collect(),
         ext_tables: Default::default(),
         no_slot: e.core.no_slot,
+        gone_next: e
+            .core
+            .board_sprite
+            .as_ref()
+            .and_then(|b| b.gone_next.as_ref())
+            .filter(|g| g.word < 4)
+            .map(|g| {
+                let bits: i64 = g.bit.map_or(0xff, |b| 1 << b.min(7));
+                (g.word as usize, bits << (8 * g.byte.min(7)))
+            }),
         hook_through_stops: e.core.hook_through_stops,
         hook_frame_start: e.core.hook_frame_start,
         hook_first: e.core.hook_first,
@@ -1393,6 +1420,7 @@ fn transitions(
     action_of: Resolve<'_, usize>,
     kind_of: Option<Resolve<'_, usize>>,
     clear_of: Resolve<'_, usize>,
+    scene_of: Resolve<'_, usize>,
 ) -> Result<Vec<Transition>, String> {
     let entity = kind_of.is_some();
     let mut out = Vec::new();
@@ -1441,6 +1469,30 @@ fn transitions(
             }
             if let Some(e) = a.strip_prefix(gp_model::validate::RESPAWN) {
                 actions.push(Do::Respawn(clear_of(&format!("{tat}.do"), e)?));
+                continue;
+            }
+            if let Some(n) = a.strip_prefix(gp_model::scene::RUN) {
+                actions.push(Do::Run(scene_of(&format!("{tat}.do"), n)?));
+                continue;
+            }
+            if a.starts_with(gp_model::validate::SET_ALL) {
+                let (e, f, v) = gp_model::validate::set_all_action(a).ok_or(format!(
+                    "{tat}.do: `{a}` isn't `set-all:<entity>:<field>:<value>`"
+                ))?;
+                let field = gp_sim::scenes::Field::from_name(f)
+                    .ok_or(format!("{tat}.do: `{a}`: `{f}` isn't a field of a body"))?;
+                actions.push(Do::SetAll(clear_of(&format!("{tat}.do"), e)?, field, v));
+                continue;
+            }
+            if a.starts_with(gp_model::validate::COPY) {
+                let (to, from) = gp_model::validate::copy_action(a)
+                    .ok_or(format!("{tat}.do: `{a}` isn't `copy:<counter>:<counter>`"))?;
+                let at = format!("{tat}.do");
+                actions.push(Do::Copy(counter_of(&at, to)?, counter_of(&at, from)?));
+                continue;
+            }
+            if let Some(e) = a.strip_prefix(gp_model::validate::GONE_NEXT) {
+                actions.push(Do::GoneNext(clear_of(&format!("{tat}.do"), e)?));
                 continue;
             }
             if let Some(c) = a.strip_prefix(gp_model::validate::REMOVE_BODY) {
@@ -1548,6 +1600,7 @@ fn part(
             .iter()
             .map(|n| counter_of(&format!("{at}.holds"), n))
             .collect::<Result<_, _>>()?,
+        hides_next: Vec::new(),
         keep_time: s.keep_time,
         stops_machines: s.stops_machines,
         frees_at_once: s

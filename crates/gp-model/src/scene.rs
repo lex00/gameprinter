@@ -25,9 +25,11 @@ pub struct Scene {
     /// The routine the scene models, by address (`$C400`).
     pub routine: String,
     /// The rule state the scene plays in, `MACHINE.STATE`: it starts on
-    /// the frame the state is entered.
-    #[serde(rename = "while")]
-    pub while_state: String,
+    /// the frame the state is entered. Without it (feature `scene.call`)
+    /// the scene is callable: a `call` step, a rule's `run:` action or a
+    /// hook runs it.
+    #[serde(rename = "while", default, skip_serializing_if = "Option::is_none")]
+    pub while_state: Option<String>,
     /// The model event fired after the last step, as the original's
     /// routine sets the next game state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -58,36 +60,178 @@ pub struct Actor {
     /// a scene that only sets where a body starts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub free: bool,
+    /// Feature `scene.actors`: the actor is this many bodies, which a step
+    /// or a value names by `index`, in the order they were made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// Feature `scene.actors`: no body is made when the scene starts; a
+    /// `make` step makes each, and a step with no `index` means the newest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lazy: bool,
+    /// Feature `scene.actors`: the actor is a body of the entity that the
+    /// level has, found on every step and never removed by the scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind: Option<Bind>,
 }
 
-/// One step: a write or a wait, citing its instruction.
+/// Which of an entity's live bodies a bound actor is.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Bind {
+    /// Only bodies whose field holds the value.
+    #[serde(rename = "where", default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Where>,
+    /// Which of them, in body order; the first without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nth: Option<Value>,
+    /// One is made, with the `where` field set, when none matches.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub make: bool,
+}
+
+/// A body's field holding a value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Where {
+    pub field: String,
+    pub equals: Value,
+}
+
+/// One step, citing its instruction: exactly one of `set`, `wait`,
+/// `goto`, `emit`, `make`, `clear` and `call`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
     /// The instruction the step models, by address.
     pub pc: String,
+    /// Feature `scene.branch`: a name a `goto` jumps to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Feature `scene.branch`: the step is passed over on a frame this
+    /// test fails; a wait passed over takes no frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<Test>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set: Option<Set>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<Wait>,
+    /// Feature `scene.branch`: the scene goes on from a labelled step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goto: Option<Goto>,
+    /// Feature `scene.counters`: a model event fires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emit: Option<String>,
+    /// Feature `scene.actors`: a body of this `lazy` actor is made, at the
+    /// world's end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub make: Option<String>,
+    /// Feature `scene.actors`: bodies of an entity leave at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear: Option<Clear>,
+    /// Feature `scene.call`: a callable scene runs, its waits counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<Call>,
 }
 
-/// A write of one field of one actor: `from` a value, or `add` an amount.
+/// A jump to a labelled step, when the test holds; it takes no frame.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct Goto {
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<Test>,
+}
+
+/// Every live body of an entity, or of one of the scene's own actors, or
+/// those of them whose field holds a value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Clear {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    #[serde(rename = "where", default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Where>,
+}
+
+/// A call: `scene`, or the scene whose case address `by` equals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Call {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<Value>,
+    /// With `by`: a scene for each number, written as an address (`$563D`)
+    /// or a decimal number. A value none names calls nothing.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cases: BTreeMap<String, String>,
+}
+
+/// A write of one field of one actor, or of a counter (feature
+/// `scene.counters`): `from` a value, or the value combined with what is
+/// there by `add`, or by `sub`, `xor`, `and` or `or` (feature `scene.ops`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Set {
-    pub actor: String,
-    /// `x`, `y`, `vx`, `vy`, `facing`, `shown` or `word0` to `word3`
-    /// ([`FIELDS`]).
-    pub field: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    /// `x`, `y`, `vx`, `vy`, `facing`, `shown`, `word0` to `word3`
+    /// ([`FIELDS`]), or one byte of a word, `word0.b0` to `word3.b7`
+    /// (feature `scene.byte_field`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    /// A counter in place of an actor's field. A name with `{}` is one of
+    /// a family (`row_{}`: `row_0`, `row_1` and so on), picked by `index`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counter: Option<String>,
+    /// Which of an actor's bodies (feature `scene.actors`), or which of a
+    /// family's counters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<Value>,
+    /// Every body of the actor.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub add: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xor: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub and: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub or: Option<Value>,
 }
 
-/// A wait: so many frames, or until a test holds, with writes made on
-/// each frame it holds.
+impl Set {
+    /// The write's value and how it combines, when it has exactly one.
+    #[must_use]
+    pub fn op(&self) -> Option<(&'static str, &Value)> {
+        let all: Vec<(&'static str, &Value)> = [
+            ("from", &self.from),
+            ("add", &self.add),
+            ("sub", &self.sub),
+            ("xor", &self.xor),
+            ("and", &self.and),
+            ("or", &self.or),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| v.as_ref().map(|v| (k, v)))
+        .collect();
+        match all.as_slice() {
+            [one] => Some(*one),
+            _ => None,
+        }
+    }
+}
+
+/// A wait: so many frames, until a test holds, or with both whichever
+/// comes first (feature `scene.wait_either`), with writes made on each
+/// frame it holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Wait {
@@ -106,7 +250,7 @@ pub struct Wait {
 }
 
 /// A test on an actor's field or a counter.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Test {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,15 +259,46 @@ pub struct Test {
     pub field: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counter: Option<String>,
+    /// Which of the actor's bodies or of the family's counters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<Value>,
+    /// Feature `scene.branch`: a mask put on the tested value first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bits: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_least: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub below: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub equals: Option<Value>,
+    /// Feature `scene.branch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_equals: Option<Value>,
 }
 
-/// A value a step uses: exactly one of its kinds.
+impl Test {
+    /// The comparison and its value, when the test has exactly one.
+    #[must_use]
+    pub fn cmp(&self) -> Option<(&'static str, &Value)> {
+        let all: Vec<(&'static str, &Value)> = [
+            ("at_least", &self.at_least),
+            ("below", &self.below),
+            ("equals", &self.equals),
+            ("not_equals", &self.not_equals),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| v.as_ref().map(|v| (k, v)))
+        .collect();
+        match all.as_slice() {
+            [one] => Some(*one),
+            _ => None,
+        }
+    }
+}
+
+/// A value a step uses: exactly one of its kinds, then worked on (feature
+/// `scene.ops`) in this order: `signed`, `times`, `plus` and `minus`,
+/// `and`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Value {
@@ -131,6 +306,10 @@ pub struct Value {
     /// of an immediate load or compare, read from the scene's `code`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imm: Option<String>,
+    /// With `imm`: two bytes, the low one first, as a 16-bit load's
+    /// operand.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub word: bool,
     /// Feature `scene.from_table`: a column of a `table` slot,
     /// `SLOT.COLUMN`, at `row` (or at the row `row_from` gives).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -144,12 +323,42 @@ pub struct Value {
     pub actor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
-    /// A counter of the model.
+    /// A counter of the model, or with `{}` in its name one of a family.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counter: Option<String>,
+    /// Which of the actor's bodies or of the family's counters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<Box<Value>>,
     /// A number the ROM doesn't hold as data (the 0 a clear stands for).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<i64>,
+    /// The low byte read as a signed number, -128 to 127.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub times: Option<Box<Value>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plus: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub minus: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub and: Option<Box<Value>>,
+}
+
+impl Value {
+    /// The values this one is made of, itself first.
+    fn walk<'a>(&'a self, out: &mut Vec<&'a Value>) {
+        out.push(self);
+        for v in [&self.row_from, &self.index, &self.times, &self.and]
+            .into_iter()
+            .flatten()
+        {
+            v.walk(out);
+        }
+        for v in self.plus.iter().chain(&self.minus) {
+            v.walk(out);
+        }
+    }
 }
 
 /// The system that plays the scenes, which `model.systems` lists in a
@@ -157,40 +366,85 @@ pub struct Value {
 /// the frame's other work.
 pub const SYSTEM: &str = "scenes";
 
+/// The rule action that runs a callable scene at once (feature
+/// `scene.call`): `run:<scene>`.
+pub const RUN: &str = "run:";
+
+/// Every value of a scene, with those inside it.
+fn values(s: &Scene) -> Vec<&Value> {
+    fn of_test<'a>(t: &'a Test, out: &mut Vec<&'a Value>) {
+        for v in [&t.index, &t.at_least, &t.below, &t.equals, &t.not_equals]
+            .into_iter()
+            .flatten()
+        {
+            v.walk(out);
+        }
+    }
+    fn of_set<'a>(set: &'a Set, out: &mut Vec<&'a Value>) {
+        for v in [
+            &set.index, &set.from, &set.add, &set.sub, &set.xor, &set.and, &set.or,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            v.walk(out);
+        }
+    }
+    fn of_where<'a>(w: &'a Option<Where>, out: &mut Vec<&'a Value>) {
+        if let Some(w) = w {
+            w.equals.walk(out);
+        }
+    }
+    let mut out = Vec::new();
+    for a in s.actors.values() {
+        if let Some(b) = &a.bind {
+            of_where(&b.filter, &mut out);
+            if let Some(n) = &b.nth {
+                n.walk(&mut out);
+            }
+        }
+    }
+    for step in &s.steps {
+        if let Some(t) = &step.when {
+            of_test(t, &mut out);
+        }
+        if let Some(set) = &step.set {
+            of_set(set, &mut out);
+        }
+        if let Some(w) = &step.wait {
+            if let Some(v) = &w.frames {
+                v.walk(&mut out);
+            }
+            if let Some(t) = &w.until {
+                of_test(t, &mut out);
+            }
+            for e in &w.each {
+                of_set(e, &mut out);
+            }
+        }
+        if let Some(t) = step.goto.as_ref().and_then(|g| g.when.as_ref()) {
+            of_test(t, &mut out);
+        }
+        if let Some(c) = &step.clear {
+            of_where(&c.filter, &mut out);
+        }
+        if let Some(v) = step.call.as_ref().and_then(|c| c.by.as_ref()) {
+            v.walk(&mut out);
+        }
+    }
+    out
+}
+
 /// The asset slots a model's scenes read: each scene's `code` and the
 /// slot of each `table` value. The simulation reads them, so a stub keeps
 /// them.
 pub fn slots(model: &Model) -> Vec<&str> {
-    fn of<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
-        if let Some(t) = &v.table {
-            out.push(t.split_once('.').map_or(t.as_str(), |(s, _)| s));
-        }
-        if let Some(r) = &v.row_from {
-            of(r, out);
-        }
-    }
     let mut out: Vec<&str> = Vec::new();
     for s in model.scenes.values() {
         out.extend(s.code.iter().map(String::as_str));
-        let mut sets: Vec<&Set> = Vec::new();
-        for step in &s.steps {
-            if let Some(set) = &step.set {
-                sets.push(set);
-            }
-            if let Some(w) = &step.wait {
-                sets.extend(&w.each);
-                for v in [&w.frames].into_iter().flatten().chain(
-                    w.until
-                        .iter()
-                        .flat_map(|t| [&t.at_least, &t.below, &t.equals].into_iter().flatten()),
-                ) {
-                    of(v, &mut out);
-                }
-            }
-        }
-        for set in sets {
-            for v in [&set.from, &set.add].into_iter().flatten() {
-                of(v, &mut out);
+        for v in values(s) {
+            if let Some(t) = &v.table {
+                out.push(t.split_once('.').map_or(t.as_str(), |(s, _)| s));
             }
         }
     }
@@ -199,10 +453,53 @@ pub fn slots(model: &Model) -> Vec<&str> {
     out
 }
 
-/// The fields a step writes.
+/// The fields a step writes; each word also by one byte, `word0.b0` to
+/// `word3.b7` ([`is_field`]).
 pub const FIELDS: &[&str] = &[
     "x", "y", "vx", "vy", "facing", "shown", "word0", "word1", "word2", "word3",
 ];
+
+/// Whether `name` is a field a step writes: one of [`FIELDS`], or a byte
+/// of a word (feature `scene.byte_field`).
+#[must_use]
+pub fn is_field(name: &str) -> bool {
+    FIELDS.contains(&name)
+        || name.split_once(".b").is_some_and(|(w, b)| {
+            w.starts_with("word") && FIELDS.contains(&w) && matches!(b.as_bytes(), [b'0'..=b'7'])
+        })
+}
+
+/// The counters a name means: itself, or with `{}` in it the family, the
+/// names with 0, 1, 2 and so on in its place, as far as the model has
+/// them. Empty when the model has none.
+#[must_use]
+pub fn counters<'a>(model: &'a Model, name: &str) -> Vec<&'a str> {
+    if !name.contains("{}") {
+        return model
+            .counters
+            .get_key_value(name)
+            .map(|(k, _)| k.as_str())
+            .into_iter()
+            .collect();
+    }
+    (0..)
+        .map_while(|i| {
+            model
+                .counters
+                .get_key_value(&name.replace("{}", &i.to_string()))
+                .map(|(k, _)| k.as_str())
+        })
+        .collect()
+}
+
+/// A case of a `call` as a number: an address (`$563D`) or a decimal.
+#[must_use]
+pub fn case_number(s: &str) -> Option<i64> {
+    match s.strip_prefix('$') {
+        Some(h) => i64::from_str_radix(h, 16).ok(),
+        None => s.parse().ok(),
+    }
+}
 
 /// Whether `s` is an address as a step cites one: `$` and 1 to 4 hex
 /// digits.
@@ -231,20 +528,19 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
                 format!("`{}` isn't an address ($ and hex digits)", s.routine),
             );
         }
-        let state_ok = s.while_state.split_once('.').is_some_and(|(m, st)| {
-            model
-                .rules
-                .get(m)
-                .is_some_and(|mm| mm.states.contains_key(st))
-        });
-        if !state_ok {
-            add(
-                format!("{at}.while"),
-                format!(
-                    "`{}` isn't a rule state (MACHINE.STATE of model.rules)",
-                    s.while_state
-                ),
-            );
+        if let Some(w) = &s.while_state {
+            let state_ok = w.split_once('.').is_some_and(|(m, st)| {
+                model
+                    .rules
+                    .get(m)
+                    .is_some_and(|mm| mm.states.contains_key(st))
+            });
+            if !state_ok {
+                add(
+                    format!("{at}.while"),
+                    format!("`{w}` isn't a rule state (MACHINE.STATE of model.rules)"),
+                );
+            }
         }
         if let Some(t) = &s.then
             && !model.model.events.iter().any(|e| e == t)
@@ -260,11 +556,49 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
             }
         }
         for (a, actor) in &s.actors {
+            let aat = format!("{at}.actors.{a}");
             if !model.entities.contains_key(&actor.entity) {
                 add(
-                    format!("{at}.actors.{a}.entity"),
+                    format!("{aat}.entity"),
                     format!("no entity `{}`", actor.entity),
                 );
+            }
+            if actor.count == Some(0) {
+                add(
+                    format!("{aat}.count"),
+                    "an actor is at least one body".into(),
+                );
+            }
+            match &actor.bind {
+                Some(b) => {
+                    if actor.count.is_some() || actor.lazy || actor.free {
+                        add(
+                            aat.clone(),
+                            "a bound actor is a body the level has: no `count`, `lazy` or `free`"
+                                .into(),
+                        );
+                    }
+                    if let Some(w) = &b.filter {
+                        check_where(model, s, w, &format!("{aat}.bind.where"), &mut add);
+                    }
+                    if let Some(n) = &b.nth {
+                        check_value(model, s, n, &format!("{aat}.bind.nth"), &mut add);
+                    }
+                }
+                None => {
+                    if s.while_state.is_none() {
+                        add(
+                            aat.clone(),
+                            "a callable scene's actors are bound (`bind`): it has no state to make its own in".into(),
+                        );
+                    }
+                    if actor.lazy && actor.count.is_some() {
+                        add(
+                            aat.clone(),
+                            "a `lazy` actor's bodies are made by `make` steps: no `count`".into(),
+                        );
+                    }
+                }
             }
         }
         if s.steps.is_empty() {
@@ -272,6 +606,18 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
                 format!("{at}.steps"),
                 "a scene has at least one step".into(),
             );
+        }
+        let mut labels: Vec<&str> = Vec::new();
+        for (i, step) in s.steps.iter().enumerate() {
+            if let Some(l) = &step.label {
+                if labels.contains(&l.as_str()) {
+                    add(
+                        format!("{at}.steps[{i}].label"),
+                        format!("the scene has two steps labelled `{l}`"),
+                    );
+                }
+                labels.push(l);
+            }
         }
         for (i, step) in s.steps.iter().enumerate() {
             let sat = format!("{at}.steps[{i}]");
@@ -281,41 +627,198 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
                     format!("`{}` isn't an address ($ and hex digits)", step.pc),
                 );
             }
-            match (&step.set, &step.wait) {
-                (Some(set), None) => check_set(model, s, set, &format!("{sat}.set"), &mut add),
-                (None, Some(w)) => {
-                    let wat = format!("{sat}.wait");
-                    match (&w.frames, &w.until) {
-                        (Some(v), None) => {
-                            check_value(model, s, v, &format!("{wat}.frames"), &mut add)
-                        }
-                        (None, Some(t)) => {
-                            check_test(model, s, t, &format!("{wat}.until"), &mut add)
-                        }
-                        _ => add(
-                            wat.clone(),
-                            "a wait has `frames` or `until`, one of them".into(),
-                        ),
-                    }
-                    for (j, e) in w.each.iter().enumerate() {
-                        check_set(model, s, e, &format!("{wat}.each[{j}]"), &mut add);
-                    }
+            if let Some(t) = &step.when {
+                check_test(model, s, t, &format!("{sat}.when"), &mut add);
+            }
+            let kinds = [
+                step.set.is_some(),
+                step.wait.is_some(),
+                step.goto.is_some(),
+                step.emit.is_some(),
+                step.make.is_some(),
+                step.clear.is_some(),
+                step.call.is_some(),
+            ];
+            if kinds.iter().filter(|k| **k).count() != 1 {
+                add(
+                    sat,
+                    "a step is one of `set`, `wait`, `goto`, `emit`, `make`, `clear` and `call`"
+                        .into(),
+                );
+                continue;
+            }
+            if let Some(set) = &step.set {
+                check_set(model, s, set, &format!("{sat}.set"), &mut add);
+            }
+            if let Some(w) = &step.wait {
+                let wat = format!("{sat}.wait");
+                if w.frames.is_none() && w.until.is_none() {
+                    add(wat.clone(), "a wait has `frames`, `until` or both".into());
                 }
-                _ => add(sat, "a step is a `set` or a `wait`, one of them".into()),
+                if let Some(v) = &w.frames {
+                    check_value(model, s, v, &format!("{wat}.frames"), &mut add);
+                }
+                if let Some(t) = &w.until {
+                    check_test(model, s, t, &format!("{wat}.until"), &mut add);
+                }
+                for (j, e) in w.each.iter().enumerate() {
+                    check_set(model, s, e, &format!("{wat}.each[{j}]"), &mut add);
+                }
+            }
+            if let Some(g) = &step.goto {
+                if !labels.contains(&g.to.as_str()) {
+                    add(
+                        format!("{sat}.goto.to"),
+                        format!("the scene has no step labelled `{}`", g.to),
+                    );
+                }
+                if let Some(t) = &g.when {
+                    check_test(model, s, t, &format!("{sat}.goto.when"), &mut add);
+                }
+            }
+            if let Some(e) = &step.emit
+                && !model.model.events.iter().any(|x| x == e)
+            {
+                add(
+                    format!("{sat}.emit"),
+                    format!("`{e}` isn't one of model.events"),
+                );
+            }
+            if let Some(a) = &step.make {
+                match s.actors.get(a) {
+                    Some(actor) if actor.lazy => {}
+                    Some(_) => add(
+                        format!("{sat}.make"),
+                        format!("`{a}` isn't a `lazy` actor, whose bodies steps make"),
+                    ),
+                    None => add(
+                        format!("{sat}.make"),
+                        format!("the scene has no actor `{a}`"),
+                    ),
+                }
+            }
+            if let Some(c) = &step.clear {
+                match (&c.entity, &c.actor) {
+                    (Some(e), None) => {
+                        if !model.entities.contains_key(e) {
+                            add(format!("{sat}.clear.entity"), format!("no entity `{e}`"));
+                        }
+                    }
+                    (None, Some(a)) => match s.actors.get(a) {
+                        Some(actor) if actor.bind.is_none() => {}
+                        Some(_) => add(
+                            format!("{sat}.clear.actor"),
+                            format!("`{a}` is bound: clear its `entity`"),
+                        ),
+                        None => add(
+                            format!("{sat}.clear.actor"),
+                            format!("the scene has no actor `{a}`"),
+                        ),
+                    },
+                    _ => add(
+                        format!("{sat}.clear"),
+                        "a clear names an `entity` or one of the scene's own actors (`actor`)"
+                            .into(),
+                    ),
+                }
+                if let Some(w) = &c.filter {
+                    check_where(model, s, w, &format!("{sat}.clear.where"), &mut add);
+                }
+            }
+            if let Some(c) = &step.call {
+                let cat = format!("{sat}.call");
+                let callable =
+                    |n: &str| model.scenes.get(n).is_some_and(|t| t.while_state.is_none());
+                match (&c.scene, &c.by) {
+                    (Some(n), None) if c.cases.is_empty() => {
+                        if !callable(n) {
+                            add(
+                                format!("{cat}.scene"),
+                                format!("`{n}` isn't a callable scene (one with no `while`)"),
+                            );
+                        }
+                    }
+                    (None, Some(v)) if !c.cases.is_empty() => {
+                        check_value(model, s, v, &format!("{cat}.by"), &mut add);
+                        for (k, n) in &c.cases {
+                            if case_number(k).is_none() {
+                                add(
+                                    format!("{cat}.cases"),
+                                    format!("`{k}` isn't an address or a number"),
+                                );
+                            }
+                            if !callable(n) {
+                                add(
+                                    format!("{cat}.cases"),
+                                    format!("`{n}` isn't a callable scene (one with no `while`)"),
+                                );
+                            }
+                        }
+                    }
+                    _ => add(cat, "a call has `scene`, or `by` with `cases`".into()),
+                }
             }
         }
     }
     out
 }
 
+fn check_where(
+    model: &Model,
+    s: &Scene,
+    w: &Where,
+    at: &str,
+    add: &mut impl FnMut(String, String),
+) {
+    if !is_field(&w.field) {
+        add(
+            format!("{at}.field"),
+            format!("`{}` isn't a field of a body", w.field),
+        );
+    }
+    check_value(model, s, &w.equals, &format!("{at}.equals"), add);
+}
+
+fn check_counter(
+    model: &Model,
+    name: &str,
+    indexed: bool,
+    at: &str,
+    add: &mut impl FnMut(String, String),
+) {
+    if counters(model, name).is_empty() {
+        add(format!("{at}.counter"), format!("no counter `{name}`"));
+    }
+    if name.contains("{}") != indexed {
+        add(
+            at.to_owned(),
+            "a counter with `{}` in its name takes an `index`, and no other does".into(),
+        );
+    }
+}
+
 fn check_set(model: &Model, s: &Scene, set: &Set, at: &str, add: &mut impl FnMut(String, String)) {
-    check_actor_field(s, &set.actor, &set.field, at, add);
-    match (&set.from, &set.add) {
-        (Some(v), None) => check_value(model, s, v, &format!("{at}.from"), add),
-        (None, Some(v)) => check_value(model, s, v, &format!("{at}.add"), add),
+    match (&set.actor, &set.field, &set.counter) {
+        (Some(a), Some(f), None) => check_actor_field(s, a, f, at, add),
+        (None, None, Some(c)) => {
+            check_counter(model, c, set.index.is_some(), at, add);
+            if set.all {
+                add(at.to_owned(), "`all` is every body of an actor".into());
+            }
+        }
         _ => add(
             at.to_owned(),
-            "a set has `from` or `add`, one of them".into(),
+            "a set writes an actor's field (`actor` and `field`) or a `counter`".into(),
+        ),
+    }
+    if let Some(i) = &set.index {
+        check_value(model, s, i, &format!("{at}.index"), add);
+    }
+    match set.op() {
+        Some((k, v)) => check_value(model, s, v, &format!("{at}.{k}"), add),
+        None => add(
+            at.to_owned(),
+            "a set has one of `from`, `add`, `sub`, `xor`, `and` and `or`".into(),
         ),
     }
 }
@@ -333,11 +836,11 @@ fn check_actor_field(
             format!("the scene has no actor `{actor}`"),
         );
     }
-    if !FIELDS.contains(&field) {
+    if !is_field(field) {
         add(
             format!("{at}.field"),
             format!(
-                "`{field}` isn't a field a scene writes: one of {}",
+                "`{field}` isn't a field a scene writes: one of {}, or a word's byte (word0.b0)",
                 FIELDS.join(", ")
             ),
         );
@@ -347,29 +850,20 @@ fn check_actor_field(
 fn check_test(model: &Model, s: &Scene, t: &Test, at: &str, add: &mut impl FnMut(String, String)) {
     match (&t.actor, &t.field, &t.counter) {
         (Some(a), Some(f), None) => check_actor_field(s, a, f, at, add),
-        (None, None, Some(c)) => {
-            if !model.counters.contains_key(c) {
-                add(format!("{at}.counter"), format!("no counter `{c}`"));
-            }
-        }
+        (None, None, Some(c)) => check_counter(model, c, t.index.is_some(), at, add),
         _ => add(
             at.to_owned(),
             "a test reads an actor's field (`actor` and `field`) or a `counter`".into(),
         ),
     }
-    let tests: Vec<(&str, &Value)> = [
-        ("at_least", t.at_least.as_ref()),
-        ("below", t.below.as_ref()),
-        ("equals", t.equals.as_ref()),
-    ]
-    .into_iter()
-    .filter_map(|(k, v)| v.map(|v| (k, v)))
-    .collect();
-    match tests.as_slice() {
-        [(k, v)] => check_value(model, s, v, &format!("{at}.{k}"), add),
-        _ => add(
+    if let Some(i) = &t.index {
+        check_value(model, s, i, &format!("{at}.index"), add);
+    }
+    match t.cmp() {
+        Some((k, v)) => check_value(model, s, v, &format!("{at}.{k}"), add),
+        None => add(
             at.to_owned(),
-            "a test has one of `at_least`, `below` and `equals`".into(),
+            "a test has one of `at_least`, `below`, `equals` and `not_equals`".into(),
         ),
     }
 }
@@ -403,6 +897,12 @@ fn check_value(
             format!("`{i}` isn't an address ($ and hex digits)"),
         );
     }
+    if v.word && v.imm.is_none() {
+        add(
+            format!("{at}.word"),
+            "`word` is an `imm` of two bytes".into(),
+        );
+    }
     if let Some(t) = &v.table {
         let slot = t.split_once('.').map_or(t.as_str(), |(s, _)| s);
         if !t.contains('.') || !model.assets.contains_key(slot) {
@@ -426,10 +926,24 @@ fn check_value(
             None => add(at.to_owned(), "an actor's value names its `field`".into()),
         }
     }
-    if let Some(c) = &v.counter
-        && !model.counters.contains_key(c)
-    {
-        add(format!("{at}.counter"), format!("no counter `{c}`"));
+    if let Some(c) = &v.counter {
+        check_counter(model, c, v.index.is_some(), at, add);
+    }
+    if v.index.is_some() && v.actor.is_none() && v.counter.is_none() {
+        add(
+            format!("{at}.index"),
+            "`index` picks one of an actor's bodies or of a family's counters".into(),
+        );
+    }
+    for (k, x) in [("index", &v.index), ("times", &v.times), ("and", &v.and)] {
+        if let Some(x) = x {
+            check_value(model, s, x, &format!("{at}.{k}"), add);
+        }
+    }
+    for (k, list) in [("plus", &v.plus), ("minus", &v.minus)] {
+        for (j, x) in list.iter().enumerate() {
+            check_value(model, s, x, &format!("{at}.{k}[{j}]"), add);
+        }
     }
 }
 
@@ -486,7 +1000,7 @@ refs = [{ at = "title.003" }]
         let m = Model::parse(&with_scene(DEMO)).unwrap();
         let s = &m.scenes["demo"];
         assert_eq!(s.routine, "$C400");
-        assert_eq!(s.while_state, "game.playing");
+        assert_eq!(s.while_state.as_deref(), Some("game.playing"));
         assert_eq!(s.steps.len(), 4);
         let again = Model::parse(&m.to_toml()).unwrap();
         assert_eq!(again, m);

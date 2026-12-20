@@ -153,6 +153,42 @@ pub const RESPAWN: &str = "respawn:";
 /// smashed when the smash ends.
 pub const REMOVE_BODY: &str = "remove-body:";
 
+/// The action that puts a field of every active body of an entity at a
+/// value (feature `action.set_all`): `set-all:<entity>:<field>:<value>`,
+/// the field one a scene writes ([`crate::scene::is_field`]).
+pub const SET_ALL: &str = "set-all:";
+
+/// A `set-all:` action's entity, field and value.
+pub fn set_all_action(a: &str) -> Option<(&str, &str, i64)> {
+    let mut parts = a.strip_prefix(SET_ALL)?.splitn(3, ':');
+    let (e, f, v) = (parts.next()?, parts.next()?, parts.next()?);
+    Some((e, f, v.parse().ok()?))
+}
+
+/// The action that puts a counter at another's value, firing no event
+/// (feature `action.copy`): `copy:<to>:<from>`.
+pub const COPY: &str = "copy:";
+
+/// A `copy:` action's two counters, the one put and the one read.
+pub fn copy_action(a: &str) -> Option<(&str, &str)> {
+    a.strip_prefix(COPY)?.split_once(':')
+}
+
+/// The action that leaves every active body of an entity out of the next
+/// frame's picture (feature `action.gone_next`): `gone-next:<entity>`, an
+/// entity with a `board_sprite.gone_next`.
+pub const GONE_NEXT: &str = "gone-next:";
+
+/// Whether `name` is an entity whose bodies can be left out of the next
+/// frame's picture: one with a `board_sprite.gone_next`.
+pub fn gone_next_entity(model: &Model, name: &str) -> bool {
+    model
+        .entities
+        .get(name)
+        .and_then(|e| e.core.board_sprite.as_ref())
+        .is_some_and(|b| b.gone_next.is_some())
+}
+
 /// A `set:` action's counter and value.
 pub fn set_action(a: &str) -> Option<(&str, i64)> {
     let (counter, v) = a.strip_prefix(SET)?.split_once(':')?;
@@ -3574,6 +3610,66 @@ fn machine(
                         c.add(
                             format!("{tat}.do"),
                             format!("`{a}`: no entity named `{name}`"),
+                        );
+                    }
+                    continue;
+                }
+                if let Some(name) = a.strip_prefix(crate::scene::RUN) {
+                    match model.scenes.get(name) {
+                        Some(sc) if sc.while_state.is_none() => {}
+                        _ => c.add(
+                            format!("{tat}.do"),
+                            format!("`{a}`: `{name}` isn't a callable scene (one with no `while`)"),
+                        ),
+                    }
+                    continue;
+                }
+                if a.starts_with(SET_ALL) {
+                    match set_all_action(a) {
+                        Some((e, f, _)) => {
+                            if !model.entities.contains_key(e) {
+                                c.add(format!("{tat}.do"), format!("`{a}`: no entity named `{e}`"));
+                            }
+                            if !crate::scene::is_field(f) {
+                                c.add(
+                                    format!("{tat}.do"),
+                                    format!("`{a}`: `{f}` isn't a field of a body"),
+                                );
+                            }
+                        }
+                        None => c.add(
+                            format!("{tat}.do"),
+                            format!("`{a}` isn't `set-all:<entity>:<field>:<value>`"),
+                        ),
+                    }
+                    continue;
+                }
+                if a.starts_with(COPY) {
+                    match copy_action(a) {
+                        Some((to, from)) => {
+                            for name in [to, from] {
+                                if !model.counters.contains_key(name) {
+                                    c.add(
+                                        format!("{tat}.do"),
+                                        format!("`{a}`: no counter named `{name}`"),
+                                    );
+                                }
+                            }
+                        }
+                        None => c.add(
+                            format!("{tat}.do"),
+                            format!("`{a}` isn't `copy:<counter>:<counter>`"),
+                        ),
+                    }
+                    continue;
+                }
+                if let Some(name) = a.strip_prefix(GONE_NEXT) {
+                    if !gone_next_entity(model, name) {
+                        c.add(
+                            format!("{tat}.do"),
+                            format!(
+                                "`{a}`: `{name}` isn't an entity with a `board_sprite.gone_next`"
+                            ),
                         );
                     }
                     continue;

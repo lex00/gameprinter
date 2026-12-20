@@ -3174,6 +3174,12 @@ pub struct State {
     /// counter included, and only the Start check runs.
     #[serde(default, skip_serializing_if = "is_false")]
     pub stops_machines: bool,
+    /// Feature `state.hides_next`, a game machine's state: entities, each
+    /// with a `board_sprite.gone_next`, whose bodies are left out of the
+    /// next frame's picture on every frame that ends in this state, as a
+    /// game that empties its objects on every frame of a screen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hides_next: Vec<String>,
     /// Feature `state.frees_at_once`, a game machine's state: systems that
     /// move things which run for the rest of the frame on which the state
     /// is left, from the system after the one that left it, though the

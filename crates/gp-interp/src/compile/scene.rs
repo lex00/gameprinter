@@ -17,7 +17,9 @@
 use gp_assets::map::{Asset, AssetMap, Region};
 use gp_model::Model;
 use gp_model::scene as ms;
-use gp_sim::scenes::{Cmp, Field, Scene, Set, Step, Test, Value, Wait};
+use gp_sim::scenes::{
+    Actor, Calc, Call, Cmp, Does, Field, Op, Scene, Set, Step, Target, Test, Value, Wait, Who,
+};
 use gp_sim::spec::{EventKind, Kind, Machine};
 
 use crate::lifted::Lifted;
@@ -109,8 +111,8 @@ pub(super) struct Names<'a> {
     pub events: &'a [String],
 }
 
-/// The model's scenes, each actor's kind pushed onto `kinds`. `stripped`
-/// compiles an entity with its components taken away.
+/// The model's scenes, each own actor's kind pushed onto `kinds`.
+/// `stripped` compiles an entity with its components taken away.
 pub(super) fn compile(
     n: &Names<'_>,
     kinds: &mut Vec<Kind>,
@@ -121,43 +123,81 @@ pub(super) fn compile(
         return Ok(Vec::new());
     }
     let map = n.assets.map()?;
+    let scene_names: Vec<&String> = model.scenes.keys().collect();
+    let entity = |at: &str, name: &str| {
+        model
+            .entities
+            .keys()
+            .position(|k| k == name)
+            .ok_or(format!("{at}: there's no entity `{name}`"))
+    };
     let mut out = Vec::new();
     for (name, s) in &model.scenes {
         let at = format!("scenes.{name}");
-        let (mname, sname) = s.while_state.split_once('.').ok_or(format!(
-            "{at}.while: `{}` isn't MACHINE.STATE",
-            s.while_state
-        ))?;
-        let machine = n
-            .machines
-            .iter()
-            .position(|m| m.name == mname)
-            .ok_or(format!("{at}.while: no rule machine `{mname}`"))?;
-        let state = n.machines[machine]
-            .states
-            .iter()
-            .position(|st| st.name == sname)
-            .ok_or(format!("{at}.while: `{mname}` has no state `{sname}`"))?;
+        let when = match &s.while_state {
+            None => None,
+            Some(w) => {
+                let (mname, sname) = w
+                    .split_once('.')
+                    .ok_or(format!("{at}.while: `{w}` isn't MACHINE.STATE"))?;
+                let machine = n
+                    .machines
+                    .iter()
+                    .position(|m| m.name == mname)
+                    .ok_or(format!("{at}.while: no rule machine `{mname}`"))?;
+                let state = n.machines[machine]
+                    .states
+                    .iter()
+                    .position(|st| st.name == sname)
+                    .ok_or(format!("{at}.while: `{mname}` has no state `{sname}`"))?;
+                Some((machine, state))
+            }
+        };
         let then = s
             .then
             .as_ref()
-            .map(|t| {
-                n.events
-                    .iter()
-                    .position(|e| e == t)
-                    .map(EventKind)
-                    .ok_or(format!("{at}.then: the interpreter has no event `{t}`"))
-            })
+            .map(|t| event(n, &format!("{at}.then"), t))
             .transpose()?;
         let actor_names: Vec<&String> = s.actors.keys().collect();
+        let code = Code::read(model, n.assets, &map, &at, &s.code)?;
+        let labels: Vec<(&str, usize)> = s
+            .steps
+            .iter()
+            .enumerate()
+            .filter_map(|(i, st)| st.label.as_deref().map(|l| (l, i)))
+            .collect();
+        let cx = Cx {
+            n,
+            map: &map,
+            code: &code,
+            actors: &actor_names,
+        };
         let mut actors = Vec::new();
         for (aname, a) in &s.actors {
             let aat = format!("{at}.actors.{aname}");
-            let ei = model
-                .entities
-                .keys()
-                .position(|k| *k == a.entity)
-                .ok_or(format!("{aat}.entity: there's no entity `{}`", a.entity))?;
+            let ei = entity(&format!("{aat}.entity"), &a.entity)?;
+            if let Some(b) = &a.bind {
+                actors.push(Actor::Bound {
+                    kind: ei,
+                    filter: b
+                        .filter
+                        .as_ref()
+                        .map(|w| cx.filter(&format!("{aat}.bind.where"), w))
+                        .transpose()?,
+                    nth: b
+                        .nth
+                        .as_ref()
+                        .map(|v| cx.value(&format!("{aat}.bind.nth"), v))
+                        .transpose()?,
+                    make: b.make,
+                });
+                continue;
+            }
+            if when.is_none() {
+                return Err(format!(
+                    "{aat}: a callable scene's actors are bound (`bind`)"
+                ));
+            }
             let mut kind = if a.free {
                 kinds[ei].clone()
             } else {
@@ -183,56 +223,155 @@ pub(super) fn compile(
             };
             kind.no_slot = true;
             kind.extra_slots = 0;
-            actors.push(kinds.len());
+            actors.push(Actor::Own {
+                kind: kinds.len(),
+                count: a.count.map_or(1, |c| c as usize),
+                lazy: a.lazy,
+            });
             kinds.push(kind);
         }
-        let code = Code::read(model, n.assets, &map, &at, &s.code)?;
-        let cx = Cx {
-            n,
-            map: &map,
-            code: &code,
-            actors: &actor_names,
-        };
         let mut steps = Vec::new();
         for (i, st) in s.steps.iter().enumerate() {
             let sat = format!("{at}.steps[{i}]");
-            steps.push(match (&st.set, &st.wait) {
-                (Some(set), None) => Step::Set(cx.set(&format!("{sat}.set"), set)?),
-                (None, Some(w)) => {
-                    let wat = format!("{sat}.wait");
-                    Step::Wait(Wait {
-                        frames: w
-                            .frames
-                            .as_ref()
-                            .map(|v| cx.value(&format!("{wat}.frames"), v))
-                            .transpose()?,
-                        until: w
-                            .until
-                            .as_ref()
-                            .map(|t| cx.test(&format!("{wat}.until"), t))
-                            .transpose()?,
-                        each: w
-                            .each
-                            .iter()
-                            .enumerate()
-                            .map(|(j, e)| cx.set(&format!("{wat}.each[{j}]"), e))
-                            .collect::<Result<_, _>>()?,
-                        same_frame: w.same_frame,
-                    })
+            let when = st
+                .when
+                .as_ref()
+                .map(|t| cx.test(&format!("{sat}.when"), t))
+                .transpose()?;
+            let kinds_given = [
+                st.set.is_some(),
+                st.wait.is_some(),
+                st.goto.is_some(),
+                st.emit.is_some(),
+                st.make.is_some(),
+                st.clear.is_some(),
+                st.call.is_some(),
+            ];
+            if kinds_given.iter().filter(|k| **k).count() != 1 {
+                return Err(format!(
+                    "{sat}: a step is one of `set`, `wait`, `goto`, `emit`, `make`, `clear` and `call`"
+                ));
+            }
+            let does = if let Some(set) = &st.set {
+                Does::Set(cx.set(&format!("{sat}.set"), set)?)
+            } else if let Some(w) = &st.wait {
+                let wat = format!("{sat}.wait");
+                if w.frames.is_none() && w.until.is_none() {
+                    return Err(format!("{wat}: a wait has `frames`, `until` or both"));
                 }
-                _ => return Err(format!("{sat}: a step is a `set` or a `wait`, one of them")),
-            });
+                Does::Wait(Wait {
+                    frames: w
+                        .frames
+                        .as_ref()
+                        .map(|v| cx.value(&format!("{wat}.frames"), v))
+                        .transpose()?,
+                    until: w
+                        .until
+                        .as_ref()
+                        .map(|t| cx.test(&format!("{wat}.until"), t))
+                        .transpose()?,
+                    each: w
+                        .each
+                        .iter()
+                        .enumerate()
+                        .map(|(j, e)| cx.set(&format!("{wat}.each[{j}]"), e))
+                        .collect::<Result<_, _>>()?,
+                    same_frame: w.same_frame,
+                })
+            } else if let Some(g) = &st.goto {
+                let to = labels
+                    .iter()
+                    .find(|l| l.0 == g.to)
+                    .map(|l| l.1)
+                    .ok_or(format!(
+                        "{sat}.goto.to: the scene has no step labelled `{}`",
+                        g.to
+                    ))?;
+                Does::Goto {
+                    to,
+                    when: g
+                        .when
+                        .as_ref()
+                        .map(|t| cx.test(&format!("{sat}.goto.when"), t))
+                        .transpose()?,
+                }
+            } else if let Some(e) = &st.emit {
+                Does::Emit(event(n, &format!("{sat}.emit"), e)?)
+            } else if let Some(a) = &st.make {
+                let ai = cx.actor(&format!("{sat}.make"), a)?;
+                if !matches!(actors.get(ai), Some(Actor::Own { lazy: true, .. })) {
+                    return Err(format!("{sat}.make: `{a}` isn't a `lazy` actor"));
+                }
+                Does::Make(ai)
+            } else if let Some(c) = &st.clear {
+                let kind = match (&c.entity, &c.actor) {
+                    (Some(e), None) => entity(&format!("{sat}.clear.entity"), e)?,
+                    (None, Some(a)) => match actors.get(cx.actor(&format!("{sat}.clear"), a)?) {
+                        Some(Actor::Own { kind, .. }) => *kind,
+                        _ => {
+                            return Err(format!(
+                                "{sat}.clear.actor: `{a}` is bound: clear its `entity`"
+                            ));
+                        }
+                    },
+                    _ => {
+                        return Err(format!(
+                            "{sat}.clear: a clear names an `entity` or one of the scene's own actors (`actor`)"
+                        ));
+                    }
+                };
+                Does::Clear {
+                    kind,
+                    filter: c
+                        .filter
+                        .as_ref()
+                        .map(|w| cx.filter(&format!("{sat}.clear.where"), w))
+                        .transpose()?,
+                }
+            } else {
+                let c = st.call.as_ref().expect("one of the seven");
+                let cat = format!("{sat}.call");
+                let callable = |at: &str, name: &str| {
+                    scene_names
+                        .iter()
+                        .position(|k| *k == name)
+                        .filter(|i| model.scenes[scene_names[*i]].while_state.is_none())
+                        .ok_or(format!("{at}: there's no callable scene `{name}`"))
+                };
+                Does::Call(match (&c.scene, &c.by) {
+                    (Some(sc), None) => Call::Scene(callable(&format!("{cat}.scene"), sc)?),
+                    (None, Some(v)) => {
+                        let mut cases = Vec::new();
+                        for (k, sc) in &c.cases {
+                            let at = format!("{cat}.cases");
+                            let k = ms::case_number(k)
+                                .ok_or(format!("{at}: `{k}` isn't an address or a number"))?;
+                            cases.push((k, callable(&at, sc)?));
+                        }
+                        Call::By(cx.value(&format!("{cat}.by"), v)?, cases)
+                    }
+                    _ => return Err(format!("{cat}: a call has `scene`, or `by` with `cases`")),
+                })
+            };
+            steps.push(Step { when, does });
         }
         out.push(Scene {
             name: name.clone(),
-            machine,
-            state,
+            when,
             then,
             actors,
             steps,
         });
     }
     Ok(out)
+}
+
+fn event(n: &Names<'_>, at: &str, name: &str) -> Result<EventKind, String> {
+    n.events
+        .iter()
+        .position(|e| e == name)
+        .map(EventKind)
+        .ok_or(format!("{at}: the interpreter has no event `{name}`"))
 }
 
 /// What a scene's steps resolve against.
@@ -253,49 +392,100 @@ impl Cx<'_> {
 
     fn field(at: &str, name: &str) -> Result<Field, String> {
         Field::from_name(name).ok_or(format!(
-            "{at}.field: `{name}` isn't a field a scene writes: one of {}",
+            "{at}.field: `{name}` isn't a field a scene writes: one of {}, or a word's byte (word0.b0)",
             ms::FIELDS.join(", ")
         ))
     }
 
-    fn set(&self, at: &str, s: &ms::Set) -> Result<Set, String> {
-        let (value, add) = match (&s.from, &s.add) {
-            (Some(v), None) => (self.value(&format!("{at}.from"), v)?, false),
-            (None, Some(v)) => (self.value(&format!("{at}.add"), v)?, true),
-            _ => return Err(format!("{at}: a set has `from` or `add`, one of them")),
-        };
-        Ok(Set {
-            actor: self.actor(at, &s.actor)?,
-            field: Self::field(at, &s.field)?,
-            value,
-            add,
+    fn who(
+        &self,
+        at: &str,
+        actor: &str,
+        index: Option<&ms::Value>,
+        all: bool,
+    ) -> Result<Who, String> {
+        Ok(Who {
+            actor: self.actor(at, actor)?,
+            index: index
+                .map(|v| self.value(&format!("{at}.index"), v).map(Box::new))
+                .transpose()?,
+            all,
         })
+    }
+
+    fn filter(&self, at: &str, w: &ms::Where) -> Result<(Field, Value), String> {
+        Ok((
+            Self::field(at, &w.field)?,
+            self.value(&format!("{at}.equals"), &w.equals)?,
+        ))
+    }
+
+    fn set(&self, at: &str, s: &ms::Set) -> Result<Set, String> {
+        let (key, v) = s.op().ok_or(format!(
+            "{at}: a set has one of `from`, `add`, `sub`, `xor`, `and` and `or`"
+        ))?;
+        let op = match key {
+            "from" => Op::Put,
+            "add" => Op::Add,
+            "sub" => Op::Sub,
+            "xor" => Op::Xor,
+            "and" => Op::And,
+            _ => Op::Or,
+        };
+        let value = self.value(&format!("{at}.{key}"), v)?;
+        let to = match (&s.actor, &s.field, &s.counter) {
+            (Some(a), Some(f), None) => Target::Field(
+                self.who(at, a, s.index.as_ref(), s.all)?,
+                Self::field(at, f)?,
+            ),
+            (None, None, Some(c)) => match &s.index {
+                None => Target::Counter(self.counter(at, c)?),
+                Some(i) => {
+                    Target::CounterAt(self.family(at, c)?, self.value(&format!("{at}.index"), i)?)
+                }
+            },
+            _ => {
+                return Err(format!(
+                    "{at}: a set writes an actor's field (`actor` and `field`) or a `counter`"
+                ));
+            }
+        };
+        Ok(Set { to, op, value })
     }
 
     fn test(&self, at: &str, t: &ms::Test) -> Result<Test, String> {
         let on = match (&t.actor, &t.field, &t.counter) {
-            (Some(a), Some(f), None) => Value::Actor(self.actor(at, a)?, Self::field(at, f)?),
-            (None, None, Some(c)) => Value::Counter(self.counter(at, c)?),
+            (Some(a), Some(f), None) => Value::Actor(
+                self.who(at, a, t.index.as_ref(), false)?,
+                Self::field(at, f)?,
+            ),
+            (None, None, Some(c)) => match &t.index {
+                None => Value::Counter(self.counter(at, c)?),
+                Some(i) => Value::CounterAt(
+                    self.family(at, c)?,
+                    Box::new(self.value(&format!("{at}.index"), i)?),
+                ),
+            },
             _ => {
                 return Err(format!(
                     "{at}: a test reads an actor's field (`actor` and `field`) or a `counter`"
                 ));
             }
         };
-        let (cmp, v) = match (&t.at_least, &t.below, &t.equals) {
-            (Some(v), None, None) => (Cmp::AtLeast, ("at_least", v)),
-            (None, Some(v), None) => (Cmp::Below, ("below", v)),
-            (None, None, Some(v)) => (Cmp::Equals, ("equals", v)),
-            _ => {
-                return Err(format!(
-                    "{at}: a test has one of `at_least`, `below` and `equals`"
-                ));
-            }
+        let (key, v) = t.cmp().ok_or(format!(
+            "{at}: a test has one of `at_least`, `below`, `equals` and `not_equals`"
+        ))?;
+        let cmp = match key {
+            "at_least" => Cmp::AtLeast,
+            "below" => Cmp::Below,
+            "equals" => Cmp::Equals,
+            _ => Cmp::NotEquals,
         };
         Ok(Test {
             on,
             cmp,
-            value: self.value(&format!("{at}.{}", v.0), v.1)?,
+            value: self.value(&format!("{at}.{key}"), v)?,
+            bits: t.bits,
         })
     }
 
@@ -308,16 +498,65 @@ impl Cx<'_> {
             .ok_or(format!("{at}.counter: there's no counter `{name}`"))
     }
 
+    /// The counters of a family (`row_{}`), in the index's order.
+    fn family(&self, at: &str, name: &str) -> Result<Vec<usize>, String> {
+        let names = ms::counters(self.n.model, name);
+        if names.is_empty() || !name.contains("{}") {
+            return Err(format!(
+                "{at}.counter: `{name}` isn't a family of counters (`{{}}` in the name, from 0)"
+            ));
+        }
+        names.into_iter().map(|c| self.counter(at, c)).collect()
+    }
+
     fn value(&self, at: &str, v: &ms::Value) -> Result<Value, String> {
+        let base = self.base(at, v)?;
+        if !v.signed
+            && v.times.is_none()
+            && v.plus.is_empty()
+            && v.minus.is_empty()
+            && v.and.is_none()
+        {
+            return Ok(base);
+        }
+        let list = |key: &str, vs: &[ms::Value]| {
+            vs.iter()
+                .enumerate()
+                .map(|(j, x)| self.value(&format!("{at}.{key}[{j}]"), x))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        Ok(Value::Calc(Box::new(Calc {
+            base,
+            signed: v.signed,
+            times: v
+                .times
+                .as_ref()
+                .map(|x| self.value(&format!("{at}.times"), x))
+                .transpose()?,
+            plus: list("plus", &v.plus)?,
+            minus: list("minus", &v.minus)?,
+            and: v
+                .and
+                .as_ref()
+                .map(|x| self.value(&format!("{at}.and"), x))
+                .transpose()?,
+        })))
+    }
+
+    fn base(&self, at: &str, v: &ms::Value) -> Result<Value, String> {
         if let Some(a) = &v.imm {
             let addr = address(&format!("{at}.imm"), a)?;
-            return self
-                .code
-                .at(addr)
-                .map(|b| Value::Const(i64::from(b)))
-                .ok_or(format!(
-                    "{at}.imm: {a} is in no span of the scene's `code` slots"
-                ));
+            let byte = |addr: u32| {
+                self.code.at(addr).map(i64::from).ok_or(format!(
+                    "{at}.imm: ${addr:04X} is in no span of the scene's `code` slots"
+                ))
+            };
+            let lo = byte(addr)?;
+            return Ok(Value::Const(if v.word {
+                lo | (byte(addr + 1)? << 8)
+            } else {
+                lo
+            }));
         }
         if let Some(t) = &v.table {
             let column = super::table_column(
@@ -343,10 +582,19 @@ impl Cx<'_> {
                 .field
                 .as_deref()
                 .ok_or(format!("{at}: an actor's value names its `field`"))?;
-            return Ok(Value::Actor(self.actor(at, a)?, Self::field(at, f)?));
+            return Ok(Value::Actor(
+                self.who(at, a, v.index.as_deref(), false)?,
+                Self::field(at, f)?,
+            ));
         }
         if let Some(c) = &v.counter {
-            return Ok(Value::Counter(self.counter(at, c)?));
+            return Ok(match &v.index {
+                None => Value::Counter(self.counter(at, c)?),
+                Some(i) => Value::CounterAt(
+                    self.family(at, c)?,
+                    Box::new(self.value(&format!("{at}.index"), i)?),
+                ),
+            });
         }
         v.value.map(Value::Const).ok_or(format!(
             "{at}: a value is one of `imm`, `table`, `actor` with `field`, `counter` and `value`"
@@ -582,7 +830,15 @@ column = [{ name = "y", region = "prg", offset = 0x5000 }]
         let s = &spec.scenes[0];
         // Each actor has a kind of its own after the entities', which no
         // other system moves.
-        assert_eq!(s.actors, vec![2, 3]);
+        let own: Vec<usize> = s
+            .actors
+            .iter()
+            .filter_map(|a| match a {
+                gp_sim::scenes::Actor::Own { kind, .. } => Some(*kind),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(own, vec![2, 3]);
         assert_eq!(spec.kinds[2].name, "cat");
         assert_eq!(spec.kinds[2].role, Role::Other);
         assert!(spec.kinds[2].run.is_none() && spec.kinds[2].no_slot);
@@ -645,5 +901,447 @@ column = [{ name = "y", region = "prg", offset = 0x5000 }]
         let m = gp_model::Model::parse(&MODEL[..i]).unwrap();
         let e = crate::compile::compile(&m, &lifted()).unwrap_err();
         assert!(e.contains("`scenes`"), "{e}");
+    }
+
+    /// The made-up game with other scenes in the demo's place: counters
+    /// `c`, `d`, `k`, `n` and the family `row_0` to `row_2`, and a pigeon
+    /// the level places at 10, 20.
+    fn game(rules: &str, scenes: &str) -> gp_sim::Spec {
+        let i = MODEL.find("[rules.game]").unwrap();
+        let text = format!(
+            "{}\n[[levels.one.spawn]]\nentity = \"pigeon\"\nx = 10\ny = 20\n\n[counters.c]\n[counters.d]\n[counters.k]\n[counters.n]\n[counters.row_0]\n[counters.row_1]\n[counters.row_2]\n\n[rules.game]\ninitial = \"demo\"\n\n[[rules.game.states.demo.transition]]\non = \"demo.over\"\nto = \"over\"\n{rules}\n[rules.game.states.over]\n\n{scenes}",
+            &MODEL[..i]
+        );
+        let m = gp_model::Model::parse(&text).unwrap();
+        let bad: Vec<String> = gp_model::scene::check(&m)
+            .into_iter()
+            .map(|(at, why)| format!("{at}: {why}"))
+            .collect();
+        assert!(bad.is_empty(), "{bad:?}");
+        crate::compile::compile(&m, &lifted()).unwrap()
+    }
+
+    const HEAD: &str =
+        "[scenes.demo]\nroutine = \"$C400\"\nwhile = \"game.demo\"\ncode = [\"code_c400\"]\n";
+    const CAT: &str = "[scenes.demo.actors.cat]\nentity = \"cat\"\n";
+
+    fn counter(spec: &gp_sim::Spec, w: &World, name: &str) -> i64 {
+        let i = spec.counters.iter().position(|c| c.name == name).unwrap();
+        w.counters[i]
+    }
+
+    fn kind_named(spec: &gp_sim::Spec, name: &str, nth: usize) -> usize {
+        (0..spec.kinds.len())
+            .filter(|k| spec.kinds[*k].name == name)
+            .nth(nth)
+            .unwrap()
+    }
+
+    fn alive(w: &World, kind: usize) -> Vec<usize> {
+        (0..w.bodies.len())
+            .filter(|i| w.bodies[*i].kind == kind && w.bodies[*i].alive)
+            .collect()
+    }
+
+    #[test]
+    fn scene_byte_field_keeps_other_bytes() {
+        let spec = game(
+            "",
+            &format!(
+                "{HEAD}{CAT}
+[[scenes.demo.steps]]
+pc = \"$C400\"
+set = {{ actor = \"cat\", field = \"word2\", from = {{ value = 0xAABBCCDD }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C402\"
+set = {{ actor = \"cat\", field = \"word2.b1\", from = {{ value = 0x11 }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C404\"
+set = {{ actor = \"cat\", field = \"word3\", from = {{ actor = \"cat\", field = \"word2.b3\" }} }}
+"
+            ),
+        );
+        let mut w = World::power_on(&spec);
+        step(&spec, &mut w, 0);
+        let cat = alive(&w, kind_named(&spec, "cat", 1))[0];
+        assert_eq!(w.bodies[cat].ext[2], 0xAABB_11DD);
+        assert_eq!(w.bodies[cat].ext[3], 0xAA);
+        assert!(gp_sim::scenes::Field::from_name("word2.b8").is_none());
+        assert!(gp_sim::scenes::Field::from_name("word4.b0").is_none());
+    }
+
+    #[test]
+    fn scene_ops_xor_and_signed() {
+        let spec = game(
+            "",
+            &format!(
+                "{HEAD}{CAT}
+[[scenes.demo.steps]]
+pc = \"$C400\"
+set = {{ actor = \"cat\", field = \"x\", from = {{ value = 10 }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C402\"
+set = {{ actor = \"cat\", field = \"x\", add = {{ value = 0xFB, signed = true }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C404\"
+set = {{ actor = \"cat\", field = \"y\", from = {{ imm = \"$C426\", word = true }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C406\"
+set = {{ actor = \"cat\", field = \"word0\", from = {{ value = 3, times = {{ value = 4 }}, plus = [{{ value = 5 }}], minus = [{{ value = 1 }}], and = {{ value = 0xFF }} }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C408\"
+wait = {{ frames = {{ value = 100 }}, each = [{{ counter = \"c\", xor = {{ value = 4 }} }}] }}
+"
+            ),
+        );
+        let mut w = World::power_on(&spec);
+        let mut flags = Vec::new();
+        for _ in 0..4 {
+            step(&spec, &mut w, 0);
+            flags.push(counter(&spec, &w, "c"));
+        }
+        assert_eq!(flags, vec![4, 0, 4, 0]);
+        let cat = &w.bodies[alive(&w, kind_named(&spec, "cat", 1))[0]];
+        assert_eq!(cat.x.floor(), 5);
+        // $C426 holds 0 and $C427 holds 20: a word read low byte first.
+        assert_eq!(cat.y.floor(), 20 << 8);
+        assert_eq!(cat.ext[0], 16);
+    }
+
+    #[test]
+    fn scene_goto_loops_and_when_skips() {
+        let spec = game(
+            "",
+            &format!(
+                "{HEAD}then = \"demo.over\"
+
+[[scenes.demo.steps]]
+pc = \"$C400\"
+label = \"top\"
+set = {{ counter = \"n\", add = {{ value = 1 }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C402\"
+when = {{ counter = \"k\", below = {{ value = 2 }} }}
+wait = {{ frames = {{ value = 1 }}, same_frame = true }}
+
+[[scenes.demo.steps]]
+pc = \"$C404\"
+set = {{ counter = \"k\", add = {{ value = 1 }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C406\"
+goto = {{ to = \"top\", when = {{ counter = \"k\", not_equals = {{ value = 4 }} }} }}
+"
+            ),
+        );
+        let over = spec.events.iter().position(|e| e == "demo.over").unwrap();
+        let mut w = World::power_on(&spec);
+        let mut writes = Vec::new();
+        let mut fired = Vec::new();
+        for frame in 1..=4 {
+            if step(&spec, &mut w, 0).iter().any(|e| e.kind.0 == over) {
+                fired.push(frame);
+            }
+            writes.push(counter(&spec, &w, "n"));
+        }
+        // Two passes wait a frame each; the last two take none.
+        assert_eq!(writes, vec![1, 2, 4, 4]);
+        assert_eq!(fired, vec![3]);
+    }
+
+    #[test]
+    fn scene_sets_counter_and_emits() {
+        let spec = game(
+            "",
+            &format!(
+                "{HEAD}
+[[scenes.demo.steps]]
+pc = \"$C400\"
+set = {{ counter = \"c\", from = {{ value = 7 }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C402\"
+set = {{ counter = \"row_{{}}\", index = {{ value = 2 }}, from = {{ counter = \"c\", plus = [{{ value = 2 }}] }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C404\"
+set = {{ counter = \"d\", from = {{ counter = \"row_{{}}\", index = {{ value = 2 }} }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C406\"
+emit = \"demo.over\"
+"
+            ),
+        );
+        let mut w = World::power_on(&spec);
+        step(&spec, &mut w, 0);
+        assert_eq!(counter(&spec, &w, "c"), 7);
+        assert_eq!(counter(&spec, &w, "row_2"), 9);
+        assert_eq!(counter(&spec, &w, "row_1"), 0);
+        assert_eq!(counter(&spec, &w, "d"), 9);
+        // The rule moved on the event that frame.
+        assert_eq!(w.machines[0].state, 1);
+    }
+
+    #[test]
+    fn scene_bind_moves_existing_body() {
+        let spec = game(
+            "",
+            &format!(
+                "{HEAD}then = \"demo.over\"
+
+[scenes.demo.actors.bird]
+entity = \"pigeon\"
+bind = {{ where = {{ field = \"y\", equals = {{ value = 20 }} }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C400\"
+wait = {{ frames = {{ value = 1 }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C402\"
+set = {{ actor = \"bird\", field = \"x\", from = {{ value = 40 }} }}
+"
+            ),
+        );
+        let pigeon = kind_named(&spec, "pigeon", 0);
+        let mut w = World::power_on(&spec);
+        step(&spec, &mut w, 0);
+        let id = alive(&w, pigeon)[0];
+        assert_eq!(w.bodies[id].x.floor(), 10);
+        // The wait ends on the second frame and the write is on the third.
+        step(&spec, &mut w, 0);
+        step(&spec, &mut w, 0);
+        assert_eq!(w.bodies[id].x.floor(), 40);
+        assert_eq!(w.machines[0].state, 1);
+        // The state left, the body stays: the scene never made it.
+        step(&spec, &mut w, 0);
+        assert_eq!(alive(&w, pigeon), vec![id]);
+        assert_eq!(w.bodies[id].x.floor(), 40);
+    }
+
+    #[test]
+    fn scene_actor_group_index_from() {
+        let spec = game(
+            "",
+            &format!(
+                "{HEAD}
+[scenes.demo.actors.cats]
+entity = \"cat\"
+count = 3
+
+[[scenes.demo.steps]]
+pc = \"$C400\"
+label = \"top\"
+set = {{ actor = \"cats\", index = {{ counter = \"k\" }}, field = \"y\", from = {{ value = 10, plus = [{{ counter = \"k\" }}, {{ counter = \"k\" }}] }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C402\"
+set = {{ counter = \"k\", add = {{ value = 1 }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C404\"
+goto = {{ to = \"top\", when = {{ counter = \"k\", below = {{ value = 3 }} }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C406\"
+set = {{ actor = \"cats\", all = true, field = \"x\", from = {{ actor = \"cats\", index = {{ value = 2 }}, field = \"y\" }} }}
+"
+            ),
+        );
+        let mut w = World::power_on(&spec);
+        step(&spec, &mut w, 0);
+        let cats = alive(&w, kind_named(&spec, "cat", 1));
+        let ys: Vec<i64> = cats.iter().map(|i| w.bodies[*i].y.floor()).collect();
+        let xs: Vec<i64> = cats.iter().map(|i| w.bodies[*i].x.floor()).collect();
+        assert_eq!(ys, vec![10, 12, 14]);
+        assert_eq!(xs, vec![14, 14, 14]);
+    }
+
+    #[test]
+    fn scene_make_wait_clear() {
+        let spec = game(
+            "",
+            &format!(
+                "{HEAD}
+[scenes.demo.actors.drops]
+entity = \"pigeon\"
+lazy = true
+
+[[scenes.demo.steps]]
+pc = \"$C400\"
+make = \"drops\"
+
+[[scenes.demo.steps]]
+pc = \"$C402\"
+set = {{ actor = \"drops\", field = \"x\", from = {{ value = 5 }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C404\"
+make = \"drops\"
+
+[[scenes.demo.steps]]
+pc = \"$C406\"
+set = {{ actor = \"drops\", field = \"x\", from = {{ value = 6 }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C408\"
+wait = {{ frames = {{ value = 3 }}, same_frame = true }}
+
+[[scenes.demo.steps]]
+pc = \"$C40A\"
+clear = {{ actor = \"drops\", where = {{ field = \"x\", equals = {{ value = 5 }} }} }}
+"
+            ),
+        );
+        let drops = kind_named(&spec, "pigeon", 1);
+        let mut w = World::power_on(&spec);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            step(&spec, &mut w, 0);
+            let xs: Vec<i64> = alive(&w, drops)
+                .iter()
+                .map(|i| w.bodies[*i].x.floor())
+                .collect();
+            seen.push(xs);
+        }
+        // Made in order at the world's end, alive for the wait's three
+        // frames, and the one the clear names gone on the fourth.
+        assert_eq!(seen, vec![vec![5, 6], vec![5, 6], vec![5, 6], vec![6]]);
+        let ids = alive(&w, drops);
+        assert!(ids[0] > alive(&w, kind_named(&spec, "pigeon", 0))[0]);
+    }
+
+    const SUB: &str = "
+[scenes.sub]
+routine = \"$C480\"
+
+[scenes.sub.actors.bird]
+entity = \"pigeon\"
+bind = {}
+
+[[scenes.sub.steps]]
+pc = \"$C480\"
+wait = { frames = { value = 2 } }
+
+[[scenes.sub.steps]]
+pc = \"$C482\"
+set = { actor = \"bird\", field = \"x\", from = { value = 77 } }
+
+[scenes.setc]
+routine = \"$C4A0\"
+
+[[scenes.setc.steps]]
+pc = \"$C4A0\"
+set = { counter = \"d\", from = { value = 5 } }
+";
+
+    #[test]
+    fn scene_call_returns_after_callee_waits() {
+        let spec = game(
+            "",
+            &format!(
+                "{HEAD}
+[[scenes.demo.steps]]
+pc = \"$C400\"
+set = {{ counter = \"c\", from = {{ value = 1 }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C402\"
+call = {{ by = {{ counter = \"c\" }}, cases = {{ \"$0001\" = \"sub\", \"2\" = \"setc\" }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C404\"
+set = {{ counter = \"c\", from = {{ value = 2 }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C406\"
+call = {{ scene = \"setc\" }}
+{SUB}"
+            ),
+        );
+        let pigeon = kind_named(&spec, "pigeon", 0);
+        let mut w = World::power_on(&spec);
+        let mut cs = Vec::new();
+        for frame in 1..=4 {
+            step(&spec, &mut w, 0);
+            cs.push(counter(&spec, &w, "c"));
+            if frame == 2 {
+                // Inside the call, the canonical state holds it and reads
+                // back.
+                let demo = spec.scenes.iter().position(|s| s.name == "demo").unwrap();
+                assert_eq!(w.scenes[demo].calls.len(), 1);
+                let again = World::from_canonical(&spec, &w.canonical()).unwrap();
+                assert_eq!(again.scenes, w.scenes);
+            }
+        }
+        // The callee waits two frames and ends its wait on the third; the
+        // caller goes on the frame after, on the callee's last step.
+        assert_eq!(cs, vec![1, 1, 1, 2]);
+        assert_eq!(w.bodies[alive(&w, pigeon)[0]].x.floor(), 77);
+        assert_eq!(counter(&spec, &w, "d"), 5);
+    }
+
+    #[test]
+    fn rule_action_runs_a_scene_at_once() {
+        let spec = game(
+            "\n[[rules.game.states.demo.transition]]\nafter = 2\nto = \"over\"\ndo = [\"run:setc\"]\n",
+            &format!(
+                "{HEAD}
+[[scenes.demo.steps]]
+pc = \"$C400\"
+wait = {{ frames = {{ value = 50 }} }}
+{SUB}"
+            ),
+        );
+        let mut w = World::power_on(&spec);
+        let mut ds = Vec::new();
+        for _ in 0..3 {
+            step(&spec, &mut w, 0);
+            ds.push(counter(&spec, &w, "d"));
+        }
+        assert_eq!(ds, vec![0, 5, 5]);
+    }
+
+    #[test]
+    fn scene_wait_either_ends_first() {
+        let spec = game(
+            "",
+            &format!(
+                "{HEAD}
+[[scenes.demo.steps]]
+pc = \"$C400\"
+wait = {{ frames = {{ value = 10 }}, until = {{ counter = \"c\", at_least = {{ value = 1 }} }}, each = [{{ counter = \"c\", add = {{ value = 1 }} }}] }}
+
+[[scenes.demo.steps]]
+pc = \"$C402\"
+set = {{ counter = \"d\", from = {{ value = 1 }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C404\"
+wait = {{ frames = {{ value = 2 }}, until = {{ counter = \"c\", at_least = {{ value = 100 }} }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C406\"
+set = {{ counter = \"k\", from = {{ value = 1 }} }}
+"
+            ),
+        );
+        let mut w = World::power_on(&spec);
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            step(&spec, &mut w, 0);
+            seen.push((counter(&spec, &w, "d"), counter(&spec, &w, "k")));
+        }
+        // The test ends the first wait on frame 2, long before its ten
+        // frames; the frames end the second, whose test never holds.
+        assert_eq!(seen, vec![(0, 0), (0, 0), (1, 0), (1, 0), (1, 0), (1, 1)]);
     }
 }

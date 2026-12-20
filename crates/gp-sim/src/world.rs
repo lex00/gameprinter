@@ -233,6 +233,10 @@ pub struct World {
     /// Feature `scene`: each scene's place, in [`Spec::scenes`]' order;
     /// empty for a spec with none ([`crate::scenes`]).
     pub scenes: Vec<crate::scenes::SceneRun>,
+    /// The kinds an action or a state left out of the next frame's
+    /// picture this frame: their bodies' `gone_next` bits are cleared as
+    /// the next frame begins.
+    pub gone_next: Vec<u32>,
     /// The spec's profile, from [`Spec::profile`]: not in the canonical
     /// state, which is the same in every profile, but in the hash.
     pub profile: Option<String>,
@@ -630,6 +634,15 @@ impl World {
             out.push(s.phase);
             out.extend_from_slice(&s.step.to_le_bytes());
             out.extend_from_slice(&s.wait.to_le_bytes());
+            out.extend_from_slice(&(s.calls.len() as u32).to_le_bytes());
+            for (scene, back) in &s.calls {
+                out.extend_from_slice(&scene.to_le_bytes());
+                out.extend_from_slice(&back.to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&(self.gone_next.len() as u32).to_le_bytes());
+        for k in &self.gone_next {
+            out.extend_from_slice(&k.to_le_bytes());
         }
         out
     }
@@ -885,7 +898,7 @@ impl World {
             }
             w.bumps.push((a, b));
         }
-        let n = r.count(9)?;
+        let n = r.count(13)?;
         if n != 0 && n != spec.scenes.len() {
             return Err(format!(
                 "{n} scenes in the model state; the model has {}",
@@ -893,11 +906,34 @@ impl World {
             ));
         }
         for _ in 0..n {
+            let (phase, step, wait) = (r.u8()?, r.u32()?, r.u32()?);
+            let mut calls = Vec::new();
+            for _ in 0..r.count(8)? {
+                let (scene, back) = (r.u32()?, r.u32()?);
+                if scene as usize >= spec.scenes.len() {
+                    return Err(format!(
+                        "a call into scene {scene} in the model state; the model has {}",
+                        spec.scenes.len()
+                    ));
+                }
+                calls.push((scene, back));
+            }
             w.scenes.push(crate::scenes::SceneRun {
-                phase: r.u8()?,
-                step: r.u32()?,
-                wait: r.u32()?,
+                phase,
+                step,
+                wait,
+                calls,
             });
+        }
+        for _ in 0..r.count(4)? {
+            let k = r.u32()?;
+            if k as usize >= spec.kinds.len() {
+                return Err(format!(
+                    "kind {k} gone next in the model state; the model has {}",
+                    spec.kinds.len()
+                ));
+            }
+            w.gone_next.push(k);
         }
         if r.at != bytes.len() {
             return Err(format!(
