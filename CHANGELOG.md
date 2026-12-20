@@ -2,6 +2,22 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.28
+
+Model text for what a port's hooks place, script and draw.
+
+Scenes. A step writes a counter or one byte of a word, with `sub`, `xor`, `and` and `or`. A step is passed over by `when` and a `goto` jumps to a label. An actor is several bodies, a body made by a step, or a body the level already has. A scene with no `while` is callable: by a `call` step, a rule's `run:` action or a hook. A wait with frames and a test ends on the first.
+
+Rules and counters. The actions `set-all:`, `copy:` and `gone-next:`, and a state's `hides_next`. A transition's `after_from` reads its frames from the ROM's code, a table or a counter. A counter's `of_state` and `time_of` follow a game machine.
+
+A start in the middle of a scene. The state mapping's `[[scenes]]` gives the bytes of the address a wait goes on from and of the frames left. The start loads the scene's step, wait and calls.
+
+Board pictures. A board sprite's `clips` take pictures in turn by the body's clock or its place's. An extra sprite takes `when`, `hidden_states`, `y`, `offset_facing_left`, `nudge`, `repeat`, `anchor` and a block of `present.board.entry_pools`. `present.board.groups` draws objects that are no body. `present.board.screen_by` picks the screen by a counter. A colour cycle with `when` is played, and a mapping loads its step and wait by `present.cycles[i]`.
+
+The state. The model's state gained the scenes' calls and the board's clocks, blocks and cycle steps, so its version changed. A state saved by an older gp is refused.
+
+The web parity check also plays a made-up model that uses the scene, rule and counter features.
+
 ## gp 0.1.27
 
 `gp theme migrate` moves a theme's structured records to format v1.
