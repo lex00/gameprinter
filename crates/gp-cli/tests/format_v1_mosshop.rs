@@ -66,6 +66,11 @@ fn copy_dir(from: &Path, to: &Path) {
 
 /// The look check's lines that say what is still to draw.
 fn to_draw(home: &Path, theme: &Path) -> Vec<String> {
+    said(home, theme, "still to draw")
+}
+
+/// The look check's lines that hold `what`.
+fn said(home: &Path, theme: &Path, what: &str) -> Vec<String> {
     let o = gp(
         home,
         &[
@@ -82,15 +87,15 @@ fn to_draw(home: &Path, theme: &Path) -> Vec<String> {
     let v: serde_json::Value = serde_json::from_str(&text)
         .unwrap_or_else(|e| panic!("{e}: {text}{}", String::from_utf8_lossy(&o.stderr)));
     let mut out = Vec::new();
-    fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
+    fn walk(v: &serde_json::Value, what: &str, out: &mut Vec<String>) {
         match v {
-            serde_json::Value::String(s) if s.contains("still to draw") => out.push(s.clone()),
-            serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
-            serde_json::Value::Object(o) => o.values().for_each(|x| walk(x, out)),
+            serde_json::Value::String(s) if s.contains(what) => out.push(s.clone()),
+            serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, what, out)),
+            serde_json::Value::Object(o) => o.values().for_each(|x| walk(x, what, out)),
             _ => {}
         }
     }
-    walk(&v, &mut out);
+    walk(&v, what, &mut out);
     out
 }
 
@@ -215,6 +220,16 @@ fn moss_hop_s_actors_play_on_its_data_layer_and_build_on_a_second_unchanged() {
     assert!(
         !after.iter().any(|l| l.contains("(entity.")),
         "still to draw after the build: {after:?}"
+    );
+    // The room in pieces draws the screen in place of the board's own,
+    // and the check counts its pieces (GitHub issue 305).
+    let counted = said(&home, &theme, "drawn by place");
+    assert!(
+        counted
+            .iter()
+            .any(|l| l.starts_with("1 piece drawn by place on 1 screen")
+                && l.ends_with("level-main.png")),
+        "{counted:?}"
     );
     // The records name nothing of the board's.
     let check = gp(

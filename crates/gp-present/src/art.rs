@@ -699,8 +699,9 @@ impl ArtRules {
                 .map_err(|()| format!("art rules line {}: `{line}`", n + 2))?;
         }
         // A theme on the new format draws depth by place: its cut rules
-        // are not read (GitHub issue 297).
-        if r.depth.view {
+        // are not read (GitHub issue 297), unless a screen keeps them
+        // (`#+ view_cuts`, GitHub issue 305).
+        if r.depth.view && r.depth.cuts.is_empty() {
             r.mask_sprite.clear();
             r.mask_edge.clear();
         }
@@ -2091,6 +2092,14 @@ impl Art {
         Ok(self.stages[pic as usize].as_ref().expect("just built"))
     }
 
+    /// Whether the cut rules (`#+ room_front`, `#+ mask_sprite`) hold on
+    /// the screen `level`: the theme has no view, or `#+ view_cuts` names
+    /// the screen (GitHub issue 305).
+    #[must_use]
+    pub fn cut_rules_on(&self, level: Option<u32>) -> bool {
+        !self.depth.by_place(level)
+    }
+
     /// The screens the look builds rooms of (`#+ room`), by picture
     /// number, each with its room's number in [`ArtRules::rooms`]: a
     /// runtime gives [`Art::build_room`] each one's cells. A screen two
@@ -2967,11 +2976,15 @@ impl Painter {
             let d = match (stage, art.pics.get(l as usize).copied().flatten()) {
                 (Some(_), _) => {
                     let [w, h] = own(l);
-                    ArtDraw::new(Src::Stage(l), ox * u, oy * u, w * u, h * u)
+                    Some(ArtDraw::new(Src::Stage(l), ox * u, oy * u, w * u, h * u))
                 }
-                (None, a) => placed(a, l, ox, oy),
+                // A screen of pieces: nothing of the board's under them.
+                (None, None) if art.depth.replaces(Some(l)) => None,
+                (None, a) => Some(placed(a, l, ox, oy)),
             };
-            out.draws.push(ArtDraw { of: Of::Level, ..d });
+            if let Some(d) = d {
+                out.draws.push(ArtDraw { of: Of::Level, ..d });
+            }
         }
         self.drift(art, s, ox, oy, &mut out);
         for &(m, c) in &s.tints {
@@ -3064,14 +3077,20 @@ impl Painter {
                 body(&mut out, i);
             }
         }
-        art.depth
-            .apply(&art.rules.depth, s, [ox, oy], mark, &mut out);
+        art.depth.apply(
+            &art.rules.depth,
+            s,
+            [ox, oy],
+            mark,
+            art.room_set.as_deref(),
+            &mut out,
+        );
         for (d, a) in &f.ghosts {
             plain(&mut out, d, d.x + ox, d.y + oy, *a);
         }
         // A room's `#+ room_front` boxes: the room again over the bodies,
         // cut to each box.
-        if let (Some(l), Some(st), false) = (s.level, stage, art.rules.depth.view) {
+        if let (Some(l), Some(st), false) = (s.level, stage, art.depth.by_place(s.level)) {
             let [lw, lh] = own(l);
             for &[x, y, w, h] in &st.front {
                 let mut d = ArtDraw::new(Src::Stage(l), ox * u, oy * u, lw * u, lh * u);

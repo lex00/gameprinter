@@ -2262,6 +2262,9 @@ fn ruled_names(rules: &ArtRules) -> BTreeSet<String> {
     }
     // A screen a `#+ room` builds from pieces is drawn, as a `pic` line's.
     s.extend(rules.rooms.iter().flat_map(|r| r.screens.iter().cloned()));
+    // So is a screen a version 2 room's pieces draw in place of the
+    // board's own (GitHub issue 305).
+    s.extend(rules.depth.replaced().into_iter().map(str::to_owned));
     s
 }
 
@@ -3554,6 +3557,31 @@ fn coverage(
                 kit.art.len()
             ),
         );
+    } // The pieces of version 2 rooms, each screen they draw in place of
+    // the board's own (GitHub issue 305).
+    if let Some(rules) = rules {
+        let screens = rules.depth.replaced();
+        if !screens.is_empty() {
+            let n = rules
+                .depth
+                .pieces
+                .iter()
+                .filter(|p| p.screen.as_deref().is_some_and(|s| screens.contains(&s)))
+                .count();
+            r.add(
+                Group::Kit,
+                Level::Ok,
+                None,
+                None,
+                format!(
+                    "{n} piece{} drawn by place on {} screen{} in place of the board's own: {}",
+                    if n == 1 { "" } else { "s" },
+                    screens.len(),
+                    if screens.len() == 1 { "" } else { "s" },
+                    screens.join(", ")
+                ),
+            );
+        }
     }
 }
 

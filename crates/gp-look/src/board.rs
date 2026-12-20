@@ -3035,7 +3035,9 @@ impl BoardArt {
             draws.splice(board_at..board_at, under);
         }
         self.show_through(&theme.art.rules.show_through, &full, &scene_of, &mut draws);
-        self.mask_sprites(&theme.art, &full, &scene_of, w.frame, holds, &mut draws);
+        if theme.art.cut_rules_on(framed.scene.level) {
+            self.mask_sprites(&theme.art, &full, &scene_of, w.frame, holds, &mut draws);
+        }
         let mut picture = if omit.screen
             || omit.bodies.iter().any(|b| *b)
             || omit.cells.iter().any(|c| *c)

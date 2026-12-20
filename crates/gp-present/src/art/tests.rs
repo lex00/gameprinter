@@ -1740,8 +1740,9 @@ fn two_actors_on_two_sides_of_one_piece_are_each_drawn_on_their_side() {
     let f = scene(vec![draw(1, 60, 100), draw(2, 40, 100)]);
     let out = Painter::new().frame(&a, &p, &f, 224);
     assert_eq!(art_names(&a, &out), want);
-    // The level is still first, under them all.
-    assert_eq!(out.draws[0].of, Of::Level);
+    // The screen is drawn by its pieces: nothing of the board's under
+    // them (GitHub issue 305).
+    assert!(out.draws.iter().all(|d| d.of != Of::Level));
     // The bodies the other way round in the scene: the same picture.
     let f = scene(vec![draw(2, 40, 100), draw(1, 60, 100)]);
     let out = Painter::new().frame(&a, &p, &f, 224);
@@ -1772,6 +1773,118 @@ fn two_actors_on_two_sides_of_one_piece_are_each_drawn_on_their_side() {
         art_names(&a, &out),
         ["a/wall.png", "a/far.png", "a/server.png"]
     );
+}
+
+/// GitHub issue 305, item 9: a screen with a piece of its own is drawn by
+/// its pieces, and the board's screen is not drawn under them. A screen no
+/// piece names keeps the board's, under every piece of every screen.
+#[test]
+fn a_screen_in_pieces_draws_nothing_of_the_board_s_under_them() {
+    let p = present();
+    let a = art(
+        "scale 6\npic hero.png a/server.png 16 16 0 0\n#+ view flat\n\
+         #+ lane 0 0 0 1 0 0 1 more\n#+ place hero.png 0 x y\n\
+         #+ piece level.png door-end a/door.png 16 48 50 80 0 50 over\n\
+         #+ piece - wall a/wall.png 256 100 0 0 - 0 under\n",
+    );
+    let at = |level| {
+        let f = framed(Scene {
+            level: Some(level),
+            bodies: vec![draw(1, 60, 100)],
+            ..Scene::default()
+        });
+        Painter::new().frame(&a, &p, &f, 224)
+    };
+    let pieces = at(0);
+    assert!(pieces.draws.iter().all(|d| d.of != Of::Level));
+    assert_eq!(
+        art_names(&a, &pieces),
+        ["a/wall.png", "a/door.png", "a/server.png"]
+    );
+    let board = at(6);
+    assert_eq!(board.draws[0].of, Of::Level);
+    assert_eq!(board.draws[0].src, Src::Own(6));
+    assert_eq!(art_names(&a, &board), ["a/wall.png", "a/server.png"]);
+    // The same lines with no view: the pieces are not drawn, the board's
+    // screen is.
+    let plain = art("scale 6\npic hero.png a/server.png 16 16 0 0\n\
+         #+ piece level.png door-end a/door.png 16 48 50 80 0 50 over\n");
+    let f = framed(Scene {
+        level: Some(0),
+        bodies: vec![draw(1, 60, 100)],
+        ..Scene::default()
+    });
+    let out = Painter::new().frame(&plain, &p, &f, 224);
+    assert_eq!(out.draws[0].src, Src::Own(0));
+}
+
+/// GitHub issue 305, item 10: the view is per room. A screen `#+
+/// view_cuts` names keeps its cut rules and the board's order, and draws
+/// the board's screen; the other screens are drawn by place.
+#[test]
+fn a_screen_that_keeps_its_cut_rules_is_not_drawn_by_place() {
+    let p = present();
+    let text = format!("{BY_PLACE}#+ view_cuts other-level.png\n#+ mask_sprite foe.png\n");
+    let a = art(&text);
+    // The cut rules are kept for the screen that keeps them.
+    assert_eq!(a.rules.mask_sprite, ["foe.png"]);
+    assert!(!a.cut_rules_on(Some(0)));
+    assert!(a.cut_rules_on(Some(6)));
+    assert!(!art(BY_PLACE).cut_rules_on(Some(6)));
+    assert!(art("scale 6\n").cut_rules_on(Some(0)));
+    let scene = |level| {
+        framed(Scene {
+            level: Some(level),
+            bodies: vec![draw(1, 60, 100), draw(2, 40, 100)],
+            ..Scene::default()
+        })
+    };
+    // By place on the first screen.
+    let out = Painter::new().frame(&a, &p, &scene(0), 224);
+    assert_eq!(
+        art_names(&a, &out),
+        ["a/wall.png", "a/mug.png", "a/door.png", "a/server.png"]
+    );
+    // On the screen that keeps its cut rules: the board's screen, the
+    // bodies in the game's order, no piece.
+    let out = Painter::new().frame(&a, &p, &scene(6), 224);
+    assert_eq!(out.draws[0].src, Src::Own(6));
+    assert_eq!(art_names(&a, &out), ["a/server.png", "a/mug.png"]);
+    // A view with no screen keeping its cut rules reads none, as before.
+    assert!(
+        art(&format!("{BY_PLACE}#+ mask_sprite foe.png\n"))
+            .rules
+            .mask_sprite
+            .is_empty()
+    );
+}
+
+/// GitHub issue 305, item 11: a piece with `sets=` is drawn on a lift of
+/// one of those ROM sets only.
+#[test]
+fn a_piece_of_some_sets_is_drawn_on_those_sets_only() {
+    let p = present();
+    let mut a = art("scale 6\n#+ view flat\n#+ lane 0 0 0 1 0 0 1 more\n\
+         #+ piece level.png gate a/gate.png 8 16 40 8 0 40 under sets=moss2,moss3\n\
+         #+ piece level.png post a/post.png 8 16 0 8 0 0 under 1024 0 0 1024 0 0 sets=moss\n");
+    assert!(a.rules.skipped.is_empty(), "{:?}", a.rules.skipped);
+    assert_eq!(a.rules.depth.pieces[0].sets, ["moss2", "moss3"]);
+    let f = framed(Scene {
+        level: Some(0),
+        ..Scene::default()
+    });
+    let mut names = |set: Option<&str>| {
+        a.room_set = set.map(str::to_owned);
+        art_names(&a, &Painter::new().frame(&a, &p, &f, 224))
+    };
+    assert_eq!(names(Some("moss3")), ["a/gate.png"]);
+    assert_eq!(names(Some("moss")), ["a/post.png"]);
+    assert!(names(None).is_empty());
+    // A word after the transform that is not `sets=` is passed over.
+    let bad =
+        ArtRules::read("gp-art 1\n#+ piece level.png gate a/gate.png 8 16 40 8 0 40 under 1 2\n")
+            .unwrap();
+    assert_eq!(bad.skipped.len(), 1);
 }
 
 /// GitHub issue 297: a theme on the new format reads no cut rule. The

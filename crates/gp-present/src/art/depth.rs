@@ -16,7 +16,14 @@
 //!   e f]`: a room's piece on the screen picture SCREEN (`-`: every
 //!   screen), drawn at X Y of the room, standing on LANE (`-`: behind
 //!   every lane) at DISTANCE, in front of an actor at its very place
-//!   (`over`) or behind it, with a transform when six numbers follow.
+//!   (`over`) or behind it, with a transform when six numbers follow, and
+//!   with a last word `sets=A,B` only on a lift of one of those ROM sets.
+//!   A screen with a piece of its own is drawn by its pieces: the board's
+//!   screen is not drawn under them (GitHub issue 305).
+//! - `#+ view_cuts SCREEN...`: those screens keep their cut rules (`#+
+//!   room_front`, `#+ mask_sprite`) and are not drawn by place, as a
+//!   theme with no view. A room not yet in pieces stands beside one that
+//!   is (GitHub issue 305).
 //! - `#+ line_layer SCREEN NAME ART LANE DISTANCE` and `#+ line_key NAME
 //!   ROW SRC SCALE SHIFT`: a picture drawn line by line between its keys
 //!   ([`crate::place::lines`]).
@@ -79,6 +86,8 @@ pub struct PieceRule {
     pub distance: i64,
     pub over_actors: bool,
     pub transform: Option<[i64; 6]>,
+    /// `sets=A,B`: the ROM sets it is drawn on. Empty: every set.
+    pub sets: Vec<String>,
 }
 
 /// `#+ line_layer` with its `#+ line_key` lines.
@@ -103,6 +112,8 @@ pub struct DepthRules {
     pub pieces: Vec<PieceRule>,
     pub layers: Vec<LayerRule>,
     pub transforms: Vec<(String, [i64; 6])>,
+    /// `#+ view_cuts`: the screens that keep their cut rules.
+    pub cuts: Vec<String>,
 }
 
 fn int(w: &str) -> Result<i64, ()> {
@@ -128,10 +139,33 @@ fn dash<T>(w: &str, read: impl Fn(&str) -> Result<T, ()>) -> Result<Option<T>, (
 }
 
 impl DepthRules {
+    /// The screens drawn by their pieces in place of the board's own, by
+    /// name: those a piece names, with a view, that keep no cut rules
+    /// (GitHub issue 305).
+    #[must_use]
+    pub fn replaced(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        if !self.view {
+            return out;
+        }
+        for p in &self.pieces {
+            if let Some(s) = p.screen.as_deref()
+                && !self.cuts.iter().any(|c| c == s)
+                && !out.contains(&s)
+            {
+                out.push(s);
+            }
+        }
+        out
+    }
+
     /// Reads a `#+` line's words when it is one of these rules.
     pub(super) fn line(&mut self, w: &[&str]) -> Result<bool, ()> {
         match w {
             ["view", "flat"] => self.view = true,
+            ["view_cuts", screens @ ..] if !screens.is_empty() => {
+                self.cuts.extend(screens.iter().map(|s| (*s).to_owned()));
+            }
             ["lane", n, ox, oy, ax, ay, ux, uy, nearer] => {
                 let lane = int(n)?;
                 if self.lanes.iter().any(|l| l.lane == lane) {
@@ -168,7 +202,22 @@ impl DepthRules {
                 distance,
                 tie,
                 rest @ ..,
-            ] if rest.is_empty() || rest.len() == 6 => {
+            ] => {
+                // A last word `sets=A,B`, then six numbers or none.
+                let (rest, sets) = match rest.split_last() {
+                    Some((l, r)) if l.starts_with("sets=") => {
+                        let v: Vec<String> =
+                            l["sets=".len()..].split(',').map(str::to_owned).collect();
+                        if v.iter().any(|x| !super::region_name(x)) {
+                            return Err(());
+                        }
+                        (r, v)
+                    }
+                    _ => (rest, Vec::new()),
+                };
+                if !rest.is_empty() && rest.len() != 6 {
+                    return Err(());
+                }
                 self.pieces.push(PieceRule {
                     screen: dash(screen, |s| Ok(s.to_owned()))?,
                     name: (*name).to_owned(),
@@ -187,6 +236,7 @@ impl DepthRules {
                     } else {
                         kept(six(rest)?)
                     },
+                    sets,
                 });
             }
             ["line_layer", screen, name, art, lane, distance] => self.layers.push(LayerRule {
@@ -250,6 +300,10 @@ pub struct Depth {
     /// Each piece's file and screens, as the rules list them.
     pieces: Vec<(u32, On)>,
     layers: Vec<(u32, On)>,
+    /// `#+ view_cuts`: the screens that keep their cut rules, by picture.
+    cuts: Vec<u32>,
+    /// `#+ view flat` was read.
+    view: bool,
 }
 
 impl Depth {
@@ -291,7 +345,29 @@ impl Depth {
                 .iter()
                 .map(|x| (file(&x.art), on(&x.screen)))
                 .collect(),
+            cuts: rules.cuts.iter().filter_map(|s| pic(s)).collect(),
+            view: rules.view,
         }
+    }
+
+    /// Whether the screen `level` is drawn by place: the theme has a view
+    /// and `#+ view_cuts` does not name the screen.
+    #[must_use]
+    pub fn by_place(&self, level: Option<u32>) -> bool {
+        self.view && !level.is_some_and(|l| self.cuts.contains(&l))
+    }
+
+    /// Whether the screen `level` is drawn by its pieces alone: it is drawn
+    /// by place and a piece names it. The board's own screen is then not
+    /// drawn under them (GitHub issue 305).
+    #[must_use]
+    pub fn replaces(&self, level: Option<u32>) -> bool {
+        self.by_place(level)
+            && level.is_some()
+            && self
+                .pieces
+                .iter()
+                .any(|(_, on)| matches!(on, On::Screen(Some(p)) if Some(*p) == level))
     }
 
     /// Puts a frame's draws in order by place. `mark` is where the bodies
@@ -309,6 +385,7 @@ impl Depth {
         s: &Scene,
         [ox, oy]: [i64; 2],
         mark: usize,
+        set: Option<&str>,
         out: &mut ArtFrame,
     ) {
         let pic_of = |i: usize| s.bodies.get(i).copied().flatten();
@@ -320,14 +397,16 @@ impl Depth {
                 d.transform = Some(*t);
             }
         }
-        if !rules.view {
+        if !self.by_place(s.level) {
             return;
         }
         let u = ART_SUB;
         let mut things: Vec<Thing> = Vec::new();
         let mut groups: Vec<Vec<ArtDraw>> = Vec::new();
         for (r, &(file, on)) in rules.pieces.iter().zip(&self.pieces) {
-            if !on.shows(s.level) {
+            if !on.shows(s.level)
+                || !(r.sets.is_empty() || set.is_some_and(|x| r.sets.iter().any(|y| y == x)))
+            {
                 continue;
             }
             let mut d = ArtDraw::new(
