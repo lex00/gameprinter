@@ -88,6 +88,10 @@ A theme on format v1 says its lines as records ([formats/format-v1.md](formats/f
 - A pose's `[[pose.recolor]]` clears or recolours pens. Its `[[pose.when]]` draws another picture while a counter test holds.
 - Every record takes a `note`. Build writes it as `# ` lines above what the record builds.
 - A place's lane may come from a field of the body (`lane = "row"`) or a counter (`lane = { counter = "bar" }`).
+- A pose's `on` limits it to some rooms and columns. A pose with `mask = true` masks, on every screen (GitHub issue 306).
+- An actor's `[[under]]` draws a cycle of the stage's pictures under its body.
+- A room with `placed = true` says its screens are placed whole. A piece's `picture` is its made-from fact.
+- The room `stage` says its scale and backdrop in `stage`. The room `text` says its letters, digits and text rules in parts.
 
 `gp theme migrate GAME THEME --data SET --write` moves a theme's actors and build plan to these records. It lists by name each line it could not move.
 

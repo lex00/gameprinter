@@ -33,7 +33,7 @@ A version 2 room replaces the board's screen. On a screen a placed piece names, 
 
 ### One room in pieces, another in lines
 
-The view is per room. With a view, a version 1 room keeps its cut rules (`#+ room_front`, `#+ mask_sprite`) and its screens are not drawn by place. `gp theme build` names its screens on a `#+ view_cuts` line. So a theme can move to pieces one room at a time. The tests are `art::tests::a_screen_that_keeps_its_cut_rules_is_not_drawn_by_place` and `room_lines::tests::a_theme_builds_its_rooms_in_pieces_beside_a_room_in_lines`.
+The view is per room. With a view, a version 1 room keeps its cut rule (`#+ room_front`) and its screens are not drawn by place. A `#+ mask_sprite` holds on every screen, a room in pieces too (GitHub issue 306). `gp theme build` names its screens on a `#+ view_cuts` line. So a theme can move to pieces one room at a time. The tests are `art::tests::a_screen_that_keeps_its_cut_rules_is_not_drawn_by_place` and `room_lines::tests::a_theme_builds_its_rooms_in_pieces_beside_a_room_in_lines`.
 
 ### Laid by cells
 
@@ -108,6 +108,13 @@ The record is structured, and the painter reads the lines it has always read. `g
 | A fill, a mask, a box, a piece at its cells | `#+ room_fill`, `#+ room_mask CLASS NAME TESTS [edge=art]`, `#+ room_box`, `#+ room_at CLASS NAME DX DY`; alternatives as `a\|b\|c` and `pick=KEY` |
 | A behaviour | `#+ room_react CLASS DX DY NAME:HOLD...`, `#+ room_react_when`, `#+ room_react_drift`, `#+ room_react_stagger N [rows]` |
 | A scroll | `#+ room_scroll NAME DX EVERY` |
+| The room's note, a piece's note | `# ` lines: the room's above its first block, a piece's above its lines in the first block that lays it |
+| A piece's `picture` | `cell SHEET ID PIECES` (a pose's record) or `placed PIECES` (an element's) in made-from.txt |
+| A room with `placed = true` | `placed SCREEN...` in made-from.txt for each listing in the data layer, each screen once |
+| The room `stage`: `stage`, `[[stage_piece]]` | `stage SCALE R G B R G B`, `stage_piece NAME ART W H` |
+| The room `text`: `[[part]]` and its `[[part.text]]` lines | `pic letter-*`, `pic counter-*`, `#+ text_center`, `#+ text_say`, `#+ counter_off`; each `room text` entry of the plan places the next part |
+
+The fields of the room `stage` and the room `text` are in [format-v1.md](format-v1.md) (GitHub issue 306). The tests are `room_lines::tests_306`.
 
 So a room in pieces paints what the same lines written by hand paint. The test is `room_lines::tests::a_room_in_pieces_paints_what_its_lines_paint`: a made-up room with every way of laying, a cycle, a test, a drift, a scroll, alternatives and a piece of one set, built over made-up cells on two groups of sets and six seeds, draw for draw against its hand-written lines.
 

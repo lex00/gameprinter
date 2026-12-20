@@ -78,6 +78,7 @@ GitHub issue 305. A pose says more than one picture. Each entry builds one line 
 | `[[pose.with]]` | Another picture while other bodies show a pose | `#+ with ...` |
 | `[[pose.when]]` | Another picture while a counter test holds | `#+ when ...` |
 | `[[pose.recolor]]` | Pens cleared or recoloured | `#+ recolor ...` |
+| `on`, `mask`, `mask_edge` | The rooms it is on; whether it masks (GitHub issue 306) | `#+ on ... pic ...`, `#+ mask_sprite ...` |
 | `picture`, `fit`, `placed`, `check` | Where its picture came from | made-from.txt and frame-checks.txt lines |
 | `note` | Words for the reader | `# ` lines above its lines |
 
@@ -105,6 +106,94 @@ pen = [{ pen = 3, colour = "#ff8000" }]
 build `#+ when stage == 2 pic tap-09 art/tap-night.png 32 32 0 0` and `#+ recolor tap-09 box=2,0,31,31 9=- 12=- 3=#ff8000`.
 
 The facts of a pose's picture are on the pose. `picture` names the picture record. A picture made from a sheet's cell writes `cell SHEET ID NAMES`. A picture placed whole writes `placed NAMES`. `fit = "model"` writes `fit model NAMES`. `placed = true` says a picture placed by hand with no record. `check = { sha256, says }` writes the pose's frame check, and its `picture` names the cell when that is another pose's. So the look check holds as before.
+
+## A pose on some rooms, a cycle under a body, a mask
+
+GitHub issue 306. Three lines of an actor's blocks have fields now.
+
+A pose limited to some rooms says `on`. `rooms` names rooms. Each is the screens the data layer lists for it, or a screen of its own name when the layer has no such room. `x` limits it to columns of the screen.
+
+```toml
+[[pose]]
+name = "band-left"
+art = "art/band-left.png"
+size = [32, 32]
+on = { rooms = ["hall", "yard"], x = [0, 127] }
+```
+
+builds `#+ on hall yard x=0-127 pic band-07 art/band-left.png 32 32 0 0`.
+
+A cycle drawn under a body on some rooms is an `[[under]]` entry of its actor. Its body in the data layer names the board's entity it is (`entity`). `at` is the offset from the body. Each frame names a picture of the stage and holds for some game frames. With no `rooms`, it is on every screen.
+
+```toml
+[[under]]
+rooms = ["yard"]
+at = [0, 26]
+frame = [{ name = "dust-a", hold = 4 }, { name = "dust-b", hold = 4 }]
+```
+
+builds `#+ on yard under hero 0 26 dust-a:4 dust-b:4`. The line needs the `stage` line, so the build writes it after every entry's lines and names a problem when art.txt has no `stage` line.
+
+A pose that masks says `mask = true`, and `mask_edge = "art"` for the edge at the art's scale. The actor's `mask_note` goes above its mask lines.
+
+```toml
+mask_note = "The door hides who stands behind it."
+
+[[pose]]
+name = "door"
+art = "art/door.png"
+size = [32, 32]
+mask = true
+mask_edge = "art"
+```
+
+builds `#+ mask_sprite door-74 edge=art` after the actor's pose lines. The pictures of poses with no `mask_edge` go on a first line, and those with `edge=art` on a second.
+
+A mask holds on every screen, a screen drawn by place too. There the room drawn again over the bodies before the mask is the screen's stage and its placed pieces. A theme with no view paints as before.
+
+A `#+ with` offset of `-0` keeps its sign. `shows` says `minus_zero = ["dx"]` for it, and the build writes `arm-03*1-0` again.
+
+## What a room says besides its pieces
+
+GitHub issue 306. A piece's `picture` is its made-from fact, as a pose's is. A pose's record writes `cell SHEET ID PIECES`, and an element's `placed PIECES`, each piece once. A room that says `placed = true` writes `placed SCREEN...` for each listing of the room in the data layer, each screen once.
+
+A room's note and each piece's note are written above the lines they build. For pieces laid by cells, the room's note is above its first `#+ room` block, and a piece's note above its lines in the first block that lays it.
+
+The room `stage` says its `stage` line in a field. The stage is a room, and its scale is the scale of the stage pixels its pieces use. So the line is on its record, and the plan's `room stage` entry keeps its place.
+
+```toml
+format = "gp-room 2"
+name = "stage"
+stage = { scale = 8, backdrop = [[40, 30, 60], [20, 16, 30]] }
+
+[[stage_piece]]
+name = "brick"
+art = "stage/brick.png"
+size = [64, 64]
+```
+
+builds `stage 8 40 30 60 20 16 30` and `stage_piece brick stage/brick.png 64 64`.
+
+The room `text` says its lines in parts. Each `room text` entry of the build plan places the next part. A line of a part is one of these:
+
+| Fields | Line it builds |
+|---|---|
+| `letter`, `art`, `size`, `at` | `pic letter-A ART W H DX DY` |
+| `counter`, `digit`, `art`, `size`, `at` | `pic counter-score-0 ART W H DX DY` |
+| `center = [X0, X1, Y0, Y1]` | `#+ text_center X0 X1 Y0 Y1` |
+| `say`, `words` | `#+ text_say SLOT WORDS` |
+| `off`, `when` | `#+ counter_off COUNTER [when TEST]` |
+
+A letter or digit with `placed = true` is in its part's `placed NAMES` made-from line.
+
+```toml
+[[part]]
+[[part.text]]
+letter = "A"
+art = "text/a.png"
+size = [8, 8]
+placed = true
+```
 
 ## Notes
 
@@ -165,7 +254,8 @@ A body may also hold the board's names a version 1 actor held: `sprites`, `share
 - Verdicts: the stores from before the verdict type go to `THEME-src/verdicts.jsonl` (`gp theme verdict migrate`).
 - Actors: each version 1 actor becomes a version 2 actor. Its body is its own name. The board's names it held go to that body in `GAME/data/SET.toml`. Its identity, pictures, depth, figures, frames and slots stay on it.
 - An actor's blocks: each line of its `[[art]]`, `[[made_from]]` and `[[frame_checks]]` blocks the records can say becomes a pose or an entry of one (GitHub issue 305). A `pic` line is a pose, named by its picture's file. `timed`, `also`, `#+ with`, `#+ when` and `#+ recolor` lines go on the pose of the same picture. A `cell`, `fit` or `placed` line goes on the poses it names, and a frame check on its pose. Notes go with the line after them. Migrate builds the moved actor again and keeps a line only where it builds the same line.
-- Not moved: a line no record says. Each is listed by record, block and line, with why. Today that is `#+ on` and `#+ mask_sprite`, the made-from lines of a fit (`kept`, `placed ... with`, `not placed`) and notes of such lines. A room's blocks are listed with their line count, and its record is left as it is.
+- An actor's own lines (GitHub issue 306): an `#+ on SCREEN... [x=A-B] pic` line is a pose with `on`, its rooms the screens as read. A `#+ mask_sprite` line goes on the poses of its pictures. An `#+ under` line, or an `#+ on ... under` line, is an `[[under]]` entry, and the body takes its entity. A `-0` offset keeps its sign.
+- Not moved: a line no record says. Each is listed by record, block and line, with why. Today that is the made-from lines of a fit (`kept`, `placed ... with`, `not placed`) and notes of such lines. An actor's `mask_sprite` or `under` line a pose's line follows is not moved, nor a second `mask_sprite` line, nor an `on` line whose screen the data layer lists as a room with other screens. A room's blocks are listed with their line count, and its record is left as it is.
 - The build plan: `[build]` names the data layer (`data = "SET"`). Each actor's first `actor NAME` entry becomes `poses NAME`, and later entries of it are dropped. An actor with no pose and no note loses its entries. Each change is listed.
 
 With `--write` a moved actor's file no longer has its blocks. They stay in git's history only. Then `gp theme build --check` passes, or names what is left. The test is `crates/gp-cli/tests/format_v1_migrate_mosshop.rs`: a made-up version 1 theme on Moss Hop moves, builds the same art.txt and passes the look check with no hand edit.
@@ -195,7 +285,7 @@ A place reads the body's `x`, `y` or another field, and a lane may read a counte
 
 Depth. The frame holds the placed bodies, the pieces and the layers in paint order, farthest first. An actor is on its side of each piece by their places, whichever the game lists first. A body with no place is drawn after, as before.
 
-The cut rules. A theme with a view reads no `#+ room_front` and no `mask_sprite` or `mask_edge`: the lines are read and not used. Depth is by place alone. A screen `#+ view_cuts` names is the exception: it keeps its cut rules and is drawn as a theme with no view (GitHub issue 305).
+The cut rules. A theme with a view draws no `#+ room_front`. Depth is by place alone. A screen `#+ view_cuts` names is the exception: it keeps its cut rules and is drawn as a theme with no view (GitHub issue 305). A `mask_sprite` holds on every screen, a screen drawn by place too (GitHub issue 306).
 
 A screen of pieces. On a screen a placed piece names, the board's screen is not drawn under the pieces.
 
