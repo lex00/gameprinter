@@ -7086,6 +7086,13 @@
             "string",
             "null"
           ]
+        },
+        "while_counters": {
+          "description": "Feature `scene.while_counters`: tests on counters, all of which\nhold while the scene plays. It starts on the frame they come to\nhold, keeps its place, and stops on the frame one fails. With\n`while` too, the state must hold as well.",
+          "items": {
+            "$ref": "#/$defs/Test"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -8992,7 +8999,7 @@
     },
     "Value": {
       "additionalProperties": false,
-      "description": "A value a step uses: exactly one of its kinds, then worked on (feature\n`scene.ops`) in this order: `signed`, `times`, `plus` and `minus`,\n`and`.",
+      "description": "A value a step uses: exactly one of its kinds, then worked on (feature\n`scene.ops`) in this order: `signed`, `times`, `div`, `rem`, `plus` and\n`minus`, `and`.",
       "properties": {
         "actor": {
           "description": "Feature `scene.from_actor`: another actor's field.",
@@ -9017,6 +9024,17 @@
             "string",
             "null"
           ]
+        },
+        "div": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `scene.divide`: the whole quotient by this value. A divisor\nof 0 gives 0."
         },
         "field": {
           "type": [
@@ -9053,6 +9071,17 @@
             "$ref": "#/$defs/Value"
           },
           "type": "array"
+        },
+        "rem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `scene.divide`: the remainder by this value, after `div`.\nA divisor of 0 gives 0."
         },
         "row": {
           "format": "uint32",

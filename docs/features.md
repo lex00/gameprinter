@@ -6,7 +6,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 
 ## Core
 
-181 features.
+184 features.
 
 | Feature | Since | What | Paths |
 |---|---|---|---|
@@ -63,6 +63,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `scene.wait_until` |  | A scene's wait until a test on an actor's field or a counter holds | `scenes.*.steps.wait.until` |
 | `scene.wait_each` |  | Writes a scene makes on every frame of a wait | `scenes.*.steps.wait.each` |
 | `scene.from_table` |  | A scene's value read from a row of a table slot's column | `scenes.**.table` |
+| `scene.from_rows` |  | A scene's value read from a rows slot's bytes in row order | `scenes.**.table` |
 | `scene.from_actor` |  | A scene's value read from another actor's field | `scenes.*.steps.**.from.actor`, `scenes.*.steps.**.at_least.actor`, `scenes.*.steps.**.below.actor`, `scenes.*.steps.**.equals.actor` |
 | `scene.free_actor` |  | A scene's actor that keeps its own components | `scenes.*.actors.*.free` |
 | `scene.byte_field` |  | A scene's write or read of one byte of a body's word (`word2.b1`), the word's other bytes kept | `scenes.**.field=*.b*` |
@@ -70,7 +71,9 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `scene.branch` |  | A scene's step passed over when a test fails (`when`), a jump to a labelled step (`goto`), and a test's `not_equals` and `bits` | `scenes.*.steps.when`, `scenes.*.steps.label`, `scenes.*.steps.goto`, `scenes.**.not_equals`, `scenes.**.bits` |
 | `scene.counters` |  | A scene's write of a counter, a counter of a family picked by an index (`row_{}`), and a step that fires an event (`emit`) | `scenes.*.steps.set.counter`, `scenes.*.steps.wait.each.counter`, `scenes.*.steps.emit`, `scenes.**.counter=*{}*` |
 | `scene.actors` |  | A scene's actor bound to a body the level has (`bind`), an actor of several bodies (`count`, `index`, `all`), and steps that make a body (`make`) and take bodies away (`clear`) | `scenes.*.actors.*.bind`, `scenes.*.actors.*.count`, `scenes.*.actors.*.lazy`, `scenes.*.steps.make`, `scenes.*.steps.clear`, `scenes.**.index`, `scenes.**.all` |
-| `scene.call` |  | A callable scene (one with no `while`), run by a step's `call`, a rule's `run:<scene>` action or a hook | `scenes.*.steps.call`, `**.states.*.transition.do=run:*` |
+| `scene.while_counters` |  | A scene that plays while tests on counters all hold (`while_counters`): it starts when they come to hold, keeps its place, and stops when one fails | `scenes.*.while_counters` |
+| `scene.divide` |  | A scene's value divided by another (`div`, the whole quotient) or its remainder (`rem`); a divisor of 0 gives 0 | `scenes.**.div`, `scenes.**.rem` |
+| `scene.call` |  | A callable scene (one with no `while` or `while_counters`), run by a step's `call`, a rule's `run:<scene>` action or a hook | `scenes.*.steps.call`, `**.states.*.transition.do=run:*` |
 | `action.set_all` |  | The action `set-all:<entity>:<field>:<value>`, which puts a field of every active body of an entity at a value | `**.states.*.transition.do=set-all:*` |
 | `action.copy` |  | The action `copy:<to>:<from>`, which puts a counter at another's value | `**.states.*.transition.do=copy:*` |
 | `action.gone_next` |  | The action `gone-next:<entity>`, which leaves every active body of an entity out of the next frame's picture | `**.states.*.transition.do=gone-next:*` |

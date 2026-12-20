@@ -189,6 +189,20 @@ pub(super) fn compile(
             code: &code,
             actors: &actor_names,
         };
+        let counters = s
+            .while_counters
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let tat = format!("{at}.while_counters[{i}]");
+                if t.counter.is_none() {
+                    return Err(format!(
+                        "{tat}: a `while_counters` test reads a `counter`, not an actor's field"
+                    ));
+                }
+                cx.test(&tat, t)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let mut actors = Vec::new();
         for (aname, a) in &s.actors {
             let aat = format!("{at}.actors.{aname}");
@@ -210,7 +224,7 @@ pub(super) fn compile(
                 });
                 continue;
             }
-            if when.is_none() {
+            if s.callable() {
                 return Err(format!(
                     "{aat}: a callable scene's actors are bound (`bind`)"
                 ));
@@ -352,7 +366,7 @@ pub(super) fn compile(
                     scene_names
                         .iter()
                         .position(|k| *k == name)
-                        .filter(|i| model.scenes[scene_names[*i]].while_state.is_none())
+                        .filter(|i| model.scenes[scene_names[*i]].callable())
                         .ok_or(format!("{at}: there's no callable scene `{name}`"))
                 };
                 Does::Call(match (&c.scene, &c.by) {
@@ -381,6 +395,7 @@ pub(super) fn compile(
         out.push(Scene {
             name: name.clone(),
             when,
+            counters,
             then,
             actors,
             steps,
@@ -537,12 +552,19 @@ impl Cx<'_> {
         let base = self.base(at, v)?;
         if !v.signed
             && v.times.is_none()
+            && v.div.is_none()
+            && v.rem.is_none()
             && v.plus.is_empty()
             && v.minus.is_empty()
             && v.and.is_none()
         {
             return Ok(base);
         }
+        let one = |key: &str, x: &Option<Box<ms::Value>>| {
+            x.as_ref()
+                .map(|x| self.value(&format!("{at}.{key}"), x))
+                .transpose()
+        };
         let list = |key: &str, vs: &[ms::Value]| {
             vs.iter()
                 .enumerate()
@@ -552,18 +574,12 @@ impl Cx<'_> {
         Ok(Value::Calc(Box::new(Calc {
             base,
             signed: v.signed,
-            times: v
-                .times
-                .as_ref()
-                .map(|x| self.value(&format!("{at}.times"), x))
-                .transpose()?,
+            times: one("times", &v.times)?,
+            div: one("div", &v.div)?,
+            rem: one("rem", &v.rem)?,
             plus: list("plus", &v.plus)?,
             minus: list("minus", &v.minus)?,
-            and: v
-                .and
-                .as_ref()
-                .map(|x| self.value(&format!("{at}.and"), x))
-                .transpose()?,
+            and: one("and", &v.and)?,
         })))
     }
 
@@ -1628,5 +1644,341 @@ set = {{ counter = \"k\", from = {{ table = \"perches\", row = 8 }} }}
                 .iter()
                 .any(|(at, why)| at.ends_with(".table") && why.contains("rows slot")),
         );
+    }
+
+    /// A scene with no `while` state that plays while counter tests hold,
+    /// counting its starts in `n` and its waited frames in `k`.
+    fn on_counters(tests: &str) -> gp_sim::Spec {
+        game(
+            "",
+            &format!(
+                "[scenes.demo]\nroutine = \"$C400\"\nwhile_counters = [{tests}]\n
+[[scenes.demo.steps]]
+pc = \"$C400\"
+set = {{ counter = \"n\", add = {{ value = 1 }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C402\"
+wait = {{ frames = {{ value = 500 }}, each = [{{ counter = \"k\", add = {{ value = 1 }} }}] }}
+"
+            ),
+        )
+    }
+
+    fn put(spec: &gp_sim::Spec, w: &mut World, name: &str, v: i64) {
+        let i = spec.counters.iter().position(|c| c.name == name).unwrap();
+        w.counters[i] = v;
+    }
+
+    #[test]
+    fn scene_while_counters_starts_keeps_place_and_stops() {
+        let spec = on_counters("{ counter = \"c\", equals = { value = 2 } }");
+        assert!(!spec.scenes[0].callable());
+        let mut w = World::power_on(&spec);
+        let mut seen = Vec::new();
+        for frame in 1..=9 {
+            match frame {
+                3 | 8 => put(&spec, &mut w, "c", 2),
+                6 => put(&spec, &mut w, "c", 0),
+                _ => {}
+            }
+            step(&spec, &mut w, 0);
+            seen.push((counter(&spec, &w, "n"), counter(&spec, &w, "k")));
+        }
+        // Off for two frames; it starts on frame 3 and waits on through
+        // frame 5; the test fails on frame 6 and holds again on frame 8,
+        // and the scene starts again from its first step.
+        assert_eq!(
+            seen,
+            vec![
+                (0, 0),
+                (0, 0),
+                (1, 1),
+                (1, 2),
+                (1, 3),
+                (1, 3),
+                (1, 3),
+                (2, 4),
+                (2, 5)
+            ]
+        );
+    }
+
+    #[test]
+    fn scene_while_counters_tests() {
+        // Each test, with the values of `c` it holds for and those it
+        // doesn't.
+        let cases: &[(&str, &[i64], &[i64])] = &[
+            ("{ counter = \"c\", equals = { value = 2 } }", &[2], &[0, 3]),
+            (
+                "{ counter = \"c\", not_equals = { value = 2 } }",
+                &[0, 3],
+                &[2],
+            ),
+            (
+                "{ counter = \"c\", below = { value = 2 } }",
+                &[0, 1],
+                &[2, 9],
+            ),
+            (
+                "{ counter = \"c\", at_least = { value = 2 } }",
+                &[2, 9],
+                &[0, 1],
+            ),
+            (
+                "{ counter = \"c\", bits = 4, not_equals = { value = 0 } }",
+                &[4, 5, 12],
+                &[0, 3, 8],
+            ),
+            (
+                "{ counter = \"c\", bits = 4, equals = { value = 0 } }",
+                &[0, 3, 8],
+                &[4, 5, 12],
+            ),
+            (
+                "{ counter = \"c\", at_least = { value = 1 } }, { counter = \"c\", below = { value = 8 } }, { counter = \"c\", bits = 1, equals = { value = 0 } }",
+                &[2, 4, 6],
+                &[0, 1, 3, 8, 10],
+            ),
+            (
+                "{ counter = \"c\", equals = { counter = \"d\", plus = [{ value = 1 }] } }",
+                &[1],
+                &[0, 2],
+            ),
+        ];
+        for (tests, on, off) in cases {
+            let spec = on_counters(tests);
+            for (v, want) in on
+                .iter()
+                .map(|v| (*v, true))
+                .chain(off.iter().map(|v| (*v, false)))
+            {
+                let mut w = World::power_on(&spec);
+                put(&spec, &mut w, "c", v);
+                step(&spec, &mut w, 0);
+                assert_eq!(w.scenes[0].phase != 0, want, "{tests} with c = {v}");
+            }
+        }
+        // `gp scene check` plays a scene on counters alone: the tests are
+        // made to hold where a number can.
+        for (tests, _, _) in &cases[..7] {
+            let spec = on_counters(tests);
+            let mut w = World::power_on(&spec);
+            let got = gp_sim::scenes::timeline(&spec, &mut w, 0, 5);
+            assert_eq!(got, vec![Some(0), Some(0)], "{tests}");
+        }
+    }
+
+    #[test]
+    fn scene_while_counters_with_a_state() {
+        let spec = game(
+            "",
+            &format!(
+                "{HEAD}while_counters = [{{ counter = \"c\", at_least = {{ value = 1 }} }}]\n
+[[scenes.demo.steps]]
+pc = \"$C400\"
+wait = {{ frames = {{ value = 500 }} }}
+"
+            ),
+        );
+        let mut w = World::power_on(&spec);
+        step(&spec, &mut w, 0);
+        assert_eq!(w.scenes[0].phase, 0, "the counter test fails");
+        put(&spec, &mut w, "c", 1);
+        step(&spec, &mut w, 0);
+        assert_eq!(w.scenes[0].phase, 1, "both hold");
+        w.machines[0].state = 1;
+        step(&spec, &mut w, 0);
+        assert_eq!(w.scenes[0].phase, 0, "the state is left");
+    }
+
+    #[test]
+    fn scene_while_counters_misuse_is_refused() {
+        let text = |tests: &str| {
+            let i = MODEL.find("[scenes.demo]").unwrap();
+            format!(
+                "{}\n[counters.c]\n\n[scenes.demo]\nroutine = \"$C400\"\nwhile_counters = [{tests}]\n\n[scenes.demo.actors.cat]\nentity = \"cat\"\n\n[[scenes.demo.steps]]\npc = \"$C400\"\nwait = {{ frames = {{ value = 5 }} }}\n",
+                &MODEL[..i]
+            )
+        };
+        let problems = |tests: &str| {
+            let m = gp_model::Model::parse(&text(tests)).unwrap();
+            gp_model::scene::check(&m)
+        };
+        // A scene on counters may have actors of its own, as one in a
+        // state does.
+        assert_eq!(
+            problems("{ counter = \"c\", equals = { value = 1 } }"),
+            Vec::new()
+        );
+        for (tests, at, why) in [
+            (
+                "{ counter = \"ghost\", equals = { value = 1 } }",
+                "scenes.demo.while_counters[0].counter",
+                "no counter `ghost`",
+            ),
+            (
+                "{ actor = \"cat\", field = \"x\", equals = { value = 1 } }",
+                "scenes.demo.while_counters[0]",
+                "reads a `counter`",
+            ),
+            (
+                "{ counter = \"c\", equals = { actor = \"cat\", field = \"x\" } }",
+                "scenes.demo.while_counters[0]",
+                "not an actor's field",
+            ),
+            (
+                "{ counter = \"c\" }",
+                "scenes.demo.while_counters[0]",
+                "one of `at_least`",
+            ),
+        ] {
+            let got = problems(tests);
+            assert!(
+                got.iter().any(|(a, w)| a == at && w.contains(why)),
+                "{tests}: {got:?}"
+            );
+        }
+        // A scene on counters isn't callable: a call to it is refused.
+        let m = gp_model::Model::parse(&format!(
+            "{}\n[scenes.caller]\nroutine = \"$C480\"\n\n[[scenes.caller.steps]]\npc = \"$C480\"\ncall = {{ scene = \"demo\" }}\n",
+            text("{ counter = \"c\", equals = { value = 1 } }")
+        ))
+        .unwrap();
+        assert!(
+            gp_model::scene::check(&m)
+                .iter()
+                .any(|(a, w)| a.ends_with("call.scene") && w.contains("while_counters")),
+        );
+    }
+
+    #[test]
+    fn scene_divide_quotient_and_remainder() {
+        let spec = game(
+            "",
+            &format!(
+                "{HEAD}
+[[scenes.demo.steps]]
+pc = \"$C400\"
+set = {{ counter = \"c\", from = {{ value = 47, div = {{ value = 10 }} }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C402\"
+set = {{ counter = \"d\", from = {{ value = 47, rem = {{ value = 10 }} }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C404\"
+set = {{ counter = \"k\", from = {{ value = 347, div = {{ value = 10 }}, rem = {{ counter = \"c\", plus = [{{ value = 6 }}] }}, plus = [{{ value = 100 }}] }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C406\"
+set = {{ counter = \"n\", from = {{ value = 47, div = {{ counter = \"row_0\" }} }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C408\"
+set = {{ counter = \"row_1\", from = {{ value = 47, rem = {{ value = 0 }} }} }}
+"
+            ),
+        );
+        let mut w = World::power_on(&spec);
+        step(&spec, &mut w, 0);
+        assert_eq!(counter(&spec, &w, "c"), 4);
+        assert_eq!(counter(&spec, &w, "d"), 7);
+        // 347 / 10 = 34, then 34 % (4 + 6) = 4, then 100 more.
+        assert_eq!(counter(&spec, &w, "k"), 104);
+        // A divisor of 0 gives 0, for the quotient and the remainder.
+        assert_eq!(counter(&spec, &w, "n"), 0);
+        assert_eq!(counter(&spec, &w, "row_1"), 0);
+        // A divisor that isn't a value is refused by its path.
+        let m = gp_model::Model::parse(&MODEL.replace(
+            "from = { value = 50 }",
+            "from = { value = 50, div = { value = 2, imm = \"$C401\" } }",
+        ))
+        .unwrap();
+        assert!(
+            gp_model::scene::check(&m)
+                .iter()
+                .any(|(a, _)| a.ends_with("from.div")),
+        );
+    }
+
+    /// A hook on the level's pigeon that keeps what `cx.scene` says each
+    /// frame.
+    struct Reader(std::sync::Mutex<Vec<Option<gp_sim::scenes::SceneState>>>);
+
+    impl gp_sim::Ext for Reader {
+        fn step(&self, cx: &mut gp_sim::ExtCx<'_>) {
+            let mut seen = self.0.lock().unwrap();
+            seen.push(cx.scene("demo"));
+            assert_eq!(cx.scene("nothing"), None);
+        }
+    }
+
+    #[test]
+    fn a_hook_reads_where_a_scene_is() {
+        use gp_sim::scenes::SceneState::{At, Done, Off};
+        let mut spec = game(
+            "",
+            &format!(
+                "[scenes.demo]\nroutine = \"$C400\"\nwhile_counters = [{{ counter = \"c\", equals = {{ value = 1 }} }}]\n
+[[scenes.demo.steps]]
+pc = \"$C400\"
+wait = {{ frames = {{ value = 2 }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C402\"
+call = {{ scene = \"sub\" }}
+{SUB}"
+            ),
+        );
+        let pigeon = kind_named(&spec, "pigeon", 0);
+        spec.kinds[pigeon].ext = Some("reader".into());
+        let reader = std::sync::Arc::new(Reader(Default::default()));
+        struct Shared(std::sync::Arc<Reader>);
+        impl gp_sim::Ext for Shared {
+            fn step(&self, cx: &mut gp_sim::ExtCx<'_>) {
+                self.0.step(cx);
+            }
+        }
+        let mut exts = gp_sim::Exts::new();
+        exts.insert("reader".into(), Box::new(Shared(reader.clone())));
+        let sub = spec.scenes.iter().position(|s| s.name == "sub").unwrap();
+        let mut w = World::power_on(&spec);
+        for frame in 1..=9 {
+            if frame == 2 {
+                put(&spec, &mut w, "c", 1);
+            }
+            if frame == 9 {
+                put(&spec, &mut w, "c", 0);
+            }
+            gp_sim::step_with_ext(&spec, &mut w, 0, &exts);
+        }
+        let seen = reader.0.lock().unwrap().clone();
+        // The hook runs before the scenes: each frame it reads where the
+        // scene ended the frame before. The wait of 2 ends on frame 4, the
+        // call step runs on frame 5, and the called wait holds from there.
+        let at = |step, frames, called| {
+            Some(At {
+                step,
+                frames,
+                called,
+            })
+        };
+        assert_eq!(
+            seen,
+            vec![
+                Some(Off),
+                Some(Off),
+                at(0, 1, None),
+                at(0, 2, None),
+                at(1, 0, None),
+                at(1, 1, Some((sub, 0))),
+                at(1, 2, Some((sub, 0))),
+                at(1, 0, Some((sub, 1))),
+                Some(Done),
+            ]
+        );
+        // The test fails on frame 9: the scene is off again.
+        assert_eq!(gp_sim::scenes::SceneState::of(&w.scenes[0]), Off);
     }
 }

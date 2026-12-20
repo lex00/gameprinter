@@ -30,6 +30,12 @@ pub struct Scene {
     /// hook runs it.
     #[serde(rename = "while", default, skip_serializing_if = "Option::is_none")]
     pub while_state: Option<String>,
+    /// Feature `scene.while_counters`: tests on counters, all of which
+    /// hold while the scene plays. It starts on the frame they come to
+    /// hold, keeps its place, and stops on the frame one fails. With
+    /// `while` too, the state must hold as well.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub while_counters: Vec<Test>,
     /// The model event fired after the last step, as the original's
     /// routine sets the next game state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -44,6 +50,15 @@ pub struct Scene {
     /// The steps, in the order the routine runs them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Step>,
+}
+
+impl Scene {
+    /// Whether the scene is callable (feature `scene.call`): it has no
+    /// `while` and no `while_counters`, so only a call runs it.
+    #[must_use]
+    pub fn callable(&self) -> bool {
+        self.while_state.is_none() && self.while_counters.is_empty()
+    }
 }
 
 /// A body a scene drives.
@@ -297,8 +312,8 @@ impl Test {
 }
 
 /// A value a step uses: exactly one of its kinds, then worked on (feature
-/// `scene.ops`) in this order: `signed`, `times`, `plus` and `minus`,
-/// `and`.
+/// `scene.ops`) in this order: `signed`, `times`, `div`, `rem`, `plus` and
+/// `minus`, `and`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Value {
@@ -339,6 +354,14 @@ pub struct Value {
     pub signed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub times: Option<Box<Value>>,
+    /// Feature `scene.divide`: the whole quotient by this value. A divisor
+    /// of 0 gives 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub div: Option<Box<Value>>,
+    /// Feature `scene.divide`: the remainder by this value, after `div`.
+    /// A divisor of 0 gives 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rem: Option<Box<Value>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plus: Vec<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -351,9 +374,16 @@ impl Value {
     /// The values this one is made of, itself first.
     fn walk<'a>(&'a self, out: &mut Vec<&'a Value>) {
         out.push(self);
-        for v in [&self.row_from, &self.index, &self.times, &self.and]
-            .into_iter()
-            .flatten()
+        for v in [
+            &self.row_from,
+            &self.index,
+            &self.times,
+            &self.div,
+            &self.rem,
+            &self.and,
+        ]
+        .into_iter()
+        .flatten()
         {
             v.walk(out);
         }
@@ -398,6 +428,9 @@ fn values(s: &Scene) -> Vec<&Value> {
         }
     }
     let mut out = Vec::new();
+    for t in &s.while_counters {
+        of_test(t, &mut out);
+    }
     for a in s.actors.values() {
         if let Some(b) = &a.bind {
             of_where(&b.filter, &mut out);
@@ -544,6 +577,32 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
                 );
             }
         }
+        for (i, t) in s.while_counters.iter().enumerate() {
+            let tat = format!("{at}.while_counters[{i}]");
+            if t.counter.is_none() || t.actor.is_some() || t.field.is_some() {
+                add(
+                    tat.clone(),
+                    "a `while_counters` test reads a `counter`, not an actor's field".into(),
+                );
+                continue;
+            }
+            let mut inner = Vec::new();
+            for v in [&t.index, &t.at_least, &t.below, &t.equals, &t.not_equals]
+                .into_iter()
+                .flatten()
+            {
+                v.walk(&mut inner);
+            }
+            if inner.iter().any(|v| v.actor.is_some()) {
+                add(
+                    tat.clone(),
+                    "a `while_counters` test reads counters and numbers, not an actor's field"
+                        .into(),
+                );
+                continue;
+            }
+            check_test(model, s, t, &tat, &mut add);
+        }
         if let Some(t) = &s.then
             && !model.model.events.iter().any(|e| e == t)
         {
@@ -588,7 +647,7 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
                     }
                 }
                 None => {
-                    if s.while_state.is_none() {
+                    if s.callable() {
                         add(
                             aat.clone(),
                             "a callable scene's actors are bound (`bind`): it has no state to make its own in".into(),
@@ -729,14 +788,15 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
             }
             if let Some(c) = &step.call {
                 let cat = format!("{sat}.call");
-                let callable =
-                    |n: &str| model.scenes.get(n).is_some_and(|t| t.while_state.is_none());
+                let callable = |n: &str| model.scenes.get(n).is_some_and(Scene::callable);
                 match (&c.scene, &c.by) {
                     (Some(n), None) if c.cases.is_empty() => {
                         if !callable(n) {
                             add(
                                 format!("{cat}.scene"),
-                                format!("`{n}` isn't a callable scene (one with no `while`)"),
+                                format!(
+                                    "`{n}` isn't a callable scene (one with no `while` or `while_counters`)"
+                                ),
                             );
                         }
                     }
@@ -752,7 +812,9 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
                             if !callable(n) {
                                 add(
                                     format!("{cat}.cases"),
-                                    format!("`{n}` isn't a callable scene (one with no `while`)"),
+                                    format!(
+                                        "`{n}` isn't a callable scene (one with no `while` or `while_counters`)"
+                                    ),
                                 );
                             }
                         }
@@ -943,7 +1005,13 @@ fn check_value(
             "`index` picks one of an actor's bodies or of a family's counters".into(),
         );
     }
-    for (k, x) in [("index", &v.index), ("times", &v.times), ("and", &v.and)] {
+    for (k, x) in [
+        ("index", &v.index),
+        ("times", &v.times),
+        ("div", &v.div),
+        ("rem", &v.rem),
+        ("and", &v.and),
+    ] {
         if let Some(x) = x {
             check_value(model, s, x, &format!("{at}.{k}"), add);
         }
@@ -1078,5 +1146,54 @@ refs = [{ at = "title.003" }]
         assert!(super::is_address("$C40B"));
         assert!(!super::is_address("$C40B0"));
         assert!(!super::is_address("C40B"));
+    }
+
+    #[test]
+    fn a_scene_on_counters_and_a_divide_parse_and_name_their_features() {
+        let text = DEMO
+            .replace(
+                "while = \"game.playing\"",
+                "while_counters = [{ counter = \"deaths\", bits = 4, not_equals = { value = 0 } }, { counter = \"deaths\", below = { value = 9 } }]",
+            )
+            .replace(
+                "from = { actor = \"hero\", field = \"x\" }",
+                "from = { actor = \"hero\", field = \"x\", div = { value = 8 }, rem = { value = 4 } }",
+            );
+        let m = Model::parse(&with_scene(&text)).unwrap();
+        let s = &m.scenes["demo"];
+        assert_eq!(s.while_counters.len(), 2);
+        assert!(!s.callable());
+        assert_eq!(Model::parse(&m.to_toml()).unwrap(), m);
+        let problems: Vec<_> = crate::validate::validate(&m)
+            .into_iter()
+            .filter(|p| p.path.starts_with("scenes"))
+            .collect();
+        assert!(problems.is_empty(), "{problems:?}");
+        let used = m.features_used();
+        for f in ["scene.while_counters", "scene.divide"] {
+            assert!(used.contains(f), "{f}: {used:?}");
+        }
+        assert!(
+            !Model::parse(&with_scene(DEMO))
+                .unwrap()
+                .features_used()
+                .contains("scene.divide")
+        );
+        // A counter the model doesn't declare is refused by its path.
+        let m = Model::parse(&with_scene(
+            &text.replace("counter = \"deaths\", below", "counter = \"lives\", below"),
+        ))
+        .unwrap();
+        let problems: Vec<(String, String)> = crate::validate::validate(&m)
+            .into_iter()
+            .map(|p| (p.path, p.message))
+            .collect();
+        assert!(
+            problems
+                .iter()
+                .any(|(at, why)| at == "scenes.demo.while_counters[1].counter"
+                    && why == "no counter `lives`"),
+            "{problems:?}"
+        );
     }
 }

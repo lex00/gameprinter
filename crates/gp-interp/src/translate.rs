@@ -274,10 +274,13 @@ pub(crate) fn place_scene(
         .iter()
         .position(|s| s.name == entry.name)
         .ok_or(format!("scenes: the model has no scene {}", entry.name))?;
-    let (machine, state) = spec.scenes[i].when.ok_or(format!(
-        "scenes: {} is callable; map the scene that calls it",
-        entry.name
-    ))?;
+    if spec.scenes[i].callable() {
+        return Err(format!(
+            "scenes: {} is callable; map the scene that calls it",
+            entry.name
+        ));
+    }
+    let when = spec.scenes[i].when;
     let number = |addrs: &[u16]| -> Result<u32, String> {
         let mut v = 0u32;
         for (k, a) in addrs.iter().enumerate() {
@@ -295,7 +298,9 @@ pub(crate) fn place_scene(
         w.scenes
             .resize(spec.scenes.len(), gp_sim::scenes::SceneRun::default());
     }
-    if let Some(m) = w.machines.get_mut(machine) {
+    if let Some((machine, state)) = when
+        && let Some(m) = w.machines.get_mut(machine)
+    {
         m.state = state;
     }
     let why = format!(

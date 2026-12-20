@@ -1,13 +1,15 @@
 //! The scene player (feature `scene`, docs/scripted-scenes.md): one
 //! system, `scenes`, that plays every scripted scene of a spec. A scene
 //! is a list of steps and it plays while its game machine is in its
-//! state; a scene with no state is callable, run by another scene's
-//! `call`, a rule's `run:` action or a hook.
+//! state, or while tests on counters hold (feature
+//! `scene.while_counters`), or both; a scene with neither is callable, run
+//! by another scene's `call`, a rule's `run:` action or a hook.
 //!
 //! - Start: on the first frame the system runs with the machine in the
-//!   scene's state, its own actors appear as bodies of their own kinds (a
-//!   copy of each actor's entity) and the scene is at its first step. A
-//!   bound actor is a body the level already has.
+//!   scene's state and every counter test holding, its own actors appear
+//!   as bodies of their own kinds (a copy of each actor's entity) and the
+//!   scene is at its first step. A bound actor is a body the level already
+//!   has.
 //! - Each frame: from the step it is at, the scene runs steps in order
 //!   until it meets a wait that hasn't ended. A step whose `when` fails is
 //!   passed over. A wait is tested first; one that holds runs its `each`
@@ -16,7 +18,8 @@
 //!   the frame after the one the wait ends on, or on that frame with
 //!   `same_frame`.
 //! - End: after the last step the scene fires its `then` event, once. Its
-//!   own actors stay while the state holds, and go when it is left.
+//!   own actors stay while the state holds, and go when it is left. A
+//!   scene that stops before its end starts again from its first step.
 //!
 //! A spec with no scenes runs nothing here, and its world keeps an empty
 //! list of scene runs.
@@ -33,6 +36,9 @@ pub struct Scene {
     /// The game machine and its state the scene plays in; none for a
     /// callable scene (feature `scene.call`).
     pub when: Option<(usize, usize)>,
+    /// Feature `scene.while_counters`: tests on counters that all hold
+    /// while the scene plays.
+    pub counters: Vec<Test>,
     /// The event fired after the last step.
     pub then: Option<EventKind>,
     pub actors: Vec<Actor>,
@@ -40,6 +46,14 @@ pub struct Scene {
     /// The address each step cites (its `pc`), for a start in the middle
     /// ([`place`]).
     pub pcs: Vec<u32>,
+}
+
+impl Scene {
+    /// Whether only a call runs the scene: it has no state and no counter
+    /// tests.
+    pub fn callable(&self) -> bool {
+        self.when.is_none() && self.counters.is_empty()
+    }
 }
 
 /// A body, or bodies, a scene drives.
@@ -214,12 +228,16 @@ pub enum Value {
 }
 
 /// A value worked on, in this order: `signed` (the low byte read as -128
-/// to 127), `times`, `plus` and `minus`, then `and`.
+/// to 127), `times`, `div` (the whole quotient), `rem` (the remainder),
+/// `plus` and `minus`, then `and`. A divisor of 0 gives 0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Calc {
     pub base: Value,
     pub signed: bool,
     pub times: Option<Value>,
+    /// Feature `scene.divide`.
+    pub div: Option<Value>,
+    pub rem: Option<Value>,
     pub plus: Vec<Value>,
     pub minus: Vec<Value>,
     pub and: Option<Value>,
@@ -327,6 +345,47 @@ pub struct SceneRun {
     pub calls: Vec<(u32, u32)>,
 }
 
+/// Where a scene is, as a hook reads it ([`crate::ExtCx::scene`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneState {
+    /// Not running: its state or its counter tests don't hold, or it is
+    /// callable (a call runs it at once and keeps no place).
+    Off,
+    /// Running, at its own step `step` (from 0), whose wait has held
+    /// `frames` frames. Inside a call, `called` is the innermost scene
+    /// called (an index into [`Spec::scenes`]) and the step it is at; the
+    /// step is then the call step and `frames` the called wait's.
+    At {
+        step: u32,
+        frames: u32,
+        called: Option<(usize, u32)>,
+    },
+    /// Played to its end, while its state or its counter tests still hold.
+    Done,
+}
+
+impl SceneState {
+    /// The state of a scene's run.
+    pub fn of(run: &SceneRun) -> Self {
+        match run.phase {
+            1 => match run.calls.first() {
+                None => Self::At {
+                    step: run.step,
+                    frames: run.wait,
+                    called: None,
+                },
+                Some(first) => Self::At {
+                    step: first.1.saturating_sub(1),
+                    frames: run.wait,
+                    called: run.calls.last().map(|c| (c.0 as usize, run.step)),
+                },
+            },
+            2 => Self::Done,
+            _ => Self::Off,
+        }
+    }
+}
+
 impl Spec {
     /// Whether bodies of `kind` are a scene's own actors: no spawn by the
     /// view and no despawn moves them.
@@ -349,10 +408,12 @@ pub fn scenes(spec: &Spec, w: &mut World, f: &mut Frame) {
     }
     for i in 0..spec.scenes.len() {
         let s = &spec.scenes[i];
-        let Some((machine, state)) = s.when else {
+        if s.callable() {
             continue;
-        };
-        let holds = w.machines.get(machine).is_some_and(|m| m.state == state);
+        }
+        let holds = s.when.is_none_or(|(machine, state)| {
+            w.machines.get(machine).is_some_and(|m| m.state == state)
+        }) && s.counters.iter().all(|t| test(w, s, t));
         if !holds {
             if w.scenes[i].phase != 0 {
                 for a in &s.actors {
@@ -690,6 +751,12 @@ fn value(w: &World, s: &Scene, v: &Value) -> i64 {
             if let Some(t) = &c.times {
                 n = n.wrapping_mul(value(w, s, t));
             }
+            if let Some(d) = &c.div {
+                n = n.checked_div(value(w, s, d)).unwrap_or(0);
+            }
+            if let Some(d) = &c.rem {
+                n = n.checked_rem(value(w, s, d)).unwrap_or(0);
+            }
             for p in &c.plus {
                 n = n.wrapping_add(value(w, s, p));
             }
@@ -769,8 +836,40 @@ pub fn place(spec: &Spec, root: usize, pc: u32, left: u32) -> Option<SceneRun> {
     })
 }
 
+/// Puts each counter a scene's counter tests read where they all hold,
+/// for a scene played alone: the least number from 0 to 65535 within the
+/// counter's bounds that passes every test of it. A counter no such number
+/// fits is left as it is.
+fn make_hold(spec: &Spec, w: &mut World, s: &Scene) {
+    for t in &s.counters {
+        let Value::Counter(c) = t.on else { continue };
+        let (Some(k), Some(&old)) = (spec.counters.get(c), w.counters.get(c)) else {
+            continue;
+        };
+        let of_c: Vec<&Test> = s
+            .counters
+            .iter()
+            .filter(|t| t.on == Value::Counter(c))
+            .collect();
+        if of_c.iter().all(|t| test(w, s, t)) {
+            continue;
+        }
+        let lo = k.min.unwrap_or(0).max(0);
+        let hi = k.max.unwrap_or(0xFFFF).min(0xFFFF);
+        w.counters[c] = old;
+        for v in lo..=hi {
+            w.counters[c] = v;
+            if of_c.iter().all(|t| test(w, s, t)) {
+                break;
+            }
+            w.counters[c] = old;
+        }
+    }
+}
+
 /// Plays scene `i` alone from `w`, for `gp scene check`: the scene's
-/// machine is put in its state, and the world is stepped with no input
+/// machine is put in its state, each counter its tests read is put where
+/// they hold ([`make_hold`]), and the world is stepped with no input
 /// until the scene has run its last step or `limit` frames have passed.
 /// Gives, for each step, the frame it first ran on, counted from 0 for the
 /// scene's first frame: a set on the frame it wrote, a wait on the frame
@@ -780,13 +879,16 @@ pub fn place(spec: &Spec, root: usize, pc: u32, left: u32) -> Option<SceneRun> {
 pub fn timeline(spec: &Spec, w: &mut World, i: usize, limit: u32) -> Vec<Option<u32>> {
     let s = &spec.scenes[i];
     let mut out = vec![None; s.steps.len()];
-    let Some((machine, state)) = s.when else {
+    if s.callable() {
         return out;
-    };
-    if let Some(m) = w.machines.get_mut(machine) {
+    }
+    if let Some((machine, state)) = s.when
+        && let Some(m) = w.machines.get_mut(machine)
+    {
         m.state = state;
         m.time = 0;
     }
+    make_hold(spec, w, s);
     if w.scenes.len() != spec.scenes.len() {
         w.scenes.resize(spec.scenes.len(), SceneRun::default());
     }

@@ -132,7 +132,7 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
         model
             .scenes
             .iter()
-            .position(|(k, sc)| k == name && sc.while_state.is_none())
+            .position(|(k, sc)| k == name && sc.callable())
             .ok_or(format!("{at}: there's no callable scene `{name}`"))
     };
 

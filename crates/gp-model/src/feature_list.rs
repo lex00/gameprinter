@@ -503,9 +503,21 @@ pub const FEATURES: &[Feature] = &[
         ],
     ),
     core(
+        "scene.while_counters",
+        "",
+        "A scene that plays while tests on counters all hold (`while_counters`): it starts when they come to hold, keeps its place, and stops when one fails",
+        &["scenes.*.while_counters"],
+    ),
+    core(
+        "scene.divide",
+        "",
+        "A scene's value divided by another (`div`, the whole quotient) or its remainder (`rem`); a divisor of 0 gives 0",
+        &["scenes.**.div", "scenes.**.rem"],
+    ),
+    core(
         "scene.call",
         "",
-        "A callable scene (one with no `while`), run by a step's `call`, a rule's `run:<scene>` action or a hook",
+        "A callable scene (one with no `while` or `while_counters`), run by a step's `call`, a rule's `run:<scene>` action or a hook",
         &["scenes.*.steps.call", "**.states.*.transition.do=run:*"],
     ),
     core(

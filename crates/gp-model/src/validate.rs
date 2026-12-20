@@ -3975,10 +3975,10 @@ fn machine(
                 }
                 if let Some(name) = a.strip_prefix(crate::scene::RUN) {
                     match model.scenes.get(name) {
-                        Some(sc) if sc.while_state.is_none() => {}
+                        Some(sc) if sc.callable() => {}
                         _ => c.add(
                             format!("{tat}.do"),
-                            format!("`{a}`: `{name}` isn't a callable scene (one with no `while`)"),
+                            format!("`{a}`: `{name}` isn't a callable scene (one with no `while` or `while_counters`)"),
                         ),
                     }
                     continue;

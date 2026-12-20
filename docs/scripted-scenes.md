@@ -102,8 +102,29 @@ A routine that branches, loops, calls another routine or writes the game's own c
 | `clear = { entity or actor, where }` | `scene.actors` | Bodies of an entity, or of one of the scene's own actors, leave at once |
 | `call = { scene }` or `call = { by, cases }` | `scene.call` | A callable scene runs and the caller goes on when it ends. Its waits are counted like the caller's own. With `by` the value picks the scene from `cases`, each an address or a number |
 | `wait` with `frames` and `until` | `scene.wait_either` | The wait ends on whichever comes first |
+| `while_counters = [TEST, ...]` on the scene | `scene.while_counters` | The scene plays while every test holds. Each test reads a `counter` and takes `equals`, `not_equals`, `below` or `at_least`, with `bits` for a bit set (`not_equals = { value = 0 }`) or clear (`equals = { value = 0 }`). It starts on the frame they come to hold and keeps its place from frame to frame. It stops on the frame one fails, and starts again from its first step when they hold again. With `while` too, the state must hold as well |
+| `div` and `rem` in a value | `scene.divide` | The whole quotient and the remainder by another value, after `times`. A divisor of 0 gives 0 |
 
-A test also takes `not_equals`, `bits` (the value is masked first) and `index`. A value also takes `word` (an actor's word by number), `index`, and a sum: `signed` reads the byte as signed, then `times`, `plus` or `minus`, then `and`.
+A test also takes `not_equals`, `bits` (the value is masked first) and `index`. A value also takes `word` (an actor's word by number), `index`, and a sum: `signed` reads the byte as signed, then `times`, `div`, `rem`, `plus` or `minus`, then `and`.
+
+A scene on counters takes the place of a hook that calls `run_scene` each frame and works out the place itself. The hook sets a counter and the scene does the rest:
+
+```toml
+[scenes.hop]
+routine = "$C500"
+while_counters = [
+  { counter = "mode", equals = { value = 2 } },
+  { counter = "flags", bits = 4, equals = { value = 0 } },
+]
+
+[[scenes.hop.steps]]
+pc = "$C504"
+set = { counter = "digit", from = { counter = "score", div = { value = 10 }, rem = { value = 10 } } }
+
+[[scenes.hop.steps]]
+pc = "$C508"
+wait = { frames = { value = 8 } }
+```
 
 An actor is one body unless it says more (`scene.actors`):
 
@@ -113,7 +134,9 @@ An actor is one body unless it says more (`scene.actors`):
 | `lazy = true` | No body is made when the scene starts. A `make` step makes each, and a step with no `index` means the newest |
 | `bind = { where, nth, make }` | The actor is a body the level already has, found on every step and never removed by the scene. `where` keeps the bodies whose field holds a value, `nth` picks one of them, and `make` makes one when none matches |
 
-A scene with no `while` is callable (`scene.call`). Its actors are all bound. A `call` step runs it, a rule's action `run:SCENE` runs it at once on the frame the transition is taken, and a hook runs it with `ExtCx::run_scene`.
+A scene with no `while` and no `while_counters` is callable (`scene.call`). Its actors are all bound. A `call` step runs it, a rule's action `run:SCENE` runs it at once on the frame the transition is taken, and a hook runs it with `ExtCx::run_scene`.
+
+A hook reads where a scene is with `ExtCx::scene(NAME)`. It gives `None` when the model has no scene of that name. Otherwise it gives a `gp_sim::scenes::SceneState`: `Off` when the scene isn't running, `At { step, frames, called }` while it runs, and `Done` once it has played to its end and its state or tests still hold. `step` is the scene's own step from 0, and `frames` the frames its wait has held. Inside a call, `step` is the call step and `called` holds the called scene (an index into the spec's scenes) and its step. A hook that owns random draws can act at a scene's step this way, with no frames counted of its own. The world is as it stands when the hook runs, so a hook that runs before `scenes` sees where the scene ended the frame before. A callable scene keeps no place and reads `Off`.
 
 ```toml
 [scenes.pour]
@@ -143,7 +166,7 @@ One core system, `scenes`, plays every scene of every model (`gp_sim::scenes`). 
 
 | Part | What it does |
 |---|---|
-| Start | A scene starts on the frame its `while` rule state (`MACHINE.STATE`) is entered. Its actors appear as bodies of their entities, taking none of a level's spawn slots, and the scene is at its first step. An actor's body is of a kind of its own, a copy of its entity's that the presentation draws as the entity, so no spawn by the view or despawn moves it |
+| Start | A scene starts on the frame its `while` rule state (`MACHINE.STATE`) is entered, or on the frame its `while_counters` tests come to hold. Its actors appear as bodies of their entities, taking none of a level's spawn slots, and the scene is at its first step. An actor's body is of a kind of its own, a copy of its entity's that the presentation draws as the entity, so no spawn by the view or despawn moves it |
 | Each frame | From the step it is at, the scene runs steps in order until it meets a wait that hasn't ended, as a routine that steps its script once a frame does. A wait is tested first: one that holds runs its `each` writes and counts the frame. A wait of `n` frames holds on `n` frames, from the frame it is reached; the step after it runs on the next frame, or on the frame the wait ends with `same_frame`. `shown = 0` takes an actor out of the picture (it waits, as a body not yet in the level does) |
 | End | After the last step the scene fires its `then` event (a model event, `model.events`), so the game's rule moves on as the original's routine does when it sets the next game state. The actors stay while the `while` state holds and go when it is left |
 | Freezing | A state's `stops` can name `scenes`, as any system that moves things. A scene runs on frames the world is frozen only when the model says so, with `stops` on the other systems instead |
@@ -158,10 +181,10 @@ The player is the interpreter's own code, so a scene plays the same in the nativ
 
 | Check | What it catches |
 |---|---|
-| `gp model check` | An actor whose entity isn't in the model, a `while` state no machine has, a `then` event the model doesn't declare, a field no actor has, a `table` column the slot doesn't have. With `--assets`, an `imm` address outside every span of the scene's `code` slots |
+| `gp model check` | An actor whose entity isn't in the model, a `while` state no machine has, a `while_counters` test of a counter the model doesn't declare or of an actor's field, a `then` event the model doesn't declare, a field no actor has, a `table` column the slot doesn't have, a `div` or `rem` that isn't a value. With `--assets`, an `imm` address outside every span of the scene's `code` slots |
 | The scene's clips in the corpus, scored exact (`gp corpus score`) | Any frame of the scene the model draws differently: the screen measure compares the whole picture |
 | `gp picture GAME --run RUN --clip ID --sprites DIR` over each of the scene's clips | Per frame, the original's sprites and the model's bodies: `missing` (a sprite of the original no actor covers) and `extra` (an actor over no sprite), with the runs of frames each holds for. A scene passes when no frame of its window has either. This is what names a step's error by where it shows: an actor that walks one frame late is `extra` on one side of its path and `missing` on the other for a frame at each of its stops |
-| `gp scene check ROM --clips SET --only CLIP --frames A..B --scene NAME` | Each step against the original: the frame its `pc` first ran on in the clip's window (after the step before it) beside the frame the player first ran the step on, the scene played alone from its state, both counted from the scene's first step. A wait is held to the frame it was reached. A wait one frame long or short shows here as the step after it moving by a frame, before any picture differs; the first step that differs is named by its `pc`, and the command exits 1. The model is `model.toml` beside the clip set (`--model` names another) and its lift is made from the ROM by the game's asset map (`--assets` names a lifted folder) |
+| `gp scene check ROM --clips SET --only CLIP --frames A..B --scene NAME` | Each step against the original: the frame its `pc` first ran on in the clip's window (after the step before it) beside the frame the player first ran the step on, the scene played alone from its state (each counter its `while_counters` read put at the least number that passes them), both counted from the scene's first step. A wait is held to the frame it was reached. A wait one frame long or short shows here as the step after it moving by a frame, before any picture differs; the first step that differs is named by its `pc`, and the command exits 1. The model is `model.toml` beside the clip set (`--model` names another) and its lift is made from the ROM by the game's asset map (`--assets` names a lifted folder) |
 | The package scan in the gate | That the scene added no needs-rewrite item, before and after the patch as for any change ([package scan](package-scan.md), "In the gate") |
 
 ## The MCP tool
@@ -216,6 +239,7 @@ Every part is optional and a named feature, so no version bumps ([model](model.m
 | `scenes` | The model's scenes by name, a new top-level table beside `rules` and `counters` |
 | `scenes.demo.routine` | The routine the scene models, by address (a reference key) |
 | `scenes.demo.while` | The rule state the scene plays in |
+| `scenes.demo.while_counters` | The counter tests that all hold while the scene plays |
 | `scenes.demo.then` | The model event fired after the last step |
 | `scenes.demo.code` | The `table` slots that lift the routine's code, which `imm` values are read from |
 | `scenes.demo.actors.cat.entity` | The entity an actor is a body of |
@@ -226,7 +250,7 @@ Every part is optional and a named feature, so no version bumps ([model](model.m
 | `scenes.demo.steps[*].wait` | A wait: `frames` or `until`, with `each` and `same_frame` |
 | `scenes.demo.steps[*].wait.each` | The writes made on each frame of a wait |
 
-The system `scenes` joins the core's systems, which `model.systems` lists. The features are `scene` (a scene with `set` and `wait.frames` steps), `scene.wait_until`, `scene.wait_each`, `scene.from_table`, `scene.from_actor` and `scene.free_actor`, each in `crates/gp-model/src/feature_list.rs`. The state mapping gains `[[scenes]]` (`name`, `step` with its `cases`, and `wait`) as feature `mapping.scenes`. The evidence table gains entries keyed by the steps' paths.
+The system `scenes` joins the core's systems, which `model.systems` lists. The features are `scene` (a scene with `set` and `wait.frames` steps), `scene.wait_until`, `scene.wait_each`, `scene.from_table`, `scene.from_actor`, `scene.free_actor`, `scene.while_counters` and `scene.divide`, each in `crates/gp-model/src/feature_list.rs`. The state mapping gains `[[scenes]]` (`name`, `step` with its `cases`, and `wait`) as feature `mapping.scenes`. The evidence table gains entries keyed by the steps' paths.
 
 ## Limits
 

@@ -483,6 +483,19 @@ impl ExtCx<'_> {
         self.requests.push(Request::Remove(id));
     }
 
+    /// Where the model's scene of this name is, as the world stands
+    /// (feature `scene`): not running, at a step with the frames its wait
+    /// has held, or played to its end. None when the model has no scene
+    /// of that name. A hook that runs before the `scenes` system sees the
+    /// place the scene ended the last frame at.
+    pub fn scene(&self, name: &str) -> Option<crate::scenes::SceneState> {
+        let i = self.spec.scenes.iter().position(|s| s.name == name)?;
+        Some(self.world.scenes.get(i).map_or(
+            crate::scenes::SceneState::Off,
+            crate::scenes::SceneState::of,
+        ))
+    }
+
     /// Asks for the model's callable scene of this name to run at once,
     /// in its turn among this hook's requests (feature `scene.call`): its
     /// steps up to its end or its first wait that holds. Returns false
