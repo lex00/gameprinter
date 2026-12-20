@@ -146,7 +146,7 @@ pub(crate) fn list(paths: &Paths, g: &Games) -> Result<Outcome> {
             json!({"run": n, "game": r.game, "dir": r.dir, "round": rounds,
                          "state": state, "platform": format!("{:?}", r.platform()).to_lowercase(),
                          "scored": on_model, "exact": exact,
-                         "working_copy": r.copy_dir().join(gp_model::MODEL_FILE).is_file()}),
+                         "working_copy": gp_model::parts::exists(&r.copy_dir())}),
         );
     }
     let text = runs

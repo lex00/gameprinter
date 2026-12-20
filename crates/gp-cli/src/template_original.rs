@@ -123,9 +123,7 @@ fn base_lifted(dir: &Path, paths: &Paths) -> Result<Option<(PathBuf, Model, Lift
             lifted.files.insert(f.name, text);
         }
     }
-    let file = base_dir.join(gp_model::MODEL_FILE);
-    let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-    let model = Model::parse(&text).map_err(|e| anyhow!("{e}"))?;
+    let model = gp_model::parts::read(&base_dir).map_err(|e| anyhow!("{e}"))?;
     Ok(Some((base_dir, model, lifted)))
 }
 
@@ -148,8 +146,7 @@ fn check_original(dir: &Path, paths: &Paths, out: &mut Outcome) -> Result<()> {
     let base = gp_interp::compile::compile(&base_model, &lifted).map_err(|e| anyhow!("{e}"))?;
     // Our lifted files (as `gp template build` writes them) against the
     // base's: no data line in common.
-    let model = Model::parse(&fs::read_to_string(dir.join(gp_model::MODEL_FILE))?)
-        .map_err(|e| anyhow!("{e}"))?;
+    let model = gp_model::parts::read(dir).map_err(|e| anyhow!("{e}"))?;
     let ours_dir = paths
         .home
         .join("work")

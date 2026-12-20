@@ -346,9 +346,7 @@ fn set_assets(
     if scored {
         return crate::corpus_score::assets_of(paths, game_dir, game_dir, None, rom);
     }
-    let file = game_dir.join(gp_model::MODEL_FILE);
-    let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-    let model = gp_model::Model::parse(&text).with_context(|| file.display().to_string())?;
+    let model = gp_model::parts::read(game_dir).with_context(|| game_dir.display().to_string())?;
     let source = model
         .model
         .source
@@ -835,8 +833,7 @@ impl Server {
     fn board_art(&self) -> bool {
         self.rebuild
             .as_ref()
-            .and_then(|r| std::fs::read_to_string(r.game.join("model.toml")).ok())
-            .and_then(|t| gp_model::Model::parse(&t).ok())
+            .and_then(|r| gp_model::parts::read(&r.game).ok())
             .is_some_and(|m| gp_look::board::names_board(&m))
     }
 

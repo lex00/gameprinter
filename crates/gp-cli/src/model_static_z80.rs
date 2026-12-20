@@ -253,7 +253,7 @@ pub(crate) fn run(a: &StaticArgs, rom: &Path, bytes: &[u8], t0: Instant) -> Resu
             crate::model_static_fit::Console::Arcade,
             d,
         )?;
-        fs::write(d.join(gp_model::MODEL_FILE), &f.text)?;
+        gp_model::parts::write_text(d, &f.text)?;
         // The original's source ID: MAME's name for the set.
         let source = gp_arcade::Romset::from_zip(bytes)?.name;
         let m = crate::model_static::write_mapping(

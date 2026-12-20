@@ -22,7 +22,7 @@ use gp_extract::apply::{Fact, apply, at};
 use gp_extract::propose::{Proposal, Proposed};
 use gp_extract::questions::{Candidate, QUESTIONS_FILE, Question, Questions};
 use gp_interp::mapping::{MAPPING_FILE, Mapping};
-use gp_model::{MODEL_FILE, Model};
+use gp_model::Model;
 
 use super::{answer_refs, read_model, read_questions};
 use crate::Outcome;
@@ -416,7 +416,7 @@ pub(crate) fn refine(a: &RefineArgs<'_>, paths: &gp_evidence::Paths) -> Result<O
         if !facts.is_empty() {
             let (old, _) = read_model(a.dir)?;
             let new = apply(&old, &facts).map_err(anyhow::Error::msg)?;
-            fs::write(a.dir.join(MODEL_FILE), new)?;
+            gp_model::parts::write_text(a.dir, &new)?;
         }
         let _ = writeln!(
             text,
@@ -501,7 +501,7 @@ mod tests {
         )
         .unwrap();
         fs::write(
-            dir.path().join(MODEL_FILE),
+            dir.path().join(gp_model::MODEL_FILE),
             text.replacen("kill_below = 208\n", "kill_below = 200\n", 1),
         )
         .unwrap();

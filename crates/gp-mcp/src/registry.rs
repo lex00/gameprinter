@@ -329,8 +329,8 @@ fn read_template(dir: &Path) -> Result<(toml::Table, toml::Table), String> {
         .unwrap_or(gp_model::MODEL_FILE);
     // Plain TOML, as gp template check reads it, so a template whose
     // model is on another schema version is still listed.
-    let model: toml::Table = fs::read_to_string(dir.join(model_file))
-        .map_err(|e| format!("reading {name}/{model_file}: {e}"))?
+    let model: toml::Table = gp_model::parts::read_text_at(&dir.join(model_file))
+        .map_err(|e| format!("{name}: {e}"))?
         .parse()
         .map_err(|e| format!("{name}/{model_file}: {e}"))?;
     Ok((manifest, model))

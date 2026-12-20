@@ -2,7 +2,7 @@
 
 Generated from gp's own commands by `gp self docs`; `just check` fails if it differs. Edit the commands, not this file.
 
-These are the public commands: a step of a ladder, an MCP tool, the page or a person's setup reaches each one (crates/gp-cli/src/cli_reach.rs says which). gp has 206 more that only gp itself, the repo's scripts, the tests or a guide run. They still run, and `gp self commands` lists them too, each marked hidden.
+These are the public commands: a step of a ladder, an MCP tool, the page or a person's setup reaches each one (crates/gp-cli/src/cli_reach.rs says which). gp has 208 more that only gp itself, the repo's scripts, the tests or a guide run. They still run, and `gp self commands` lists them too, each marked hidden.
 
 | Command | What it does |
 |---|---|

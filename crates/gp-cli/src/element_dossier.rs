@@ -791,8 +791,8 @@ fn dossier_path(home: &Path, game: &str, element: &str) -> PathBuf {
 /// The model's entity as the Model table's rows (each component and its
 /// params; the entity's own params first), and where they came from.
 pub fn model_rows(model_dir: &Path, element: &str) -> (Vec<(String, String)>, String) {
-    let file = model_dir.join("model.toml");
-    let Ok(text) = std::fs::read_to_string(&file) else {
+    let file = gp_model::parts::main_file(model_dir);
+    let Ok(text) = gp_model::parts::read_text(model_dir) else {
         return (
             Vec::new(),
             format!("No model.toml in {} to read", model_dir.display()),

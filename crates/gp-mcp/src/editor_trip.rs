@@ -80,8 +80,7 @@ pub fn export(
 ) -> Result<(Trip, Vec<PathBuf>), String> {
     // An arcade copy's board sprites (crate::board_trip).
     if let Ok(dir) = config.existing_copy(copy)
-        && let Ok(text) = fs::read_to_string(dir.join(gp_model::MODEL_FILE))
-        && let Ok(model) = gp_model::Model::parse(&text)
+        && let Ok(model) = gp_model::parts::read(&dir)
         && crate::board_trip::arcade_lift(config, &dir, &model)?.is_some()
     {
         let editor = format!("{:?}", cfg.editor).to_lowercase();

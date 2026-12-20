@@ -401,11 +401,12 @@ pub(crate) fn lift_game(
     for f in &files {
         write(&lifted.join(&f.name), &f.bytes)?;
     }
-    let model_file = tdir.join(gp_model::MODEL_FILE);
+    let model_file = gp_model::parts::main_file(&tdir);
     let load: Option<Load> = crate::read_load(&tdir)?;
+    let text = gp_model::parts::read_text(&tdir).map_err(|e| e.to_string())?;
     let model_text = match &load {
-        Some(l) => l.model_text(&read(&model_file)?, &map.source)?,
-        None => read(&model_file)?,
+        Some(l) => l.model_text(&text, &map.source)?,
+        None => text,
     };
     let mut model =
         Model::parse(&model_text).map_err(|e| format!("{}: {e}", model_file.display()))?;

@@ -1292,9 +1292,7 @@ pub(crate) fn palettes_after(
 
 fn palette_edit(config: &Config, a: &EditArgs, entity: &str) -> Result<Reply, String> {
     let dir = config.existing_copy(&a.copy)?;
-    let text = fs::read_to_string(dir.join(gp_model::MODEL_FILE))
-        .map_err(|e| format!("reading {}: {e}", gp_model::MODEL_FILE))?;
-    let model = gp_model::Model::parse(&text).map_err(|e| e.to_string())?;
+    let model = gp_model::parts::read(&dir).map_err(|e| e.to_string())?;
     let slot = match &a.slot {
         Some(s) => s.clone(),
         None => palettes_slot(&model).ok_or("the model has no palettes slot")?,

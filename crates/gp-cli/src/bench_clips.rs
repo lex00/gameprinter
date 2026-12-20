@@ -727,7 +727,7 @@ pub(crate) fn row_worse(b: &Value, r: &Value) -> bool {
 fn model_dir(dir: &Path, text: &str, mapping: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
     with_hooks(mapping.parent().unwrap_or(Path::new(".")), dir)?;
-    fs::write(dir.join(gp_model::MODEL_FILE), text)?;
+    gp_model::parts::write_text(dir, text)?;
     if mapping.is_file() {
         fs::copy(mapping, dir.join(gp_interp::mapping::MAPPING_FILE))?;
     }
@@ -839,7 +839,7 @@ pub fn clips(paths: &Paths, a: &ClipsArgs) -> Result<Value> {
     let rom = rom_of(a.rom.as_deref(), &spec.bench, &root, &template, paths)?;
     let rom_bytes = fs::read(&rom).with_context(|| format!("reading the ROM {}", rom.display()))?;
     let sha = crate::roms::sha256_of(&rom_bytes)?;
-    let real_text = fs::read_to_string(template.join(gp_model::MODEL_FILE))?;
+    let real_text = gp_model::parts::read_text(&template)?;
     let real: Toml = toml::from_str(&real_text)?;
     let (answer, _) = grader.answer()?;
 

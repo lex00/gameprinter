@@ -1037,7 +1037,7 @@ pub(crate) fn text_of(f: &Facts, v: &Value) -> String {
 /// checkout by name.
 pub(crate) fn template_dir(t: &str) -> Result<PathBuf> {
     let p = Path::new(t);
-    if p.join("model.toml").is_file() {
+    if gp_model::parts::exists(p) {
         return Ok(p.to_owned());
     }
     let games = crate::roms_cmd::games_dir(None)
@@ -1045,7 +1045,7 @@ pub(crate) fn template_dir(t: &str) -> Result<PathBuf> {
     let d = crate::labels::game_folder(&games, t)
         .with_context(|| format!("no game {t} in {}", games.display()))?;
     anyhow::ensure!(
-        d.join("model.toml").is_file(),
+        gp_model::parts::exists(&d),
         "{} has no model.toml",
         d.display()
     );
@@ -1424,7 +1424,7 @@ pub(crate) fn gather(
 /// `$GP_HOME/work/serve/GAME/model/`) once there is one, else the game's.
 fn model_dir(game: &Path, run: Option<&Path>) -> PathBuf {
     match run.map(|d| d.join("model")) {
-        Some(c) if c.join(gp_model::MODEL_FILE).is_file() => c,
+        Some(c) if gp_model::parts::exists(&c) => c,
         _ => game.to_owned(),
     }
 }

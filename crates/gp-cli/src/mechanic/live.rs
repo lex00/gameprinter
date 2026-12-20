@@ -230,7 +230,14 @@ fn content_key(paths: &Paths, repo: &Path, rb: &Rebuild) -> String {
         h.update(f.as_bytes());
         h.update(&std::fs::read(repo.join(f)).unwrap_or_default());
     }
-    for f in ["model.toml", "mapping.toml", "profiles.toml"] {
+    for (f, text) in gp_model::parts::Files::read(dir)
+        .map(|f| f.files)
+        .unwrap_or_default()
+    {
+        h.update(f.as_bytes());
+        h.update(text.as_bytes());
+    }
+    for f in ["mapping.toml", "profiles.toml"] {
         h.update(f.as_bytes());
         h.update(&std::fs::read(dir.join(f)).unwrap_or_default());
     }
@@ -242,9 +249,8 @@ fn content_key(paths: &Paths, repo: &Path, rb: &Rebuild) -> String {
     if let Some(a) = &rb.assets {
         h.update(b"set assets");
         add_dir(&mut h, a, &[]);
-    } else if let Some(src) = std::fs::read_to_string(dir.join("model.toml"))
+    } else if let Some(src) = gp_model::parts::read(dir)
         .ok()
-        .and_then(|t| gp_model::Model::parse(&t).ok())
         .and_then(|m| m.model.source.clone())
     {
         add_dir(
@@ -299,7 +305,7 @@ pub(crate) fn building() -> bool {
 /// Whether the game has a model to play: its package holds a model.toml,
 /// on either platform (an arcade game's model plays too, issue #3).
 fn has_model(rb: &Rebuild) -> bool {
-    rb.game.join(gp_model::MODEL_FILE).is_file()
+    gp_model::parts::exists(&rb.game)
 }
 
 pub(crate) fn status(paths: &Paths, repo: &Path, game: &str, rb: &Rebuild) -> Value {
@@ -661,9 +667,12 @@ const OPENED_KEPT: usize = 2;
 
 pub(crate) fn opened(paths: &Paths, rb: &Rebuild, rom: &[u8]) -> Result<Opened> {
     let mut h = blake3::Hasher::new();
-    for f in [gp_model::MODEL_FILE, gp_interp::mapping::MAPPING_FILE] {
-        h.update(&std::fs::read(rb.game.join(f)).unwrap_or_default());
-    }
+    h.update(
+        gp_model::parts::read_text(&rb.game)
+            .unwrap_or_default()
+            .as_bytes(),
+    );
+    h.update(&std::fs::read(rb.game.join(gp_interp::mapping::MAPPING_FILE)).unwrap_or_default());
     let module = rb.module_now();
     if let Some(m) = &module {
         h.update(&std::fs::read(m).unwrap_or_default());

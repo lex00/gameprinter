@@ -618,11 +618,12 @@ fn templates(root: &Path) -> Result<Vec<String>, String> {
         if !t.is_dir() {
             continue;
         }
-        for f in ["template.toml", "model.toml"] {
-            let p = t.join(f);
-            let text = std::fs::read_to_string(&p).map_err(|e| at(&p, e))?;
-            text.parse::<toml::Table>().map_err(|e| at(&p, e))?;
-        }
+        let p = t.join("template.toml");
+        let text = std::fs::read_to_string(&p).map_err(|e| at(&p, e))?;
+        text.parse::<toml::Table>().map_err(|e| at(&p, e))?;
+        let text = gp_model::parts::read_text(&t).map_err(|e| e.to_string())?;
+        text.parse::<toml::Table>()
+            .map_err(|e| at(&gp_model::parts::main_file(&t), e))?;
         names.push(e.file_name().to_string_lossy().into_owned());
     }
     names.sort();

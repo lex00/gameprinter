@@ -198,10 +198,9 @@ pub(crate) fn check_cmd(a: &CheckArgs, paths: &Paths) -> Result<Outcome> {
         bail!("give --clips SET, the clip set holding the clip");
     }
     let game: &Path = a.clips[0].parent().unwrap_or(Path::new("."));
-    let model_path = a.model.clone().unwrap_or_else(|| game.join("model.toml"));
-    let text = std::fs::read_to_string(&model_path)
-        .with_context(|| format!("reading {} (give --model)", model_path.display()))?;
-    let model = gp_model::Model::parse(&text).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let model_path = a.model.clone().unwrap_or_else(|| game.to_owned());
+    let model =
+        gp_model::parts::read_at(&model_path).map_err(|e| anyhow::anyhow!("{e} (give --model)"))?;
     let Some((index, scene)) = model
         .scenes
         .iter()

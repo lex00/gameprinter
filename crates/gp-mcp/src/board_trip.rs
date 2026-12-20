@@ -240,11 +240,7 @@ pub fn export(
     out: &Path,
 ) -> Result<(Trip, Vec<PathBuf>), String> {
     let dir = config.existing_copy(copy)?;
-    let model = Model::parse(
-        &fs::read_to_string(dir.join(gp_model::MODEL_FILE))
-            .map_err(|e| format!("reading {}: {e}", gp_model::MODEL_FILE))?,
-    )
-    .map_err(|e| format!("{}: {e}", gp_model::MODEL_FILE))?;
+    let model = read_model(&dir)?;
     let (lifted, map) =
         arcade_lift(config, &dir, &model)?.ok_or("the copy's lift isn't an arcade one")?;
     if let Some(repo) = in_repo(out) {
@@ -382,11 +378,7 @@ pub type Saved = BTreeMap<String, (Vec<u8>, usize)>;
 pub fn import(config: &Config, dir: &Path) -> Result<Result<Saved, Vec<String>>, String> {
     let trip = crate::editor_trip::read_trip(dir)?;
     let copy = config.existing_copy(&trip.copy)?;
-    let model = Model::parse(
-        &fs::read_to_string(copy.join(gp_model::MODEL_FILE))
-            .map_err(|e| format!("reading {}: {e}", gp_model::MODEL_FILE))?,
-    )
-    .map_err(|e| format!("{}: {e}", gp_model::MODEL_FILE))?;
+    let model = read_model(&copy)?;
     let (lifted, map) =
         arcade_lift(config, &copy, &model)?.ok_or("the copy's lift isn't an arcade one")?;
     let b = model
@@ -643,11 +635,7 @@ fn put(
 }
 
 fn read_model(dir: &Path) -> Result<Model, String> {
-    Model::parse(
-        &fs::read_to_string(dir.join(gp_model::MODEL_FILE))
-            .map_err(|e| format!("reading {}: {e}", gp_model::MODEL_FILE))?,
-    )
-    .map_err(|e| format!("{}: {e}", gp_model::MODEL_FILE))
+    gp_model::parts::read(dir).map_err(|e| e.to_string())
 }
 
 /// A save brought back, as the NES trip's `propose_save` does: refused

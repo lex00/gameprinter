@@ -436,8 +436,7 @@ pub fn prep(
     looks: &[gp_look::looks::LookSpec],
     lifted: bool,
 ) -> Result<Prepped, String> {
-    let text = read(model_file)?;
-    let model = Model::parse(&text).map_err(|e| format!("{}: {e}", model_file.display()))?;
+    let model = gp_model::parts::read_at(model_file).map_err(|e| e.to_string())?;
     let model_dir = model_file.parent().unwrap_or(Path::new("."));
     prep_model(
         model, model_dir, assets, out, theme, home, looks, lifted, None,
@@ -929,15 +928,15 @@ pub fn lift_rom(rom: &[u8], template: &Path, out: &Path) -> Result<Outcome, Stri
     }
     // The template's themes, each drawn on the visitor's lifted art as a
     // look the settings offer beside the original.
-    let model_file = template.join(gp_model::MODEL_FILE);
-    let model_name = Model::parse(&read(&model_file)?)
-        .map_err(|e| format!("{}: {e}", model_file.display()))?
+    let model_file = gp_model::parts::main_file(template);
+    let model_name = gp_model::parts::read(template)
+        .map_err(|e| e.to_string())?
         .model
         .name;
     let (looks, mut looks_skipped) =
         template_looks(&template.join(gp_present::looks::THEMES_DIR), &model_name);
     let prepped = prep(
-        &template.join(gp_model::MODEL_FILE),
+        &model_file,
         &lifted,
         out,
         &gp_theme::Resolved::none(),
@@ -1321,13 +1320,14 @@ pub fn lift_game(rom: &[u8], dir: &Path, out: &Path) -> Result<Outcome, String> 
     }
     let t = picked.template;
     let lifted = out.join("lifted");
-    let model_file = t.dir.join(gp_model::MODEL_FILE);
+    let model_file = gp_model::parts::main_file(&t.dir);
     // A ROM a template loads only to play ([[loads]]): its model with the
     // assets the ROM's map lacks taken from the ones the load names.
     let load = read_load(&t.dir)?;
+    let text = gp_model::parts::read_text(&t.dir).map_err(|e| e.to_string())?;
     let model_text = match &load {
-        Some(l) => screen_text_in_font(&l.model_text(&read(&model_file)?, &t.map.source)?, &t.map)?,
-        None => read(&model_file)?,
+        Some(l) => screen_text_in_font(&l.model_text(&text, &t.map.source)?, &t.map)?,
+        None => text,
     };
     // The maps a blank asset's shape is read from (found::fill): the
     // template's own, and the map of the template a loaded ROM plays.

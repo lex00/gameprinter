@@ -86,7 +86,7 @@ impl Run {
     /// one, else the game's own folder.
     pub fn model_dir(&self) -> PathBuf {
         let c = self.copy_dir();
-        if c.join(gp_model::MODEL_FILE).is_file() {
+        if gp_model::parts::exists(&c) {
             c
         } else {
             self.game.clone()
@@ -96,7 +96,7 @@ impl Run {
     /// Makes the working copy from the game's folder if there is none.
     pub fn ensure_copy(&self) -> std::io::Result<PathBuf> {
         let c = self.copy_dir();
-        if !c.join(gp_model::MODEL_FILE).is_file() {
+        if !gp_model::parts::exists(&c) {
             let tmp = self.dir.join(format!("model.tmp{}", std::process::id()));
             copy_tree(&self.game, &tmp)?;
             fs::rename(&tmp, &c)?;
@@ -115,7 +115,7 @@ impl Run {
     }
 
     pub fn has_model(&self) -> bool {
-        self.game.join(gp_model::MODEL_FILE).is_file()
+        gp_model::parts::exists(&self.game)
     }
 }
 
@@ -289,7 +289,7 @@ pub(crate) fn run_screen(run: &Run) -> Value {
 
 fn game(ctx: &Ctx, _req: &Request, params: &Params) -> Result<Response, Fail> {
     let run = run_dir(ctx, params)?;
-    let model: toml::Value = fs::read_to_string(run.game.join(gp_model::MODEL_FILE))
+    let model: toml::Value = gp_model::parts::read_text(&run.game)
         .ok()
         .and_then(|t| toml::from_str(&t).ok())
         .unwrap_or(toml::Value::Table(Default::default()));

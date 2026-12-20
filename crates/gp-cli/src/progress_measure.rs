@@ -155,7 +155,7 @@ pub(crate) struct Opts<'a> {
 
 /// The model's hash in a model folder, as the queue keys its scores.
 pub(crate) fn model_key(mdir: &Path) -> String {
-    std::fs::read_to_string(mdir.join(gp_model::MODEL_FILE))
+    gp_model::parts::read_text(mdir)
         .map(|t| crate::scenario::model_hash(&t))
         .unwrap_or_default()
 }

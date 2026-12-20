@@ -447,7 +447,7 @@ pub fn entity_id(name: &str, role: &str, names: &BTreeSet<String>) -> String {
 /// game or template id in the games checkout (game-printer's was a
 /// template id under ./templates).
 pub fn template_dir(arg: &Path) -> Result<PathBuf> {
-    if arg.join("template.toml").is_file() || arg.join(gp_model::MODEL_FILE).is_file() {
+    if arg.join("template.toml").is_file() || gp_model::parts::exists(arg) {
         return Ok(arg.to_owned());
     }
     if let Some(d) = arg.to_str().and_then(crate::theme_template::find_game) {
@@ -1952,8 +1952,7 @@ pub fn kit(
         // rows the hero stands on, with the 8 rows below) and its ladders,
         // which a stage's art must keep in place. From the model's level
         // geometry, not the game's pictures.
-        let model_file = dir.join(gp_model::MODEL_FILE);
-        let bundle = crate::theme_run::load_bundle(&model_file, &adir)?;
+        let bundle = crate::theme_run::load_bundle(&dir, &adir)?;
         let spec = gp_interp::compile::compile(&m, &bundle.assets).map_err(anyhow::Error::msg)?;
         for (name, l) in &m.levels {
             let Some(lay) = &l.core.layout else { continue };

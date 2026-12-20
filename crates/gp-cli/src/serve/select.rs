@@ -250,11 +250,7 @@ pub(crate) fn model_entries(
 
 /// Each entity kind's hitbox in the model of `dir`.
 fn hitboxes_of(dir: &Path) -> Result<Hitboxes, String> {
-    let model_file = dir.join("model.toml");
-    let text = std::fs::read_to_string(&model_file)
-        .map_err(|e| format!("reading {}: {e}", model_file.display()))?;
-    let model =
-        gp_model::Model::parse(&text).map_err(|e| format!("{}: {e}", model_file.display()))?;
+    let model = gp_model::parts::read(dir).map_err(|e| e.to_string())?;
     Ok(model
         .entities
         .iter()

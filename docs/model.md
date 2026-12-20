@@ -13,7 +13,9 @@ just check    # builds Moss Hop, lifts its assets, and runs gp model check and g
 | `gp model check DIR` | Checks `DIR/model.toml` against the schema, and `DIR/fidelity.toml` and `DIR/profiles.toml`, if they are there, against the model ("Profiles" below). Prints the facts by source, the contract's rules by level, the features used and the profiles |
 | `gp model check DIR --assets LIFTED` | Also checks each asset slot filled from the lifted directory's asset map against the asset it names |
 | `gp model check DIR --root ROOT` | Reads evidence refs relative to `ROOT`. The default is the package folder for a game's model, else the git work tree the model is in, else the model's directory |
-| `gp model fmt DIR` | Rewrites `model.toml` and `fidelity.toml` in canonical form. `--check` writes nothing and fails if either isn't in it |
+| `gp model fmt DIR` | Rewrites the model and `fidelity.toml` in canonical form. The model keeps its layout: one file, or parts by the rule ("A model in parts" below). `--check` writes nothing and fails if a file isn't in it |
+| `gp model split DIR` | Makes a one-file model a model in parts by the rule. The parsed model stays the same |
+| `gp model join DIR` | Makes a model in parts one `model.toml` again and takes `model/` away. The parsed model stays the same |
 | `gp model schema WHICH` | Prints a JSON Schema, such as `core` or `platformer`. `gp self schemas DIR` writes every format's schema to a directory, and `--check` fails when one there is stale |
 
 | Command | Exit 1 | JSON fields with `--json` |
@@ -91,6 +93,23 @@ A model directory holds `model.toml`, and optionally `fidelity.toml`, the [contr
 | `counters` | Numbers the game keeps across levels |
 | `present` | How the game is shown: the screen, the HUD and color cycles (presentation only) |
 | `evidence` | Where each fact comes from |
+
+### A model in parts
+
+A model can be split into files when one `model.toml` grows large. The game's folder then holds `model.toml` and part files `model/NAME.toml`. The model is the text of `model.toml` followed by each part's text in name order, read as one TOML document. A table or key given in two files is refused, and the error names both files. A part file holds tables only. A parse or check error names the file and the line in it.
+
+gp writes a model in parts by a fixed rule:
+
+| File | Holds |
+|---|---|
+| `model/board-LEVEL.toml` | `levels.LEVEL.present.board`, a level's board look |
+| `model/scenes.toml` | `scenes` |
+| `model/evidence.toml` | `evidence` |
+| `model.toml` | The rest |
+
+`gp model split DIR` makes the parts from one file, and `gp model join DIR` goes back. Both leave the parsed model the same. `gp model fmt` keeps a model's layout: one file stays one file, and a model in parts is written by the rule, so an edit by model path through `model_edit` lands in the file the rule gives. A refused edit writes nothing in any file.
+
+Every reader and writer goes through `gp_model::parts` (`read`, `read_text`, `write`, `write_text`), and a test holds that no other Rust file joins `model.toml` to a folder. A copy carries the parts: a fork, a template's copy, a working copy, a capture set and a package scan take every file, and a digest of the model hashes all of its text. The web build's lift bundle ships the joined text as one `model.toml`.
 
 ### Numbers
 

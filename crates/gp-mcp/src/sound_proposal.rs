@@ -480,10 +480,7 @@ pub fn decide(home: &Path, id: &str, a: Answer, words: Option<&str>) -> Result<V
     let slot = v["slot"].as_str().unwrap_or_default().to_owned();
     let map_rel = v["map_file"].as_str().unwrap_or_default().to_owned();
     let inside = |p: &str| !p.is_empty() && !p.contains("..") && !Path::new(p).is_absolute();
-    if !dir.join(gp_model::MODEL_FILE).is_file()
-        || !gp_model::path::is_name(&slot)
-        || !inside(&map_rel)
-    {
+    if !gp_model::parts::exists(&dir) || !gp_model::path::is_name(&slot) || !inside(&map_rel) {
         return Err(format!(
             "the proposal {id} names no copy of yours that is still there"
         ));

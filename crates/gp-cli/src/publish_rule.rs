@@ -67,7 +67,7 @@ pub(crate) fn arcade_exact_guard(dir: &Path, kind: &str) -> Result<Option<String
             "{what} is an arcade game, and an arcade game is published only when every clip of its corpus scores exact on state, but {why}. {HOW}. Nothing was published"
         )
     };
-    let model = fs::read_to_string(dir.join(gp_model::MODEL_FILE))
+    let model = gp_model::parts::read_text(dir)
         .map_err(|_| stop(format!("it has no {} to score", gp_model::MODEL_FILE)))?;
     let corpus = crate::corpus_score::load(dir)
         .map_err(|e| stop(format!("its corpus can't be read ({e:#})")))?;

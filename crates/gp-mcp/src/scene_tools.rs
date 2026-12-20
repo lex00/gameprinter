@@ -125,7 +125,7 @@ fn game_and_rom(
         .as_ref()
         .ok_or("no games checkout: set GP_GAMES_DIR, or start gp mcp in or beside it")?;
     let dir = games.join(game);
-    if !dir.join(gp_model::MODEL_FILE).is_file() {
+    if !gp_model::parts::exists(&dir) {
         return Err(format!("{} holds no game", dir.display()));
     }
     let rom = rom

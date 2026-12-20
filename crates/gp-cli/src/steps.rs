@@ -216,7 +216,7 @@ pub(crate) fn board_lines(game_dir: &Path) -> Vec<(String, String)> {
 
 /// The files whose change is the whole game's: a row whose note or where
 /// it came from names one of them claims the game.
-const WHOLE_GAME: [&str; 3] = ["model.toml", "mapping.toml", "ext/"];
+const WHOLE_GAME: [&str; 4] = ["model.toml", "model/", "mapping.toml", "ext/"];
 
 /// What a game's quest-log row claims besides itself, the narrowest thing
 /// that holds its work: the scoreboard line its target names

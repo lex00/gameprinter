@@ -407,9 +407,12 @@ pub(crate) fn active_now(ctx: &Ctx, run: &Run) -> Vec<Active> {
 /// What a score depends on: the model, its mapping and the module.
 pub(crate) fn model_key_of(ctx: &Ctx, run: &Run, dir: &std::path::Path) -> String {
     let mut h = blake3::Hasher::new();
-    for f in [gp_model::MODEL_FILE, gp_interp::mapping::MAPPING_FILE] {
-        h.update(&std::fs::read(dir.join(f)).unwrap_or_default());
-    }
+    h.update(
+        gp_model::parts::read_text(dir)
+            .unwrap_or_default()
+            .as_bytes(),
+    );
+    h.update(&std::fs::read(dir.join(gp_interp::mapping::MAPPING_FILE)).unwrap_or_default());
     if let Some(m) = run.rebuild(ctx).module {
         h.update(&std::fs::read(m).unwrap_or_default());
     }
@@ -418,9 +421,13 @@ pub(crate) fn model_key_of(ctx: &Ctx, run: &Run, dir: &std::path::Path) -> Strin
 
 pub(crate) fn model_key(ctx: &Ctx, run: &Run) -> String {
     let mut h = blake3::Hasher::new();
-    for f in [gp_model::MODEL_FILE, gp_interp::mapping::MAPPING_FILE] {
-        h.update(&std::fs::read(run.model_dir().join(f)).unwrap_or_default());
-    }
+    let dir = run.model_dir();
+    h.update(
+        gp_model::parts::read_text(&dir)
+            .unwrap_or_default()
+            .as_bytes(),
+    );
+    h.update(&std::fs::read(dir.join(gp_interp::mapping::MAPPING_FILE)).unwrap_or_default());
     if let Some(m) = run.rebuild(ctx).module {
         h.update(&std::fs::read(m).unwrap_or_default());
     }

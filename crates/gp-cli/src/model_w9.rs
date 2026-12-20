@@ -2,7 +2,6 @@
 //! It reads model files only, so it works the same for an NES game and an
 //! arcade game. `gp model schema` is crate::schemas (wave 10).
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -13,8 +12,7 @@ use crate::Outcome;
 
 fn load(arg: &Path) -> Result<(PathBuf, Model)> {
     let file = crate::mechanics::model_file(arg);
-    let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-    let model = Model::parse(&text).with_context(|| file.display().to_string())?;
+    let model = gp_model::parts::read_at(&file).with_context(|| file.display().to_string())?;
     Ok((file, model))
 }
 

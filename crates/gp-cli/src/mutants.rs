@@ -610,12 +610,11 @@ pub(crate) fn file_text(mutants: &[Mutant]) -> Result<String> {
 /// DIR/mutants.toml) and says how many of each kind.
 pub(crate) fn cli(dir: &Path, out: Option<&Path>) -> Result<Outcome> {
     let model = if dir.is_dir() {
-        dir.join(gp_model::MODEL_FILE)
+        gp_model::parts::main_file(dir)
     } else {
         dir.to_owned()
     };
-    let text =
-        fs::read_to_string(&model).with_context(|| format!("reading {}", model.display()))?;
+    let text = gp_model::parts::read_text_at(&model)?;
     let real: Toml = toml::from_str(&text).with_context(|| model.display().to_string())?;
     let (made, left_out) = make(&real);
     let file = out.map_or_else(

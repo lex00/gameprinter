@@ -675,9 +675,7 @@ pub fn target(
     entity: Option<&str>,
 ) -> Result<Target, String> {
     let dir = config.existing_copy(copy)?;
-    let model_text = fs::read_to_string(dir.join(gp_model::MODEL_FILE))
-        .map_err(|e| format!("reading {}: {e}", gp_model::MODEL_FILE))?;
-    let model = Model::parse(&model_text).map_err(|e| format!("{}: {e}", gp_model::MODEL_FILE))?;
+    let model = gp_model::parts::read(&dir).map_err(|e| e.to_string())?;
     let slot = model
         .assets
         .get(slot_name)

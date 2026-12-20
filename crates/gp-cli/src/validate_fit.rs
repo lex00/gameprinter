@@ -21,7 +21,6 @@
 //! named NOT CHECKED, with the reason.
 
 use crate::corpus_score::Picture;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -152,7 +151,7 @@ fn original_baselines(source: &str) -> Option<(PathBuf, usize)> {
 
 pub(crate) fn run(args: &ValidateArgs, paths: &Paths, which: bool) -> Result<Outcome> {
     let dir = crate::level_edit::resolve(&args.model, paths);
-    if !dir.join(MODEL_FILE).is_file() {
+    if !gp_model::parts::exists(&dir) {
         anyhow::bail!(
             "{} isn't a game's folder: it has no {MODEL_FILE}. Name a game's folder, a copy (template_fork's name) or a game in the games checkout",
             dir.display()
@@ -164,9 +163,7 @@ pub(crate) fn run(args: &ValidateArgs, paths: &Paths, which: bool) -> Result<Out
         .and_then(|n| n.to_str())
         .unwrap_or("the game")
         .to_owned();
-    let text = fs::read_to_string(dir.join(MODEL_FILE))
-        .with_context(|| dir.join(MODEL_FILE).display().to_string())?;
-    let model = Model::parse(&text).ok();
+    let model = gp_model::parts::read(&dir).ok();
     let targets = args
         .targets
         .iter()
@@ -896,6 +893,7 @@ fn reach_stage(src: &crate::hosted::Source, level: &str) -> Stage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     /// A made-up score of two clips, both exact on state, the second with
     /// `second` of 10 screen frames the same.

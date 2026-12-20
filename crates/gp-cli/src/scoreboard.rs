@@ -254,7 +254,7 @@ fn key_rest(h: &mut sha2::Sha256, clips: &[toml::Table], game_dir: &Path, clip: 
 /// hooks, which the picture check and `gp sealed score` build its module
 /// from.
 fn hash_model(h: &mut sha2::Sha256, game_dir: &Path) {
-    h.update(std::fs::read(game_dir.join(gp_model::MODEL_FILE)).unwrap_or_default());
+    h.update(gp_model::parts::read_text(game_dir).unwrap_or_default());
     if let Ok(Some(code)) = crate::package::hook_code(game_dir) {
         h.update(format!("hooks {code}\n"));
     }

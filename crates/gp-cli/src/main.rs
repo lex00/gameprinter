@@ -994,6 +994,21 @@ enum ModelCmd {
         #[arg(long)]
         check: bool,
     },
+    /// Make a one-file model a model in parts: model.toml and part files
+    /// model/NAME.toml, by a fixed rule (docs/model.md, "A model in
+    /// parts"). The board looks, the scenes and the evidence go in their
+    /// own files; the rest stays in model.toml. The parsed model stays the
+    /// same. `gp model join` goes back.
+    Split {
+        /// A game's folder holding model.toml.
+        dir: PathBuf,
+    },
+    /// Make a model in parts one model.toml again, and take the model/
+    /// folder away. The parsed model stays the same.
+    Join {
+        /// A game's folder holding model.toml and model/.
+        dir: PathBuf,
+    },
     /// List every fact that differs between two models, by model path.
     /// Exits 1 if any does.
     Diff {
@@ -1595,6 +1610,8 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
                 &gp_evidence::Paths::from_env()?.home,
             ),
             ModelCmd::Fmt { dir, check } => model::fmt(dir, *check),
+            ModelCmd::Split { dir } => model::split(dir),
+            ModelCmd::Join { dir } => model::join(dir),
             ModelCmd::Diff { a, b } => model_w9::diff(a, b),
             ModelCmd::Mutants { dir, out } => mutants::cli(dir, out.as_deref()),
             ModelCmd::Schema { which } => schemas::print(*which),

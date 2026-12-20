@@ -26,8 +26,8 @@ use gp_assets::AssetMap;
 use gp_derive::asm::Source;
 use gp_derive::derive::{Derived, From, Inputs, Score, Status, derive, merge, number};
 use gp_extract::questions::{Candidate, Question};
+use gp_model::Model;
 use gp_model::validate::file_ref;
-use gp_model::{MODEL_FILE, Model};
 
 use crate::Outcome;
 
@@ -417,9 +417,7 @@ pub(crate) fn run(args: &DeriveArgs<'_>, paths: &gp_evidence::Paths) -> Result<O
     if !args.dir.is_dir() {
         bail!("{} isn't a directory", args.dir.display());
     }
-    let file = args.dir.join(MODEL_FILE);
-    let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-    let model = Model::parse(&text).with_context(|| file.display().to_string())?;
+    let model = gp_model::parts::read(args.dir).with_context(|| args.dir.display().to_string())?;
     let from = parse_from(args.from)?;
     let repo: PathBuf = match args.root {
         Some(r) => r.to_path_buf(),

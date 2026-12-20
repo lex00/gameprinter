@@ -656,10 +656,17 @@ fn write(path: &FsPath, text: &str) -> Result<(), String> {
     fs::write(path, text).map_err(|e| format!("writing {}: {e}", path.display()))
 }
 
+/// The copy's model and its text: `model.toml` and its parts, joined.
 pub fn load_model(dir: &FsPath) -> Result<(String, Model), String> {
-    let text = read(&dir.join(MODEL_FILE))?;
-    let model = Model::parse(&text).map_err(|e| format!("{MODEL_FILE}: {e}"))?;
-    Ok((text, model))
+    gp_model::parts::read_both(dir).map_err(|e| e.to_string())
+}
+
+/// The version of the copy's model: its files' text, joined.
+fn model_version(dir: &FsPath) -> String {
+    gp_model::parts::read_text(dir).map_or_else(
+        |_| "none".to_owned(),
+        |t| crate::base::version(t.as_bytes()),
+    )
 }
 
 fn load_contract(dir: &FsPath) -> Result<Option<(String, Contract)>, String> {
@@ -771,7 +778,7 @@ fn describe(config: &Config, a: CopyArgs) -> Result<Reply, String> {
         .unwrap_or_default();
     // The version of each file a write starts from (crate::base).
     let versions = json!({
-        MODEL_FILE: crate::base::version_of(&dir.join(MODEL_FILE)),
+        MODEL_FILE: model_version(&dir),
         CONTRACT_FILE: crate::base::version_of(&dir.join(CONTRACT_FILE)),
     });
     Ok(Reply::ok(json!({
@@ -905,7 +912,7 @@ fn model_edit(config: &Config, a: EditArgs) -> Result<Reply, String> {
             "written": true,
             "changes": changes,
             "evidence_dropped": dropped,
-            "version": crate::base::version(text.as_bytes()),
+            "version": model_version(&dir),
         })),
         Written::Refused(problems) => refused(problems),
         Written::Moved(r) => Reply::refused(r),
@@ -931,6 +938,8 @@ enum Written {
 /// write started from), and runs gp model check. On failure the old text
 /// goes back and the problems are returned; it goes back only over this
 /// write's own text, so a writer that wrote meanwhile keeps its change.
+/// The model's `file` is all its files (gp_model::parts): `new` lands in
+/// the files its layout gives, and the old files go back as they were.
 fn write_checked(
     config: &Config,
     dir: &FsPath,
@@ -940,14 +949,45 @@ fn write_checked(
     source: Option<&str>,
 ) -> Result<Written, String> {
     let path = dir.join(file);
-    if let Err(r) = crate::base::unmoved(file, &path, old.as_bytes()) {
+    let is_model = file == MODEL_FILE;
+    let unmoved = |read: &str| -> Result<(), Value> {
+        if !is_model {
+            return crate::base::unmoved(file, &path, read.as_bytes());
+        }
+        let now = model_version(dir);
+        let base = crate::base::version(read.as_bytes());
+        if now == base {
+            Ok(())
+        } else {
+            Err(crate::base::moved(file, &base, &now))
+        }
+    };
+    if let Err(r) = unmoved(old) {
         return Ok(Written::Moved(r));
     }
-    write(&path, new)?;
+    let before = if is_model {
+        Some(gp_model::parts::Files::read(dir).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+    match &before {
+        Some(_) => gp_model::parts::write_text(dir, new).map_err(|e| e.to_string())?,
+        None => write(&path, new)?,
+    }
+    // A model in parts holds `new` split, so its joined text is what moved
+    // is measured against.
+    let written = if is_model {
+        gp_model::parts::read_text(dir).map_err(|e| e.to_string())?
+    } else {
+        new.to_owned()
+    };
     let result = model_check(config, dir, source);
     let put_back = || -> Result<Option<Value>, String> {
-        match crate::base::unmoved(file, &path, new.as_bytes()) {
-            Ok(()) => write(&path, old).map(|()| None),
+        match unmoved(&written) {
+            Ok(()) => match &before {
+                Some(files) => files.write(dir).map_err(|e| e.to_string()).map(|()| None),
+                None => write(&path, old).map(|()| None),
+            },
             Err(r) => Ok(Some(r)),
         }
     };

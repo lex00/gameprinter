@@ -8,7 +8,6 @@
 //! without it, its hooks are listed as having no record.
 
 use std::fmt::Write as _;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -42,7 +41,7 @@ pub struct MechanicsArgs {
 
 pub(crate) fn model_file(arg: &Path) -> PathBuf {
     if arg.is_dir() {
-        arg.join(gp_model::MODEL_FILE)
+        gp_model::parts::main_file(arg)
     } else {
         arg.to_path_buf()
     }
@@ -50,8 +49,7 @@ pub(crate) fn model_file(arg: &Path) -> PathBuf {
 
 pub(crate) fn load_model(dir: &Path) -> Result<Model> {
     let file = model_file(dir);
-    let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-    Model::parse(&text).with_context(|| file.display().to_string())
+    gp_model::parts::read_at(&file).with_context(|| file.display().to_string())
 }
 
 /// Prints the catalog. Exits 1 when the model and a record disagree.

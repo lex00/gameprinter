@@ -288,7 +288,7 @@ fn start(ctx: &Ctx, req: &Request, _params: &Params) -> Result<Response, Fail> {
             };
             let game_arg = if from_kind == "new" {
                 let d = j::copies_root(home).join(&game);
-                if !j::is_name(&game) || !d.join(gp_model::MODEL_FILE).is_file() {
+                if !j::is_name(&game) || !gp_model::parts::exists(&d) {
                     return Err(Fail::bad_request(format!(
                         "you have no new game called {game}"
                     )));

@@ -184,6 +184,8 @@ pub(crate) const REACH: &[Reach] = &[
     r("model propose", Gp, "crates/gp-cli/src/bench_scratch.rs"),
     r("model questions", Mcp, "crates/gp-mcp/src/refine.rs"),
     r("model fmt", Gp, "crates/gp-cli/src/model.rs"),
+    r("model split", Test, "crates/gp-cli/tests/model_parts.rs"),
+    r("model join", Test, "crates/gp-cli/tests/model_parts.rs"),
     r("model diff", Doc, "docs/mcp.md"),
     r("model mutants", Test, "crates/gp-cli/src/bench_clips.rs"),
     r("model schema", Doc, "docs/formats/contract.md"),

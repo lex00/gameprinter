@@ -257,7 +257,6 @@ fn capture(args: &CaptureArgs, paths: &Paths) -> Result<Outcome> {
         );
     }
     let id = template_id(dir);
-    let model_path = dir.join(gp_model::MODEL_FILE);
     let model = crate::gaps::load_model(dir)?;
     // Where the template's own files are, as its evidence cites them: a
     // template in this repo's templates/, or a package in the games
@@ -444,23 +443,24 @@ fn capture(args: &CaptureArgs, paths: &Paths) -> Result<Outcome> {
     let set_file = lifted.join(format!("{}.toml", config.asset));
     std::fs::write(&set_file, cap.set.to_text())
         .with_context(|| format!("writing {}", set_file.display()))?;
-    let model_out = if args.apply {
-        model_path.clone()
+    let out_dir = if args.apply {
+        dir.to_owned()
     } else {
         let d = paths.home.join("work").join("sprites").join(&id);
         std::fs::create_dir_all(&d)?;
-        d.join("model.toml")
+        d
     };
+    let model_out = gp_model::parts::main_file(&out_dir);
     let mut text_out = out.to_toml();
     if args.apply {
         // Evidence that quotes a line of this model file follows the line.
-        let old_text = std::fs::read_to_string(&model_path)?;
+        let old_text = gp_model::parts::read_text(dir)?;
         let rel = format!("{at}/model.toml:");
         if follow_self_refs(&mut out, &old_text, &text_out, &rel) {
             text_out = out.to_toml();
         }
     }
-    std::fs::write(&model_out, text_out)
+    gp_model::parts::write_text(&out_dir, &text_out)
         .with_context(|| format!("writing {}", model_out.display()))?;
 
     // Coverage, per entity and in all.

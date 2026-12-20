@@ -350,7 +350,7 @@ fn is_kind_fact(path: &str) -> bool {
 /// as in the real model are counted apart, as readings. Changes `grade`
 /// in place; returns the row, or null without tile kinds.
 fn grade_kinds(dir: &Path, real: &Toml, grade: &mut Value) -> Value {
-    let Some(have) = read_toml(&dir.join(gp_model::MODEL_FILE)) else {
+    let Some(have) = crate::bench_grade::read_model_toml(dir) else {
         return Value::Null;
     };
     let (theirs, ours) = (tile_kinds(&have), tile_kinds(real));
@@ -418,9 +418,9 @@ fn grade_kinds(dir: &Path, real: &Toml, grade: &mut Value) -> Value {
 /// A copy of a model folder with the given system order, in `to`.
 fn with_order(from: &Path, order: &Toml, to: &Path) -> Result<()> {
     fs::create_dir_all(to)?;
-    let mut doc: Toml = toml::from_str(&fs::read_to_string(from.join(gp_model::MODEL_FILE))?)?;
+    let mut doc: Toml = toml::from_str(&gp_model::parts::read_text(from)?)?;
     set_path(&mut doc, ORDER_FACT, order.clone());
-    fs::write(to.join(gp_model::MODEL_FILE), toml::to_string(&doc)?)?;
+    gp_model::parts::write_text(to, &toml::to_string(&doc)?)?;
     let map = from.join(gp_interp::mapping::MAPPING_FILE);
     if map.exists() {
         fs::copy(&map, to.join(gp_interp::mapping::MAPPING_FILE))?;
@@ -442,7 +442,7 @@ fn grade_order(
     scratch: &Path,
     grade: &mut Value,
 ) -> Value {
-    let stated = read_toml(&dir.join(gp_model::MODEL_FILE))
+    let stated = crate::bench_grade::read_model_toml(dir)
         .and_then(|m| m.get("model")?.get("systems").cloned());
     let Some(stated) = stated else {
         return Value::Null;
@@ -601,10 +601,14 @@ struct Pass {
 
 fn stage_hash(dir: &Path, rows: &[Value], pass: &Path) -> String {
     let mut bytes = Vec::new();
-    for f in [gp_model::MODEL_FILE, gp_interp::mapping::MAPPING_FILE] {
-        bytes.extend(fs::read(dir.join(f)).unwrap_or_default());
-        bytes.push(0);
-    }
+    bytes.extend(
+        gp_model::parts::read_text(dir)
+            .unwrap_or_default()
+            .into_bytes(),
+    );
+    bytes.push(0);
+    bytes.extend(fs::read(dir.join(gp_interp::mapping::MAPPING_FILE)).unwrap_or_default());
+    bytes.push(0);
     let rows = serde_json::to_string(rows)
         .unwrap_or_default()
         .replace(&pass.display().to_string(), "<work>");
@@ -669,7 +673,7 @@ fn run_pass(pass: &Path, inp: &Inputs<'_>, decoys: bool) -> Result<Pass> {
     crate::bench_clips::home_with_rom(&tools.home, &sealed.rom)?;
     let start = pass.join("start");
     copy_dir(&sealed.game, &start)?;
-    fs::write(start.join(gp_model::MODEL_FILE), start_text)?;
+    gp_model::parts::write_text(&start, start_text)?;
     let mut stages = Vec::new();
 
     // Stage 0: static harvest.
@@ -699,8 +703,8 @@ fn run_pass(pass: &Path, inp: &Inputs<'_>, decoys: bool) -> Result<Pass> {
         let mut row = ran(&r, pass);
         row["tool"] = json!(format!("gp {}", spec.scratch.static_command.join(" ")));
         if let Ok(out) = &r {
-            let mut doc = read_toml(&s0.join(gp_model::MODEL_FILE))
-                .unwrap_or(Toml::Table(Default::default()));
+            let mut doc =
+                crate::bench_grade::read_model_toml(&s0).unwrap_or(Toml::Table(Default::default()));
             let mut n = 0;
             for f in out["facts"].as_array().into_iter().flatten() {
                 if matches!(f["status"].as_str(), Some("agrees" | "new"))
@@ -711,7 +715,7 @@ fn run_pass(pass: &Path, inp: &Inputs<'_>, decoys: bool) -> Result<Pass> {
                     n += 1;
                 }
             }
-            fs::write(s0.join(gp_model::MODEL_FILE), toml::to_string(&doc)?)?;
+            gp_model::parts::write_text(&s0, &toml::to_string(&doc)?)?;
             row["facts_written"] = json!(n);
             if let Some(o) = out.get("open") {
                 open = o.clone();
@@ -813,7 +817,7 @@ fn run_pass(pass: &Path, inp: &Inputs<'_>, decoys: bool) -> Result<Pass> {
     let mut written_n = 0;
     if let Ok(p) = &propose {
         let mut doc =
-            read_toml(&s2.join(gp_model::MODEL_FILE)).unwrap_or(Toml::Table(Default::default()));
+            crate::bench_grade::read_model_toml(&s2).unwrap_or(Toml::Table(Default::default()));
         for x in p["proposals"].as_array().into_iter().flatten() {
             if x["settled"] == true
                 && let (Some(path), Some(m)) = (x["path"].as_str(), x["measured"].as_str())
@@ -822,7 +826,7 @@ fn run_pass(pass: &Path, inp: &Inputs<'_>, decoys: bool) -> Result<Pass> {
                 written_n += 1;
             }
         }
-        fs::write(s2.join(gp_model::MODEL_FILE), toml::to_string(&doc)?)?;
+        gp_model::parts::write_text(&s2, &toml::to_string(&doc)?)?;
     }
     row["facts_written"] = json!(written_n);
     stages.push((s2.clone(), vec![row, json!({"tool": "gp element inputs", "ok": false,
@@ -834,14 +838,14 @@ fn run_pass(pass: &Path, inp: &Inputs<'_>, decoys: bool) -> Result<Pass> {
     copy_stage(&s2, &s3)?;
     let mut rounds = Vec::new();
     for r in 1..=spec.scratch.rounds {
-        let before = fs::read_to_string(s3.join(gp_model::MODEL_FILE)).unwrap_or_default();
+        let before = gp_model::parts::read_text(&s3).unwrap_or_default();
         let solved = tools.json(&["solve", &s(&s3), "--run", "scratch", "--check"]);
         let mut fits = BTreeSet::new();
         let f = tools.gp_exit(&["model", "refine", &s(&s3), "--lockstep"], true);
         if let Some(e) = ran(&f, pass)["error"].as_str() {
             fits.insert(e.to_owned());
         }
-        let after = fs::read_to_string(s3.join(gp_model::MODEL_FILE)).unwrap_or_default();
+        let after = gp_model::parts::read_text(&s3).unwrap_or_default();
         rounds.push(json!({"round": r, "solve": ran(&solved, pass), "fit_errors": fits, "changed": after != before}));
         if after == before {
             break;
@@ -884,14 +888,14 @@ fn self_test(
     // Null: the start alone.
     let null = work.join("selftest-null");
     fs::create_dir_all(&null)?;
-    fs::write(null.join(gp_model::MODEL_FILE), start_text)?;
+    gp_model::parts::write_text(&null, start_text)?;
     let start_right = grade_dir(&null, real_facts, real_elements)["facts"]["right"]
         .as_u64()
         .unwrap_or(0);
     // Oracle: the real model and mapping.
     let oracle = work.join("selftest-oracle");
     fs::create_dir_all(&oracle)?;
-    fs::write(oracle.join(gp_model::MODEL_FILE), toml::to_string(&real)?)?;
+    gp_model::parts::write_text(&oracle, &toml::to_string(&real)?)?;
     if let Some(m) = &mapping {
         fs::write(
             oracle.join(gp_interp::mapping::MAPPING_FILE),
@@ -905,10 +909,7 @@ fn self_test(
     bump_ints(&mut wrong_model, &mut changed);
     let wrong = work.join("selftest-wrong");
     fs::create_dir_all(&wrong)?;
-    fs::write(
-        wrong.join(gp_model::MODEL_FILE),
-        toml::to_string(&wrong_model)?,
-    )?;
+    gp_model::parts::write_text(&wrong, &toml::to_string(&wrong_model)?)?;
     if let Some(m) = &mapping {
         fs::write(
             wrong.join(gp_interp::mapping::MAPPING_FILE),
@@ -1001,7 +1002,7 @@ fn self_test(
         rename_kinds(&mut renamed, "", &static_rename);
         let dir = work.join("selftest-kinds-renamed");
         fs::create_dir_all(&dir)?;
-        fs::write(dir.join(gp_model::MODEL_FILE), toml::to_string(&renamed)?)?;
+        gp_model::parts::write_text(&dir, &toml::to_string(&renamed)?)?;
         if let Some(m) = &mapping {
             fs::write(
                 dir.join(gp_interp::mapping::MAPPING_FILE),
@@ -1044,7 +1045,7 @@ fn self_test(
                 rename_kinds(&mut changed, "", &static_rename);
                 let dir = work.join("selftest-kinds-changed");
                 fs::create_dir_all(&dir)?;
-                fs::write(dir.join(gp_model::MODEL_FILE), toml::to_string(&changed)?)?;
+                gp_model::parts::write_text(&dir, &toml::to_string(&changed)?)?;
                 if let Some(m) = &mapping {
                     fs::write(
                         dir.join(gp_interp::mapping::MAPPING_FILE),

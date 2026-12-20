@@ -20,7 +20,7 @@ use gp_interp::lockstep::{self, Start};
 use gp_interp::mapping::{MAPPING_FILE, Mapping};
 use gp_interp::reads::{ReadSet, SpecNames};
 use gp_interp::scenario::{self, Outcome as Ran, Quiet, Scenario, StartAt};
-use gp_model::{MODEL_FILE, Model};
+use gp_model::Model;
 use gp_runtime::{InputFrame, LoadHow, Runtime};
 use gp_sim::Fx;
 
@@ -206,12 +206,9 @@ impl Bench {
 
     /// The model as it stands in the directory, and its text.
     pub fn model(&self) -> Result<(Model, String)> {
-        let f = self.dir.join(MODEL_FILE);
-        let text = fs::read_to_string(&f).with_context(|| format!("reading {}", f.display()))?;
-        Ok((
-            Model::parse(&text).with_context(|| f.display().to_string())?,
-            text,
-        ))
+        let (text, model) = gp_model::parts::read_both(&self.dir)
+            .with_context(|| self.dir.display().to_string())?;
+        Ok((model, text))
     }
 
     pub(crate) fn lifted(&self, m: &Model) -> Result<Lifted> {

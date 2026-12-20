@@ -463,9 +463,7 @@ fn draw(
 /// The copy, its model and assets now, and the tile kinds.
 fn open(config: &Config, copy: &str) -> Result<(Model, std::path::PathBuf, Vec<TileKind>), String> {
     let dir = config.existing_copy(copy)?;
-    let text = fs::read_to_string(dir.join(gp_model::MODEL_FILE))
-        .map_err(|e| format!("reading {}: {e}", gp_model::MODEL_FILE))?;
-    let model = Model::parse(&text).map_err(|e| e.to_string())?;
+    let model = gp_model::parts::read(&dir).map_err(|e| e.to_string())?;
     let (assets_now, _) = place::current_assets(config, &dir, &model)?;
     let kinds = tile_kinds(&model, &assets_now)?;
     Ok((model, assets_now, kinds))

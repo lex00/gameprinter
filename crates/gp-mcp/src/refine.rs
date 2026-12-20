@@ -60,9 +60,7 @@ fn baselines(config: &Config, source: &str, names: &[String]) -> Result<Vec<Path
 
 pub fn refine(config: &Config, a: RefineArgs) -> Result<Reply, String> {
     let dir = config.existing_copy(&a.copy)?;
-    let text =
-        std::fs::read_to_string(dir.join(gp_model::MODEL_FILE)).map_err(|e| e.to_string())?;
-    let model = gp_model::Model::parse(&text).map_err(|e| e.to_string())?;
+    let model = gp_model::parts::read(&dir).map_err(|e| e.to_string())?;
     let source = model
         .model
         .source

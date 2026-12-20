@@ -249,15 +249,12 @@ pub(crate) fn measure(
 /// The game's frame rate, frames a second times 1000, from its model's
 /// `frame_rate`: the machine's own, never a guess.
 pub(crate) fn fps_milli(game: &Path) -> Result<u64> {
-    let file = game.join(gp_model::MODEL_FILE);
-    let text = std::fs::read_to_string(&file).with_context(|| {
+    let m = gp_model::parts::read(game).with_context(|| {
         format!(
-            "reading {} for the game's frame rate (a clip's presses are measured at the machine's own)",
-            file.display()
+            "reading {}'s model for the game's frame rate (a clip's presses are measured at the machine's own)",
+            game.display()
         )
     })?;
-    let m =
-        gp_model::Model::parse(&text).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
     Ok(m.model.frame_rate.milli())
 }
 
@@ -460,7 +457,10 @@ pub(crate) fn kept_count(game: &Path) -> Option<Count> {
     let key = (
         stamp(&game.join(crate::corpus_score::FILE))?,
         stamp(&game.join("inputs")),
-        stamp(&game.join(gp_model::MODEL_FILE)),
+        gp_model::parts::paths(game)
+            .iter()
+            .map(|p| stamp(p))
+            .collect::<Vec<_>>(),
     );
     {
         let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
@@ -478,7 +478,7 @@ pub(crate) fn kept_count(game: &Path) -> Option<Count> {
 }
 
 type Stamp = Option<(Option<std::time::SystemTime>, u64)>;
-type Key = ((Option<std::time::SystemTime>, u64), Stamp, Stamp);
+type Key = ((Option<std::time::SystemTime>, u64), Stamp, Vec<Stamp>);
 /// Each game folder's count, with the key it was made under.
 type Kept = std::collections::HashMap<std::path::PathBuf, (Key, Option<Count>)>;
 

@@ -1036,9 +1036,7 @@ pub(crate) fn set_work(
             paths.roms.display()
         )
     })?;
-    let file = mdir.join(gp_model::MODEL_FILE);
-    let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-    let model = gp_model::Model::parse(&text).with_context(|| file.display().to_string())?;
+    let model = gp_model::parts::read(mdir).with_context(|| mdir.display().to_string())?;
     let source = model
         .model
         .source

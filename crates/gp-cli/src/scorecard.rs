@@ -222,7 +222,7 @@ fn template_dirs(base: &Path, names: &[String]) -> Result<Vec<PathBuf>> {
         let mut dirs: Vec<PathBuf> = std::fs::read_dir(base)
             .with_context(|| format!("reading {}", base.display()))?
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.join("model.toml").is_file())
+            .filter(|p| gp_model::parts::exists(p))
             .collect();
         dirs.sort();
         return Ok(dirs);
@@ -236,7 +236,7 @@ fn template_dirs(base: &Path, names: &[String]) -> Result<Vec<PathBuf>> {
             [Some(direct), Some(named), game]
                 .into_iter()
                 .flatten()
-                .find(|p| p.join("model.toml").is_file())
+                .find(|p| gp_model::parts::exists(p))
                 .with_context(|| {
                     format!(
                         "no template `{n}` (looked for {n}/model.toml and {}/{n}/model.toml)",

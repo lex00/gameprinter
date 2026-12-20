@@ -694,16 +694,12 @@ pub enum ThemeCmd {
 
 /// A model's file, directory and parsed model.
 pub fn read_model(arg: &Path) -> Result<(Model, PathBuf)> {
-    let (file, dir) = if arg.is_dir() {
-        (arg.join(gp_model::MODEL_FILE), arg.to_owned())
+    let dir = if arg.is_dir() {
+        arg.to_owned()
     } else {
-        (
-            arg.to_owned(),
-            arg.parent().map(Path::to_owned).unwrap_or_default(),
-        )
+        arg.parent().map(Path::to_owned).unwrap_or_default()
     };
-    let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-    let m = Model::parse(&text).with_context(|| format!("{}", file.display()))?;
+    let m = gp_model::parts::read_at(arg).with_context(|| format!("{}", arg.display()))?;
     Ok((m, dir))
 }
 

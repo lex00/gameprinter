@@ -793,7 +793,7 @@ pub(crate) fn run(args: &Args, paths: &Paths) -> anyhow::Result<Outcome> {
         let mut dirs: Vec<PathBuf> = d
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.join("model.toml").is_file())
+            .filter(|p| gp_model::parts::exists(p))
             .collect();
         dirs.sort();
         for t in dirs {

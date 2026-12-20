@@ -121,10 +121,9 @@ fn dir_of(session: &Path, n: u64) -> PathBuf {
 fn key(r: &Rebuild) -> Result<String> {
     let mut h = blake3::Hasher::new();
     h.update(b"review 2");
-    for f in [gp_model::MODEL_FILE, gp_interp::mapping::MAPPING_FILE] {
-        let p = r.game.join(f);
-        h.update(&fs::read(&p).with_context(|| format!("reading {}", p.display()))?);
-    }
+    h.update(gp_model::parts::read_text(&r.game)?.as_bytes());
+    let p = r.game.join(gp_interp::mapping::MAPPING_FILE);
+    h.update(&fs::read(&p).with_context(|| format!("reading {}", p.display()))?);
     if let Some(m) = &r.module {
         h.update(&fs::read(m).with_context(|| format!("reading {}", m.display()))?);
     }

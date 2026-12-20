@@ -713,7 +713,7 @@ fn attempt_model(
     out: &Path,
 ) -> anyhow::Result<String> {
     let mine_dir = run.model_dir();
-    if !theirs.join(gp_model::MODEL_FILE).is_file() {
+    if !gp_model::parts::exists(theirs) {
         bail!("{} has no {}", theirs.display(), gp_model::MODEL_FILE);
     }
     fs::create_dir_all(out)?;

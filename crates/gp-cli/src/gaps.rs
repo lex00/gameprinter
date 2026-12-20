@@ -329,10 +329,7 @@ pub(crate) fn run(cmd: &GapsCmd, paths: &Paths) -> Result<Outcome> {
 
 /// The model.toml in `dir`.
 pub(crate) fn load_model(dir: &Path) -> Result<gp_model::Model> {
-    let file = dir.join(gp_model::MODEL_FILE);
-    let text =
-        std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-    gp_model::Model::parse(&text).with_context(|| file.display().to_string())
+    gp_model::parts::read(dir).with_context(|| dir.display().to_string())
 }
 
 /// A template's model and mapping.
@@ -355,7 +352,7 @@ impl Template {
         };
         std::iter::once(PathBuf::from(name))
             .chain(bases.iter().map(|b| b.join(name)))
-            .find(|p| p.join("model.toml").is_file())
+            .find(|p| gp_model::parts::exists(p))
             .with_context(|| format!("no template `{name}` with a model.toml"))
     }
 
@@ -563,12 +560,10 @@ pub(crate) fn known(t: &Template) -> Known {
         }
         k.mapped.extend(s.clock);
     }
-    for file in [
-        "model.toml",
-        "mapping.toml",
-        "fidelity.toml",
-        "observe.toml",
-    ] {
+    if let Ok(text) = gp_model::parts::read_text(&t.dir) {
+        tokens(&text, &mut k.cited);
+    }
+    for file in ["mapping.toml", "fidelity.toml", "observe.toml"] {
         if let Ok(text) = std::fs::read_to_string(t.dir.join(file)) {
             tokens(&text, &mut k.cited);
         }
@@ -604,7 +599,7 @@ pub(crate) fn known(t: &Template) -> Known {
         };
         k.hud_rows = rows.min(255) as u8;
     }
-    let text = std::fs::read_to_string(t.dir.join("model.toml")).unwrap_or_default();
+    let text = gp_model::parts::read_text(&t.dir).unwrap_or_default();
     k.sound = text.contains("[sound") || text.contains("[audio");
     k
 }

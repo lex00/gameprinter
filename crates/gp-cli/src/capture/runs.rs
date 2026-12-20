@@ -31,8 +31,8 @@ use crate::Outcome;
 /// The file that marks a set folder this module made.
 const SET_MARK: &str = "set.json";
 /// The game's files a set folder needs to be scored as the game.
-const GAME_FILES: [&str; 6] = [
-    "model.toml",
+/// The model goes with its parts (gp_model::parts::copy).
+const GAME_FILES: [&str; 5] = [
     "mapping.toml",
     "package.toml",
     "roms.toml",
@@ -100,6 +100,9 @@ pub(crate) fn write_set(
         fs::remove_dir_all(dir)?;
     }
     fs::create_dir_all(dir.join("inputs"))?;
+    if gp_model::parts::exists(game_dir) {
+        gp_model::parts::copy(game_dir, dir)?;
+    }
     for f in GAME_FILES {
         if game_dir.join(f).is_file() {
             fs::copy(game_dir.join(f), dir.join(f))?;
@@ -681,7 +684,7 @@ pub(crate) fn prune(paths: &Paths, a: &PruneArgs) -> Result<Outcome> {
     let real_file = work.join("real.json");
     fs::write(&real_file, serde_json::to_vec(&real)?)?;
     let real_rows = crate::bench_clips::score_rows(&real);
-    let real_text = fs::read_to_string(set_dir.join(gp_model::MODEL_FILE))?;
+    let real_text = gp_model::parts::read_text(&set_dir)?;
     let mut catches: BTreeMap<String, (u64, BTreeSet<String>)> = real_rows
         .iter()
         .map(|(id, r)| {
@@ -700,7 +703,7 @@ pub(crate) fn prune(paths: &Paths, a: &PruneArgs) -> Result<Outcome> {
             }
             fs::create_dir_all(&mdir)?;
             crate::bench_clips::with_hooks(&set_dir, &mdir)?;
-            fs::write(mdir.join(gp_model::MODEL_FILE), text)?;
+            gp_model::parts::write_text(&mdir, &text)?;
             let mapping = set_dir.join(gp_interp::mapping::MAPPING_FILE);
             if mapping.is_file() {
                 fs::copy(&mapping, mdir.join(gp_interp::mapping::MAPPING_FILE))?;

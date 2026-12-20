@@ -29,7 +29,7 @@ use gp_evidence::recordings;
 use gp_evidence::source::identify_nes;
 use gp_evidence::{Hash, InputLog, Paths, Store};
 use gp_interp::mapping::{MAPPING_FILE, Mapping};
-use gp_model::{MODEL_FILE, Model};
+use gp_model::Model;
 use gp_nes::protocol::NesRuntime;
 use gp_runtime::{InputFrame, Runtime as _, Value};
 use gp_validate::cache::{self, KeyParts};
@@ -153,9 +153,7 @@ pub(crate) fn run(args: &ValidateArgs, paths: &Paths) -> Result<Outcome> {
     if !dir.is_dir() {
         bail!("{} isn't a model directory", dir.display());
     }
-    let model_text = read(&dir.join(MODEL_FILE))?;
-    let model =
-        Model::parse(&model_text).with_context(|| dir.join(MODEL_FILE).display().to_string())?;
+    let model = gp_model::parts::read(dir).with_context(|| dir.display().to_string())?;
     let contract_text = read(&dir.join(CONTRACT_FILE))?;
     let contract = Contract::parse(&contract_text)
         .with_context(|| dir.join(CONTRACT_FILE).display().to_string())?;

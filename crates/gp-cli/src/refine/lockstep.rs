@@ -47,7 +47,7 @@ use serde_json::{Value as Json, json};
 use gp_interp::lockstep::{self, Lockstep, Mode, Options};
 use gp_interp::mapping::{MAPPING_FILE, Mapping, show};
 use gp_interp::moments::{Answer, Moment};
-use gp_model::{MODEL_FILE, Model};
+use gp_model::Model;
 use gp_runtime::{InputFrame, Runtime, Value};
 use gp_sim::Fx;
 
@@ -1150,10 +1150,7 @@ pub(crate) fn run_scoped(
     scope: &Scope<'_>,
     progress: &mut dyn FnMut(&Json),
 ) -> Result<Outcome> {
-    let model_file = a.dir.join(MODEL_FILE);
-    let text = fs::read_to_string(&model_file)
-        .with_context(|| format!("reading {}", model_file.display()))?;
-    let mut model = Model::parse(&text).with_context(|| model_file.display().to_string())?;
+    let mut model = gp_model::parts::read(a.dir).with_context(|| a.dir.display().to_string())?;
     let mapping_text = fs::read_to_string(a.dir.join(MAPPING_FILE))
         .with_context(|| format!("{} has no state mapping", a.dir.display()))?;
     let mapping = Mapping::parse(&mapping_text).map_err(anyhow::Error::msg)?;
@@ -1725,9 +1722,9 @@ pub(crate) fn run_scoped(
                     ],
                 })
                 .collect();
-            let old = fs::read_to_string(&model_file)?;
+            let old = gp_model::parts::read_text(a.dir)?;
             let new = apply(&old, &facts).map_err(anyhow::Error::msg)?;
-            fs::write(&model_file, &new)?;
+            gp_model::parts::write_text(a.dir, &new)?;
             model = mm;
             let next = lockstep::first_wrong(&full, cut).map(|s| s.frame);
             let e0 = &p.edits[0];
@@ -2002,9 +1999,9 @@ pub(crate) fn run_scoped(
                 at(format!("frames {}-{}", w.from, w.to)),
             ],
         };
-        let old = fs::read_to_string(&model_file)?;
+        let old = gp_model::parts::read_text(a.dir)?;
         let new = apply(&old, &[fact]).map_err(anyhow::Error::msg)?;
-        fs::write(&model_file, &new)?;
+        gp_model::parts::write_text(a.dir, &new)?;
         model = mm;
         let next = lockstep::first_wrong(&full, cut).map(|s| s.frame);
         let ties: Vec<Json> = tried

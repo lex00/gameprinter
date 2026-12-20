@@ -86,6 +86,22 @@ def write(rel, text):
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     open(dst, "w").write(text)
     files.append(rel)
+def model_text(t):
+    # A model in parts (gp_model::parts) ships as one model.toml: the text
+    # of model.toml, then each model/NAME.toml in name order.
+    text = open(os.path.join(t, "model.toml")).read()
+    pd = os.path.join(t, "model")
+    if os.path.isdir(pd):
+        for n in sorted(os.listdir(pd)):
+            if n.endswith(".toml") and os.path.isfile(os.path.join(pd, n)):
+                if text and not text.endswith("\n"):
+                    text += "\n"
+                text += open(os.path.join(pd, n)).read()
+    return text
+def put_files(t, rel_dir):
+    write(f"{rel_dir}/model.toml", model_text(t))
+    for f in ["profiles.toml", "template.toml"]:
+        put(os.path.join(t, f), f"{rel_dir}/{f}")
 ids, title = [], None
 tdir = os.path.join(repo, "templates")
 # The templates the page lifts, by folder name, with their manifests.
@@ -104,8 +120,7 @@ for name, m in bundled.items():
     tid = m["template"]["id"]
     ids.append(tid)
     title = title or m["template"]["title"]
-    for f in ["model.toml", "profiles.toml", "template.toml"]:
-        put(os.path.join(t, f), f"{tid}/{f}")
+    put_files(t, tid)
     put(os.path.join(t, m["recipe"]["asset_map"]), f"{tid}/asset-map.toml")
     # The level kit when it names regions of the stage, which a large-art
     # look's `#+ in REGION` lines are drawn by (gp_web_lift::regions puts
@@ -153,8 +168,7 @@ for name, m in bundled.items():
     for load in m.get("loads", []):
         lid = load["source"]
         ids.append(lid)
-        for f in ["model.toml", "profiles.toml", "template.toml"]:
-            put(os.path.join(t, f), f"{lid}/{f}")
+        put_files(t, lid)
         put(os.path.join(t, load["asset_map"]), f"{lid}/asset-map.toml")
         if has_regions:
             put(kit, f"{lid}/level-kit/kit.toml")

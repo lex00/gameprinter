@@ -842,9 +842,7 @@ fn score(
     // Nothing of a sealed run's play goes into the shared start cache.
     ctx.starts = false;
     let s = crate::clip_score::score_one(&ctx, &format!("sealed run {run}"), &log, start, &out)?;
-    let model_file = how.model.unwrap_or(&dir).join(gp_model::MODEL_FILE);
-    let model_text = fs::read_to_string(&model_file)
-        .with_context(|| format!("reading {}", model_file.display()))?;
+    let model_text = gp_model::parts::read_text(how.model.unwrap_or(&dir))?;
     let model_hash = crate::corpus_score::model_key(&model_text);
     let st = &s.json["stretches"];
     let longest =

@@ -48,10 +48,8 @@ pub(crate) struct Found {
 }
 
 fn read(dir: &Path) -> Result<Found, Fail> {
-    let text = std::fs::read_to_string(dir.join(gp_model::MODEL_FILE))
-        .map_err(|e| Fail::from(anyhow::anyhow!("reading {}: {e}", dir.display())))?;
-    let model =
-        Model::parse(&text).map_err(|e| Fail::from(anyhow::anyhow!("{}: {e}", dir.display())))?;
+    let model = gp_model::parts::read(dir)
+        .map_err(|e| Fail::from(anyhow::anyhow!("{}: {e}", dir.display())))?;
     let contract = std::fs::read_to_string(dir.join(CONTRACT_FILE))
         .ok()
         .and_then(|t| Contract::parse(&t).ok());

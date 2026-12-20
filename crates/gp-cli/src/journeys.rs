@@ -154,7 +154,7 @@ pub(crate) fn games(games: Option<&Path>) -> Vec<(String, PathBuf)> {
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.join("package.toml").is_file() || p.join(gp_model::MODEL_FILE).is_file())
+        .filter(|p| p.join("package.toml").is_file() || gp_model::parts::exists(p))
         .filter_map(|p| Some((p.file_name()?.to_str()?.to_owned(), p)))
         .filter(|(n, _)| !n.starts_with('.'))
         .collect();
@@ -168,7 +168,7 @@ pub(crate) fn games(games: Option<&Path>) -> Vec<(String, PathBuf)> {
 fn theme_from(home: &Path, gs: &[(String, PathBuf)], dir: &Path, record: &Value) -> Option<Origin> {
     let new_copy = |n: &str| {
         let d = copies_root(home).join(n);
-        d.join(gp_model::MODEL_FILE).is_file().then(|| Origin {
+        gp_model::parts::exists(&d).then(|| Origin {
             name: n.to_owned(),
             title: title_of(&d),
             kind: "new",
@@ -261,7 +261,7 @@ pub(crate) fn list(home: &Path, games_dir: Option<&Path>) -> Vec<Copy> {
         });
     }
     for (name, dir) in names(copies_root(home)) {
-        if !dir.join(gp_model::MODEL_FILE).is_file() {
+        if !gp_model::parts::exists(&dir) {
             continue;
         }
         let record = read(home, Kind::New, &name, "journey.json");
@@ -542,11 +542,9 @@ fn theme_facts(home: &Path, roms: Option<&Path>, c: &Copy) -> ThemeFacts {
 }
 
 fn new_facts(home: &Path, all: &[Copy], c: &Copy) -> NewFacts {
-    let source = gp_model::Model::parse(
-        &fs::read_to_string(c.dir.join(gp_model::MODEL_FILE)).unwrap_or_default(),
-    )
-    .ok()
-    .and_then(|m| m.model.source);
+    let source = gp_model::parts::read(&c.dir)
+        .ok()
+        .and_then(|m| m.model.source);
     let lifted = |d: PathBuf| d.join(gp_assets::MAP_FILE).is_file();
     let assets = lifted(c.dir.join("assets"))
         || source.is_some_and(|s| lifted(home.join("work").join("assets").join(s)));

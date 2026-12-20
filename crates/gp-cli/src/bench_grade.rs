@@ -50,10 +50,8 @@ impl Grader {
             .with_context(|| format!("{}: [grade]", bench_file.display()))?;
         let g = g.grade;
         let model_dir = root.join(&g.model);
-        let mut files = vec![
-            model_dir.join(gp_model::MODEL_FILE),
-            model_dir.join(gp_interp::mapping::MAPPING_FILE),
-        ];
+        let mut files = gp_model::parts::paths(&model_dir);
+        files.push(model_dir.join(gp_interp::mapping::MAPPING_FILE));
         let source = match &g.source {
             Some(s) => {
                 files.push(root.join(s));
@@ -85,9 +83,7 @@ impl Grader {
 
     /// The real model and its state mapping.
     pub(crate) fn answer(&self) -> Result<(Toml, Option<Toml>)> {
-        let model: Toml = toml::from_str(&fs::read_to_string(
-            self.model_dir.join(gp_model::MODEL_FILE),
-        )?)?;
+        let model: Toml = toml::from_str(&gp_model::parts::read_text(&self.model_dir)?)?;
         let mapping = read_toml(&self.model_dir.join(gp_interp::mapping::MAPPING_FILE));
         Ok((model, mapping))
     }
@@ -272,6 +268,11 @@ pub(crate) fn read_toml(p: &Path) -> Option<Toml> {
     toml::from_str(&fs::read_to_string(p).ok()?).ok()
 }
 
+/// The model in `dir` as plain TOML, its files joined (gp_model::parts).
+pub(crate) fn read_model_toml(dir: &Path) -> Option<Toml> {
+    toml::from_str(&gp_model::parts::read_text(dir).ok()?).ok()
+}
+
 /// What a model folder holds, graded: its facts against the real ones,
 /// and its elements.
 pub(crate) fn grade_dir(
@@ -279,8 +280,7 @@ pub(crate) fn grade_dir(
     real: &BTreeMap<String, Toml>,
     real_elements: &BTreeSet<String>,
 ) -> Value {
-    let model =
-        read_toml(&dir.join(gp_model::MODEL_FILE)).unwrap_or(Toml::Table(Default::default()));
+    let model = read_model_toml(dir).unwrap_or(Toml::Table(Default::default()));
     let mapping = read_toml(&dir.join(gp_interp::mapping::MAPPING_FILE));
     let have = facts_of(&model, mapping.as_ref());
     let els = elements(&model);

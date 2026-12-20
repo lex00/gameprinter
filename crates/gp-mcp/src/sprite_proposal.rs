@@ -82,7 +82,7 @@ fn save_answer(home: &Path, v: &Value) -> Result<(), String> {
 
 fn copy_dir(home: &Path, copy: &str) -> Option<PathBuf> {
     let d = copies_root(home).join(copy);
-    (gp_model::path::is_name(copy) && d.join(gp_model::MODEL_FILE).is_file()).then_some(d)
+    (gp_model::path::is_name(copy) && gp_model::parts::exists(&d)).then_some(d)
 }
 
 /// When a proposal was made: its file's time.

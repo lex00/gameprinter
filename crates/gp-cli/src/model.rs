@@ -59,25 +59,39 @@ pub fn check_in(
     if !dir.is_dir() {
         bail!("{} isn't a directory", dir.display());
     }
-    let model_path = dir.join(MODEL_FILE);
-    let text = read(&model_path)?;
+    let files = gp_model::parts::Files::read(dir).with_context(|| dir.display().to_string())?;
+    let parts = files.in_parts() || gp_model::parts::has_parts(dir);
+    // The file of the model that holds a path's fact (gp_model::parts).
+    let file_of = |path: &str| gp_model::parts::file_for(path, parts);
     let mut problems = Vec::new();
-    let model = match Model::parse(&text) {
+    let model = match files.parse() {
         Ok(m) => m,
         Err(e) => {
-            problems.push(problem(MODEL_FILE, "", &e.to_string()));
+            // The reader's error names the file and the line in it.
+            let message = e.to_string();
+            let (file, rest) = files
+                .files
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .find_map(|n| {
+                    let rest = message.strip_prefix(n)?;
+                    (rest.starts_with(" line") || rest.starts_with(':'))
+                        .then(|| (n, rest.trim_start_matches(':').trim_start()))
+                })
+                .unwrap_or((MODEL_FILE, message.as_str()));
+            problems.push(problem(file, "", rest));
             return Ok(report(dir, None, problems, json!(null), BTreeMap::new()));
         }
     };
     for p in validate::validate(&model) {
-        problems.push(problem(MODEL_FILE, &p.path, &p.message));
+        problems.push(problem(&file_of(&p.path), &p.path, &p.message));
     }
     let root = root.map_or_else(|| ref_root(dir), Path::to_path_buf);
     let mut resolver = crate::pinned::Resolver::new(gp_home);
     let (ref_problems, skipped) =
         validate::check_refs_in(&model, |within, file| resolver.root(within, file, &root));
     for p in ref_problems {
-        problems.push(problem(MODEL_FILE, &p.path, &p.message));
+        problems.push(problem(&file_of(&p.path), &p.path, &p.message));
     }
 
     // Profiles: each path the model has, a mechanic's parameter or option,
@@ -124,7 +138,7 @@ pub fn check_in(
         match gp_interp::mapping::Mapping::parse(&mt) {
             Ok(mapping) => {
                 for (path, message) in screen_copies(&model, &mapping) {
-                    problems.push(problem(MODEL_FILE, &path, &message));
+                    problems.push(problem(&file_of(&path), &path, &message));
                 }
                 for (path, message) in presentation_groups(&model, &mapping) {
                     problems.push(problem(gp_interp::mapping::MAPPING_FILE, &path, &message));
@@ -150,7 +164,7 @@ pub fn check_in(
             check_slots(&model, &map, &mut checked_slots)
         };
         for (path, message) in found {
-            problems.push(problem(MODEL_FILE, &path, &message));
+            problems.push(problem(&file_of(&path), &path, &message));
         }
     }
 
@@ -255,16 +269,42 @@ fn report(
     }
 }
 
-/// `gp model fmt`: rewrites model.toml and fidelity.toml in their canonical
+/// `gp model fmt`: rewrites the model and fidelity.toml in their canonical
 /// form; with `check`, writes nothing and exits 1 if either isn't in it.
+/// The model keeps its layout (gp_model::parts): one file stays one file,
+/// and a model in parts is held to the files the rule gives, a part file
+/// the rule doesn't give being out of form too.
 pub fn fmt(dir: &Path, check: bool) -> Result<Outcome> {
     let mut files = Vec::new();
-    let model_path = dir.join(MODEL_FILE);
-    let text = read(&model_path)?;
-    let canon = Model::parse(&text)
-        .with_context(|| model_path.display().to_string())?
-        .to_toml();
-    files.push((model_path, text, canon));
+    let now = gp_model::parts::Files::read(dir).with_context(|| dir.display().to_string())?;
+    let model = now.parse().with_context(|| dir.display().to_string())?;
+    let canon =
+        gp_model::parts::Files::of(&model, now.in_parts() || gp_model::parts::has_parts(dir));
+    let mut model_changed = false;
+    for (name, text) in &canon.files {
+        let had = now.files.iter().find(|(n, _)| n == name).map(|(_, t)| t);
+        if had != Some(text) {
+            files.push((
+                dir.join(name),
+                had.cloned().unwrap_or_default(),
+                text.clone(),
+            ));
+            model_changed = true;
+        }
+    }
+    for (name, text) in &now.files {
+        if !canon.files.iter().any(|(n, _)| n == name) {
+            // A part the rule doesn't give: its facts move to the rule's.
+            files.push((dir.join(name), text.clone(), String::new()));
+            model_changed = true;
+        }
+    }
+    if model_changed && !check {
+        canon
+            .write(dir)
+            .with_context(|| dir.display().to_string())?;
+    }
+    let model_files = files.len();
     let contract_path = dir.join(CONTRACT_FILE);
     if contract_path.exists() {
         let text = read(&contract_path)?;
@@ -274,10 +314,11 @@ pub fn fmt(dir: &Path, check: bool) -> Result<Outcome> {
         files.push((contract_path, text, canon));
     }
     let mut changed = Vec::new();
-    for (path, text, canon) in &files {
+    for (i, (path, text, canon)) in files.iter().enumerate() {
         if text != canon {
             changed.push(path.clone());
-            if !check {
+            // The model's files are written together, above.
+            if !check && i >= model_files {
                 fs::write(path, canon).with_context(|| format!("writing {}", path.display()))?;
             }
         }
@@ -295,6 +336,52 @@ pub fn fmt(dir: &Path, check: bool) -> Result<Outcome> {
         json: json!({ "dir": dir, "check": check, "changed": changed }),
         text,
         exit: if check && !changed.is_empty() { 1 } else { 0 },
+    })
+}
+
+/// `gp model split GAME`: makes a one-file model a model in parts, by the
+/// rule (gp_model::parts): the board looks, the scenes and the evidence in
+/// their own files under `model/`, the rest in model.toml. The parsed
+/// model stays equal. `gp model join` goes back.
+pub fn split(dir: &Path) -> Result<Outcome> {
+    split_or_join(dir, true)
+}
+
+/// `gp model join GAME`: makes a model in parts one model.toml again and
+/// takes the `model/` folder away. The parsed model stays equal.
+pub fn join(dir: &Path) -> Result<Outcome> {
+    split_or_join(dir, false)
+}
+
+fn split_or_join(dir: &Path, split: bool) -> Result<Outcome> {
+    let before = gp_model::parts::read(dir).with_context(|| dir.display().to_string())?;
+    let files = if split {
+        gp_model::parts::split(dir)
+    } else {
+        gp_model::parts::join(dir)
+    }
+    .with_context(|| dir.display().to_string())?;
+    let after = gp_model::parts::read(dir).with_context(|| dir.display().to_string())?;
+    if after != before {
+        bail!(
+            "{}: the model read back isn't the one read before; put the files back from git",
+            dir.display()
+        );
+    }
+    let names: Vec<String> = files.files.iter().map(|(n, _)| n.clone()).collect();
+    Ok(Outcome {
+        text: format!(
+            "{}: the model is in {} ({}), the same model as before",
+            dir.display(),
+            if names.len() == 1 {
+                "one file"
+            } else {
+                "parts"
+            },
+            names.join(", ")
+        ),
+        json: json!({ "dir": dir, "files": names, "same": true }),
+        exit: 0,
     })
 }
 

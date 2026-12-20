@@ -163,11 +163,7 @@ pub(crate) fn cli(paths: &gp_evidence::Paths, o: &CarryArgs) -> anyhow::Result<c
     let spec = source.spec.clone();
     // The starts after the model opens: running them is the long part.
     let inp = super::Inputs::of_game(paths, &o.run, o.rom.as_deref())?;
-    let mfile = o.run.join(gp_model::MODEL_FILE);
-    let model = gp_model::Model::parse(
-        &fs::read_to_string(&mfile).with_context(|| format!("reading {}", mfile.display()))?,
-    )
-    .with_context(|| mfile.display().to_string())?;
+    let model = gp_model::parts::read(&o.run).with_context(|| o.run.display().to_string())?;
     let player = gp_interp::scenario::player(&model)
         .context("the model has no player, so nothing says where a start is")?;
     let mapping = &inp.mapping;

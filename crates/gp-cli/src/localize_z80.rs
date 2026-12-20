@@ -614,8 +614,8 @@ impl Board {
                 file.display()
             )));
         };
-        let model = gp_model::Model::parse(&fs::read_to_string(dir.join(gp_model::MODEL_FILE))?)
-            .map_err(|e| anyhow::anyhow!("{}: {e}", dir.join(gp_model::MODEL_FILE).display()))?;
+        let model =
+            gp_model::parts::read(dir).map_err(|e| anyhow::anyhow!("{}: {e}", dir.display()))?;
         let Some(l) = model
             .levels
             .get(level)

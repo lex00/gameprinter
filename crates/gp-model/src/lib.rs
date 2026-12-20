@@ -29,6 +29,7 @@ pub mod feature_list;
 pub mod features;
 pub mod fixed;
 pub mod model;
+pub mod parts;
 pub mod path;
 pub mod platformer;
 pub mod profile;
@@ -55,6 +56,9 @@ pub enum Error {
     /// The model lists features this build doesn't know.
     #[error("{message}")]
     Features { names: Vec<String>, message: String },
+    /// A model's file can't be read or written ([`parts`]).
+    #[error("{0}")]
+    Io(String),
 }
 
 impl Model {

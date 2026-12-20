@@ -136,7 +136,7 @@ fn config(a: &OpenArgs, paths: &Paths) -> Result<gp_mcp::Config> {
 /// when it exists, so a second open edits the same copy).
 fn copy_of(a: &OpenArgs, config: &mut gp_mcp::Config) -> Result<(String, String)> {
     let p = Path::new(&a.copy);
-    if p.join(gp_model::MODEL_FILE).is_file() {
+    if gp_model::parts::exists(p) {
         let dir = std::path::absolute(p)?;
         let name = dir
             .file_name()
@@ -152,7 +152,7 @@ fn copy_of(a: &OpenArgs, config: &mut gp_mcp::Config) -> Result<(String, String)
         return Ok((name, template));
     }
     let name = a.copy.replace('-', "_");
-    if !config.work.join(&name).join(gp_model::MODEL_FILE).is_file() {
+    if !gp_model::parts::exists(&config.work.join(&name)) {
         std::fs::create_dir_all(&config.work)?;
         let r = gp_mcp::tools::call(
             config,

@@ -305,7 +305,7 @@ fn parent_and_changes(
         );
     };
     let pdir = config.repo.join("templates").join(&id);
-    let ptext = fs::read_to_string(pdir.join(gp_model::MODEL_FILE)).ok();
+    let ptext = gp_model::parts::read_text(&pdir).ok();
     let Some(pmodel) = ptext.as_deref().and_then(|t| Model::parse(t).ok()) else {
         return (
             json!({ "template": id, "found": false, "content_sha256": recorded }),
@@ -445,9 +445,7 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
     let target = a.target.as_deref().unwrap_or("web-preview");
     check_target(target)?;
     let dir = config.existing_copy(&a.copy)?;
-    let model_text = fs::read_to_string(dir.join(gp_model::MODEL_FILE))
-        .map_err(|e| format!("reading {}: {e}", gp_model::MODEL_FILE))?;
-    let model = Model::parse(&model_text).map_err(|e| format!("{}: {e}", gp_model::MODEL_FILE))?;
+    let (model_text, model) = gp_model::parts::read_both(&dir).map_err(|e| e.to_string())?;
     let source = model.model.source.as_deref();
 
     let (ok, report) = model_check(config, &dir, source)?;

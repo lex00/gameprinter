@@ -31,7 +31,7 @@ fn assets(game_dir: &Path, facts: &GameFacts, paths: &Paths) -> Result<PathBuf> 
     if own.join(gp_assets::MAP_FILE).is_file() {
         return Ok(own);
     }
-    let model: toml::Table = fs::read_to_string(game_dir.join(gp_model::MODEL_FILE))
+    let model: toml::Table = gp_model::parts::read_text(game_dir)
         .with_context(|| format!("reading {}'s model", facts.title))?
         .parse()
         .with_context(|| format!("parsing {}'s model", facts.title))?;

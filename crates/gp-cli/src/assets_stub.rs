@@ -17,7 +17,6 @@ use serde_json::json;
 use gp_assets::{Asset, AssetMap, MAP_FILE};
 use gp_contract::Contract;
 use gp_mcp::catalog::{self, Origin, SlotState, State, Status};
-use gp_model::Model;
 
 use crate::Outcome;
 use crate::assets::{outside_repo, write_file};
@@ -30,9 +29,8 @@ pub(crate) fn stub(
     force: bool,
 ) -> Result<Outcome> {
     let model_path = crate::mechanics::model_file(model_dir);
-    let model_text = fs::read_to_string(&model_path)
-        .with_context(|| format!("reading {}", model_path.display()))?;
-    let model = Model::parse(&model_text).with_context(|| model_path.display().to_string())?;
+    let model =
+        gp_model::parts::read_at(&model_path).with_context(|| model_path.display().to_string())?;
     let contract = match model_path.parent().map(|d| d.join("fidelity.toml")) {
         Some(p) if p.is_file() => Some(
             Contract::parse(&fs::read_to_string(&p)?).with_context(|| p.display().to_string())?,

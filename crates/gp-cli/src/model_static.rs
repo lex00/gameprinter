@@ -392,7 +392,7 @@ pub(crate) fn model_text(
     for (p, v) in facts {
         set_path(&mut doc, p, to_toml(v));
     }
-    let old = fs::read_to_string(dir.join(gp_model::MODEL_FILE)).ok();
+    let old = gp_model::parts::read_text(dir).ok();
     crate::model_static_fit::fit(doc, name, console, old.as_deref())
 }
 
@@ -480,7 +480,7 @@ pub(crate) fn model_note(
     };
     Ok(format!(
         "\nModel: {}\n  {} facts the model format has no place for left out{}\n  {} placeholders where the format needs a field the code doesn't give, each with evidence saying so{}\n",
-        dir.join(gp_model::MODEL_FILE).display(),
+        gp_model::parts::main_file(dir).display(),
         f.left_out.len(),
         list(&f.left_out),
         f.placeholders.len(),
@@ -638,7 +638,7 @@ pub(crate) fn run(a: &StaticArgs, paths: &Paths) -> Result<Outcome> {
                 .collect(),
         };
         let f = model_text(&facts, "static", crate::model_static_fit::Console::Nes, d)?;
-        fs::write(d.join(gp_model::MODEL_FILE), &f.text)?;
+        gp_model::parts::write_text(d, &f.text)?;
         // The original's source ID: the asset map's.
         let source = map
             .as_deref()

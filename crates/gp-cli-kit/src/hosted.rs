@@ -57,10 +57,7 @@ impl Source {
         paths: &Paths,
         module: Option<&Path>,
     ) -> Result<(Self, std::path::PathBuf)> {
-        let file = dir.join(gp_model::MODEL_FILE);
-        let text =
-            fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-        let model = gp_model::Model::parse(&text).with_context(|| file.display().to_string())?;
+        let model = gp_model::parts::read(dir).with_context(|| dir.display().to_string())?;
         let assets = match assets {
             Some(a) => a.to_owned(),
             None => {
@@ -161,10 +158,7 @@ impl Source {
     /// another of the game's sets plays with that set's pictures and
     /// tables.
     pub fn with_assets(&self, dir: &Path, assets: &Path) -> Result<Self> {
-        let file = dir.join(gp_model::MODEL_FILE);
-        let text =
-            fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-        let model = gp_model::Model::parse(&text).with_context(|| file.display().to_string())?;
+        let model = gp_model::parts::read(dir).with_context(|| dir.display().to_string())?;
         let lifted = Lifted::read_dir(assets, &model).map_err(|e| anyhow!("{e}"))?;
         let bundle = Bundle::new(&model, lifted);
         let interp = Interp::from_bundle(&bundle).map_err(|e| anyhow!("{e}"))?;

@@ -443,6 +443,16 @@ struct Part<'a> {
     authored: Option<&'a OpenPart>,
 }
 
+/// True for a part file of the part's model (gp_model::parts):
+/// `model/NAME.toml` beside its model.toml.
+fn is_model_part(rel: &str, model: &str) -> bool {
+    let Some(base) = model.strip_suffix(gp_model::MODEL_FILE) else {
+        return false;
+    };
+    rel.strip_prefix(base)
+        .is_some_and(|r| r != gp_model::MODEL_FILE && gp_model::parts::is_model_file(r))
+}
+
 fn role_of(rel: &str, part: &Part) -> Role {
     let name = rel.rsplit('/').next().unwrap_or(rel);
     if part.recipes.contains_key(rel) {
@@ -451,7 +461,7 @@ fn role_of(rel: &str, part: &Part) -> Role {
     if matches!(rel, "template.toml" | "package.toml" | "roms.toml") {
         return Role::Manifest;
     }
-    if rel == part.model || rel == "delta.toml" {
+    if rel == part.model || rel == "delta.toml" || is_model_part(rel, &part.model) {
         return Role::Model;
     }
     if name == "mapping.toml" && !rel.contains('/') {
@@ -1780,7 +1790,7 @@ fn rederive_part(
     part: &Part,
     found: &BTreeMap<String, Rom>,
 ) -> Result<Vec<(String, Rederive)>> {
-    let model_text = fs::read_to_string(part.dir.join(&part.model)).ok();
+    let model_text = gp_model::parts::read_text_at(&part.dir.join(&part.model)).ok();
     let mut out = Vec::new();
     if let Some(open) = part.authored {
         let built = Authored::load(&open.dir)

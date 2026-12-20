@@ -1336,7 +1336,7 @@ pub(crate) fn fit_blind(
             (whole + vf.map_or(0, |f| i32::from(r[f])), *xs)
         })
         .collect();
-    let notes = rewrite_jump(&out.join("model.toml"), &fit, &takeoff_x)?;
+    let notes = rewrite_jump(out, &fit, &takeoff_x)?;
     let res = json!({
         "game": game, "x": format!("${xb:04X}"), "y": format!("${yb:04X}"), "vy": format!("${vyb:04X}"),
         "runs": logs.iter().map(|l| l.0.clone()).collect::<Vec<_>>(),
@@ -1369,7 +1369,7 @@ pub(crate) fn fit_blind(
 /// form flags (latch, fall cap from half). Returns what was replaced and
 /// what was kept.
 fn rewrite_jump(model: &Path, fit: &Value, takeoff_x: &[(i32, f64)]) -> Result<Vec<String>> {
-    let text = fs::read_to_string(model)?;
+    let text = gp_model::parts::read_text(model)?;
     let mut doc: toml::Table = toml::from_str(&text)?;
     let mut notes = Vec::new();
     let (Some(takeoff), Some(gravity)) = (fit["takeoff"].as_object(), fit["gravity"].as_object())
@@ -1509,7 +1509,7 @@ fn rewrite_jump(model: &Path, fit: &Value, takeoff_x: &[(i32, f64)]) -> Result<V
         }
     }
     notes.push("kept, not measured blind: the bands' run-speed bounds, the release latch and fall-cap form flags (keep_fall_gravity, max_fall_from_half, start_fall_gravity, move_first)".into());
-    fs::write(model, toml::to_string(&doc)?)?;
+    gp_model::parts::write_text(model, &toml::to_string(&doc)?)?;
     Ok(notes)
 }
 

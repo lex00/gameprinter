@@ -34,7 +34,7 @@ use clap::Args;
 use gp_evidence::Paths;
 use gp_interp::lockstep::Lockstep;
 use gp_interp::mapping::{MAPPING_FILE, Mapping};
-use gp_model::{MODEL_FILE, Model};
+use gp_model::Model;
 use gp_runtime::InputFrame;
 use gp_sim::Fx;
 use serde_json::{Value, json};
@@ -136,10 +136,7 @@ pub(crate) fn read_questions(dir: &Path) -> Result<Questions> {
 }
 
 pub(crate) fn read_model(dir: &Path) -> Result<(String, Model)> {
-    let file = dir.join(MODEL_FILE);
-    let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-    let model = Model::parse(&text).with_context(|| file.display().to_string())?;
-    Ok((text, model))
+    gp_model::parts::read_both(dir).with_context(|| dir.display().to_string())
 }
 
 /// The refs an answer writes into the fact's evidence: the question, then
@@ -216,7 +213,7 @@ pub(crate) fn questions(dir: &Path, answers: &[String]) -> Result<Outcome> {
     if !facts.is_empty() {
         let (text, _) = read_model(dir)?;
         let new = apply(&text, &facts).map_err(anyhow::Error::msg)?;
-        fs::write(dir.join(MODEL_FILE), new)?;
+        gp_model::parts::write_text(dir, &new)?;
     }
     if !answers.is_empty() {
         let file = dir.join(QUESTIONS_FILE);

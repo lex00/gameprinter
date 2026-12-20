@@ -1494,9 +1494,7 @@ pub(crate) fn assets_of(
     if let Some(a) = given {
         return Ok(a.to_owned());
     }
-    let file = mdir.join(gp_model::MODEL_FILE);
-    let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-    let model = gp_model::Model::parse(&text).with_context(|| file.display().to_string())?;
+    let model = gp_model::parts::read(mdir).with_context(|| mdir.display().to_string())?;
     let Some(source) = &model.model.source else {
         bail!("the model names no source, so give its lifted assets with --assets");
     };
@@ -1935,7 +1933,7 @@ fn score(
 
     let mut written = Value::Null;
     if let Some(t) = write {
-        let tmodel = fs::read_to_string(t.join(gp_model::MODEL_FILE))
+        let tmodel = gp_model::parts::read_text(t)
             .with_context(|| format!("reading {}'s model", t.display()))?;
         if model_key(&tmodel) != model_hash {
             problems.push(format!(

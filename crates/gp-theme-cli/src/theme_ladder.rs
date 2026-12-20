@@ -1039,7 +1039,7 @@ pub fn subject(s: &str) -> Option<(&str, &str)> {
             && n.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     };
-    if Path::new(s).join("model.toml").is_file() {
+    if gp_model::parts::exists(Path::new(s)) {
         return None;
     }
     s.split_once('/').filter(|(g, t)| name(g) && name(t))

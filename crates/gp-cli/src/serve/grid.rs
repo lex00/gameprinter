@@ -676,7 +676,7 @@ pub(crate) fn state_json(ctx: &Ctx, run: &Run) -> Value {
         v
     };
     let dir = run.model_dir();
-    let text = match std::fs::read_to_string(dir.join(gp_model::MODEL_FILE)) {
+    let text = match gp_model::parts::read_text(&dir) {
         Ok(t) => t,
         Err(e) => return fail(format!("no model in {}: {e}", dir.display())),
     };

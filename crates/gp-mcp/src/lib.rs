@@ -123,7 +123,7 @@ impl Config {
     /// An existing working copy.
     pub fn existing_copy(&self, name: &str) -> Result<PathBuf, String> {
         let dir = self.copy_dir(name)?;
-        if !dir.join(gp_model::MODEL_FILE).is_file() {
+        if !gp_model::parts::exists(&dir) {
             return Err(format!(
                 "there's no copy `{name}`; make one with template_fork"
             ));

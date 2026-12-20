@@ -1605,8 +1605,7 @@ pub fn run(a: &BlindArgs, paths: &Paths) -> Result<Outcome> {
 
     // model.toml: the header it has, the facts, and their evidence.
     fs::create_dir_all(&a.model)?;
-    let mf = a.model.join(gp_model::MODEL_FILE);
-    let mut doc: toml::Value = match fs::read_to_string(&mf) {
+    let mut doc: toml::Value = match gp_model::parts::read_text(&a.model) {
         Ok(t) => toml::from_str(&t)?,
         Err(_) => toml::Value::Table(Default::default()),
     };
@@ -1694,7 +1693,7 @@ pub fn run(a: &BlindArgs, paths: &Paths) -> Result<Outcome> {
         e.insert("note".into(), format!("found by: {how}").into());
         ev.insert(path.clone(), toml::Value::Table(e));
     }
-    fs::write(&mf, toml::to_string(&doc)?)?;
+    gp_model::parts::write_text(&a.model, &toml::to_string(&doc)?)?;
 
     // mapping.toml: the player's place.
     // The CPU's addresses: the board's work RAM is at E000.

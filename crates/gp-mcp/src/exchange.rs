@@ -308,10 +308,7 @@ pub fn export(config: &Config, a: ExportArgs) -> Result<Reply, String> {
 /// code (crate::board_trip). None for a copy that isn't arcade.
 fn export_board(config: &Config, a: &ExportArgs) -> Result<Option<Reply>, String> {
     let dir = config.existing_copy(&a.copy)?;
-    let Ok(model) = fs::read_to_string(dir.join(gp_model::MODEL_FILE))
-        .map_err(|e| e.to_string())
-        .and_then(|t| gp_model::Model::parse(&t).map_err(|e| e.to_string()))
-    else {
+    let Ok(model) = gp_model::parts::read(&dir) else {
         return Ok(None);
     };
     if crate::board_trip::arcade_lift(config, &dir, &model)?.is_none() {

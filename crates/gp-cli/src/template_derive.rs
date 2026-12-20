@@ -175,8 +175,12 @@ pub(crate) fn derive(dir: &Path, d: &Derive) -> Result<Vec<Derived>> {
             }
             continue;
         }
-        let text =
-            fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        // The model is all its files (gp_model::parts).
+        let text = if name == gp_model::MODEL_FILE {
+            gp_model::parts::read_text(&base_dir)?
+        } else {
+            fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?
+        };
         let mut value: toml::Value =
             toml::from_str(&text).with_context(|| path.display().to_string())?;
         rename_source(&mut value, &from_id, &to_id);
@@ -185,9 +189,11 @@ pub(crate) fn derive(dir: &Path, d: &Derive) -> Result<Vec<Derived>> {
         }
         let plain = toml::to_string(&value)?;
         let want = match name {
-            "model.toml" => Model::parse(&plain)
-                .with_context(|| format!("the derived {name}"))?
-                .to_toml(),
+            "model.toml" => gp_model::parts::Files::of(
+                &Model::parse(&plain).with_context(|| format!("the derived {name}"))?,
+                gp_model::parts::has_parts(dir),
+            )
+            .joined(),
             "fidelity.toml" => Contract::parse(&plain)
                 .with_context(|| format!("the derived {name}"))?
                 .to_toml(),
@@ -196,7 +202,11 @@ pub(crate) fn derive(dir: &Path, d: &Derive) -> Result<Vec<Derived>> {
                 d.from, d.delta
             ),
         };
-        let have = fs::read_to_string(dir.join(name)).ok();
+        let have = if name == gp_model::MODEL_FILE {
+            gp_model::parts::read_text(dir).ok()
+        } else {
+            fs::read_to_string(dir.join(name)).ok()
+        };
         out.push(Derived { name, want, have });
     }
     Ok(out)
@@ -229,7 +239,12 @@ pub(crate) fn derive_cmd(dir: &Path, write: bool) -> Result<Outcome> {
     if write {
         for f in files.iter().filter(|f| f.stale()) {
             let path = dir.join(f.name);
-            fs::write(&path, &f.want).with_context(|| format!("writing {}", path.display()))?;
+            if f.name == gp_model::MODEL_FILE {
+                gp_model::parts::write_text(dir, &f.want)
+                    .with_context(|| format!("writing {}", path.display()))?;
+            } else {
+                fs::write(&path, &f.want).with_context(|| format!("writing {}", path.display()))?;
+            }
         }
     }
     let text = match (stale.is_empty(), write) {

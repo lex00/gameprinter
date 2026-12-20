@@ -152,7 +152,9 @@ fn stage_byte(t: &Path, given: Option<&str>, optional: bool) -> Result<StageByte
     let read = |f: &str| -> Option<toml::Value> {
         toml::from_str(&fs::read_to_string(t.join(f)).ok()?).ok()
     };
-    let model = read("model.toml");
+    let model = gp_model::parts::read_text(t)
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Value>(&text).ok());
     let mapping = read("mapping.toml");
     let stages = model.as_ref().and_then(|m| m.get("stages"));
     let counter = stages
@@ -344,6 +346,7 @@ fn fix_commits(t: &Path, ids: &[String]) -> Vec<(String, String, Vec<usize>)> {
             "--format=%H%x1f%s%x1f%B%x1e",
             "--",
             "model.toml",
+            gp_model::parts::PARTS_DIR,
             "mapping.toml",
             "ext",
         ])

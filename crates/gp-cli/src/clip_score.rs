@@ -551,10 +551,7 @@ impl Ctx {
         // when the game's asset map changed.
         let lifted = match (other, how.assets) {
             (Some(s), None) => {
-                let model = gp_model::Model::parse(
-                    &fs::read_to_string(model_dir.join(gp_model::MODEL_FILE))
-                        .context("reading the model")?,
-                )?;
+                let model = gp_model::parts::read(&model_dir).context("reading the model")?;
                 let source = model
                     .model
                     .source

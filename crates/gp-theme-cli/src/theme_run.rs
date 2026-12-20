@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, anyhow};
 use gp_evidence::Paths;
 use gp_interp::{Bundle, Lifted};
-use gp_model::Model;
 use gp_runtime::InputFrame;
 use gp_sim::{Spec, World};
 
@@ -27,14 +26,7 @@ use gp_cli_kit::hosted::{self, Source};
 /// A model and its lifted assets as a bundle, as game-printer's
 /// `interp::load_bundle` read them.
 pub(crate) fn load_bundle(model: &Path, assets: &Path) -> Result<Bundle> {
-    let file = if model.is_dir() {
-        model.join(gp_model::MODEL_FILE)
-    } else {
-        model.to_owned()
-    };
-    let text =
-        std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-    let m = Model::parse(&text).with_context(|| file.display().to_string())?;
+    let m = gp_model::parts::read_at(model).with_context(|| model.display().to_string())?;
     let lifted = Lifted::read_dir(assets, &m).map_err(|e| {
         anyhow!("{e}\n(lift the model's assets with gp assets lift, or name them with --assets)")
     })?;
@@ -217,7 +209,7 @@ mod tests {
                     [entities.bird]\nrole = \"npc\"\next = \"bird\"\nsize = [16, 16]\n\
                     hitbox = { x = 0, y = 0, w = 16, h = 16 }\n\n\
                     [levels.main]\nempty = true\nsize = [32, 30]\ntile_size = 16\n";
-        let m = Model::parse(text).unwrap();
+        let m = gp_model::Model::parse(text).unwrap();
         let mut lifted = Lifted::default();
         lifted.files.insert(
             "assets.toml".into(),

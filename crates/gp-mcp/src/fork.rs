@@ -85,7 +85,7 @@ pub fn find(config: &Config, name: &str) -> Result<PathBuf, String> {
         .iter()
         .find(|(n, _)| n == name)
         .map(|(_, d)| d.clone())
-        .or_else(|| plain.join(MODEL_FILE).is_file().then_some(plain))
+        .or_else(|| gp_model::parts::exists(&plain).then_some(plain))
         .or_else(|| {
             dirs.iter()
                 .find(|(_, d)| get(manifest(d).as_ref(), "template", "id") == Some(name))
@@ -100,7 +100,7 @@ pub fn find(config: &Config, name: &str) -> Result<PathBuf, String> {
             "there's no template `{name}` under the repo's templates/{games}; registry_search lists the templates"
         ));
     };
-    if !dir.join(MODEL_FILE).is_file() {
+    if !gp_model::parts::exists(&dir) {
         return Err(format!("{} has no {MODEL_FILE}", dir.display()));
     }
     Ok(dir)

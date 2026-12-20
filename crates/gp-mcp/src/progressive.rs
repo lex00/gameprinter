@@ -123,9 +123,7 @@ pub fn order(model: &Model, base_needed: &dyn Fn(&str) -> bool) -> Vec<Step> {
 /// The order for a working copy.
 fn plan(config: &Config, copy: &str) -> Result<(Model, Vec<Step>), String> {
     let dir = config.existing_copy(copy)?;
-    let text = std::fs::read_to_string(dir.join(gp_model::MODEL_FILE))
-        .map_err(|e| format!("reading {}: {e}", gp_model::MODEL_FILE))?;
-    let model = Model::parse(&text).map_err(|e| format!("{}: {e}", gp_model::MODEL_FILE))?;
+    let model = gp_model::parts::read(&dir).map_err(|e| e.to_string())?;
     let base = |slot: &str| {
         place::target(config, copy, slot, None)
             .map(|t| matches!(t.state.status, Status::Original))

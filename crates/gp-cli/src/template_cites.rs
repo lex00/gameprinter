@@ -37,6 +37,13 @@ pub(crate) fn files(dir: &Path) -> Result<Vec<PathBuf>> {
         .map(|f| dir.join(f))
         .filter(|p| p.is_file())
         .collect();
+    // A model's part files (gp_model::parts) count as its model.toml does.
+    let at = out
+        .iter()
+        .position(|p| p.ends_with(gp_model::MODEL_FILE))
+        .map_or(0, |i| i + 1);
+    let parts: Vec<PathBuf> = gp_model::parts::paths(dir).into_iter().skip(1).collect();
+    out.splice(at..at, parts);
     let manifest: Toml = toml::from_str(
         &fs::read_to_string(dir.join("template.toml"))
             .with_context(|| format!("reading {}/template.toml", dir.display()))?,

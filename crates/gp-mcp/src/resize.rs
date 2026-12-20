@@ -159,9 +159,7 @@ pub fn tile_list(own: &[u32], free: &[u32], width: u32, height: u32) -> Result<V
 
 /// Writes an entity's sprite tiles and width into a copy's model.
 pub fn set_sprite(dir: &Path, entity: &str, tiles: &[u32], width: u32) -> Result<(), String> {
-    let path = dir.join(gp_model::MODEL_FILE);
-    let text = fs::read_to_string(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
-    let mut model = gp_model::Model::parse(&text).map_err(|e| e.to_string())?;
+    let mut model = gp_model::parts::read(dir).map_err(|e| e.to_string())?;
     let sp = model
         .entities
         .get_mut(entity)
@@ -169,7 +167,7 @@ pub fn set_sprite(dir: &Path, entity: &str, tiles: &[u32], width: u32) -> Result
         .ok_or(format!("`{entity}` has no sprite"))?;
     sp.tiles = tiles.to_vec();
     sp.width = width;
-    fs::write(&path, model.to_toml()).map_err(|e| format!("writing {}: {e}", path.display()))
+    gp_model::parts::write(dir, &model).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

@@ -78,7 +78,7 @@ pub(crate) fn resolve(game: &Path, paths: &Paths) -> PathBuf {
         return game.to_owned();
     }
     let copy = paths.home.join("work").join(MCP_COPIES).join(game);
-    if copy.join(gp_model::MODEL_FILE).is_file() {
+    if gp_model::parts::exists(&copy) {
         return copy;
     }
     crate::search::template_dir(game)
@@ -106,8 +106,7 @@ pub(crate) struct Game {
 impl Game {
     pub(crate) fn open(game: &Path, paths: &Paths) -> Result<Self> {
         let dir = resolve(game, paths);
-        let file = dir.join(gp_model::MODEL_FILE);
-        if !file.is_file() {
+        if !gp_model::parts::exists(&dir) {
             bail!(
                 "{} isn't a game's folder: it has no {}. Name a copy (template_fork's name), a game's folder, or a game in the games checkout",
                 dir.display(),
@@ -120,8 +119,7 @@ impl Game {
             .and_then(|n| n.to_str())
             .unwrap_or("the game")
             .to_owned();
-        let text = fs::read_to_string(&file).with_context(|| file.display().to_string())?;
-        let model = Model::parse(&text).with_context(|| file.display().to_string())?;
+        let model = gp_model::parts::read(&dir).with_context(|| dir.display().to_string())?;
         let own = dir.join("assets");
         let authored = dir.join(LEVEL_DATA);
         let (assets, own_assets) = if own.join(gp_assets::MAP_FILE).is_file() {
@@ -2725,13 +2723,13 @@ fn own_assets(g: &mut Game, paths: &Paths) -> Result<()> {
 /// `gp level list GAME`.
 pub(crate) fn list_cmd(game: &Path, paths: &Paths) -> Result<Outcome> {
     let dir = resolve(game, paths);
-    let text = fs::read_to_string(dir.join(gp_model::MODEL_FILE)).with_context(|| {
-        format!(
+    if !gp_model::parts::exists(&dir) {
+        bail!(
             "{} isn't a game's folder: it has no model.toml",
             dir.display()
-        )
-    })?;
-    let model = Model::parse(&text)?;
+        );
+    }
+    let model = gp_model::parts::read(&dir)?;
     let name = std::path::absolute(&dir)?
         .file_name()
         .and_then(|n| n.to_str())
@@ -2862,7 +2860,7 @@ fn level_of(g: &Game, level: Option<&str>) -> Result<String> {
 /// (a game with no kit may have no lift in this home either).
 fn kit_first(game: &Path, paths: &Paths) -> Result<()> {
     let dir = resolve(game, paths);
-    if !dir.join(gp_model::MODEL_FILE).is_file() {
+    if !gp_model::parts::exists(&dir) {
         return Ok(());
     }
     let rules = level_kit::load_rules(&dir)?;
@@ -3300,12 +3298,22 @@ pub(crate) fn edit_cmd(
             writes.push((path, t.clone()));
         }
         if model.to_toml() != g.model.to_toml() {
-            let path = g.dir.join(gp_model::MODEL_FILE);
-            before.insert(
-                gp_model::MODEL_FILE.to_owned(),
-                fs::read_to_string(&path).ok(),
-            );
-            writes.push((path, model.to_toml()));
+            // The model's files as its writer lays them out
+            // (gp_model::parts), and each file's text before.
+            for (name, path) in gp_model::parts::names(&g.dir)
+                .into_iter()
+                .zip(gp_model::parts::paths(&g.dir))
+            {
+                before.insert(name, fs::read_to_string(&path).ok());
+            }
+            let files = gp_model::parts::Files::of(&model, gp_model::parts::has_parts(&g.dir));
+            for (name, text) in files.files {
+                let path = g.dir.join(&name);
+                before
+                    .entry(name)
+                    .or_insert_with(|| fs::read_to_string(&path).ok());
+                writes.push((path, text));
+            }
         }
         if writes.is_empty() {
             lines.push("it changes nothing, so nothing was written".to_owned());

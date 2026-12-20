@@ -316,8 +316,7 @@ pub(super) fn run(
 
     // model.toml and mapping.toml.
     fs::create_dir_all(&a.model)?;
-    let mf = a.model.join(gp_model::MODEL_FILE);
-    let mut doc: toml::Value = match fs::read_to_string(&mf) {
+    let mut doc: toml::Value = match gp_model::parts::read_text(&a.model) {
         Ok(t) => toml::from_str(&t)?,
         Err(_) => toml::Value::Table(Default::default()),
     };
@@ -363,7 +362,7 @@ pub(super) fn run(
             ev.insert(path.clone(), toml::Value::Table(e));
         }
     }
-    fs::write(&mf, toml::to_string(&doc)?)?;
+    gp_model::parts::write_text(&a.model, &toml::to_string(&doc)?)?;
     let mut mapping = format!(
         "# Written by `gp model blind` from a run of the ROM ({rom_ref}).\n\
          schema = {}\nmodel = \"{model_name}\"\nsource = \"{source}\"\nalign = \"polled\"\n\n\

@@ -171,8 +171,7 @@ fn load(
     paths: &Paths,
 ) -> Result<Loaded> {
     let file = model_file(model);
-    let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-    let m = Model::parse(&text).with_context(|| file.display().to_string())?;
+    let m = gp_model::parts::read_at(&file).with_context(|| file.display().to_string())?;
     let mut m = in_profile(&model_dir(model), m, profile)?;
     if let Some(level) = level {
         m.model.start_level = Some(level.to_owned());

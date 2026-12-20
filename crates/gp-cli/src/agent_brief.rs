@@ -134,7 +134,7 @@ pub fn brief(ctx: &Ctx, paths: &Paths, a: &BriefArgs) -> anyhow::Result<Value> {
     let exact = score.is_some_and(|s| s["exact"] == true);
     let model_dir = r.model_dir();
     let module = r.rebuild(ctx).module;
-    let model_text = fs::read_to_string(model_dir.join(gp_model::MODEL_FILE)).unwrap_or_default();
+    let model_text = gp_model::parts::read_text(&model_dir).unwrap_or_default();
     let tree: toml::Value = toml::from_str(&model_text).unwrap_or(toml::Value::Integer(0));
     let platform = r.platform();
 
@@ -462,7 +462,7 @@ fn owners(model_text: &str, model_dir: &Path, tree: &toml::Value, wrong: &[Wrong
     // the others as opaque.
     let (exts, _) = gp_exts::registry(&m.model.name);
     let cat = gp_interp::mechanics::catalog(&m, &exts);
-    let model_file = model_dir.join(gp_model::MODEL_FILE);
+    let model_file = gp_model::parts::main_file(model_dir);
     let mut out: Vec<(bool, Value)> = Vec::new();
     for mm in &cat.mechanics {
         for at in &mm.used_by {

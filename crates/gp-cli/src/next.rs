@@ -1806,7 +1806,7 @@ pub(crate) fn games_in(dir: &Path) -> Vec<String> {
         .flatten()
         .filter(|e| {
             let p = e.path();
-            p.join("package.toml").is_file() || p.join(gp_model::MODEL_FILE).is_file()
+            p.join("package.toml").is_file() || gp_model::parts::exists(&p)
         })
         .filter_map(|e| e.file_name().to_str().map(str::to_owned))
         .filter(|n| !n.starts_with('.'))
@@ -2068,7 +2068,7 @@ pub(crate) fn gather(
 
     // The model and mapping the run plays: the working copy once there is one.
     let rdir = home.join("work/serve").join(&g);
-    let mdir = if rdir.join("model").join(gp_model::MODEL_FILE).is_file() {
+    let mdir = if gp_model::parts::exists(&rdir.join("model")) {
         rdir.join("model")
     } else {
         gdir.clone()

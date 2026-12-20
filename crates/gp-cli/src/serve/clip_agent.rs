@@ -477,7 +477,7 @@ fn refresh(wt: &Path) {
 /// from the working copy the first time, kept after.
 fn model_copy(home: &Path, run: &Run, clip: &str) -> anyhow::Result<PathBuf> {
     let dir = agents_dir(home, &run.name).join(format!("{}.model", safe(clip)));
-    if !dir.join(gp_model::MODEL_FILE).is_file() {
+    if !gp_model::parts::exists(&dir) {
         let from = run.model_dir();
         super::game::copy_tree(&from, &dir)?;
         let base = dir.with_file_name(format!("{}.model.base", safe(clip)));

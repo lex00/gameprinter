@@ -23,8 +23,6 @@
 
 use std::path::{Path, PathBuf};
 
-use gp_model::Model;
-
 fn main() {
     if let Err(e) = run() {
         eprintln!("gp-web-prep: {e}");
@@ -51,7 +49,7 @@ fn run() -> Result<(), String> {
         );
     };
     let file = if model_arg.is_dir() {
-        model_arg.join(gp_model::MODEL_FILE)
+        gp_model::parts::main_file(model_arg)
     } else {
         model_arg.clone()
     };
@@ -174,8 +172,7 @@ fn theme_stack(
 
 /// The model's `model.name`, which its theme stack is found by.
 fn model_name(file: &Path) -> Result<String, String> {
-    let text = read(file)?;
-    let model = Model::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    let model = gp_model::parts::read_at(file).map_err(|e| e.to_string())?;
     Ok(model.model.name)
 }
 

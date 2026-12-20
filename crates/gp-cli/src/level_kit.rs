@@ -419,7 +419,7 @@ fn size_words(e: &toml::Table) -> String {
 /// (gameprinter keeps commercial games there, game-printer kept them all
 /// under templates/).
 pub(crate) fn template_dir(arg: &Path) -> Result<PathBuf> {
-    if arg.join("template.toml").is_file() || arg.join(gp_model::MODEL_FILE).is_file() {
+    if arg.join("template.toml").is_file() || gp_model::parts::exists(arg) {
         return Ok(arg.to_owned());
     }
     let t = Path::new("templates").join(arg);
@@ -441,7 +441,7 @@ pub(crate) fn template_dir(arg: &Path) -> Result<PathBuf> {
 /// template is.
 fn example_dir(dir: &Path, name: &str) -> Option<PathBuf> {
     let beside = dir.parent()?.join(name);
-    if beside.join(gp_model::MODEL_FILE).is_file() {
+    if gp_model::parts::exists(&beside) {
         return Some(beside);
     }
     template_dir(Path::new(name)).ok()
