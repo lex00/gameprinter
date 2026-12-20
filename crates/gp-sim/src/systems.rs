@@ -210,6 +210,7 @@ pub fn turn_pad(spec: &Spec, w: &World, pads: [u8; 2]) -> u8 {
 /// [`begin_frame`] with each controller's bits ([`turn_pad`]).
 pub fn begin_frame_pads(spec: &Spec, w: &mut World, pads: [u8; 2]) -> Frame {
     drop_removed(spec, w);
+    follow(spec, w, false);
     // The bodies an action or a state left out of this frame's picture
     // are back for the next (`gone-next:`, `hides_next`).
     for k in std::mem::take(&mut w.gone_next) {
@@ -465,7 +466,7 @@ pub fn entity_states(spec: &Spec, w: &mut World, f: &mut Frame) {
         let due = m.states[state].transitions.iter().position(|t| {
             let ready = match t.below {
                 // A depth: taken once the body is there, its `after` up.
-                Some(below) => y >= below && t.after.is_none_or(|a| time >= a),
+                Some(below) => y >= below && t.after(w).is_none_or(|a| time >= a),
                 None => ready(spec, w, t, time),
             };
             // `transition.word`: one of its words in a range.
@@ -487,19 +488,19 @@ pub fn entity_states(spec: &Spec, w: &mut World, f: &mut Frame) {
 /// [`timed_due`].
 fn ready(spec: &Spec, w: &World, t: &crate::spec::Transition, time: u32) -> bool {
     match (t.pressed, t.held) {
-        (Some(a), _) => w.pressed(spec, a) && t.after.is_none_or(|after| time >= after),
-        (None, Some(a)) => w.held(spec, a) && t.after.is_none_or(|after| time >= after),
-        (None, None) => timed_due(t, time, w.frame),
+        (Some(a), _) => w.pressed(spec, a) && t.after(w).is_none_or(|after| time >= after),
+        (None, Some(a)) => w.held(spec, a) && t.after(w).is_none_or(|after| time >= after),
+        (None, None) => timed_due(t, w, time),
     }
 }
 
 /// Whether a timed transition is due at `time` frames in its state on
 /// frame `frame`: its `after` is up and, with `align`, the frame number is
 /// a multiple of it.
-fn timed_due(t: &crate::spec::Transition, time: u32, frame: u64) -> bool {
-    t.after.is_some_and(|after| time >= after)
+fn timed_due(t: &crate::spec::Transition, w: &World, time: u32) -> bool {
+    t.after(w).is_some_and(|after| time >= after)
         && t.align
-            .is_none_or(|a| a > 0 && frame.is_multiple_of(u64::from(a)))
+            .is_none_or(|a| a > 0 && w.frame.is_multiple_of(u64::from(a)))
 }
 
 /// Whether a transition with `align_to` may be taken this frame: its
@@ -839,6 +840,7 @@ pub fn end_frame_ext(spec: &Spec, w: &mut World, f: &mut Frame, exts: &Exts) {
             run_hook(spec, w, f, i, exts, Phase::Step);
         }
     }
+    follow(spec, w, true);
     // Feature `state.hides_next`: a frame that ends in such a state.
     for m in 0..spec.machines.len().min(w.machines.len()) {
         let state = w.machines[m].state;
@@ -1206,6 +1208,34 @@ fn skipped_stage(spec: &Spec, w: &World, i: usize) -> bool {
                 .and_then(|v| plays.get(v))
                 .is_some_and(Option::is_none)
     })
+}
+
+/// Features `counter.of_state` and `counter.time_of`: each counter that
+/// follows a game machine takes its value, those read as the frame starts
+/// or (`at_end`) those read as it ends.
+fn follow(spec: &Spec, w: &mut World, at_end: bool) {
+    use crate::spec::Follows;
+    for (i, c) in spec.counters.iter().enumerate() {
+        let v = match &c.follows {
+            Some(Follows::State {
+                machine,
+                values,
+                at_end: e,
+            }) if *e == at_end => w.machines.get(*machine).map(|m| {
+                values
+                    .iter()
+                    .find(|(s, _)| *s == m.state)
+                    .map_or(0, |(_, v)| *v)
+            }),
+            Some(Follows::Time { machine, at_end: e }) if *e == at_end => {
+                w.machines.get(*machine).map(|m| i64::from(m.time))
+            }
+            _ => None,
+        };
+        if let (Some(v), Some(slot)) = (v, w.counters.get_mut(i)) {
+            *slot = v;
+        }
+    }
 }
 
 /// Leaves every active body of `kind` out of the next frame's picture:
@@ -6528,6 +6558,7 @@ mod tests {
                         freeze: false,
                         part: Default::default(),
                         transitions: vec![Transition {
+                            after_counter: None,
                             align_to: None,
                             below: None,
                             word: None,
@@ -6546,6 +6577,7 @@ mod tests {
                         freeze: true,
                         part: Default::default(),
                         transitions: vec![Transition {
+                            after_counter: None,
                             align_to: None,
                             below: None,
                             word: None,
@@ -6565,6 +6597,7 @@ mod tests {
             counters: vec![Counter {
                 restarts_clock: false,
                 high_of: None,
+                follows: None,
                 name: "deaths".into(),
                 start: 0,
                 changes: vec![Change::On(EventKind::PLAYER_DIED, 1)],
@@ -6803,6 +6836,7 @@ mod tests {
         s.counters = vec![Counter {
             restarts_clock: false,
             high_of: None,
+            follows: None,
             name: "timer".into(),
             start: 1,
             changes: vec![Change::Every(1, -1)],
@@ -6864,6 +6898,7 @@ mod tests {
         s.counters = vec![Counter {
             restarts_clock: false,
             high_of: None,
+            follows: None,
             name: "time".into(),
             start: 2,
             changes: vec![Change::Every(2, -1)],
@@ -6900,6 +6935,7 @@ mod tests {
         let every = |name: &str, runs_when_frozen| Counter {
             restarts_clock: false,
             high_of: None,
+            follows: None,
             name: name.into(),
             start: 0,
             changes: vec![Change::Every(1, 1)],
@@ -6937,6 +6973,7 @@ mod tests {
         s.counters = vec![Counter {
             restarts_clock: false,
             high_of: None,
+            follows: None,
             name: "random".into(),
             start: 0x0200,
             changes: vec![],
@@ -6981,6 +7018,7 @@ mod tests {
                 ..Default::default()
             },
             transitions: vec![Transition {
+                after_counter: None,
                 align_to: None,
                 below: None,
                 word: None,
@@ -7093,6 +7131,7 @@ mod tests {
         let mut s = spec();
         s.kinds[1].contact = None;
         let to = |to, after, align| Transition {
+            after_counter: None,
             align_to: None,
             below: None,
             word: None,
@@ -7276,6 +7315,7 @@ mod tests {
     fn a_state_steps_its_word_and_leaves_on_the_word() {
         let mut s = quiet(spec());
         let t = |to: usize, after: u32, word| Transition {
+            after_counter: None,
             align_to: None,
             below: None,
             word,
@@ -7340,6 +7380,7 @@ mod tests {
             part: Default::default(),
             kind: s.kinds[0].clone(),
             transitions: vec![Transition {
+                after_counter: None,
                 align_to: None,
                 below: None,
                 word: None,
@@ -7910,6 +7951,7 @@ mod tests {
             shift: None,
             restarts_clock: false,
             high_of: None,
+            follows: None,
         });
         s.turn = Some((s.counters.len() - 1, 1 << 7));
         let w = World::power_on(&s);
@@ -7944,6 +7986,7 @@ mod tests {
             shift: None,
             restarts_clock: false,
             high_of: None,
+            follows: None,
         });
         let seen = s.counters.len() - 1;
         let t = |pressed: Option<usize>, held: Option<usize>| Transition {
@@ -7951,6 +7994,7 @@ mod tests {
             on: None,
             after: None,
             align: None,
+            after_counter: None,
             align_to: None,
             below: None,
             word: None,
@@ -8113,6 +8157,7 @@ mod tests {
         s.levels[0].next = Some(1);
         s.levels.push(second);
         s.machines[0].states[0].transitions.push(Transition {
+            after_counter: None,
             align_to: None,
             below: None,
             word: None,
@@ -8154,6 +8199,7 @@ mod tests {
         s.counters = vec![Counter {
             restarts_clock: false,
             high_of: None,
+            follows: None,
             name: "stage".into(),
             start: 0,
             changes: Vec::new(),
@@ -8193,6 +8239,7 @@ mod tests {
         s.counters = vec![Counter {
             restarts_clock: false,
             high_of: None,
+            follows: None,
             name: "stage".into(),
             start: 0,
             changes: Vec::new(),
@@ -8238,6 +8285,7 @@ mod tests {
         s.counters = vec![Counter {
             restarts_clock: false,
             high_of: None,
+            follows: None,
             name: "stage".into(),
             start: 0,
             changes: Vec::new(),
@@ -8618,6 +8666,7 @@ mod tests {
         let counter = |name: &str, shift: Option<crate::spec::Shift>| Counter {
             restarts_clock: false,
             high_of: None,
+            follows: None,
             name: name.into(),
             start: 0,
             changes: vec![],
@@ -9899,6 +9948,7 @@ mod tests {
         s.counters.push(Counter {
             restarts_clock: false,
             high_of: None,
+            follows: None,
             name: "rivet_0".into(),
             start: 0,
             changes: Vec::new(),
@@ -10127,6 +10177,7 @@ mod tests {
         s.counters.push(Counter {
             restarts_clock: false,
             high_of: None,
+            follows: None,
             name: "hammer".into(),
             start: 1,
             changes: Vec::new(),
@@ -10168,6 +10219,7 @@ mod tests {
         s.counters.push(Counter {
             restarts_clock: false,
             high_of: None,
+            follows: None,
             name: "hp".into(),
             start: 10,
             changes: Vec::new(),
@@ -10795,6 +10847,7 @@ mod tests {
                 part: Default::default(),
                 kind: k,
                 transitions: vec![Transition {
+                    after_counter: None,
                     align_to: None,
                     below: None,
                     word: None,
@@ -11367,6 +11420,7 @@ mod tests {
             shift: None,
             restarts_clock: false,
             high_of: None,
+            follows: None,
         });
         let busy = s.counters.len() - 1;
         let (mut s2, bumped) = header(|h| {
@@ -11427,6 +11481,7 @@ mod tests {
             shift: None,
             restarts_clock: false,
             high_of: None,
+            follows: None,
         };
         let first = crate::world::tick_count(&s);
         s.counters.push(counter("a", vec![every(3), every(5)]));
@@ -11438,6 +11493,7 @@ mod tests {
             on: None,
             after: Some(1),
             align: None,
+            after_counter: None,
             align_to: Some(b),
             below: None,
             word: None,
@@ -11473,6 +11529,7 @@ mod tests {
             shift: None,
             restarts_clock: false,
             high_of: None,
+            follows: None,
         });
         let clock = s.counters.len() - 1;
         let press = |to: usize, after: Option<u32>| Transition {
@@ -11480,6 +11537,7 @@ mod tests {
             on: None,
             after,
             align: None,
+            after_counter: None,
             align_to: None,
             below: None,
             word: None,
@@ -11580,6 +11638,7 @@ mod tests {
                         on: None,
                         after: None,
                         align: None,
+                        after_counter: None,
                         align_to: None,
                         below: Some(n(20)),
                         word: None,
@@ -12411,6 +12470,7 @@ mod tests {
         s.counters.push(Counter {
             restarts_clock: false,
             high_of: None,
+            follows: None,
             name: "random".into(),
             start: 0x0200,
             changes: vec![],
@@ -12848,6 +12908,7 @@ mod tests {
         s.counters.push(Counter {
             restarts_clock: false,
             high_of: None,
+            follows: None,
             name: name.into(),
             start,
             changes: Vec::new(),
@@ -13009,6 +13070,7 @@ mod tests {
             kind: base.clone(),
             transitions: to
                 .map(|(to, after)| Transition {
+                    after_counter: None,
                     align_to: None,
                     below: None,
                     word: None,

@@ -356,6 +356,31 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
             states,
         });
     }
+    // Feature `transition.after_from`: a game machine's frames read from
+    // the lift, a byte of the code or a row of a table.
+    for (mi, (name, m)) in model.rules.iter().enumerate() {
+        for (si, (sname, s)) in m.states.iter().enumerate() {
+            for (ti, t) in s.transition.iter().enumerate() {
+                let Some(af) = &t.after_from else { continue };
+                let fat = format!("rules.{name}.states.{sname}.transition[{ti}].after_from");
+                let v = if let Some(i) = &af.imm {
+                    let map = assets.map()?;
+                    scene::imm(model, assets, &map, &fat, &af.code, i)?
+                } else if let Some(tb) = &af.table {
+                    let map = assets.map()?;
+                    let column = table_column(&format!("{fat}.table"), model, assets, &map, tb)?;
+                    column
+                        .get(af.row as usize)
+                        .copied()
+                        .ok_or(format!("{fat}.row: `{tb}` has no row {}", af.row))?
+                } else {
+                    continue;
+                };
+                machines[mi].states[si].transitions[ti].after =
+                    Some(u32::try_from(v.max(0)).unwrap_or(u32::MAX));
+            }
+        }
+    }
 
     let mut counters = Vec::new();
     for (name, c) in &model.counters {
@@ -416,6 +441,38 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
             }),
             restarts_clock: c.restarts_clock,
             high_of: None,
+            follows: {
+                let machine = |key: &str, m: &str| {
+                    model.rules.keys().position(|k| k == m).ok_or(format!(
+                        "counters.{name}.{key}.machine: no rule machine `{m}`"
+                    ))
+                };
+                let at_end = |at: &Option<String>| at.as_deref() == Some("end");
+                match (&c.of_state, &c.time_of) {
+                    (Some(o), _) => {
+                        let m = machine("of_state", &o.machine)?;
+                        let states = &model.rules[&o.machine].states;
+                        let mut values = Vec::new();
+                        for (st, v) in &o.values {
+                            let si = states.keys().position(|k| k == st).ok_or(format!(
+                                "counters.{name}.of_state.values: `{}` has no state `{st}`",
+                                o.machine
+                            ))?;
+                            values.push((si, *v));
+                        }
+                        Some(gp_sim::spec::Follows::State {
+                            machine: m,
+                            values,
+                            at_end: at_end(&o.at),
+                        })
+                    }
+                    (None, Some(t)) => Some(gp_sim::spec::Follows::Time {
+                        machine: machine("time_of", &t.machine)?,
+                        at_end: at_end(&t.at),
+                    }),
+                    (None, None) => None,
+                }
+            },
         });
     }
     // `high_of` names another counter, known once all are listed.
@@ -1444,7 +1501,7 @@ fn transitions(
             if t.pressed.is_some() && t.held.is_some() {
                 return Err(format!("{tat}: give `pressed` or `held`, not both"));
             }
-        } else if t.on.is_some() == t.after.is_some() {
+        } else if t.on.is_some() == (t.after.is_some() || t.after_from.is_some()) {
             return Err(format!("{tat}: give exactly one of `on` and `after`"));
         }
         if t.word.is_some() && (!entity || t.after.is_none()) {
@@ -1538,7 +1595,15 @@ fn transitions(
                 .as_deref()
                 .map(|e| event(&format!("{tat}.on"), e))
                 .transpose()?,
-            after: t.after,
+            // A value read from the lift is put here once the machines
+            // are compiled; until then it is due at once.
+            after: t.after.or(t.after_from.as_ref().map(|_| 0)),
+            after_counter: t
+                .after_from
+                .as_ref()
+                .and_then(|a| a.counter.as_deref())
+                .map(|c| counter_of(&format!("{tat}.after_from.counter"), c))
+                .transpose()?,
             align: t.align,
             align_to: t
                 .align_to

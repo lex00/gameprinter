@@ -1820,6 +1820,9 @@ pub struct Transition {
     pub to: usize,
     pub on: Option<EventKind>,
     pub after: Option<u32>,
+    /// Feature `transition.after_from`: the frames are this counter's
+    /// value, by index, read as the transition is tested.
+    pub after_counter: Option<usize>,
     /// With `after`: taken only on a frame whose number is a multiple of
     /// this (core 0.4.12).
     pub align: Option<u32>,
@@ -1843,6 +1846,34 @@ pub struct Transition {
     /// Taken only while this holds.
     pub guard: Option<Guard>,
     pub actions: Vec<Do>,
+}
+
+/// What a counter follows of a game machine, by index, as a frame starts
+/// or (with `at_end`) as it ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Follows {
+    /// The value of the state the machine is in, 0 in a state not listed.
+    State {
+        machine: usize,
+        values: Vec<(usize, i64)>,
+        at_end: bool,
+    },
+    /// The frames the machine has been in its state.
+    Time { machine: usize, at_end: bool },
+}
+
+impl Transition {
+    /// The frames its `after` asks for: a counter's value, or the number.
+    pub fn after(&self, w: &crate::world::World) -> Option<u32> {
+        match self.after_counter {
+            Some(c) => Some(
+                w.counters
+                    .get(c)
+                    .map_or(0, |v| u32::try_from((*v).max(0)).unwrap_or(u32::MAX)),
+            ),
+            None => self.after,
+        }
+    }
 }
 
 /// A condition on a counter: its value `cmp` `value`.
@@ -1894,6 +1925,9 @@ pub struct Counter {
     /// Feature `counter.high_of`: it keeps the highest value this counter
     /// has had, raised as that counter changes (a top score).
     pub high_of: Option<usize>,
+    /// Features `counter.of_state` and `counter.time_of`: the counter
+    /// follows a game machine.
+    pub follows: Option<Follows>,
 }
 
 /// A linear feedback shift register in a counter's low `bits` bits: each step

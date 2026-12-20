@@ -521,6 +521,24 @@ pub const FEATURES: &[Feature] = &[
         &["**.states.*.transition.do=gone-next:*"],
     ),
     core(
+        "transition.after_from",
+        "",
+        "A transition's frames from a value: a byte of the ROM's code, a row of a table or a counter",
+        &["**.states.*.transition.after_from"],
+    ),
+    core(
+        "counter.of_state",
+        "",
+        "A counter that is a number for each state of a game machine",
+        &["counters.*.of_state"],
+    ),
+    core(
+        "counter.time_of",
+        "",
+        "A counter that is a game machine's time in its state",
+        &["counters.*.time_of"],
+    ),
+    core(
         "state.hides_next",
         "",
         "A game machine's state that leaves entities' bodies out of the next frame's picture on every frame ending in it",

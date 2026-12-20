@@ -2520,6 +2520,58 @@ pub fn validate(model: &Model) -> Vec<Problem> {
     for (name, ctr) in &model.counters {
         let at = format!("counters.{name}");
         c.name(&at, name);
+        // Features `counter.of_state` and `counter.time_of`.
+        if ctr.of_state.is_some() && ctr.time_of.is_some() {
+            c.add(
+                &at,
+                "a counter follows a machine's state or its time, not both",
+            );
+        }
+        let follows: [(&str, Option<&String>, Option<&String>, Vec<&String>); 2] = [
+            (
+                "of_state",
+                ctr.of_state.as_ref().map(|o| &o.machine),
+                ctr.of_state.as_ref().and_then(|o| o.at.as_ref()),
+                ctr.of_state
+                    .as_ref()
+                    .map(|o| o.values.keys().collect())
+                    .unwrap_or_default(),
+            ),
+            (
+                "time_of",
+                ctr.time_of.as_ref().map(|o| &o.machine),
+                ctr.time_of.as_ref().and_then(|o| o.at.as_ref()),
+                Vec::new(),
+            ),
+        ];
+        for (key, machine, when, states) in follows {
+            let Some(machine) = machine else { continue };
+            if !ctr.change.is_empty() {
+                c.add(
+                    format!("{at}.{key}"),
+                    "a counter that follows a machine has no `change`",
+                );
+            }
+            match model.rules.get(machine) {
+                None => c.add(
+                    format!("{at}.{key}.machine"),
+                    format!("no rule machine `{machine}`"),
+                ),
+                Some(m) => {
+                    for st in states {
+                        if !m.states.contains_key(st) {
+                            c.add(
+                                format!("{at}.{key}.values"),
+                                format!("`{machine}` has no state `{st}`"),
+                            );
+                        }
+                    }
+                }
+            }
+            if when.is_some_and(|w| w != "start" && w != "end") {
+                c.add(format!("{at}.{key}.at"), "`start` or `end`");
+            }
+        }
         for (i, ch) in ctr.change.iter().enumerate() {
             let cat = format!("{at}.change[{i}]");
             match (&ch.on, ch.every) {
@@ -3560,7 +3612,7 @@ fn machine(
                     );
                 }
             } else {
-                match (&t.on, t.after) {
+                match (&t.on, t.after.or(t.after_from.as_ref().map(|_| 1))) {
                     (Some(ev), None) => {
                         if !events.contains(ev.as_str()) {
                             c.add(
@@ -3581,6 +3633,58 @@ fn machine(
                     format!("{tat}.if.counter"),
                     format!("no counter named `{}`", g.counter),
                 );
+            }
+            if let Some(af) = &t.after_from {
+                let fat = format!("{tat}.after_from");
+                if t.after.is_some() {
+                    c.add(&fat, "give `after` or `after_from`, not both");
+                }
+                let given = [af.imm.is_some(), af.table.is_some(), af.counter.is_some()];
+                if given.iter().filter(|g| **g).count() != 1 {
+                    c.add(
+                        &fat,
+                        "one of `imm` (with `code`), `table` (with `row`) and `counter`",
+                    );
+                }
+                if (af.imm.is_some() || af.table.is_some()) && entity {
+                    c.add(
+                        &fat,
+                        "an entity's machine takes its frames from a `counter` only",
+                    );
+                }
+                if let Some(i) = &af.imm {
+                    if !crate::scene::is_address(i) {
+                        c.add(
+                            format!("{fat}.imm"),
+                            format!("`{i}` isn't an address ($ and hex digits)"),
+                        );
+                    }
+                    if af.code.is_empty() {
+                        c.add(format!("{fat}.code"), "an `imm` is read from `code` slots");
+                    }
+                }
+                for slot in &af.code {
+                    if !model.assets.contains_key(slot) {
+                        c.add(format!("{fat}.code"), format!("no asset slot `{slot}`"));
+                    }
+                }
+                if let Some(t) = &af.table {
+                    let slot = t.split_once('.').map_or(t.as_str(), |(s, _)| s);
+                    if !t.contains('.') || !model.assets.contains_key(slot) {
+                        c.add(
+                            format!("{fat}.table"),
+                            format!("`{t}` isn't SLOT.COLUMN of an asset slot of the model"),
+                        );
+                    }
+                }
+                if let Some(name) = &af.counter
+                    && !model.counters.contains_key(name)
+                {
+                    c.add(
+                        format!("{fat}.counter"),
+                        format!("no counter named `{name}`"),
+                    );
+                }
             }
             for a in &t.actions {
                 if let Some(e) = a.strip_prefix(BECOME)

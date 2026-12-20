@@ -3253,6 +3253,10 @@ pub struct Transition {
     /// Frames after entering the state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<u32>,
+    /// Feature `transition.after_from`: the frames from a value, in place
+    /// of `after`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_from: Option<AfterFrom>,
     /// Since core 0.4.12, with `after`: once the time is up, it is taken
     /// only on a frame whose number (the frame count from power-on) is a
     /// multiple of this. A scrolling game's HandleChangeSize steps the
@@ -3470,6 +3474,62 @@ pub struct Counter {
     /// a score and a comparison start from the state they are given.
     #[serde(default, skip_serializing_if = "is_false")]
     pub kept: bool,
+    /// Feature `counter.of_state`: the counter is a number for each state
+    /// of a game machine, and 0 in a state not listed. Nothing else
+    /// changes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of_state: Option<OfState>,
+    /// Feature `counter.time_of`: the counter is the frames a game machine
+    /// has been in its state. Nothing else changes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_of: Option<TimeOf>,
+}
+
+/// A counter that says which state a game machine is in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OfState {
+    /// The machine, a name of `rules`.
+    pub machine: String,
+    /// The counter's value in each state named.
+    pub values: BTreeMap<String, i64>,
+    /// `start` (the default): the state as the frame starts, so the frame
+    /// a state is entered still reads the one before. `end`: the state as
+    /// the frame ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+}
+
+/// A counter that is a game machine's time in its state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TimeOf {
+    pub machine: String,
+    /// `start` (the default) or `end`, as [`OfState::at`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+}
+
+/// Where a transition's frames come from (feature
+/// `transition.after_from`): exactly one of `imm`, `table` and `counter`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AfterFrom {
+    /// The byte at this address of the ROM's code, read from the `code`
+    /// slots as a scene's `imm` is. A game machine's transition only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imm: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub code: Vec<String>,
+    /// A column of a `table` slot, `SLOT.COLUMN`, at `row`. A game
+    /// machine's transition only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub row: u32,
+    /// A counter, read as the transition is tested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counter: Option<String>,
 }
 
 /// A linear feedback shift register in a counter's low `bits` bits: each

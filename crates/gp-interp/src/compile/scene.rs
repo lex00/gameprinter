@@ -103,6 +103,23 @@ fn address(at: &str, a: &str) -> Result<u32, String> {
         .ok_or(format!("{at}: `{a}` isn't an address"))
 }
 
+/// The byte at an address of the code these slots lift, for a value read
+/// outside a scene (a transition's `after_from`).
+pub(super) fn imm(
+    model: &Model,
+    assets: &Lifted,
+    map: &AssetMap,
+    at: &str,
+    slots: &[String],
+    addr: &str,
+) -> Result<i64, String> {
+    let code = Code::read(model, assets, map, at, slots)?;
+    let a = address(&format!("{at}.imm"), addr)?;
+    code.at(a).map(i64::from).ok_or(format!(
+        "{at}.imm: {addr} is in no span of its `code` slots"
+    ))
+}
+
 /// Everything a scene's names resolve against.
 pub(super) struct Names<'a> {
     pub model: &'a Model,
@@ -1343,5 +1360,108 @@ set = {{ counter = \"k\", from = {{ value = 1 }} }}
         // The test ends the first wait on frame 2, long before its ten
         // frames; the frames end the second, whose test never holds.
         assert_eq!(seen, vec![(0, 0), (0, 0), (1, 0), (1, 0), (1, 0), (1, 1)]);
+    }
+
+    const IDLE: &str = "[scenes.demo]\nroutine = \"$C400\"\nwhile = \"game.demo\"\n\n[[scenes.demo.steps]]\npc = \"$C400\"\nwait = { frames = { value = 500 } }\n";
+
+    #[test]
+    fn set_all_writes_every_body() {
+        let spec = game(
+            "\n[[levels.one.spawn]]\nentity = \"pigeon\"\nx = 30\ny = 20\n\n[[rules.game.states.demo.transition]]\nafter = 2\nto = \"over\"\ndo = [\"set-all:pigeon:x:33\", \"set-all:pigeon:word1.b1:7\"]\n",
+            IDLE,
+        );
+        let pigeon = kind_named(&spec, "pigeon", 0);
+        let mut w = World::power_on(&spec);
+        step(&spec, &mut w, 0);
+        let ids = alive(&w, pigeon);
+        assert_eq!(ids.len(), 2);
+        assert_eq!(w.bodies[ids[1]].x.floor(), 30);
+        step(&spec, &mut w, 0);
+        for id in ids {
+            assert_eq!(w.bodies[id].x.floor(), 33);
+            assert_eq!(w.bodies[id].ext[1], 7 << 8);
+        }
+    }
+
+    #[test]
+    fn copy_sets_without_events() {
+        let spec = game(
+            "\n[counters.low]\nstart = 3\nmin = 0\n\n[[rules.game.states.demo.transition]]\nafter = 2\nto = \"over\"\ndo = [\"set:c:-4\", \"copy:low:c\", \"copy:d:low\"]\n",
+            IDLE,
+        );
+        let mut w = World::power_on(&spec);
+        step(&spec, &mut w, 0);
+        let events = step(&spec, &mut w, 0);
+        // The copy is held to the counter's bounds and fires no event of
+        // its own, not even the one reaching the bottom would.
+        assert_eq!(counter(&spec, &w, "low"), 0);
+        assert_eq!(counter(&spec, &w, "d"), 0);
+        let reached = spec
+            .events
+            .iter()
+            .position(|e| e == "low.reached_min")
+            .unwrap();
+        assert!(events.iter().all(|e| e.kind.0 != reached));
+    }
+
+    #[test]
+    fn after_from_reads_lift() {
+        // $C44D holds 3 in the made-up lift, and row 1 of the table 100.
+        for (from, frame) in [
+            ("{ imm = \"$C44D\", code = [\"code_c400\"] }", 3),
+            ("{ table = \"demo_places.y\", row = 1 }", 100),
+            ("{ counter = \"wait\" }", 5),
+        ] {
+            let spec = game(
+                &format!(
+                    "\n[counters.wait]\nstart = 5\n\n[[rules.game.states.demo.transition]]\nafter_from = {from}\nto = \"over\"\n"
+                ),
+                IDLE,
+            );
+            let mut w = World::power_on(&spec);
+            let mut moved = None;
+            for f in 1..=120 {
+                step(&spec, &mut w, 0);
+                if w.machines[0].state == 1 {
+                    moved = Some(f);
+                    break;
+                }
+            }
+            assert_eq!(moved, Some(frame), "{from}");
+        }
+    }
+
+    #[test]
+    fn of_state_follows_machine_at_end() {
+        let spec = game(
+            "\n[counters.at_end]\nof_state = { machine = \"game\", values = { over = 5 }, at = \"end\" }\n\n[counters.at_start]\nof_state = { machine = \"game\", values = { over = 5, demo = 1 } }\n\n[[rules.game.states.demo.transition]]\nafter = 2\nto = \"over\"\n",
+            IDLE,
+        );
+        let mut w = World::power_on(&spec);
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            step(&spec, &mut w, 0);
+            seen.push((counter(&spec, &w, "at_end"), counter(&spec, &w, "at_start")));
+        }
+        // The state is entered on frame 2: the counter read at the end
+        // has it that frame, the one read at the start a frame on.
+        assert_eq!(seen, vec![(0, 1), (5, 1), (5, 5)]);
+    }
+
+    #[test]
+    fn time_of_keeps_time_across_states() {
+        let spec = game(
+            "\n[counters.t]\ntime_of = { machine = \"game\", at = \"end\" }\n\n[[rules.game.states.demo.transition]]\nafter = 2\nto = \"mid\"\n\n[rules.game.states.mid]\nkeep_time = true\n\n[[rules.game.states.mid.transition]]\nafter = 4\nto = \"over\"\n",
+            IDLE,
+        );
+        let mut w = World::power_on(&spec);
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            step(&spec, &mut w, 0);
+            seen.push(counter(&spec, &w, "t"));
+        }
+        // `mid` keeps the time counted in `demo`, so the counter goes on
+        // through the change; `over` starts it again.
+        assert_eq!(seen, vec![1, 2, 3, 0, 1, 2]);
     }
 }
