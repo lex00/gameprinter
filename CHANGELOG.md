@@ -2,6 +2,14 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.33
+
+Theme format v1 says the last lines a large theme held as text.
+
+Actors. A pose takes `on`: the rooms it is drawn on and an x range. An actor takes `[[under]]`: a cycle drawn under its body on some rooms. A pose takes `mask`, and a mask now holds on a screen drawn by place too. `gp theme migrate` moves these lines and keeps a `-0` offset as it was read.
+
+Rooms. A piece's `picture` and a room's `placed` write their made-from facts. The notes of a room and of a piece laid by cells are written above their lines. The stage room says the `stage` line and its stage pieces. The text room says its letters, counters and text lines as parts.
+
 ## gp 0.1.32
 
 Theme format v1 says what a large theme's records hold.
