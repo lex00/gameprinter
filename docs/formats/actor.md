@@ -37,6 +37,7 @@ A version 2 actor says what it is in the game, and names nothing of the board's 
 | `[[pose]]` entries | `timed`, `also`, `with`, `when` and `recolor` lines, the facts of its picture (`picture`, `fit`, `placed`, `check`) and a `note` ([format-v1.md](format-v1.md), "What a pose says besides its picture") |
 | `on`, `mask`, `mask_edge` on a pose | The rooms it is on (`#+ on ... pic`), and whether its pictures mask (`#+ mask_sprite`; GitHub issue 306) |
 | `mask_note` | Words above its `#+ mask_sprite` lines |
+| `[[pose.kept]]`, `[[pose.not_placed]]`, `[[pose.placed_with]]` | A fit's facts in its own words: `kept`, `not placed` and `placed ... with` lines. `picture_note`, `fit_note` and a check's `note` are words above its facts ([format-v1.md](format-v1.md), "The fit's facts in its own words"; GitHub issue 307) |
 | `[[under]]` | A cycle drawn under its body: `rooms`, `at`, `[[under.frame]]` (`name`, `hold`) and a `note`. Its body names the board's `entity` in the data layer (`#+ under`; GitHub issue 306) |
 | `note` | Words written as `# ` lines above its lines |
 

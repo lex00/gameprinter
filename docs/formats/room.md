@@ -37,7 +37,7 @@ The view is per room. With a view, a version 1 room keeps its cut rule (`#+ room
 
 ### Laid by cells
 
-A piece is placed on the room at `at`, or laid by cells. A piece laid by cells names a class of the screen's cells (`cells`). It is laid over every cell of the class, so a room the board draws by tiles becomes pieces with no picture made again. It is drawn with the room, behind every lane, and takes no lane, distance or transform.
+A piece is placed on the room at `at`, or laid by cells. A piece laid by cells names a class of the screen's cells (`cells`). It is laid over every cell of the class, so a room the board draws by tiles becomes pieces with no picture made again. It is drawn with the room, behind every lane. It takes no transform. With a `lane` its cells stand at a place too ("Standing at a place" below).
 
 | Field | What it says |
 |---|---|
@@ -47,6 +47,8 @@ A piece is placed on the room at `at`, or laid by cells. A piece laid by cells n
 | `edge = "art"` | With a mask, the picture's own clear pixels give the edge |
 | `stage_size` | Its size in the stage's pixels, when that is not `size` times the `stage` line's scale (a picture 250 by 163.5 game pixels is `stage_size = [2000, 1308]` at scale 8) |
 | `sets` | The ROM sets it is laid on. Left out: every set |
+| `lane`, `distance`, `over_actors` | Its cells stand at this place (GitHub issue 307). Left out: drawn with the room alone |
+| `over_unplaced` | With a lane: the bodies with no place are drawn before its cells, so they hide them too |
 
 A one-cell picture laid as a fill, or a picture laid `at` its cells, is mirrored where the board mirrors the cell's tile. A piece that should follow the board's mirror is laid by cells.
 
@@ -78,6 +80,16 @@ colors = ["g>r+20"]
 
 A class takes `tiles`, `banks`, `prios`, `cols`, `rows`, `colors`, `share` and `not`, as a `#+ room_cells` line takes them (room rules, [board-art.md](board-art.md)).
 
+### Standing at a place
+
+GitHub issue 307. A piece laid by cells with a `lane` is drawn with the room, as before. Its cells also stand at its place. On a screen drawn by place, the room is drawn again over its cells in depth order with the bodies that have a place. A body behind it is hidden there. A body in front of it is drawn over it. What is drawn again is the room on those cells: every piece laid there and its sliding and reacting pieces too. It is the cells, not the picture's box. To stand a whole door in front, stand the class of all the door's cells.
+
+A piece with a lane and no `art` lays nothing. It stands its cells at its place, and needs no picture. It takes no `size`, `at`, `lay`, mask, behaviour, alternative or `picture`.
+
+A body with no place is drawn after every placed thing. With `over_unplaced = true` it is drawn just before the piece's cells, so they hide it.
+
+A version 1 `#+ room_front` box is a class of its cells in the data layer (`cols`, `rows`) and a piece with no `art` over it. Put the piece on the view's front lane at a distance nearer than any body. Give it `over_actors = true` and `over_unplaced = true`. It then paints as the box did ([format-v1.md](format-v1.md), "A piece laid by cells with a place").
+
 ### A behaviour
 
 A piece laid `at` its cells may show frames of its own:
@@ -108,13 +120,14 @@ The record is structured, and the painter reads the lines it has always read. `g
 | A fill, a mask, a box, a piece at its cells | `#+ room_fill`, `#+ room_mask CLASS NAME TESTS [edge=art]`, `#+ room_box`, `#+ room_at CLASS NAME DX DY`; alternatives as `a\|b\|c` and `pick=KEY` |
 | A behaviour | `#+ room_react CLASS DX DY NAME:HOLD...`, `#+ room_react_when`, `#+ room_react_drift`, `#+ room_react_stagger N [rows]` |
 | A scroll | `#+ room_scroll NAME DX EVERY` |
+| A lane on a piece laid by cells | `#+ room_place CLASS LANE DISTANCE over\|under [unplaced]` after its own lines; alone for a piece with no `art` (GitHub issue 307) |
 | The room's note, a piece's note | `# ` lines: the room's above its first block, a piece's above its lines in the first block that lays it |
 | A piece's `picture` | `cell SHEET ID PIECES` (a pose's record) or `placed PIECES` (an element's) in made-from.txt |
-| A room with `placed = true` | `placed SCREEN...` in made-from.txt for each listing in the data layer, each screen once |
+| A room with `placed = true` | `placed SCREEN...` in made-from.txt for each listing in the data layer: its screens, then its `placed_screens` (GitHub issue 307), each once |
 | The room `stage`: `stage`, `[[stage_piece]]` | `stage SCALE R G B R G B`, `stage_piece NAME ART W H` |
 | The room `text`: `[[part]]` and its `[[part.text]]` lines | `pic letter-*`, `pic counter-*`, `#+ text_center`, `#+ text_say`, `#+ counter_off`; each `room text` entry of the plan places the next part |
 
-The fields of the room `stage` and the room `text` are in [format-v1.md](format-v1.md) (GitHub issue 306). The tests are `room_lines::tests_306`.
+The fields of the room `stage` and the room `text` are in [format-v1.md](format-v1.md) (GitHub issue 306). The tests are `room_lines::tests_306`, and `room_lines::tests_307` for a lane on a piece laid by cells, `placed_screens` and a counter's tile.
 
 So a room in pieces paints what the same lines written by hand paint. The test is `room_lines::tests::a_room_in_pieces_paints_what_its_lines_paint`: a made-up room with every way of laying, a cycle, a test, a drift, a scroll, alternatives and a piece of one set, built over made-up cells on two groups of sets and six seeds, draw for draw against its hand-written lines.
 

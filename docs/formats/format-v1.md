@@ -80,6 +80,8 @@ GitHub issue 305. A pose says more than one picture. Each entry builds one line 
 | `[[pose.recolor]]` | Pens cleared or recoloured | `#+ recolor ...` |
 | `on`, `mask`, `mask_edge` | The rooms it is on; whether it masks (GitHub issue 306) | `#+ on ... pic ...`, `#+ mask_sprite ...` |
 | `picture`, `fit`, `placed`, `check` | Where its picture came from | made-from.txt and frame-checks.txt lines |
+| `[[pose.kept]]`, `[[pose.not_placed]]`, `[[pose.placed_with]]` | The fit's facts in its own words (GitHub issue 307) | `kept ...`, `not placed ...`, `placed ... with ...` |
+| `picture_note`, `fit_note`, a check's `note` | Words above its made-from and frame-check lines (GitHub issue 307) | `# ` lines |
 | `note` | Words for the reader | `# ` lines above its lines |
 
 A `with` names each other body's pose, with a count and an offset. `shows` is a list of alternatives, and each alternative is a list of poses that must all show. A pose the board draws as two pictures gives one word for each.
@@ -106,6 +108,36 @@ pen = [{ pen = 3, colour = "#ff8000" }]
 build `#+ when stage == 2 pic tap-09 art/tap-night.png 32 32 0 0` and `#+ recolor tap-09 box=2,0,31,31 9=- 12=- 3=#ff8000`.
 
 The facts of a pose's picture are on the pose. `picture` names the picture record. A picture made from a sheet's cell writes `cell SHEET ID NAMES`. A picture placed whole writes `placed NAMES`. `fit = "model"` writes `fit model NAMES`. `placed = true` says a picture placed by hand with no record. `check = { sha256, says }` writes the pose's frame check, and its `picture` names the cell when that is another pose's. So the look check holds as before.
+
+## The fit's facts in its own words
+
+GitHub issue 307. A fit writes three facts no other field says. Each is an entry of the pose that shows the picture. Each builds one line for each of the board's pictures the pose is. Each takes a `note`.
+
+```toml
+[[pose.kept]]
+why = "A01's; A02 shares it"
+
+[[pose.not_placed]]
+why = "not the arm's figure"
+
+[[pose.placed_with]]
+with = [{ body = "server", pose = "reach" }, { pose = "pour" }]
+```
+
+On a pose that is the board's `mug-11`, these build `kept mug-11 (A01's; A02 shares it)`, `not placed mug-11 (not the arm's figure)` and `placed mug-11 with arm-03 arm-06`. `why` is the words in the brackets, on one line. `with` names each other pose by its body and pose, as a `with` names it. With no `with`, the line is `placed mug-11 with`. The build writes these lines after the actor's other made-from facts.
+
+A note above a made-from or frame-check fact is on the record too. `picture_note` is written above the pose's `cell` or `placed` line, and `fit_note` above its `fit` line. A check's `note` is written above its frame-check lines.
+
+```toml
+picture_note = "Drawn from the counter's own picture."
+
+[pose.check]
+sha256 = "..."
+says = "ok"
+note = "What the fit's checks saw."
+```
+
+The build writes the same facts as the lines it came from. A line may be joined with another or split. The facts in it stay the same. Each note is above a line that holds the fact it was above.
 
 ## A pose on some rooms, a cycle under a body, a mask
 
@@ -157,6 +189,17 @@ A `#+ with` offset of `-0` keeps its sign. `shows` says `minus_zero = ["dx"]` fo
 
 GitHub issue 306. A piece's `picture` is its made-from fact, as a pose's is. A pose's record writes `cell SHEET ID PIECES`, and an element's `placed PIECES`, each piece once. A room that says `placed = true` writes `placed SCREEN...` for each listing of the room in the data layer, each screen once.
 
+A listing of the room in the data layer may name more of the board's pictures the room places whole, which are not on its `#+ room` line: `placed_screens` (GitHub issue 307). A `placed` room writes each once on its `placed` fact after the listing's screens.
+
+```toml
+[[room]]
+name = "title"
+screen = "screen-title"
+placed_screens = ["screen-title-1", "screen-title-2"]
+```
+
+builds `placed screen-title screen-title-1 screen-title-2`.
+
 A room's note and each piece's note are written above the lines they build. For pieces laid by cells, the room's note is above its first `#+ room` block, and a piece's note above its lines in the first block that lays it.
 
 The room `stage` says its `stage` line in a field. The stage is a room, and its scale is the scale of the stage pixels its pieces use. So the line is on its record, and the plan's `room stage` entry keeps its place.
@@ -180,11 +223,12 @@ The room `text` says its lines in parts. Each `room text` entry of the build pla
 |---|---|
 | `letter`, `art`, `size`, `at` | `pic letter-A ART W H DX DY` |
 | `counter`, `digit`, `art`, `size`, `at` | `pic counter-score-0 ART W H DX DY` |
+| `counter`, `art`, `size`, `at`, no `digit` | `pic counter-lives ART W H DX DY`: the counter's tile that is no digit (GitHub issue 307) |
 | `center = [X0, X1, Y0, Y1]` | `#+ text_center X0 X1 Y0 Y1` |
 | `say`, `words` | `#+ text_say SLOT WORDS` |
 | `off`, `when` | `#+ counter_off COUNTER [when TEST]` |
 
-A letter or digit with `placed = true` is in its part's `placed NAMES` made-from line.
+A letter, digit or counter's tile with `placed = true` is in its part's `placed NAMES` made-from line.
 
 ```toml
 [[part]]
@@ -253,9 +297,9 @@ A body may also hold the board's names a version 1 actor held: `sprites`, `share
 - Pictures and recipes: each pose's and element's record is the one picture record (the command's first step, as before).
 - Verdicts: the stores from before the verdict type go to `THEME-src/verdicts.jsonl` (`gp theme verdict migrate`).
 - Actors: each version 1 actor becomes a version 2 actor. Its body is its own name. The board's names it held go to that body in `GAME/data/SET.toml`. Its identity, pictures, depth, figures, frames and slots stay on it.
-- An actor's blocks: each line of its `[[art]]`, `[[made_from]]` and `[[frame_checks]]` blocks the records can say becomes a pose or an entry of one (GitHub issue 305). A `pic` line is a pose, named by its picture's file. `timed`, `also`, `#+ with`, `#+ when` and `#+ recolor` lines go on the pose of the same picture. A `cell`, `fit` or `placed` line goes on the poses it names, and a frame check on its pose. Notes go with the line after them. Migrate builds the moved actor again and keeps a line only where it builds the same line.
+- An actor's blocks: each line of its `[[art]]`, `[[made_from]]` and `[[frame_checks]]` blocks the records can say becomes a pose or an entry of one (GitHub issue 305). A `pic` line is a pose, named by its picture's file. `timed`, `also`, `#+ with`, `#+ when` and `#+ recolor` lines go on the pose of the same picture. A `cell`, `fit` or `placed` line goes on the poses it names, and a frame check on its pose. A `kept`, `not placed` or `placed ... with` line goes on the pose of its picture (GitHub issue 307). Notes go with the line after them, in every block. Migrate builds the moved actor again. It keeps an art line only where it builds the same line. It keeps a made-from line where the build makes the same facts, a frame check where it makes the same check, and a note where the build writes it again.
 - An actor's own lines (GitHub issue 306): an `#+ on SCREEN... [x=A-B] pic` line is a pose with `on`, its rooms the screens as read. A `#+ mask_sprite` line goes on the poses of its pictures. An `#+ under` line, or an `#+ on ... under` line, is an `[[under]]` entry, and the body takes its entity. A `-0` offset keeps its sign.
-- Not moved: a line no record says. Each is listed by record, block and line, with why. Today that is the made-from lines of a fit (`kept`, `placed ... with`, `not placed`) and notes of such lines. An actor's `mask_sprite` or `under` line a pose's line follows is not moved, nor a second `mask_sprite` line, nor an `on` line whose screen the data layer lists as a room with other screens. A room's blocks are listed with their line count, and its record is left as it is.
+- Not moved: a line no record says. Each is listed by record, block and line, with why. An actor's `mask_sprite` or `under` line a pose's line follows is not moved, nor a second `mask_sprite` line, nor an `on` line whose screen the data layer lists as a room with other screens. A room's blocks are listed with their line count, and its record is left as it is.
 - The build plan: `[build]` names the data layer (`data = "SET"`). Each actor's first `actor NAME` entry becomes `poses NAME`, and later entries of it are dropped. An actor with no pose and no note loses its entries. Each change is listed.
 
 With `--write` a moved actor's file no longer has its blocks. They stay in git's history only. Then `gp theme build --check` passes, or names what is left. The test is `crates/gp-cli/tests/format_v1_migrate_mosshop.rs`: a made-up version 1 theme on Moss Hop moves, builds the same art.txt and passes the look check with no hand edit.
@@ -277,19 +321,48 @@ This gp reads both versions. A version 1 record stays version 1 when it is writt
 | `#+ place PICTURE LANE DISTANCE HEIGHT` | Where the body showing this picture of the game's is. Each is a number, `x` or `y` (the body's own place) or `field:NAME`. A lane may be `counter:NAME` |
 | `#+ piece SCREEN NAME ART W H X Y LANE DISTANCE over\|under [a b c d e f] [sets=A,B]` | A room's piece on each screen the data layer gives its room. Lane `-` is behind every lane. With `sets=`, on those ROM sets only |
 | `#+ view_cuts SCREEN...` | The screens of version 1 rooms: they keep their cut rules and are not drawn by place |
+| `#+ room_place CLASS LANE DISTANCE over\|under [unplaced]` | In a `#+ room` block: the class's cells stand at a place. The room is drawn again over them in depth order (GitHub issue 307) |
 | `#+ line_layer SCREEN NAME ART LANE DISTANCE` | A per-line layer; screen `-` is every screen |
 | `#+ line_key NAME ROW SRC SCALE SHIFT` | One key of it |
 | `#+ transform PICTURE a b c d e f` | The transform of the pose showing this picture |
 
 A place reads the body's `x`, `y` or another field, and a lane may read a counter. A field or counter the frame can't read leaves the body drawn in its turn.
 
-Depth. The frame holds the placed bodies, the pieces and the layers in paint order, farthest first. An actor is on its side of each piece by their places, whichever the game lists first. A body with no place is drawn after, as before.
+Depth. The frame holds the placed bodies, the pieces and the layers in paint order, farthest first. An actor is on its side of each piece by their places, whichever the game lists first. A body with no place is drawn after, as before. Cells of a room that stand at a place (`#+ room_place`) are sorted with them: each is the room drawn again, cut to the cells. One that says `unplaced` has the bodies with no place drawn just before it, so it hides them too.
 
 The cut rules. A theme with a view draws no `#+ room_front`. Depth is by place alone. A screen `#+ view_cuts` names is the exception: it keeps its cut rules and is drawn as a theme with no view (GitHub issue 305). A `mask_sprite` holds on every screen, a screen drawn by place too (GitHub issue 306).
 
 A screen of pieces. On a screen a placed piece names, the board's screen is not drawn under the pieces.
 
-A piece laid by cells makes today's `#+ room` lines, so it is drawn as those lines always were ([room.md](room.md), "Laid by cells").
+A piece laid by cells makes today's `#+ room` lines, so it is drawn as those lines always were ([room.md](room.md), "Laid by cells"). With a lane it makes a `#+ room_place` line too, and its cells stand at its place.
+
+## A piece laid by cells with a place
+
+GitHub issue 307. A piece laid by cells is drawn with the room, behind every lane. With a `lane` its cells also stand at a place: `lane`, `distance` and `over_actors`, as a placed piece takes them. The room is drawn again over its cells in depth order with the bodies that have a place. So a wall laid by cells is drawn over a body behind it. A body in front of it is drawn over the wall. What is drawn again is the room on those cells: the piece's own picture and every piece laid there.
+
+A piece laid by cells with a lane and no `art` lays nothing. It stands its cells at its place, and needs no picture. Its class may be any cells, a box of them too.
+
+`over_unplaced = true` puts the bodies with no place behind it. They are drawn just before it. Left out, they are drawn after every placed thing.
+
+A version 1 `#+ room_front C0 R0 C1 R1` box draws the room again over every body in its cells. To say it in a version 2 room:
+
+1. In the data layer, give the room a class of the box's cells: `cols = ["C0-C1"]` and `rows = ["R0-R1"]`. A room with several boxes may have one class for all of them.
+2. In the room, add a piece laid over that class with no `art`. Put it on the view's front lane (the last one it lists) at a distance nearer than any body takes. Give it `over_actors = true`.
+3. Add `over_unplaced = true` when a body with no place may stand in the box. Every body drawn from the board's own picture has no place.
+
+```toml
+[[piece]]
+name = "door-post"
+cells = "door-post"
+lane = 3
+distance = 9999
+over_actors = true
+over_unplaced = true
+```
+
+builds `#+ room_place door-post 3 9999 over unplaced` in the room's block. On a lane whose nearer end is `less`, a nearer distance is a smaller number. The room is then drawn again over the box after every body, and the picture is the box's. The test is `board::tests::a_front_box_said_as_cells_at_a_place_paints_the_same`: a box and the same box said as cells at a place give the same draws on the tools' painter, one body with a place and one with none. A body's fading ghost is drawn before such a piece, so it is hidden too.
+
+On a screen not drawn by place, a `#+ room_place` line draws nothing. A theme with no view, and a room with no such piece, paint as before.
 
 A transform. A draw with one is turned about the middle of its box. With the identity, or none, a draw is painted by the same steps as before, so its pixels are the same.
 

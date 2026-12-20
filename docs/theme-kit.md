@@ -92,6 +92,9 @@ A theme on format v1 says its lines as records ([formats/format-v1.md](formats/f
 - An actor's `[[under]]` draws a cycle of the stage's pictures under its body.
 - A room with `placed = true` says its screens are placed whole. A piece's `picture` is its made-from fact.
 - The room `stage` says its scale and backdrop in `stage`. The room `text` says its letters, digits and text rules in parts.
+- A pose's `[[pose.kept]]`, `[[pose.not_placed]]` and `[[pose.placed_with]]` say a fit's facts in its own words. `picture_note`, `fit_note` and a check's `note` go above its facts (GitHub issue 307).
+- A counter's tile with no digit is a text line with a `counter` and no `digit`. A data layer's room lists in `placed_screens` more pictures it places whole.
+- A piece laid by cells with a `lane` stands its cells at a place. The room is drawn again over them in depth order. A piece with no `art` does only that, and says a version 1 `#+ room_front` box ([formats/format-v1.md](formats/format-v1.md), "A piece laid by cells with a place").
 
 `gp theme migrate GAME THEME --data SET --write` moves a theme's actors and build plan to these records. It lists by name each line it could not move.
 
