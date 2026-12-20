@@ -6,7 +6,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 
 ## Core
 
-190 features.
+193 features.
 
 | Feature | Since | What | Paths |
 |---|---|---|---|
@@ -97,6 +97,9 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `sprite.board.when_clear` |  | A board sprite's test that every bit of a mask is clear in a byte | `entities.*.board_sprite.**.bytes.clear` |
 | `sprite.board.clips.from_byte` |  | A board clip's first frame and its count of frames read from a byte, so it runs in step with a count the game keeps | `entities.*.board_sprite.clips.first_from`, `entities.*.board_sprite.clips.count_from` |
 | `sprite.board.values` |  | A board sprite's picture and flags, and an extra's picture, flags and offsets, read from a table's row or the code, and offsets from a byte | `entities.*.board_sprite.picture.slot`, `entities.*.board_sprite.picture.imm`, `entities.*.board_sprite.flags.slot`, `entities.*.board_sprite.flags.imm`, `entities.*.board_sprite.extra.picture.slot`, `entities.*.board_sprite.extra.picture.imm`, `entities.*.board_sprite.extra.flags.slot`, `entities.*.board_sprite.extra.flags.imm`, `entities.*.board_sprite.extra.offset.number`, `entities.*.board_sprite.extra.offset.word`, `entities.*.board_sprite.extra.offset.slot`, `entities.*.board_sprite.extra.offset.imm`, `entities.*.board_sprite.extra.offset_facing_left.number`, `entities.*.board_sprite.extra.offset_facing_left.word`, `entities.*.board_sprite.extra.offset_facing_left.slot`, `entities.*.board_sprite.extra.offset_facing_left.imm` |
+| `sprite.board.arithmetic` |  | A board sprite's byte source worked on: times, plus, minus, and, or and xor, each a number or another byte source, so a table's byte with a bit flipped or a row that is 16 times one byte plus another is read | `entities.*.board_sprite.**.times`, `entities.*.board_sprite.**.minus`, `entities.*.board_sprite.**.and`, `entities.*.board_sprite.**.or`, `entities.*.board_sprite.**.xor`, `entities.*.board_sprite.**.picture.plus`, `entities.*.board_sprite.**.flags.plus`, `entities.*.board_sprite.**.every_from.plus`, `entities.*.board_sprite.**.first_from.plus`, `entities.*.board_sprite.**.count_from.plus`, `entities.*.board_sprite.**.y.plus`, `entities.*.board_sprite.**.offset.plus`, `entities.*.board_sprite.**.offset_facing_left.plus`, `entities.*.board_sprite.**.count.plus`, `entities.*.board_sprite.**.index_from.plus`, `entities.*.board_sprite.**.row_from.plus`, `entities.*.board_sprite.turn_on.plus`, `entities.*.board_sprite.turn_from.plus` |
+| `sprite.board.when_slot` |  | A board sprite's byte test that reads a byte of a rows slot, at a fixed row or one from a byte source | `entities.*.board_sprite.**.bytes.slot` |
+| `sprite.board.clips.turns` |  | A board clip that goes to its next frame each time a down-counter of the body runs out, the count a body starts with read from a byte | `entities.*.board_sprite.turn_on`, `entities.*.board_sprite.turn_from`, `entities.*.board_sprite.clips.clock=turns` |
 | `present.board.entry_pools` |  | Blocks of an arcade board's sprite entries that bodies' extra sprites take in turn and keep while they show | `present.board.entry_pools` |
 | `present.board.groups` |  | Objects an arcade board draws that are no body, read from a table row found from a counter, while counter tests hold | `present.board.groups` |
 | `present.board.screen_by` |  | The screen an arcade board draws picked by a counter through a table of the screens' addresses | `present.board.screen_by` |

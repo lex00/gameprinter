@@ -7470,6 +7470,135 @@ asset = "stage2"
         assert_eq!(entries(&art, &w)[0].1, 2);
     }
 
+    /// Feature `sprite.board.arithmetic`: the picture a table's byte with
+    /// bit 0 flipped, at a row 16 times one byte plus another; the flags a
+    /// byte plus 1 with only its low bits kept; and an extra's picture a
+    /// base number plus a byte, less one, wrapped to a byte.
+    #[test]
+    fn board_sprite_reads_arithmetic() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rows: Vec<Vec<u8>> = (0..40u8).map(|r| vec![r * 2]).collect();
+        rows[17][0] = 0x40;
+        let rows: Vec<&[u8]> = rows.iter().map(Vec::as_slice).collect();
+        let text = MODEL.replace(
+            "picture = { word = 1, byte = 1 }\nflags = { word = 1 }\n",
+            "picture = { slot = \"pics\", row_from = { word = 2, times = 16, plus = { word = 2, byte = 1 } }, xor = 1 }\n\
+                 flags = { word = 1, plus = 1, and = 0x03 }\n\n\
+                 [[entities.player.board_sprite.extra]]\n\
+                 offset = [16, 0]\n\
+                 picture = { number = 0x10, plus = { word = 3 }, minus = 1 }\n",
+        );
+        let (spec, art) = played_text(dir.path(), text, "", &[("pics", 0x100, &rows)]);
+        let mut w = World::power_on(&spec);
+        // The bytes as the board's play reads them (the made-up cab has
+        // four pictures, so a drawn code is the byte's low two bits).
+        let k = &spec.board.kinds[w.bodies[0].kind];
+        let bytes = |w: &World| {
+            let b = &w.bodies[0];
+            [
+                k.picture.as_ref().unwrap().read(w, b),
+                k.flags.as_ref().unwrap().read(w, b),
+                k.extras[0].picture.read(w, b),
+            ]
+        };
+        // Row 16 * 1 + 1 = 17: 0x40, bit 0 flipped. Flags 2 + 1 = 3.
+        w.bodies[0].ext[1] = 2;
+        w.bodies[0].ext[2] = 0x0101;
+        w.bodies[0].ext[3] = 5;
+        assert_eq!(bytes(&w), [0x41, 3, 0x14]);
+        let drawn: Vec<_> = sprites(&art, &w).iter().map(|d| (d.2, d.3)).collect();
+        assert_eq!(drawn, [(1, 3), (0, 0)]);
+        // Row 2 * 16 + 3 = 35: 70. Flags 7 + 1 = 8, its low two bits 0.
+        // The extra's 0x10 + 0xff - 1 wraps to 0x0e.
+        w.bodies[0].ext[1] = 7;
+        w.bodies[0].ext[2] = 0x0302;
+        w.bodies[0].ext[3] = 0xff;
+        assert_eq!(bytes(&w), [71, 0, 0x0e]);
+        // A row past the table reads 0, and 0 xor 1 is 1.
+        w.bodies[0].ext[2] = 0x0003;
+        assert_eq!(bytes(&w)[0], 1);
+    }
+
+    /// Feature `sprite.board.when_slot`: an extra drawn while a bit of a
+    /// table's byte is set, at a row a counter gives.
+    #[test]
+    fn board_when_reads_a_table_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, art) = played(
+            dir.path(),
+            "\n[[entities.player.board_sprite.extra]]\noffset = [16, 0]\npicture = { number = 9 }\nwhen = { bytes = [{ slot = \"marks\", row_from = { counter = \"bar\" }, column = 1, mask = 0x02 }] }\n",
+            "\n[counters.bar]\n",
+            "",
+            &[("marks", 0x100, &[&[0, 0], &[0, 2], &[0, 1]])],
+        );
+        let mut w = World::power_on(&spec);
+        let extras = |w: &World| sprites(&art, w).iter().filter(|d| d.1.is_some()).count();
+        assert_eq!(extras(&w), 0);
+        set_counter(&spec, &mut w, "bar", 1);
+        assert_eq!(extras(&w), 1);
+        set_counter(&spec, &mut w, "bar", 2);
+        assert_eq!(extras(&w), 0);
+        // A row past the table reads 0.
+        set_counter(&spec, &mut w, "bar", 9);
+        assert_eq!(extras(&w), 0);
+    }
+
+    /// Feature `sprite.board.clips.turns`: two pictures that swap each
+    /// time the body's down-counter runs out, whether the 0 shows for a
+    /// frame or it wraps from 1 to its top; the count it starts with read
+    /// from a byte, before its first frame and after it comes back into
+    /// play; and kept in the saved state.
+    #[test]
+    fn board_clip_turns_on_a_down_counter() {
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, art) = played(
+            dir.path(),
+            "turn_on = { word = 3 }\nturn_from = { word = 3, byte = 1 }\n\n[[entities.player.board_sprite.clips]]\nevery = 1\nclock = \"turns\"\nframes = [{ picture = { number = 1 } }, { picture = { number = 2 } }]\n",
+            "",
+            "",
+            &[],
+        );
+        let mut w = World::power_on(&spec);
+        // The countdown at 2 and the count loaded as 1.
+        w.bodies[0].ext[3] = 0x0102;
+        let pic = |w: &World| entries(&art, w)[0].1;
+        assert_eq!(pic(&w), 2);
+        // Each frame: the step sets the byte, then the frame ends.
+        let frame = |w: &mut World, v: i64| {
+            gp_sim::board::begin(&spec, w);
+            w.bodies[0].ext[3] = (w.bodies[0].ext[3] & !0xff) | v;
+            gp_sim::board::tick(&spec, w);
+            pic(w)
+        };
+        // Down to 1, then 0: a turn. Loaded again at 3: none.
+        assert_eq!(frame(&mut w, 1), 2);
+        assert_eq!(frame(&mut w, 0), 1);
+        assert_eq!(frame(&mut w, 3), 1);
+        assert_eq!(frame(&mut w, 2), 1);
+        assert_eq!(frame(&mut w, 1), 1);
+        // From 1 straight to 3, never 0: a turn.
+        assert_eq!(frame(&mut w, 3), 2);
+        // A start whose first step runs the countdown out turns on it.
+        let mut fresh = World::power_on(&spec);
+        fresh.bodies[0].ext[3] = 0x0001;
+        assert_eq!(pic(&fresh), 1);
+        assert_eq!(frame(&mut fresh, 0), 2);
+        // The count and the byte seen are saved and loaded.
+        let back = World::from_canonical(&spec, &w.canonical()).unwrap();
+        assert_eq!(back.board.turns, w.board.turns);
+        assert_eq!(pic(&back), 2);
+        // Out of play it keeps nothing; back in play it starts from its
+        // byte again.
+        w.bodies[0].alive = false;
+        gp_sim::board::tick(&spec, &mut w);
+        assert_eq!(w.board.turns[0], [0, 0]);
+        w.bodies[0].alive = true;
+        w.bodies[0].ext[3] = 0x0005;
+        assert_eq!(pic(&w), 1);
+        assert_eq!(frame(&mut w, 4), 1);
+        assert_eq!(frame(&mut w, 0), 2);
+    }
+
     /// Feature `sprite.board.values`: an extra's offsets, picture, flags
     /// and repeat count read from a byte, a counter, a table's row and
     /// another body's word.

@@ -340,10 +340,34 @@ A byte source is one of these:
 | `{ word = W, byte = B }` | Byte B of the drawn body's `ext[W]` |
 | `{ word = W, byte = B, entity = "NAME" }` | Byte B of `ext[W]` of the first live body of entity NAME, in body order (feature `sprite.board.from_entity`). With no such body it reads 0 |
 | `{ counter = "NAME", byte = B }` | Byte B of the counter's value (feature `sprite.board.from_counter`). `byte` defaults to 0, the low byte |
-| `{ slot = "ROWS", row = R, column = C }` | A byte of a `rows` slot. An optional `row_from` adds a byte to the row: `{ word, byte }`, `{ word, byte, entity }` or `{ counter, byte }` |
+| `{ slot = "ROWS", row = R, column = C }` | A byte of a `rows` slot. An optional `row_from` adds a value to the row. It is a byte source of its own, such as `{ word, byte }`, `{ word, byte, entity }` or `{ counter, byte }` |
 | `{ imm = "$ADDR", code = ["SLOT"] }` | A byte of the ROM's code, as a scene's `imm` |
 
-A test in `bytes` reads a byte the same way: `word` and `byte` (with `entity` or not), or `counter` and `byte`. Then every key given must hold: `mask` (some bit of it is set), `clear` (every bit of it is clear, feature `sprite.board.when_clear`), `at_least`, `below` and `equals`. Give one of them at least.
+A source can be worked on (feature `sprite.board.arithmetic`). Each of `times`, `plus`, `minus`, `and`, `or` and `xor` is a number or another byte source. They apply in that order. Nest a source for another order. A picture, a flags byte or an offset keeps the low 8 bits of the result. A `row_from` takes the whole value, so a row can be past 255.
+
+```toml
+[entities.mole.board_sprite]
+slot = "sprites"
+# the table's byte with bit 0 flipped, at row 16 * ext[2] + byte 1 of ext[2]
+picture = { slot = "mole_codes", row_from = { word = 2, times = 16, plus = { word = 2, byte = 1 } }, xor = 1 }
+# a base picture plus 1
+flags = { word = 1, plus = 1, and = 0x3f }
+```
+
+| Key | The value after it |
+|---|---|
+| `times` | The value times this |
+| `plus` | This added |
+| `minus` | This taken away |
+| `and` | Only the bits set in this kept |
+| `or` | The bits of this set |
+| `xor` | The bits of this flipped |
+
+A test in `bytes` reads a byte the same way: `word` and `byte` (with `entity` or not), or `counter` and `byte`. It can read a byte of a `rows` slot too (feature `sprite.board.when_slot`): `slot`, with `row`, `column` and `row_from` as a source's. Then every key given must hold: `mask` (some bit of it is set), `clear` (every bit of it is clear, feature `sprite.board.when_clear`), `at_least`, `below` and `equals`. Give one of them at least.
+
+```toml
+when = { bytes = [{ slot = "mole_flags", row_from = { counter = "round" }, column = 2, mask = 0x01 }] }
+```
 
 ```toml
 [[entities.cart.board_sprite.extra]]
@@ -354,7 +378,7 @@ when = { bytes = [{ word = 1, entity = "player", mask = 0x80 }, { word = 3, clea
 repeat = { count = { counter = "riders" }, max = 4, step = [8, 0] }
 ```
 
-`gp model check` refuses a counter the model doesn't declare, an entity it hasn't, an `entity` without a `word`, and a source that gives two of `number`, `word`, `slot`, `imm` and `counter`.
+`gp model check` refuses a counter the model doesn't declare, an entity it hasn't, an `entity` without a `word`, and a source that gives two of `number`, `word`, `slot`, `imm` and `counter`. It refuses an operand that is no byte source, a `row_from` that is a plain number (that goes in `row`), and a test that gives two of `word`, `counter` and `slot`, or a `row`, `column` or `row_from` without a `slot`.
 
 A pool (feature `present.board.entry_pools`) is blocks of sprite entries that bodies take in turn:
 
@@ -387,7 +411,7 @@ frames = [
 | `when` | As an extra sprite's. Empty: always |
 | `frames` | Required: the pictures in order, going round. Each has `picture` (a byte source), and optionally `flags` (else the sprite's own) and `flip` |
 | `every` or `every_from` | Required, one of them: the frames each picture lasts, a number or a byte source |
-| `clock` | `body` (the default): the frames the body has been in play. `slot`: the frames any body has been in play at this body's place in the list of bodies, which outlasts the body |
+| `clock` | `body` (the default): the frames the body has been in play. `slot`: the frames any body has been in play at this body's place in the list of bodies, which outlasts the body. `turns`: the times the sprite's `turn_on` has run out (below) |
 | `first_from` | A byte source: the frame the clip starts on. Default 0 (feature `sprite.board.clips.from_byte`) |
 | `count_from` | A byte source: the count that picks the frame, in place of the clock (feature `sprite.board.clips.from_byte`). Give no `clock` with it |
 
@@ -402,6 +426,30 @@ first_from = { word = 2 }              # the frame the game starts it on
 count_from = { word = 2, byte = 1 }    # the count the game keeps
 frames = [{ picture = { number = 0x20 } }, { picture = { number = 0x21 } }]
 ```
+
+A routine that counts a byte of the object down and swaps its picture each time it runs out is a clip on turns (feature `sprite.board.clips.turns`). `turn_on` on the sprite names the down-counter, a byte source. A clip with `clock = "turns"` goes by how many times it has run out:
+
+```toml
+[entities.firefly.board_sprite]
+slot = "sprites"
+picture = { word = 1 }
+turn_on = { word = 3 }                 # the countdown the model keeps
+turn_from = { word = 3, byte = 1 }     # the phase a start loads
+
+[[entities.firefly.board_sprite.clips]]
+clock = "turns"
+every = 1
+frames = [{ picture = { number = 0x30 } }, { picture = { number = 0x31 } }]
+```
+
+| Key | Meaning |
+|---|---|
+| `turn_on` | A byte source: the body's down-counter. It runs out on a frame that ends with it at 0, or above where it was the frame before (it wrapped or was loaded again), and it wasn't at 0 the frame before. So a countdown counts one turn whether its 0 shows for a frame or not |
+| `turn_from` | A byte source: the count of turns a body starts with. It is read when the body comes into play, and when a start loads it. Default 0 |
+
+For each body the world keeps two numbers: its count of turns, and the byte it last saw (none before its first frame). A body out of play keeps neither. A start that loads a body reads `turn_from` and the byte before its first step, so a countdown that runs out on that step counts. Before the first frame ends the clip shows `turn_from`. The frame shown is `(first + turns / every)` round the frames, as for any clock. The saved state holds both numbers, so its version changed with them.
+
+`gp model check` refuses `clock = "turns"` without a `turn_on`, a `turn_on` that no clip goes by, and a `turn_from` without a `turn_on`.
 
 ### A frame without the body's sprites
 

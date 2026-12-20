@@ -1026,6 +1026,19 @@ pub struct BoardSprite {
     /// `flags`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clips: Vec<BoardClip>,
+    /// Feature `sprite.board.clips.turns`: a down-counter of the body's,
+    /// as a byte source. Each time it runs out the body's count of turns
+    /// goes up by 1, and a clip with `clock = "turns"` goes by that count.
+    /// It runs out on a frame that ends with it at 0, or above where it
+    /// was (it wrapped or was loaded again), and wasn't at 0 the frame
+    /// before. The world keeps each body's count and the byte it last saw.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_on: Option<BoardSource>,
+    /// Feature `sprite.board.clips.turns`: the count of turns a body
+    /// starts with, read when it comes into play or a start loads it.
+    /// Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_from: Option<BoardSource>,
 }
 
 /// Pictures a body's sprite takes in turn (feature `sprite.board.clips`).
@@ -1046,7 +1059,8 @@ pub struct BoardClip {
     /// Which count of frames picks the picture: `body` (the default), the
     /// frames the body has been in play, or `slot`, the frames any body
     /// has been in play in this body's place in the list of bodies, which
-    /// outlasts the body.
+    /// outlasts the body. Or (feature `sprite.board.clips.turns`) `turns`:
+    /// the times the sprite's `turn_on` has run out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<String>,
     /// Feature `sprite.board.clips.from_byte`: the frame the clip starts
@@ -1103,16 +1117,39 @@ pub struct BoardSource {
     pub row: u32,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub column: u32,
-    /// A byte added to `row`: of the body's words, another body's or a
-    /// counter's.
+    /// A value added to `row`: a byte source of its own. A byte of the
+    /// body's words, another body's or a counter's; and (feature
+    /// `sprite.board.arithmetic`) a sum, as `{ word = 1, times = 16, plus
+    /// = { word = 2 } }`, read whole and not cut to a byte.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub row_from: Option<BoardByte>,
+    pub row_from: Option<Box<BoardSource>>,
     /// An address of the ROM's code, read from the `code` slots as a
     /// scene's `imm` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imm: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub code: Vec<String>,
+    /// Feature `sprite.board.arithmetic`: the value times this. Each of
+    /// `times`, `plus`, `minus`, `and`, `or` and `xor` is a number or a
+    /// byte source, and they apply in that order. A picture or a flags
+    /// byte keeps the low 8 bits of the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub times: Option<BoardOperand>,
+    /// Feature `sprite.board.arithmetic`: this added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plus: Option<BoardOperand>,
+    /// Feature `sprite.board.arithmetic`: this taken away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minus: Option<BoardOperand>,
+    /// Feature `sprite.board.arithmetic`: only the bits set in this kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub and: Option<BoardOperand>,
+    /// Feature `sprite.board.arithmetic`: the bits of this set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub or: Option<BoardOperand>,
+    /// Feature `sprite.board.arithmetic`: the bits of this flipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xor: Option<BoardOperand>,
 }
 
 impl BoardSource {
@@ -1129,6 +1166,83 @@ impl BoardSource {
             && self.code.is_empty()
             && self.row == 0
             && self.column == 0
+            && self.ops().next().is_none()
+    }
+
+    /// Its arithmetic (feature `sprite.board.arithmetic`), in the order it
+    /// applies: each key's name and its operand.
+    pub fn ops(&self) -> impl Iterator<Item = (&'static str, &BoardOperand)> {
+        [
+            ("times", &self.times),
+            ("plus", &self.plus),
+            ("minus", &self.minus),
+            ("and", &self.and),
+            ("or", &self.or),
+            ("xor", &self.xor),
+        ]
+        .into_iter()
+        .filter_map(|(k, o)| o.as_ref().map(|o| (k, o)))
+    }
+
+    /// The sources it reads beside itself: its `row_from` and the sources
+    /// of its arithmetic, and theirs in turn.
+    pub fn nested(&self) -> Vec<&BoardSource> {
+        let mut out = Vec::new();
+        let mut todo: Vec<&BoardSource> = vec![self];
+        while let Some(s) = todo.pop() {
+            let inner =
+                s.row_from
+                    .as_deref()
+                    .into_iter()
+                    .chain(s.ops().filter_map(|(_, o)| match o {
+                        BoardOperand::Number(_) => None,
+                        BoardOperand::From(f) => Some(&**f),
+                    }));
+            for i in inner {
+                out.push(i);
+                todo.push(i);
+            }
+        }
+        out
+    }
+}
+
+/// An operand of a byte source's arithmetic (feature
+/// `sprite.board.arithmetic`): a number, or a byte source read whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum BoardOperand {
+    Number(u32),
+    From(Box<BoardSource>),
+}
+
+impl<'de> Deserialize<'de> for BoardOperand {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = BoardOperand;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a number or a byte source table")
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<BoardOperand, E> {
+                u32::try_from(v)
+                    .map(BoardOperand::Number)
+                    .map_err(|_| E::custom("an operand is a number 0 or more"))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<BoardOperand, E> {
+                u32::try_from(v)
+                    .map(BoardOperand::Number)
+                    .map_err(|_| E::custom("an operand is a 32-bit number"))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                m: A,
+            ) -> Result<BoardOperand, A::Error> {
+                BoardSource::deserialize(serde::de::value::MapAccessDeserializer::new(m))
+                    .map(|s| BoardOperand::From(Box::new(s)))
+            }
+        }
+        d.deserialize_any(V)
     }
 }
 
@@ -1222,8 +1336,9 @@ impl BoardWhen {
 }
 
 /// A test of one byte: of a word of the body's (`word`), of a word of
-/// another entity's first live body (`word` and `entity`) or of a
-/// counter's value (`counter`). Every key given must hold.
+/// another entity's first live body (`word` and `entity`), of a
+/// counter's value (`counter`) or of a `rows` slot (`slot`). Every key
+/// given must hold.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BoardByteTest {
@@ -1238,6 +1353,16 @@ pub struct BoardByteTest {
     /// Feature `sprite.board.from_counter`: a byte of a counter's value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counter: Option<String>,
+    /// Feature `sprite.board.when_slot`: a byte of a `rows` slot, read at
+    /// `row` (plus `row_from`) and `column`, as a byte source's `slot`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub row: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub column: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_from: Option<Box<BoardSource>>,
     /// Some bit of the mask is set in the byte.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<u32>,
@@ -1587,33 +1712,6 @@ pub struct BoardSpriteExtra {
     /// Drawn in a block of a pool of sprite entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<BoardEntry>,
-}
-
-/// A byte a table's row is read at: a byte of one of the body's `ext`
-/// words, of another entity's first live body's (`entity`) or of a
-/// counter's value (`counter`). Give `word` or `counter`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BoardByte {
-    /// The `ext` word (0 to 3) that holds it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub word: Option<u32>,
-    /// Which byte of the word, 0 the lowest: a mapping that reads two
-    /// bytes into one word (`ram = [flags, picture]`) puts the first at
-    /// byte 0 and the second at byte 1. Default 0.
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub byte: u32,
-    /// The byte itself, when the model fixes it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub number: Option<u32>,
-    /// Feature `sprite.board.from_entity`: `word` of the first live body
-    /// of this entity, in place of the drawn body.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub entity: Option<String>,
-    /// Feature `sprite.board.from_counter`: a counter of the model, read
-    /// at `byte`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub counter: Option<String>,
 }
 
 /// Feature `level.board`: a level drawn as an arcade board draws its
@@ -2334,15 +2432,32 @@ impl PresentBoard {
     #[must_use]
     pub fn play_slots(model: &Model) -> Vec<&str> {
         fn source<'a>(out: &mut Vec<&'a str>, s: &'a BoardSource) {
-            out.extend(s.slot.as_deref());
-            out.extend(s.code.iter().map(String::as_str));
+            for s in std::iter::once(s).chain(s.nested()) {
+                out.extend(s.slot.as_deref());
+                out.extend(s.code.iter().map(String::as_str));
+            }
+        }
+        fn when<'a>(out: &mut Vec<&'a str>, w: &'a BoardWhen) {
+            for t in &w.bytes {
+                out.extend(t.slot.as_deref());
+                if let Some(r) = &t.row_from {
+                    source(out, r);
+                }
+            }
         }
         let mut out = Vec::new();
         for e in model.entities.values() {
             let Some(b) = &e.core.board_sprite else {
                 continue;
             };
+            for s in [&b.turn_on, &b.turn_from].into_iter().flatten() {
+                source(&mut out, s);
+            }
+            for x in &b.extra {
+                when(&mut out, &x.when);
+            }
             for c in &b.clips {
+                when(&mut out, &c.when);
                 for f in &c.frames {
                     source(&mut out, &f.picture);
                     if let Some(fl) = &f.flags {

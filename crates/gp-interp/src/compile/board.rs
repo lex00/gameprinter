@@ -10,8 +10,8 @@ use gp_assets::map::{Asset, AssetMap};
 use gp_model::Model;
 use gp_model::model as mm;
 use gp_sim::board::{
-    Anchor, Board, ByteOf, ByteTest, Clip, Cond, Cycle, Extra, Frame, Group, KindBoard, Offset,
-    Pool, Repeat, ScreenBy, Source,
+    Anchor, Board, ByteOf, ByteTest, Clip, ClipClock, Cond, Cycle, Extra, Frame, Group, KindBoard,
+    Offset, Op, Pool, Repeat, ScreenBy, Source, Turn,
 };
 use gp_sim::spec::Guard;
 
@@ -69,7 +69,34 @@ impl Tables<'_> {
             .collect()
     }
 
+    /// A byte source, and (feature `sprite.board.arithmetic`) its steps.
     fn source(&mut self, at: &str, s: &mm::BoardSource) -> Result<Source, String> {
+        let base = self.place(at, s)?;
+        let mut steps = Vec::new();
+        for (k, o) in s.ops() {
+            let op = match k {
+                "times" => Op::Times,
+                "plus" => Op::Plus,
+                "minus" => Op::Minus,
+                "and" => Op::And,
+                "or" => Op::Or,
+                _ => Op::Xor,
+            };
+            let v = match o {
+                mm::BoardOperand::Number(n) => Source::Number(*n),
+                mm::BoardOperand::From(f) => self.source(&format!("{at}.{k}"), f)?,
+            };
+            steps.push((op, v));
+        }
+        Ok(if steps.is_empty() {
+            base
+        } else {
+            Source::Calc(Box::new(base), steps)
+        })
+    }
+
+    /// Where a byte source reads its byte, before its arithmetic.
+    fn place(&mut self, at: &str, s: &mm::BoardSource) -> Result<Source, String> {
         if let Some(n) = s.number {
             return Ok(Source::Const(n as u8));
         }
@@ -89,11 +116,22 @@ impl Tables<'_> {
             let v = super::scene::imm(model, assets, map, at, &s.code, i)?;
             return Ok(Source::Const(v as u8));
         }
-        let slot = s
-            .slot
-            .as_deref()
-            .ok_or(format!("{at}: one of `number`, `word`, `slot` and `imm`"))?;
-        let c = s.column as usize;
+        let slot = s.slot.as_deref().ok_or(format!(
+            "{at}: one of `number`, `word`, `slot`, `imm` and `counter`"
+        ))?;
+        self.table(at, slot, s.row, s.column, s.row_from.as_deref())
+    }
+
+    /// A byte of a `rows` slot, at `row` plus what `row_from` reads.
+    fn table(
+        &mut self,
+        at: &str,
+        slot: &str,
+        row: u32,
+        column: u32,
+        row_from: Option<&mm::BoardSource>,
+    ) -> Result<Source, String> {
+        let c = column as usize;
         let column = self
             .rows(at, slot)?
             .iter()
@@ -101,20 +139,67 @@ impl Tables<'_> {
             .collect();
         Ok(Source::Table {
             column,
-            row: s.row as usize,
-            row_from: s
-                .row_from
-                .as_ref()
-                .map(|b| {
-                    n.byte_of(
-                        &format!("{at}.row_from"),
-                        b.word,
-                        b.byte,
-                        b.entity.as_deref(),
-                        b.counter.as_deref(),
-                    )
-                })
+            row: row as usize,
+            row_from: row_from
+                .map(|b| self.source(&format!("{at}.row_from"), b).map(Box::new))
                 .transpose()?,
+        })
+    }
+
+    fn cond(&mut self, at: &str, entity: &str, w: &mm::BoardWhen) -> Result<Cond, String> {
+        let n = Names { model: self.model };
+        let mut rules = Vec::new();
+        for (machine, names) in &w.rules {
+            let mi = self
+                .model
+                .rules
+                .keys()
+                .position(|k| k == machine)
+                .ok_or(format!("{at}.rules: no rule machine `{machine}`"))?;
+            let states = &n.model.rules[machine].states;
+            let of = names
+                .iter()
+                .map(|n| {
+                    states
+                        .keys()
+                        .position(|k| k == n)
+                        .ok_or(format!("{at}.rules.{machine}: no state `{n}`"))
+                })
+                .collect::<Result<_, _>>()?;
+            rules.push((mi, of));
+        }
+        Ok(Cond {
+            rules,
+            states: n.states(&format!("{at}.states"), entity, &w.states)?,
+            bytes: w
+                .bytes
+                .iter()
+                .enumerate()
+                .map(|(i, b)| {
+                    let bat = format!("{at}.bytes[{i}]");
+                    Ok(ByteTest {
+                        of: match &b.slot {
+                            // Feature `sprite.board.when_slot`.
+                            Some(slot) => {
+                                self.table(&bat, slot, b.row, b.column, b.row_from.as_deref())?
+                            }
+                            None => Source::Byte(n.byte_of(
+                                &bat,
+                                b.word,
+                                b.byte,
+                                b.entity.as_deref(),
+                                b.counter.as_deref(),
+                            )?),
+                        },
+                        mask: b.mask.map(|v| v as u8),
+                        clear: b.clear.map(|v| v as u8),
+                        at_least: b.at_least.map(|v| v as u8),
+                        below: b.below.map(|v| v as u8),
+                        equals: b.equals.map(|v| v as u8),
+                    })
+                })
+                .collect::<Result<_, String>>()?,
+            counters: n.guards(&format!("{at}.counters"), &w.counters)?,
         })
     }
 
@@ -203,55 +288,6 @@ impl Names<'_> {
             })
             .collect()
     }
-
-    fn cond(&self, at: &str, entity: &str, w: &mm::BoardWhen) -> Result<Cond, String> {
-        let mut rules = Vec::new();
-        for (machine, names) in &w.rules {
-            let mi = self
-                .model
-                .rules
-                .keys()
-                .position(|k| k == machine)
-                .ok_or(format!("{at}.rules: no rule machine `{machine}`"))?;
-            let states = &self.model.rules[machine].states;
-            let of = names
-                .iter()
-                .map(|n| {
-                    states
-                        .keys()
-                        .position(|k| k == n)
-                        .ok_or(format!("{at}.rules.{machine}: no state `{n}`"))
-                })
-                .collect::<Result<_, _>>()?;
-            rules.push((mi, of));
-        }
-        Ok(Cond {
-            rules,
-            states: self.states(&format!("{at}.states"), entity, &w.states)?,
-            bytes: w
-                .bytes
-                .iter()
-                .enumerate()
-                .map(|(i, b)| {
-                    Ok(ByteTest {
-                        of: self.byte_of(
-                            &format!("{at}.bytes[{i}]"),
-                            b.word,
-                            b.byte,
-                            b.entity.as_deref(),
-                            b.counter.as_deref(),
-                        )?,
-                        mask: b.mask.map(|v| v as u8),
-                        clear: b.clear.map(|v| v as u8),
-                        at_least: b.at_least.map(|v| v as u8),
-                        below: b.below.map(|v| v as u8),
-                        equals: b.equals.map(|v| v as u8),
-                    })
-                })
-                .collect::<Result<_, String>>()?,
-            counters: self.guards(&format!("{at}.counters"), &w.counters)?,
-        })
-    }
 }
 
 /// The model's board play. A model that plays none of it compiles to the
@@ -262,6 +298,7 @@ pub(super) fn compile(model: &Model, assets: &Lifted) -> Result<Board, String> {
         e.core.board_sprite.as_ref().is_some_and(|b| {
             !b.clips.is_empty()
                 || !b.extra.is_empty()
+                || b.turn_on.is_some()
                 || !b.picture.is_plain()
                 || b.flags.as_ref().is_some_and(|f| !f.is_plain())
         })
@@ -314,7 +351,7 @@ pub(super) fn compile(model: &Model, assets: &Lifted) -> Result<Board, String> {
                 return Err(format!("{cat}.frames: a clip needs a frame at least"));
             }
             clips.push(Clip {
-                when: n.cond(&format!("{cat}.when"), name, &c.when)?,
+                when: t.cond(&format!("{cat}.when"), name, &c.when)?,
                 frames,
                 every: match (&c.every, &c.every_from) {
                     (Some(e), None) => Source::Const((*e).min(255) as u8),
@@ -325,7 +362,11 @@ pub(super) fn compile(model: &Model, assets: &Lifted) -> Result<Board, String> {
                         ));
                     }
                 },
-                slot_clock: c.clock.as_deref() == Some("slot"),
+                clock: match c.clock.as_deref() {
+                    Some("slot") => ClipClock::Slot,
+                    Some("turns") => ClipClock::Turns,
+                    _ => ClipClock::Body,
+                },
                 first: c
                     .first_from
                     .as_ref()
@@ -354,7 +395,7 @@ pub(super) fn compile(model: &Model, assets: &Lifted) -> Result<Board, String> {
                     .as_ref()
                     .map(|p| t.offsets(&format!("{xat}.offset_facing_left"), p))
                     .transpose()?,
-                when: n.cond(&format!("{xat}.when"), name, &x.when)?,
+                when: t.cond(&format!("{xat}.when"), name, &x.when)?,
                 hidden_states: n.states(&format!("{xat}.hidden_states"), name, &x.hidden_states)?,
                 y: x.y
                     .as_ref()
@@ -417,6 +458,20 @@ pub(super) fn compile(model: &Model, assets: &Lifted) -> Result<Board, String> {
                 .transpose()?,
             clips,
             extras,
+            turn: b
+                .turn_on
+                .as_ref()
+                .map(|on| {
+                    Ok::<_, String>(Turn {
+                        on: t.source(&format!("{bat}.turn_on"), on)?,
+                        from: b
+                            .turn_from
+                            .as_ref()
+                            .map(|s| t.source(&format!("{bat}.turn_from"), s))
+                            .transpose()?,
+                    })
+                })
+                .transpose()?,
         });
     }
     let mut cycles = Vec::new();

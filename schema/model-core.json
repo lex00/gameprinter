@@ -468,53 +468,8 @@
         "index_from"
       ]
     },
-    "BoardByte": {
-      "description": "A byte a table's row is read at: a byte of one of the body's `ext`\nwords, of another entity's first live body's (`entity`) or of a\ncounter's value (`counter`). Give `word` or `counter`.",
-      "type": "object",
-      "properties": {
-        "byte": {
-          "description": "Which byte of the word, 0 the lowest: a mapping that reads two\nbytes into one word (`ram = [flags, picture]`) puts the first at\nbyte 0 and the second at byte 1. Default 0.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "counter": {
-          "description": "Feature `sprite.board.from_counter`: a counter of the model, read\nat `byte`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "entity": {
-          "description": "Feature `sprite.board.from_entity`: `word` of the first live body\nof this entity, in place of the drawn body.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "number": {
-          "description": "The byte itself, when the model fixes it.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
-        },
-        "word": {
-          "description": "The `ext` word (0 to 3) that holds it.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false
-    },
     "BoardByteTest": {
-      "description": "A test of one byte: of a word of the body's (`word`), of a word of\nanother entity's first live body (`word` and `entity`) or of a\ncounter's value (`counter`). Every key given must hold.",
+      "description": "A test of one byte: of a word of the body's (`word`), of a word of\nanother entity's first live body (`word` and `entity`), of a\ncounter's value (`counter`) or of a `rows` slot (`slot`). Every key\ngiven must hold.",
       "type": "object",
       "properties": {
         "at_least": {
@@ -544,6 +499,11 @@
             "integer",
             "null"
           ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "column": {
+          "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
@@ -578,6 +538,28 @@
           "format": "uint32",
           "minimum": 0
         },
+        "row": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "row_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "slot": {
+          "description": "Feature `sprite.board.when_slot`: a byte of a `rows` slot, read at\n`row` (plus `row_from`) and `column`, as a byte source's `slot`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "word": {
           "type": [
             "integer",
@@ -594,7 +576,7 @@
       "type": "object",
       "properties": {
         "clock": {
-          "description": "Which count of frames picks the picture: `body` (the default), the\nframes the body has been in play, or `slot`, the frames any body\nhas been in play in this body's place in the list of bodies, which\noutlasts the body.",
+          "description": "Which count of frames picks the picture: `body` (the default), the\nframes the body has been in play, or `slot`, the frames any body\nhas been in play in this body's place in the list of bodies, which\noutlasts the body. Or (feature `sprite.board.clips.turns`) `turns`:\nthe times the sprite's `turn_on` has run out.",
           "type": [
             "string",
             "null"
@@ -1157,6 +1139,19 @@
         }
       ]
     },
+    "BoardOperand": {
+      "description": "An operand of a byte source's arithmetic (feature\n`sprite.board.arithmetic`): a number, or a byte source read whole.",
+      "anyOf": [
+        {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        {
+          "$ref": "#/$defs/BoardSource"
+        }
+      ]
+    },
     "BoardPose": {
       "description": "One pose of a board-drawn body (feature `sprite.board.poses`): its\ncodes are byte `column` of each row of the `rows` table `rows` (or of\nrow `row` alone), plus `plus`, and with `toggle` each code xor it too,\nas a program that flips a code's low bit for a two-picture walk.",
       "type": "object",
@@ -1376,6 +1371,17 @@
       "description": "A byte the board's picture reads: exactly one of `number`, `word` (a\nbyte of the body's words), `slot` (a byte of a `rows` slot), `imm` (a\nbyte of the ROM's code) and `counter` (a byte of a counter's value).",
       "type": "object",
       "properties": {
+        "and": {
+          "description": "Feature `sprite.board.arithmetic`: only the bits set in this kept.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "byte": {
           "description": "The byte of `word` or of `counter`, 0 the lowest.",
           "type": "integer",
@@ -1414,6 +1420,17 @@
             "null"
           ]
         },
+        "minus": {
+          "description": "Feature `sprite.board.arithmetic`: this taken away.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "number": {
           "type": [
             "integer",
@@ -1422,16 +1439,38 @@
           "format": "uint32",
           "minimum": 0
         },
+        "or": {
+          "description": "Feature `sprite.board.arithmetic`: the bits of this set.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "plus": {
+          "description": "Feature `sprite.board.arithmetic`: this added.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "row": {
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "row_from": {
-          "description": "A byte added to `row`: of the body's words, another body's or a\ncounter's.",
+          "description": "A value added to `row`: a byte source of its own. A byte of the\nbody's words, another body's or a counter's; and (feature\n`sprite.board.arithmetic`) a sum, as `{ word = 1, times = 16, plus\n= { word = 2 } }`, read whole and not cut to a byte.",
           "anyOf": [
             {
-              "$ref": "#/$defs/BoardByte"
+              "$ref": "#/$defs/BoardSource"
             },
             {
               "type": "null"
@@ -1445,6 +1484,17 @@
             "null"
           ]
         },
+        "times": {
+          "description": "Feature `sprite.board.arithmetic`: the value times this. Each of\n`times`, `plus`, `minus`, `and`, `or` and `xor` is a number or a\nbyte source, and they apply in that order. A picture or a flags\nbyte keeps the low 8 bits of the result.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "word": {
           "description": "One of the body's `ext` words, 0 to 3, read at `byte`.",
           "type": [
@@ -1453,6 +1503,17 @@
           ],
           "format": "uint32",
           "minimum": 0
+        },
+        "xor": {
+          "description": "Feature `sprite.board.arithmetic`: the bits of this flipped.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -1533,6 +1594,28 @@
         "slot": {
           "description": "A slot of kind `board-sprites`.",
           "type": "string"
+        },
+        "turn_from": {
+          "description": "Feature `sprite.board.clips.turns`: the count of turns a body\nstarts with, read when it comes into play or a start loads it.\nDefault 0.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "turn_on": {
+          "description": "Feature `sprite.board.clips.turns`: a down-counter of the body's,\nas a byte source. Each time it runs out the body's count of turns\ngoes up by 1, and a clip with `clock = \"turns\"` goes by that count.\nIt runs out on a frame that ends with it at 0, or above where it\nwas (it wrapped or was loaded again), and wasn't at 0 the frame\nbefore. The world keeps each body's count and the byte it last saw.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,

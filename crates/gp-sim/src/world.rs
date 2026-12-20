@@ -667,6 +667,11 @@ impl World {
                 out.extend_from_slice(&v.to_le_bytes());
             }
         }
+        out.extend_from_slice(&(b.turns.len() as u32).to_le_bytes());
+        for t in &b.turns {
+            out.extend_from_slice(&t[0].to_le_bytes());
+            out.extend_from_slice(&t[1].to_le_bytes());
+        }
         out
     }
 
@@ -974,6 +979,9 @@ impl World {
                 *v = r.u64()? as i64;
             }
             w.board.cycles.push(c);
+        }
+        for _ in 0..r.count(8)? {
+            w.board.turns.push([r.u32()?, r.u32()?]);
         }
         if r.at != bytes.len() {
             return Err(format!(

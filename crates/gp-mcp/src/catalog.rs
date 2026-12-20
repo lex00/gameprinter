@@ -590,7 +590,7 @@ pub fn used_by(model: &Model, slot: &str, kind: AssetKind) -> Vec<Value> {
                 continue;
             }
             let mut v = json!({ "entity": name, "role": e.core.role });
-            if let Some(n) = b.picture.number {
+            if let Some(n) = b.picture.number.filter(|_| b.picture.is_plain()) {
                 v["picture"] = json!(n);
             }
             out.push(v);

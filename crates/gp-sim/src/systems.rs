@@ -215,6 +215,7 @@ pub fn turn_pad(spec: &Spec, w: &World, pads: [u8; 2]) -> u8 {
 pub fn begin_frame_pads(spec: &Spec, w: &mut World, pads: [u8; 2]) -> Frame {
     drop_removed(spec, w);
     follow(spec, w, false);
+    crate::board::begin(spec, w);
     // The bodies an action or a state left out of this frame's picture
     // are back for the next (`gone-next:`, `hides_next`).
     for k in std::mem::take(&mut w.gone_next) {

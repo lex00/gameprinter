@@ -46,10 +46,10 @@ pub(crate) fn is_board(a: &ArtSlot) -> bool {
 /// A picture code the model fixes: the picture byte's number with the
 /// ninth bit from a fixed flags byte (bit 3), None when a word gives it.
 fn fixed_code(picture: &BoardSource, flags: Option<&BoardSource>) -> Option<u16> {
-    let p = picture.number?;
+    let p = picture.number.filter(|_| picture.is_plain())?;
     let high = match flags {
         None => 0,
-        Some(f) => (f.number? >> 3) & 1,
+        Some(f) => (f.number.filter(|_| f.is_plain())? >> 3) & 1,
     };
     Some(((high << 8) | (p & 0xff)) as u16)
 }

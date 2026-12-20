@@ -133,7 +133,7 @@ fn codes(config: &Config, model: &Model, entity: &str) -> Result<Vec<u32>, Strin
     ))?;
     // A fixed picture; its ninth bit is bit 3 of the flags, when they
     // are fixed too.
-    if let Some(p) = b.picture.number {
+    if let Some(p) = b.picture.number.filter(|_| b.picture.is_plain()) {
         let flags = b.flags.as_ref().and_then(|f| f.number).unwrap_or(0);
         return Ok(vec![p | ((flags >> 3) & 1) << 8]);
     }

@@ -241,105 +241,118 @@ struct Checker {
     problems: Vec<Problem>,
 }
 
-/// What the board's picture plays (features `sprite.board.clips`, the
-/// keys of `sprite.board.extra`, `present.board.entry_pools`,
-/// `present.board.groups` and `present.board.screen_by`): every name is
-/// one of the model's and every byte in range.
-fn board_play(c: &mut Checker, model: &Model) {
-    use crate::model::{BoardByte, BoardOffset, BoardSource, BoardWhen, PresentBoard};
-    let rows = |c: &mut Checker, at: String, slot: &str| match model.assets.get(slot) {
+/// A `rows` slot a board's byte is read from.
+fn board_rows(c: &mut Checker, model: &Model, at: String, slot: &str) {
+    match model.assets.get(slot) {
         None => c.add(at, format!("no asset slot named `{slot}`")),
         Some(a) if a.kind != AssetKind::Rows => {
             c.add(at, format!("slot `{slot}` isn't a rows slot"));
         }
         Some(_) => {}
-    };
-    // A counter or an entity a byte is read from (features
-    // `sprite.board.from_counter` and `sprite.board.from_entity`).
-    let named = |c: &mut Checker,
-                 at: &str,
-                 word: Option<u32>,
-                 entity: &Option<String>,
-                 counter: &Option<String>| {
-        if let Some(e) = entity {
-            if !model.entities.contains_key(e) {
-                c.add(format!("{at}.entity"), format!("no entity type `{e}`"));
-            }
-            if word.is_none() {
-                c.add(
-                    format!("{at}.entity"),
-                    "goes with `word`: the word read of that entity's body",
-                );
-            }
+    }
+}
+
+/// A counter or an entity a board's byte is read from (features
+/// `sprite.board.from_counter` and `sprite.board.from_entity`).
+fn board_named(
+    c: &mut Checker,
+    model: &Model,
+    at: &str,
+    word: Option<u32>,
+    entity: Option<&String>,
+    counter: Option<&String>,
+) {
+    if let Some(e) = entity {
+        if !model.entities.contains_key(e) {
+            c.add(format!("{at}.entity"), format!("no entity type `{e}`"));
         }
-        if let Some(k) = counter
-            && !model.counters.contains_key(k)
-        {
-            c.add(format!("{at}.counter"), format!("no counter named `{k}`"));
-        }
-    };
-    let row_from = |c: &mut Checker, at: String, r: &BoardByte| {
-        if usize::from(r.word.is_some()) + usize::from(r.counter.is_some()) != 1 {
-            c.add(at.clone(), "one of `word` and `counter`");
-        }
-        if r.number.is_some() {
+        if word.is_none() {
             c.add(
-                at.clone(),
-                "a row is read from a byte; a `number` goes in `row`",
+                format!("{at}.entity"),
+                "goes with `word`: the word read of that entity's body",
             );
         }
-        if r.word.is_some_and(|w| w > 3) || r.byte > 7 {
-            c.add(at.clone(), "`word` is 0 to 3 and `byte` 0 to 7");
+    }
+    if let Some(k) = counter
+        && !model.counters.contains_key(k)
+    {
+        c.add(format!("{at}.counter"), format!("no counter named `{k}`"));
+    }
+}
+
+/// A row added to a slot's `row`: a byte source of its own, but no plain
+/// number (that goes in `row`).
+fn board_row_from(c: &mut Checker, model: &Model, at: String, r: &crate::model::BoardSource) {
+    if r.number.is_some() && r.ops().next().is_none() {
+        c.add(
+            at.clone(),
+            "a row is read from a byte; a plain `number` goes in `row`",
+        );
+    }
+    board_source(c, model, &at, r);
+}
+
+/// A board's byte source: one place it is read from, every name one of
+/// the model's, and (feature `sprite.board.arithmetic`) each operand a
+/// number or a byte source in turn.
+fn board_source(c: &mut Checker, model: &Model, at: &str, s: &crate::model::BoardSource) {
+    use crate::model::BoardOperand;
+    let given = [
+        s.number.is_some(),
+        s.word.is_some(),
+        s.slot.is_some(),
+        s.imm.is_some(),
+        s.counter.is_some(),
+    ];
+    if given.iter().filter(|g| **g).count() != 1 {
+        c.add(at, "one of `number`, `word`, `slot`, `imm` and `counter`");
+    }
+    if s.number.is_some_and(|n| n > 255) {
+        c.add(at, "`number` is 0 to 255");
+    }
+    if s.word.is_some_and(|w| w > 3) || s.byte > 7 {
+        c.add(at, "`word` is 0 to 3 and `byte` 0 to 7");
+    }
+    board_named(c, model, at, s.word, s.entity.as_ref(), s.counter.as_ref());
+    if let Some(slot) = &s.slot {
+        board_rows(c, model, format!("{at}.slot"), slot);
+    }
+    if let Some(r) = &s.row_from {
+        if s.slot.is_none() {
+            c.add(format!("{at}.row_from"), "goes with `slot`");
         }
-        named(c, &at, r.word, &r.entity, &r.counter);
-    };
-    let source = |c: &mut Checker, at: String, s: &BoardSource| {
-        let given = [
-            s.number.is_some(),
-            s.word.is_some(),
-            s.slot.is_some(),
-            s.imm.is_some(),
-            s.counter.is_some(),
-        ];
-        if given.iter().filter(|g| **g).count() != 1 {
+        board_row_from(c, model, format!("{at}.row_from"), r);
+    }
+    if let Some(i) = &s.imm {
+        if !crate::scene::is_address(i) {
             c.add(
-                at.clone(),
-                "one of `number`, `word`, `slot`, `imm` and `counter`",
+                format!("{at}.imm"),
+                format!("`{i}` isn't an address ($ and hex digits)"),
             );
         }
-        if s.number.is_some_and(|n| n > 255) {
-            c.add(at.clone(), "`number` is 0 to 255");
+        if s.code.is_empty() {
+            c.add(format!("{at}.code"), "an `imm` is read from `code` slots");
         }
-        if s.word.is_some_and(|w| w > 3) || s.byte > 7 {
-            c.add(at.clone(), "`word` is 0 to 3 and `byte` 0 to 7");
+    }
+    for slot in &s.code {
+        if !model.assets.contains_key(slot) {
+            c.add(format!("{at}.code"), format!("no asset slot `{slot}`"));
         }
-        named(c, &at, s.word, &s.entity, &s.counter);
-        if let Some(slot) = &s.slot {
-            rows(c, format!("{at}.slot"), slot);
+    }
+    for (k, o) in s.ops() {
+        if let BoardOperand::From(f) = o {
+            board_source(c, model, &format!("{at}.{k}"), f);
         }
-        if let Some(r) = &s.row_from {
-            if s.slot.is_none() {
-                c.add(format!("{at}.row_from"), "goes with `slot`");
-            }
-            row_from(c, format!("{at}.row_from"), r);
-        }
-        if let Some(i) = &s.imm {
-            if !crate::scene::is_address(i) {
-                c.add(
-                    format!("{at}.imm"),
-                    format!("`{i}` isn't an address ($ and hex digits)"),
-                );
-            }
-            if s.code.is_empty() {
-                c.add(format!("{at}.code"), "an `imm` is read from `code` slots");
-            }
-        }
-        for slot in &s.code {
-            if !model.assets.contains_key(slot) {
-                c.add(format!("{at}.code"), format!("no asset slot `{slot}`"));
-            }
-        }
-    };
+    }
+}
+
+/// What the board's picture plays (features `sprite.board.clips`, the
+/// keys of `sprite.board.extra`, `present.board.entry_pools`,
+/// `present.board.groups` and `present.board.screen_by`): every name is
+/// one of the model's and every byte in range.
+fn board_play(c: &mut Checker, model: &Model) {
+    use crate::model::{BoardOffset, BoardSource, BoardWhen, PresentBoard};
+    let source = |c: &mut Checker, at: String, s: &BoardSource| board_source(c, model, &at, s);
     let guards = |c: &mut Checker, at: String, when: &[crate::model::Guard]| {
         for (i, g) in when.iter().enumerate() {
             if !model.counters.contains_key(&g.counter) {
@@ -383,13 +396,40 @@ fn board_play(c: &mut Checker, model: &Model) {
         states(c, format!("{at}.states"), entity, &w.states);
         for (i, b) in w.bytes.iter().enumerate() {
             let bat = format!("{at}.bytes[{i}]");
-            if usize::from(b.word.is_some()) + usize::from(b.counter.is_some()) != 1 {
-                c.add(bat.clone(), "one of `word` and `counter`");
+            let places = [b.word.is_some(), b.counter.is_some(), b.slot.is_some()];
+            if places.iter().filter(|g| **g).count() != 1 {
+                c.add(bat.clone(), "one of `word`, `counter` and `slot`");
             }
             if b.word.is_some_and(|w| w > 3) || b.byte > 7 {
                 c.add(bat.clone(), "`word` is 0 to 3 and `byte` 0 to 7");
             }
-            named(c, &bat, b.word, &b.entity, &b.counter);
+            board_named(
+                c,
+                model,
+                &bat,
+                b.word,
+                b.entity.as_ref(),
+                b.counter.as_ref(),
+            );
+            // Feature `sprite.board.when_slot`.
+            match &b.slot {
+                Some(slot) => {
+                    board_rows(c, model, format!("{bat}.slot"), slot);
+                    if b.byte != 0 {
+                        c.add(
+                            format!("{bat}.byte"),
+                            "a slot's byte is its `column`, so give no `byte`",
+                        );
+                    }
+                }
+                None if b.row != 0 || b.column != 0 || b.row_from.is_some() => {
+                    c.add(bat.clone(), "`row`, `column` and `row_from` go with `slot`");
+                }
+                None => {}
+            }
+            if let Some(r) = &b.row_from {
+                board_row_from(c, model, format!("{bat}.row_from"), r);
+            }
             if b.mask.is_none()
                 && b.clear.is_none()
                 && b.at_least.is_none()
@@ -421,6 +461,22 @@ fn board_play(c: &mut Checker, model: &Model) {
         if let Some(f) = &b.flags {
             rich(c, format!("{bat}.flags"), f);
         }
+        // Feature `sprite.board.clips.turns`.
+        if let Some(t) = &b.turn_on {
+            source(c, format!("{bat}.turn_on"), t);
+            if !b.clips.iter().any(|k| k.clock.as_deref() == Some("turns")) {
+                c.add(
+                    format!("{bat}.turn_on"),
+                    "no clip goes by it: give a clip `clock = \"turns\"`",
+                );
+            }
+        }
+        if let Some(t) = &b.turn_from {
+            source(c, format!("{bat}.turn_from"), t);
+            if b.turn_on.is_none() {
+                c.add(format!("{bat}.turn_from"), "goes with `turn_on`");
+            }
+        }
         for (i, clip) in b.clips.iter().enumerate() {
             let cat = format!("{bat}.clips[{i}]");
             when(c, format!("{cat}.when"), name, &clip.when);
@@ -439,12 +495,15 @@ fn board_play(c: &mut Checker, model: &Model) {
                 (None, Some(s)) => source(c, format!("{cat}.every_from"), s),
                 _ => c.add(cat.clone(), "give exactly one of `every` and `every_from`"),
             }
-            if clip
-                .clock
-                .as_deref()
-                .is_some_and(|k| k != "body" && k != "slot")
-            {
-                c.add(format!("{cat}.clock"), "`body` or `slot`");
+            match clip.clock.as_deref() {
+                None | Some("body" | "slot") => {}
+                // Feature `sprite.board.clips.turns`.
+                Some("turns") if b.turn_on.is_none() => c.add(
+                    format!("{cat}.clock"),
+                    "`turns` counts the runs of the sprite's `turn_on`, and it has none",
+                ),
+                Some("turns") => {}
+                Some(_) => c.add(format!("{cat}.clock"), "`body`, `slot` or `turns`"),
             }
             // Feature `sprite.board.clips.from_byte`.
             if let Some(f) = &clip.first_from {
@@ -536,7 +595,7 @@ fn board_play(c: &mut Checker, model: &Model) {
         if g.count == 0 {
             c.add(format!("{gat}.count"), "at least 1");
         }
-        rows(c, format!("{gat}.rows"), &g.rows);
+        board_rows(c, model, format!("{gat}.rows"), &g.rows);
         if let Some(v) = &g.row_via {
             if !model.counters.contains_key(&v.counter) {
                 c.add(
@@ -551,7 +610,7 @@ fn board_play(c: &mut Checker, model: &Model) {
                 );
             }
             for (k, w) in v.words.iter().enumerate() {
-                rows(c, format!("{gat}.row_via.words[{k}].slot"), &w.slot);
+                board_rows(c, model, format!("{gat}.row_via.words[{k}].slot"), &w.slot);
             }
         }
         guards(c, format!("{gat}.while"), &g.while_);
@@ -563,8 +622,9 @@ fn board_play(c: &mut Checker, model: &Model) {
                 format!("no counter named `{}`", sb.counter),
             );
         }
-        rows(
+        board_rows(
             c,
+            model,
             "present.board.screen_by.words.slot".into(),
             &sb.words.slot,
         );

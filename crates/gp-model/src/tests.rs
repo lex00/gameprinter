@@ -474,7 +474,7 @@ fn board_sprite_values_are_checked() {
         (
             "\n\n[[entities.hero.board_sprite.clips]]\nwhen = { bytes = [{ word = 1, counter = \"deaths\", clear = 1 }] }\nevery = 1\nframes = [{ picture = { number = 1 } }]",
             "entities.hero.board_sprite.clips[0].when.bytes[0]",
-            "one of `word` and `counter`",
+            "one of `word`, `counter` and `slot`",
         ),
         (
             "\n\n[[entities.hero.board_sprite.clips]]\nwhen = { bytes = [{ counter = \"deaths\" }] }\nevery = 1\nframes = [{ picture = { number = 1 } }]",
@@ -498,6 +498,134 @@ fn board_sprite_values_are_checked() {
         ),
     ] {
         let p = problems(&board(&format!("{base}{more}")));
+        assert!(
+            p.iter().any(|x| x.starts_with(path) && x.contains(message)),
+            "{path}: {message}: {p:?}"
+        );
+    }
+}
+
+/// Features `sprite.board.arithmetic`, `sprite.board.when_slot` and
+/// `sprite.board.clips.turns`: a picture worked on by numbers and other
+/// bytes, a row that is a sum, a test of a table's byte, and a clip that
+/// turns on the body's down-counter. Each misuse is refused by its path.
+#[test]
+fn board_sprite_arithmetic_and_turns_are_checked() {
+    let slots = "[assets.sprites]\nkind = \"board-sprites\"\nrole = \"graphics\"\n\n\
+                 [assets.colors]\nkind = \"board-palette\"\nrole = \"palettes\"\n\n\
+                 [assets.pokes]\nkind = \"rows\"\nrole = \"palettes\"\n\n\
+                 [assets.blocks]";
+    let board = |sprite: &str| {
+        edit("[assets.blocks]", slots)
+            .replace(
+                "[entities.hero.run]",
+                &format!("[entities.hero.board_sprite]\n{sprite}\n\n[entities.hero.run]"),
+            )
+            .replace(
+                "[[levels.one.spawn]]\nentity = \"hero\"",
+                "[levels.one.present.board]\npalette = \"colors\"\n\n[[levels.one.spawn]]\nentity = \"hero\"",
+            )
+    };
+    let good = board(
+        "slot = \"sprites\"\n\
+         picture = { slot = \"pokes\", column = 1, row_from = { word = 1, times = 16, plus = { word = 2 } }, xor = 1 }\n\
+         flags = { word = 0, plus = 1, and = 0x3f }\n\
+         turn_on = { word = 3 }\n\
+         turn_from = { word = 3, byte = 1 }\n\n\
+         [[entities.hero.board_sprite.clips]]\n\
+         when = { bytes = [{ slot = \"pokes\", row_from = { counter = \"deaths\" }, column = 2, mask = 1 }] }\n\
+         every = 1\n\
+         clock = \"turns\"\n\
+         frames = [{ picture = { number = 1, plus = { word = 2, minus = 1 } } }, { picture = { number = 2, or = 0x80 } }]",
+    );
+    let p = problems(&good);
+    assert!(!p.iter().any(|x| x.contains("board")), "{p:?}");
+    let m = Model::parse(&good).unwrap();
+    for f in [
+        "sprite.board.arithmetic",
+        "sprite.board.when_slot",
+        "sprite.board.clips.turns",
+    ] {
+        assert!(m.features_used().contains(f), "{f}");
+    }
+    assert_eq!(Model::parse(&m.to_toml()).unwrap(), m);
+    let b = m.entities["hero"].core.board_sprite.as_ref().unwrap();
+    assert!(!b.picture.is_plain());
+    assert!(!b.flags.as_ref().unwrap().is_plain());
+    // The slot the test reads is one the play reads.
+    assert_eq!(crate::model::PresentBoard::play_slots(&m), ["pokes"]);
+    // A pose's `plus` is no arithmetic.
+    let pose = board(
+        "slot = \"sprites\"\npicture = { word = 1 }\n\
+         poses = [{ name = \"standing\", rows = \"pokes\", plus = 0x100 }]",
+    );
+    let m = Model::parse(&pose).unwrap();
+    assert!(!m.features_used().contains("sprite.board.arithmetic"));
+    let base = "slot = \"sprites\"\npicture = { word = 1 }";
+    for (more, path, message) in [
+        (
+            "\nflags = { word = 1, xor = { counter = \"lives\" } }",
+            "entities.hero.board_sprite.flags.xor.counter",
+            "no counter named `lives`",
+        ),
+        (
+            "\n\n[[entities.hero.board_sprite.extra]]\npicture = { number = 1, plus = { word = 1, word = 2 } }",
+            "",
+            "",
+        ),
+        (
+            "\n\n[[entities.hero.board_sprite.extra]]\npicture = { number = 1, plus = { byte = 2 } }",
+            "entities.hero.board_sprite.extra[0].picture.plus",
+            "one of `number`, `word`, `slot`, `imm` and `counter`",
+        ),
+        (
+            "\n\n[[entities.hero.board_sprite.extra]]\npicture = { slot = \"pokes\", row_from = { number = 3 } }",
+            "entities.hero.board_sprite.extra[0].picture.row_from",
+            "a plain `number` goes in `row`",
+        ),
+        (
+            "\n\n[[entities.hero.board_sprite.clips]]\nwhen = { bytes = [{ slot = \"pokes\", word = 1, mask = 1 }] }\nevery = 1\nframes = [{ picture = { number = 1 } }]",
+            "entities.hero.board_sprite.clips[0].when.bytes[0]",
+            "one of `word`, `counter` and `slot`",
+        ),
+        (
+            "\n\n[[entities.hero.board_sprite.clips]]\nwhen = { bytes = [{ word = 1, row = 2, mask = 1 }] }\nevery = 1\nframes = [{ picture = { number = 1 } }]",
+            "entities.hero.board_sprite.clips[0].when.bytes[0]",
+            "go with `slot`",
+        ),
+        (
+            "\n\n[[entities.hero.board_sprite.clips]]\nwhen = { bytes = [{ slot = \"sprites\", mask = 1 }] }\nevery = 1\nframes = [{ picture = { number = 1 } }]",
+            "entities.hero.board_sprite.clips[0].when.bytes[0].slot",
+            "isn't a rows slot",
+        ),
+        (
+            "\n\n[[entities.hero.board_sprite.clips]]\nevery = 1\nclock = \"turns\"\nframes = [{ picture = { number = 1 } }]",
+            "entities.hero.board_sprite.clips[0].clock",
+            "has none",
+        ),
+        (
+            "\nturn_on = { word = 3 }",
+            "entities.hero.board_sprite.turn_on",
+            "no clip goes by it",
+        ),
+        (
+            "\nturn_from = { word = 3 }",
+            "entities.hero.board_sprite.turn_from",
+            "goes with `turn_on`",
+        ),
+        (
+            "\n\n[[entities.hero.board_sprite.clips]]\nevery = 1\nclock = \"tick\"\nframes = [{ picture = { number = 1 } }]",
+            "entities.hero.board_sprite.clips[0].clock",
+            "`body`, `slot` or `turns`",
+        ),
+    ] {
+        let text = board(&format!("{base}{more}"));
+        if path.is_empty() {
+            // A key given twice is refused as the text is read.
+            assert!(Model::parse(&text).is_err());
+            continue;
+        }
+        let p = problems(&text);
         assert!(
             p.iter().any(|x| x.starts_with(path) && x.contains(message)),
             "{path}: {message}: {p:?}"
