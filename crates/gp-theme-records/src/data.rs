@@ -124,6 +124,12 @@ pub struct RoomData {
     /// The tests of its cells' pixels a mask names.
     #[serde(default, rename = "mask", skip_serializing_if = "Vec::is_empty")]
     pub masks: Vec<crate::room_lines::PixelMask>,
+    /// More of the board's pictures the room's picture is placed whole on,
+    /// which are not on its `#+ room` line (GitHub issue 307). A room
+    /// record with `placed = true` writes them on its `placed` fact, after
+    /// the listing's screens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placed_screens: Vec<String>,
 }
 
 /// The data folder of a game's folder.
@@ -458,14 +464,28 @@ fn pose_lines(
 /// pose's record) or `placed NAME...` (an element's), and `fit HOW
 /// NAME...` for the poses that say how they were fitted; then `placed
 /// NAME...` for the poses made another way, and `fit HOW NAME...` for
-/// the poses with no picture record that say how they were fitted.
+/// the poses with no picture record that say how they were fitted. Then
+/// each pose's facts in the fit's own words (GitHub issue 307): `kept
+/// NAME (WHY)`, `not placed NAME (WHY)` and `placed NAME with NAMES`, one
+/// for each of its pictures. Each line has its notes above it: a pose's
+/// `picture_note` above its `cell` or `placed` line, its `fit_note` above
+/// its `fit` line, an entry's own note above the entry's lines.
 pub fn made_from_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<String>) {
     use crate::actor::PictureFrom;
+    use crate::shown::note_lines;
     let (mut lines, mut problems) = (Vec::new(), Vec::new());
+    // The notes of `poses` a line names, each once, in their order.
+    let notes = |poses: &[&crate::actor::Shown], fit: bool| -> Vec<String> {
+        poses
+            .iter()
+            .flat_map(|p| note_lines(if fit { &p.fit_note } else { &p.picture_note }))
+            .collect()
+    };
     for a in actors {
         let Some(body) = &a.body else { continue };
         let mut groups: Vec<(&str, Vec<&crate::actor::Shown>)> = Vec::new();
         let mut placed: Vec<String> = Vec::new();
+        let mut placed_poses: Vec<&crate::actor::Shown> = Vec::new();
         for p in &a.poses {
             match &p.picture {
                 Some(id) => match groups.iter_mut().find(|(g, _)| g == id) {
@@ -473,7 +493,10 @@ pub fn made_from_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<Strin
                     None => groups.push((id, vec![p])),
                 },
                 None if p.placed => match resolve(data, body, &p.name) {
-                    Ok(b) => placed.extend(b),
+                    Ok(b) => {
+                        placed.extend(b);
+                        placed_poses.push(p);
+                    }
                     Err(e) => problems.push(format!("actor {}: {e}", a.name)),
                 },
                 None => {}
@@ -481,12 +504,14 @@ pub fn made_from_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<Strin
         }
         for (id, poses) in groups {
             let (mut names, mut fitted, mut how) = (Vec::new(), Vec::new(), None);
+            let mut fit_poses: Vec<&crate::actor::Shown> = Vec::new();
             for p in &poses {
                 match resolve(data, body, &p.name) {
                     Ok(b) => {
                         if let Some(f) = &p.fit {
                             how.get_or_insert(f.as_str());
                             fitted.extend(b.iter().cloned());
+                            fit_poses.push(p);
                         }
                         names.extend(b);
                     }
@@ -495,9 +520,13 @@ pub fn made_from_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<Strin
             }
             match &poses[0].from {
                 Some(PictureFrom::Cell { sheet }) => {
+                    lines.extend(notes(&poses, false));
                     lines.push(format!("cell {sheet} {id} {}", names.join(" ")));
                 }
-                Some(PictureFrom::Whole) => lines.push(format!("placed {}", names.join(" "))),
+                Some(PictureFrom::Whole) => {
+                    lines.extend(notes(&poses, false));
+                    lines.push(format!("placed {}", names.join(" ")));
+                }
                 None => {
                     problems.push(format!(
                         "actor {}: pose {} names the picture record {id}, which the theme has not got",
@@ -507,27 +536,79 @@ pub fn made_from_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<Strin
                 }
             }
             if let Some(h) = how {
+                lines.extend(notes(&fit_poses, true));
                 lines.push(format!("fit {h} {}", fitted.join(" ")));
             }
         }
         if !placed.is_empty() {
+            lines.extend(notes(&placed_poses, false));
             lines.push(format!("placed {}", placed.join(" ")));
         }
         // How the poses with no picture record were fitted (a part a pose
         // of another cell holds), by how, in the order first said.
-        let mut fits: Vec<(&str, Vec<String>)> = Vec::new();
+        let mut fits: Vec<(&str, Vec<String>, Vec<&crate::actor::Shown>)> = Vec::new();
         for p in a.poses.iter().filter(|p| p.picture.is_none()) {
             let Some(how) = &p.fit else { continue };
             match resolve(data, body, &p.name) {
-                Ok(b) => match fits.iter_mut().find(|(h, _)| h == how) {
-                    Some((_, v)) => v.extend(b),
-                    None => fits.push((how, b)),
+                Ok(b) => match fits.iter_mut().find(|(h, ..)| h == how) {
+                    Some((_, v, ps)) => {
+                        v.extend(b);
+                        ps.push(p);
+                    }
+                    None => fits.push((how, b, vec![p])),
                 },
                 Err(e) => problems.push(format!("actor {}: {e}", a.name)),
             }
         }
-        for (how, names) in fits {
+        for (how, names, poses) in fits {
+            lines.extend(notes(&poses, true));
             lines.push(format!("fit {how} {}", names.join(" ")));
+        }
+        // The fit's facts in its own words (GitHub issue 307).
+        for p in &a.poses {
+            if p.kept.is_empty() && p.not_placed.is_empty() && p.placed_with.is_empty() {
+                continue;
+            }
+            let builds = match resolve(data, body, &p.name) {
+                Ok(b) => b,
+                Err(e) => {
+                    problems.push(format!("actor {}: {e}", a.name));
+                    continue;
+                }
+            };
+            for (word, said) in [("kept", &p.kept), ("not placed", &p.not_placed)] {
+                for s in said {
+                    if s.why.contains('\n') {
+                        problems.push(format!(
+                            "actor {}: pose {}: the words of a `{word}` fact are on one line",
+                            a.name, p.name
+                        ));
+                        continue;
+                    }
+                    lines.extend(note_lines(&s.note));
+                    for b in &builds {
+                        lines.push(format!("{word} {b} ({})", s.why));
+                    }
+                }
+            }
+            for w in &p.placed_with {
+                let mut with: Vec<String> = Vec::new();
+                for r in &w.with {
+                    match resolve(data, r.body.as_deref().unwrap_or(body), &r.pose) {
+                        Ok(b) => with.extend(b),
+                        Err(e) => problems.push(format!("actor {}: pose {}: {e}", a.name, p.name)),
+                    }
+                }
+                lines.extend(note_lines(&w.note));
+                for b in &builds {
+                    let mut l = format!("placed {b} with");
+                    for n in &with {
+                        l.push(' ');
+                        l.push_str(n);
+                    }
+                    lines.push(l);
+                }
+            }
         }
     }
     (lines, problems)
@@ -536,7 +617,8 @@ pub fn made_from_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<Strin
 /// The frame checks of a theme's version 2 actors' poses on one data
 /// layer (GitHub issue 305): `NAME ID SHA256 SAYS` for each picture of
 /// the board's of each pose with a check, the picture record's id its
-/// cell: the check's own, else the pose's.
+/// cell: the check's own, else the pose's. A check's note is above its
+/// lines (GitHub issue 307).
 pub fn frame_check_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<String>) {
     let (mut lines, mut problems) = (Vec::new(), Vec::new());
     for a in actors {
@@ -552,6 +634,7 @@ pub fn frame_check_lines(actors: &[Actor], data: &Data) -> (Vec<String>, Vec<Str
             };
             match resolve(data, body, &p.name) {
                 Ok(b) => {
+                    lines.extend(crate::shown::note_lines(&c.note));
                     for n in b {
                         lines.push(format!("{n} {id} {} {}", c.sha256, c.says));
                     }

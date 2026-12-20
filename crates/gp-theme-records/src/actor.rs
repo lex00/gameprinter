@@ -177,6 +177,22 @@ pub struct Shown {
     /// The frame check the fit ran on its picture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<Check>,
+    /// Written above its `cell` or `placed` made-from line (GitHub issue
+    /// 307).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture_note: crate::shown::Note,
+    /// Written above its `fit` made-from line (GitHub issue 307).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit_note: crate::shown::Note,
+    /// `kept NAME (WHY)` facts the fit wrote (GitHub issue 307).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<crate::shown::Said>,
+    /// `placed NAME with NAMES` facts (GitHub issue 307).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placed_with: Vec<crate::shown::PlacedWith>,
+    /// `not placed NAME (WHY)` facts the fit wrote (GitHub issue 307).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_placed: Vec<crate::shown::Said>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub timed: Vec<crate::shown::Draw>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -204,6 +220,9 @@ pub struct Check {
     pub picture: Option<String>,
     pub sha256: String,
     pub says: String,
+    /// Written above its lines in the frame checks (GitHub issue 307).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: crate::shown::Note,
 }
 
 /// The picture record a pose names, as a build reads it.

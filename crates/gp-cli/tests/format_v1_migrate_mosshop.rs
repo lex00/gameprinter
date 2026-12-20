@@ -98,7 +98,12 @@ pic frame-0-0.png art/hopper-dying.png 16 16 0 0
 #+ on level-glade.png x=0-127 pic frame-1-0.png art/hopper-hat.png 16 16 0 0"""
 
 [[made_from]]
-lines = "placed frame-1-0.png frame-0-0.png"
+lines = """
+# The hopper is drawn by hand.
+placed frame-1-0.png frame-0-0.png
+kept frame-1-0.png (A01's; A02 shares it)
+placed frame-0-0.png with frame-3-0.png
+not placed frame-0-0.png (not the slug's figure)"""
 "##;
 
 const SLUG: &str = r##"format = "gp-actor 1"
@@ -251,6 +256,12 @@ fn a_version_1_theme_migrates_builds_and_passes_the_look_check() {
     ok(&moved);
     let says = text(&moved);
     assert!(!says.contains("Not moved: 1"), "{says}");
+    // GitHub issue 307: every line of the hopper's blocks moves.
+    assert!(
+        says.lines()
+            .any(|l| l.contains("actors/hopper") && l.ends_with("moved, 0 not")),
+        "{says}"
+    );
     assert!(says.contains("actors/slug: is now version 2"), "{says}");
 
     // No hand edit: the records build the same art.txt, and the made-from
@@ -264,6 +275,26 @@ fn a_version_1_theme_migrates_builds_and_passes_the_look_check() {
     assert!(hopper.starts_with("format = \"gp-actor 2\""), "{hopper}");
     assert!(!hopper.contains("frame-"), "{hopper}");
     assert!(hopper.contains("placed = true"), "{hopper}");
+    // GitHub issue 307: the fit's facts in its own words and the note of
+    // a fact are on the poses, and the build writes them again.
+    for field in [
+        "[[pose.kept]]",
+        "[[pose.placed_with]]",
+        "[[pose.not_placed]]",
+        "picture_note",
+    ] {
+        assert!(hopper.contains(field), "{field}: {hopper}");
+    }
+    let made = gp_theme_cli::theme_build::side_text(theme.join("theme"), "made-from.txt").unwrap();
+    for line in [
+        "# The hopper is drawn by hand.",
+        "placed frame-1-0.png frame-0-0.png",
+        "kept frame-1-0.png (A01's; A02 shares it)",
+        "placed frame-0-0.png with frame-3-0.png",
+        "not placed frame-0-0.png (not the slug's figure)",
+    ] {
+        assert!(made.lines().any(|l| l == line), "{line}: {made}");
+    }
     // GitHub issue 306: the `on` line is a pose limited to a room, the
     // `-0` keeps its sign, and the mask is on the slug's pose.
     assert!(

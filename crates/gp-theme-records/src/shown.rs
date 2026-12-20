@@ -257,6 +257,31 @@ pub struct Under {
     pub note: Note,
 }
 
+/// A made-from fact a fit wrote about a pose's picture in words of its
+/// own (GitHub issue 307): `[[pose.kept]]` writes `kept NAME (WHY)` and
+/// `[[pose.not_placed]]` writes `not placed NAME (WHY)`, one for each of
+/// the board's pictures of the pose.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Said {
+    /// The words in the brackets.
+    pub why: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Note,
+}
+
+/// `[[pose.placed_with]]` (GitHub issue 307): the pose's picture was
+/// placed with other poses' pictures, `placed NAME with NAMES`. Each pose
+/// is named by its body and pose, as a `with` names it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlacedWith {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<PoseRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Note,
+}
+
 /// Gives a body's pose its pictures of the board's, by the game's data
 /// layer: the body (None, the actor's own) and the pose.
 pub type Resolve<'a> = &'a dyn Fn(Option<&str>, &str) -> Result<Vec<String>, String>;

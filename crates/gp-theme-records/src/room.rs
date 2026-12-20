@@ -96,14 +96,20 @@ pub struct Room {
 /// issue 305): over a class of the screen's cells the game's data layer
 /// gives, as a fill, a mask, a box or at each cell. A piece laid by cells is
 /// drawn with the room, behind every lane. It may take a behaviour and
-/// alternatives ([`crate::room_lines`] makes its lines).
+/// alternatives ([`crate::room_lines`] makes its lines). With a lane, its
+/// cells stand at its place too: the room is drawn again over them in
+/// depth order with the bodies (GitHub issue 307). A piece laid by cells
+/// with a lane and no picture lays nothing and stands its cells there.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Piece {
     pub name: String,
-    /// The theme's picture file.
+    /// The theme's picture file. Left out only by a piece laid by cells
+    /// with a lane, which stands its cells at a place and lays nothing.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub art: String,
     /// Its size in game pixels.
+    #[serde(default, skip_serializing_if = "is_origin")]
     pub size: [i64; 2],
     /// Where its top left is on the room, in game pixels. Laid at each of
     /// its cells (`lay = "at"`), its top left from each cell's.
@@ -119,6 +125,11 @@ pub struct Piece {
     /// front of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub over_actors: bool,
+    /// Laid by cells with a lane: the bodies with no place are drawn
+    /// before its cells, so they hide them too (GitHub issue 307). Left
+    /// out: those bodies are drawn after every placed thing, as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub over_unplaced: bool,
     /// A transform on the draw. Left out: the identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<crate::place::Transform>,
@@ -229,6 +240,8 @@ pub struct TextPart {
 ///
 /// - a letter's picture: `letter` (`A`, `x33c`), `art`, `size`, `at`;
 /// - a counter's digit's picture: `counter`, `digit`, `art`, `size`, `at`;
+///   with no `digit`, the counter's tile that is no digit (`pic
+///   counter-NAME`; GitHub issue 307);
 /// - `center = [X0, X1]` or `[X0, X1, Y0, Y1]`: the text lines in that box
 ///   drawn centred (`#+ text_center`);
 /// - `say` (a text's slot) and `words`: the text in the theme's words

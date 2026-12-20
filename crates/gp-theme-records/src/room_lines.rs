@@ -13,6 +13,9 @@
 //!   [`PixelMask`]), never in the room's record. The room's block is made
 //!   once for each listing of the room in the data layer: one for each
 //!   group of ROM sets, each on every screen the listing names.
+//! - A piece laid by cells with a lane makes a `#+ room_place` line after
+//!   its own: its cells stand at its place (GitHub issue 307). With no
+//!   picture it makes that line alone.
 //! - With a view, each version 1 room keeps its cut rules: its screens are
 //!   named on `#+ view_cuts`.
 
@@ -137,12 +140,52 @@ pub fn piece_problems(p: &Piece) -> Vec<String> {
     need_cells("`stage_size`", p.stage_size.is_some());
     need_cells("a behaviour", reacts(p) || p.scroll.is_some());
     need_cells("an alternative", !p.alts.is_empty() || !p.pick.is_empty());
-    if p.by_cells() {
-        if p.lane.is_some() || p.distance != 0 || p.over_actors || p.transform.is_some() {
+    if !p.by_cells() {
+        if p.over_unplaced {
             out.push(
-                "a piece laid by cells is drawn with the room, behind every lane: it takes no lane, distance, over_actors or transform"
+                "`over_unplaced` is for a piece laid by cells (`cells`); a piece placed on the room takes none"
                     .to_owned(),
             );
+        }
+        if p.art.is_empty() {
+            out.push("a piece placed on the room has a picture (`art`)".to_owned());
+        }
+    }
+    if p.by_cells() {
+        if p.transform.is_some() {
+            out.push("a piece laid by cells takes no transform".to_owned());
+        }
+        // GitHub issue 307: with a lane its cells stand at its place.
+        if p.lane.is_none() && (p.distance != 0 || p.over_actors || p.over_unplaced) {
+            out.push(
+                "a piece laid by cells with no lane is drawn with the room, behind every lane: `distance`, `over_actors` and `over_unplaced` need a `lane`"
+                    .to_owned(),
+            );
+        }
+        if p.art.is_empty() {
+            if p.lane.is_none() {
+                out.push(
+                    "a piece with no picture stands its cells at a place: it takes a `lane`"
+                        .to_owned(),
+                );
+            }
+            if p.size != [0, 0]
+                || p.at != [0, 0]
+                || p.lay.is_some()
+                || !p.mask.is_empty()
+                || !p.edge.is_empty()
+                || p.stage_size.is_some()
+                || reacts(p)
+                || p.scroll.is_some()
+                || !p.alts.is_empty()
+                || !p.pick.is_empty()
+                || p.picture.is_some()
+            {
+                out.push(
+                    "a piece with no picture lays nothing: it takes no `size`, `at`, `lay`, mask, behaviour, alternative or `picture`"
+                        .to_owned(),
+                );
+            }
         }
         for n in std::iter::once(&p.name).chain(
             p.frames
@@ -395,8 +438,33 @@ fn names_word(p: &Piece) -> String {
     w
 }
 
-/// A piece's lines in a room's block, or why it can't be laid there.
+/// A piece's `#+ room_place` line, when it has a lane: its cells stand at
+/// its place (GitHub issue 307).
+fn stand_line(p: &Piece, e: &RoomData) -> Result<Option<String>, String> {
+    let Some(lane) = p.lane else {
+        return Ok(None);
+    };
+    if !e.cells.iter().any(|c| c.name == p.cells) {
+        return Err(format!(
+            "it stands over the class {}, which the data layer's room has not got",
+            p.cells
+        ));
+    }
+    Ok(Some(format!(
+        "#+ room_place {} {lane} {} {}{}",
+        p.cells,
+        p.distance,
+        if p.over_actors { "over" } else { "under" },
+        if p.over_unplaced { " unplaced" } else { "" }
+    )))
+}
+
+/// A piece's lines in a room's block, or why it can't be laid there. A
+/// piece with no picture lays nothing (GitHub issue 307).
 fn lay_lines(p: &Piece, e: &RoomData) -> Result<Vec<String>, String> {
+    if p.art.is_empty() {
+        return Ok(Vec::new());
+    }
     if !e.cells.iter().any(|c| c.name == p.cells) {
         return Err(format!(
             "it is laid over the class {}, which the data layer's room has not got{}",
@@ -522,7 +590,7 @@ pub fn cell_lines(rooms: &[Room], data: &Data, before: &[String]) -> (Vec<String
             continue;
         }
         let pieces: Vec<&Piece> = r.pieces.iter().filter(|p| p.by_cells()).collect();
-        for p in &pieces {
+        for p in pieces.iter().filter(|p| !p.art.is_empty()) {
             for (n, a, size) in pictures_of(p, scale) {
                 if size[0] <= 0 || size[1] <= 0 {
                     problems.push(format!(
@@ -571,7 +639,10 @@ pub fn cell_lines(rooms: &[Room], data: &Data, before: &[String]) -> (Vec<String
                         continue;
                     }
                 }
-                match lay_lines(p, e) {
+                match lay_lines(p, e).and_then(|mut l| {
+                    l.extend(stand_line(p, e)?);
+                    Ok(l)
+                }) {
                     Ok(l) => {
                         if !noted.contains(&i) {
                             noted.push(i);
@@ -677,7 +748,7 @@ fn text_line(t: &TextLine) -> Result<String, String> {
     ];
     if kinds.iter().filter(|k| **k).count() != 1 {
         return Err(
-            "a text line is one of a `letter`, a `counter` with its `digit`, a `center`, a `say` or an `off`"
+            "a text line is one of a `letter`, a `counter` (with a `digit` or none), a `center`, a `say` or an `off`"
                 .to_owned(),
         );
     }
@@ -686,8 +757,8 @@ fn text_line(t: &TextLine) -> Result<String, String> {
             "`art`, `size`, `at` and `placed` are for a letter's or a digit's picture".to_owned(),
         );
     }
-    if t.digit.is_some() != !t.counter.is_empty() {
-        return Err("a `counter` takes a `digit`, and only it".to_owned());
+    if t.digit.is_some() && t.counter.is_empty() {
+        return Err("a `digit` is for a `counter`".to_owned());
     }
     if (!t.words.is_empty()) != (!t.say.is_empty()) {
         return Err("a `say` takes its `words`, and only it".to_owned());
@@ -707,8 +778,12 @@ fn text_line(t: &TextLine) -> Result<String, String> {
     if !t.letter.is_empty() {
         return draw(format!("letter-{}", t.letter));
     }
-    if let Some(d) = t.digit {
-        return draw(format!("counter-{}-{d}", t.counter));
+    // A counter's digit, or its tile with no digit (GitHub issue 307).
+    if !t.counter.is_empty() {
+        return draw(match t.digit {
+            Some(d) => format!("counter-{}-{d}", t.counter),
+            None => format!("counter-{}", t.counter),
+        });
     }
     if let Some(c) = &t.center {
         let w: Vec<String> = c.iter().map(i64::to_string).collect();
@@ -735,8 +810,13 @@ fn text_line(t: &TextLine) -> Result<String, String> {
 fn text_picture(t: &TextLine) -> Option<String> {
     if !t.letter.is_empty() {
         Some(format!("letter-{}", t.letter))
+    } else if t.counter.is_empty() {
+        None
     } else {
-        t.digit.map(|d| format!("counter-{}-{d}", t.counter))
+        Some(match t.digit {
+            Some(d) => format!("counter-{}-{d}", t.counter),
+            None => format!("counter-{}", t.counter),
+        })
     }
 }
 
@@ -782,7 +862,8 @@ pub fn art_chunks(r: &Room) -> Result<Vec<Vec<String>>, Vec<String>> {
 /// record its pieces name, in the order first named, `cell SHEET ID
 /// PIECE...` (a pose's record) or `placed PIECE...` (an element's), each
 /// piece once; with `placed`, `placed SCREEN...` for each listing of the
-/// room in the data layer, each screen once; and `placed NAME...` for the
+/// room in the data layer, its screens and then its `placed_screens`, each
+/// once; and `placed NAME...` for the
 /// letters and digits each part of the room `text` places whole.
 pub fn made_from_lines(r: &Room, data: Option<&Data>) -> (Vec<String>, Vec<String>) {
     use crate::actor::PictureFrom;
@@ -823,10 +904,14 @@ pub fn made_from_lines(r: &Room, data: Option<&Data>) -> (Vec<String>, Vec<Strin
                 }
                 let mut said: Vec<String> = Vec::new();
                 for e in listed {
-                    let new: Vec<String> = screens_of(&[e])
-                        .into_iter()
-                        .filter(|s| !said.contains(s))
-                        .collect();
+                    // The listing's screens, then the pictures it places
+                    // whole on screens of their own (GitHub issue 307).
+                    let mut new: Vec<String> = Vec::new();
+                    for s in screens_of(&[e]).into_iter().chain(e.placed_screens.clone()) {
+                        if !said.contains(&s) && !new.contains(&s) {
+                            new.push(s);
+                        }
+                    }
                     if !new.is_empty() {
                         lines.push(format!("placed {}", new.join(" ")));
                         said.extend(new);
@@ -1265,7 +1350,15 @@ sets = ["moss2"]
         };
         let problem = |extra: &str| piece(extra).problems().join("; ");
         assert!(problem("hold = 3\n").contains("laid by cells"));
-        assert!(problem("cells = \"ground\"\nlane = 0\n").contains("behind every lane"));
+        // GitHub issue 307: a piece laid by cells takes a lane; with none,
+        // a distance is refused.
+        assert!(problem("cells = \"ground\"\nlane = 0\n").is_empty());
+        assert!(problem("cells = \"ground\"\ndistance = 4\n").contains("need a `lane`"));
+        assert!(
+            problem("cells = \"ground\"\ntransform = [1024, 0, 0, 1024, 0, 0]\n")
+                .contains("no transform")
+        );
+        assert!(problem("over_unplaced = true\n").contains("laid by cells"));
         assert!(problem("cells = \"ground\"\nhold = 3\n").contains("lay = \"at\""));
         assert!(
             problem("cells = \"ground\"\nlay = \"at\"\nmask = \"green\"\n")
@@ -1668,6 +1761,134 @@ when = "stage == 0"
         // A line of two kinds is refused.
         let mut bad = rooms[1].clone();
         bad.parts[0].lines[0].say = "start".into();
+        assert!(art_chunks(&bad).is_err());
+    }
+}
+
+#[cfg(test)]
+mod tests_307 {
+    use super::*;
+
+    /// A made-up room of Moss Hop's: a wall laid by cells that stands in
+    /// front of the bodies behind it, and a box of cells with no picture
+    /// that stands over every body, as a front box did.
+    const YARD: &str = r#"format = "gp-room 2"
+name = "yard"
+placed = true
+
+[[piece]]
+name = "wall"
+art = "pieces/yard/wall.png"
+size = [8, 8]
+cells = "wall"
+lane = 1
+distance = 40
+
+[[piece]]
+name = "door-front"
+cells = "door"
+lane = 1
+distance = 9999
+over_actors = true
+over_unplaced = true
+note = "The doorway's post, over every body there."
+"#;
+
+    fn yard_data() -> Data {
+        crate::data::from_text(
+            "format = \"gp-data 1\"\nset = \"mosshop\"\n\n\
+             [[room]]\nname = \"yard\"\nscreen = \"level-yard.png\"\n\
+             placed_screens = [\"level-yard-1.png\", \"level-yard-2.png\"]\n\n\
+             [[room.cells]]\nname = \"wall\"\ntiles = [\"0x01\"]\n\n\
+             [[room.cells]]\nname = \"door\"\ncols = [\"0-5\"]\nrows = [\"4-9\"]\n",
+        )
+        .unwrap()
+    }
+
+    /// GitHub issue 307, item 4: a piece laid by cells with a lane makes a
+    /// `#+ room_place` line after its own, and a piece with no picture
+    /// makes that line alone. The painter reads every line.
+    #[test]
+    fn a_piece_laid_by_cells_with_a_lane_stands_its_cells_at_a_place() {
+        let r = crate::room::from_text(YARD).unwrap();
+        assert!(r.problems().is_empty(), "{:?}", r.problems());
+        let text = crate::room::to_text(&r).unwrap();
+        assert_eq!(crate::room::from_text(&text).unwrap(), r, "{text}");
+        assert!(!text.contains("art = \"\""), "{text}");
+        let before = ["stage 2 0 0 0 0 0 0".to_owned()];
+        let (lines, problems) = cell_lines(std::slice::from_ref(&r), &yard_data(), &before);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            lines,
+            [
+                "stage_piece wall pieces/yard/wall.png 16 16",
+                "#+ room level-yard.png",
+                "#+ room_cells wall tile=0x01",
+                "#+ room_cells door col=0-5 row=4-9",
+                "#+ room_fill wall wall",
+                "#+ room_place wall 1 40 under",
+                "# The doorway's post, over every body there.",
+                "#+ room_place door 1 9999 over unplaced",
+            ]
+        );
+        let rules = gp_present::art::ArtRules::read(&format!(
+            "gp-art 1\n{}\n{}\n",
+            before[0],
+            lines.join("\n")
+        ))
+        .unwrap();
+        assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+        assert_eq!(rules.rooms[0].stands.len(), 2);
+        // A piece with no picture lays nothing and needs a lane.
+        let mut bad = r.clone();
+        bad.pieces[1].lane = None;
+        bad.pieces[1].distance = 0;
+        bad.pieces[1].over_actors = false;
+        bad.pieces[1].over_unplaced = false;
+        assert!(bad.problems().join(" ").contains("takes a `lane`"));
+        let mut bad = r.clone();
+        bad.pieces[1].lay = Some(Lay::Box);
+        assert!(bad.problems().join(" ").contains("lays nothing"));
+    }
+
+    /// GitHub issue 307, item 3: a `placed` room writes the pictures its
+    /// listing places whole on screens of their own after its screens, and
+    /// they are not on its `#+ room` line.
+    #[test]
+    fn a_placed_room_names_its_own_screens_on_its_fact() {
+        let r = crate::room::from_text(YARD).unwrap();
+        let (lines, problems) = made_from_lines(&r, Some(&yard_data()));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            lines,
+            ["placed level-yard.png level-yard-1.png level-yard-2.png"]
+        );
+        let text = crate::data::to_text(&yard_data()).unwrap();
+        assert_eq!(crate::data::from_text(&text).unwrap(), yard_data());
+    }
+
+    /// GitHub issue 307, item 2: a counter's tile with no digit is a text
+    /// line of its own, and its `placed` fact names it.
+    #[test]
+    fn a_counter_s_tile_with_no_digit_builds_its_line() {
+        let r = crate::room::from_text(
+            "format = \"gp-room 2\"\nname = \"text\"\n\n[[part]]\n\n[[part.text]]\n\
+             counter = \"lives\"\nart = \"text/life.png\"\nsize = [16, 16]\nplaced = true\n\n\
+             [[part.text]]\ncounter = \"lives\"\ndigit = 1\nart = \"text/one.png\"\nsize = [8, 8]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            art_chunks(&r).unwrap(),
+            [vec![
+                "pic counter-lives text/life.png 16 16 0 0".to_owned(),
+                "pic counter-lives-1 text/one.png 8 8 0 0".to_owned(),
+            ]]
+        );
+        assert_eq!(made_from_lines(&r, None).0, ["placed counter-lives"]);
+        // A digit with no counter is refused.
+        let mut bad = r.clone();
+        bad.parts[0].lines[0].counter.clear();
+        bad.parts[0].lines[0].digit = Some(2);
         assert!(art_chunks(&bad).is_err());
     }
 }

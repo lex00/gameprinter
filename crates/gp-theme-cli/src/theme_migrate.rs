@@ -21,8 +21,9 @@
 //! `GAME/data/SET.toml`. Each structured line of the actor's blocks
 //! becomes a pose or an entry of one (gp-theme-records' `blocks`; GitHub
 //! issue 305): `pic`, `timed`, `also`, `#+ with`, `#+ when`, `#+
-//! recolor`, the made-from facts `cell`, `fit` and `placed`, the frame
-//! checks and the notes above them. Each line no record says is listed
+//! recolor`, the made-from facts `cell`, `fit` and `placed`, the fit's
+//! facts `kept`, `not placed` and `placed ... with` (GitHub issue 307),
+//! the frame checks and the notes above them. Each line no record says is listed
 //! by its record and why, and written nowhere. The build plan then names
 //! the data layer, and each moved actor's first entry becomes its `poses`
 //! entry. Every block of a room's copied lines is listed as not moved,
