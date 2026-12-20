@@ -137,11 +137,17 @@ pub(crate) fn route(
     let model = crate::progress_measure::model_key(&rb.game);
     let file = kept(paths, game, &model, id, &input);
     let short = &model[..model.len().min(8)];
-    if let Ok(text) = fs::read_to_string(&file) {
+    let kept_runs = || -> Result<Option<Response>> {
+        let Ok(text) = fs::read_to_string(&file) else {
+            return Ok(None);
+        };
         let (frames, list) = runs_of(&text)?;
-        return Ok(Response::json(&json!({
+        Ok(Some(Response::json(&json!({
             "id": id, "model": short, "state": "done", "frames": frames, "runs": list,
-        })));
+        }))))
+    };
+    if let Some(r) = kept_runs()? {
+        return Ok(r);
     }
     // A failure is told once; the next ask scans again.
     if let Some(e) = runs.failed.lock().expect("failed lock").remove(&file) {
@@ -157,6 +163,15 @@ pub(crate) fn route(
         .insert(file.clone())
     {
         return Ok(Response::json(&scanning));
+    }
+    // A scan that ended between the read above and this turn left its
+    // file: answer from it, with no second scan.
+    match kept_runs() {
+        Ok(None) => {}
+        kept => {
+            runs.running.lock().expect("running lock").remove(&file);
+            return kept.map(|r| r.expect("a file's runs"));
+        }
     }
     let asked = Asked {
         game: rb.game.clone(),
