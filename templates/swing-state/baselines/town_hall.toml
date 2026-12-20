@@ -8,7 +8,7 @@ description = "Plays town_hall from its start to its goal; found by gp interp re
 recorded = "search"
 frames = 541
 holds = ["b@1-40", "right@1-40", "a@33-89", "b@150-197", "right@150-197", "a@182-250", "a@263-308", "b@263-308", "right@263-308", "a@315-326", "b@315-326", "right@315-326", "b@395-434", "right@395-434", "a@427-483"]
-digest = "2718bdc333565cd35ac5d0bfbe9caf45b9ee75aece06b19785147799f4ce398a"
+digest = "46705d6dea3ef59d310297806c531427de19dedeab179b06ec59f758d45662c0"
 
 [[expect]]
 frame = 541

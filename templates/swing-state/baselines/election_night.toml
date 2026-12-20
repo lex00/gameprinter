@@ -8,7 +8,7 @@ description = "Plays election_night from its start to its goal; found by gp inte
 recorded = "search"
 frames = 956
 holds = ["a@1-54", "b@1-54", "right@1-54", "a@123-168", "b@123-168", "right@123-168", "a@172-198", "b@172-198", "right@172-198", "right@224-301", "a@256-301", "a@324-335", "right@324-335", "a@367-408", "right@367-408", "a@425-440", "right@425-440", "a@482-535", "left@482-535", "b@537-576", "right@537-576", "a@569-609", "a@615-622", "a@641-667", "b@705-785", "right@705-785", "a@737-785", "a@789-800", "b@789-800", "right@789-800", "a@820-861", "b@820-861", "right@820-861", "a@874-889", "b@874-889", "right@874-889"]
-digest = "9930f6e1b98c02e53414b5a86f6eaa03a2f953e2a540e92797ee78260867068e"
+digest = "9d73be56b7eae6fa48b8c36c464c38ad8693fdd837b6b241ab0e4ac1d5fd5bd1"
 
 [[expect]]
 frame = 956

@@ -8,7 +8,7 @@ description = "Plays hot_desks from its start to its goal; found by gp interp re
 recorded = "search"
 frames = 556
 holds = ["b@1-16", "right@1-16", "a@18-57", "b@18-57", "right@18-57", "a@59-89", "b@59-89", "right@59-89", "a@91-121", "b@91-121", "right@91-121", "a@123-201", "b@123-201", "right@123-201", "a@203-233", "right@203-218", "a@235-293", "b@235-293", "right@235-293", "a@295-346", "b@295-346", "right@295-346", "a@348-383", "b@348-383", "right@348-383", "a@385-420", "b@385-420", "right@385-420", "a@422-492", "b@422-492", "right@422-492", "a@494-525", "b@494-525", "right@494-525"]
-digest = "2a9de359fad00c638b818e3255b3e43d906739113696b854dca6b9443548a78a"
+digest = "fd0681a423dd66f893595108ddef44ccac18fc2a0b94196ebd56f4d9100be08f"
 
 [[expect]]
 frame = 556
