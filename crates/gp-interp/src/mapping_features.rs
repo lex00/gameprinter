@@ -188,6 +188,12 @@ pub const FEATURES: &[Feature] = &[
         &["slots.held", "slots.group.held"],
     ),
     mapping(
+        "mapping.scenes",
+        "",
+        "`[[scenes]]`: where a scene of the model is at a start in the middle of it, by the address its wait goes on from and the frames left",
+        &["scenes"],
+    ),
+    mapping(
         "pending",
         "schema 16",
         "`[[pending]]`: changes to a counter the original holds back, loaded as the model's waiting changes",

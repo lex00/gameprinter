@@ -249,7 +249,63 @@ pub fn keeping_entities<O: Runtime>(
         }
     }
     carry_pending(original, spec, mapping, &mut t)?;
+    for entry in &mapping.scenes {
+        let read = |a: u16| crate::bodies::read_byte(original, a);
+        let why = place_scene(spec, &mut t.world, entry, &read)?;
+        t.notes
+            .push(note(format!("scenes.{}", entry.name), LoadHow::Loaded, why));
+    }
     Ok(t)
+}
+
+/// Puts a scene where the original is in it (the mapping's `[[scenes]]`,
+/// feature `mapping.scenes`): reads the address its wait goes on from and
+/// the frames left, and with a wait step that cites the address enters the
+/// scene's state and sets its step, its wait's count and its calls. Says
+/// what it did.
+pub(crate) fn place_scene(
+    spec: &Spec,
+    w: &mut World,
+    entry: &crate::mapping::SceneAt,
+    read: &dyn Fn(u16) -> Result<u8, String>,
+) -> Result<String, String> {
+    let i = spec
+        .scenes
+        .iter()
+        .position(|s| s.name == entry.name)
+        .ok_or(format!("scenes: the model has no scene {}", entry.name))?;
+    let (machine, state) = spec.scenes[i].when.ok_or(format!(
+        "scenes: {} is callable; map the scene that calls it",
+        entry.name
+    ))?;
+    let number = |addrs: &[u16]| -> Result<u32, String> {
+        let mut v = 0u32;
+        for (k, a) in addrs.iter().enumerate() {
+            v |= u32::from(read(*a)?) << (8 * k);
+        }
+        Ok(v)
+    };
+    let (pc, left) = (number(&entry.place)?, number(&entry.wait)?);
+    let Some(run) = gp_sim::scenes::place(spec, i, pc, left) else {
+        return Ok(format!(
+            "no wait of the scene cites ${pc:04X}: left as it was"
+        ));
+    };
+    if w.scenes.len() != spec.scenes.len() {
+        w.scenes
+            .resize(spec.scenes.len(), gp_sim::scenes::SceneRun::default());
+    }
+    if let Some(m) = w.machines.get_mut(machine) {
+        m.state = state;
+    }
+    let why = format!(
+        "at step {} with {} frames held, inside {} calls (${pc:04X}, {left} left)",
+        run.step,
+        run.wait,
+        run.calls.len()
+    );
+    w.scenes[i] = run;
+    Ok(why)
 }
 
 /// Loads the changes the original holds back (the mapping's `pending`) as

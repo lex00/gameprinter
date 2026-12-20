@@ -372,12 +372,19 @@ pub(super) fn compile(
             };
             steps.push(Step { when, does });
         }
+        let pcs = s
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(i, st)| address(&format!("{at}.steps[{i}].pc"), &st.pc))
+            .collect::<Result<_, _>>()?;
         out.push(Scene {
             name: name.clone(),
             when,
             then,
             actors,
             steps,
+            pcs,
         });
     }
     Ok(out)
@@ -1463,5 +1470,99 @@ set = {{ counter = \"k\", from = {{ value = 1 }} }}
         // `mid` keeps the time counted in `demo`, so the counter goes on
         // through the change; `over` starts it again.
         assert_eq!(seen, vec![1, 2, 3, 0, 1, 2]);
+    }
+
+    /// A scene that waits 5 frames at $C452, then calls one that waits 2
+    /// at $C480.
+    fn waits() -> gp_sim::Spec {
+        game(
+            "",
+            &format!(
+                "{HEAD}
+[[scenes.demo.steps]]
+pc = \"$C400\"
+set = {{ counter = \"c\", from = {{ value = 1 }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C452\"
+wait = {{ frames = {{ value = 5 }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C460\"
+call = {{ scene = \"sub\" }}
+
+[[scenes.demo.steps]]
+pc = \"$C470\"
+set = {{ counter = \"c\", from = {{ value = 2 }} }}
+{SUB}"
+            ),
+        )
+    }
+
+    /// The made-up original's RAM: the wait's return address at $40 and
+    /// $41, its frames left at $42.
+    fn ram(place: u16, left: u8) -> impl Fn(u16) -> Result<u8, String> {
+        move |a| match a {
+            0x40 => Ok(place as u8),
+            0x41 => Ok((place >> 8) as u8),
+            0x42 => Ok(left),
+            _ => Err(format!("no RAM at {a:#x}")),
+        }
+    }
+
+    fn entry() -> crate::mapping::SceneAt {
+        crate::mapping::SceneAt {
+            name: "demo".into(),
+            place: vec![0x40, 0x41],
+            wait: vec![0x42],
+            note: None,
+        }
+    }
+
+    #[test]
+    fn a_start_mid_scene_loads_its_step() {
+        let spec = waits();
+        let demo = spec.scenes.iter().position(|s| s.name == "demo").unwrap();
+        let mut w = World::power_on(&spec);
+        // The machine is elsewhere: the entry puts it in the scene's state.
+        w.machines[0].state = 1;
+        let how = crate::translate::place_scene(&spec, &mut w, &entry(), &ram(0xC452, 2)).unwrap();
+        assert!(how.contains("step 1"), "{how}");
+        assert_eq!(w.machines[0].state, 0);
+        assert_eq!((w.scenes[demo].step, w.scenes[demo].wait), (1, 3));
+        // Two frames of the wait are left: the write after the call's
+        // scene comes as it would have.
+        let mut cs = Vec::new();
+        for _ in 0..8 {
+            step(&spec, &mut w, 0);
+            cs.push(counter(&spec, &w, "c"));
+        }
+        assert_eq!(cs, vec![0, 0, 0, 0, 0, 0, 2, 2]);
+        // An address no wait cites leaves the scene as it was.
+        let mut w = World::power_on(&spec);
+        let how = crate::translate::place_scene(&spec, &mut w, &entry(), &ram(0xD000, 0)).unwrap();
+        assert!(how.contains("no wait"), "{how}");
+        assert_eq!(w.scenes[demo].phase, 0);
+    }
+
+    #[test]
+    fn a_start_mid_call_loads_its_stack() {
+        let spec = waits();
+        let demo = spec.scenes.iter().position(|s| s.name == "demo").unwrap();
+        let sub = spec.scenes.iter().position(|s| s.name == "sub").unwrap();
+        let mut w = World::power_on(&spec);
+        crate::translate::place_scene(&spec, &mut w, &entry(), &ram(0xC480, 1)).unwrap();
+        assert_eq!(w.scenes[demo].calls, vec![(sub as u32, 3)]);
+        assert_eq!((w.scenes[demo].step, w.scenes[demo].wait), (0, 1));
+        let mut cs = Vec::new();
+        for _ in 0..4 {
+            step(&spec, &mut w, 0);
+            cs.push(counter(&spec, &w, "c"));
+        }
+        // A frame of the callee's wait left, its end, its write, and the
+        // caller goes on with its own.
+        assert_eq!(cs, vec![0, 0, 2, 2]);
+        let pigeon = kind_named(&spec, "pigeon", 0);
+        assert_eq!(w.bodies[alive(&w, pigeon)[0]].x.floor(), 77);
     }
 }

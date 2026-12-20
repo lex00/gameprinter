@@ -37,6 +37,9 @@ pub struct Scene {
     pub then: Option<EventKind>,
     pub actors: Vec<Actor>,
     pub steps: Vec<Step>,
+    /// The address each step cites (its `pc`), for a start in the middle
+    /// ([`place`]).
+    pub pcs: Vec<u32>,
 }
 
 /// A body, or bodies, a scene drives.
@@ -712,6 +715,58 @@ fn test(w: &World, s: &Scene, t: &Test) -> bool {
         Cmp::Equals => a == b,
         Cmp::NotEquals => a != b,
     }
+}
+
+/// Where scene `root` is when the original is at the wait whose
+/// instruction is at `pc` with `left` frames of it to go (feature
+/// `mapping.scenes`): the wait step of that address in the scene, or in
+/// the first scene it calls that has one, with the calls that lead there.
+/// A wait of a fixed length has held its frames less `left`. None when no
+/// wait cites the address.
+pub fn place(spec: &Spec, root: usize, pc: u32, left: u32) -> Option<SceneRun> {
+    fn find(spec: &Spec, at: usize, pc: u32, depth: u32) -> Option<(Vec<(u32, u32)>, u32)> {
+        let s = spec.scenes.get(at)?;
+        let here = s
+            .steps
+            .iter()
+            .enumerate()
+            .position(|(j, st)| matches!(st.does, Does::Wait(_)) && s.pcs.get(j) == Some(&pc));
+        if let Some(j) = here {
+            return Some((Vec::new(), j as u32));
+        }
+        if depth == 0 {
+            return None;
+        }
+        for (j, st) in s.steps.iter().enumerate() {
+            let Does::Call(call) = &st.does else { continue };
+            let targets: Vec<usize> = match call {
+                Call::Scene(t) => vec![*t],
+                Call::By(_, cases) => cases.iter().map(|c| c.1).collect(),
+            };
+            for t in targets {
+                if let Some((mut calls, step)) = find(spec, t, pc, depth - 1) {
+                    calls.insert(0, (t as u32, j as u32 + 1));
+                    return Some((calls, step));
+                }
+            }
+        }
+        None
+    }
+    let (calls, step) = find(spec, root, pc, 8)?;
+    let at = calls.last().map_or(root, |c| c.0 as usize);
+    let wait = match &spec.scenes[at].steps[step as usize].does {
+        Does::Wait(Wait {
+            frames: Some(Value::Const(n)),
+            ..
+        }) => u32::try_from((*n).max(0)).unwrap_or(0).saturating_sub(left),
+        _ => 0,
+    };
+    Some(SceneRun {
+        phase: 1,
+        step,
+        wait,
+        calls,
+    })
 }
 
 /// Plays scene `i` alone from `w`, for `gp scene check`: the scene's

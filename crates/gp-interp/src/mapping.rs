@@ -121,6 +121,10 @@ pub struct Mapping {
     /// loads as the model's own waiting changes (`after`).
     #[serde(default)]
     pub pending: Vec<Pending>,
+    /// Feature `mapping.scenes`: where each scene is at a start in the
+    /// middle of it.
+    #[serde(default)]
+    pub scenes: Vec<SceneAt>,
     /// Schema 19's cannon table, gone in schema 20: a game's cannons are a
     /// slot group of launchers (platformer 0.4.28), so a mapping with one
     /// is refused.
@@ -281,6 +285,28 @@ impl Ignore {
 /// the counter on the frame it reads its timer as `at`, so a timer above
 /// that is a change still to come. One platformer's floatey numbers hold
 /// an award this way.
+/// Where a scene of the model is in the original's RAM (feature
+/// `mapping.scenes`), for a start in the middle of it. A game that waits
+/// by returning to its main loop keeps the address the wait goes on from
+/// and the frames left; the address is matched to the `pc` of a wait step
+/// of the scene, or of a scene it calls. A start with a match enters the
+/// scene's `while` state and sets its step, its wait's count and its
+/// calls. One with none leaves the scene as the base world has it.
+#[derive(Debug, Clone, PartialEq, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SceneAt {
+    /// The scene, a name of the model's `scenes` with a `while`.
+    pub name: String,
+    /// The RAM bytes that hold the address, the low byte first: 1 or 2.
+    pub place: Vec<u16>,
+    /// The RAM bytes that hold the wait's frames left, the low byte
+    /// first. Without it, none are left.
+    #[serde(default)]
+    pub wait: Vec<u16>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Pending {
@@ -1221,6 +1247,14 @@ impl Mapping {
                         return Err(format!("slots: {} is in two groups", k.entity));
                     }
                 }
+            }
+        }
+        for sc in &m.scenes {
+            if sc.place.is_empty() || sc.place.len() > 2 || sc.wait.len() > 4 {
+                return Err(format!(
+                    "scenes {}: `place` is 1 or 2 bytes and `wait` at most 4",
+                    sc.name
+                ));
             }
         }
         for p in &m.pending {
