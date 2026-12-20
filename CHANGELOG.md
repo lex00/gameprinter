@@ -2,6 +2,14 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.31
+
+Scenes and board sprites read more of the game.
+
+Scenes. `while_counters` runs a scene while its tests on counters hold: it starts when they come to hold, keeps its place between frames and stops when one fails. A value takes `div` and `rem`, and a divisor of 0 gives 0. A hook reads where a model scene is with `cx.scene(NAME)`.
+
+Board sprites. A value read from a body can be read from a counter (`counter`) or from the first live body of another entity (`entity`): in a `when`, a frame, `row_from`, and a sprite's picture and flags. A `when` byte test takes `clear`. A clip's `first_from` and `count_from` start and run it from a byte. An extra's picture, flags, offsets and repeat count take the same values. A board's clips, extras, pools and groups are now checked in a model with no `[present]` table too.
+
 ## gp 0.1.30
 
 A model in parts. A game's folder holds `model.toml` and, optionally, part files `model/NAME.toml`, read as one model. `gp model fmt` keeps a model's layout: with a `model/` folder it writes each level's board to `model/board-LEVEL.toml`, the scenes to `model/scenes.toml` and the evidence to `model/evidence.toml`. `gp model split` makes the folder and `gp model join` goes back. A key given in two files is refused with both named.
