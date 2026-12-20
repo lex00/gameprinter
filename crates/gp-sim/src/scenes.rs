@@ -3,7 +3,9 @@
 //! is a list of steps and it plays while its game machine is in its
 //! state, or while tests on counters hold (feature
 //! `scene.while_counters`), or both; a scene with neither is callable, run
-//! by another scene's `call`, a rule's `run:` action or a hook.
+//! by another scene's `call`, a rule's `run:` action or a hook. A scene on
+//! counters alone may be run that way too: the run plays from its first
+//! step and leaves the place it keeps as it was.
 //!
 //! - Start: on the first frame the system runs with the machine in the
 //!   scene's state and every counter test holding, its own actors appear
@@ -20,6 +22,8 @@
 //! - End: after the last step the scene fires its `then` event, once. Its
 //!   own actors stay while the state holds, and go when it is left. A
 //!   scene that stops before its end starts again from its first step.
+//! - A hook may take a scene's step for the frame in its own turn
+//!   ([`step_now`]); the system then passes the scene over that frame.
 //!
 //! A spec with no scenes runs nothing here, and its world keeps an empty
 //! list of scene runs.
@@ -46,6 +50,17 @@ pub struct Scene {
     /// The address each step cites (its `pc`), for a start in the middle
     /// ([`place`]).
     pub pcs: Vec<u32>,
+    /// Feature `scene.enter`: where a start with no resume address enters
+    /// the scene ([`entered`]), in order.
+    pub enter: Vec<Enter>,
+}
+
+/// One way into a scene at a start: when every test holds, the scene is at
+/// step `step` with its wait not yet counted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Enter {
+    pub when: Vec<Test>,
+    pub step: usize,
 }
 
 impl Scene {
@@ -398,7 +413,8 @@ impl Spec {
     }
 }
 
-/// The `scenes` system: each scene starts, steps or ends.
+/// The `scenes` system: each scene starts, steps or ends, unless a hook
+/// stepped it already this frame ([`step_now`]).
 pub fn scenes(spec: &Spec, w: &mut World, f: &mut Frame) {
     if spec.scenes.is_empty() {
         return;
@@ -407,47 +423,63 @@ pub fn scenes(spec: &Spec, w: &mut World, f: &mut Frame) {
         w.scenes.resize(spec.scenes.len(), SceneRun::default());
     }
     for i in 0..spec.scenes.len() {
-        let s = &spec.scenes[i];
-        if s.callable() {
-            continue;
-        }
-        let holds = s.when.is_none_or(|(machine, state)| {
-            w.machines.get(machine).is_some_and(|m| m.state == state)
-        }) && s.counters.iter().all(|t| test(w, s, t));
-        if !holds {
-            if w.scenes[i].phase != 0 {
-                for a in &s.actors {
-                    if let Actor::Own { kind, .. } = a {
-                        for b in w.bodies.iter_mut().filter(|b| b.kind == *kind) {
-                            b.alive = false;
-                        }
+        step_now(spec, w, f, i);
+    }
+}
+
+/// Scene `i` takes this frame's step, as the `scenes` system takes it: its
+/// state and tests are read, and it starts, goes on from its place or
+/// stops. A scene steps once a frame: a second call in the same frame, by
+/// the system or a hook, does nothing. A callable scene keeps no place and
+/// isn't stepped.
+pub fn step_now(spec: &Spec, w: &mut World, f: &mut Frame, i: usize) {
+    let Some(s) = spec.scenes.get(i) else {
+        return;
+    };
+    if s.callable() || f.scenes_stepped.contains(&i) {
+        return;
+    }
+    f.scenes_stepped.push(i);
+    if w.scenes.len() != spec.scenes.len() {
+        w.scenes.resize(spec.scenes.len(), SceneRun::default());
+    }
+    let holds = s
+        .when
+        .is_none_or(|(machine, state)| w.machines.get(machine).is_some_and(|m| m.state == state))
+        && s.counters.iter().all(|t| test(w, s, t));
+    if !holds {
+        if w.scenes[i].phase != 0 {
+            for a in &s.actors {
+                if let Actor::Own { kind, .. } = a {
+                    for b in w.bodies.iter_mut().filter(|b| b.kind == *kind) {
+                        b.alive = false;
                     }
                 }
-                w.scenes[i] = SceneRun::default();
             }
-            continue;
+            w.scenes[i] = SceneRun::default();
         }
-        if w.scenes[i].phase == 0 {
-            w.scenes[i] = SceneRun {
-                phase: 1,
-                ..SceneRun::default()
-            };
+        return;
+    }
+    if w.scenes[i].phase == 0 {
+        w.scenes[i] = SceneRun {
+            phase: 1,
+            ..SceneRun::default()
+        };
+    }
+    cast(spec, w, f, s);
+    if w.scenes[i].phase == 1 {
+        let mut run = std::mem::take(&mut w.scenes[i]);
+        let ended = play(spec, w, f, i, &mut run, false);
+        if ended {
+            run.phase = 2;
         }
-        cast(spec, w, f, s);
-        if w.scenes[i].phase == 1 {
-            let mut run = std::mem::take(&mut w.scenes[i]);
-            let ended = play(spec, w, f, i, &mut run, false);
-            if ended {
-                run.phase = 2;
-            }
-            // A step's event may have started a level or left the state;
-            // the run is kept either way, and the next frame sorts it out.
-            if w.scenes.len() == spec.scenes.len() {
-                w.scenes[i] = run;
-            }
-            if ended && let Some(e) = s.then {
-                crate::systems::emit(spec, w, f, e, None);
-            }
+        // A step's event may have started a level or left the state; the
+        // run is kept either way, and the next frame sorts it out.
+        if w.scenes.len() == spec.scenes.len() {
+            w.scenes[i] = run;
+        }
+        if ended && let Some(e) = s.then {
+            crate::systems::emit(spec, w, f, e, None);
         }
     }
 }
@@ -494,8 +526,9 @@ fn push(spec: &Spec, w: &mut World, f: &mut Frame, kind: usize) -> usize {
     w.bodies.len() - 1
 }
 
-/// Runs a callable scene at once, for a rule's `run:` action and a hook:
-/// its steps up to its end or its first wait that holds.
+/// Runs a scene at once, for a rule's `run:` action and a hook: its steps
+/// from the first up to its end or its first wait that holds. It keeps no
+/// place: a scene on counters, which keeps one, keeps it as it was.
 pub fn run_now(spec: &Spec, w: &mut World, f: &mut Frame, scene: usize) {
     let Some(s) = spec.scenes.get(scene) else {
         return;
@@ -833,6 +866,24 @@ pub fn place(spec: &Spec, root: usize, pc: u32, left: u32) -> Option<SceneRun> {
         step,
         wait,
         calls,
+    })
+}
+
+/// Where scene `root` is entered at a start with no resume address
+/// (feature `scene.enter`): at the step of the first of its `enter` ways
+/// whose tests all hold, its wait not yet counted and inside no call. None
+/// when no way holds.
+pub fn entered(spec: &Spec, w: &World, root: usize) -> Option<SceneRun> {
+    let s = spec.scenes.get(root)?;
+    let e = s
+        .enter
+        .iter()
+        .find(|e| e.when.iter().all(|t| test(w, s, t)))?;
+    Some(SceneRun {
+        phase: 1,
+        step: e.step as u32,
+        wait: 0,
+        calls: Vec::new(),
     })
 }
 

@@ -93,6 +93,10 @@ pub struct Frame {
     pub start_states: Vec<usize>,
     /// Core `cost.frame_pad`: controller 1's bits as pressed this frame.
     pub pad: u8,
+    /// The scenes stepped this frame, by index: by the `scenes` system or
+    /// by a hook's [`crate::ExtCx::step_scene`]. A scene steps once a
+    /// frame, whichever comes first.
+    pub scenes_stepped: Vec<usize>,
 }
 
 /// Runs one frame with these controller bits held, and returns its events.
@@ -293,6 +297,7 @@ pub fn begin_frame_pads(spec: &Spec, w: &mut World, pads: [u8; 2]) -> Frame {
         start_counters,
         start_states,
         pad: pads[0],
+        scenes_stepped: Vec::new(),
     };
     if !f.frozen {
         release_held_cells(spec, w);
@@ -3410,6 +3415,7 @@ fn run_hook(spec: &Spec, w: &mut World, f: &mut Frame, i: usize, exts: &Exts, ph
                 }
             }
             Request::RunScene(scene) => crate::scenes::run_now(spec, w, f, scene),
+            Request::StepScene(scene) => crate::scenes::step_now(spec, w, f, scene),
             Request::Spawn {
                 kind,
                 x,

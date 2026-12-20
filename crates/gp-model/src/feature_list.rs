@@ -517,8 +517,14 @@ pub const FEATURES: &[Feature] = &[
     core(
         "scene.call",
         "",
-        "A callable scene (one with no `while` or `while_counters`), run by a step's `call`, a rule's `run:<scene>` action or a hook",
+        "A scene run at once by a step's `call`, a rule's `run:<scene>` action or a hook: a callable scene (one with no `while` or `while_counters`), or one on counters alone whose actors are bound, which keeps its place as it was",
         &["scenes.*.steps.call", "**.states.*.transition.do=run:*"],
+    ),
+    core(
+        "scene.enter",
+        "",
+        "Where a start enters a scene that keeps its place (`enter`): each way a test on counters and the label of the step it starts at, read when a state loads through a mapping's `[[scenes]]` with no `place`",
+        &["scenes.*.enter"],
     ),
     core(
         "action.set_all",

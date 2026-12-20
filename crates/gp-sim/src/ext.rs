@@ -151,8 +151,12 @@ pub type Exts = BTreeMap<String, Box<dyn Ext>>;
 /// What a hook asks for, applied in order when it returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
-    /// Run a callable scene at once, by index (feature `scene.call`).
+    /// Run a scene at once from its first step, by index (feature
+    /// `scene.call`). A scene that keeps its place keeps it.
     RunScene(usize),
+    /// Step a scene that keeps its place now, by index, as the `scenes`
+    /// system would ([`ExtCx::step_scene`]).
+    StepScene(usize),
     /// Fire an event, handled as the components' events are.
     Fire(EventKind, Option<usize>),
     /// Add an entity of this kind at this position.
@@ -496,10 +500,12 @@ impl ExtCx<'_> {
         ))
     }
 
-    /// Asks for the model's callable scene of this name to run at once,
-    /// in its turn among this hook's requests (feature `scene.call`): its
-    /// steps up to its end or its first wait that holds. Returns false
-    /// when the model has no scene of that name.
+    /// Asks for the model's scene of this name to run at once, in its turn
+    /// among this hook's requests (feature `scene.call`): its steps from
+    /// the first up to its end or its first wait that holds. A scene that
+    /// keeps its place (`while_counters`) keeps it: this run neither
+    /// starts it, moves it nor stops it. Returns false when the model has
+    /// no scene of that name.
     pub fn run_scene(&mut self, name: &str) -> bool {
         match self.spec.scenes.iter().position(|s| s.name == name) {
             Some(i) => {
@@ -507,6 +513,25 @@ impl ExtCx<'_> {
                 true
             }
             None => false,
+        }
+    }
+
+    /// Asks for the model's scene of this name to take this frame's step
+    /// now, in its turn among this hook's requests, as the `scenes` system
+    /// would take it: its tests are read, and it starts, goes on from its
+    /// place or stops. Its place is kept from frame to frame as ever. The
+    /// `scenes` system then passes it over this frame, and a hook that asks
+    /// after the system has stepped it this frame changes nothing. For a
+    /// hook that runs before `scenes` and needs the scene's writes this
+    /// same frame. Returns false when the model has no scene of that name
+    /// or the scene keeps no place (it is callable).
+    pub fn step_scene(&mut self, name: &str) -> bool {
+        match self.spec.scenes.iter().position(|s| s.name == name) {
+            Some(i) if !self.spec.scenes[i].callable() => {
+                self.requests.push(Request::StepScene(i));
+                true
+            }
+            _ => false,
         }
     }
 

@@ -359,12 +359,14 @@ wait = [0x42]
 
 | Key | Meaning |
 |---|---|
-| `name` | Required: a scene of the model with a `while` |
-| `place` | Required: the 1 or 2 RAM bytes, low first, that hold the address the routine goes on from after its wait |
-| `wait` | The RAM bytes, low first, that hold the wait's frames left. Without it none are left |
+| `name` | Required: a scene of the model that keeps its place, one with `while` or `while_counters` |
+| `place` | The 1 or 2 RAM bytes, low first, that hold the address the routine goes on from after its wait. Without it the scene's `enter` places it |
+| `wait` | The RAM bytes, low first, that hold the wait's frames left. Without it none are left. Only with `place` |
 | `note` | Why |
 
 The address is matched to the `pc` of a wait step of the scene, or of a scene it calls. A start with a match enters the scene's `while` state and sets the step, the wait's count (its frames less those left) and the calls that lead there. A start with no match leaves the scene as the base world has it, and the load notes say which.
+
+A game that keeps no resume address leaves `place` out. The model's scene then says where a start enters it by its counters (`enter`, feature `scene.enter`, [scripted scenes](../scripted-scenes.md), "Entering a scene at a start"). The ways are read once the counters are loaded, and the first that holds sets the step. A scene with no `enter` needs `place`.
 
 ## The level grid
 

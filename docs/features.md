@@ -6,7 +6,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 
 ## Core
 
-189 features.
+190 features.
 
 | Feature | Since | What | Paths |
 |---|---|---|---|
@@ -73,7 +73,8 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `scene.actors` |  | A scene's actor bound to a body the level has (`bind`), an actor of several bodies (`count`, `index`, `all`), and steps that make a body (`make`) and take bodies away (`clear`) | `scenes.*.actors.*.bind`, `scenes.*.actors.*.count`, `scenes.*.actors.*.lazy`, `scenes.*.steps.make`, `scenes.*.steps.clear`, `scenes.**.index`, `scenes.**.all` |
 | `scene.while_counters` |  | A scene that plays while tests on counters all hold (`while_counters`): it starts when they come to hold, keeps its place, and stops when one fails | `scenes.*.while_counters` |
 | `scene.divide` |  | A scene's value divided by another (`div`, the whole quotient) or its remainder (`rem`); a divisor of 0 gives 0 | `scenes.**.div`, `scenes.**.rem` |
-| `scene.call` |  | A callable scene (one with no `while` or `while_counters`), run by a step's `call`, a rule's `run:<scene>` action or a hook | `scenes.*.steps.call`, `**.states.*.transition.do=run:*` |
+| `scene.call` |  | A scene run at once by a step's `call`, a rule's `run:<scene>` action or a hook: a callable scene (one with no `while` or `while_counters`), or one on counters alone whose actors are bound, which keeps its place as it was | `scenes.*.steps.call`, `**.states.*.transition.do=run:*` |
+| `scene.enter` |  | Where a start enters a scene that keeps its place (`enter`): each way a test on counters and the label of the step it starts at, read when a state loads through a mapping's `[[scenes]]` with no `place` | `scenes.*.enter` |
 | `action.set_all` |  | The action `set-all:<entity>:<field>:<value>`, which puts a field of every active body of an entity at a value | `**.states.*.transition.do=set-all:*` |
 | `action.copy` |  | The action `copy:<to>:<from>`, which puts a counter at another's value | `**.states.*.transition.do=copy:*` |
 | `action.gone_next` |  | The action `gone-next:<entity>`, which leaves every active body of an entity out of the next frame's picture | `**.states.*.transition.do=gone-next:*` |

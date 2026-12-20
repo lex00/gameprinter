@@ -297,12 +297,18 @@ impl Ignore {
 /// of the scene, or of a scene it calls. A start with a match enters the
 /// scene's `while` state and sets its step, its wait's count and its
 /// calls. One with none leaves the scene as the base world has it.
+///
+/// A game that keeps no resume address leaves `place` out: the model's
+/// scene says where a start enters it by its counters (feature
+/// `scene.enter`), read once the counters are loaded.
 #[derive(Debug, Clone, PartialEq, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SceneAt {
-    /// The scene, a name of the model's `scenes` with a `while`.
+    /// The scene, a name of the model's `scenes` that keeps its place.
     pub name: String,
     /// The RAM bytes that hold the address, the low byte first: 1 or 2.
+    /// None: the scene's `enter` ways place it.
+    #[serde(default)]
     pub place: Vec<u16>,
     /// The RAM bytes that hold the wait's frames left, the low byte
     /// first. Without it, none are left.
@@ -1257,9 +1263,15 @@ impl Mapping {
             }
         }
         for sc in &m.scenes {
-            if sc.place.is_empty() || sc.place.len() > 2 || sc.wait.len() > 4 {
+            if sc.place.len() > 2 || sc.wait.len() > 4 {
                 return Err(format!(
                     "scenes {}: `place` is 1 or 2 bytes and `wait` at most 4",
+                    sc.name
+                ));
+            }
+            if sc.place.is_empty() && !sc.wait.is_empty() {
+                return Err(format!(
+                    "scenes {}: `wait` is the frames left at the `place` address; with no `place` the scene's `enter` places it",
                     sc.name
                 ));
             }

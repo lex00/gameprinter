@@ -36,6 +36,13 @@ pub struct Scene {
     /// `while` too, the state must hold as well.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub while_counters: Vec<Test>,
+    /// Feature `scene.enter`: where a start enters a scene that keeps its
+    /// place, for a game that keeps no resume address. Read in order when a
+    /// state is loaded through a mapping's `[[scenes]]` entry with no
+    /// `place`: the first way whose tests all hold puts the scene at its
+    /// step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enter: Vec<Enter>,
     /// The model event fired after the last step, as the original's
     /// routine sets the next game state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,6 +66,28 @@ impl Scene {
     pub fn callable(&self) -> bool {
         self.while_state.is_none() && self.while_counters.is_empty()
     }
+
+    /// Whether a `call` step or a rule's `run:` action may run the scene
+    /// at once: it has no `while` and every actor of it is bound. A scene
+    /// on counters run this way plays from its first step and leaves the
+    /// place it keeps as it was.
+    #[must_use]
+    pub fn runnable(&self) -> bool {
+        self.while_state.is_none() && self.actors.values().all(|a| a.bind.is_some())
+    }
+}
+
+/// One way into a scene at a start (`enter`): when every test on counters
+/// holds, the scene is at the step labelled `at`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Enter {
+    /// Tests on counters, as `while_counters` takes them. None: the way
+    /// always holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<Test>,
+    /// The label of the step the scene is at.
+    pub at: String,
 }
 
 /// A body a scene drives.
@@ -428,7 +457,11 @@ fn values(s: &Scene) -> Vec<&Value> {
         }
     }
     let mut out = Vec::new();
-    for t in &s.while_counters {
+    for t in s
+        .while_counters
+        .iter()
+        .chain(s.enter.iter().flat_map(|e| &e.when))
+    {
         of_test(t, &mut out);
     }
     for a in s.actors.values() {
@@ -579,29 +612,31 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
         }
         for (i, t) in s.while_counters.iter().enumerate() {
             let tat = format!("{at}.while_counters[{i}]");
-            if t.counter.is_none() || t.actor.is_some() || t.field.is_some() {
-                add(
-                    tat.clone(),
-                    "a `while_counters` test reads a `counter`, not an actor's field".into(),
-                );
-                continue;
+            check_counter_test(model, s, t, &tat, "a `while_counters`", &mut add);
+        }
+        if !s.enter.is_empty() && s.callable() {
+            add(
+                format!("{at}.enter"),
+                "a callable scene keeps no place to enter: give it `while` or `while_counters`"
+                    .into(),
+            );
+        }
+        for (i, e) in s.enter.iter().enumerate() {
+            let eat = format!("{at}.enter[{i}]");
+            for (j, t) in e.when.iter().enumerate() {
+                let tat = format!("{eat}.when[{j}]");
+                check_counter_test(model, s, t, &tat, "an `enter`", &mut add);
             }
-            let mut inner = Vec::new();
-            for v in [&t.index, &t.at_least, &t.below, &t.equals, &t.not_equals]
-                .into_iter()
-                .flatten()
+            if !s
+                .steps
+                .iter()
+                .any(|st| st.label.as_deref() == Some(e.at.as_str()))
             {
-                v.walk(&mut inner);
-            }
-            if inner.iter().any(|v| v.actor.is_some()) {
                 add(
-                    tat.clone(),
-                    "a `while_counters` test reads counters and numbers, not an actor's field"
-                        .into(),
+                    format!("{eat}.at"),
+                    format!("the scene has no step labelled `{}`", e.at),
                 );
-                continue;
             }
-            check_test(model, s, t, &tat, &mut add);
         }
         if let Some(t) = &s.then
             && !model.model.events.iter().any(|e| e == t)
@@ -788,16 +823,10 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
             }
             if let Some(c) = &step.call {
                 let cat = format!("{sat}.call");
-                let callable = |n: &str| model.scenes.get(n).is_some_and(Scene::callable);
                 match (&c.scene, &c.by) {
                     (Some(n), None) if c.cases.is_empty() => {
-                        if !callable(n) {
-                            add(
-                                format!("{cat}.scene"),
-                                format!(
-                                    "`{n}` isn't a callable scene (one with no `while` or `while_counters`)"
-                                ),
-                            );
+                        if let Some(why) = not_runnable(model, n) {
+                            add(format!("{cat}.scene"), why);
                         }
                     }
                     (None, Some(v)) if !c.cases.is_empty() => {
@@ -809,13 +838,8 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
                                     format!("`{k}` isn't an address or a number"),
                                 );
                             }
-                            if !callable(n) {
-                                add(
-                                    format!("{cat}.cases"),
-                                    format!(
-                                        "`{n}` isn't a callable scene (one with no `while` or `while_counters`)"
-                                    ),
-                                );
+                            if let Some(why) = not_runnable(model, n) {
+                                add(format!("{cat}.cases"), why);
                             }
                         }
                     }
@@ -825,6 +849,57 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// Why a `call` step or a `run:` action can't run the scene named, or
+/// None when it can ([`Scene::runnable`]).
+#[must_use]
+pub fn not_runnable(model: &Model, name: &str) -> Option<String> {
+    match model.scenes.get(name) {
+        None => Some(format!("there's no scene `{name}`")),
+        // A callable scene's own actors are refused where they are.
+        Some(s) if s.callable() => None,
+        Some(s) if s.while_state.is_some() => Some(format!(
+            "`{name}` plays in a rule state (`while`): only a scene with no `while` is run at once"
+        )),
+        Some(s) if !s.runnable() => Some(format!(
+            "`{name}` has actors of its own: a scene run at once has bound actors only (`bind`)"
+        )),
+        Some(_) => None,
+    }
+}
+
+/// A test on counters alone, as `while_counters` and `enter` take one.
+fn check_counter_test(
+    model: &Model,
+    s: &Scene,
+    t: &Test,
+    at: &str,
+    whose: &str,
+    add: &mut impl FnMut(String, String),
+) {
+    if t.counter.is_none() || t.actor.is_some() || t.field.is_some() {
+        add(
+            at.to_owned(),
+            format!("{whose} test reads a `counter`, not an actor's field"),
+        );
+        return;
+    }
+    let mut inner = Vec::new();
+    for v in [&t.index, &t.at_least, &t.below, &t.equals, &t.not_equals]
+        .into_iter()
+        .flatten()
+    {
+        v.walk(&mut inner);
+    }
+    if inner.iter().any(|v| v.actor.is_some()) {
+        add(
+            at.to_owned(),
+            format!("{whose} test reads counters and numbers, not an actor's field"),
+        );
+        return;
+    }
+    check_test(model, s, t, at, add);
 }
 
 fn check_where(
@@ -1195,5 +1270,41 @@ refs = [{ at = "title.003" }]
                     && why == "no counter `lives`"),
             "{problems:?}"
         );
+    }
+
+    #[test]
+    fn an_enter_parses_writes_back_and_names_its_feature() {
+        let text = DEMO
+            .replace(
+                "while = \"game.playing\"",
+                "while_counters = [{ counter = \"deaths\", below = { value = 9 } }]\nenter = [{ when = [{ counter = \"deaths\", equals = { value = 2 } }], at = \"hold\" }, { at = \"walk\" }]",
+            )
+            .replace("pc = \"$C42A\"", "pc = \"$C42A\"\nlabel = \"walk\"")
+            .replace("pc = \"$C452\"", "pc = \"$C452\"\nlabel = \"hold\"");
+        let m = Model::parse(&with_scene(&text)).unwrap();
+        let s = &m.scenes["demo"];
+        assert_eq!(s.enter.len(), 2);
+        assert_eq!(s.enter[1].at, "walk");
+        assert!(s.enter[1].when.is_empty());
+        let again = Model::parse(&m.to_toml()).unwrap();
+        assert_eq!(again, m);
+        assert_eq!(again.to_toml(), m.to_toml());
+        let problems: Vec<_> = crate::validate::validate(&m)
+            .into_iter()
+            .filter(|p| p.path.starts_with("scenes"))
+            .collect();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(m.features_used().contains("scene.enter"));
+        assert!(
+            !Model::parse(&with_scene(DEMO))
+                .unwrap()
+                .features_used()
+                .contains("scene.enter")
+        );
+        // A scene with no `while` and only bound actors is run at once; one
+        // with an actor of its own isn't.
+        assert!(!s.runnable());
+        assert!(super::not_runnable(&m, "demo").is_some_and(|w| w.contains("actors of its own")));
+        assert!(super::not_runnable(&m, "ghost").is_some());
     }
 }

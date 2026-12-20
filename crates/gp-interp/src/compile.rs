@@ -132,8 +132,8 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
         model
             .scenes
             .iter()
-            .position(|(k, sc)| k == name && sc.callable())
-            .ok_or(format!("{at}: there's no callable scene `{name}`"))
+            .position(|(k, sc)| k == name && sc.runnable())
+            .ok_or(format!("{at}: there's no scene `{name}` to run at once"))
     };
 
     let counter_names: Vec<&String> = model.counters.keys().collect();

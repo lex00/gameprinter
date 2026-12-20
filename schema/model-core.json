@@ -2901,6 +2901,27 @@
         "y"
       ]
     },
+    "Enter2": {
+      "description": "One way into a scene at a start (`enter`): when every test on counters\nholds, the scene is at the step labelled `at`.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "The label of the step the scene is at.",
+          "type": "string"
+        },
+        "when": {
+          "description": "Tests on counters, as `while_counters` takes them. None: the way\nalways holds.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Test"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "at"
+      ]
+    },
     "Entity": {
       "description": "Core entity fields. Other keys are components of the genre extensions the model declares, each checked against its extension's schema.",
       "type": "object",
@@ -4595,6 +4616,13 @@
             "string",
             "null"
           ]
+        },
+        "enter": {
+          "description": "Feature `scene.enter`: where a start enters a scene that keeps its\nplace, for a game that keeps no resume address. Read in order when a\nstate is loaded through a mapping's `[[scenes]]` entry with no\n`place`: the first way whose tests all hold puts the scene at its\nstep.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Enter2"
+          }
         },
         "routine": {
           "description": "The routine the scene models, by address (`$C400`).",

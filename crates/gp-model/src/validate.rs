@@ -4064,12 +4064,8 @@ fn machine(
                     continue;
                 }
                 if let Some(name) = a.strip_prefix(crate::scene::RUN) {
-                    match model.scenes.get(name) {
-                        Some(sc) if sc.callable() => {}
-                        _ => c.add(
-                            format!("{tat}.do"),
-                            format!("`{a}`: `{name}` isn't a callable scene (one with no `while` or `while_counters`)"),
-                        ),
+                    if let Some(why) = crate::scene::not_runnable(model, name) {
+                        c.add(format!("{tat}.do"), format!("`{a}`: {why}"));
                     }
                     continue;
                 }

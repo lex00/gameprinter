@@ -261,8 +261,10 @@ pub fn keeping_entities<O: Runtime>(
 /// Puts a scene where the original is in it (the mapping's `[[scenes]]`,
 /// feature `mapping.scenes`): reads the address its wait goes on from and
 /// the frames left, and with a wait step that cites the address enters the
-/// scene's state and sets its step, its wait's count and its calls. Says
-/// what it did.
+/// scene's state and sets its step, its wait's count and its calls. An
+/// entry with no `place` takes the first of the scene's `enter` ways whose
+/// tests hold on the loaded counters (feature `scene.enter`). Says what it
+/// did.
 pub(crate) fn place_scene(
     spec: &Spec,
     w: &mut World,
@@ -281,18 +283,39 @@ pub(crate) fn place_scene(
         ));
     }
     let when = spec.scenes[i].when;
-    let number = |addrs: &[u16]| -> Result<u32, String> {
-        let mut v = 0u32;
-        for (k, a) in addrs.iter().enumerate() {
-            v |= u32::from(read(*a)?) << (8 * k);
+    let (run, why) = if entry.place.is_empty() {
+        if spec.scenes[i].enter.is_empty() {
+            return Err(format!(
+                "scenes: {} has no `place` and its scene has no `enter`: give one",
+                entry.name
+            ));
         }
-        Ok(v)
-    };
-    let (pc, left) = (number(&entry.place)?, number(&entry.wait)?);
-    let Some(run) = gp_sim::scenes::place(spec, i, pc, left) else {
-        return Ok(format!(
-            "no wait of the scene cites ${pc:04X}: left as it was"
-        ));
+        let Some(run) = gp_sim::scenes::entered(spec, w, i) else {
+            return Ok("no `enter` way of the scene holds: left as it was".into());
+        };
+        let why = format!("entered at step {} by its counters", run.step);
+        (run, why)
+    } else {
+        let number = |addrs: &[u16]| -> Result<u32, String> {
+            let mut v = 0u32;
+            for (k, a) in addrs.iter().enumerate() {
+                v |= u32::from(read(*a)?) << (8 * k);
+            }
+            Ok(v)
+        };
+        let (pc, left) = (number(&entry.place)?, number(&entry.wait)?);
+        let Some(run) = gp_sim::scenes::place(spec, i, pc, left) else {
+            return Ok(format!(
+                "no wait of the scene cites ${pc:04X}: left as it was"
+            ));
+        };
+        let why = format!(
+            "at step {} with {} frames held, inside {} calls (${pc:04X}, {left} left)",
+            run.step,
+            run.wait,
+            run.calls.len()
+        );
+        (run, why)
     };
     if w.scenes.len() != spec.scenes.len() {
         w.scenes
@@ -303,12 +326,6 @@ pub(crate) fn place_scene(
     {
         m.state = state;
     }
-    let why = format!(
-        "at step {} with {} frames held, inside {} calls (${pc:04X}, {left} left)",
-        run.step,
-        run.wait,
-        run.calls.len()
-    );
     w.scenes[i] = run;
     Ok(why)
 }
