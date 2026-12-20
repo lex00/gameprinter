@@ -34,5 +34,7 @@ A version 2 actor says what it is in the game, and names nothing of the board's 
 | `body` | The game's body it is, by the name the game's data layer gives it |
 | `[place]` | How its place is read: `lane`, `distance` and `height`, each a whole number or the name of a field of the body (`x`). Its screen place stays the body's own |
 | `[[pose]]` | Its poses: `name` (the data layer's name for the pose), `art` (the theme's picture), `size`, `at` and an optional `transform` |
+| `[[pose]]` entries | `timed`, `also`, `with`, `when` and `recolor` lines, the facts of its picture (`picture`, `fit`, `placed`, `check`) and a `note` ([format-v1.md](format-v1.md), "What a pose says besides its picture") |
+| `note` | Words written as `# ` lines above its lines |
 
 A record is written as version 2 once it holds one of these, and as version 1 until then. `gp theme actor check` refuses a version 2 actor that has `sprites`, `shares`, a figure's `anchors`, an input's `build` or `builds`, or an `[[art]]`, `[[made_from]]` or `[[frame_checks]]` block: those name the board's sprites, tiles and pixel tests, which belong in the data layer.

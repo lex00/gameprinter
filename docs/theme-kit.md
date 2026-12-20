@@ -78,6 +78,19 @@ A board's screen is drawn from its pieces, as a body is drawn from its codes, so
 
 On format v1 a room is a list of pieces (`gp-room 2`, [formats/room.md](formats/room.md), GitHub issue 305). Its pieces draw the screen in place of the board's own, and `gp theme look check` counts them. A piece is placed at a place of the room, with a lane and a distance, or laid by cells: one picture over a class of the screen's cells, as a fill, a mask, a box or at each cell. A room the board draws by tiles is written as pieces laid by cells with no picture made again, and paints the same pixels. Such a piece may be laid on several screens and per ROM set, is mirrored where the board mirrors its cells, and may take frames on a clock, a picture while a model counter's test holds, a drift, a scroll, and alternatives picked by the room's seed. The classes of cells and the pixel tests are the board's, so they live in the game's data layer. The view is per room: a room still in lines keeps its cut rules beside a room in pieces.
 
+## Format v1 records
+
+A theme on format v1 says its lines as records ([formats/format-v1.md](formats/format-v1.md)). `gp theme build` writes art.txt, made-from.txt and frame-checks.txt from them (GitHub issue 305).
+
+- A pose or piece names its picture record (`picture`). Build writes its made-from and frame-check lines, so the look check holds.
+- A pose's `[[pose.with]]` draws another picture while other bodies show a pose at an offset. A blank picture draws nothing.
+- A pose's `[[pose.also]]` lists pictures drawn over it. It names no sprite of the board.
+- A pose's `[[pose.recolor]]` clears or recolours pens. Its `[[pose.when]]` draws another picture while a counter test holds.
+- Every record takes a `note`. Build writes it as `# ` lines above what the record builds.
+- A place's lane may come from a field of the body (`lane = "row"`) or a counter (`lane = { counter = "bar" }`).
+
+`gp theme migrate GAME THEME --data SET --write` moves a theme's actors and build plan to these records. It lists by name each line it could not move.
+
 ## Gameplay geometry
 
 A theme changes how a game looks, never how it plays, but a picture can make it play unfairly: a hazard drawn smaller than the box that kills, a hero drawn a few pixels off its feet, a platform whose top edge isn't the floor. The user's aim, 2026-11-04: the kit gives designers the gameplay geometry, so themes play fairly. Each sprite slot's `geometry` in kit.toml, from the model alone (`crates/gp-theme-cli/src/theme_geometry.rs`):

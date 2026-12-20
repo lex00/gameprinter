@@ -63,6 +63,9 @@ pub struct Room {
     /// their places (crate::place::order), not by a depth typed on either.
     #[serde(default, rename = "piece", skip_serializing_if = "Vec::is_empty")]
     pub pieces: Vec<Piece>,
+    /// Written as note lines above its pieces' lines (GitHub issue 305).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: crate::shown::Note,
     /// Whether the record was read as version 2 ([`Room::version`]).
     #[serde(skip)]
     pub v2: bool,
@@ -156,6 +159,13 @@ pub struct Piece {
     /// same place in their lists. Left out: by the pictures' names.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pick: String,
+    /// The picture record its picture came from, by id (GitHub issue
+    /// 305).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+    /// Written as note lines above its line (GitHub issue 305).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: crate::shown::Note,
 }
 
 /// How a piece is laid over its cells.

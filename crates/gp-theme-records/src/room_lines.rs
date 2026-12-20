@@ -272,8 +272,12 @@ pub fn placed_lines(rooms: &[Room], data: &Data) -> (Vec<String>, Vec<String>) {
             ));
             continue;
         }
-        for screen in &screens {
+        lines.extend(crate::shown::note_lines(&r.note));
+        for (n, screen) in screens.iter().enumerate() {
             for p in &placed {
+                if n == 0 {
+                    lines.extend(crate::shown::note_lines(&p.note));
+                }
                 let mut l = format!(
                     "#+ piece {screen} {} {} {} {} {} {} {} {} {}",
                     p.name,

@@ -27,6 +27,8 @@ distance = "x"
 height = "y"
 ```
 
+A lane may also come from a counter of the model: `lane = { counter = "bar" }`. The lane is the view's lane whose number the counter holds. A counter gives a lane only. A field other than `x` and `y` reads that field of the body (`lane = "row"`). Both are GitHub issue 305.
+
 The body's screen place stays its own, as the game gives it, so a clip still checks it.
 
 ## A view
@@ -64,6 +66,49 @@ So one piece can hide an actor before it and stand behind an actor past it.
 ## A transform
 
 A pose and a piece may carry `transform = [a, b, c, d, e, f]`, a 2x3 matrix about the middle of the draw's box. The first four numbers are in 1024ths and the last two in sixteenths of a game pixel. Left out, it is the identity, `[1024, 0, 0, 1024, 0, 0]`, and a record with none reads as it did.
+
+## What a pose says besides its picture
+
+GitHub issue 305. A pose says more than one picture. Each entry builds one line of art.txt for each of the board's pictures the pose is.
+
+| Field | What it says | Line it builds |
+|---|---|---|
+| `[[pose.timed]]` | A picture for a while after another pose starts: `after = { body, pose }`, `from`, `to`, `every`, `wait`, `hide` | `timed ...` |
+| `[[pose.also]]` | A picture drawn over the pose. It names no sprite of the board | `also ...` |
+| `[[pose.with]]` | Another picture while other bodies show a pose | `#+ with ...` |
+| `[[pose.when]]` | Another picture while a counter test holds | `#+ when ...` |
+| `[[pose.recolor]]` | Pens cleared or recoloured | `#+ recolor ...` |
+| `picture`, `fit`, `placed`, `check` | Where its picture came from | made-from.txt and frame-checks.txt lines |
+| `note` | Words for the reader | `# ` lines above its lines |
+
+A `with` names each other body's pose, with a count and an offset. `shows` is a list of alternatives, and each alternative is a list of poses that must all show. A pose the board draws as two pictures gives one word for each.
+
+```toml
+[[pose.with]]
+shows = [[{ body = "server", pose = "reach", count = 1, dx = 0 }]]
+draw = { art = "art/blank.png", size = [32, 32] }
+```
+
+builds `#+ with arm-03*1+0 pic tap-09 art/blank.png 32 32 0 0`. To draw nothing, draw a blank picture.
+
+```toml
+[[pose.when]]
+test = [{ counter = "stage", cmp = "==", value = 2 }]
+draw = { art = "art/tap-night.png", size = [32, 32] }
+
+[[pose.recolor]]
+box = [2, 0, 31, 31]
+clear = [9, 12]
+pen = [{ pen = 3, colour = "#ff8000" }]
+```
+
+build `#+ when stage == 2 pic tap-09 art/tap-night.png 32 32 0 0` and `#+ recolor tap-09 box=2,0,31,31 9=- 12=- 3=#ff8000`.
+
+The facts of a pose's picture are on the pose. `picture` names the picture record. A picture made from a sheet's cell writes `cell SHEET ID NAMES`. A picture placed whole writes `placed NAMES`. `fit = "model"` writes `fit model NAMES`. `placed = true` says a picture placed by hand with no record. `check = { sha256, says }` writes the pose's frame check, and its `picture` names the cell when that is another pose's. So the look check holds as before.
+
+## Notes
+
+Every record takes a `note`: an actor, a pose and each entry of one, a room, a piece, a view and a per-line layer. It is written as `# ` lines above what the record builds. A line of the note that is blank, or starts with `#`, is written as it is.
 
 ## A per-line layer
 
@@ -119,9 +164,11 @@ A body may also hold the board's names a version 1 actor held: `sprites`, `share
 - Pictures and recipes: each pose's and element's record is the one picture record (the command's first step, as before).
 - Verdicts: the stores from before the verdict type go to `THEME-src/verdicts.jsonl` (`gp theme verdict migrate`).
 - Actors: each version 1 actor becomes a version 2 actor. Its body is its own name. The board's names it held go to that body in `GAME/data/SET.toml`. Its identity, pictures, depth, figures, frames and slots stay on it.
-- Not moved: every block of copied lines (`[[art]]`, `[[made_from]]`, `[[frame_checks]]`) of an actor or a room. Each is listed with its record and its line count. Nothing of it is written: the moved actor has none, and a room's record is left as it is. The rooms and the actors' pictures are written anew as pieces and poses.
+- An actor's blocks: each line of its `[[art]]`, `[[made_from]]` and `[[frame_checks]]` blocks the records can say becomes a pose or an entry of one (GitHub issue 305). A `pic` line is a pose, named by its picture's file. `timed`, `also`, `#+ with`, `#+ when` and `#+ recolor` lines go on the pose of the same picture. A `cell`, `fit` or `placed` line goes on the poses it names, and a frame check on its pose. Notes go with the line after them. Migrate builds the moved actor again and keeps a line only where it builds the same line.
+- Not moved: a line no record says. Each is listed by record, block and line, with why. Today that is `#+ on` and `#+ mask_sprite`, the made-from lines of a fit (`kept`, `placed ... with`, `not placed`) and notes of such lines. A room's blocks are listed with their line count, and its record is left as it is.
+- The build plan: `[build]` names the data layer (`data = "SET"`). Each actor's first `actor NAME` entry becomes `poses NAME`, and later entries of it are dropped. An actor with no pose and no note loses its entries. Each change is listed.
 
-With `--write` a moved actor's file no longer has its blocks. They stay in git's history only.
+With `--write` a moved actor's file no longer has its blocks. They stay in git's history only. Then `gp theme build --check` passes, or names what is left. The test is `crates/gp-cli/tests/format_v1_migrate_mosshop.rs`: a made-up version 1 theme on Moss Hop moves, builds the same art.txt and passes the look check with no hand edit.
 
 ## What an older gp does
 
@@ -137,14 +184,14 @@ This gp reads both versions. A version 1 record stays version 1 when it is writt
 |---|---|
 | `#+ view flat` | The theme is drawn by place |
 | `#+ lane N OX OY AX AY UX UY more\|less` | Lane N: its origin on the screen, a step along it, a step up, and which end is nearer |
-| `#+ place PICTURE LANE DISTANCE HEIGHT` | Where the body showing this picture of the game's is. Each is a number, or `x` or `y`: the body's own place |
+| `#+ place PICTURE LANE DISTANCE HEIGHT` | Where the body showing this picture of the game's is. Each is a number, `x` or `y` (the body's own place) or `field:NAME`. A lane may be `counter:NAME` |
 | `#+ piece SCREEN NAME ART W H X Y LANE DISTANCE over\|under [a b c d e f] [sets=A,B]` | A room's piece on each screen the data layer gives its room. Lane `-` is behind every lane. With `sets=`, on those ROM sets only |
 | `#+ view_cuts SCREEN...` | The screens of version 1 rooms: they keep their cut rules and are not drawn by place |
 | `#+ line_layer SCREEN NAME ART LANE DISTANCE` | A per-line layer; screen `-` is every screen |
 | `#+ line_key NAME ROW SRC SCALE SHIFT` | One key of it |
 | `#+ transform PICTURE a b c d e f` | The transform of the pose showing this picture |
 
-A place reads the body's `x` and `y` today. A place that reads another field is refused by name.
+A place reads the body's `x`, `y` or another field, and a lane may read a counter. A field or counter the frame can't read leaves the body drawn in its turn.
 
 Depth. The frame holds the placed bodies, the pieces and the layers in paint order, farthest first. An actor is on its side of each piece by their places, whichever the game lists first. A body with no place is drawn after, as before.
 

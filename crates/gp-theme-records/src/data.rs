@@ -437,7 +437,8 @@ fn place_words(p: &crate::place::Place) -> Result<String, String> {
 /// art.txt's lines for a view: `#+ view flat` and a `#+ lane` line for
 /// each lane, back to front.
 pub fn view_lines(v: &crate::place::View) -> Vec<String> {
-    let mut out = vec![format!("#+ view {}", v.kind)];
+    let mut out = crate::shown::note_lines(&v.note);
+    out.push(format!("#+ view {}", v.kind));
     for l in v.lanes() {
         out.push(format!(
             "#+ lane {} {} {} {} {} {} {} {}",
@@ -500,6 +501,7 @@ pub fn layer_lines(
                 continue;
             }
         };
+        lines.extend(crate::shown::note_lines(&l.note));
         lines.push(format!(
             "#+ line_layer {screen} {} {} {} {}",
             l.name,
@@ -762,6 +764,25 @@ mod tests {
         );
     }
 
+    /// GitHub issue 305, item 8: a place reads its lane from a counter or
+    /// another field, and the record reads and writes whole.
+    #[test]
+    fn a_place_reads_its_lane_from_a_counter_or_a_field() {
+        for lane in ["{ counter = \"bar\" }", "\"row\""] {
+            let text = HOPPER.replace("lane = 0", &format!("lane = {lane}"));
+            let a = actor::from_text(&text).unwrap();
+            assert_eq!(actor::from_text(&actor::to_text(&a).unwrap()).unwrap(), a);
+            let (lines, problems) = pic_lines(std::slice::from_ref(&a), &set("s", &["a"], &["b"]));
+            assert!(problems.is_empty(), "{problems:?}");
+            let want = if lane.contains("counter") {
+                "#+ place a counter:bar x y"
+            } else {
+                "#+ place a field:row x y"
+            };
+            assert_eq!(lines[1], want);
+        }
+    }
+
     #[test]
     fn the_same_actor_plays_on_two_data_layers() {
         let actors = [actor::from_text(HOPPER).unwrap()];
@@ -959,6 +980,55 @@ mod tests {
         assert_eq!(lines[0], "#+ line_layer level-0 floor pieces/floor.png 0 0");
         let (_, problems) = layer_lines(std::slice::from_ref(&floor), None);
         assert!(problems[0].contains("names no data layer"), "{problems:?}");
+    }
+
+    /// GitHub issue 305, item 7: every record takes a note, written as
+    /// note lines above what it builds.
+    #[test]
+    fn a_record_s_note_is_written_above_its_lines() {
+        let mut hopper = actor::from_text(HOPPER).unwrap();
+        hopper.note = Some("the hopper".into());
+        hopper.poses[1].note = Some("\nfalling".into());
+        let d = set("first", &["a"], &["b"]);
+        let (lines, _) = pic_lines(std::slice::from_ref(&hopper), &d);
+        assert_eq!(
+            lines,
+            [
+                "# the hopper",
+                "pic a art/hopper-stand.png 16 16 0 0",
+                "#+ place a 0 x y",
+                "",
+                "# falling",
+                "pic b art/hopper-fall.png 16 20 0 -4",
+                "#+ place b 0 x y",
+            ]
+        );
+        let mut view = crate::place::from_text(
+            "name = \"flat\"\nkind = \"flat\"\n[[lane]]\nlane = 0\norigin = [0, 0]\nalong = [1, 0]\n",
+        )
+        .unwrap();
+        view.note = Some("one lane".into());
+        assert_eq!(view_lines(&view)[..2], ["# one lane", "#+ view flat"]);
+        let mut room = crate::room::from_text(
+            "format = \"gp-room 2\"\nname = \"start\"\nnote = \"the start\"\n\n[[piece]]\n\
+             name = \"door\"\nart = \"pieces/door.png\"\nsize = [16, 48]\nat = [0, 0]\n\
+             picture = \"door\"\nnote = \"the door\"\n",
+        )
+        .unwrap();
+        assert_eq!(room.pieces[0].picture.as_deref(), Some("door"));
+        let (lines, _) = piece_lines(std::slice::from_ref(&room), &d);
+        assert_eq!(lines[..2], ["# the start", "# the door"]);
+        room.note = None;
+        let mut layer = crate::line_layer::from_text(
+            "name = \"floor\"\nart = \"pieces/floor.png\"\nnote = \"the floor\"\n\
+             [[key]]\nrow = 120\nsrc = 0\nscale = 256\n[[key]]\nrow = 124\nsrc = 64\nscale = 1024\n",
+        )
+        .unwrap();
+        let (lines, _) = layer_lines(std::slice::from_ref(&layer), None);
+        assert_eq!(lines[0], "# the floor");
+        layer.note = None;
+        let (lines, _) = layer_lines(std::slice::from_ref(&layer), None);
+        assert!(lines[0].starts_with("#+ line_layer"));
     }
 
     /// GitHub issue 298: a version 1 actor moved to version 2. Its

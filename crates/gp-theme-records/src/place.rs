@@ -176,6 +176,9 @@ pub struct View {
     /// Its lanes, back to front.
     #[serde(default, rename = "lane", skip_serializing_if = "Vec::is_empty")]
     pub lanes: Vec<Lane>,
+    /// Written as note lines above its lines (GitHub issue 305).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: crate::shown::Note,
 }
 
 /// The one kind of view there is.

@@ -40,6 +40,9 @@ pub struct LineLayer {
     /// Its key lines, from the top one down: two or more.
     #[serde(default, rename = "key", skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<Line>,
+    /// Written as note lines above its lines (GitHub issue 305).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: crate::shown::Note,
 }
 
 /// One screen line of a layer.
