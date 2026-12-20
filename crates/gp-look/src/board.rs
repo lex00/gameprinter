@@ -7114,7 +7114,7 @@ asset = "stage2"
         );
         let mut w = World::power_on(&spec);
         for x in [100, 150] {
-            let mut b = w.bodies[0].clone();
+            let mut b = w.bodies[0];
             b.x = gp_sim::Fx::from_int(x);
             w.bodies.push(b);
         }

@@ -349,7 +349,9 @@ pub(super) fn compile(model: &Model, assets: &Lifted) -> Result<Board, String> {
             let steps = row
                 .get(c.steps.column as usize..)
                 .unwrap_or_default()
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .take_while(|s| s[0] != 0)
                 .map(|s| [s[0] as u32, s[1] as u32, s[2] as u32])
                 .collect();
@@ -374,7 +376,9 @@ pub(super) fn compile(model: &Model, assets: &Lifted) -> Result<Board, String> {
                     let bytes = row.get(column..column + 4 * count)?;
                     Some(
                         bytes
-                            .chunks_exact(4)
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
                             .map(|o| [o[0] as u8, o[1] as u8, o[2] as u8, o[3] as u8])
                             .collect(),
                     )

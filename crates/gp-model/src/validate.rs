@@ -2775,7 +2775,14 @@ pub fn validate(model: &Model) -> Vec<Problem> {
                 "a counter follows a machine's state or its time, not both",
             );
         }
-        let follows: [(&str, Option<&String>, Option<&String>, Vec<&String>); 2] = [
+        // (the key, its machine, its `at`, the states it names)
+        type Follow<'a> = (
+            &'a str,
+            Option<&'a String>,
+            Option<&'a String>,
+            Vec<&'a String>,
+        );
+        let follows: [Follow<'_>; 2] = [
             (
                 "of_state",
                 ctr.of_state.as_ref().map(|o| &o.machine),
