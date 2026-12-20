@@ -75,6 +75,7 @@ A value is one of these:
 |---|---|
 | `{ imm = "$C40B" }` | The byte at that address in the ROM's code: the operand of an immediate load or compare. It is read from the scene's `code` slots, `table` slots that lift the code's span as [cycles](cycles.md) ("Costs from the ROM's code") lifts it for a walk. A code slot is a lifted table of one column or byte rows of the program, and the address is found in it as the CPU sees the program: at the address itself (an arcade board's program from 0), from $8000 (an NES PRG of 32 KB, or the bank there) or from $C000 (an NES PRG of 16 KB), the first that falls in a span. An address in no span is refused by its path when the model loads |
 | `{ table = "SLOT.COLUMN", row = N }` | A row of a column of a `table` slot, as `ext_tables` names a column ([model](model.md), "Entities"). `row_from` in place of `row` takes the row from a value (an actor's field or a counter), for an indexed load |
+| `{ table = "SLOT", row = N }` | Feature `scene.from_rows`: a `rows` slot read whole, its bytes in row order as a hook's flat table. `row` (or `row_from`) is the byte's place among them, and a place past the end reads 0 |
 | `{ actor = "cat", field = "x" }` | Another actor's field as it is when the step runs |
 | `{ counter = "round" }` | A counter of the model |
 | `{ value = 0 }` | A number the ROM doesn't hold as data, such as the 0 a `STZ` or the 1 an `INC` stands for, with evidence like any fact |

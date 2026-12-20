@@ -583,13 +583,17 @@ impl Cx<'_> {
             }));
         }
         if let Some(t) = &v.table {
-            let column = super::table_column(
-                &format!("{at}.table"),
-                self.n.model,
-                self.n.assets,
-                self.map,
-                t,
-            )?;
+            let tat = format!("{at}.table");
+            let column = if t.contains('.') {
+                super::table_column(&tat, self.n.model, self.n.assets, self.map, t)?
+            } else {
+                // Feature `scene.from_rows`: a `rows` slot's bytes in row
+                // order, as a hook's flat table.
+                super::slot_rows(&tat, self.n.model, self.n.assets, self.map, t)?
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            };
             let row = match (&v.row, &v.row_from) {
                 (Some(r), None) => Value::Const(i64::from(*r)),
                 (None, Some(r)) => self.value(&format!("{at}.row_from"), r)?,
@@ -681,6 +685,14 @@ role = "behavior"
 [assets.code_c400.from]
 source = "rooftop"
 asset = "code_c400"
+
+[assets.perches]
+kind = "rows"
+role = "behavior"
+
+[assets.perches.from]
+source = "rooftop"
+asset = "perches"
 
 [assets.demo_places]
 kind = "table"
@@ -805,6 +817,14 @@ name = "demo_places"
 format = "table"
 count = 2
 column = [{ name = "y", region = "prg", offset = 0x5000 }]
+
+[[asset]]
+name = "perches"
+format = "byte-rows"
+region = "prg"
+offset = 0x5100
+count = 2
+width = 4
 "#;
 
     /// The made-up lift: the code from $C400 (PRG 0x4400 from $8000),
@@ -842,6 +862,10 @@ column = [{ name = "y", region = "prg", offset = 0x5000 }]
         l.files.insert(
             "demo_places.toml".into(),
             "schema = 1\nasset = \"demo_places\"\n[[row]]\ny = 90\n[[row]]\ny = 100\n".into(),
+        );
+        l.files.insert(
+            "perches.toml".into(),
+            "rows = [[1, 2, 3, 4], [5, 66, 7, 8]]\n".into(),
         );
         l
     }
@@ -1564,5 +1588,45 @@ set = {{ counter = \"c\", from = {{ value = 2 }} }}
         assert_eq!(cs, vec![0, 0, 2, 2]);
         let pigeon = kind_named(&spec, "pigeon", 0);
         assert_eq!(w.bodies[alive(&w, pigeon)[0]].x.floor(), 77);
+    }
+
+    #[test]
+    fn scene_reads_rows_slot_flat() {
+        let spec = game(
+            "",
+            &format!(
+                "{HEAD}
+[[scenes.demo.steps]]
+pc = \"$C400\"
+set = {{ counter = \"c\", from = {{ table = \"perches\", row = 5 }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C402\"
+set = {{ counter = \"d\", from = {{ table = \"perches\", row_from = {{ counter = \"c\", plus = [{{ value = -59 }}] }} }} }}
+
+[[scenes.demo.steps]]
+pc = \"$C404\"
+set = {{ counter = \"k\", from = {{ table = \"perches\", row = 8 }} }}
+"
+            ),
+        );
+        let mut w = World::power_on(&spec);
+        step(&spec, &mut w, 0);
+        // Byte 5 is the second row's byte 1; byte 66 - 59 = 7 its last;
+        // past the end reads 0.
+        assert_eq!(counter(&spec, &w, "c"), 66);
+        assert_eq!(counter(&spec, &w, "d"), 8);
+        assert_eq!(counter(&spec, &w, "k"), 0);
+        // A table with no column that isn't a rows slot is refused.
+        let text = MODEL.replace(
+            "from = { table = \"demo_places.y\", row = 1 }",
+            "from = { table = \"demo_places\", row = 1 }",
+        );
+        let m = gp_model::Model::parse(&text).unwrap();
+        assert!(
+            gp_model::scene::check(&m)
+                .iter()
+                .any(|(at, why)| at.ends_with(".table") && why.contains("rows slot")),
+        );
     }
 }

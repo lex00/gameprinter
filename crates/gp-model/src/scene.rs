@@ -311,7 +311,9 @@ pub struct Value {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub word: bool,
     /// Feature `scene.from_table`: a column of a `table` slot,
-    /// `SLOT.COLUMN`, at `row` (or at the row `row_from` gives).
+    /// `SLOT.COLUMN`, at `row` (or at the row `row_from` gives). Feature
+    /// `scene.from_rows`: `SLOT` alone, a `rows` slot's bytes in row
+    /// order, `row` the byte's place among them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -905,10 +907,16 @@ fn check_value(
     }
     if let Some(t) = &v.table {
         let slot = t.split_once('.').map_or(t.as_str(), |(s, _)| s);
-        if !t.contains('.') || !model.assets.contains_key(slot) {
+        if !model.assets.contains_key(slot) {
             add(
                 format!("{at}.table"),
                 format!("`{t}` isn't SLOT.COLUMN of an asset slot of the model"),
+            );
+        } else if !t.contains('.') && model.assets[slot].kind != crate::model::AssetKind::Rows {
+            // Feature `scene.from_rows`.
+            add(
+                format!("{at}.table"),
+                format!("`{t}` names no column, and only a rows slot is read whole"),
             );
         }
         match (&v.row, &v.row_from) {
