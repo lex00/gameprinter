@@ -421,6 +421,12 @@ pub const FEATURES: &[Feature] = &[
         &["scenes.**.table"],
     ),
     core(
+        "scene.from_rows",
+        "",
+        "A scene's value read from a rows slot's bytes in row order",
+        &["scenes.**.table"],
+    ),
+    core(
         "scene.from_actor",
         "",
         "A scene's value read from another actor's field",

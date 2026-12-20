@@ -6184,7 +6184,7 @@
           "type": "boolean"
         },
         "table": {
-          "description": "Feature `scene.from_table`: a column of a `table` slot,\n`SLOT.COLUMN`, at `row` (or at the row `row_from` gives).",
+          "description": "Feature `scene.from_table`: a column of a `table` slot,\n`SLOT.COLUMN`, at `row` (or at the row `row_from` gives). Feature\n`scene.from_rows`: `SLOT` alone, a `rows` slot's bytes in row\norder, `row` the byte's place among them.",
           "type": [
             "string",
             "null"
