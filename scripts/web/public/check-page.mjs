@@ -1088,8 +1088,16 @@ async function noRomFetch(S) {
   // Time for anything the page would fetch on its own after it knows the game.
   await p.waitForTimeout(3000);
   let bytes = 0;
-  for (const r of got) bytes += (await r.request().sizes().catch(() => null))?.responseBodySize ?? 0;
-  check(bytes < NO_ROM_BYTES, `before a ROM is picked the page fetched ${(bytes / 1e6).toFixed(2)} MB in ${got.length} requests, under ${NO_ROM_BYTES / (1 << 20)} MB`);
+  // The limit is on the page and its game. A page whose owner turned
+  // analytics on (build-page.sh with a PostHog key) also loads posthog.js,
+  // 0.8 MB of its own, which is counted apart and said.
+  let analytics = 0;
+  for (const r of got) {
+    const n = (await r.request().sizes().catch(() => null))?.responseBodySize ?? 0;
+    if (new URL(r.url()).pathname === "/posthog.js") analytics += n;
+    else bytes += n;
+  }
+  check(bytes < NO_ROM_BYTES, `before a ROM is picked the page fetched ${(bytes / 1e6).toFixed(2)} MB in ${got.length} requests, under ${NO_ROM_BYTES / (1 << 20)} MB${analytics ? ` (and ${(analytics / 1e6).toFixed(2)} MB of posthog.js, the owner's analytics)` : ""}`);
   const blobs = got.map((r) => r.url()).filter((u) => /\/blobs\/[0-9a-f]{64}$/.test(new URL(u).pathname));
   check(registryStopped || blobs.length === 0, `and no file of ${page.game}'s package (${blobs.length} asked for)`);
   check(registryStopped || (await installedOf(p)) === null, "and nothing is installed");
