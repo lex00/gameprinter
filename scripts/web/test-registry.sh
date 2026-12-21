@@ -77,6 +77,11 @@ home="${GP_HOME:-$HOME/.gameprinter}"
 [ -e "$out" ] && mv "$out" "$out.old-$$"
 mkdir -p "$(dirname "$out")"
 cp -c -R "$from" "$out" 2>/dev/null || cp -R "$from" "$out"
+# The copy is a scratch registry nothing pushes. A snapshot cloned from the
+# page's own repo keeps that origin, and publish-game.sh refuses a plain
+# folder whose origin is the page's registry (it reads a real publish there
+# as one that would never reach the page): the copy has no origin.
+git -C "$out" remote remove origin 2>/dev/null || true
 out="$(cd "$out" && pwd)"
 stage="$out.stage"
 [ -e "$stage" ] && mv "$stage" "$stage.old-$$"
