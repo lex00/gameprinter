@@ -428,7 +428,10 @@ async function installGame(resolved) {
   const versions = versionsText(g.record, themes, page?.made_with);
   $("about-versions").textContent = versions;
   $("about-versions").hidden = !versions;
-  say("");
+  // What the install left out or couldn't read is said now: for a game
+  // played from a ROM the install runs after the page's start, which says
+  // only the notices it has by then.
+  say(notices.join(" "), notices.length ? "warn" : "");
   return { game: g.record, theme, themes, files, names, profile: settings.profile, notOffered, rechecked };
 }
 
