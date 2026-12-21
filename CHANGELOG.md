@@ -2,6 +2,14 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.38
+
+A theme's ladder keeps its history, and a refit works from a games checkout alone.
+
+The ladder. `gp progress GAME/THEME --keep` keeps the run's counts in `THEME-src/ladder.jsonl`. Every later call says which stages changed since the kept run. A stage with more left than it had is marked `FELL`, and the command exits 1.
+
+Refit. `gp theme refit` fitted a pose read from the pose run in a games checkout as a sheet's own drawing: wrong scale, wrong crop. The fit asked a file that only the home's run folder keeps. Every cell a refit pastes now counts as pasted, and the fit also reads the pose's own record. With no run in the home, refit reads the theme's source folder's pose run and the checkout's theme. It still needs the kit made from your ROM, and says the two commands that make it.
+
 ## gp 0.1.37
 
 A model says an object table's rules, timers, sound requests and input filters, and the code listing counts by clip.

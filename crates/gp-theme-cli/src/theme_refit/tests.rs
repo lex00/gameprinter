@@ -956,3 +956,22 @@ fn a_whole_pictures_fit_keeps_the_themes_own_file_and_line() {
         o.json
     );
 }
+
+/// GitHub issue 317: the fit asks a cell's enhance record whether the cell
+/// holds a pasted picture. A run read from a games checkout has none, and
+/// every cell a refit fits is one it pasted, so the sheets it fits from
+/// get a record either way: the run's own, or an empty one.
+#[test]
+fn a_pasted_cell_has_an_enhance_record_with_or_without_the_run_s() {
+    let d = tempfile::tempdir().unwrap();
+    let to = d.path().join("R01.enhanced.json");
+    pasted_record(&d.path().join("none.json"), &to).unwrap();
+    assert_eq!(fs::read_to_string(&to).unwrap(), "{}\n");
+    let from = d.path().join("run.json");
+    fs::write(&from, "{\"character\":[\"a.png\"]}").unwrap();
+    pasted_record(&from, &to).unwrap();
+    assert_eq!(
+        fs::read_to_string(&to).unwrap(),
+        "{\"character\":[\"a.png\"]}"
+    );
+}

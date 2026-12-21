@@ -141,7 +141,20 @@ struct Drawn {
 /// owner 2026-11-30: the drinking guest's nose cut off where the
 /// original's mug stood).
 fn enhanced(sheets: &Path, cell: &str) -> bool {
-    enhanced_record(sheets, cell).is_file()
+    enhanced_record(sheets, cell).is_file() || pose_made(sheets, cell)
+}
+
+/// Whether the run these sheets are of keeps a pose's record for `cell`
+/// with a picture picked or approved. A pose's picture is an enhance
+/// call's by its record's kind, so the record says what the enhance
+/// record beside the cell says; that file is in a home alone, and a run
+/// read from a games checkout has the record without it (GitHub issue
+/// 317).
+fn pose_made(sheets: &Path, cell: &str) -> bool {
+    sheets
+        .parent()
+        .and_then(|run| gp_mcp::pose::read(run, cell))
+        .is_some_and(|r| r.approved || !r.picked.is_empty())
 }
 
 /// A cell cut from its sheet with its ground clear. A cell an enhance run

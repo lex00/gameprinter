@@ -177,6 +177,22 @@ fn refused(a: &Refit, p: &Places) -> Option<String> {
     None
 }
 
+/// The enhance record of a cell this command pastes, at `to` in the
+/// sheets it fits from: the run's own (`from`) when the run keeps it, else
+/// an empty one. The fit asks that file whether a cell holds a pasted
+/// picture, and every cell here does: this command pasted it. The run's
+/// file is in a home alone, so a run read from a games checkout has none,
+/// and without one the fit cut each picture as a sheet's own drawing
+/// (GitHub issue 317).
+fn pasted_record(from: &Path, to: &Path) -> Result<()> {
+    if from.is_file() {
+        fs::copy(from, to).with_context(|| format!("copying {}", from.display()))?;
+    } else {
+        fs::write(to, "{}\n").with_context(|| format!("writing {}", to.display()))?;
+    }
+    Ok(())
+}
+
 /// The run, the theme, its source and the game's folder.
 fn places(paths: &Paths, a: &Refit) -> Result<Places> {
     for (what, name) in [("game", a.game), ("theme", a.theme)] {
@@ -184,13 +200,29 @@ fn places(paths: &Paths, a: &Refit) -> Result<Places> {
             bail!("{name:?} is no {what}'s name");
         }
     }
-    let run = a.run.map_or_else(
-        || pose::run_dir(&paths.home, a.game, a.theme),
-        Path::to_owned,
-    );
+    let home_run = pose::run_dir(&paths.home, a.game, a.theme);
+    // The pose run the theme's source keeps: what a checkout of the games
+    // repo has when this home never ran the theme.
+    let kept_run = a
+        .src
+        .map(Path::to_owned)
+        .or_else(|| {
+            crate::theme_template::games_root().map(|g| {
+                g.join(a.game)
+                    .join("themes")
+                    .join(format!("{}-src", a.theme))
+            })
+        })
+        .map(|s| pose::source_run(&s))
+        .filter(|d| d.is_dir());
+    let run = match a.run {
+        Some(r) => r.to_owned(),
+        None if home_run.is_dir() => home_run,
+        None => kept_run.unwrap_or(home_run),
+    };
     if !run.is_dir() {
         bail!(
-            "{} is not there: no run of that theme in this home",
+            "{} is not there: no run of that theme in this home, and its source folder keeps none (pose-run)",
             run.display()
         );
     }
@@ -203,10 +235,15 @@ fn places(paths: &Paths, a: &Refit) -> Result<Places> {
         .collect();
     let theme = match a.theme_dir {
         Some(d) => d.to_owned(),
-        None => approvals
-            .first()
-            .cloned()
-            .unwrap_or_else(|| gp_cli_kit::journeys::themes_root(&paths.home).join(a.theme)),
+        None => approvals.first().cloned().unwrap_or_else(|| {
+            let home = gp_cli_kit::journeys::themes_root(&paths.home).join(a.theme);
+            // With no copy in this home, the theme as the games checkout
+            // has it.
+            crate::theme_template::games_root()
+                .map(|g| g.join(a.game).join("themes").join(a.theme))
+                .filter(|d| !home.is_dir() && d.join("theme").join("art.txt").is_file())
+                .unwrap_or(home)
+        }),
     };
     if !theme.join("theme").join("art.txt").is_file() {
         bail!(
@@ -424,12 +461,10 @@ pub fn sheets_at_scale(
     fs::create_dir_all(sheets.join("cells"))?;
     fs::write(sheets.join(crate::theme_sheet::SHEETS_FILE), text)?;
     let record = format!("{cell}.enhanced.json");
-    if run_sheets.join("cells").join(&record).is_file() {
-        fs::copy(
-            run_sheets.join("cells").join(&record),
-            sheets.join("cells").join(&record),
-        )?;
-    }
+    pasted_record(
+        &run_sheets.join("cells").join(&record),
+        &sheets.join("cells").join(&record),
+    )?;
     let again = pose::real(&run_sheets.join(crate::theme_fit_large::MAKE_AGAIN));
     if again.is_file() {
         fs::copy(&again, sheets.join(crate::theme_fit_large::MAKE_AGAIN))?;
@@ -1319,9 +1354,10 @@ pub(crate) fn run(paths: &Paths, a: &Refit) -> Result<Outcome> {
         // The cell's enhance record, which says the cell is a model's
         // redraw and names its character's reference.
         let record = format!("{}.enhanced.json", t.cell);
-        if run_cells.join(&record).is_file() {
-            fs::copy(run_cells.join(&record), sheets.join("cells").join(&record))?;
-        }
+        pasted_record(
+            &run_cells.join(&record),
+            &sheets.join("cells").join(&record),
+        )?;
         let sheet = sheets.join(&s.out);
         if let Some(d) = sheet.parent() {
             fs::create_dir_all(d)?;
