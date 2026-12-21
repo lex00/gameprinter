@@ -1083,6 +1083,8 @@ pub const LONG: &[(&str, u64)] = &[
     ("model refine", 1800),
     ("model static", 1800),
     ("mechanic triage", 1800),
+    // Every clip of a corpus run on the original, from power-on.
+    ("code listing", 1800),
     // Builds: a module in the sandbox, a worktree's gp and preview.
     ("game build", 900),
     ("game share", 1800),

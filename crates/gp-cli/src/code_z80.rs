@@ -92,21 +92,47 @@ pub(crate) fn insn_at(set: &Romset, cpu: usize, pc: u16) -> Option<Insn> {
 /// numbers counted from 1 within the clip), and merges their levels.
 pub(crate) fn run_clips(set: &Romset, clips: &[ClipInput], window: (u64, u64)) -> Result<Levels> {
     let mut levels = Levels::default();
-    for clip in clips {
-        let mut t = gp_arcade::board::power_on(set);
-        let mut w = Watcher::new(false);
-        for (i, f) in clip.inputs.iter().enumerate() {
-            let c = controls(f).with_context(|| format!("clip {}, frame {}", clip.id, i + 1))?;
-            let frame = i as u64 + 1;
-            if frame < window.0 || frame > window.1 {
-                t.step(c);
-            } else {
-                w.step_quiet(&mut *t, c);
-            }
-        }
-        merge(&mut levels, w.finish());
+    for l in run_clips_each(set, clips, &|_| window)? {
+        merge(&mut levels, l);
     }
     Ok(levels)
+}
+
+/// Each clip's levels, in the clips' order: each run from power-on on the
+/// free helper threads, watching the frames `window` gives it (numbered
+/// from 1 within the clip) and stopping after them.
+pub(crate) fn run_clips_each(
+    set: &Romset,
+    clips: &[ClipInput],
+    window: &(dyn Fn(&ClipInput) -> (u64, u64) + Sync),
+) -> Result<Vec<Levels>> {
+    crate::pool::map(
+        clips,
+        || (),
+        |_, _, clip| run_clip(set, clip, window(clip)).map_err(|e| format!("{e:#}")),
+        &mut |_| {},
+    )
+    .into_iter()
+    .map(|r| r.map_err(anyhow::Error::msg))
+    .collect()
+}
+
+fn run_clip(set: &Romset, clip: &ClipInput, window: (u64, u64)) -> Result<Levels> {
+    let mut t = gp_arcade::board::power_on(set);
+    let mut w = Watcher::new(false);
+    for (i, f) in clip.inputs.iter().enumerate() {
+        let frame = i as u64 + 1;
+        if frame > window.1 {
+            break;
+        }
+        let c = controls(f).with_context(|| format!("clip {}, frame {}", clip.id, i + 1))?;
+        if frame < window.0 {
+            t.step(c);
+        } else {
+            w.step_quiet(&mut *t, c);
+        }
+    }
+    Ok(w.finish())
 }
 
 /// Runs one input from power-on, watching every frame.
@@ -1037,34 +1063,84 @@ impl CodeMap {
         }
     }
 
-    /// The listing of one routine's instructions, with what `ran` did.
-    pub fn routine_text(&self, at: u16, ran: Option<&CpuLevels>, out: &mut String) {
-        let end = self
-            .routines
+    /// Where the routine at `at` ends (excluded): the next routine's
+    /// start.
+    pub fn end_of(&self, at: u16) -> u32 {
+        self.routines
             .range(at.saturating_add(1)..)
             .next()
-            .map_or(0x1_0000, |(a, _)| u32::from(*a));
+            .map_or(0x1_0000, |(a, _)| u32::from(*a))
+    }
+
+    /// The routine holding the instruction that covers `addr`: the nearest
+    /// routine at or below that instruction. None when no instruction of
+    /// the map covers it.
+    pub fn holder(&self, addr: u16) -> Option<u16> {
+        let (&pc, i) = self.insns.range(..=addr).next_back()?;
+        if u32::from(pc) + u32::from(i.len) <= u32::from(addr) {
+            return None;
+        }
+        self.routines.range(..=pc).next_back().map(|(a, _)| *a)
+    }
+
+    /// The listing of one routine's instructions, with what `ran` did and,
+    /// for each clip of `clips`, how often it entered the routine and how
+    /// many of its instructions it ran.
+    pub fn routine_text(
+        &self,
+        at: u16,
+        ran: Option<&CpuLevels>,
+        clips: &[(String, &CpuLevels)],
+        out: &mut String,
+    ) -> Value {
+        let end = self.end_of(at);
         let why = self.routines.get(&at).copied().unwrap_or("entry");
-        let calls = ran.map_or(0, |r| {
-            r.edges
-                .iter()
-                .filter(|((_, to, k), _)| {
-                    *to == at && matches!(k, EdgeKind::Call | EdgeKind::Rst | EdgeKind::Interrupt)
-                })
-                .map(|(_, s)| s.count)
-                .sum::<u64>()
-        });
+        let body: Vec<u16> = self
+            .insns
+            .range(at..)
+            .map(|(p, _)| *p)
+            .take_while(|p| u32::from(*p) < end)
+            .collect();
+        let run_of = |lv: &CpuLevels| body.iter().filter(|p| lv.starts.contains_key(p)).count();
+        let entered = ran.map(|r| entered_count(r, at, end));
         let _ = writeln!(
             out,
             "; {} ${at:04X}, {why}, chip {}{}",
             CPUS[self.cpu],
             chip_of(&self.chips, at),
-            if ran.is_some() {
-                format!(", entered {calls} times")
-            } else {
-                String::new()
-            }
+            entered.map_or(String::new(), |n| format!(", entered {n} times"))
         );
+        let mut by_clip = Vec::new();
+        if !clips.is_empty() {
+            let mut parts = Vec::new();
+            for (id, lv) in clips {
+                let (n, r) = (entered_count(lv, at, end), run_of(lv));
+                if n == 0 && r == 0 {
+                    continue;
+                }
+                parts.push(format!("{id} entered {n}, ran {r} of {}", body.len()));
+                by_clip.push(json!({"clip": id, "entered": n, "run": r}));
+            }
+            let _ = writeln!(
+                out,
+                "; by clip: {}",
+                if parts.is_empty() {
+                    "no clip ran it".to_owned()
+                } else {
+                    parts.join("; ")
+                }
+            );
+        }
+        let row = json!({
+            "cpu": CPUS[self.cpu],
+            "addr": format!("{at:04X}"),
+            "why": why,
+            "chip": chip_of(&self.chips, at),
+            "instructions": body.len(),
+            "run": ran.map(run_of),
+            "entered": entered,
+            "by_clip": (!clips.is_empty()).then_some(by_clip),
+        });
         for (&pc, i) in self.insns.range(at..) {
             if u32::from(pc) >= end {
                 break;
@@ -1113,34 +1189,86 @@ impl CodeMap {
                 }
             );
         }
+        row
     }
 }
 
-/// `gp code listing` on a romset: every routine (or those chosen) of
-/// both CPUs.
-pub(crate) fn listing(
-    set: &Romset,
-    ran: Option<&Levels>,
-    wanted: &[u16],
-    cpu: Option<usize>,
-) -> (String, Value) {
+/// How often the runs in `lv` entered the routine at `at` (its body below
+/// `end`): each call, restart, interrupt, jump or `jp (..)` to its first
+/// instruction from outside it, and each time the instruction before it
+/// fell into it (its first instruction's runs that no transfer of control
+/// reached).
+pub(crate) fn entered_count(lv: &CpuLevels, at: u16, end: u32) -> u64 {
+    let inside = |pc: u16| pc >= at && u32::from(pc) < end;
+    let (mut from_outside, mut by_edges) = (0, 0);
+    for ((from, to, k), s) in &lv.edges {
+        if *to != at {
+            continue;
+        }
+        by_edges += s.count;
+        if *k != EdgeKind::Return && !inside(*from) {
+            from_outside += s.count;
+        }
+    }
+    let ran = lv.starts.get(&at).map_or(0, |s| s.count);
+    from_outside + ran.saturating_sub(by_edges)
+}
+
+/// What `gp code listing` lists on a romset.
+#[derive(Default)]
+pub(crate) struct Pick<'a> {
+    /// The routines holding these addresses, each on its CPU (None: the
+    /// main CPU's when one of its routines holds it, else the sound's).
+    pub addrs: &'a [(Option<usize>, u16)],
+    /// Every routine, run or not.
+    pub all: bool,
+    /// Only this CPU.
+    pub cpu: Option<usize>,
+    /// Each clip's own levels, by ID, for a count per clip.
+    pub clips: &'a [(String, Levels)],
+}
+
+/// `gp code listing` on a romset: every routine that ran (every one with
+/// `all`, or those holding `addrs`) of both CPUs.
+pub(crate) fn listing(set: &Romset, ran: Option<&Levels>, pick: &Pick) -> (String, Value) {
     let mut text = String::new();
     let mut maps = Vec::new();
+    let mut rows = Vec::new();
+    // The addresses a routine of some CPU holds.
+    let mut held: BTreeSet<(Option<usize>, u16)> = BTreeSet::new();
     #[allow(clippy::needless_range_loop)] // c picks the CPU's ROM too
     for c in 0..2 {
-        if cpu.is_some_and(|w| w != c) {
+        if pick.cpu.is_some_and(|w| w != c) {
             continue;
         }
         let lv = ran.map(|r| &r.cpus[c]);
         let map = CodeMap::of(set, c, lv);
+        let mut wanted: BTreeSet<u16> = BTreeSet::new();
+        for &(on, addr) in pick.addrs {
+            let here = match on {
+                Some(w) => w == c,
+                None => !held.contains(&(None, addr)),
+            };
+            if here && let Some(r) = map.holder(addr) {
+                wanted.insert(r);
+                held.insert((on, addr));
+            }
+        }
+        let clips: Vec<(String, &CpuLevels)> = pick
+            .clips
+            .iter()
+            .map(|(id, l)| (id.clone(), &l.cpus[c]))
+            .collect();
         for &at in map.routines.keys() {
-            if !wanted.is_empty() && !wanted.contains(&at) {
+            let chosen = if pick.addrs.is_empty() {
+                pick.all || lv.is_none_or(|l| routine_ran(&map, l, at))
+            } else {
+                wanted.contains(&at)
+            };
+            if !chosen {
                 continue;
             }
-            if lv.is_some_and(|l| !routine_ran(&map, l, at)) && wanted.is_empty() {
-                continue;
-            }
-            map.routine_text(at, lv, &mut text);
+            rows.push(map.routine_text(at, lv, &clips, &mut text));
             text.push('\n');
         }
         maps.push(json!({
@@ -1150,7 +1278,25 @@ pub(crate) fn listing(
             "ran": lv.map(|l| l.starts.len()),
         }));
     }
-    (text, json!({ "set": set.name, "cpus": maps }))
+    let not_held: Vec<String> = pick
+        .addrs
+        .iter()
+        .filter(|a| !held.contains(a))
+        .map(|(on, addr)| match on {
+            Some(c) => format!("{} ${addr:04X}", CPUS[*c]),
+            None => format!("${addr:04X}"),
+        })
+        .collect();
+    for a in &not_held {
+        let _ = writeln!(
+            text,
+            "; {a}: no instruction of the code map covers it, so no routine holds it"
+        );
+    }
+    (
+        text,
+        json!({ "set": set.name, "cpus": maps, "routines": rows, "not_in_code_map": not_held }),
+    )
 }
 
 /// `gp code listing --writes`: every instruction that wrote each of
@@ -1748,7 +1894,12 @@ mod tests {
         let map = CodeMap::of(&set, 0, Some(&lv.cpus[0]));
         assert!(map.insns.contains_key(&0x0050) && map.insns.contains_key(&0x0058));
         assert_eq!(map.routines.get(&0x0050), Some(&"jp (..) target"));
-        let (text, json) = listing(&set, Some(&lv), &[0x0000], Some(0));
+        let pick = Pick {
+            addrs: &[(None, 0x0000)],
+            cpu: Some(0),
+            ..Pick::default()
+        };
+        let (text, json) = listing(&set, Some(&lv), &pick);
         assert!(
             text.starts_with("; main $0000, reset, chip program"),
             "{text}"
@@ -1782,5 +1933,69 @@ mod tests {
         let t = &json["tables"][0];
         assert_eq!(t["from"], 0x40);
         assert_eq!(t["entry_size"], 2);
+    }
+
+    /// A made-up program that runs one of two handlers through a jump
+    /// table behind an indexed-jump helper (`ld hl,0040 / xor a /
+    /// jp 0020`), so the run takes handler 0050 by the helper's `jp (hl)`
+    /// and never 0060. `--routine` with an address
+    /// inside each handler lists the handler holding it, the one no run
+    /// reached too; the handler reached by the jump counts as entered as
+    /// often as the jump went there; and the table's bytes, which no
+    /// instruction covers, are named as in no routine.
+    #[test]
+    fn a_handler_reached_through_a_jump_table_is_listed_and_entered() {
+        let mut main = vec![
+            0x31, 0xf0, 0xe7, // 0000: ld sp,e7f0
+            0x21, 0x40, 0x00, // 0003: ld hl,0040
+            0xaf, 0x00, 0x00, // 0006: xor a / nop / nop
+            0xc3, 0x20, 0x00, // 0009: jp 0020
+        ];
+        main.resize(0x20, 0);
+        // 0020: rlca / call 0030 / ld a,(hl) / inc hl / ld h,(hl) /
+        // ld l,a / jp (hl)
+        main.extend([0x07, 0xcd, 0x30, 0x00, 0x7e, 0x23, 0x66, 0x6f, 0xe9]);
+        main.resize(0x30, 0);
+        // 0030: add a,l / ld l,a / ret nc / inc h / ret
+        main.extend([0x85, 0x6f, 0xd0, 0x24, 0xc9]);
+        main.resize(0x40, 0);
+        main.extend([0x50, 0x00, 0x60, 0x00]); // 0040: the table
+        for (at, v) in [(0x50, 1u8), (0x60, 2)] {
+            main.resize(at, 0);
+            // ld a,v / ld (e001),a / jp 0003
+            main.extend([0x3e, v, 0x32, 0x01, 0xe0, 0xc3, 0x03, 0x00]);
+        }
+        let set = gp_arcade::testrom::romset(&main, &[0x18, 0xfe]);
+        let lv = run_input(&set, &[InputFrame::default(); 2]).unwrap();
+        let bare = CodeMap::of(&set, 0, None);
+        assert_eq!(bare.routines.get(&0x0060), Some(&TABLE_ENTRY));
+        let jumps: u64 = lv.cpus[0]
+            .edges
+            .iter()
+            .filter(|((_, to, k), _)| *to == 0x0050 && *k == EdgeKind::Indirect)
+            .map(|(_, s)| s.count)
+            .sum();
+        assert!(jumps > 0);
+        let pick = Pick {
+            addrs: &[(None, 0x0052), (Some(0), 0x0065), (None, 0x0042)],
+            cpu: Some(0),
+            ..Pick::default()
+        };
+        let (text, json) = listing(&set, Some(&lv), &pick);
+        assert!(
+            text.contains(&format!(
+                "; main $0050, jp (..) target, chip program, entered {jumps} times"
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains("; main $0060, jump table entry, chip program, entered 0 times"),
+            "{text}"
+        );
+        assert!(text.contains("0052  32 01 E0"), "{text}");
+        let rows = json["routines"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{json}");
+        assert_eq!(rows[0]["entered"], jumps);
+        assert_eq!(json["not_in_code_map"], json!(["$0042"]));
     }
 }

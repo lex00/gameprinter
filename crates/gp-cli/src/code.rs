@@ -79,14 +79,26 @@ pub struct Runs {
 #[derive(Args, Debug, Clone)]
 pub struct ListingArgs {
     /// The iNES ROM, or an arcade romset (a MAME zip): both Z80s' code,
-    /// by chip.
+    /// by chip. Or a game of the games checkout, by its name or folder:
+    /// the ROM its package scores, found by its hash in the ROM folder
+    /// (with --only or --by-clip and no --clips, its corpus.toml's clips).
     pub rom: PathBuf,
     #[command(flatten)]
     pub runs: Runs,
     /// Only the routines holding these addresses (`D2FD`, `$E7AE`,
-    /// `03:8123`). Repeat for more.
+    /// `03:8123`; on a romset `main:0824` or `sound:0276`, else the main
+    /// CPU's routine when one holds it): the routine an address is inside,
+    /// whether it ran or not. An address no instruction of the code map
+    /// covers is named as such. Repeat for more.
     #[arg(long, value_name = "ADDR")]
     pub routine: Vec<String>,
+    /// With clips (on an arcade romset): each routine's count for each
+    /// clip too, how often the clip entered it and how many of its
+    /// instructions it ran, each clip counted over its own frames, from
+    /// its start to its end, not from power-on (--frames narrows that
+    /// further). The totals are over those frames as well.
+    #[arg(long)]
+    pub by_clip: bool,
     /// List every routine, not only those that ran.
     #[arg(long)]
     pub all: bool,
@@ -487,9 +499,22 @@ fn listing(a: &ListingArgs, paths: &Paths) -> Result<Outcome> {
             repo.display()
         );
     }
-    let rom = fs::read(&a.rom).with_context(|| format!("reading {}", a.rom.display()))?;
+    let (rom, game) = rom_of_arg(&a.rom, paths)?;
+    let mut a = a.clone();
+    if let Some(dir) = &game
+        && a.runs.clips.is_empty()
+        && (!a.runs.only.is_empty() || a.by_clip)
+    {
+        a.runs.clips.push(dir.join("corpus.toml"));
+    }
+    let a = &a;
     if crate::original::Platform::of_file(&rom) == crate::original::Platform::Arcade {
         return listing_z80(a, paths, &rom);
+    }
+    if a.by_clip {
+        bail!(
+            "--by-clip counts an arcade romset's clips; on an iNES ROM, list one clip at a time with --only"
+        );
     }
     let window = match &a.runs.frames {
         Some(s) => parse_window(s)?,
@@ -671,6 +696,43 @@ fn listing(a: &ListingArgs, paths: &Paths) -> Result<Outcome> {
     Ok(Outcome::ok(doc, text.trim_end().to_owned()))
 }
 
+/// The ROM `given` names, and the game's folder when it names a game: a
+/// file is read as it is; a game of the games checkout, by its folder or
+/// its name, gives the ROM its package scores, found by its hash in the
+/// ROM folder.
+fn rom_of_arg(given: &Path, paths: &Paths) -> Result<(Vec<u8>, Option<PathBuf>)> {
+    rom_of_arg_in(given, crate::roms_cmd::games_dir(None).as_deref(), paths)
+}
+
+fn rom_of_arg_in(
+    given: &Path,
+    games: Option<&Path>,
+    paths: &Paths,
+) -> Result<(Vec<u8>, Option<PathBuf>)> {
+    if given.is_file() {
+        let rom = fs::read(given).with_context(|| format!("reading {}", given.display()))?;
+        return Ok((rom, None));
+    }
+    let dir = if given.join("package.toml").is_file() {
+        given.to_path_buf()
+    } else {
+        games
+            .and_then(|g| crate::labels::game_folder(g, &given.to_string_lossy()))
+            .with_context(|| {
+                format!(
+                    "{}: no ROM file, and no game of that name in the games checkout{}",
+                    given.display(),
+                    games.map_or(" (none found: set GP_GAMES_DIR)".to_owned(), |g| format!(
+                        " ({})",
+                        g.display()
+                    ))
+                )
+            })?
+    };
+    let rom = crate::clip_score::rom_of(paths, &dir, None)?;
+    Ok((rom, Some(dir)))
+}
+
 /// `--writes`' addresses.
 fn write_addrs(given: &[String]) -> Result<Vec<u16>> {
     given
@@ -810,15 +872,34 @@ fn listing_z80(a: &ListingArgs, paths: &Paths, rom: &[u8]) -> Result<Outcome> {
         Some(s) => parse_window(s)?,
         None => Window::WHOLE,
     };
+    if a.by_clip && a.runs.clips.is_empty() {
+        bail!("--by-clip counts clips: give --clips (or name a game, whose corpus.toml it reads)");
+    }
+    let t0 = Instant::now();
+    let mut each: Vec<(String, gp_arcade::levels::Levels)> = Vec::new();
     let ran = if a.runs.clips.is_empty() {
         None
     } else {
         let clips = clips_of(&a.runs, paths)?;
-        Some(crate::code_z80::run_clips(
-            &set,
-            &clips,
-            (window.first, window.last),
-        )?)
+        let own = if a.by_clip {
+            own_starts(&a.runs.clips)?
+        } else {
+            BTreeMap::new()
+        };
+        let levels = crate::code_z80::run_clips_each(&set, &clips, &|c| {
+            let first = own.get(&c.id).map_or(1, |&frames| {
+                (c.inputs.len() as u64).saturating_sub(frames) + 1
+            });
+            (window.first.max(first), window.last)
+        })?;
+        let mut all = gp_arcade::levels::Levels::default();
+        for (c, l) in clips.iter().zip(levels) {
+            if a.by_clip {
+                each.push((c.id.clone(), l.clone()));
+            }
+            crate::code_z80::merge(&mut all, l);
+        }
+        Some(all)
     };
     if !a.writes.is_empty() {
         let addrs = write_addrs(&a.writes)?;
@@ -831,22 +912,59 @@ fn listing_z80(a: &ListingArgs, paths: &Paths, rom: &[u8]) -> Result<Outcome> {
         .routine
         .iter()
         .map(|r| {
-            u16::from_str_radix(r.trim_start_matches('$').trim_start_matches("0x"), 16)
-                .with_context(|| format!("--routine {r} isn't an address"))
+            let (cpu, addr) = match r.split_once(':') {
+                Some((c, rest)) => (
+                    Some(
+                        crate::code_z80::CPUS
+                            .iter()
+                            .position(|n| n.eq_ignore_ascii_case(c.trim()))
+                            .with_context(|| {
+                                format!("--routine {r}: the CPU is main or sound, not {c}")
+                            })?,
+                    ),
+                    rest,
+                ),
+                None => (None, r.as_str()),
+            };
+            let t = addr.trim().trim_start_matches('$').trim_start_matches("0x");
+            let addr = u16::from_str_radix(t, 16)
+                .with_context(|| format!("--routine {r} isn't an address"))?;
+            Ok((cpu, addr))
         })
         .collect::<Result<Vec<_>>>()?;
-    let wanted: Vec<u16> = if a.all && wanted.is_empty() {
-        let mut all = Vec::new();
-        for c in 0..2 {
-            let lv = ran.as_ref().map(|r| &r.cpus[c]);
-            all.extend(crate::code_z80::CodeMap::of(&set, c, lv).routines.keys());
-        }
-        all
-    } else {
-        wanted
+    let pick = crate::code_z80::Pick {
+        addrs: &wanted,
+        all: a.all,
+        cpu: None,
+        clips: &each,
     };
-    let (text, mut doc) = crate::code_z80::listing(&set, ran.as_ref(), &wanted, None);
-    doc["window"] = json!(window.text());
+    let (mut text, mut doc) = crate::code_z80::listing(&set, ran.as_ref(), &pick);
+    doc["window"] = json!(if a.by_clip {
+        format!("each clip's own frames, {}", window.text())
+    } else {
+        window.text()
+    });
+    if ran.is_some() {
+        doc["clips"] = json!(each.iter().map(|(id, _)| id).collect::<Vec<_>>());
+        doc["seconds"] = json!(t0.elapsed().as_secs_f64());
+        text.insert_str(
+            0,
+            &format!(
+                "; {}{}, {:.1} s\n\n",
+                if a.by_clip {
+                    format!("{} clips, each over its own frames", each.len())
+                } else {
+                    "clips from power-on".to_owned()
+                },
+                if a.runs.frames.is_some() {
+                    format!(", {}", window.text())
+                } else {
+                    String::new()
+                },
+                t0.elapsed().as_secs_f64()
+            ),
+        );
+    }
     if let Some(w) = &a.write {
         if let Some(d) = w.parent() {
             fs::create_dir_all(d)?;
@@ -858,6 +976,19 @@ fn listing_z80(a: &ListingArgs, paths: &Paths, rom: &[u8]) -> Result<Outcome> {
         ));
     }
     Ok(Outcome::ok(doc, text.trim_end().to_owned()))
+}
+
+/// Each clip's own frames, by ID, from the clip sets' recipes: a clip's
+/// input is its start's presses from power-on, then these frames, so its
+/// own start is that many frames before its end.
+fn own_starts(sets: &[PathBuf]) -> Result<BTreeMap<String, u64>> {
+    let mut out = BTreeMap::new();
+    for file in sets {
+        for c in crate::clipset::read(file)?.clips {
+            out.insert(c.id.clone(), c.frames);
+        }
+    }
+    Ok(out)
 }
 
 /// An index register's value as a line in the index byte: `m * byte + b`.
@@ -1536,5 +1667,145 @@ mod tests {
         .into();
         assert_eq!(got, want);
         assert_eq!(cmps, [4u8].into());
+    }
+
+    /// A listing args for a romset file, picking `routines`.
+    fn z80_args(rom: &Path, clips: Vec<PathBuf>, routines: &[&str], by_clip: bool) -> ListingArgs {
+        ListingArgs {
+            rom: rom.to_path_buf(),
+            runs: Runs {
+                clips,
+                ..Runs::default()
+            },
+            routine: routines.iter().map(|r| (*r).to_owned()).collect(),
+            by_clip,
+            all: false,
+            writes: Vec::new(),
+            write: None,
+        }
+    }
+
+    /// The made-up game's routine row at `addr` in a listing's JSON.
+    fn row<'a>(doc: &'a serde_json::Value, addr: &str) -> &'a serde_json::Value {
+        doc["routines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["addr"] == addr)
+            .unwrap_or_else(|| panic!("no routine {addr} in {doc}"))
+    }
+
+    /// `gp code listing --by-clip` on a made-up romset (gp_arcade::testrom's
+    /// made-up game) and two clips of its own: each clip counted over its
+    /// own frames, not from power-on. The interrupt handler at 0200 runs
+    /// once a frame, so each clip enters it about as often as it has own
+    /// frames (5 and 8), not its whole run's (25 and 13). The attract state
+    /// at 0300 is reached only by the state table's `jp (hl)`, and its
+    /// entries count; `--routine 0305` lists it (the routine holding
+    /// 0305), and an address no instruction covers is named.
+    #[test]
+    fn by_clip_counts_each_clip_over_its_own_frames() {
+        let d = tempfile::tempdir().unwrap();
+        let rom = d.path().join("set.zip");
+        fs::write(
+            &rom,
+            gp_arcade::testrom::known_made_up_game("madeuplisting"),
+        )
+        .unwrap();
+        let game = d.path().join("game");
+        fs::create_dir_all(game.join("inputs")).unwrap();
+        let mut plan = "[corpus]\nformat = \"1.0.0\"\nname = \"t\"\nversion = \"0.1.0\"\nrecipes = \"b3:0\"\n\n[target]\ngame = \"t\"\nrom = \"00\"\n".to_owned();
+        for (id, start, own) in [("t.late", 20, 5), ("t.early", 5, 8)] {
+            fs::write(
+                game.join(format!("inputs/{id}.start.presses")),
+                format!("gp-presses 0\nframes {start}\narcade madeuplisting CSRLDUT\n"),
+            )
+            .unwrap();
+            fs::write(
+                game.join(format!("inputs/{id}.presses")),
+                format!("gp-presses 0\nframes {own}\narcade madeuplisting CSRLDUT\n"),
+            )
+            .unwrap();
+            plan.push_str(&format!(
+                "\n[[clip]]\nid = \"{id}\"\nname = \"{id}\"\nsource = \"played\"\nstart = \"inputs/{id}.start.presses\"\npresses = \"inputs/{id}.presses\"\nframes = {own}\n"
+            ));
+        }
+        fs::write(game.join("corpus.toml"), plan).unwrap();
+        let paths = Paths {
+            home: d.path().join("home"),
+            roms: d.path().join("roms"),
+            ..Paths::from_env().unwrap()
+        };
+        let clips = vec![game.join("corpus.toml")];
+        let picked = ["0200", "0305", "main:0EF0"];
+        let o = listing(&z80_args(&rom, clips.clone(), &picked, true), &paths).unwrap();
+        let handler = row(&o.json, "0200");
+        let by: BTreeMap<String, u64> = handler["by_clip"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["clip"].as_str().unwrap().to_owned(),
+                    c["entered"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert!((4..=6).contains(&by["t.late"]), "{by:?}\n{}", o.text);
+        assert!((7..=9).contains(&by["t.early"]), "{by:?}\n{}", o.text);
+        assert!(o.text.contains("; by clip: t.late entered "), "{}", o.text);
+        // Without --by-clip, each clip counts from power-on.
+        let whole = listing(&z80_args(&rom, clips, &picked, false), &paths).unwrap();
+        let all = row(&whole.json, "0200")["entered"].as_u64().unwrap();
+        assert!(all >= 35, "{all}\n{}", whole.text);
+        // The state reached by `jp (hl)` is entered, and listed by an
+        // address inside it.
+        let state = row(&o.json, "0300");
+        assert!(
+            state["entered"].as_u64().unwrap() > 0,
+            "{state}\n{}",
+            o.text
+        );
+        assert_eq!(o.json["not_in_code_map"], serde_json::json!(["main $0EF0"]));
+        assert!(
+            o.text
+                .contains("; main $0EF0: no instruction of the code map covers it"),
+            "{}",
+            o.text
+        );
+    }
+
+    /// `gp code listing GAME`: the ROM a game of the games checkout names,
+    /// by its name, is the one in the ROM folder whose hash its package
+    /// gives; a name of no game is refused, naming the checkout.
+    #[test]
+    fn a_game_named_gives_the_rom_its_package_scores() {
+        let d = tempfile::tempdir().unwrap();
+        let games = d.path().join("games");
+        let game = games.join("hopper");
+        let roms = d.path().join("roms");
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(&roms).unwrap();
+        let bytes = rom();
+        fs::write(roms.join("mine.nes"), &bytes).unwrap();
+        fs::write(game.join("roms.toml"), "").unwrap();
+        fs::write(
+            game.join("package.toml"),
+            format!(
+                "[package]\nname = \"me/hopper\"\nversion = \"0.1.0\"\nkind = \"game\"\n\n[[rom.entry]]\nid = \"hopper\"\nrole = \"scored\"\nplatform = \"nes\"\nsha256 = \"{}\"\n",
+                crate::roms::sha256_of(&bytes).unwrap()
+            ),
+        )
+        .unwrap();
+        let paths = Paths {
+            home: d.path().join("home"),
+            roms: roms.clone(),
+            ..Paths::from_env().unwrap()
+        };
+        let (got, dir) = rom_of_arg_in(Path::new("hopper"), Some(&games), &paths).unwrap();
+        assert_eq!(got, bytes);
+        assert_eq!(dir.as_deref(), Some(game.as_path()));
+        let e = rom_of_arg_in(Path::new("nosuch"), Some(&games), &paths).unwrap_err();
+        assert!(format!("{e:#}").contains("no game of that name"), "{e:#}");
     }
 }
