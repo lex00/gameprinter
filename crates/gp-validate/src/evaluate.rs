@@ -598,7 +598,8 @@ fn takes(transitions: &[gp_model::model::Transition], to: &str, took: u32) -> bo
                     || tr.below.is_some()
                     || tr.word.is_some()
                     || tr.pressed.is_some()
-                    || tr.held.is_some();
+                    || tr.held.is_some()
+                    || tr.released.is_some();
                 if waits { took >= after } else { took == after }
             }
         })

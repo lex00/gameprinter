@@ -186,6 +186,72 @@ pub fn keep_direction(before: u8, held: u8) -> u8 {
     }
 }
 
+/// Core `input.four_way`: the controller byte through a four-way stick,
+/// from the filter's state (`state`, [`World::four_way`]), given the
+/// controller bits of up, down, left and right. Opposite directions held
+/// together cancel. When the directions held change, a diagonal keeps the
+/// one that changed, and one still a diagonal (from rest, or from the
+/// other diagonal) keeps its left or right; when they don't change, the
+/// filter keeps what it chose. Returns the byte and the new state.
+pub fn four_way(state: u8, held: u8, bits: [u8; 4]) -> (u8, u8) {
+    const UP: u8 = 1;
+    const DOWN: u8 = 2;
+    const LEFT: u8 = 4;
+    const RIGHT: u8 = 8;
+    let previous = state & 15;
+    let mut chosen = state >> 4;
+    let mut current = 0;
+    for (k, b) in bits.iter().enumerate() {
+        if held & b != 0 {
+            current |= 1 << k;
+        }
+    }
+    if current & (UP | DOWN) == UP | DOWN {
+        current &= !(UP | DOWN);
+    }
+    if current & (LEFT | RIGHT) == LEFT | RIGHT {
+        current &= !(LEFT | RIGHT);
+    }
+    if current != previous {
+        chosen = current;
+        let diagonal = |v: u8| v & (UP | DOWN) != 0 && v & (LEFT | RIGHT) != 0;
+        if diagonal(chosen) {
+            chosen ^= chosen & previous;
+        }
+        if diagonal(chosen) {
+            chosen &= !(UP | DOWN);
+        }
+    }
+    let all = bits.iter().fold(0, |a, b| a | b);
+    let mut out = held & !all;
+    for (k, b) in bits.iter().enumerate() {
+        if chosen & (1 << k) != 0 && held & b != 0 {
+            out |= b;
+        }
+    }
+    (out, current | (chosen << 4))
+}
+
+/// Core `input.from_counter`: the controller byte with the bits of the
+/// first source whose tests hold taken from its counter's bits.
+pub fn from_counter(spec: &Spec, w: &World, held: u8) -> u8 {
+    let Some(src) = spec.from_counter.iter().find(|s| {
+        s.tests.iter().all(|g| {
+            g.cmp
+                .holds(w.counters.get(g.counter).copied().unwrap_or(0), g.value)
+        })
+    }) else {
+        return held;
+    };
+    let v = w.counters.get(src.counter).copied().unwrap_or(0);
+    let given = src
+        .bits
+        .iter()
+        .filter(|(on, _)| v & on != 0)
+        .fold(0, |a, (_, b)| a | b);
+    (held & !src.mask) | given
+}
+
 /// Starts a frame: counts it, takes the input, and decides whether it's
 /// frozen.
 pub fn begin_frame(spec: &Spec, w: &mut World, buttons: u8) -> Frame {
@@ -233,7 +299,13 @@ pub fn begin_frame_pads(spec: &Spec, w: &mut World, pads: [u8; 2]) -> Frame {
     } else {
         (Vec::new(), Vec::new())
     };
-    let buttons = turn_pad(spec, w, pads);
+    let mut buttons = turn_pad(spec, w, pads);
+    // The cabinet's stick filters what it passes before the game reads it.
+    if let Some(bits) = spec.four_way {
+        let (b, state) = four_way(w.four_way, buttons, bits);
+        buttons = b;
+        w.four_way = state;
+    }
     w.frame = w.frame.wrapping_add(1);
     // Feature `sound.requests`: the requests waiting go to the board as
     // the frame starts, frozen or not.
@@ -244,6 +316,10 @@ pub fn begin_frame_pads(spec: &Spec, w: &mut World, pads: [u8; 2]) -> Frame {
     } else {
         buttons
     };
+    // The game's own presses stand in for the pad's.
+    if !spec.from_counter.is_empty() {
+        w.held = from_counter(spec, w, w.held);
+    }
     // An exit's scroll freezes the world for its frames.
     let scrolling = w.scroll > 0;
     w.scroll = w.scroll.saturating_sub(1);
@@ -498,10 +574,13 @@ pub fn entity_states(spec: &Spec, w: &mut World, f: &mut Frame) {
 /// action is newly pressed and its `after`, if any, is up; else
 /// [`timed_due`].
 fn ready(spec: &Spec, w: &World, t: &crate::spec::Transition, time: u32) -> bool {
-    match (t.pressed, t.held) {
-        (Some(a), _) => w.pressed(spec, a) && t.after(w).is_none_or(|after| time >= after),
-        (None, Some(a)) => w.held(spec, a) && t.after(w).is_none_or(|after| time >= after),
-        (None, None) => timed_due(t, w, time),
+    let up = || t.after(w).is_none_or(|after| time >= after);
+    match (t.pressed, t.held, t.released) {
+        (Some(a), _, _) => w.pressed(spec, a) && up(),
+        (None, Some(a), _) => w.held(spec, a) && up(),
+        // Feature `transition.released`.
+        (None, None, Some(a)) => w.released(spec, a) && up(),
+        (None, None, None) => timed_due(t, w, time),
     }
 }
 
@@ -1057,6 +1136,12 @@ fn change_counter(spec: &Spec, w: &mut World, f: &mut Frame, i: usize, by: i64) 
     {
         v = min;
     }
+    // Feature `counter.carry`: at its limit it goes back to 0 and the
+    // other counter takes the carry, within that one's bounds.
+    let carry = c.carry.filter(|&(_, at, _)| by > 0 && v >= at);
+    if carry.is_some() {
+        v = 0;
+    }
     w.counters[i] = v;
     // A counter that keeps this one's highest value is raised with it.
     for (j, k) in spec.counters.iter().enumerate() {
@@ -1076,6 +1161,9 @@ fn change_counter(spec: &Spec, w: &mut World, f: &mut Frame, i: usize, by: i64) 
     // skips every stage.
     if by != 0 && skipped_stage(spec, w, i) {
         change_counter(spec, w, f, i, by.signum());
+    }
+    if let Some((to, _, add)) = carry {
+        change_counter(spec, w, f, to, add);
     }
 }
 
@@ -1667,7 +1755,9 @@ pub fn player_ext(spec: &Spec, w: &mut World, f: &mut Frame, exts: &Exts) {
             let held = crate::springboard::holder(spec, w, i).is_some();
             let late = !held && crate::springboard::thrown_late(spec, w, i);
             shoot_at(spec, w, f, i, false);
-            if !climb(spec, w, f, i) {
+            // Feature `lanes`: a move between rows takes the frame.
+            if lanes(spec, w, f, i) {
+            } else if !climb(spec, w, f, i) {
                 if w.bodies[i].knock > 0 {
                     knockback(spec, w, i);
                 } else if down_holds(spec, w, i) {
@@ -4612,7 +4702,107 @@ pub fn run(spec: &Spec, w: &mut World, f: &mut Frame, i: usize) {
             }
         }
         w.bodies[i] = b;
+        if dir_held {
+            bob(spec, w, f, i);
+        }
     }
+}
+
+/// Feature `walk.bob`, on a frame body `i` walks (a direction held): with
+/// the count in its word at 0 it takes the cycle's next step, moving by
+/// that entry, and the count starts again at `every` less 1; else the
+/// count goes down by 1. A fresh word's first step lands on entry 1.
+pub fn bob(spec: &Spec, w: &mut World, f: &mut Frame, i: usize) {
+    let Some(bob) = spec
+        .kind(&w.bodies[i])
+        .run
+        .as_ref()
+        .and_then(|r| r.bob.as_ref())
+    else {
+        return;
+    };
+    let mut b = w.bodies[i];
+    let count = b.ext[bob.word] & 0xff;
+    let step = b.ext[bob.word] >> 8;
+    if count > 0 {
+        b.ext[bob.word] = (count - 1) | (step << 8);
+        w.bodies[i] = b;
+        return;
+    }
+    let len = bob.cycle.len().max(1) as i64;
+    let next = (step + 1).rem_euclid(len);
+    b.y = b.y.add(Fx::from_int(
+        bob.cycle.get(next as usize).copied().unwrap_or(0),
+    ));
+    b.ext[bob.word] = (bob.every - 1).clamp(0, 0xff) | (next << 8);
+    w.bodies[i] = b;
+    if let Some((e, at)) = bob.event
+        && next == at
+    {
+        emit(spec, w, f, e, Some(i));
+    }
+}
+
+/// Feature `lanes`, for player `i`: a move between rows going on counts
+/// down, landing `land` frames in (the row, the y, the anchor's x and the
+/// event); else a direction pressed with the latch clear starts one (none
+/// past an end without `wrap`), and a frame with neither held clears the
+/// latch. True while a move runs, started this frame or going on: the
+/// body doesn't run, climb or fall.
+pub fn lanes(spec: &Spec, w: &mut World, f: &mut Frame, i: usize) -> bool {
+    let Some(l) = &spec.kind(&w.bodies[i]).lanes else {
+        return false;
+    };
+    let mut b = w.bodies[i];
+    if !b.active() || f.out[i] {
+        return false;
+    }
+    // The move word: bit 0 the latch, bit 1 a move to the previous row,
+    // the row it goes to from bit 2 and the frames left from bit 10.
+    let m = b.ext[l.move_word];
+    let (latch, back, to, left) = (m & 1, (m >> 1) & 1, (m >> 2) & 0xff, m >> 10);
+    if left > 0 {
+        let left = left - 1;
+        b.ext[l.move_word] = latch | (back << 1) | (to << 2) | (left << 10);
+        let mut landed = None;
+        if left == l.frames - l.land {
+            b.ext[l.word] = to;
+            b.y = Fx::from_int(l.y + l.step * to);
+            if let Some((k, word, off)) = l.anchor
+                && let Some(a) = w
+                    .bodies
+                    .iter()
+                    .find(|a| a.kind == k && a.active() && a.ext[word] == to)
+            {
+                b.x = Fx::from_int(a.x.floor() + off[usize::from(a.facing_left)]);
+            }
+            landed = l.events[back as usize];
+        }
+        w.bodies[i] = b;
+        if let Some(e) = landed {
+            emit(spec, w, f, e, Some(i));
+        }
+        return true;
+    }
+    let (next, previous) = (w.held(spec, l.next), w.held(spec, l.previous));
+    if !next && !previous {
+        w.bodies[i].ext[l.move_word] = 0;
+        return false;
+    }
+    if latch != 0 {
+        return false;
+    }
+    let row = b.ext[l.word];
+    let to = if next { row + 1 } else { row - 1 };
+    let to = if l.wrap {
+        to.rem_euclid(l.rows)
+    } else if (0..l.rows).contains(&to) {
+        to
+    } else {
+        return false;
+    };
+    w.bodies[i].ext[l.move_word] = 1 | (i64::from(!next) << 1) | (to << 2) | (l.frames << 10);
+    true
 }
 
 /// The mechanic word `run.step_cycle` counts in.
@@ -6340,6 +6530,7 @@ mod tests {
                         lone_direction: false,
                         face_way: false,
                         both_left: false,
+                        bob: None,
                     }),
                     jump: Some(Jump {
                         action: 0,
@@ -6411,6 +6602,7 @@ mod tests {
                     locks: None,
                     bounce: None,
                     touch_points: Vec::new(),
+                    lanes: None,
                 },
                 Kind {
                     name: "bug".into(),
@@ -6482,6 +6674,7 @@ mod tests {
                     locks: None,
                     bounce: None,
                     touch_points: Vec::new(),
+                    lanes: None,
                 },
             ]
             .into(),
@@ -6590,6 +6783,7 @@ mod tests {
                             align: None,
                             guard: None,
                             actions: Vec::new(),
+                            released: None,
                         }],
                     },
                     State {
@@ -6609,6 +6803,7 @@ mod tests {
                             align: None,
                             guard: None,
                             actions: vec![Do::RestartLevel],
+                            released: None,
                         }],
                     },
                 ],
@@ -6626,6 +6821,7 @@ mod tests {
                 wrap: false,
                 runs_when_frozen: false,
                 shift: None,
+                carry: None,
             }]
             .into(),
             events: crate::spec::BUILTIN_EVENTS
@@ -6653,6 +6849,8 @@ mod tests {
             scenes: Vec::new(),
             board: crate::board::Board::default(),
             work: crate::work::Work::default(),
+            four_way: None,
+            from_counter: Vec::new(),
         }
     }
 
@@ -6844,7 +7042,7 @@ mod tests {
         longer.push(0);
         assert!(World::from_canonical(&s, &longer).is_err());
         let mut bad_kind = bytes;
-        bad_kind[34] = 9; // the first entity's kind
+        bad_kind[35] = 9; // the entities' count, after the four-way byte
         assert!(World::from_canonical(&s, &bad_kind).is_err());
     }
 
@@ -6867,6 +7065,7 @@ mod tests {
             wrap: false,
             runs_when_frozen: false,
             shift: None,
+            carry: None,
         }]
         .into();
         let above = |start: bool| CostTest {
@@ -6929,6 +7128,7 @@ mod tests {
             wrap: false,
             runs_when_frozen: false,
             shift: None,
+            carry: None,
         }]
         .into();
         let mut w = World::power_on(&s);
@@ -6966,6 +7166,7 @@ mod tests {
             wrap: false,
             runs_when_frozen,
             shift: None,
+            carry: None,
         };
         s.counters = vec![every("cycle", true), every("time", false)].into();
         let mut w = World::power_on(&s);
@@ -7004,6 +7205,7 @@ mod tests {
             wrap: false,
             runs_when_frozen: true,
             shift: Some(shift.clone()),
+            carry: None,
         }]
         .into();
         let mut w = World::power_on(&s);
@@ -7052,6 +7254,7 @@ mod tests {
                 align: None,
                 guard: None,
                 actions: Vec::new(),
+                released: None,
             }],
         });
         let mut w = World::power_on(&s);
@@ -7165,6 +7368,7 @@ mod tests {
             align,
             guard: None,
             actions: Vec::new(),
+            released: None,
         };
         let part = |stops: Vec<System>, at_once: Vec<System>, keep_time| crate::spec::Part {
             stops,
@@ -7349,6 +7553,7 @@ mod tests {
             align: None,
             guard: None,
             actions: Vec::new(),
+            released: None,
         };
         let spin = crate::spec::EntityState {
             name: "spin".into(),
@@ -7414,6 +7619,7 @@ mod tests {
                 align: None,
                 guard: None,
                 actions: Vec::new(),
+                released: None,
             }],
         };
         let flung = crate::spec::EntityState {
@@ -7974,6 +8180,7 @@ mod tests {
             restarts_clock: false,
             high_of: None,
             follows: None,
+            carry: None,
         });
         s.turn = Some((s.counters.len() - 1, 1 << 7));
         let w = World::power_on(&s);
@@ -8009,6 +8216,7 @@ mod tests {
             restarts_clock: false,
             high_of: None,
             follows: None,
+            carry: None,
         });
         let seen = s.counters.len() - 1;
         let t = |pressed: Option<usize>, held: Option<usize>| Transition {
@@ -8024,6 +8232,7 @@ mod tests {
             held,
             guard: None,
             actions: vec![Do::Change(seen, 1)],
+            released: None,
         };
         for (pressed, held, want) in [(None, Some(0), 5), (Some(0), None, 1)] {
             let mut s = s.clone();
@@ -8191,6 +8400,7 @@ mod tests {
             align: None,
             guard: None,
             actions: vec![Do::NextLevel],
+            released: None,
         });
         let mut w = World::power_on(&s);
         let mut started = None;
@@ -8230,6 +8440,7 @@ mod tests {
             wrap: true,
             runs_when_frozen: false,
             shift: None,
+            carry: None,
         }]
         .into();
         s.stages = Some((0, vec![Some(0), Some(1)]));
@@ -8270,6 +8481,7 @@ mod tests {
             wrap: true,
             runs_when_frozen: false,
             shift: None,
+            carry: None,
         }]
         .into();
         // Stage 0 is level 0, stage 1 level 1, stage 2 isn't modelled and
@@ -8316,6 +8528,7 @@ mod tests {
             wrap: true,
             runs_when_frozen: false,
             shift: None,
+            carry: None,
         }]
         .into();
         // Stage 1 is passed over, and so is stage 3, the last.
@@ -8697,6 +8910,7 @@ mod tests {
             wrap: false,
             runs_when_frozen: true,
             shift,
+            carry: None,
         };
         let random = s.counters.len();
         s.counters.push(Counter {
@@ -9979,6 +10193,7 @@ mod tests {
             wrap: false,
             runs_when_frozen: false,
             shift: None,
+            carry: None,
         });
         s.levels[0].pickups = vec![crate::spec::PickupGroup {
             places: vec![[30, y]],
@@ -10208,6 +10423,7 @@ mod tests {
             wrap: false,
             runs_when_frozen: false,
             shift: None,
+            carry: None,
         });
         let hammer = s.counters.len() - 1;
         s.kinds[0].locks = Some((
@@ -10250,6 +10466,7 @@ mod tests {
             wrap: false,
             runs_when_frozen: false,
             shift: None,
+            carry: None,
         });
         s.events = crate::spec::BUILTIN_EVENTS
             .iter()
@@ -10881,6 +11098,7 @@ mod tests {
                     align: None,
                     guard: None,
                     actions: Vec::new(),
+                    released: None,
                 }],
             });
         }
@@ -11443,6 +11661,7 @@ mod tests {
             restarts_clock: false,
             high_of: None,
             follows: None,
+            carry: None,
         });
         let busy = s.counters.len() - 1;
         let (mut s2, bumped) = header(|h| {
@@ -11504,6 +11723,7 @@ mod tests {
             restarts_clock: false,
             high_of: None,
             follows: None,
+            carry: None,
         };
         let first = crate::world::tick_count(&s);
         s.counters.push(counter("a", vec![every(3), every(5)]));
@@ -11523,6 +11743,7 @@ mod tests {
             held: None,
             guard: None,
             actions: vec![],
+            released: None,
         };
         let mut w = World::power_on(&s);
         w.ticks[first + 2] = 3;
@@ -11552,6 +11773,7 @@ mod tests {
             restarts_clock: false,
             high_of: None,
             follows: None,
+            carry: None,
         });
         let clock = s.counters.len() - 1;
         let press = |to: usize, after: Option<u32>| Transition {
@@ -11567,6 +11789,7 @@ mod tests {
             held: None,
             guard: None,
             actions: vec![],
+            released: None,
         };
         s.machines.push(crate::spec::Machine {
             name: "pause".into(),
@@ -11668,6 +11891,7 @@ mod tests {
                         held: None,
                         guard: None,
                         actions: vec![Do::Emit(lost)],
+                        released: None,
                     }],
                 ),
                 state("gone", vec![]),
@@ -12504,6 +12728,7 @@ mod tests {
                 bits: 16,
                 taps: vec![9, 1],
             }),
+            carry: None,
         });
         let mut marker = s.kinds[1].clone();
         marker.name = "marker".into();
@@ -12939,6 +13164,7 @@ mod tests {
             wrap: false,
             runs_when_frozen: false,
             shift: None,
+            carry: None,
         });
         let mut events: Vec<String> = crate::spec::BUILTIN_EVENTS
             .iter()
@@ -13104,6 +13330,7 @@ mod tests {
                     align: None,
                     guard: None,
                     actions: Vec::new(),
+                    released: None,
                 })
                 .into_iter()
                 .collect(),

@@ -893,6 +893,7 @@ pub fn validate(model: &Model) -> Vec<Problem> {
             }
         }
     }
+    input_filters(&mut c, model, &input_actions);
     if let Some(t) = model.input.as_ref().and_then(|i| i.turn.as_ref()) {
         if !model.counters.contains_key(&t.counter) {
             c.add(
@@ -1386,6 +1387,7 @@ pub fn validate(model: &Model) -> Vec<Problem> {
             }
         }
         components(&mut c, &at, e, has_platformer, &input_actions);
+        lanes_and_bob(&mut c, model, &at, e, &input_actions, &events);
         if let Some(d) = e.platformer.leap.as_ref().and_then(|l| l.draw.as_ref()) {
             match model
                 .counters
@@ -3034,6 +3036,27 @@ pub fn validate(model: &Model) -> Vec<Problem> {
                 "needs 1 to 63 bits and at least one tap below them",
             );
         }
+        // Feature `counter.carry`.
+        if let Some(cy) = &ctr.carry {
+            if cy.to == *name {
+                c.add(
+                    format!("{at}.carry.to"),
+                    "carries into another counter, not itself",
+                );
+            } else if !model.counters.contains_key(&cy.to) {
+                c.add(
+                    format!("{at}.carry.to"),
+                    format!("no counter named `{}`", cy.to),
+                );
+            }
+            value_from(&mut c, model, &format!("{at}.carry.at"), &cy.at, true);
+            if cy.at.value.is_some_and(|v| v < 1) {
+                c.add(format!("{at}.carry.at.value"), "a limit of 1 or more");
+            }
+            if let Some(by) = &cy.by {
+                value_from(&mut c, model, &format!("{at}.carry.by"), by, true);
+            }
+        }
         for (what, v) in [("min", ctr.min), ("max", ctr.max)] {
             let out = match what {
                 "min" => v.is_some_and(|v| ctr.start < v),
@@ -3049,6 +3072,168 @@ pub fn validate(model: &Model) -> Vec<Problem> {
     c.problems.sort();
     c.problems.dedup();
     c.problems
+}
+
+/// A number from the model or the original's data (features
+/// `action.set_from` and `counter.carry`): exactly one of `value`, `imm`
+/// with `code` and `table` with `row`. Only a game's own parts (`data`)
+/// read the original's data, as the model loads.
+fn value_from(c: &mut Checker, model: &Model, at: &str, v: &crate::model::ValueFrom, data: bool) {
+    let given = [v.value.is_some(), v.imm.is_some(), v.table.is_some()];
+    if given.iter().filter(|g| **g).count() != 1 {
+        c.add(
+            at,
+            "one of `value`, `imm` (with `code`) and `table` (with `row`)",
+        );
+    }
+    if (v.imm.is_some() || v.table.is_some()) && !data {
+        c.add(at, "an entity's machine takes a `value` only");
+    }
+    if let Some(i) = &v.imm {
+        if !crate::scene::is_address(i) {
+            c.add(
+                format!("{at}.imm"),
+                format!("`{i}` isn't an address ($ and hex digits)"),
+            );
+        }
+        if v.code.is_empty() {
+            c.add(format!("{at}.code"), "an `imm` is read from `code` slots");
+        }
+    }
+    for slot in &v.code {
+        if !model.assets.contains_key(slot) {
+            c.add(format!("{at}.code"), format!("no asset slot `{slot}`"));
+        }
+    }
+    if let Some(t) = &v.table {
+        let slot = t.split_once('.').map_or(t.as_str(), |(s, _)| s);
+        if !t.contains('.') || !model.assets.contains_key(slot) {
+            c.add(
+                format!("{at}.table"),
+                format!("`{t}` isn't SLOT.COLUMN of an asset slot of the model"),
+            );
+        }
+    }
+}
+
+/// Features `input.four_way` and `input.from_counter`.
+fn input_filters(c: &mut Checker, model: &Model, input_actions: &BTreeSet<&str>) {
+    let Some(i) = &model.input else { return };
+    for (k, fc) in i.from_counter.iter().enumerate() {
+        let at = format!("input.from_counter[{k}]");
+        if !model.counters.contains_key(&fc.counter) {
+            c.add(
+                format!("{at}.counter"),
+                format!("no counter named `{}`", fc.counter),
+            );
+        }
+        if fc.actions.is_empty() {
+            c.add(format!("{at}.actions"), "gives no action");
+        }
+        for (a, mask) in &fc.actions {
+            if !input_actions.contains(a.as_str()) {
+                c.add(
+                    format!("{at}.actions.{a}"),
+                    format!("the input has no action `{a}`"),
+                );
+            }
+            if *mask == 0 {
+                c.add(format!("{at}.actions.{a}"), "a mask of no bits");
+            }
+        }
+        for (j, g) in fc.tests.iter().enumerate() {
+            if !model.counters.contains_key(&g.counter) {
+                c.add(
+                    format!("{at}.if[{j}].counter"),
+                    format!("no counter named `{}`", g.counter),
+                );
+            }
+        }
+    }
+}
+
+/// Features `lanes` and `walk.bob`, on an entity's platformer components.
+fn lanes_and_bob(
+    c: &mut Checker,
+    model: &Model,
+    at: &str,
+    e: &crate::model::Entity,
+    input_actions: &BTreeSet<&str>,
+    events: &BTreeSet<&str>,
+) {
+    let event = |c: &mut Checker, key: String, ev: &Option<String>| {
+        if let Some(ev) = ev
+            && !events.contains(ev.as_str())
+        {
+            c.add(key, format!("`{ev}` isn't an event of the core, a counter, a declared extension or the model"));
+        }
+    };
+    if let Some(b) = e.platformer.run.as_ref().and_then(|r| r.bob.as_ref()) {
+        let bat = format!("{at}.run.bob");
+        if b.every == 0 {
+            c.add(format!("{bat}.every"), "must be at least 1 frame");
+        }
+        if b.cycle.is_empty() {
+            c.add(format!("{bat}.cycle"), "lists no step");
+        }
+        if b.word > 3 {
+            c.add(format!("{bat}.word"), "a mechanic word, 0 to 3");
+        }
+        if b.event_step as usize >= b.cycle.len().max(1) {
+            c.add(format!("{bat}.event_step"), "must be an index of `cycle`");
+        }
+        event(c, format!("{bat}.event"), &b.event);
+    }
+    let Some(l) = &e.platformer.lanes else { return };
+    let lat = format!("{at}.lanes");
+    if e.core.role != "player" {
+        c.add(&lat, "belongs to a player");
+    }
+    if l.rows < 2 {
+        c.add(format!("{lat}.rows"), "must be 2 or more");
+    }
+    for (key, a) in [("next", &l.next), ("previous", &l.previous)] {
+        if !input_actions.contains(a.as_str()) {
+            c.add(
+                format!("{lat}.{key}"),
+                format!("the input has no action `{a}`"),
+            );
+        }
+    }
+    if l.next == l.previous {
+        c.add(
+            format!("{lat}.previous"),
+            "must be another action than `next`",
+        );
+    }
+    if l.frames == 0 {
+        c.add(format!("{lat}.frames"), "must be at least 1 frame");
+    }
+    if l.land == 0 || l.land > l.frames {
+        c.add(format!("{lat}.land"), "must be 1 to `frames`");
+    }
+    for (key, w) in [
+        ("word", l.word),
+        ("move_word", l.move_word),
+        ("anchor_word", l.anchor_word),
+    ] {
+        if w > 3 {
+            c.add(format!("{lat}.{key}"), "a mechanic word, 0 to 3");
+        }
+    }
+    if l.word == l.move_word {
+        c.add(
+            format!("{lat}.move_word"),
+            "must be another word than `word`",
+        );
+    }
+    if let Some(a) = &l.anchor
+        && !model.entities.contains_key(a)
+    {
+        c.add(format!("{lat}.anchor"), format!("no entity named `{a}`"));
+    }
+    event(c, format!("{lat}.next_event"), &l.next_event);
+    event(c, format!("{lat}.previous_event"), &l.previous_event);
 }
 
 /// Platformer 0.4.2's run options: each needs the parts it works with.
@@ -3999,17 +4184,25 @@ fn machine(
                 if t.after == Some(0) {
                     c.add(format!("{tat}.after"), "must be at least 1 frame");
                 }
-            } else if let Some(a) = t.pressed.as_ref().or(t.held.as_ref()) {
+            } else if let Some(a) = t
+                .pressed
+                .as_ref()
+                .or(t.held.as_ref())
+                .or(t.released.as_ref())
+            {
                 let key = if t.pressed.is_some() {
                     "pressed"
-                } else {
+                } else if t.held.is_some() {
                     "held"
+                } else {
+                    "released"
                 };
                 if t.on.is_some() {
                     c.add(format!("{tat}.{key}"), "goes without `on`");
                 }
-                if t.pressed.is_some() && t.held.is_some() {
-                    c.add(&tat, "give `pressed` or `held`, not both");
+                let inputs = [&t.pressed, &t.held, &t.released];
+                if inputs.iter().filter(|i| i.is_some()).count() > 1 {
+                    c.add(&tat, "give one of `pressed`, `held` and `released`");
                 }
                 if !model
                     .input
@@ -4043,6 +4236,22 @@ fn machine(
                     format!("{tat}.if.counter"),
                     format!("no counter named `{}`", g.counter),
                 );
+            }
+            // Feature `action.set_from`.
+            for (k, sf) in t.set_from.iter().enumerate() {
+                let sat = format!("{tat}.set_from[{k}]");
+                if !model.counters.contains_key(&sf.counter) {
+                    c.add(
+                        format!("{sat}.counter"),
+                        format!("no counter named `{}`", sf.counter),
+                    );
+                }
+                if sf.from.is_empty() {
+                    c.add(format!("{sat}.from"), "gives no value");
+                }
+                for (j, v) in sf.from.iter().enumerate() {
+                    value_from(c, model, &format!("{sat}.from[{j}]"), v, !entity);
+                }
             }
             if let Some(af) = &t.after_from {
                 let fat = format!("{tat}.after_from");

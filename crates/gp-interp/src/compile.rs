@@ -396,6 +396,21 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
             }
         }
     }
+    // Feature `action.set_from`: a game machine's values read from the
+    // lift; each `set_from` is one of the transition's first actions.
+    for (mi, (name, m)) in model.rules.iter().enumerate() {
+        for (si, (sname, s)) in m.states.iter().enumerate() {
+            for (ti, t) in s.transition.iter().enumerate() {
+                for (k, sf) in t.set_from.iter().enumerate() {
+                    let at = format!("rules.{name}.states.{sname}.transition[{ti}].set_from[{k}]");
+                    let v = largest(model, assets, &at, &sf.from)?;
+                    if let Do::Set(c, _) = machines[mi].states[si].transitions[ti].actions[k] {
+                        machines[mi].states[si].transitions[ti].actions[k] = Do::Set(c, v);
+                    }
+                }
+            }
+        }
+    }
 
     let mut counters = Vec::new();
     for (name, c) in &model.counters {
@@ -456,6 +471,21 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
             }),
             restarts_clock: c.restarts_clock,
             high_of: None,
+            // Feature `counter.carry`.
+            carry: match &c.carry {
+                None => None,
+                Some(cy) => {
+                    let at = format!("counters.{name}.carry");
+                    Some((
+                        counter_of(&format!("{at}.to"), &cy.to)?,
+                        value_from(model, assets, &format!("{at}.at"), &cy.at)?,
+                        match &cy.by {
+                            Some(by) => value_from(model, assets, &format!("{at}.by"), by)?,
+                            None => 1,
+                        },
+                    ))
+                }
+            },
             follows: {
                 let machine = |key: &str, m: &str| {
                     model.rules.keys().position(|k| k == m).ok_or(format!(
@@ -525,6 +555,53 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
         }
         None => None,
     };
+    // Core `input.four_way`: the device's bits of up, down, left and right.
+    let four_way = match model.input.as_ref().filter(|i| i.four_way) {
+        Some(i) => {
+            use gp_model::model::Button;
+            let bit = |b: Button| {
+                i.device.bit(b).ok_or(format!(
+                    "input.four_way: the {:?} device has no {b:?}",
+                    i.device
+                ))
+            };
+            Some([
+                bit(Button::Up)?,
+                bit(Button::Down)?,
+                bit(Button::Left)?,
+                bit(Button::Right)?,
+            ])
+        }
+        None => None,
+    };
+    // Core `input.from_counter`: each source's counter, tests and bits.
+    let mut from_counter = Vec::new();
+    for (k, fc) in model
+        .input
+        .iter()
+        .flat_map(|i| i.from_counter.iter())
+        .enumerate()
+    {
+        let at = format!("input.from_counter[{k}]");
+        let mut bits = Vec::new();
+        let mut mask = 0u8;
+        for (a, on) in &fc.actions {
+            let b = actions[action(&format!("{at}.actions.{a}"), a)?].mask;
+            bits.push((i64::from(*on), b));
+            mask |= b;
+        }
+        from_counter.push(gp_sim::spec::FromCounter {
+            counter: counter_of(&format!("{at}.counter"), &fc.counter)?,
+            tests: fc
+                .tests
+                .iter()
+                .enumerate()
+                .map(|(j, g)| guard(&format!("{at}.if[{j}]"), g, &counter_of))
+                .collect::<Result<_, _>>()?,
+            bits,
+            mask,
+        });
+    }
     // Core `stages`: the counter, and the level that plays each stage.
     let stages = match &model.stages {
         Some(st) => {
@@ -678,6 +755,8 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
         profile: model.model.profile.clone(),
         keep_direction: model.input.as_ref().is_some_and(|i| i.keep_direction),
         turn,
+        four_way,
+        from_counter,
         stages,
         cost,
         scenes,
@@ -762,6 +841,23 @@ fn entity_kind(
             lone_direction: r.lone_direction,
             face_way: r.face_way,
             both_left: r.both_left,
+            // Feature `walk.bob`.
+            bob: match &r.bob {
+                None => None,
+                Some(b) => Some(gp_sim::spec::Bob {
+                    every: i64::from(b.every.max(1)),
+                    cycle: b.cycle.iter().map(|v| i64::from(*v)).collect(),
+                    word: usize::from(b.word.min(3)),
+                    event: b
+                        .event
+                        .as_deref()
+                        .map(|e| {
+                            (refs.event)(&format!("{at}.run.bob.event"), e)
+                                .map(|k| (k, i64::from(b.event_step)))
+                        })
+                        .transpose()?,
+                }),
+            },
             walls: r.walls.as_ref().map(|wl| {
                 let pts = |v: &Vec<[gp_model::Fixed; 2]>| {
                     v.iter().map(|p| [fx(p[0]), fx(p[1])]).collect()
@@ -1331,6 +1427,50 @@ fn entity_kind(
                 Ok((g, acts))
             })
             .transpose()?,
+        // Feature `lanes`.
+        lanes: match &p.lanes {
+            None => None,
+            Some(l) => {
+                let lat = format!("{at}.lanes");
+                if l.word > 3 || l.move_word > 3 || l.anchor_word > 3 || l.word == l.move_word {
+                    return Err(format!(
+                        "{lat}: `word` and `move_word` are two mechanic words, 0 to 3"
+                    ));
+                }
+                if l.rows < 2 || l.frames == 0 || l.land == 0 || l.land > l.frames {
+                    return Err(format!("{lat}: 2 rows or more, and `land` 1 to `frames`"));
+                }
+                let ev = |key: &str, e: &Option<String>| {
+                    e.as_deref()
+                        .map(|e| (refs.event)(&format!("{lat}.{key}"), e))
+                        .transpose()
+                };
+                Some(gp_sim::spec::Lanes {
+                    rows: i64::from(l.rows),
+                    y: i64::from(l.y),
+                    step: i64::from(l.step),
+                    next: action(&format!("{lat}.next"), &l.next)?,
+                    previous: action(&format!("{lat}.previous"), &l.previous)?,
+                    wrap: l.wrap,
+                    frames: i64::from(l.frames),
+                    land: i64::from(l.land),
+                    word: usize::from(l.word),
+                    move_word: usize::from(l.move_word),
+                    anchor: match &l.anchor {
+                        None => None,
+                        Some(a) => Some((
+                            (refs.kind_of)(&format!("{lat}.anchor"), a)?,
+                            usize::from(l.anchor_word),
+                            [i64::from(l.offset[0]), i64::from(l.offset[1])],
+                        )),
+                    },
+                    events: [
+                        ev("next_event", &l.next_event)?,
+                        ev("previous_event", &l.previous_event)?,
+                    ],
+                })
+            }
+        },
         bounce: p.bounce.as_ref().map(|b| gp_sim::spec::Bounce {
             point: [fx(b.point[0]), fx(b.point[1])],
             speed: fx(b.speed),
@@ -1485,6 +1625,47 @@ fn table_column(
         .collect()
 }
 
+/// A number from the model or the lift (features `action.set_from` and
+/// `counter.carry`): its `value`, the code byte at its `imm` or its
+/// table's row.
+fn value_from(
+    model: &Model,
+    assets: &Lifted,
+    at: &str,
+    v: &gp_model::model::ValueFrom,
+) -> Result<i64, String> {
+    if let Some(n) = v.value {
+        Ok(n)
+    } else if let Some(i) = &v.imm {
+        let map = assets.map()?;
+        scene::imm(model, assets, &map, at, &v.code, i)
+    } else if let Some(tb) = &v.table {
+        let map = assets.map()?;
+        let column = table_column(&format!("{at}.table"), model, assets, &map, tb)?;
+        column
+            .get(v.row as usize)
+            .copied()
+            .ok_or(format!("{at}.row: `{tb}` has no row {}", v.row))
+    } else {
+        Err(format!("{at}: give `value`, `imm` or `table`"))
+    }
+}
+
+/// The largest of `from`'s numbers (feature `action.set_from`).
+fn largest(
+    model: &Model,
+    assets: &Lifted,
+    at: &str,
+    from: &[gp_model::model::ValueFrom],
+) -> Result<i64, String> {
+    let mut best = None;
+    for (j, v) in from.iter().enumerate() {
+        let n = value_from(model, assets, &format!("{at}.from[{j}]"), v)?;
+        best = Some(best.map_or(n, |b: i64| b.max(n)));
+    }
+    best.ok_or(format!("{at}.from: gives no value"))
+}
+
 /// A state's transitions. `remove` and `become:<entity>` are allowed in an
 /// entity's machine only, which gives `kind_of` to resolve the entity.
 // The resolvers are one lookup each and the function has two callers;
@@ -1512,17 +1693,22 @@ fn transitions(
                     "{tat}.below: belongs to an entity's machine, without `on`"
                 ));
             }
-        } else if t.pressed.is_some() || t.held.is_some() {
+        } else if t.pressed.is_some() || t.held.is_some() || t.released.is_some() {
             let key = if t.pressed.is_some() {
                 "pressed"
-            } else {
+            } else if t.held.is_some() {
                 "held"
+            } else {
+                "released"
             };
             if t.on.is_some() {
                 return Err(format!("{tat}.{key}: goes without `on`"));
             }
-            if t.pressed.is_some() && t.held.is_some() {
-                return Err(format!("{tat}: give `pressed` or `held`, not both"));
+            let inputs = [&t.pressed, &t.held, &t.released];
+            if inputs.iter().filter(|i| i.is_some()).count() > 1 {
+                return Err(format!(
+                    "{tat}: give one of `pressed`, `held` and `released`"
+                ));
             }
         } else if t.on.is_some() == (t.after.is_some() || t.after_from.is_some()) {
             return Err(format!("{tat}: give exactly one of `on` and `after`"));
@@ -1536,6 +1722,28 @@ fn transitions(
             return Err(format!("{tat}.word.index: a mechanic word, 0 to 3"));
         }
         let mut actions = Vec::new();
+        // Feature `action.set_from`, first: a game machine's values from
+        // the lift are put in once the machines are compiled.
+        for (k, sf) in t.set_from.iter().enumerate() {
+            let sat = format!("{tat}.set_from[{k}]");
+            let c = counter_of(&format!("{sat}.counter"), &sf.counter)?;
+            if sf.from.is_empty() {
+                return Err(format!("{sat}.from: gives no value"));
+            }
+            let mut best = i64::MIN;
+            for (j, v) in sf.from.iter().enumerate() {
+                match v.value {
+                    Some(n) if v.imm.is_none() && v.table.is_none() => best = best.max(n),
+                    _ if entity => {
+                        return Err(format!(
+                            "{sat}.from[{j}]: an entity's machine takes a `value` only"
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            actions.push(Do::Set(c, best));
+        }
         for a in &t.actions {
             // Features `timer.list` and `sound.requests`.
             if let Some(d) = work_of(&format!("{tat}.do"), a) {
@@ -1652,6 +1860,11 @@ fn transitions(
                 .held
                 .as_deref()
                 .map(|a| action_of(&format!("{tat}.held"), a))
+                .transpose()?,
+            released: t
+                .released
+                .as_deref()
+                .map(|a| action_of(&format!("{tat}.released"), a))
                 .transpose()?,
             guard: t
                 .guard

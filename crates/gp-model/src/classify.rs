@@ -122,7 +122,10 @@ fn classify_in(model: Option<&Model>, path: &Concrete, sim: &BTreeSet<String>) -
         },
         // The pad's direction latch (`input.keep_direction`) is how the
         // game reads the pad, a mechanic a switch may turn off.
-        "input" if at(1) == "keep_direction" => mk(Mechanic, m("core.input"), None),
+        // The cabinet's four-way stick (`input.four_way`) too.
+        "input" if matches!(at(1), "keep_direction" | "four_way") => {
+            mk(Mechanic, m("core.input"), None)
+        }
         "input" => mk(Parameter, None, Some("interface")),
         "assets" => {
             let slot = at(1);
@@ -226,7 +229,12 @@ fn machine(path: &Concrete, at: usize, mechanic: &str) -> Classified {
             Step::Item(_) => None,
         })
         .collect();
-    let class = if rest.contains(&"set") || rest.last() == Some(&"after") {
+    // A `set_from`'s own numbers (feature `action.set_from`) are
+    // parameters a profile's switch changes, as `set` values are.
+    let class = if rest.contains(&"set")
+        || rest.last() == Some(&"after")
+        || (rest.contains(&"set_from") && rest.last() == Some(&"value"))
+    {
         Class::Parameter
     } else {
         Class::Mechanic

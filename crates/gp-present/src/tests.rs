@@ -67,6 +67,7 @@ pub(crate) fn kind(name: &str) -> Kind {
         locks: None,
         bounce: None,
         touch_points: Vec::new(),
+        lanes: None,
     }
 }
 
@@ -111,6 +112,8 @@ fn spec() -> Spec {
         scenes: Vec::new(),
         board: gp_sim::board::Board::default(),
         work: gp_sim::work::Work::default(),
+        four_way: None,
+        from_counter: Vec::new(),
     }
 }
 

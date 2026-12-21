@@ -423,7 +423,8 @@ fn overlaps<'a>(switches: &[&'a Switch]) -> Vec<(&'a str, &'a str, String)> {
 /// profiles format's `switch.rules` (no version bump): a game rule's
 /// timing or flow, such as a ladder game's death hold, is an engine
 /// behaviour a switch can turn off like any mechanic's option. Under
-/// `input` only `keep_direction` is a mechanic; the bindings aren't.
+/// `input` only `keep_direction` and `four_way` are mechanics; the
+/// bindings aren't.
 const SWITCHABLE: [&str; 6] = [
     "entities", "cameras", "levels", "counters", "rules", "input",
 ];

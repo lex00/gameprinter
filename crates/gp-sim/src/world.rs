@@ -167,6 +167,11 @@ pub struct World {
     /// Controller bits held this frame, and the frame before.
     pub held: u8,
     pub prev: u8,
+    /// Core `input.four_way`: the filter's state, the stick's directions
+    /// held on the frame before (opposites cancelled) in the low nibble
+    /// and the ones it chose in the high, each up, down, left and right
+    /// from bit 0 ([`crate::systems::four_way`]). 0 without the feature.
+    pub four_way: u8,
     /// Every entity of the level, in spawn order, dead ones included, so an
     /// entity's index is its ID for the whole level. In a level with core
     /// `level.drop_removed` the removed ones made during play leave as a
@@ -508,6 +513,12 @@ impl World {
         self.held & mask != 0 && self.prev & mask == 0
     }
 
+    /// Whether `action` was held the frame before and isn't this frame.
+    pub fn released(&self, spec: &Spec, action: usize) -> bool {
+        let mask = spec.actions[action].mask;
+        self.held & mask == 0 && self.prev & mask != 0
+    }
+
     // state layout: begin
     /// The canonical state: a header (magic `GPSM`, version), then every
     /// field in order, little-endian (docs/interpreter.md).
@@ -521,6 +532,7 @@ impl World {
         out.extend_from_slice(&self.rng.state.to_le_bytes());
         out.push(self.held);
         out.push(self.prev);
+        out.push(self.four_way);
         out.extend_from_slice(&(self.bodies.len() as u32).to_le_bytes());
         for b in &self.bodies {
             out.extend_from_slice(&(b.kind as u32).to_le_bytes());
@@ -717,6 +729,7 @@ impl World {
             rng: Rng::new(r.u64()?),
             held: r.u8()?,
             prev: r.u8()?,
+            four_way: r.u8()?,
             profile: spec.profile.clone(),
             ..World::default()
         };

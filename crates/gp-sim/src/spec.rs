@@ -288,6 +288,13 @@ pub struct Spec {
     /// controller bits of the actions that read that player's controller
     /// ([`crate::systems::begin_frame_pads`]).
     pub turn: Option<(usize, u8)>,
+    /// Core `input.four_way`: the stick's directions filtered to four ways
+    /// ([`crate::systems::four_way`]), the controller bits of up, down,
+    /// left and right.
+    pub four_way: Option<[u8; 4]>,
+    /// Core `input.from_counter`: presses taken from counters' bits in
+    /// place of the pad's ([`crate::systems::from_counter`]).
+    pub from_counter: Vec<FromCounter>,
     /// Core `stages`: the counter that says which of the original's stages
     /// is being played, and the level that plays each, in order (a
     /// stand-in for a stage the model has no level for, `None` for a
@@ -306,6 +313,19 @@ pub struct Spec {
     /// The order of the frame's work, its timer lists and its sound board
     /// (features `frame.order`, `timer.list`, `sound.requests`).
     pub work: crate::work::Work,
+}
+
+/// Core `input.from_counter`: while every test holds, the controller bits
+/// in `mask` come from the counter: each pair's action bits are held while
+/// any of its counter bits is set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FromCounter {
+    pub counter: usize,
+    pub tests: Vec<Guard>,
+    /// (the counter's bits, the controller bits they hold)
+    pub bits: Vec<(i64, u8)>,
+    /// Every controller bit it gives.
+    pub mask: u8,
 }
 
 /// Core `cost.frame`: `base` plus each term whose tests hold, summed at
@@ -553,6 +573,8 @@ pub struct Kind {
     pub locks: Option<(Guard, Vec<usize>)>,
     /// Bouncing off the ground at a point, and leaving (platformer 0.4.10).
     pub bounce: Option<Bounce>,
+    /// Feature `lanes`.
+    pub lanes: Option<Lanes>,
     /// A player's points that a `contact.near` tests, in pixels from its
     /// position.
     pub touch_points: Vec<[i64; 2]>,
@@ -1114,6 +1136,45 @@ pub struct Run {
     /// Feature `run.both_left`: left and right held together turn the
     /// body left and move it nowhere.
     pub both_left: bool,
+    /// Feature `walk.bob`: the y's cycle while a direction is held.
+    pub bob: Option<Bob>,
+}
+
+/// Feature `walk.bob` ([`crate::systems::bob`]): every `every` frames a
+/// direction is held, the next of `cycle`'s offsets is added to the y.
+/// Mechanic word `word` keeps the frames left to the next step in its low
+/// byte and the step reached above it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bob {
+    pub every: i64,
+    pub cycle: Vec<i64>,
+    pub word: usize,
+    /// The event fired for the body when a step lands on `.1`.
+    pub event: Option<(EventKind, i64)>,
+}
+
+/// Feature `lanes` ([`crate::systems::lanes`]): a player in one of `rows`
+/// rows, y = `y` + `step` times the row, kept in mechanic word `word`; a
+/// move's latch, row and frames left are in `move_word`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lanes {
+    pub rows: i64,
+    pub y: i64,
+    pub step: i64,
+    /// The actions, by index, for the next row and the previous.
+    pub next: usize,
+    pub previous: usize,
+    pub wrap: bool,
+    pub frames: i64,
+    pub land: i64,
+    pub word: usize,
+    pub move_word: usize,
+    /// The kind whose bodies mark the rows, the word holding each one's
+    /// row, and the x's offset when it faces right and when it faces left.
+    pub anchor: Option<(usize, usize, [i64; 2])>,
+    /// The events fired on landing after a move to the next row and the
+    /// previous.
+    pub events: [Option<EventKind>; 2],
 }
 
 /// Wall points from the body's position, in whole pixels.
@@ -1866,6 +1927,9 @@ pub struct Transition {
     /// Feature `transition.held`: taken on every frame this input action
     /// (by index) is held, and with `after` only once its time is up.
     pub held: Option<usize>,
+    /// Feature `transition.released`: taken on the frame this input action
+    /// (by index) is let go, and with `after` only once its time is up.
+    pub released: Option<usize>,
     /// Taken only while this holds.
     pub guard: Option<Guard>,
     pub actions: Vec<Do>,
@@ -1951,6 +2015,9 @@ pub struct Counter {
     /// Features `counter.of_state` and `counter.time_of`: the counter
     /// follows a game machine.
     pub follows: Option<Follows>,
+    /// Feature `counter.carry`: at `.1` or past, the counter goes back to 0
+    /// and counter `.0` changes by `.2`.
+    pub carry: Option<(usize, i64, i64)>,
 }
 
 /// A linear feedback shift register in a counter's low `bits` bits: each step

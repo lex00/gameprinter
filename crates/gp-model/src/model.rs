@@ -278,6 +278,38 @@ pub struct Input {
     /// 1 only ($CF42, $CE8B).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<Turn>,
+    /// Feature `input.four_way`: the stick is filtered to four ways, as a
+    /// cabinet's restrictor plate or an emulator's four-way filter does.
+    /// Opposite directions held together cancel; a diagonal keeps the
+    /// direction that just changed (with right held, up added moves up),
+    /// and a diagonal reached from rest or from the other diagonal keeps
+    /// its left or right. The filter runs on the pad as it comes in,
+    /// before `keep_direction` and `from_counter`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub four_way: bool,
+    /// Feature `input.from_counter`: input actions the game takes from a
+    /// counter's bits in place of the pad while the counter tests hold, as
+    /// an attract mode's demo plays from a list of recorded presses. The
+    /// first entry whose tests hold gives its actions' bits; the pad's
+    /// other actions pass as they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from_counter: Vec<FromCounter>,
+}
+
+/// Feature `input.from_counter`: one source of presses that stand in for
+/// the pad's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FromCounter {
+    /// The counter whose bits are the presses.
+    pub counter: String,
+    /// Each action it gives, by name, and the bit mask of the counter that
+    /// holds it: the action is held while any of those bits is set.
+    pub actions: BTreeMap<String, u32>,
+    /// Counter tests that must all hold for the counter to stand in for
+    /// the pad (an attract mode's flag). None: always.
+    #[serde(default, rename = "if", skip_serializing_if = "Vec::is_empty")]
+    pub tests: Vec<Guard>,
 }
 
 /// Feature `stages`: the original's stages in order, each played by the
@@ -3913,12 +3945,58 @@ pub struct Transition {
     /// sets its idle timer to 64 on each frame Select is held ($C95D).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<String>,
+    /// Feature `transition.released`, without `on`, `pressed` or `held`:
+    /// taken on the frame this input action is let go (held on the frame
+    /// before, not now), and with `after` only once that many frames have
+    /// passed in the state. A slingshot that fires as its button comes
+    /// up; a coin switch counted as it opens, with a `change:` action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<String>,
+    /// Feature `action.set_from`: counters set as the transition is taken,
+    /// before its `do`, each to a value read from the original's data or
+    /// the largest of several (a settings table's byte and a number a
+    /// profile changes), so the model holds no number of the ROM's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set_from: Vec<SetFrom>,
     /// A condition that must also hold.
     #[serde(default, rename = "if", skip_serializing_if = "Option::is_none")]
     pub guard: Option<Guard>,
     /// Actions to take on the way (docs/model.md lists them).
     #[serde(default, rename = "do", skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<String>,
+}
+
+/// Feature `action.set_from`: a counter set to the largest of `from`'s
+/// values as a transition is taken.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetFrom {
+    pub counter: String,
+    /// One value or more: the counter takes the largest.
+    pub from: Vec<ValueFrom>,
+}
+
+/// A number from the model or the original's data: exactly one of
+/// `value`, `imm` (with `code`) and `table` (with `row`). Read once, as
+/// the model loads (features `action.set_from` and `counter.carry`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ValueFrom {
+    /// A number of the model's: a parameter a profile's switch can
+    /// change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<i64>,
+    /// The byte at this address of the ROM's code, read from the `code`
+    /// slots as a scene's `imm` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imm: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub code: Vec<String>,
+    /// A column of a `table` slot, `SLOT.COLUMN`, at `row`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub row: u32,
 }
 
 /// A comparison of a counter with a number.
@@ -4099,6 +4177,26 @@ pub struct Counter {
     /// has been in its state. Nothing else changes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_of: Option<TimeOf>,
+    /// Feature `counter.carry`: on reaching a limit the counter goes back
+    /// to 0 and adds to another counter, within that counter's `max`, as
+    /// coins make a credit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry: Option<Carry>,
+}
+
+/// Feature `counter.carry`: where a counter carries, and at what.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Carry {
+    /// The counter it adds to.
+    pub to: String,
+    /// The limit: a change that brings the counter to it or past puts it
+    /// back to 0 and carries. A number (a parameter a profile can
+    /// change), a code byte or a table's row.
+    pub at: ValueFrom,
+    /// What the carry adds to `to`. Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<ValueFrom>,
 }
 
 /// A counter that says which state a game machine is in.

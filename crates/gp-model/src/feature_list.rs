@@ -2206,6 +2206,49 @@ pub const FEATURES: &[Feature] = &[
         "Frames after a jump's landing in which the body neither walks, jumps nor takes a ladder",
         &["entities.**.jump.land_hold"],
     ),
+    // Issue #313's input, counters and loading.
+    core(
+        "input.four_way",
+        "",
+        "The stick filtered to four ways, as a cabinet's restrictor: opposite directions cancel and a diagonal keeps the direction that just changed",
+        &["input.four_way"],
+    ),
+    core(
+        "transition.released",
+        "",
+        "A transition taken on the frame an input action is let go",
+        &["**.transition.*.released"],
+    ),
+    core(
+        "input.from_counter",
+        "",
+        "Input actions taken from a counter's bits in place of the pad while counter tests hold: an attract mode's demo presses",
+        &["input.from_counter"],
+    ),
+    plat(
+        "lanes",
+        "",
+        "A player in one of N rows, moved to the next or the previous row on a direction in a fixed number of frames, latched until let go, landing beside an anchor body in the row, with an event on landing",
+        &["entities.**.lanes"],
+    ),
+    plat(
+        "walk.bob",
+        "",
+        "A walking body's y stepped through a cycle every N frames while a direction is held, count and step kept when it stops, with an event on one step",
+        &["entities.**.run.bob"],
+    ),
+    core(
+        "counter.carry",
+        "",
+        "A counter that at a limit (a number, a code byte or a table's row) goes back to 0 and adds a value to another counter, within that counter's max",
+        &["counters.*.carry"],
+    ),
+    core(
+        "action.set_from",
+        "",
+        "A transition's counters set from a table's byte, a code byte, a number a profile changes, or the largest of several",
+        &["**.transition.*.set_from"],
+    ),
 ];
 
 #[cfg(test)]

@@ -82,6 +82,7 @@ pub const EXTENSION: Extension = Extension {
         "locks",
         "bounce",
         "touch_points",
+        "lanes",
     ],
     level_fields: &[
         "kill_below",
@@ -193,6 +194,10 @@ pub struct EntityComponents {
     /// Since 0.4.10: bouncing off the ground at a point, and leaving.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounce: Option<Bounce>,
+    /// Feature `lanes`: a player in one of a number of rows, moved between
+    /// them on a direction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lanes: Option<Lanes>,
     /// A player's points, in pixels from its position, that a `contact.near`
     /// tests. A side-scroller's FirebarCollision tests y+24 for the small
     /// player and y, y+12 and y+24 for the big player, 4 pixels in from its
@@ -474,6 +479,89 @@ pub struct Run {
     /// 2026-11-04: x kept at 120 on girder 1 with both held).
     #[serde(default, skip_serializing_if = "is_false")]
     pub both_left: bool,
+    /// Feature `walk.bob`: while a direction is held, the entity's y steps
+    /// through a cycle of offsets, one step every `every` frames, as a
+    /// walker's head bobs. The count and the step are kept when it stops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bob: Option<Bob>,
+}
+
+/// Feature `walk.bob`: a walk's bob up and down. The frames left to the
+/// next step and the step reached are kept in one of the entity's
+/// mechanic words, the count in its low byte and the step above it, so a
+/// stop or a change of row keeps them. On a frame a direction is held
+/// with the count at 0 the entity takes the cycle's next step (moving by
+/// that entry) and the count starts again at `every` less 1; on the other
+/// frames held the count goes down by 1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Bob {
+    /// Frames between steps, 1 or more.
+    pub every: u32,
+    /// The pixels down (up, negative) each step moves, in turn.
+    pub cycle: Vec<i32>,
+    /// The mechanic word, 0 to 3, that keeps the count and the step.
+    pub word: u8,
+    /// An event fired for the entity when a step lands on `event_step`
+    /// (an index of `cycle`): a footstep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub event_step: u32,
+}
+
+/// Feature `lanes`: a player that stands in one of `rows` rows and moves
+/// to the next or the previous row on a direction. The move starts on the
+/// frame the direction is pressed (held, with the latch clear), takes
+/// `frames` frames after that, whatever the input does, and lands
+/// `land` frames in: the row changes, the y becomes the row's and, with
+/// an `anchor`, the x the anchor's in that row. Starting a move sets a
+/// latch that only a frame with neither direction held and no move
+/// running clears, so a direction held moves the entity once. While a
+/// move runs the entity neither runs, climbs nor falls.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Lanes {
+    /// How many rows, 2 or more.
+    pub rows: u32,
+    /// Row 0's y.
+    pub y: i32,
+    /// What each row adds to the y (negative for rows going up).
+    pub step: i32,
+    /// The input action that moves to the next row (one more).
+    pub next: String,
+    /// The input action that moves to the previous row (one less).
+    pub previous: String,
+    /// Past the last row comes the first, and before the first the last.
+    /// Without it a move past either end isn't taken.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wrap: bool,
+    /// Frames a move runs after the frame it starts, 1 or more.
+    pub frames: u32,
+    /// The frame of the move, 1 to `frames`, it lands on.
+    pub land: u32,
+    /// The mechanic word, 0 to 3, holding the row.
+    pub word: u8,
+    /// The mechanic word, 0 to 3, holding the move: the latch in bit 0,
+    /// bit 1 set for a move to the previous row, the row it goes to from
+    /// bit 2 and the frames left from bit 10.
+    pub move_word: u8,
+    /// An entity whose bodies mark the rows: the one whose mechanic word
+    /// `anchor_word` holds a row gives the x landing in that row, its x
+    /// plus `offset`'s first number when it faces right, its second when
+    /// it faces left. Without it the x stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub anchor_word: u8,
+    #[serde(default, skip_serializing_if = "is_zero_ints")]
+    pub offset: [i32; 2],
+    /// Events fired for the entity as it lands, after a move to the next
+    /// row and after one to the previous.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_event: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_event: Option<String>,
 }
 
 /// Wall points (since 0.4.5), x and y from the entity's position in whole
@@ -2132,6 +2220,9 @@ fn is_enemy_roles(r: &Vec<String>) -> bool {
 }
 fn is_zero_pair(p: &[Fixed; 2]) -> bool {
     *p == [Fixed::ZERO; 2]
+}
+fn is_zero_ints(p: &[i32; 2]) -> bool {
+    *p == [0, 0]
 }
 fn is_false(b: &bool) -> bool {
     !*b

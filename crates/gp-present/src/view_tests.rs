@@ -207,6 +207,8 @@ fn spec() -> Spec {
         scenes: Vec::new(),
         board: gp_sim::board::Board::default(),
         work: gp_sim::work::Work::default(),
+        four_way: None,
+        from_counter: Vec::new(),
     };
     s.kinds.push(crate::tests::kind("hero"));
     s

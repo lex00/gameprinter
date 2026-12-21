@@ -78,6 +78,8 @@ pub mod variant;
 pub use lifted::{Bundle, Lifted};
 
 #[cfg(test)]
+mod input_tests;
+#[cfg(test)]
 mod tests;
 pub use runtime::Interp;
 
