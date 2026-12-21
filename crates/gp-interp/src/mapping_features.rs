@@ -523,6 +523,16 @@ pub const FEATURES: &[Feature] = &[
         "`board_units = true`: an arcade model's positions are the board's own units from the screen's top left with y down (half-pixels on Midway's MCR, 256 by 240), the fields' `scale` and `offset` turning the RAM's bytes into them, so the drawers only multiply by the board's unit. Without it an arcade model holds the RAM's bytes as they are",
         &["board_units"],
     ),
+    mapping(
+        "field.match_row",
+        "",
+        "A field's `match_row`: its number found by matching its byte, under a mask, against the columns of a table's row in the original's memory, the row picked by another field; each column gives its own number",
+        &[
+            "field.match_row",
+            "slots.field.match_row",
+            "slots.group.field.match_row",
+        ],
+    ),
 ];
 
 #[cfg(test)]
@@ -696,6 +706,55 @@ mod tests {
         );
         let bad = t.replace("bcd = true\nscale", "bcd = true\ndigits = true\nscale");
         assert!(Mapping::parse(&bad).unwrap_err().contains("bcd"));
+    }
+
+    /// Feature `field.match_row`: an enemy's loaded picture code, matched
+    /// against its kind's row of (walk, wait, turned) codes, loads it in
+    /// the turned pose; its mirror bit, outside the mask, adds `apart`.
+    #[test]
+    fn a_match_row_field_takes_the_column_its_byte_matches() {
+        // Kinds at $40 (the row), pictures at $41; the table at $80, three
+        // bytes a row: kind 0's codes $10, $12, $14, kind 1's $20, $22, $24.
+        let t = format!(
+            "{BASE}\n[[field]]\npath = \"entities.enemy[0].ext[0]\"\nram = [0x40]\n\n[[field]]\npath = \"entities.enemy[0].ext[1]\"\nram = [0x41]\nmatch_row = {{ row = \"entities.enemy[0].ext[0]\", table = 0x80, stride = 3, rows = 2, columns = [[0, 0], [1, 1], [2, 2]], mask = 0xFE, apart = 8, none = 0 }}\n"
+        );
+        let m = Mapping::parse(&t).unwrap();
+        let used = used(&toml::Value::Table(t.parse().unwrap()), FEATURES);
+        assert!(used.contains("field.match_row"), "{used:?}");
+        let pose = m.fields.iter().find(|f| f.match_row.is_some()).unwrap();
+        let mut ram = vec![0u8; 0x100];
+        ram[0x80..0x86].copy_from_slice(&[0x10, 0x12, 0x14, 0x20, 0x22, 0x24]);
+        let at = |kind: u8, pic: u8, ram: &mut Vec<u8>| {
+            ram[0x40] = kind;
+            ram[0x41] = pic;
+            pose.read_ram(ram)
+        };
+        let n = |v: i64| gp_runtime::Value::Fixed(v << 16);
+        // Kind 1 showing its turned code: the turned pose.
+        assert_eq!(at(1, 0x24, &mut ram), n(2));
+        // The same code read with kind 0's row matches nothing.
+        assert_eq!(at(0, 0x24, &mut ram), n(0));
+        assert_eq!(at(0, 0x12, &mut ram), n(1));
+        // The mirror bit is outside the mask: the column, plus `apart`.
+        assert_eq!(at(1, 0x25, &mut ram), n(2 + 8));
+        // A row past the table matches nothing.
+        assert_eq!(at(5, 0x24, &mut ram), n(0));
+        // As a slot field the row field's address steps with the slot
+        // too, and the table's don't.
+        assert_eq!(pose.slot_addresses(1)[..2], [0x42, 0x41]);
+        assert_eq!(pose.slot_addresses(1)[2], 0x80);
+        // A row that isn't another field, and a field that isn't one
+        // byte, are refused.
+        let e =
+            Mapping::parse(&t.replace("row = \"entities.enemy[0].ext[0]\"", "row = \"nowhere\""))
+                .unwrap_err();
+        assert!(e.contains("isn't another field"), "{e}");
+        let e = Mapping::parse(&t.replace("ram = [0x41]", "ram = [0x41, 0x42]")).unwrap_err();
+        assert!(e.contains("match_row matches one `ram` byte"), "{e}");
+        let e =
+            Mapping::parse(&t.replace("columns = [[0, 0], [1, 1], [2, 2]]", "columns = [[3, 0]]"))
+                .unwrap_err();
+        assert!(e.contains("below its stride"), "{e}");
     }
 
     #[test]

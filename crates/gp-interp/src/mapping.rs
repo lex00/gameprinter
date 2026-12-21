@@ -819,8 +819,78 @@ pub struct Field {
     /// whose slot picks their random byte and their climb.
     #[serde(default)]
     pub index: bool,
+    /// Feature `field.match_row`: the field's number found by matching
+    /// its one `ram` byte against a row of a table in the original's
+    /// memory, the row picked by another field.
+    #[serde(default)]
+    pub match_row: Option<MatchRow>,
     #[serde(default)]
     pub note: Option<String>,
+}
+
+/// Feature `field.match_row`: a field whose number is found by matching.
+/// The row of the table at `table` (`rows` rows of `stride` bytes) is
+/// picked by another field of the same list, `row`, by its number; the
+/// field takes the number of the first of `columns` (each a byte of the
+/// row and the number it gives) whose byte equals the field's byte in the
+/// bits of `mask`, plus `apart` when they differ in the other bits, or
+/// `none` when no column matches or the row is past the table. An
+/// object's loaded picture code matched against its kind's row of
+/// (walk, wait, turned) codes gives its pose, and the code's mirror bit,
+/// outside the mask, its facing.
+#[derive(Debug, Clone, PartialEq, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MatchRow {
+    /// The path of the field, in the same list, whose number picks the
+    /// row.
+    pub row: String,
+    /// The address of the table's first byte in the original's memory.
+    pub table: u16,
+    /// Bytes from one row to the next.
+    pub stride: u16,
+    /// How many rows the table has.
+    pub rows: u16,
+    /// Each column tried, in order: its byte in the row and the number it
+    /// gives.
+    pub columns: Vec<(u16, i64)>,
+    /// The bits compared. Default every bit.
+    #[serde(default = "all_bits")]
+    pub mask: u8,
+    /// Added to a matched column's number when the bytes differ outside
+    /// `mask`.
+    #[serde(default)]
+    pub apart: i64,
+    /// The number when no column matches.
+    #[serde(default)]
+    pub none: i64,
+    /// The `row` field, found as the mapping is read.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub of: Option<Box<Field>>,
+}
+
+fn all_bits() -> u8 {
+    0xFF
+}
+
+/// Finds each `match_row`'s `row` field among `fields` (feature
+/// `field.match_row`).
+fn match_rows(fields: &mut [Field], at: &str) -> Result<(), String> {
+    let copies: Vec<Field> = fields.to_vec();
+    for f in fields.iter_mut() {
+        let Some(m) = f.match_row.as_mut() else {
+            continue;
+        };
+        let of = copies
+            .iter()
+            .find(|g| g.path == m.row && g.match_row.is_none())
+            .ok_or(format!(
+                "{at}{}: match_row.row `{}` isn't another field of the list, one with no match_row",
+                f.path, m.row
+            ))?;
+        m.of = Some(Box::new(of.clone()));
+    }
+    Ok(())
 }
 
 /// Feature `field.oam_tile`: a sprite found in OAM by its tile.
@@ -979,6 +1049,14 @@ impl Mapping {
             let vacant = s.vacant.clone();
             for g in s.groups.iter_mut().filter(|g| g.vacant.is_none()) {
                 g.vacant.clone_from(&vacant);
+            }
+        }
+        // Feature `field.match_row`: each one's row field, in its list.
+        match_rows(&mut m.fields, "")?;
+        if let Some(s) = m.slots.as_mut() {
+            match_rows(&mut s.fields, "slots: ")?;
+            for g in &mut s.groups {
+                match_rows(&mut g.fields, "slots.group: ")?;
             }
         }
         if !m.features.is_empty() {
@@ -1648,6 +1726,26 @@ impl Field {
             }
             return Ok(());
         }
+        if let Some(mr) = &f.match_row {
+            if f.ram.len() != 1 || !plain || f.digits || f.bcd || f.queue || !f.lookup.is_empty() {
+                return Err(format!(
+                    "{}: match_row matches one `ram` byte, with no frac, bits, scale, offset, signed, flag, values, names, digits, bcd, queue or lookup",
+                    f.path
+                ));
+            }
+            if mr.columns.is_empty() || mr.rows == 0 {
+                return Err(format!(
+                    "{}: match_row needs one column or more and one row or more",
+                    f.path
+                ));
+            }
+            if mr.columns.iter().any(|(c, _)| *c >= mr.stride.max(1)) {
+                return Err(format!(
+                    "{}: match_row's columns are bytes of a row, below its stride",
+                    f.path
+                ));
+            }
+        }
         let n = f.width();
         if n == 0 || n > 5 && !f.digits && !(plain && n <= 8) || n > 14 {
             return Err(format!(
@@ -1949,7 +2047,9 @@ impl Field {
                 .unwrap_or(&self.ram)
                 .iter()
                 .chain(&self.frac)
-                .map(|a| byte(i64::from(*a)))
+                .copied()
+                .chain(self.match_addresses(None))
+                .map(|a| byte(i64::from(a)))
                 .collect()
         };
         match case {
@@ -1985,6 +2085,8 @@ impl Field {
             .unwrap_or(&self.ram)
             .iter()
             .chain(&self.frac)
+            .copied()
+            .chain(self.match_addresses(None))
             .map(|a| format!("ram[{a:#06x}]"))
             .collect()
     }
@@ -1994,13 +2096,77 @@ impl Field {
         self.ram
             .iter()
             .chain(&self.frac)
+            .copied()
+            .chain(self.match_addresses(None))
             .map(|a| format!("ram[{a:#06x}]"))
             .collect()
+    }
+
+    /// Feature `field.match_row`: the addresses read after the field's
+    /// own, for slot `slot` (none for a field outside the slots): the row
+    /// field's, then each row's columns, row by row.
+    fn match_addresses(&self, slot: Option<u16>) -> Vec<u16> {
+        let Some(m) = &self.match_row else {
+            return Vec::new();
+        };
+        let mut out: Vec<u16> = match (&m.of, slot) {
+            (Some(of), Some(s)) => of.slot_addresses(s),
+            (Some(of), None) => of.ram.iter().chain(&of.frac).copied().collect(),
+            (None, _) => Vec::new(),
+        };
+        for r in 0..m.rows {
+            for (c, _) in &m.columns {
+                out.push(
+                    m.table
+                        .wrapping_add(r.wrapping_mul(m.stride))
+                        .wrapping_add(*c),
+                );
+            }
+        }
+        out
+    }
+
+    /// Feature `field.match_row`: the number the bytes read
+    /// ([`Self::match_addresses`] after the field's own byte) give.
+    fn match_value(&self, m: &MatchRow, bytes: &[u8]) -> Value {
+        let Some(of) = &m.of else {
+            return Value::Fixed(m.none << 16);
+        };
+        let own = bytes.first().copied().unwrap_or(0);
+        let width = of.ram.len() + of.frac.iter().count();
+        let row_bytes = bytes.get(1..1 + width).unwrap_or(&[]);
+        let row = match of.value(row_bytes) {
+            Value::Fixed(raw) => raw >> 16,
+            Value::Int(n) => n,
+            _ => -1,
+        };
+        let table = bytes.get(1 + width..).unwrap_or(&[]);
+        let n = m.columns.len();
+        let v = usize::try_from(row)
+            .ok()
+            .filter(|r| *r < usize::from(m.rows))
+            .and_then(|r| {
+                m.columns.iter().enumerate().find_map(|(k, (_, gives))| {
+                    let b = *table.get(r * n + k)?;
+                    let diff = own ^ b;
+                    (diff & m.mask == 0)
+                        .then(|| gives + if diff & !m.mask != 0 { m.apart } else { 0 })
+                })
+            })
+            .unwrap_or(m.none);
+        Value::Fixed(v << 16)
     }
 
     /// The RAM addresses for slot `slot`: each one `slot` strides past the
     /// field's, or the field's own when it is `shared`.
     pub fn slot_addresses(&self, slot: u16) -> Vec<u16> {
+        let mut out = self.own_slot_addresses(slot);
+        out.extend(self.match_addresses(Some(slot)));
+        out
+    }
+
+    /// [`Self::slot_addresses`] of the field's own bytes.
+    fn own_slot_addresses(&self, slot: u16) -> Vec<u16> {
         if !self.strides.is_empty() {
             return self
                 .ram
@@ -2043,6 +2209,9 @@ impl Field {
     /// The model value the original's bytes stand for, given the bytes the
     /// selectors read, in order.
     pub fn value(&self, bytes: &[u8]) -> Value {
+        if let Some(m) = &self.match_row {
+            return self.match_value(m, bytes);
+        }
         let n = self.width();
         let kept: Vec<u8>;
         let bytes = if self.queue && !bytes.is_empty() {
