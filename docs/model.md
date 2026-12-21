@@ -573,6 +573,9 @@ change = [{ every = 24, by = -1 }]
 | `set-all:<entity>:<field>:<value>` | Core (feature `action.set_all`): every active body of the entity has the field put at `value`. The fields are those a scene writes, a byte of a word included (`word1.b0`) |
 | `copy:<to>:<from>` | Core (feature `action.copy`): counter `to` is put at counter `from`'s value, held within its `min` and `max`, firing no event |
 | `gone-next:<entity>` | Core (feature `action.gone_next`): every active body of the entity is left out of the next frame's picture only. The entity has a `board_sprite.gone_next` ([board art](formats/board-art.md), "A frame without the body's sprites") |
+| `timer:<list>:<scene>:<delay>` | Core (feature `timer.list`): a call of the scene put off by `delay` frames, a number or a counter, in the timer list's first idle entry ("Timer lists") |
+| `timer-clear:<list>` | Core (feature `timer.list`): every entry of the timer list is emptied |
+| `sound:<n>`, `sound:<counter>`, `sound:<counter>:<n>` | Core (feature `sound.requests`): a request to the sound board, a number (decimal or `0x` hex), a counter's value or a counter's value plus a number ("Sound requests") |
 | `become:<entity>` | Core, an entity's machine only: that instance is replaced by a new instance of `<entity>` at its position, facing the same way, in its initial state |
 | `kill-player` | Platformer: `player.died` fires. Moss Hop's rule takes it on `player.fell`, the pit event |
 
@@ -590,6 +593,71 @@ A counter can follow a game machine in place of changing by events:
 A hook, a scene or a picture reads such a counter as any other. It has no `change`.
 
 Feature `cost.frame` is the original's CPU cycles for a frame's work, for a game that steps its random generator in the time the frame's work leaves ([cycles](cycles.md), "The cost model"). Its settings are `base` and `[[cost.terms]]`, under a top-level `[cost]`. A term has `cycles`, `tests` that must all hold, and with `per` (an entity) counts once for each active body of it that passes `per_tests`. A test reads one thing and holds when it is `at_least` and `below` its bounds. It reads a `counter` as the frame started (`at = "start"`, the default) or as it ends (`at = "end"`), or an action `held` this frame or `held_before` it (1 or 0). It may also read an action's bits on controller 1's `pad` as pressed this frame (feature `cost.frame_pad`), or a game machine's `state` as the frame started (`machine:state`, 1 or 0). In `per_tests` it may read a body's `ext` `word`. The `pad` test sees the bits as a controller routine reads them. Neither `keep_direction` nor a turn's controller has changed them yet, and a hook's held actions haven't either. `routine` names the code the term stands for. The simulation sums the terms at the end of the frame, before the `hook_last` hooks, in whole cycles; a hook that runs a routine of the original's adds what its branches cost (`ExtCx::add_cycles`), and a hook reads the sum (`ExtCx::frame_cycles`). Nothing else reads it. Donkey Kong's idle loop steps its random register in the cycles the sum leaves before the next NMI.
+
+### Timer lists
+
+Feature `timer.list`: a game that keeps a list of routines to call after a delay, each entry a count and the routine, has a timer list in its model. Each entry is idle or holds the frames left before a scene is called:
+
+```toml
+[timers.waves]
+entries = 4
+counts_in = ["game.play"]
+
+[[rules.game.states.start.transition]]
+after = 1
+to = "play"
+do = ["timer:waves:wave1:40", "timer:waves:wave2:delay"]
+```
+
+| Key | What it is |
+|---|---|
+| `entries` | How many entries the list has. A call put off while every one is busy is not made |
+| `counts_in` | The rule states (`MACHINE.STATE`) in which the list counts. Empty, it counts on every frame its system runs |
+
+A call is put off by a rule's `timer:<list>:<scene>:<delay>` (the delay a number or a counter) or a scene's `timer` step (`timer = { list, scene, delay }`, the delay a value as a step reads one). Either takes the list's first idle entry. `timer-clear:<list>` and `timer = { list, clear = true }` empty every entry. The scene is one a `run:` action may run: callable, or on counters with bound actors.
+
+The `timers` system counts the lists. A model with a timer list names it in `model.systems`, where the original runs its timer pass. Each frame it runs and a list counts, every busy entry loses a frame. Then each entry at 0 is emptied and its scene runs at once, list by list and entry by entry. A delay below 1 is 1. A call put off on a frame before the system runs is counted that frame, so a delay of 40 put off on frame 1 calls its scene on frame 40. A call put off by a scene the count runs is counted from the next frame. A frozen world stops the count, as it stops any system that moves.
+
+### Sound requests
+
+Feature `sound.requests`: what the game asks its sound board for, as model text, so a page plays the board's own sound program from the model's requests and a lockstep compares them with the original's latch writes:
+
+```toml
+[sound_requests]
+latches = [1, 2, 3]
+turn = { latch = 0, bit = 128 }
+queue = 24
+drop_while = ["game.attract"]
+keep = [{ value = 2 }]
+
+[[sound_requests.on]]
+event = "coin.counted"
+ask = [{ value = 2 }, { value = 9 }]
+```
+
+| Key | What it is |
+|---|---|
+| `latches` | The latches each frame's requests go to, in the order written |
+| `turn` | The latch whose `bit` is turned over on each frame that sends, so the board sees a new request. With `counter` a model counter keeps the turn byte, which a start loads through the state mapping; without it the world keeps it, from 0 |
+| `queue` | The queue's bound. A request asked while it is full is lost |
+| `drop_while`, `keep` | Rule states while which a request is dropped, unless it is one of `keep` (values, as a step reads them) |
+| `code` | The `table` slots an `imm` value of `keep` or `on` is read from, as a scene's `code` |
+| `on` | Requests an event asks for, in order, each time it fires |
+
+A request is a byte. A scene's `sound = { ask = VALUE }` step asks for one: a number, a byte of the code (`imm`), a table's row or a counter plus an offset, as any step's value. A rule asks with `sound:<n>`, `sound:<counter>` or `sound:<counter>:<n>`. An event asks for its `on` requests. As each frame starts, before any system and frozen or not, the frame's writes are worked out. With requests waiting, the first one for each latch are taken from the queue and written to `latches` in order, 0 to a latch with none left, then the turn byte, its bit turned over. A frame that starts with the queue empty writes nothing. A request asked on a frame reaches the board on the next.
+
+A scene's `sound = { write = VALUE, latches = [3, 2, 1, 0] }` writes the byte to each latch on its own frame, past the queue: a board's start-up handshake, timed by the scene's waits. The frame's writes, the sent requests first, are the model's sound requests (`gp_sim::work::requests`), which `gp_sim::ext::hook_sound_requests` gives before any hook's.
+
+### Frame order
+
+Feature `frame.order`: the order of the work in one frame where it changes what the frame does. `model.systems` orders the systems. `model.frame_order` orders the work inside two of them:
+
+```toml
+[model]
+frame_order = { scenes = ["pour", "end"], rules = ["flow", "game"] }
+```
+
+`scenes` is the order the `scenes` system steps the scenes that keep a place, and `rules` the order the `rules` system, and an event, takes the game machines. The names listed come first, in that order, and the rest follow in name order, as they run without it. A later scene reads what an earlier one wrote that frame. Scene `a` that sets `door` before scene `b` tests it opens on that frame, and with `b` first on the next. Bodies made in one frame take their IDs in the order they are made, and so the blocks of sprite entries a pool gives in body order ([board art](formats/board-art.md)): the order of the scenes that make them is the order the model names. A callable scene runs where it is called, so it has no place in the list.
 
 ### Roles
 

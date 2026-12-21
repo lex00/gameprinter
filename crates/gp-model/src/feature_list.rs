@@ -527,6 +527,33 @@ pub const FEATURES: &[Feature] = &[
         &["scenes.*.enter"],
     ),
     core(
+        "frame.order",
+        "",
+        "The order the `scenes` system steps its scenes and the `rules` system (and an event) takes its game machines (`model.frame_order`), so a later one reads an earlier one's write that frame and bodies made in one frame take IDs and sprite entries in that order",
+        &["model.frame_order"],
+    ),
+    core(
+        "timer.list",
+        "",
+        "Lists of N entries, each idle or the frames left before a scene is called: a scene's `timer` step or a rule's `timer:<list>:<scene>:<delay>` takes the first idle entry, `clear` or `timer-clear:<list>` empties them, and the `timers` system counts them down in the rule states named and calls each at 0",
+        &[
+            "timers",
+            "scenes.*.steps.timer",
+            "**.states.*.transition.do=timer:*",
+            "**.states.*.transition.do=timer-clear:*",
+        ],
+    ),
+    core(
+        "sound.requests",
+        "",
+        "Requests to a sound board as model text: a scene's `sound` step, a rule's `sound:` action and an event put request bytes in a bounded queue, dropped while a rule state holds unless kept; each frame starts by sending up to one byte a latch with a turn bit, and a step may write a latch straight",
+        &[
+            "sound_requests",
+            "scenes.*.steps.sound",
+            "**.states.*.transition.do=sound:*",
+        ],
+    ),
+    core(
         "action.set_all",
         "",
         "The action `set-all:<entity>:<field>:<value>`, which puts a field of every active body of an entity at a value",

@@ -832,6 +832,7 @@ pub fn validate(model: &Model) -> Vec<Problem> {
         .copied()
         .chain(declared.iter().flat_map(|e| e.systems.iter().copied()))
         .chain((!model.scenes.is_empty()).then_some(crate::scene::SYSTEM))
+        .chain((!model.timers.is_empty()).then_some(crate::work::SYSTEM))
         .collect();
     let mut seen = BTreeSet::new();
     for s in &header.systems {
@@ -939,6 +940,10 @@ pub fn validate(model: &Model) -> Vec<Problem> {
 
     // Scripted scenes (feature `scene`).
     for (at, message) in crate::scene::check(model) {
+        c.add(at, message);
+    }
+    // Frame order, timer lists and sound requests (crate::work).
+    for (at, message) in crate::work::check(model, &events) {
         c.add(at, message);
     }
 
@@ -4120,6 +4125,12 @@ fn machine(
                             format!("{tat}.do"),
                             format!("`{a}`: no entity named `{name}`"),
                         );
+                    }
+                    continue;
+                }
+                if let Some(bad) = crate::work::action_problem(model, a) {
+                    if let Some(why) = bad {
+                        c.add(format!("{tat}.do"), format!("`{a}`: {why}"));
                     }
                     continue;
                 }

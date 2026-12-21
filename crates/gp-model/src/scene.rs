@@ -175,6 +175,14 @@ pub struct Step {
     /// Feature `scene.call`: a callable scene runs, its waits counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<Call>,
+    /// Feature `timer.list`: a call put off in a timer list, or the list
+    /// emptied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer: Option<crate::work::TimerStep>,
+    /// Feature `sound.requests`: a request to the sound board, or a byte
+    /// written straight to its latches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<crate::work::SoundStep>,
 }
 
 /// A jump to a labelled step, when the test holds; it takes no frame.
@@ -499,6 +507,9 @@ fn values(s: &Scene) -> Vec<&Value> {
         if let Some(v) = step.call.as_ref().and_then(|c| c.by.as_ref()) {
             v.walk(&mut out);
         }
+        for v in crate::work::step_values(step) {
+            v.walk(&mut out);
+        }
     }
     out
 }
@@ -511,6 +522,19 @@ pub fn slots(model: &Model) -> Vec<&str> {
     for s in model.scenes.values() {
         out.extend(s.code.iter().map(String::as_str));
         for v in values(s) {
+            if let Some(t) = &v.table {
+                out.push(t.split_once('.').map_or(t.as_str(), |(s, _)| s));
+            }
+        }
+    }
+    // Feature `sound.requests`: its code and the tables its values read.
+    if let Some(s) = &model.sound_requests {
+        out.extend(s.code.iter().map(String::as_str));
+        let mut vs = Vec::new();
+        for v in s.keep.iter().chain(s.on.iter().flat_map(|o| &o.ask)) {
+            v.walk(&mut vs);
+        }
+        for v in vs {
             if let Some(t) = &v.table {
                 out.push(t.split_once('.').map_or(t.as_str(), |(s, _)| s));
             }
@@ -734,15 +758,18 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
                 step.make.is_some(),
                 step.clear.is_some(),
                 step.call.is_some(),
+                step.timer.is_some(),
+                step.sound.is_some(),
             ];
             if kinds.iter().filter(|k| **k).count() != 1 {
                 add(
                     sat,
-                    "a step is one of `set`, `wait`, `goto`, `emit`, `make`, `clear` and `call`"
+                    "a step is one of `set`, `wait`, `goto`, `emit`, `make`, `clear`, `call`, `timer` and `sound`"
                         .into(),
                 );
                 continue;
             }
+            crate::work::check_step(model, s, step, &sat, &mut add);
             if let Some(set) = &step.set {
                 check_set(model, s, set, &format!("{sat}.set"), &mut add);
             }
@@ -1007,7 +1034,7 @@ fn check_test(model: &Model, s: &Scene, t: &Test, at: &str, add: &mut impl FnMut
     }
 }
 
-fn check_value(
+pub(crate) fn check_value(
     model: &Model,
     s: &Scene,
     v: &Value,

@@ -40,6 +40,10 @@ pub enum System {
     /// Feature `scene`: the model's scripted scenes play
     /// ([`crate::scenes`]). A model lists it when it has a scene.
     Scenes,
+    /// Feature `timer.list`: the timer lists count down and call their
+    /// scenes ([`crate::work::timers`]). A model lists it when it has a
+    /// timer list.
+    Timers,
 }
 
 impl System {
@@ -57,7 +61,7 @@ impl System {
     /// The top-down extension's systems.
     pub const TOPDOWN: [System; 1] = [System::TopdownPlayer];
 
-    pub const ALL: [System; 11] = [
+    pub const ALL: [System; 12] = [
         System::Rules,
         System::EntityStates,
         System::Counters,
@@ -69,6 +73,7 @@ impl System {
         System::Exits,
         System::TopdownPlayer,
         System::Scenes,
+        System::Timers,
     ];
 
     /// The name `model.systems` uses.
@@ -85,6 +90,7 @@ impl System {
             Self::Exits => "exits",
             Self::TopdownPlayer => "topdown.player",
             Self::Scenes => "scenes",
+            Self::Timers => "timers",
         }
     }
 
@@ -193,6 +199,14 @@ pub enum Do {
     /// Every active body of this entity type is left out of the next
     /// frame's picture (`gone-next:<entity>`, feature `action.gone_next`).
     GoneNext(usize),
+    /// A call of a scene put off in a timer list: list, scene, delay
+    /// (`timer:<list>:<scene>:<delay>`, feature `timer.list`).
+    Timer(usize, usize, crate::work::Amount),
+    /// Every entry of a timer list emptied (`timer-clear:<list>`).
+    TimerClear(usize),
+    /// A request to the sound board (`sound:...`, feature
+    /// `sound.requests`).
+    Sound(crate::work::Amount),
 }
 
 impl Do {
@@ -225,6 +239,9 @@ impl Do {
             Self::SetAll(..) => "set-all",
             Self::Copy(..) => "copy",
             Self::GoneNext(_) => "gone-next",
+            Self::Timer(..) => "timer",
+            Self::TimerClear(_) => "timer-clear",
+            Self::Sound(_) => "sound",
         }
     }
 
@@ -286,6 +303,9 @@ pub struct Spec {
     /// What the board's picture plays (features `sprite.board.clips`,
     /// `present.board.entry_pools` and the rest of [`crate::board`]).
     pub board: crate::board::Board,
+    /// The order of the frame's work, its timer lists and its sound board
+    /// (features `frame.order`, `timer.list`, `sound.requests`).
+    pub work: crate::work::Work,
 }
 
 /// Core `cost.frame`: `base` plus each term whose tests hold, summed at

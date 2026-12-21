@@ -43,6 +43,7 @@ pub mod scenes;
 pub mod spec;
 pub mod springboard;
 pub mod systems;
+pub mod work;
 pub mod world;
 
 pub use draws::DrawScript;

@@ -27,10 +27,10 @@ use crate::lifted::Lifted;
 
 /// The program's bytes a scene's `code` slots lift: each span's PRG
 /// offset and its bytes.
-struct Code(Vec<(u32, Vec<u8>)>);
+pub(super) struct Code(Vec<(u32, Vec<u8>)>);
 
 impl Code {
-    fn read(
+    pub(super) fn read(
         model: &Model,
         assets: &Lifted,
         map: &AssetMap,
@@ -278,10 +278,12 @@ pub(super) fn compile(
                 st.make.is_some(),
                 st.clear.is_some(),
                 st.call.is_some(),
+                st.timer.is_some(),
+                st.sound.is_some(),
             ];
             if kinds_given.iter().filter(|k| **k).count() != 1 {
                 return Err(format!(
-                    "{sat}: a step is one of `set`, `wait`, `goto`, `emit`, `make`, `clear` and `call`"
+                    "{sat}: a step is one of `set`, `wait`, `goto`, `emit`, `make`, `clear`, `call`, `timer` and `sound`"
                 ));
             }
             let does = if let Some(set) = &st.set {
@@ -360,8 +362,10 @@ pub(super) fn compile(
                         .map(|w| cx.filter(&format!("{sat}.clear.where"), w))
                         .transpose()?,
                 }
+            } else if let Some(does) = super::work::step(&cx, &sat, st)? {
+                does
             } else {
-                let c = st.call.as_ref().expect("one of the seven");
+                let c = st.call.as_ref().expect("one of the nine");
                 let cat = format!("{sat}.call");
                 let callable = |at: &str, name: &str| match ms::not_runnable(model, name) {
                     Some(why) => Err(format!("{at}: {why}")),
@@ -452,11 +456,11 @@ fn event(n: &Names<'_>, at: &str, name: &str) -> Result<EventKind, String> {
 }
 
 /// What a scene's steps resolve against.
-struct Cx<'a> {
-    n: &'a Names<'a>,
-    map: &'a AssetMap,
-    code: &'a Code,
-    actors: &'a [&'a String],
+pub(super) struct Cx<'a> {
+    pub(super) n: &'a Names<'a>,
+    pub(super) map: &'a AssetMap,
+    pub(super) code: &'a Code,
+    pub(super) actors: &'a [&'a String],
 }
 
 impl Cx<'_> {
@@ -586,7 +590,7 @@ impl Cx<'_> {
         names.into_iter().map(|c| self.counter(at, c)).collect()
     }
 
-    fn value(&self, at: &str, v: &ms::Value) -> Result<Value, String> {
+    pub(super) fn value(&self, at: &str, v: &ms::Value) -> Result<Value, String> {
         let base = self.base(at, v)?;
         if !v.signed
             && v.times.is_none()
@@ -685,7 +689,7 @@ impl Cx<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use gp_sim::spec::Role;
     use gp_sim::{World, step};
 
@@ -695,7 +699,7 @@ mod tests {
     /// row of a table's y, waits 3 frames, walks right a pixel a frame
     /// until x 20, then a pigeon is put at the cat's x and y 50, and the
     /// demo ends. Every number of the ROM's is read from a made-up lift.
-    const MODEL: &str = r#"
+    pub(in crate::compile) const MODEL: &str = r#"
 [model]
 schema = "0.4.0"
 name = "rooftop"
@@ -883,7 +887,7 @@ width = 4
 
     /// The made-up lift: the code from $C400 (PRG 0x4400 from $8000),
     /// with 16 at $C40B, 1 at $C421, 20 at $C427 and 3 at $C44D.
-    fn lifted() -> Lifted {
+    pub(in crate::compile) fn lifted() -> Lifted {
         let mut code = [0u8; 96];
         code[0x0B] = 16;
         code[0x21] = 1;

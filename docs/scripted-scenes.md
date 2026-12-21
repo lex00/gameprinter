@@ -104,6 +104,8 @@ A routine that branches, loops, calls another routine or writes the game's own c
 | `wait` with `frames` and `until` | `scene.wait_either` | The wait ends on whichever comes first |
 | `while_counters = [TEST, ...]` on the scene | `scene.while_counters` | The scene plays while every test holds. Each test reads a `counter` and takes `equals`, `not_equals`, `below` or `at_least`, with `bits` for a bit set (`not_equals = { value = 0 }`) or clear (`equals = { value = 0 }`). It starts on the frame they come to hold and keeps its place from frame to frame. It stops on the frame one fails, and starts again from its first step when they hold again. With `while` too, the state must hold as well |
 | `div` and `rem` in a value | `scene.divide` | The whole quotient and the remainder by another value, after `times`. A divisor of 0 gives 0 |
+| `timer = { list, scene, delay }` or `timer = { list, clear = true }` | `timer.list` | A call of the scene put off by `delay` frames in the timer list's first idle entry, or every entry emptied ([model](model.md), "Timer lists") |
+| `sound = { ask }` or `sound = { write, latches }` | `sound.requests` | A request put in the sound queue, sent at the next frame's start, or a byte written straight to each latch on this frame ([model](model.md), "Sound requests") |
 | `enter = [{ when, at }, ...]` on the scene | `scene.enter` | Where a start enters a scene that keeps its place, for a game that keeps no resume address. Each way has `when`, tests on counters as `while_counters` takes them, and `at`, a step's label. The first way whose tests all hold puts the scene at that step. A way with no `when` always holds. See "Entering a scene at a start" |
 
 A test also takes `not_equals`, `bits` (the value is masked first) and `index`. A value also takes `word` (an actor's word by number), `index`, and a sum: `signed` reads the byte as signed, then `times`, `div`, `rem`, `plus` or `minus`, then `and`.
@@ -221,7 +223,7 @@ goto = { to = "again", when = { counter = "pours", below = { value = 3 } } }
 
 ## The scene player
 
-One core system, `scenes`, plays every scene of every model (`gp_sim::scenes`). A model with a scene lists it in `model.systems` where the original runs its scene routine among the frame's other work, so the order is stated as every other system's is; a model with none doesn't list it, and steps as it did before scenes.
+One core system, `scenes`, plays every scene of every model (`gp_sim::scenes`). A model with a scene lists it in `model.systems` where the original runs its scene routine among the frame's other work, so the order is stated as every other system's is; a model with none doesn't list it, and steps as it did before scenes. The system steps its scenes in name order, or in the order `model.frame_order.scenes` gives (feature `frame.order`, [model](model.md), "Frame order").
 
 | Part | What it does |
 |---|---|

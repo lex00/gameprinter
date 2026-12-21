@@ -155,6 +155,17 @@ pub enum Does {
     /// Feature `scene.call`: the scene runs, its waits counted, and this
     /// one goes on after it.
     Call(Call),
+    /// Feature `timer.list`: a call of a scene put off in a timer list
+    /// ([`crate::work::schedule`]): list, scene, delay.
+    Timer(usize, usize, Value),
+    /// Feature `timer.list`: every entry of a timer list emptied.
+    TimerClear(usize),
+    /// Feature `sound.requests`: a request put in the sound queue
+    /// ([`crate::work::ask`]).
+    Ask(Value),
+    /// Feature `sound.requests`: a byte written straight to each latch
+    /// ([`crate::work::write`]).
+    Write(Value, Vec<u8>),
 }
 
 /// The scene a call runs.
@@ -422,7 +433,8 @@ pub fn scenes(spec: &Spec, w: &mut World, f: &mut Frame) {
     if w.scenes.len() != spec.scenes.len() {
         w.scenes.resize(spec.scenes.len(), SceneRun::default());
     }
-    for i in 0..spec.scenes.len() {
+    // Feature `frame.order`: in the order the model names.
+    for i in crate::work::order(&spec.work.scene_order, spec.scenes.len()) {
         step_now(spec, w, f, i);
     }
 }
@@ -669,6 +681,25 @@ fn play(
                     None => run.step += 1,
                 }
             }
+            Does::Timer(list, scene, delay) => {
+                let d = value(w, s, delay);
+                crate::work::schedule(spec, w, *list, *scene, d);
+                run.step += 1;
+            }
+            Does::TimerClear(list) => {
+                crate::work::clear(w, *list);
+                run.step += 1;
+            }
+            Does::Ask(v) => {
+                let byte = value(w, s, v);
+                crate::work::ask(spec, w, byte);
+                run.step += 1;
+            }
+            Does::Write(v, latches) => {
+                let byte = value(w, s, v);
+                crate::work::write(spec, w, latches, byte);
+                run.step += 1;
+            }
         }
     }
 }
@@ -756,6 +787,23 @@ fn put_counter(spec: &Spec, w: &mut World, c: usize, op: Op, v: i64) {
             w.counters[j] = w.counters[c];
         }
     }
+}
+
+/// A value read outside a scene (a sound board's `keep` and `on`): one
+/// that reads no actor.
+#[must_use]
+pub fn eval(w: &World, v: &Value) -> i64 {
+    let bare = Scene {
+        name: String::new(),
+        when: None,
+        counters: Vec::new(),
+        then: None,
+        actors: Vec::new(),
+        steps: Vec::new(),
+        pcs: Vec::new(),
+        enter: Vec::new(),
+    };
+    value(w, &bare, v)
 }
 
 fn value(w: &World, s: &Scene, v: &Value) -> i64 {

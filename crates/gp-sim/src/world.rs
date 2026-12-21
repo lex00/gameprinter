@@ -241,6 +241,10 @@ pub struct World {
     /// ([`crate::board`]): clip clocks, blocks of sprite entries held and
     /// the steps of the colour cycles.
     pub board: crate::board::BoardState,
+    /// Features `timer.list` and `sound.requests`: the timer lists'
+    /// entries, the sound queue, the turn byte and this frame's latch
+    /// writes ([`crate::work`]).
+    pub work: crate::work::WorkState,
     /// The spec's profile, from [`Spec::profile`]: not in the canonical
     /// state, which is the same in every profile, but in the hash.
     pub profile: Option<String>,
@@ -401,6 +405,7 @@ impl World {
             counters: spec.counters.iter().map(|c| c.start).collect(),
             ticks: vec![0; tick_count(spec)],
             scenes: vec![crate::scenes::SceneRun::default(); spec.scenes.len()],
+            work: crate::work::WorkState::power_on(spec),
             profile: spec.profile.clone(),
             ..World::default()
         };
@@ -671,6 +676,23 @@ impl World {
         for t in &b.turns {
             out.extend_from_slice(&t[0].to_le_bytes());
             out.extend_from_slice(&t[1].to_le_bytes());
+        }
+        let k = &self.work;
+        out.extend_from_slice(&(k.timers.len() as u32).to_le_bytes());
+        for list in &k.timers {
+            out.extend_from_slice(&(list.len() as u32).to_le_bytes());
+            for e in list {
+                out.extend_from_slice(&e[0].to_le_bytes());
+                out.extend_from_slice(&e[1].to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&(k.queue.len() as u32).to_le_bytes());
+        out.extend_from_slice(&k.queue);
+        out.push(k.turn);
+        out.extend_from_slice(&(k.sent.len() as u32).to_le_bytes());
+        for (l, b) in &k.sent {
+            out.push(*l);
+            out.push(*b);
         }
         out
     }
@@ -982,6 +1004,35 @@ impl World {
         }
         for _ in 0..r.count(8)? {
             w.board.turns.push([r.u32()?, r.u32()?]);
+        }
+        let n = r.count(4)?;
+        if n != 0 && n != spec.work.timers.len() {
+            return Err(format!(
+                "{n} timer lists in the model state; the model has {}",
+                spec.work.timers.len()
+            ));
+        }
+        for _ in 0..n {
+            let mut list = Vec::new();
+            for _ in 0..r.count(8)? {
+                let e = [r.u32()?, r.u32()?];
+                if e[1] as usize > spec.scenes.len() {
+                    return Err(format!(
+                        "a timer entry calls scene {} in the model state; the model has {}",
+                        e[1] - 1,
+                        spec.scenes.len()
+                    ));
+                }
+                list.push(e);
+            }
+            w.work.timers.push(list);
+        }
+        for _ in 0..r.count(1)? {
+            w.work.queue.push(r.u8()?);
+        }
+        w.work.turn = r.u8()?;
+        for _ in 0..r.count(2)? {
+            w.work.sent.push((r.u8()?, r.u8()?));
         }
         if r.at != bytes.len() {
             return Err(format!(

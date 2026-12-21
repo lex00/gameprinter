@@ -24,6 +24,7 @@ use crate::lifted::Lifted;
 
 mod board;
 mod scene;
+mod work;
 
 /// The core schema and extension versions this interpreter runs, as
 /// `major.minor`.
@@ -103,10 +104,20 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
     if !model.scenes.is_empty() {
         required.push(System::Scenes);
     }
+    // Feature `timer.list`: a model with a timer list orders its count.
+    if !model.timers.is_empty() {
+        required.push(System::Timers);
+    }
     if let Some(s) = order.iter().find(|s| !required.contains(s)) {
         if *s == System::Scenes {
             return Err(
                 "model.systems: `scenes` plays a model's scenes, and this model has none".into(),
+            );
+        }
+        if *s == System::Timers {
+            return Err(
+                "model.systems: `timers` counts a model's timer lists, and this model has none"
+                    .into(),
             );
         }
         return Err(format!(
@@ -155,6 +166,7 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
             .position(|c| *c == name)
             .ok_or(format!("{at}: there's no counter `{name}`"))
     };
+    let work_of = |at: &str, a: &str| work::action(model, at, a, &counter_of);
     let level_names: Vec<&String> = model.levels.keys().collect();
     let level_of = |at: &str, name: &str| {
         level_names
@@ -222,6 +234,7 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
                         Some(&kind_of),
                         &kind_of,
                         &scene_of,
+                        &work_of,
                     )?,
                 });
             }
@@ -331,6 +344,7 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
                 None,
                 &kind_of,
                 &scene_of,
+                &work_of,
             )?;
             if !s.set.is_empty() {
                 return Err(format!(
@@ -637,16 +651,17 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
         ));
     }
     // Feature `scene`: each actor's kind goes after the entities'.
-    let scenes = scene::compile(
-        &scene::Names {
-            model,
-            assets,
-            machines: &machines,
-            events: &events,
-        },
-        &mut kinds,
-        &|at, name, e| entity_kind(at, name, e, &refs),
-    )?;
+    let names = scene::Names {
+        model,
+        assets,
+        machines: &machines,
+        events: &events,
+    };
+    let scenes = scene::compile(&names, &mut kinds, &|at, name, e| {
+        entity_kind(at, name, e, &refs)
+    })?;
+    // Features `frame.order`, `timer.list` and `sound.requests`.
+    let work = work::compile(&names)?;
     Ok(Spec {
         name: model.model.name.clone(),
         actions,
@@ -667,6 +682,7 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
         cost,
         scenes,
         board: board::compile(model, assets)?,
+        work,
     })
 }
 
@@ -682,6 +698,10 @@ struct Refs<'a> {
 
 /// Turns names into indexes, with an error naming the path.
 type Resolve<'a, T> = &'a dyn Fn(&str, &str) -> Result<T, String>;
+
+/// A rule action of features `timer.list` and `sound.requests`, or `None`
+/// for another ([`work::action`]).
+type WorkOf<'a> = &'a dyn Fn(&str, &str) -> Option<Result<Do, String>>;
 
 /// An entity type as the simulation runs it, from an entity's fields (its
 /// own, or as one of its states makes it). Its machine is left out.
@@ -1480,6 +1500,7 @@ fn transitions(
     kind_of: Option<Resolve<'_, usize>>,
     clear_of: Resolve<'_, usize>,
     scene_of: Resolve<'_, usize>,
+    work_of: WorkOf<'_>,
 ) -> Result<Vec<Transition>, String> {
     let entity = kind_of.is_some();
     let mut out = Vec::new();
@@ -1516,6 +1537,11 @@ fn transitions(
         }
         let mut actions = Vec::new();
         for a in &t.actions {
+            // Features `timer.list` and `sound.requests`.
+            if let Some(d) = work_of(&format!("{tat}.do"), a) {
+                actions.push(d?);
+                continue;
+            }
             if a.starts_with(gp_model::validate::CHANGE) {
                 let (c, by) = gp_model::validate::change_action(a)
                     .ok_or(format!("{tat}.do: `{a}` isn't `change:<counter>:<by>`"))?;

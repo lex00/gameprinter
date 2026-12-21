@@ -110,6 +110,7 @@ fn spec() -> Spec {
         cost: None,
         scenes: Vec::new(),
         board: gp_sim::board::Board::default(),
+        work: gp_sim::work::Work::default(),
     }
 }
 

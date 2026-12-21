@@ -67,6 +67,14 @@ pub struct Model {
     /// docs/scripted-scenes.md).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub scenes: BTreeMap<String, crate::scene::Scene>,
+    /// Feature `timer.list`: lists of scene calls put off by a delay, by
+    /// name ([`crate::work`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub timers: BTreeMap<String, crate::work::TimerList>,
+    /// Feature `sound.requests`: what the game asks its sound board for
+    /// ([`crate::work`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_requests: Option<crate::work::SoundRequests>,
     /// How the game is shown: the screen, the HUD and palette changes over
     /// time. Presentation only: the simulation never reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,6 +119,10 @@ pub struct Header {
     /// and of each declared extension, once each ([`CORE_SYSTEMS`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub systems: Vec<String>,
+    /// Feature `frame.order`: the order the `scenes` and `rules` systems
+    /// take their scenes and machines in ([`crate::work::FrameOrder`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_order: Option<crate::work::FrameOrder>,
     /// The level the game starts in. Needed when there's more than one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_level: Option<String>,

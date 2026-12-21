@@ -96,10 +96,11 @@ pub trait Ext: Send + Sync {
     }
 }
 
-/// The sound requests every hooked instance made on the frame that led to
-/// `world` ([`Ext::sound_requests`]), in body order.
+/// The sound requests made on the frame that led to `world`: the model's
+/// own first (feature `sound.requests`, [`crate::work::requests`]), then
+/// every hooked instance's ([`Ext::sound_requests`]), in body order.
 pub fn hook_sound_requests(spec: &Spec, world: &World, exts: &Exts) -> Vec<(u8, u8)> {
-    let mut out = Vec::new();
+    let mut out = crate::work::requests(world);
     for (i, b) in world.bodies.iter().enumerate() {
         if !b.active() {
             continue;

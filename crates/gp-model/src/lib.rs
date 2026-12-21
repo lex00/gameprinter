@@ -37,6 +37,7 @@ pub mod scene;
 pub mod schema;
 pub mod topdown;
 pub mod validate;
+pub mod work;
 
 pub use fixed::Fixed;
 pub use model::{CORE_SYSTEMS, CORE_VERSION, Model};

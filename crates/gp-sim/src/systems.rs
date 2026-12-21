@@ -235,6 +235,9 @@ pub fn begin_frame_pads(spec: &Spec, w: &mut World, pads: [u8; 2]) -> Frame {
     };
     let buttons = turn_pad(spec, w, pads);
     w.frame = w.frame.wrapping_add(1);
+    // Feature `sound.requests`: the requests waiting go to the board as
+    // the frame starts, frozen or not.
+    crate::work::send(spec, w);
     w.prev = w.held;
     w.held = if spec.keep_direction {
         keep_direction(w.prev, buttons)
@@ -410,13 +413,15 @@ pub fn run_system_ext(system: System, spec: &Spec, w: &mut World, f: &mut Frame,
         System::Exits => exits(spec, w, f),
         System::TopdownPlayer => topdown_player(spec, w, f),
         System::Scenes => crate::scenes::scenes(spec, w, f),
+        System::Timers => crate::work::timers(spec, w, f),
     }
 }
 
 /// The game's state machines: each counts a frame in its state, then takes
 /// the first `after` transition whose time is up and whose condition holds.
 pub fn rules(spec: &Spec, w: &mut World, f: &mut Frame) {
-    for i in 0..spec.machines.len() {
+    // Feature `frame.order`: in the order the model names.
+    for i in crate::work::order(&spec.work.rule_order, spec.machines.len()) {
         // A machine that entered its state this frame doesn't count it.
         if std::mem::take(&mut f.fresh_rules[i]) {
             continue;
@@ -1086,6 +1091,8 @@ pub fn emit(spec: &Spec, w: &mut World, f: &mut Frame, kind: EventKind, entity: 
         return;
     }
     f.depth += 1;
+    // Feature `sound.requests`: the requests the event asks for.
+    crate::work::on_event(spec, w, kind);
     for i in 0..spec.counters.len() {
         for change in &spec.counters[i].changes {
             match change {
@@ -1110,7 +1117,7 @@ pub fn emit(spec: &Spec, w: &mut World, f: &mut Frame, kind: EventKind, entity: 
             }
         }
     }
-    for i in 0..spec.machines.len() {
+    for i in crate::work::order(&spec.work.rule_order, spec.machines.len()) {
         let state = w.machines[i].state;
         let on = spec.machines[i].states[state]
             .transitions
@@ -1360,6 +1367,11 @@ fn act(spec: &Spec, w: &mut World, f: &mut Frame, action: Do) {
             act(spec, w, f, Do::Set(to, v));
         }
         Do::GoneNext(kind) => gone_next(spec, w, kind),
+        Do::Timer(list, scene, delay) => {
+            crate::work::schedule(spec, w, list, scene, delay.value(w));
+        }
+        Do::TimerClear(list) => crate::work::clear(w, list),
+        Do::Sound(byte) => crate::work::ask(spec, w, byte.value(w)),
         Do::Respawn(kind) => {
             // With `stages`, the spawns of the level that plays the stage
             // the counter names: after a goal has stepped the stage, the
@@ -6640,6 +6652,7 @@ mod tests {
             cost: None,
             scenes: Vec::new(),
             board: crate::board::Board::default(),
+            work: crate::work::Work::default(),
         }
     }
 
