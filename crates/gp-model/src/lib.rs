@@ -15,6 +15,7 @@
 //!   are derived from what it uses, and [`feature_list`], the ones this
 //!   build knows.
 //! - [`scene`]: scripted scenes, steps a script plays.
+//! - [`objects`]: an object table worked in slot order.
 //! - [`profile`]: named sets of overrides of mechanic parameters and
 //!   options (`profiles.toml`), applied when a game is built or played.
 //!
@@ -29,6 +30,7 @@ pub mod feature_list;
 pub mod features;
 pub mod fixed;
 pub mod model;
+pub mod objects;
 pub mod parts;
 pub mod path;
 pub mod platformer;

@@ -80,6 +80,8 @@ pub fn simulation_slots(model: &Model) -> BTreeSet<String> {
     }
     // The code and tables a scene reads (feature `scene`).
     slots.extend(crate::scene::slots(model).into_iter().map(str::to_owned));
+    // The tables a `past` bound reads (feature `transition.past_bound`).
+    slots.extend(crate::objects::slots(model).into_iter().map(str::to_owned));
     slots
 }
 
@@ -166,6 +168,13 @@ fn classify_in(model: Option<&Model>, path: &Concrete, sim: &BTreeSet<String>) -
                 "despawn_behind" | "despawn_ahead" => mk(Parameter, m("core.spawn_by_view"), None),
                 "no_slot" | "extra_slots" => mk(Mechanic, m("core.spawn_by_view"), None),
                 "machine" => machine(path, 3, "core.modes"),
+                // An object table in slot order (`crate::objects`): a byte
+                // move's speed and share are its parameters.
+                "slot_order" => mk(Mechanic, m("core.slot_order"), None),
+                "byte_move" => match at(3) {
+                    "fraction" => mk(Mechanic, m("core.byte_move"), None),
+                    _ => mk(Parameter, m("core.byte_move"), None),
+                },
                 p if PLATFORMER.contains(&p) => {
                     let name = format!("platformer.{p}");
                     // The component's own switches (an action it reads) are

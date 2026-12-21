@@ -947,6 +947,10 @@ pub fn validate(model: &Model) -> Vec<Problem> {
     for (at, message) in crate::work::check(model, &events) {
         c.add(at, message);
     }
+    // An object table worked in slot order (`crate::objects`).
+    for (at, message) in crate::objects::check(model) {
+        c.add(at, message);
+    }
 
     // Asset slots.
     let slot_kind = |name: &str| model.assets.get(name).map(|s| s.kind);
@@ -4184,6 +4188,12 @@ fn machine(
                 if t.after == Some(0) {
                     c.add(format!("{tat}.after"), "must be at least 1 frame");
                 }
+            } else if t.reach.is_some() || t.past.is_some() {
+                // Features `contact.reach` and `transition.past_bound`,
+                // checked with the rest of the object table's parts.
+                if t.after == Some(0) {
+                    c.add(format!("{tat}.after"), "must be at least 1 frame");
+                }
             } else if let Some(a) = t
                 .pressed
                 .as_ref()
@@ -4258,17 +4268,22 @@ fn machine(
                 if t.after.is_some() {
                     c.add(&fat, "give `after` or `after_from`, not both");
                 }
-                let given = [af.imm.is_some(), af.table.is_some(), af.counter.is_some()];
+                let given = [
+                    af.imm.is_some(),
+                    af.table.is_some(),
+                    af.counter.is_some(),
+                    af.field.is_some(),
+                ];
                 if given.iter().filter(|g| **g).count() != 1 {
                     c.add(
                         &fat,
-                        "one of `imm` (with `code`), `table` (with `row`) and `counter`",
+                        "one of `imm` (with `code`), `table` (with `row`), `counter` and `field`",
                     );
                 }
                 if (af.imm.is_some() || af.table.is_some()) && entity {
                     c.add(
                         &fat,
-                        "an entity's machine takes its frames from a `counter` only",
+                        "an entity's machine takes its frames from a `counter` or a `field`",
                     );
                 }
                 if let Some(i) = &af.imm {

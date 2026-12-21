@@ -1431,6 +1431,65 @@ pub const FEATURES: &[Feature] = &[
         "An effect phase that ends the frame its event's entity is gone",
         &["present.effects.*.phases.*.until_gone"],
     ),
+    // An object table worked in slot order (crate::objects).
+    core(
+        "bodies.slot_order",
+        "",
+        "An entity's bodies taken in the order of a slot number a field holds, an empty slot last, by the entity machines, their moves and their reaches",
+        &["entities.*.slot_order"],
+    ),
+    core(
+        "contact.reach",
+        "",
+        "An entity machine's transition taken when another entity's body is within a distance (both axes, or a one-sided byte distance), filtered by its state and a shared field, the first by slot, removing it or setting its state",
+        &["**.states.*.transition.reach"],
+    ),
+    core(
+        "spawn.first_free_slot",
+        "",
+        "A body made, from a transition or a scene, in the first of N numbered slots no live body holds, its number in a field, placed from the maker by its facing",
+        &["**.states.*.transition.spawn", "scenes.*.steps.spawn"],
+    ),
+    core(
+        "transition.past_bound",
+        "",
+        "An entity machine's transition taken once the body's x is past a bound from a table row its field picks, by its facing, with a margin from a field",
+        &["**.states.*.transition.past"],
+    ),
+    core(
+        "machine.after_from_word",
+        "",
+        "An entity transition's frames from a field of the body or of a body related by slot, and a transition that counts a field down",
+        &[
+            "**.states.*.transition.after_from.field",
+            "**.states.*.transition.count_down",
+        ],
+    ),
+    core(
+        "test.any_body",
+        "",
+        "A scene's test that some or no live body of an entity has fields in ranges, and a counter that counts such bodies",
+        &[
+            "scenes.*.steps.**.any",
+            "scenes.*.steps.**.none",
+            "counters.*.count_of",
+        ],
+    ),
+    core(
+        "move.byte_wrap",
+        "",
+        "A body moved across by an 8.8 speed from a counter, a field or a number, by its facing, its x a byte that wraps and its fraction in a field, scaled by a percent",
+        &["entities.**.byte_move"],
+    ),
+    core(
+        "scene.caller_actor",
+        "",
+        "A callable scene's actor bound to the body whose transition ran it, or to the body that transition's reach reached",
+        &[
+            "scenes.*.actors.*.bind.caller",
+            "scenes.*.actors.*.bind.other",
+        ],
+    ),
     plat(
         "oscillate",
         "0.4.1",

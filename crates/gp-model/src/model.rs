@@ -752,6 +752,14 @@ pub struct EntityCore {
     /// or a layout leaves out there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub despawn_ahead: Option<Fixed>,
+    /// Feature `bodies.slot_order`: its bodies are taken in the order of a
+    /// slot number one of their fields holds ([`crate::objects`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_order: Option<crate::objects::SlotOrder>,
+    /// Feature `move.byte_wrap`: it moves across by an 8.8 speed, its x a
+    /// byte that wraps ([`crate::objects`]). A state's `set` can change it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byte_move: Option<crate::objects::ByteMove>,
 }
 
 impl Entity {
@@ -860,6 +868,8 @@ pub const ENTITY_CORE_FIELDS: &[&str] = &[
     "despawn_behind",
     "despawn_behind_wrap",
     "despawn_ahead",
+    "slot_order",
+    "byte_move",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -3961,6 +3971,23 @@ pub struct Transition {
     /// A condition that must also hold.
     #[serde(default, rename = "if", skip_serializing_if = "Option::is_none")]
     pub guard: Option<Guard>,
+    /// Feature `contact.reach`, in an entity's machine without `on`: taken
+    /// when a body of another entity is within reach ([`crate::objects`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<crate::objects::Reach>,
+    /// Feature `transition.past_bound`, in an entity's machine without
+    /// `on`: taken once the body's x is past a bound from a table row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub past: Option<crate::objects::Past>,
+    /// Feature `machine.after_from_word`, in an entity's machine: taken
+    /// only while this field of the body is above 0, and taking it lowers
+    /// the field by one, a count of turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count_down: Option<String>,
+    /// Feature `spawn.first_free_slot`, in an entity's machine: taking it
+    /// makes a body in the first free slot, from this body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn: Option<crate::objects::SlotSpawn>,
     /// Actions to take on the way (docs/model.md lists them).
     #[serde(default, rename = "do", skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<String>,
@@ -4182,6 +4209,11 @@ pub struct Counter {
     /// coins make a credit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carry: Option<Carry>,
+    /// Feature `test.any_body`: the counter is the number of an entity's
+    /// live bodies that pass tests on their fields. Nothing else changes
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count_of: Option<crate::objects::CountOf>,
 }
 
 /// Feature `counter.carry`: where a counter carries, and at what.
@@ -4244,6 +4276,16 @@ pub struct AfterFrom {
     /// A counter, read as the transition is tested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counter: Option<String>,
+    /// Feature `machine.after_from_word`, an entity's machine: a field of
+    /// the body (`word0.b1`), read as the transition is tested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    /// With `field` and `by`: the field is read from the body of this
+    /// entity (one with `slot_order`) whose slot number is the body's `by`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 /// A linear feedback shift register in a counter's low `bits` bits: each

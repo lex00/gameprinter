@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::Model;
 
 /// One scene of the model (`scenes.NAME`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,6 +131,14 @@ pub struct Bind {
     /// One is made, with the `where` field set, when none matches.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub make: bool,
+    /// Feature `scene.caller_actor`, in a callable scene: the body whose
+    /// machine's transition ran the scene (`run:`), and no other.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub caller: bool,
+    /// Feature `scene.caller_actor`, in a callable scene: the body that
+    /// transition's `reach` reached.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other: bool,
 }
 
 /// A body's field holding a value.
@@ -183,6 +191,10 @@ pub struct Step {
     /// written straight to its latches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound: Option<crate::work::SoundStep>,
+    /// Feature `spawn.first_free_slot`: a body is made in the first free
+    /// slot, from the actor `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn: Option<crate::objects::SlotSpawn>,
 }
 
 /// A jump to a labelled step, when the test holds; it takes no frame.
@@ -326,9 +338,28 @@ pub struct Test {
     /// Feature `scene.branch`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_equals: Option<Value>,
+    /// Feature `test.any_body`: the test holds when some live body of the
+    /// entity passes its tests, in place of an actor's field or a counter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub any: Option<crate::objects::AnyBody>,
+    /// Feature `test.any_body`: the test holds when no live body of the
+    /// entity passes its tests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub none: Option<crate::objects::AnyBody>,
 }
 
 impl Test {
+    /// The bodies' test it is (feature `test.any_body`), and whether it
+    /// holds on none of them, when it is one.
+    #[must_use]
+    pub fn bodies(&self) -> Option<(&crate::objects::AnyBody, bool)> {
+        match (&self.any, &self.none) {
+            (Some(a), None) => Some((a, false)),
+            (None, Some(a)) => Some((a, true)),
+            _ => None,
+        }
+    }
+
     /// The comparison and its value, when the test has exactly one.
     #[must_use]
     pub fn cmp(&self) -> Option<(&'static str, &Value)> {
@@ -409,7 +440,7 @@ pub struct Value {
 
 impl Value {
     /// The values this one is made of, itself first.
-    fn walk<'a>(&'a self, out: &mut Vec<&'a Value>) {
+    pub(crate) fn walk<'a>(&'a self, out: &mut Vec<&'a Value>) {
         out.push(self);
         for v in [
             &self.row_from,
@@ -447,6 +478,22 @@ fn values(s: &Scene) -> Vec<&Value> {
             .flatten()
         {
             v.walk(out);
+        }
+        for b in [&t.any, &t.none].into_iter().flatten() {
+            for bt in &b.filter {
+                for v in [
+                    &bt.at_least,
+                    &bt.below,
+                    &bt.equals,
+                    &bt.not_equals,
+                    &bt.near,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    v.walk(out);
+                }
+            }
         }
     }
     fn of_set<'a>(set: &'a Set, out: &mut Vec<&'a Value>) {
@@ -698,6 +745,26 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
                                 .into(),
                         );
                     }
+                    if b.caller || b.other {
+                        if b.caller && b.other {
+                            add(
+                                format!("{aat}.bind"),
+                                "`caller` or `other`, not both".into(),
+                            );
+                        }
+                        if b.filter.is_some() || b.nth.is_some() || b.make {
+                            add(
+                                format!("{aat}.bind"),
+                                "the body that ran the scene is the actor: no `where`, `nth` or `make`".into(),
+                            );
+                        }
+                        if !s.callable() {
+                            add(
+                                format!("{aat}.bind"),
+                                "only a callable scene, run by a transition, has a caller".into(),
+                            );
+                        }
+                    }
                     if let Some(w) = &b.filter {
                         check_where(model, s, w, &format!("{aat}.bind.where"), &mut add);
                     }
@@ -760,16 +827,32 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
                 step.call.is_some(),
                 step.timer.is_some(),
                 step.sound.is_some(),
+                step.spawn.is_some(),
             ];
             if kinds.iter().filter(|k| **k).count() != 1 {
                 add(
                     sat,
-                    "a step is one of `set`, `wait`, `goto`, `emit`, `make`, `clear`, `call`, `timer` and `sound`"
+                    "a step is one of `set`, `wait`, `goto`, `emit`, `make`, `clear`, `call`, `timer`, `sound` and `spawn`"
                         .into(),
                 );
                 continue;
             }
             crate::work::check_step(model, s, step, &sat, &mut add);
+            if let Some(sp) = &step.spawn {
+                let pat = format!("{sat}.spawn");
+                crate::objects::slot_spawn(model, &pat, sp, &mut |p, m| add(p, m.into()));
+                match &sp.from {
+                    Some(a) if s.actors.contains_key(a) => {}
+                    Some(_) => add(
+                        format!("{pat}.from"),
+                        "the scene has no actor of that name".into(),
+                    ),
+                    None => add(
+                        format!("{pat}.from"),
+                        "a scene's spawn names the actor that makes it (`from`)".into(),
+                    ),
+                }
+            }
             if let Some(set) = &step.set {
                 check_set(model, s, set, &format!("{sat}.set"), &mut add);
             }
@@ -1014,6 +1097,38 @@ fn check_actor_field(
 }
 
 fn check_test(model: &Model, s: &Scene, t: &Test, at: &str, add: &mut impl FnMut(String, String)) {
+    if t.any.is_some() || t.none.is_some() {
+        // Feature `test.any_body`.
+        let alone = t.bodies().is_some()
+            && t.actor.is_none()
+            && t.field.is_none()
+            && t.counter.is_none()
+            && t.index.is_none()
+            && t.bits.is_none()
+            && t.cmp().is_none();
+        if !alone {
+            add(
+                at.to_owned(),
+                "a test on bodies is `any` or `none` alone".into(),
+            );
+            return;
+        }
+        let (b, none) = t.bodies().expect("checked above");
+        let bat = format!("{at}.{}", if none { "none" } else { "any" });
+        if !model.entities.contains_key(&b.entity) {
+            add(format!("{bat}.entity"), format!("no entity `{}`", b.entity));
+        }
+        for (i, bt) in b.filter.iter().enumerate() {
+            crate::objects::body_test(
+                model,
+                Some(s),
+                bt,
+                &format!("{bat}.where[{i}]"),
+                &mut |p, m| add(p, m.into()),
+            );
+        }
+        return;
+    }
     match (&t.actor, &t.field, &t.counter) {
         (Some(a), Some(f), None) => check_actor_field(s, a, f, at, add),
         (None, None, Some(c)) => check_counter(model, c, t.index.is_some(), at, add),
