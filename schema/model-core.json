@@ -98,6 +98,17 @@
         "$ref": "#/$defs/Scene"
       }
     },
+    "sound_requests": {
+      "description": "Feature `sound.requests`: what the game asks its sound board for\n([`crate::work`]).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SoundRequests"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "stages": {
       "description": "Feature `stages`: the original game's stages in the order it plays\nthem, for a model that holds fewer levels than the game has stages.",
       "anyOf": [
@@ -108,6 +119,13 @@
           "type": "null"
         }
       ]
+    },
+    "timers": {
+      "description": "Feature `timer.list`: lists of scene calls put off by a delay, by\nname ([`crate::work`]).",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/TimerList"
+      }
     }
   },
   "additionalProperties": false,
@@ -171,6 +189,12 @@
       "description": "Where a transition's frames come from (feature\n`transition.after_from`): exactly one of `imm`, `table` and `counter`.",
       "type": "object",
       "properties": {
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "code": {
           "type": "array",
           "items": {
@@ -184,8 +208,22 @@
             "null"
           ]
         },
+        "field": {
+          "description": "Feature `machine.after_from_word`, an entity's machine: a field of\nthe body (`word0.b1`), read as the transition is tested.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "imm": {
           "description": "The byte at this address of the ROM's code, read from the `code`\nslots as a scene's `imm` is. A game machine's transition only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "of": {
+          "description": "With `field` and `by`: the field is read from the body of this\nentity (one with `slot_order`) whose slot number is the body's `by`.",
           "type": [
             "string",
             "null"
@@ -205,6 +243,43 @@
         }
       },
       "additionalProperties": false
+    },
+    "Ahead": {
+      "description": "A one-sided distance across ([`Reach::ahead`]).",
+      "type": "object",
+      "properties": {
+        "below": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "plus": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "below"
+      ]
+    },
+    "AnyBody": {
+      "description": "Feature `test.any_body`, a scene's test (`any` or `none`): some, or no,\nlive body of `entity` passes every test of `where`.",
+      "type": "object",
+      "properties": {
+        "entity": {
+          "type": "string"
+        },
+        "where": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BodyTest"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "entity"
+      ]
     },
     "AssetKind": {
       "oneOf": [
@@ -402,8 +477,12 @@
       "description": "Which of an entity's live bodies a bound actor is.",
       "type": "object",
       "properties": {
+        "caller": {
+          "description": "Feature `scene.caller_actor`, in a callable scene: the body whose\nmachine's transition ran the scene (`run:`), and no other.",
+          "type": "boolean"
+        },
         "make": {
-          "description": "One is made, with the `where` field set, when none matches.",
+          "description": "One is made, with the `where` field set, when none matches; its\ntests are then each `equals`, the fields it is made with.",
           "type": "boolean"
         },
         "nth": {
@@ -417,11 +496,15 @@
             }
           ]
         },
+        "other": {
+          "description": "Feature `scene.caller_actor`, in a callable scene: the body that\ntransition's `reach` reached.",
+          "type": "boolean"
+        },
         "where": {
-          "description": "Only bodies whose field holds the value.",
+          "description": "Only bodies whose field holds the value, or (feature\n`bodies.set_where`) a list of tests on a body's fields, each as a\n`where` of `test.any_body` takes it, all of which a body passes.",
           "anyOf": [
             {
-              "$ref": "#/$defs/Where"
+              "$ref": "#/$defs/BindWhere"
             },
             {
               "type": "null"
@@ -430,6 +513,20 @@
         }
       },
       "additionalProperties": false
+    },
+    "BindWhere": {
+      "description": "Which bodies a bound actor may be: one test, or (feature\n`bodies.set_where`) a list of them.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BodyTest"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BodyTest"
+          }
+        }
+      ]
     },
     "Blink": {
       "description": "A sprite's blink. Presentation only.",
@@ -1812,6 +1909,84 @@
       },
       "additionalProperties": false
     },
+    "BodyTest": {
+      "description": "One test on a body's field: exactly one of `at_least`, `below`,\n`equals`, `not_equals` and `near` (with `within`: the field less the\nvalue, either way, below `within`). The values are a scene's, so in a\nscene they may read an actor's field.",
+      "type": "object",
+      "properties": {
+        "at_least": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "below": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bits": {
+          "description": "A mask put on the field first.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "equals": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "field": {
+          "type": "string"
+        },
+        "near": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "not_equals": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "within": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "field"
+      ]
+    },
     "BumpPresent": {
       "description": "A held cell's bump: how it moves, where its picture is, and the\npicture by the kind it will have, as a game draws the bouncing block\nas sprites.",
       "type": "object",
@@ -1924,6 +2099,37 @@
         "from",
         "full",
         "short_by"
+      ]
+    },
+    "ByteMove": {
+      "description": "Feature `move.byte_wrap`: each frame the world isn't frozen, before its\ntransitions are tested in `entity_states`, the body moves across by an\n8.8 speed (256 is a pixel): the speed plus `add`, times `percent` over\n100, to the left when it faces left. Its x is a byte, 0 to 255, that\nwraps, and the fraction of a pixel is kept in `fraction`.",
+      "type": "object",
+      "properties": {
+        "add": {
+          "description": "More speed, 8.8, that a state's `set` can give.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "fraction": {
+          "description": "The field that keeps the fraction, 0 to 255 (`word1.b0`).",
+          "type": "string"
+        },
+        "percent": {
+          "description": "The share of the speed moved, in percent; 100 when not given. A\nprofile switch changes it where the model writes it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "speed": {
+          "$ref": "#/$defs/Speed"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "speed",
+        "fraction"
       ]
     },
     "Call": {
@@ -2047,6 +2253,36 @@
         "axis",
         "size",
         "lead"
+      ]
+    },
+    "Carry": {
+      "description": "Feature `counter.carry`: where a counter carries, and at what.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "The limit: a change that brings the counter to it or past puts it\nback to 0 and carries. A number (a parameter a profile can\nchange), a code byte or a table's row.",
+          "$ref": "#/$defs/ValueFrom"
+        },
+        "by": {
+          "description": "What the carry adds to `to`. Default 1.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueFrom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "to": {
+          "description": "The counter it adds to.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "to",
+        "at"
       ]
     },
     "Cell": {
@@ -2553,16 +2789,63 @@
       },
       "additionalProperties": false
     },
+    "CountOf": {
+      "description": "Feature `test.any_body`, a counter that follows: the number of live\nbodies of `entity` that pass every test of `where`, as the frame starts\n(`at = \"start\"`, the default) or as it ends (`at = \"end\"`). Nothing else\nchanges it.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entity": {
+          "type": "string"
+        },
+        "where": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BodyTest"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "entity"
+      ]
+    },
     "Counter": {
       "description": "A number the game keeps: score, coins, lives, time. It starts at\n`start` when the game does, and a level's `counters` set it when the\nlevel starts; restarting a level leaves it alone otherwise.",
       "type": "object",
       "properties": {
+        "carry": {
+          "description": "Feature `counter.carry`: on reaching a limit the counter goes back\nto 0 and adds to another counter, within that counter's `max`, as\ncoins make a credit.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Carry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "change": {
           "description": "What changes it, in order.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Change"
           }
+        },
+        "count_of": {
+          "description": "Feature `test.any_body`: the counter is the number of an entity's\nlive bodies that pass tests on their fields. Nothing else changes\nit.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CountOf"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "description": {
           "type": [
@@ -3020,6 +3303,17 @@
             }
           ]
         },
+        "byte_move": {
+          "description": "Feature `move.byte_wrap`: it moves across by an 8.8 speed, its x a\nbyte that wraps ([`crate::objects`]). A state's `set` can change it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ByteMove"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "description": {
           "type": [
             "string",
@@ -3143,6 +3437,17 @@
           },
           "maxItems": 2,
           "minItems": 2
+        },
+        "slot_order": {
+          "description": "Feature `bodies.slot_order`: its bodies are taken in the order of a\nslot number one of their fields holds ([`crate::objects`]).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SlotOrder"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "sprite": {
           "anyOf": [
@@ -3312,6 +3617,58 @@
         }
       ]
     },
+    "FrameOrder": {
+      "description": "Feature `frame.order` (`model.frame_order`): the order in which the\n`scenes` system steps the scenes that keep a place and the `rules`\nsystem (and an event) takes the game machines. The names listed come\nfirst, in the order given; the rest follow in name order. A later\npiece of work reads what an earlier one wrote that frame, and bodies\nmade in one frame take their IDs, and so their sprite entries, in that\norder.",
+      "type": "object",
+      "properties": {
+        "rules": {
+          "description": "Game machines (`rules`), by name.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "scenes": {
+          "description": "Scenes of the model, by name.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "FromCounter": {
+      "description": "Feature `input.from_counter`: one source of presses that stand in for\nthe pad's.",
+      "type": "object",
+      "properties": {
+        "actions": {
+          "description": "Each action it gives, by name, and the bit mask of the counter that\nholds it: the action is held while any of those bits is set.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "counter": {
+          "description": "The counter whose bits are the presses.",
+          "type": "string"
+        },
+        "if": {
+          "description": "Counter tests that must all hold for the counter to stand in for\nthe pad (an attract mode's flag). None: always.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Guard"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "counter",
+        "actions"
+      ]
+    },
     "Goto": {
       "description": "A jump to a labelled step, when the test holds; it takes no frame.",
       "type": "object",
@@ -3416,6 +3773,17 @@
           "items": {
             "type": "string"
           }
+        },
+        "frame_order": {
+          "description": "Feature `frame.order`: the order the `scenes` and `rules` systems\ntake their scenes and machines in ([`crate::work::FrameOrder`]).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameOrder"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "frame_rate": {
           "description": "Frames per second as presented: \"60\", or a ratio such as\n\"39375000/655171\" (the NTSC NES). The simulation counts frames and\nnever reads it.",
@@ -3707,6 +4075,17 @@
         },
         "device": {
           "$ref": "#/$defs/Device"
+        },
+        "four_way": {
+          "description": "Feature `input.four_way`: the stick is filtered to four ways, as a\ncabinet's restrictor plate or an emulator's four-way filter does.\nOpposite directions held together cancel; a diagonal keeps the\ndirection that just changed (with right held, up added moves up),\nand a diagonal reached from rest or from the other diagonal keeps\nits left or right. The filter runs on the pad as it comes in,\nbefore `keep_direction` and `from_counter`.",
+          "type": "boolean"
+        },
+        "from_counter": {
+          "description": "Feature `input.from_counter`: input actions the game takes from a\ncounter's bits in place of the pad while the counter tests hold, as\nan attract mode's demo plays from a list of recorded presses. The\nfirst entry whose tests hold gives its actions' bits; the pad's\nother actions pass as they are.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FromCounter"
+          }
         },
         "keep_direction": {
           "description": "Feature `input.keep_direction`: the pad's directions are latched as\na game filters them. A direction that acted on the frame before and\nis still held stays the only one, and newly held ones wait until it\nis let go; with none of them held, every direction held acts.\nOne single-screen game's pad routine ($F549) keeps the old\ndirections that are still held, so Up added while walking left doesn't climb until Left\nis let go.",
@@ -4417,6 +4796,41 @@
         "slot"
       ]
     },
+    "Past": {
+      "description": "Feature `transition.past_bound`, an entity machine's trigger: taken on\nthe frame the body's x is past its bound. A body facing right is past\nonce its x is above `right`'s row plus the margin; one facing left once\nits x is below `left`'s row less the margin.",
+      "type": "object",
+      "properties": {
+        "left": {
+          "description": "The bound going left.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "margin": {
+          "description": "A field whose value is added to the bound's distance.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "right": {
+          "description": "The bound going right, a `table` slot's column (`SLOT.COLUMN`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "row": {
+          "description": "The field whose value is the table's row (`word2.b1`).",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "row"
+      ]
+    },
     "Present": {
       "description": "How the game is shown. Presentation only: the simulation never reads\nit, and a theme may replace any of it.",
       "type": "object",
@@ -4551,6 +4965,69 @@
       "type": "string",
       "pattern": "^[0-9]+(/[0-9]+)?$"
     },
+    "Reach": {
+      "description": "Feature `contact.reach`, an entity machine's trigger: the transition is\ntaken when a body of `other` is within reach, the first such body in\nthe other's slot order (body order without one). A body takes one\ntransition a frame, so it reaches one body a frame.",
+      "type": "object",
+      "properties": {
+        "ahead": {
+          "description": "A one-sided distance across, in bytes: the other's x plus `plus`,\nless the body's x, taken mod 256, below `below`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ahead"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "other": {
+          "description": "The entity reached.",
+          "type": "string"
+        },
+        "other_to": {
+          "description": "The other's machine goes to this state, its time from 0.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "remove": {
+          "description": "The other leaves the level.",
+          "type": "boolean"
+        },
+        "same": {
+          "description": "Only an other whose fields equal the body's: a row both are on.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Same"
+          }
+        },
+        "states": {
+          "description": "Only an other in one of these states of its machine.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "within": {
+          "description": "`[across, down]`: the other's x and y each nearer than this to the\nbody's, in whole pixels.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "other"
+      ]
+    },
     "Rect": {
       "type": "object",
       "properties": {
@@ -4674,6 +5151,26 @@
       "additionalProperties": false,
       "required": [
         "slot"
+      ]
+    },
+    "Same": {
+      "description": "A field two bodies share ([`Reach::same`]), under a mask.",
+      "type": "object",
+      "properties": {
+        "bits": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "field": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "field"
       ]
     },
     "Scene": {
@@ -5032,6 +5529,111 @@
       },
       "additionalProperties": false
     },
+    "SetFrom": {
+      "description": "Feature `action.set_from`: a counter set to the largest of `from`'s\nvalues as a transition is taken.",
+      "type": "object",
+      "properties": {
+        "counter": {
+          "type": "string"
+        },
+        "from": {
+          "description": "One value or more: the counter takes the largest.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ValueFrom"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "counter",
+        "from"
+      ]
+    },
+    "SetWhere": {
+      "description": "Feature `bodies.set_where`: a write to every live body of `entity` that\npasses every test of `where`, from a scene's step or as a transition is\ntaken. The bodies are taken in the entity's slot order (body order\nwithout one), each tested and written before the next, so any number of\nthem change in one frame. The write is one field, or one byte of a word\n(`word1.b0`), `from` a value or combined with what is there by `add`,\n`sub`, `xor`, `and` or `or`, as a scene's `set` takes them. A test's\nvalue may read another actor's field plus or minus a number: in a scene\nits actors', in an entity machine's transition `caller` (the body whose\nmachine it is) and `other` (the body its `reach` reached).",
+      "type": "object",
+      "properties": {
+        "add": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "and": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "entity": {
+          "type": "string"
+        },
+        "field": {
+          "description": "The field written on each body that passes.",
+          "type": "string"
+        },
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "or": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sub": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "where": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BodyTest"
+          }
+        },
+        "xor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "entity",
+        "field"
+      ]
+    },
     "SfxBinding": {
       "description": "An effect played when an event fires.",
       "type": "object",
@@ -5052,6 +5654,64 @@
         "event",
         "slot",
         "effect"
+      ]
+    },
+    "SlotOrder": {
+      "description": "Feature `bodies.slot_order`: the entity's bodies are taken in the order\nof the slot number `field` holds, lowest first, a body whose field is\n`empty` after every other, by the `entity_states` system (its moves, its\nreaches and its transitions) and by any reach looking for one of them.\nBodies with the same number keep the order they were made in.",
+      "type": "object",
+      "properties": {
+        "empty": {
+          "description": "The number of an empty slot. Default 0.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "field": {
+          "description": "The field holding the slot number (`word3`, `word3.b0`).",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "field"
+      ]
+    },
+    "SlotSpawn": {
+      "description": "Feature `spawn.first_free_slot`: a body of `entity` made in the first of\nthe numbered slots 1 to `slots` that no live body of it holds, its\nnumber written to `field`. A body of it removed this frame from that\nslot is made again in its place with its words kept. It is placed at\nthe maker's x and y plus `at`, the x mirrored when the maker faces\nleft, and faces as the maker. With every slot held, nothing is made.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "entity": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "from": {
+          "description": "In a scene's step: the actor that makes it. A transition's maker is\nits own body.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slots": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "entity",
+        "slots",
+        "field"
       ]
     },
     "Sound": {
@@ -5111,6 +5771,98 @@
         "recording",
         "frames",
         "name"
+      ]
+    },
+    "SoundOn": {
+      "description": "Requests an event asks for, in order.",
+      "type": "object",
+      "properties": {
+        "ask": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Value"
+          }
+        },
+        "event": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "ask"
+      ]
+    },
+    "SoundRequests": {
+      "description": "Feature `sound.requests` (`sound_requests`): what the game asks its\nsound board for. A request is a byte, put in a queue of at most\n`queue` bytes by a scene's `sound` step, a rule's `sound:` action or\nan event (`on`). As each frame starts, before any system, up to one\nbyte for each of `latches` is taken from the queue's front and written\nto those latches in order, 0 to a latch with no byte left, and the\n`turn` byte is turned over and written after them; a frame that starts\nwith the queue empty writes nothing. The writes are the frame's sound\nrequests, which a page plays through the board's own sound program.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The `table` slots that lift the code an `imm` value of `keep` or\n`on` is read from, as a scene's `code`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "drop_while": {
+          "description": "Rule states (`MACHINE.STATE`) while which a request is dropped,\nunless it is one of `keep`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "keep": {
+          "description": "The requests kept while a `drop_while` state holds.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Value"
+          }
+        },
+        "latches": {
+          "description": "The latches the frame's bytes go to, in the order written.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0
+          }
+        },
+        "on": {
+          "description": "Requests asked whenever an event fires.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SoundOn"
+          }
+        },
+        "queue": {
+          "description": "The queue's bound: a request asked while it is full is lost.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "turn": {
+          "description": "The latch whose bit is turned over on each frame that sends, so the\nboard sees a new request.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Turn2"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "latches",
+        "queue"
       ]
     },
     "SoundRole": {
@@ -5182,6 +5934,42 @@
         "music",
         "sfx"
       ]
+    },
+    "SoundStep": {
+      "description": "A scene step to the sound board (feature `sound.requests`): `ask`, a\nrequest put in the queue, or `write`, a byte written straight to each\nof `latches` this frame, past the queue (a board's start-up handshake,\ntimed by the scene's waits).",
+      "type": "object",
+      "properties": {
+        "ask": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "latches": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0
+          }
+        },
+        "write": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "SoundTest": {
       "description": "A counter test for the sound (feature `present.sound_silent_while`).",
@@ -5308,6 +6096,32 @@
       "required": [
         "entity"
       ]
+    },
+    "Speed": {
+      "description": "Where a [`ByteMove`]'s speed comes from: exactly one of a counter, a\nfield of the body and a number.",
+      "type": "object",
+      "properties": {
+        "counter": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "field": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        }
+      },
+      "additionalProperties": false
     },
     "SpeedStep": {
       "description": "Frames per picture at and above a speed.",
@@ -5939,6 +6753,50 @@
             }
           ]
         },
+        "set_where": {
+          "description": "Feature `bodies.set_where`: a write to every live body of an entity\nthat passes tests, in slot order.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SetWhere"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sound": {
+          "description": "Feature `sound.requests`: a request to the sound board, or a byte\nwritten straight to its latches.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SoundStep"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "spawn": {
+          "description": "Feature `spawn.first_free_slot`: a body is made in the first free\nslot, from the actor `from`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SlotSpawn"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timer": {
+          "description": "Feature `timer.list`: a call put off in a timer list, or the list\nemptied.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimerStep"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "wait": {
           "anyOf": [
             {
@@ -6011,6 +6869,17 @@
             "null"
           ]
         },
+        "any": {
+          "description": "Feature `test.any_body`: the test holds when some live body of the\nentity passes its tests, in place of an actor's field or a counter.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnyBody"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "at_least": {
           "anyOf": [
             {
@@ -6066,6 +6935,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "none": {
+          "description": "Feature `test.any_body`: the test holds when no live body of the\nentity passes its tests.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnyBody"
             },
             {
               "type": "null"
@@ -6167,6 +7047,69 @@
         "machine"
       ]
     },
+    "TimerList": {
+      "description": "Feature `timer.list` (`timers.NAME`): a list of `entries` entries, each\nidle or the frames left before a scene is called. A scene's `timer`\nstep or a rule's `timer:` action takes the first idle entry; the\n`timers` system counts every busy entry down once a frame and calls\nits scene when it reaches 0.",
+      "type": "object",
+      "properties": {
+        "counts_in": {
+          "description": "The rule states (`MACHINE.STATE`) in which the list counts. Empty:\nit counts on every frame the `timers` system runs.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entries": {
+          "description": "How many entries the list has: a call put off while every one is\nbusy is not made.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "entries"
+      ]
+    },
+    "TimerStep": {
+      "description": "A scene step on a timer list (feature `timer.list`): a call of `scene`\nput off by `delay` frames in the list's first idle entry, or with\n`clear` every entry of the list emptied.",
+      "type": "object",
+      "properties": {
+        "clear": {
+          "type": "boolean"
+        },
+        "delay": {
+          "description": "The frames before the call, a value as a step reads one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "list": {
+          "type": "string"
+        },
+        "scene": {
+          "description": "A scene run at once when the count ends, as a `run:` action runs\nit.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "list"
+      ]
+    },
     "Transition": {
       "description": "Exactly one of `on` and `after`, or, in an entity's machine, `below`\n(with or without `after`).",
       "type": "object",
@@ -6218,6 +7161,13 @@
             }
           ]
         },
+        "count_down": {
+          "description": "Feature `machine.after_from_word`, in an entity's machine: taken\nonly while this field of the body is above 0, and taking it lowers\nthe field by one, a count of turns.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "do": {
           "description": "Actions to take on the way (docs/model.md lists them).",
           "type": "array",
@@ -6250,11 +7200,65 @@
             "null"
           ]
         },
+        "past": {
+          "description": "Feature `transition.past_bound`, in an entity's machine without\n`on`: taken once the body's x is past a bound from a table row.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Past"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "pressed": {
           "description": "Feature `transition.pressed`, without `on`: taken on a frame on\nwhich this input action is newly pressed (held, and not on the\nframe before), and with `after` only once that many frames have\npassed in the state. One game's Start pauses the game, and\nunpauses it once the pause's 64-frame timer ($0517) has run out.",
           "type": [
             "string",
             "null"
+          ]
+        },
+        "reach": {
+          "description": "Feature `contact.reach`, in an entity's machine without `on`: taken\nwhen a body of another entity is within reach ([`crate::objects`]).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Reach"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "released": {
+          "description": "Feature `transition.released`, without `on`, `pressed` or `held`:\ntaken on the frame this input action is let go (held on the frame\nbefore, not now), and with `after` only once that many frames have\npassed in the state. A slingshot that fires as its button comes\nup; a coin switch counted as it opens, with a `change:` action.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "set_from": {
+          "description": "Feature `action.set_from`: counters set as the transition is taken,\nbefore its `do`, each to a value read from the original's data or\nthe largest of several (a settings table's byte and a number a\nprofile changes), so the model holds no number of the ROM's.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SetFrom"
+          }
+        },
+        "set_where": {
+          "description": "Feature `bodies.set_where`: writes to every live body of an entity\nthat passes tests, made as the transition is taken, before its `do`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SetWhere"
+          }
+        },
+        "spawn": {
+          "description": "Feature `spawn.first_free_slot`, in an entity's machine: taking it\nmakes a body in the first free slot, from this body.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SlotSpawn"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "to": {
@@ -6297,6 +7301,36 @@
       "required": [
         "counter",
         "actions"
+      ]
+    },
+    "Turn2": {
+      "description": "The latch and bit a frame that sends turns over.",
+      "type": "object",
+      "properties": {
+        "bit": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "counter": {
+          "description": "A counter that keeps the turn byte, so a start loads it through\nthe state mapping. Without it the world keeps it, from 0.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latch": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "latch",
+        "bit"
       ]
     },
     "Value": {
@@ -6435,6 +7469,46 @@
         "word": {
           "description": "With `imm`: two bytes, the low one first, as a 16-bit load's\noperand.",
           "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ValueFrom": {
+      "description": "A number from the model or the original's data: exactly one of\n`value`, `imm` (with `code`) and `table` (with `row`). Read once, as\nthe model loads (features `action.set_from` and `counter.carry`).",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "imm": {
+          "description": "The byte at this address of the ROM's code, read from the `code`\nslots as a scene's `imm` is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "row": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "table": {
+          "description": "A column of a `table` slot, `SLOT.COLUMN`, at `row`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "description": "A number of the model's: a parameter a profile's switch can\nchange.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
         }
       },
       "additionalProperties": false

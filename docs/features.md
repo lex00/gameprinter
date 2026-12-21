@@ -6,7 +6,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 
 ## Core
 
-193 features.
+210 features.
 
 | Feature | Since | What | Paths |
 |---|---|---|---|
@@ -75,6 +75,9 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `scene.divide` |  | A scene's value divided by another (`div`, the whole quotient) or its remainder (`rem`); a divisor of 0 gives 0 | `scenes.**.div`, `scenes.**.rem` |
 | `scene.call` |  | A scene run at once by a step's `call`, a rule's `run:<scene>` action or a hook: a callable scene (one with no `while` or `while_counters`), or one on counters alone whose actors are bound, which keeps its place as it was | `scenes.*.steps.call`, `**.states.*.transition.do=run:*` |
 | `scene.enter` |  | Where a start enters a scene that keeps its place (`enter`): each way a test on counters and the label of the step it starts at, read when a state loads through a mapping's `[[scenes]]` with no `place` | `scenes.*.enter` |
+| `frame.order` |  | The order the `scenes` system steps its scenes and the `rules` system (and an event) takes its game machines (`model.frame_order`), so a later one reads an earlier one's write that frame and bodies made in one frame take IDs and sprite entries in that order | `model.frame_order` |
+| `timer.list` |  | Lists of N entries, each idle or the frames left before a scene is called: a scene's `timer` step or a rule's `timer:<list>:<scene>:<delay>` takes the first idle entry, `clear` or `timer-clear:<list>` empties them, and the `timers` system counts them down in the rule states named and calls each at 0 | `timers`, `scenes.*.steps.timer`, `**.states.*.transition.do=timer:*`, `**.states.*.transition.do=timer-clear:*` |
+| `sound.requests` |  | Requests to a sound board as model text: a scene's `sound` step, a rule's `sound:` action and an event put request bytes in a bounded queue, dropped while a rule state holds unless kept; each frame starts by sending up to one byte a latch with a turn bit, and a step may write a latch straight | `sound_requests`, `scenes.*.steps.sound`, `**.states.*.transition.do=sound:*` |
 | `action.set_all` |  | The action `set-all:<entity>:<field>:<value>`, which puts a field of every active body of an entity at a value | `**.states.*.transition.do=set-all:*` |
 | `action.copy` |  | The action `copy:<to>:<from>`, which puts a counter at another's value | `**.states.*.transition.do=copy:*` |
 | `action.gone_next` |  | The action `gone-next:<entity>`, which leaves every active body of an entity out of the next frame's picture | `**.states.*.transition.do=gone-next:*` |
@@ -203,10 +206,24 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `present.sound_silent_while` |  | Counter tests while which the game makes no sound though it asks for some, so a theme's sound per role is silent then too | `present.sound.silent_while` |
 | `present.sound_roles` |  | Sound requests named as sound roles, each cued by a counter, which a theme can replace with a file | `present.sound.roles` |
 | `present.effects.until_gone` |  | An effect phase that ends the frame its event's entity is gone | `present.effects.*.phases.*.until_gone` |
+| `bodies.slot_order` |  | An entity's bodies taken in the order of a slot number a field holds, an empty slot last, by the entity machines, their moves and their reaches | `entities.*.slot_order` |
+| `contact.reach` |  | An entity machine's transition taken when another entity's body is within a distance (both axes, or a one-sided byte distance), filtered by its state and a shared field, the first by slot, removing it or setting its state | `**.states.*.transition.reach` |
+| `spawn.first_free_slot` |  | A body made, from a transition or a scene, in the first of N numbered slots no live body holds, its number in a field, placed from the maker by its facing | `**.states.*.transition.spawn`, `scenes.*.steps.spawn` |
+| `transition.past_bound` |  | An entity machine's transition taken once the body's x is past a bound from a table row its field picks, by its facing, with a margin from a field | `**.states.*.transition.past` |
+| `machine.after_from_word` |  | An entity transition's frames from a field of the body or of a body related by slot, and a transition that counts a field down | `**.states.*.transition.after_from.field`, `**.states.*.transition.count_down` |
+| `test.any_body` |  | A scene's test that some or no live body of an entity has fields in ranges, and a counter that counts such bodies | `scenes.*.steps.**.any`, `scenes.*.steps.**.none`, `counters.*.count_of` |
+| `move.byte_wrap` |  | A body moved across by an 8.8 speed from a counter, a field or a number, by its facing, its x a byte that wraps and its fraction in a field, scaled by a percent | `entities.**.byte_move` |
+| `scene.caller_actor` |  | A callable scene's actor bound to the body whose transition ran it, or to the body that transition's reach reached | `scenes.*.actors.*.bind.caller`, `scenes.*.actors.*.bind.other` |
+| `bodies.set_where` |  | A write, from a scene's step or a transition, to every live body of an entity that passes tests on its fields (ranges, bits, equals, another actor's field plus a number), taken in slot order, any number in one frame; a bound actor's `where` takes the same tests | `scenes.*.steps.set_where`, `**.states.*.transition.set_where`, `scenes.*.actors.*.bind.where.at_least`, `scenes.*.actors.*.bind.where.below`, `scenes.*.actors.*.bind.where.not_equals`, `scenes.*.actors.*.bind.where.near`, `scenes.*.actors.*.bind.where.bits` |
+| `input.four_way` |  | The stick filtered to four ways, as a cabinet's restrictor: opposite directions cancel and a diagonal keeps the direction that just changed | `input.four_way` |
+| `transition.released` |  | A transition taken on the frame an input action is let go | `**.transition.*.released` |
+| `input.from_counter` |  | Input actions taken from a counter's bits in place of the pad while counter tests hold: an attract mode's demo presses | `input.from_counter` |
+| `counter.carry` |  | A counter that at a limit (a number, a code byte or a table's row) goes back to 0 and adds a value to another counter, within that counter's max | `counters.*.carry` |
+| `action.set_from` |  | A transition's counters set from a table's byte, a code byte, a number a profile changes, or the largest of several | `**.transition.*.set_from` |
 
 ## Platformer extension
 
-122 features.
+124 features.
 
 | Feature | Since | What | Paths |
 |---|---|---|---|
@@ -332,10 +349,12 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `run.face_way` |  | The facing is a way kept from the pad: a takeoff turns it to a lone direction held, a landing hold and a level's restart keep it, and a turn at the view's edge in the air turns it | `entities.**.run.face_way` |
 | `jump.takeoff_fraction` |  | The height's fraction a takeoff sets | `entities.**.jump.takeoff_fraction` |
 | `jump.land_hold` |  | Frames after a jump's landing in which the body neither walks, jumps nor takes a ladder | `entities.**.jump.land_hold` |
+| `lanes` |  | A player in one of N rows, moved to the next or the previous row on a direction in a fixed number of frames, latched until let go, landing beside an anchor body in the row, with an event on landing | `entities.**.lanes` |
+| `walk.bob` |  | A walking body's y stepped through a cycle every N frames while a direction is held, count and step kept when it stops, with an event on one step | `entities.**.run.bob` |
 
 ## State mapping
 
-71 features.
+73 features.
 
 | Feature | Since | What | Paths |
 |---|---|---|---|
@@ -362,6 +381,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `rest.y_frac` | schema 15 | A slot rest's `y_frac`, the fraction of the height a slot's last object left | `slots.rest.path=y_frac` |
 | `slots.held` | schema 15 | The slots' `held`: an object that keeps its slot after its life ends | `slots.held`, `slots.group.held` |
 | `mapping.scenes` |  | `[[scenes]]`: where a scene of the model is at a start in the middle of it, by the address its wait goes on from and the frames left | `scenes` |
+| `load.scenes` |  | `[[load]]`: scenes of the model a start runs at once when its state is loaded, before the first frame is drawn, to derive what the original's RAM doesn't hold | `load` |
 | `pending` | schema 16 | `[[pending]]`: changes to a counter the original holds back, loaded as the model's waiting changes | `pending` |
 | `slot.time_hp` | schema 17 | The slot fields `time` and `hp` | `slots.field.path=time`, `slots.field.path=hp`, `slots.group.field.path=time`, `slots.group.field.path=hp` |
 | `field.names` | schema 17 | A field's `names`: values by number | `field.names`, `slots.field.names`, `slots.group.field.names` |
@@ -410,6 +430,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `slots.group.name` |  | A slot group's name, by which a derived template's delta merges its groups over its base's | `slots.group.name` |
 | `platform` |  | The original's machine: `arcade` for a romset, whose `ignore` may name any of the main CPU's addresses and which has none of the NES's own parts (`nametable`, `oam`, `oam_tile`, `read_at`) | `platform` |
 | `platform.board_units` |  | `board_units = true`: an arcade model's positions are the board's own units from the screen's top left with y down (half-pixels on Midway's MCR, 256 by 240), the fields' `scale` and `offset` turning the RAM's bytes into them, so the drawers only multiply by the board's unit. Without it an arcade model holds the RAM's bytes as they are | `board_units` |
+| `field.match_row` |  | A field's `match_row`: its number found by matching its byte, under a mask, against the columns of a table's row in the original's memory, the row picked by another field; each column gives its own number | `field.match_row`, `slots.field.match_row`, `slots.group.field.match_row` |
 
 ## Fidelity contract
 

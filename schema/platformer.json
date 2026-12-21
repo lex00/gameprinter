@@ -19,6 +19,51 @@
     "level"
   ],
   "$defs": {
+    "Bob": {
+      "description": "Feature `walk.bob`: a walk's bob up and down. The frames left to the\nnext step and the step reached are kept in one of the entity's\nmechanic words, the count in its low byte and the step above it, so a\nstop or a change of row keeps them. On a frame a direction is held\nwith the count at 0 the entity takes the cycle's next step (moving by\nthat entry) and the count starts again at `every` less 1; on the other\nframes held the count goes down by 1.",
+      "type": "object",
+      "properties": {
+        "cycle": {
+          "description": "The pixels down (up, negative) each step moves, in turn.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "event": {
+          "description": "An event fired for the entity when a step lands on `event_step`\n(an index of `cycle`): a footstep.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "event_step": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "every": {
+          "description": "Frames between steps, 1 or more.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "word": {
+          "description": "The mechanic word, 0 to 3, that keeps the count and the step.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "every",
+        "cycle",
+        "word"
+      ]
+    },
     "Bounce": {
       "description": "Since 0.4.10: after it moves, the tile at `point` (from its position)\nis looked at. A tile there that isn't empty, water or a ladder, met\nwhile moving down for the first frame in a row, bounces it: its speed\nup and down becomes `speed`, its fraction kept (FireballBGCollision\nstores $fd in Fireball_Y_Speed and leaves the force alone), and its\nwhole height is rounded down to a\nmultiple of `snap`, its fraction kept. One met while moving up, or on\nthe frame after a bounce, removes it. A side-scroller's fireballs\n(FireballBGCollision, BlockBufferChk_FBall): a wall is met the same way,\nso a fireball dies against one. Above `from_y` nothing is looked at.",
       "type": "object",
@@ -558,6 +603,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Knockback"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lanes": {
+          "description": "Feature `lanes`: a player in one of a number of rows, moved between\nthem on a direction.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Lanes"
             },
             {
               "type": "null"
@@ -1576,6 +1632,113 @@
         "shapes"
       ]
     },
+    "Lanes": {
+      "description": "Feature `lanes`: a player that stands in one of `rows` rows and moves\nto the next or the previous row on a direction. The move starts on the\nframe the direction is pressed (held, with the latch clear), takes\n`frames` frames after that, whatever the input does, and lands\n`land` frames in: the row changes, the y becomes the row's and, with\nan `anchor`, the x the anchor's in that row. Starting a move sets a\nlatch that only a frame with neither direction held and no move\nrunning clears, so a direction held moves the entity once. While a\nmove runs the entity neither runs, climbs nor falls.",
+      "type": "object",
+      "properties": {
+        "anchor": {
+          "description": "An entity whose bodies mark the rows: the one whose mechanic word\n`anchor_word` holds a row gives the x landing in that row, its x\nplus `offset`'s first number when it faces right, its second when\nit faces left. Without it the x stays.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "anchor_word": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "frames": {
+          "description": "Frames a move runs after the frame it starts, 1 or more.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "land": {
+          "description": "The frame of the move, 1 to `frames`, it lands on.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "move_word": {
+          "description": "The mechanic word, 0 to 3, holding the move: the latch in bit 0,\nbit 1 set for a move to the previous row, the row it goes to from\nbit 2 and the frames left from bit 10.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "next": {
+          "description": "The input action that moves to the next row (one more).",
+          "type": "string"
+        },
+        "next_event": {
+          "description": "Events fired for the entity as it lands, after a move to the next\nrow and after one to the previous.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "offset": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "previous": {
+          "description": "The input action that moves to the previous row (one less).",
+          "type": "string"
+        },
+        "previous_event": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rows": {
+          "description": "How many rows, 2 or more.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "step": {
+          "description": "What each row adds to the y (negative for rows going up).",
+          "type": "integer",
+          "format": "int32"
+        },
+        "word": {
+          "description": "The mechanic word, 0 to 3, holding the row.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "wrap": {
+          "description": "Past the last row comes the first, and before the first the last.\nWithout it a move past either end isn't taken.",
+          "type": "boolean"
+        },
+        "y": {
+          "description": "Row 0's y.",
+          "type": "integer",
+          "format": "int32"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "rows",
+        "y",
+        "step",
+        "next",
+        "previous",
+        "frames",
+        "land",
+        "word",
+        "move_word"
+      ]
+    },
     "Launcher": {
       "description": "Since 0.4.28: a launcher, an object that fires the entity `fires` on its\nown timer and a shift counter's bits, aimed at the player's side (a\nside-scroller's cannons: SetupCannon, ProcessCannons and\nBulletBillHandler).\n\nThe level's launchers keep `table` entries. One that appears (a `drawn`\nspawn, as its column is drawn) takes the entry the counter `next` names,\nending the launcher that had it and keeping that one's timer, and moves\n`next` on, back to 0 after the last. One placed left of `from_x` takes its\nentry and fires nothing, so it has no body. A launcher that appears is\npicked from the next frame on (the area parser runs after the enemies).\n\nEach frame after the other enemies, the level's first `slots` numbered\nslots (`slot_rest`) take a turn each, the last first. A slot that holds a\nshot gives the shot its turn: shots move there, not with the other\nenemies. A free slot reads a byte of `counter` from bit `at`, `slot_step`\nbits lower for each slot after the first, and'ed with `mask` (`hard_mask`\nin a level with `hard_spawns`). A value below `table` picks that entry's\nlauncher: a timer above 0 counts down by 1, and at 0 it fires, unless the\nenemies are frozen. The shot appears at the launcher moved by `offset`,\nin that slot with the slot's rest fraction across, and doesn't move that\nframe; the timer is set to `rearm`. A freeze counts timers down too.\n\nOn its first turn a shot goes if it is past the view's right edge,\n`behind` pixels or more left of its left edge, or within `near` pixels of\nthe player. The test is on the whole-pixel difference modulo `near_wrap`\n(none when 0), with 1 added when the shot is at or right of the player:\n`(d + near + carry) mod wrap < 2 near`. Otherwise it faces the player's\nside and flies. The launcher keeps its timer and entry in mechanic words 0\nand 1, and a shot keeps \"aimed\" in its word 0, so neither has an `ext`\nhook.",
       "type": "object",
@@ -2528,6 +2691,17 @@
             "format": "uint32",
             "minimum": 0
           }
+        },
+        "bob": {
+          "description": "Feature `walk.bob`: while a direction is held, the entity's y steps\nthrough a cycle of offsets, one step every `every` frames, as a\nwalker's head bobs. The count and the step are kept when it stops.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bob"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "both_left": {
           "description": "Feature `run.both_left`: left and right held together turn the\nentity left and move it nowhere, on the ground and (with\n`climb.lone_way`) on a ladder. A ladder game's pad routine $D175\nwrites $57 left for the pad's Left and Right bits together and\nleaves $56 0, so the player faces left and stands (wallW's pad probes,\n2026-11-04: x kept at 120 on girder 1 with both held).",

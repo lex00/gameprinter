@@ -59,6 +59,13 @@
         "$ref": "#/$defs/Ignore"
       }
     },
+    "load": {
+      "description": "Feature `load.scenes`: scenes run at once, in order, when a start's\nstate is loaded, before its first frame is drawn\n([`crate::translate::run_load_scenes`]).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LoadScene"
+      }
+    },
     "model": {
       "description": "The model's name (`model.name`).",
       "type": "string"
@@ -497,6 +504,17 @@
           ],
           "default": null
         },
+        "match_row": {
+          "description": "Feature `field.match_row`: the field's number found by matching\nits one `ram` byte against a row of a table in the original's\nmemory, the row picked by another field.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MatchRow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "names": {
           "description": "The number names one of these, by number (schema 17): for a byte\nwhose values are sparse, such as a state byte with flags in its high\nbits (schema 17). A number none of them has is unnamed.",
           "type": "array",
@@ -701,6 +719,107 @@
         "ram",
         "role",
         "why"
+      ]
+    },
+    "LoadScene": {
+      "description": "A scene a start runs once its state is loaded (feature `load.scenes`):\none the model runs at once, a callable scene or one on counters whose\nactors are all bound. It derives what the original's RAM doesn't hold\n(bodies placed from loaded counters, a mark from a body's place), so\nthe loaded frame shows it.",
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "scene": {
+          "description": "The scene, a name of the model's `scenes`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scene"
+      ]
+    },
+    "MatchRow": {
+      "description": "Feature `field.match_row`: a field whose number is found by matching.\nThe row of the table at `table` (`rows` rows of `stride` bytes) is\npicked by another field of the same list, `row`, by its number; the\nfield takes the number of the first of `columns` (each a byte of the\nrow and the number it gives) whose byte equals the field's byte in the\nbits of `mask`, plus `apart` when they differ in the other bits, or\n`none` when no column matches or the row is past the table. An\nobject's loaded picture code matched against its kind's row of\n(walk, wait, turned) codes gives its pose, and the code's mirror bit,\noutside the mask, its facing.",
+      "type": "object",
+      "properties": {
+        "apart": {
+          "description": "Added to a matched column's number when the bytes differ outside\n`mask`.",
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "columns": {
+          "description": "Each column tried, in order: its byte in the row and the number it\ngives.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "integer",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0
+              },
+              {
+                "type": "integer",
+                "format": "int64"
+              }
+            ]
+          }
+        },
+        "mask": {
+          "description": "The bits compared. Default every bit.",
+          "type": "integer",
+          "format": "uint8",
+          "default": 255,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "none": {
+          "description": "The number when no column matches.",
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "row": {
+          "description": "The path of the field, in the same list, whose number picks the\nrow.",
+          "type": "string"
+        },
+        "rows": {
+          "description": "How many rows the table has.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "stride": {
+          "description": "Bytes from one row to the next.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "table": {
+          "description": "The address of the table's first byte in the original's memory.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "row",
+        "table",
+        "stride",
+        "rows",
+        "columns"
       ]
     },
     "NamedState": {
