@@ -145,7 +145,52 @@ pub fn from_original<O: Runtime>(
         carry_slots(original, spec, mapping, &mut t)?;
     }
     carry_cells(original, spec, mapping, &mut t)?;
+    let notes = run_load_scenes(spec, &mut t.world, mapping)?;
+    t.notes.extend(notes);
     Ok(t)
+}
+
+/// Runs the mapping's `[[load]]` scenes on a world just loaded (feature
+/// `load.scenes`), in order: each a scene the model runs at once, played
+/// from its first step to its end or its first wait, with no frame
+/// counted. Its writes are part of the loaded state, so the first frame
+/// is drawn with them. A note says which ran.
+pub fn run_load_scenes(
+    spec: &Spec,
+    w: &mut World,
+    mapping: &Mapping,
+) -> Result<Vec<LoadNote>, String> {
+    let mut notes = Vec::new();
+    for (i, l) in mapping.load.iter().enumerate() {
+        let at = spec
+            .scenes
+            .iter()
+            .position(|s| s.name == l.scene)
+            .ok_or(format!("load[{i}]: the model has no scene `{}`", l.scene))?;
+        let s = &spec.scenes[at];
+        if s.when.is_some() {
+            return Err(format!(
+                "load[{i}]: `{}` plays in a rule state (`while`): a start runs only a scene with no `while`",
+                l.scene
+            ));
+        }
+        if s.actors
+            .iter()
+            .any(|a| matches!(a, gp_sim::scenes::Actor::Own { .. }))
+        {
+            return Err(format!(
+                "load[{i}]: `{}` has actors of its own: a scene a start runs has bound actors only (`bind`)",
+                l.scene
+            ));
+        }
+        gp_sim::scenes::run_loaded(spec, w, at);
+        notes.push(note(
+            format!("scenes.{}", l.scene),
+            LoadHow::Loaded,
+            "run once the state was loaded (the mapping's `[[load]]`)",
+        ));
+    }
+    Ok(notes)
 }
 
 /// Changes the cells in view the original has changed, for a mapping whose
@@ -221,6 +266,8 @@ pub fn for_resync<O: Runtime>(
     if mapping.slots.as_ref().is_some_and(|s| s.resync) {
         carry_slots(original, spec, mapping, &mut t)?;
     }
+    let notes = run_load_scenes(spec, &mut t.world, mapping)?;
+    t.notes.extend(notes);
     Ok(t)
 }
 

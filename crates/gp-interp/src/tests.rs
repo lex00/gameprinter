@@ -905,11 +905,11 @@ fn become_replaces_the_instance() {
 /// An original made of RAM a script writes: each frame, slot `slot`'s
 /// drifter (ID 9) moves 2 pixels right on even clock ticks, so its speed is
 /// 1 a frame, and turns back every 16 ticks.
-struct Scripted {
-    ram: Vec<u8>,
-    frame: u64,
+pub(crate) struct Scripted {
+    pub(crate) ram: Vec<u8>,
+    pub(crate) frame: u64,
     /// From this frame slot 1's state byte (0x15) has d5 set.
-    defeated_from: Option<u64>,
+    pub(crate) defeated_from: Option<u64>,
 }
 
 const SLOT_MAPPING: &str = r#"

@@ -194,6 +194,12 @@ pub const FEATURES: &[Feature] = &[
         &["scenes"],
     ),
     mapping(
+        "load.scenes",
+        "",
+        "`[[load]]`: scenes of the model a start runs at once when its state is loaded, before the first frame is drawn, to derive what the original's RAM doesn't hold",
+        &["load"],
+    ),
+    mapping(
         "pending",
         "schema 16",
         "`[[pending]]`: changes to a counter the original holds back, loaded as the model's waiting changes",

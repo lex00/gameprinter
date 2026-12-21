@@ -368,6 +368,18 @@ The address is matched to the `pc` of a wait step of the scene, or of a scene it
 
 A game that keeps no resume address leaves `place` out. The model's scene then says where a start enters it by its counters (`enter`, feature `scene.enter`, [scripted scenes](../scripted-scenes.md), "Entering a scene at a start"). The ways are read once the counters are loaded, and the first that holds sets the step. A scene with no `enter` needs `place`.
 
+## Scenes a start runs
+
+Some of what a start's frame shows isn't in the original's RAM as such: bodies the game draws from a counter, a mark set from a body's place, a flip the wait's last frame made. `[[load]]` (feature `load.scenes`) names scenes of the model that work it out from what was loaded:
+
+```toml
+[[load]]
+scene = "pour_layers"
+note = "the layers drawn from the pour count"
+```
+
+Each is a scene the model runs at once (`run:`): callable, or on counters with bound actors. Once the start's state is loaded (its fields, slots, cells, pending changes and `[[scenes]]` places), each runs in order from its first step to its end or its first wait that holds, with no frame counted, no input taken and no system run, and the events its steps fire are dropped. Its writes are part of the loaded state, so the first frame is drawn with them, in every runtime that loads it. A resync runs them too. A scene in a rule state or with actors of its own is refused by name when the state is loaded.
+
 ## The level grid
 
 A game keeps its level's cells in RAM, and some of them change before a clip starts: a coin taken, a block bumped. The model's level has every coin, so a start past one would have it back. `[cells]` (feature `cells`) says where the original keeps the cells around the view. A translation reads the byte of each cell in view whose kind in the model is one of `kinds`, and empties the cell where the byte is 0; the note on `levels.<name>.tiles` says how many.

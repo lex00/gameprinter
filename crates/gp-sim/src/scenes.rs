@@ -557,6 +557,24 @@ pub fn run_now(spec: &Spec, w: &mut World, f: &mut Frame, scene: usize) {
     }
 }
 
+/// Runs a scene at once on a world just loaded (feature `load.scenes`),
+/// before its first frame is drawn: as [`run_now`], with no frame counted,
+/// no input taken and no system run. The events its steps fire are
+/// dropped, as nothing steps to handle them.
+pub fn run_loaded(spec: &Spec, w: &mut World, scene: usize) {
+    let mut f = Frame {
+        out: vec![false; w.bodies.len()],
+        fresh_bodies: vec![false; w.bodies.len()],
+        fresh_rules: vec![false; spec.machines.len()],
+        pad: w.held,
+        ..Frame::default()
+    };
+    if w.scenes.len() != spec.scenes.len() {
+        w.scenes.resize(spec.scenes.len(), SceneRun::default());
+    }
+    run_now(spec, w, &mut f, scene);
+}
+
 /// Runs scene `root`'s steps for this frame from `run`. True when it ran
 /// past its last step. `once` stops at a wait that holds without counting
 /// it.

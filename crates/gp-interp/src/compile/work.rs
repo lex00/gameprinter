@@ -689,3 +689,188 @@ wait = { frames = { value = 1000 } }
     }
 }
 
+/// Feature `load.scenes`: a state mapping's `[[load]]` scenes, run once a
+/// start's state is loaded.
+#[cfg(test)]
+mod load_tests {
+    use gp_runtime::Runtime;
+    use gp_sim::{Spec, World};
+
+    use super::super::scene::tests::{MODEL, lifted};
+
+    /// The made-up game with a counter `pour` and a callable scene
+    /// `pour_layers` that makes one layer (a pigeon) for each pour, each
+    /// at 16 times its number across, through the callable `layer`.
+    fn pouring() -> (gp_model::Model, Spec) {
+        let i = MODEL.find("[rules.game]").unwrap();
+        let text = format!(
+            r#"{}
+[[levels.one.spawn]]
+entity = "cat"
+x = 16
+y = 16
+
+[counters.pour]
+[counters.i]
+
+[rules.game]
+initial = "play"
+
+[rules.game.states.play]
+
+[scenes.pour_layers]
+routine = "$C900"
+
+[[scenes.pour_layers.steps]]
+pc = "$C900"
+set = {{ counter = "i", from = {{ value = 0 }} }}
+
+[[scenes.pour_layers.steps]]
+pc = "$C904"
+label = "top"
+goto = {{ to = "done", when = {{ counter = "i", at_least = {{ counter = "pour" }} }} }}
+
+[[scenes.pour_layers.steps]]
+pc = "$C908"
+set = {{ counter = "i", add = {{ value = 1 }} }}
+
+[[scenes.pour_layers.steps]]
+pc = "$C90C"
+call = {{ scene = "layer" }}
+
+[[scenes.pour_layers.steps]]
+pc = "$C910"
+goto = {{ to = "top" }}
+
+[[scenes.pour_layers.steps]]
+pc = "$C914"
+label = "done"
+set = {{ counter = "i", from = {{ value = 0 }} }}
+
+[scenes.layer]
+routine = "$CA00"
+
+[scenes.layer.actors.piece]
+entity = "pigeon"
+bind = {{ where = {{ field = "word0", equals = {{ counter = "i" }} }}, make = true }}
+
+[[scenes.layer.steps]]
+pc = "$CA00"
+set = {{ actor = "piece", field = "x", from = {{ counter = "i", times = {{ value = 16 }} }} }}
+
+[[scenes.layer.steps]]
+pc = "$CA04"
+set = {{ actor = "piece", field = "y", from = {{ value = 50 }} }}
+
+[scenes.idle]
+routine = "$CB00"
+while = "game.play"
+
+[scenes.idle.actors.piece]
+entity = "pigeon"
+bind = {{}}
+
+[[scenes.idle.steps]]
+pc = "$CB00"
+wait = {{ frames = {{ value = 5 }} }}
+"#,
+            &MODEL[..i]
+        );
+        let m = gp_model::Model::parse(&text).unwrap();
+        let bad: Vec<String> = gp_model::validate::validate(&m)
+            .into_iter()
+            .filter(|p| !p.message.contains("evidence"))
+            .map(|p| format!("{}: {}", p.path, p.message))
+            .collect();
+        assert!(bad.is_empty(), "{bad:?}");
+        let spec = crate::compile::compile(&m, &lifted()).unwrap();
+        (m, spec)
+    }
+
+    fn mapping(load: &str) -> crate::mapping::Mapping {
+        crate::mapping::Mapping::parse(&format!(
+            "schema = 1\nmodel = \"rooftop\"\nsource = \"rooftop\"\nalign = \"polled\"\n\n[[field]]\npath = \"counters.pour\"\nram = [0x40]\n{load}"
+        ))
+        .unwrap()
+    }
+
+    /// The live pigeons' number and place, in body order.
+    fn layers(spec: &Spec, w: &World) -> Vec<(i64, i64, i64)> {
+        w.bodies
+            .iter()
+            .filter(|b| b.alive && !b.waiting && spec.kinds[b.kind].name == "pigeon")
+            .map(|b| (b.ext[0], b.x.floor(), b.y.floor()))
+            .collect()
+    }
+
+    #[test]
+    fn a_start_runs_the_mappings_load_scenes_before_its_first_frame() {
+        let (m, spec) = pouring();
+        let mut ram = vec![0u8; 0x800];
+        ram[0x40] = 2;
+        let original = crate::tests::Scripted {
+            ram,
+            frame: 0,
+            defeated_from: None,
+        };
+        let base = World::power_on(&spec);
+        // Without `[[load]]` the start has the pour and no layer.
+        let t = crate::translate::from_original(&original, &spec, &base, &mapping("")).unwrap();
+        assert_eq!(layers(&spec, &t.world), []);
+        let with = mapping("\n[[load]]\nscene = \"pour_layers\"\n");
+        let t = crate::translate::from_original(&original, &spec, &base, &with).unwrap();
+        assert_eq!(layers(&spec, &t.world), [(1, 16, 50), (2, 32, 50)]);
+        assert!(
+            t.notes
+                .iter()
+                .any(|n| n.path == "scenes.pour_layers" && n.why.contains("[[load]]")),
+            "{:?}",
+            t.notes
+        );
+        // The loaded state is the first frame's: a runtime that loads it
+        // draws both layers before any step.
+        let mut rt = crate::Interp::load(&m, &lifted()).unwrap();
+        rt.load_state(&t.state()).unwrap();
+        assert_eq!(layers(rt.spec(), rt.world()), [(1, 16, 50), (2, 32, 50)]);
+        assert_eq!(rt.world().frame, t.world.frame);
+        // A resync runs them too.
+        let t = crate::translate::for_resync(&original, &spec, &base, &with).unwrap();
+        assert_eq!(layers(&spec, &t.world).len(), 2);
+    }
+
+    #[test]
+    fn a_load_scene_misused_is_refused() {
+        let (_, spec) = pouring();
+        let original = crate::tests::Scripted {
+            ram: vec![0u8; 0x800],
+            frame: 0,
+            defeated_from: None,
+        };
+        let base = World::power_on(&spec);
+        for (load, why) in [
+            ("scene = \"ghost\"", "no scene `ghost`"),
+            ("scene = \"idle\"", "plays in a rule state"),
+        ] {
+            let e = crate::translate::from_original(
+                &original,
+                &spec,
+                &base,
+                &mapping(&format!("\n[[load]]\n{load}\n")),
+            )
+            .unwrap_err();
+            assert!(e.contains(why), "{load}: {e}");
+        }
+        let e = crate::mapping::Mapping::parse(
+            "schema = 1\nmodel = \"rooftop\"\nsource = \"rooftop\"\nalign = \"polled\"\n\n[[field]]\npath = \"counters.pour\"\nram = [0x40]\n\n[[load]]\nscene = \"\"\n",
+        )
+        .unwrap_err();
+        assert!(e.contains("load[0]: name the `scene`"), "{e}");
+        // A mapping that lists the feature is read; one that uses it
+        // without listing it is refused by name.
+        let listed = "schema = 1\nfeatures = [\"load.scenes\"]\nmodel = \"rooftop\"\nsource = \"rooftop\"\nalign = \"polled\"\n\n[[field]]\npath = \"counters.pour\"\nram = [0x40]\n\n[[load]]\nscene = \"pour_layers\"\n";
+        crate::mapping::Mapping::parse(listed).unwrap();
+        let e = crate::mapping::Mapping::parse(&listed.replace("\"load.scenes\"", "\"ticks\""))
+            .unwrap_err();
+        assert!(e.contains("load.scenes"), "{e}");
+    }
+}

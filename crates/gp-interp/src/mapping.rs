@@ -130,6 +130,11 @@ pub struct Mapping {
     /// middle of it.
     #[serde(default)]
     pub scenes: Vec<SceneAt>,
+    /// Feature `load.scenes`: scenes run at once, in order, when a start's
+    /// state is loaded, before its first frame is drawn
+    /// ([`crate::translate::run_load_scenes`]).
+    #[serde(default)]
+    pub load: Vec<LoadScene>,
     /// Schema 19's cannon table, gone in schema 20: a game's cannons are a
     /// slot group of launchers (platformer 0.4.28), so a mapping with one
     /// is refused.
@@ -314,6 +319,20 @@ pub struct SceneAt {
     /// first. Without it, none are left.
     #[serde(default)]
     pub wait: Vec<u16>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// A scene a start runs once its state is loaded (feature `load.scenes`):
+/// one the model runs at once, a callable scene or one on counters whose
+/// actors are all bound. It derives what the original's RAM doesn't hold
+/// (bodies placed from loaded counters, a mark from a body's place), so
+/// the loaded frame shows it.
+#[derive(Debug, Clone, PartialEq, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoadScene {
+    /// The scene, a name of the model's `scenes`.
+    pub scene: String,
     #[serde(default)]
     pub note: Option<String>,
 }
@@ -1274,6 +1293,11 @@ impl Mapping {
                     "scenes {}: `wait` is the frames left at the `place` address; with no `place` the scene's `enter` places it",
                     sc.name
                 ));
+            }
+        }
+        for (i, l) in m.load.iter().enumerate() {
+            if l.scene.is_empty() {
+                return Err(format!("load[{i}]: name the `scene` a start runs"));
             }
         }
         for p in &m.pending {

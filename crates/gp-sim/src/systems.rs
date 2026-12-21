@@ -50,7 +50,7 @@ pub struct Frame {
     pub holds: Vec<usize>,
     /// How deeply events are firing other events, so a rule that restarts
     /// the level on `level.started` can't loop forever.
-    depth: u32,
+    pub(crate) depth: u32,
     /// Game machines and entities that entered their state this frame, so
     /// their system doesn't count this frame toward `after`.
     pub fresh_rules: Vec<bool>,
