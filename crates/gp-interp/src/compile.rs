@@ -27,6 +27,8 @@ mod board;
 mod object_table;
 mod objects;
 mod scene;
+#[cfg(test)]
+mod set_where;
 mod work;
 
 /// The core schema and extension versions this interpreter runs, as
@@ -752,6 +754,55 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
             "levels.{}.drop_removed: an orbit_part keeps its pivot's index, which dropping removed entities moves",
             l.0
         ));
+    }
+    // Feature `bodies.set_where`: a transition's writes, in an entity's
+    // machine (with its object table parts) or a game's.
+    {
+        let names = scene::Names {
+            model,
+            assets,
+            machines: &machines,
+            events: &events,
+        };
+        let mut entity_writes = Vec::new();
+        for (k, (name, e)) in model.entities.iter().enumerate() {
+            let Some(m) = &e.core.machine else { continue };
+            for (si, (sname, s)) in m.states.iter().enumerate() {
+                for (ti, t) in s.transition.iter().enumerate() {
+                    let tat = format!("entities.{name}.machine.states.{sname}.transition[{ti}]");
+                    let ws = scene::transition_set_where(&names, &tat, &t.set_where, true)?;
+                    if !ws.is_empty() {
+                        entity_writes.push((k, si, ti, ws));
+                    }
+                }
+            }
+        }
+        let mut rule_writes = Vec::new();
+        for (mi, (name, m)) in model.rules.iter().enumerate() {
+            for (si, (sname, s)) in m.states.iter().enumerate() {
+                for (ti, t) in s.transition.iter().enumerate() {
+                    let tat = format!("rules.{name}.states.{sname}.transition[{ti}]");
+                    let ws = scene::transition_set_where(&names, &tat, &t.set_where, false)?;
+                    if !ws.is_empty() {
+                        rule_writes.push((mi, si, ti, ws));
+                    }
+                }
+            }
+        }
+        for (k, si, ti, ws) in entity_writes {
+            if let Some(em) = &mut kinds[k].machine {
+                em.states[si].transitions[ti]
+                    .objects
+                    .get_or_insert_with(Default::default)
+                    .set_where = ws;
+            }
+        }
+        for (mi, si, ti, ws) in rule_writes {
+            machines[mi].states[si].transitions[ti]
+                .objects
+                .get_or_insert_with(Default::default)
+                .set_where = ws;
+        }
     }
     // Feature `test.any_body`: a counter that counts bodies.
     for (i, (name, c)) in model.counters.iter().enumerate() {

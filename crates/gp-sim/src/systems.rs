@@ -743,6 +743,13 @@ fn take_entity_with(
     }
     if let Some(o) = tr.objects.as_deref() {
         object_effects(spec, w, f, i, o, other);
+        let by = crate::scenes::By {
+            caller: Some(i),
+            other,
+        };
+        for sw in &o.set_where {
+            crate::scenes::set_where(spec, w, by, sw);
+        }
     }
     for action in &tr.actions {
         match *action {
@@ -1411,6 +1418,10 @@ fn take(spec: &Spec, w: &mut World, f: &mut Frame, m: usize, t: usize) {
     enter(f, &spec.machines[m].states[tr.to].part);
     if let Some(fresh) = f.fresh_rules.get_mut(m) {
         *fresh = true;
+    }
+    // Feature `bodies.set_where`: before the actions.
+    for sw in tr.objects.iter().flat_map(|o| &o.set_where) {
+        crate::scenes::set_where(spec, w, crate::scenes::By::default(), sw);
     }
     for action in &tr.actions {
         act(spec, w, f, *action);

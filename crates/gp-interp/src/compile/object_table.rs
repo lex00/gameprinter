@@ -17,7 +17,7 @@ use crate::Lifted;
 /// its track's end (a long cart's margin later); a diner leaves after
 /// the frames on its table's card; a frog looks for logs on its row and
 /// crosses when none is near; the puck slides 1.5 px a frame.
-const MODEL: &str = r#"
+pub(super) const MODEL: &str = r#"
 [model]
 schema = "0.4.0"
 name = "fairground"
@@ -351,7 +351,7 @@ column = [{ name = "byte", region = "prg", offset = 0x4000 }]
 
 /// The made-up lift: an empty sky, and the tracks ending at x 40, 60
 /// and 80.
-fn lifted() -> Lifted {
+pub(super) fn lifted() -> Lifted {
     let grid: Vec<String> = (0..15)
         .map(|_| format!("  \"{}\",", ".".repeat(16)))
         .collect();
@@ -381,15 +381,15 @@ fn lifted() -> Lifted {
     l
 }
 
-fn model(text: &str) -> gp_model::Model {
+pub(super) fn model(text: &str) -> gp_model::Model {
     gp_model::Model::parse(text).unwrap()
 }
 
-fn spec_of(text: &str) -> Spec {
+pub(super) fn spec_of(text: &str) -> Spec {
     crate::compile::compile(&model(text), &lifted()).unwrap()
 }
 
-fn kind(spec: &Spec, name: &str) -> usize {
+pub(super) fn kind(spec: &Spec, name: &str) -> usize {
     spec.kinds.iter().position(|k| k.name == name).unwrap()
 }
 
@@ -401,7 +401,14 @@ fn state(spec: &Spec, w: &World, i: usize) -> String {
 }
 
 /// A body of `name` put at x, y with its words.
-fn put(spec: &Spec, w: &mut World, name: &str, x: i64, y: i64, words: [i64; 4]) -> usize {
+pub(super) fn put(
+    spec: &Spec,
+    w: &mut World,
+    name: &str,
+    x: i64,
+    y: i64,
+    words: [i64; 4],
+) -> usize {
     let mut b = gp_sim::systems::new_body(
         spec,
         w,
@@ -422,14 +429,14 @@ fn alive(spec: &Spec, w: &World, name: &str) -> Vec<usize> {
         .collect()
 }
 
-fn fresh(spec: &Spec) -> World {
+pub(super) fn fresh(spec: &Spec) -> World {
     let mut w = World::power_on(spec);
     w.bodies.clear();
     w
 }
 
 /// The model's problems, as `gp model check` gives them.
-fn problems(text: &str) -> Vec<String> {
+pub(super) fn problems(text: &str) -> Vec<String> {
     gp_model::validate::validate(&model(text))
         .into_iter()
         .map(|p| p.to_string())

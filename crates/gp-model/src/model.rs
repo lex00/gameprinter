@@ -3988,6 +3988,10 @@ pub struct Transition {
     /// makes a body in the first free slot, from this body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn: Option<crate::objects::SlotSpawn>,
+    /// Feature `bodies.set_where`: writes to every live body of an entity
+    /// that passes tests, made as the transition is taken, before its `do`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set_where: Vec<crate::objects::SetWhere>,
     /// Actions to take on the way (docs/model.md lists them).
     #[serde(default, rename = "do", skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<String>,

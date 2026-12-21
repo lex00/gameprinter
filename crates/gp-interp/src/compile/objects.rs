@@ -185,6 +185,7 @@ pub(super) fn trigger(
             .map(|f| field(&format!("{tat}.count_down"), f))
             .transpose()?,
         spawn,
+        set_where: Vec::new(),
     })))
 }
 

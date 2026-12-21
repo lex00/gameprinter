@@ -122,13 +122,16 @@ pub struct Actor {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Bind {
-    /// Only bodies whose field holds the value.
+    /// Only bodies whose field holds the value, or (feature
+    /// `bodies.set_where`) a list of tests on a body's fields, each as a
+    /// `where` of `test.any_body` takes it, all of which a body passes.
     #[serde(rename = "where", default, skip_serializing_if = "Option::is_none")]
-    pub filter: Option<Where>,
+    pub filter: Option<BindWhere>,
     /// Which of them, in body order; the first without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nth: Option<Value>,
-    /// One is made, with the `where` field set, when none matches.
+    /// One is made, with the `where` field set, when none matches; its
+    /// tests are then each `equals`, the fields it is made with.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub make: bool,
     /// Feature `scene.caller_actor`, in a callable scene: the body whose
@@ -139,6 +142,26 @@ pub struct Bind {
     /// transition's `reach` reached.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub other: bool,
+}
+
+/// Which bodies a bound actor may be: one test, or (feature
+/// `bodies.set_where`) a list of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum BindWhere {
+    One(Box<crate::objects::BodyTest>),
+    All(Vec<crate::objects::BodyTest>),
+}
+
+impl BindWhere {
+    /// Its tests, in order.
+    #[must_use]
+    pub fn tests(&self) -> &[crate::objects::BodyTest] {
+        match self {
+            Self::One(t) => std::slice::from_ref(&**t),
+            Self::All(ts) => ts,
+        }
+    }
 }
 
 /// A body's field holding a value.
@@ -195,6 +218,10 @@ pub struct Step {
     /// slot, from the actor `from`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn: Option<crate::objects::SlotSpawn>,
+    /// Feature `bodies.set_where`: a write to every live body of an entity
+    /// that passes tests, in slot order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_where: Option<crate::objects::SetWhere>,
 }
 
 /// A jump to a labelled step, when the test holds; it takes no frame.
@@ -521,7 +548,9 @@ fn values(s: &Scene) -> Vec<&Value> {
     }
     for a in s.actors.values() {
         if let Some(b) = &a.bind {
-            of_where(&b.filter, &mut out);
+            for t in b.filter.iter().flat_map(BindWhere::tests) {
+                t.values(&mut out);
+            }
             if let Some(n) = &b.nth {
                 n.walk(&mut out);
             }
@@ -550,6 +579,9 @@ fn values(s: &Scene) -> Vec<&Value> {
         }
         if let Some(c) = &step.clear {
             of_where(&c.filter, &mut out);
+        }
+        if let Some(sw) = &step.set_where {
+            sw.values(&mut out);
         }
         if let Some(v) = step.call.as_ref().and_then(|c| c.by.as_ref()) {
             v.walk(&mut out);
@@ -766,7 +798,24 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
                         }
                     }
                     if let Some(w) = &b.filter {
-                        check_where(model, s, w, &format!("{aat}.bind.where"), &mut add);
+                        let wat = format!("{aat}.bind.where");
+                        let one = matches!(w, BindWhere::One(_));
+                        for (i, t) in w.tests().iter().enumerate() {
+                            let tat = if one {
+                                wat.clone()
+                            } else {
+                                format!("{wat}[{i}]")
+                            };
+                            crate::objects::body_test(model, Some(s), t, &tat, &mut |p, m| {
+                                add(p, m.into());
+                            });
+                            if b.make && (t.equals.is_none() || t.bits.is_some()) {
+                                add(
+                                    tat,
+                                    "a bound actor with `make` is made with its `where` fields: each test is `equals`, with no `bits`".into(),
+                                );
+                            }
+                        }
                     }
                     if let Some(n) = &b.nth {
                         check_value(model, s, n, &format!("{aat}.bind.nth"), &mut add);
@@ -828,11 +877,12 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
                 step.timer.is_some(),
                 step.sound.is_some(),
                 step.spawn.is_some(),
+                step.set_where.is_some(),
             ];
             if kinds.iter().filter(|k| **k).count() != 1 {
                 add(
                     sat,
-                    "a step is one of `set`, `wait`, `goto`, `emit`, `make`, `clear`, `call`, `timer`, `sound` and `spawn`"
+                    "a step is one of `set`, `wait`, `goto`, `emit`, `make`, `clear`, `call`, `timer`, `sound`, `spawn` and `set_where`"
                         .into(),
                 );
                 continue;
@@ -855,6 +905,17 @@ pub fn check(model: &Model) -> Vec<(String, String)> {
             }
             if let Some(set) = &step.set {
                 check_set(model, s, set, &format!("{sat}.set"), &mut add);
+            }
+            if let Some(sw) = &step.set_where {
+                crate::objects::set_where(
+                    model,
+                    s,
+                    sw,
+                    &format!("{sat}.set_where"),
+                    &mut |p, m| {
+                        add(p, m.into());
+                    },
+                );
             }
             if let Some(w) = &step.wait {
                 let wat = format!("{sat}.wait");

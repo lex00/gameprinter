@@ -1490,6 +1490,20 @@ pub const FEATURES: &[Feature] = &[
             "scenes.*.actors.*.bind.other",
         ],
     ),
+    core(
+        "bodies.set_where",
+        "",
+        "A write, from a scene's step or a transition, to every live body of an entity that passes tests on its fields (ranges, bits, equals, another actor's field plus a number), taken in slot order, any number in one frame; a bound actor's `where` takes the same tests",
+        &[
+            "scenes.*.steps.set_where",
+            "**.states.*.transition.set_where",
+            "scenes.*.actors.*.bind.where.at_least",
+            "scenes.*.actors.*.bind.where.below",
+            "scenes.*.actors.*.bind.where.not_equals",
+            "scenes.*.actors.*.bind.where.near",
+            "scenes.*.actors.*.bind.where.bits",
+        ],
+    ),
     plat(
         "oscillate",
         "0.4.1",

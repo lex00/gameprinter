@@ -18,8 +18,8 @@ use gp_assets::map::{Asset, AssetMap, Region};
 use gp_model::Model;
 use gp_model::scene as ms;
 use gp_sim::scenes::{
-    Actor, Bodies, BodyCmp, BodyTest, Calc, Call, Cmp, Does, Enter, Field, Op, Scene, Set, Step,
-    Target, Test, Value, Wait, Who,
+    Actor, Bodies, BodyCmp, BodyTest, Calc, Call, Cmp, Does, Enter, Field, Op, Scene, Set,
+    SetWhere, Step, Target, Test, Value, Wait, Who,
 };
 use gp_sim::spec::{EventKind, Kind, Machine};
 
@@ -223,13 +223,20 @@ pub(super) fn compile(
                 continue;
             }
             if let Some(b) = &a.bind {
+                let wat = format!("{aat}.bind.where");
+                let tests = b.filter.as_ref().map_or(&[][..], ms::BindWhere::tests);
+                if b.make && tests.iter().any(|t| t.equals.is_none() || t.bits.is_some()) {
+                    return Err(format!(
+                        "{wat}: a bound actor with `make` is made with its `where` fields: each test is `equals`, with no `bits`"
+                    ));
+                }
                 actors.push(Actor::Bound {
                     kind: ei,
-                    filter: b
-                        .filter
-                        .as_ref()
-                        .map(|w| cx.filter(&format!("{aat}.bind.where"), w))
-                        .transpose()?,
+                    filter: tests
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| cx.body_test(&format!("{wat}[{i}]"), t))
+                        .collect::<Result<_, _>>()?,
                     nth: b
                         .nth
                         .as_ref()
@@ -295,13 +302,17 @@ pub(super) fn compile(
                 st.timer.is_some(),
                 st.sound.is_some(),
                 st.spawn.is_some(),
+                st.set_where.is_some(),
             ];
             if kinds_given.iter().filter(|k| **k).count() != 1 {
                 return Err(format!(
-                    "{sat}: a step is one of `set`, `wait`, `goto`, `emit`, `make`, `clear`, `call`, `timer`, `sound` and `spawn`"
+                    "{sat}: a step is one of `set`, `wait`, `goto`, `emit`, `make`, `clear`, `call`, `timer`, `sound`, `spawn` and `set_where`"
                 ));
             }
-            let does = if let Some(sp) = &st.spawn {
+            let does = if let Some(sw) = &st.set_where {
+                // Feature `bodies.set_where`.
+                Does::SetWhere(cx.set_where(&format!("{sat}.set_where"), sw)?)
+            } else if let Some(sp) = &st.spawn {
                 // Feature `spawn.first_free_slot`.
                 let spat = format!("{sat}.spawn");
                 let from = sp
@@ -474,6 +485,36 @@ pub(super) fn compile(
     Ok(out)
 }
 
+/// Feature `bodies.set_where`, a transition's writes: their values read
+/// the actors `caller` and `other` in an entity's machine (`entity`), none
+/// in a game's, and no `imm`.
+pub(super) fn transition_set_where(
+    n: &Names<'_>,
+    at: &str,
+    list: &[gp_model::objects::SetWhere],
+    entity: bool,
+) -> Result<Vec<SetWhere>, String> {
+    if list.is_empty() {
+        return Ok(Vec::new());
+    }
+    let map = n.assets.map()?;
+    let code = Code(Vec::new());
+    let caller = "caller".to_owned();
+    let other = "other".to_owned();
+    let both = [&caller, &other];
+    let actors: &[&String] = if entity { &both } else { &[] };
+    let cx = Cx {
+        n,
+        map: &map,
+        code: &code,
+        actors,
+    };
+    list.iter()
+        .enumerate()
+        .map(|(i, sw)| cx.set_where(&format!("{at}.set_where[{i}]"), sw))
+        .collect()
+}
+
 /// Feature `test.any_body`, a counter's `count_of`: the bodies it counts,
 /// its values read outside any scene.
 pub(super) fn count_of(
@@ -494,6 +535,18 @@ pub(super) fn count_of(
         filter: k.filter.clone(),
     };
     cx.bodies(at, &any, false)
+}
+
+/// How a write combines, by its key.
+fn op_of(key: &str) -> Op {
+    match key {
+        "from" => Op::Put,
+        "add" => Op::Add,
+        "sub" => Op::Sub,
+        "xor" => Op::Xor,
+        "and" => Op::And,
+        _ => Op::Or,
+    }
 }
 
 fn event(n: &Names<'_>, at: &str, name: &str) -> Result<EventKind, String> {
@@ -554,14 +607,7 @@ impl Cx<'_> {
         let (key, v) = s.op().ok_or(format!(
             "{at}: a set has one of `from`, `add`, `sub`, `xor`, `and` and `or`"
         ))?;
-        let op = match key {
-            "from" => Op::Put,
-            "add" => Op::Add,
-            "sub" => Op::Sub,
-            "xor" => Op::Xor,
-            "and" => Op::And,
-            _ => Op::Or,
-        };
+        let op = op_of(key);
         let value = self.value(&format!("{at}.{key}"), v)?;
         let to = match (&s.actor, &s.field, &s.counter) {
             (Some(a), Some(f), None) => Target::Field(
@@ -648,30 +694,59 @@ impl Cx<'_> {
             .filter
             .iter()
             .enumerate()
-            .map(|(i, t)| {
-                let tat = format!("{at}.where[{i}]");
-                let (key, v) = t.cmp().ok_or(format!(
-                    "{tat}: one of `at_least`, `below`, `equals`, `not_equals` and `near`"
-                ))?;
-                let cmp = match key {
-                    "at_least" => BodyCmp::AtLeast,
-                    "below" => BodyCmp::Below,
-                    "equals" => BodyCmp::Equals,
-                    "not_equals" => BodyCmp::NotEquals,
-                    _ => BodyCmp::Within(
-                        t.within
-                            .ok_or(format!("{tat}.within: a `near` test says how near"))?,
-                    ),
-                };
-                Ok(BodyTest {
-                    field: Self::field(&tat, &t.field)?,
-                    bits: t.bits,
-                    cmp,
-                    value: self.value(&format!("{tat}.{key}"), v)?,
-                })
-            })
+            .map(|(i, t)| self.body_test(&format!("{at}.where[{i}]"), t))
             .collect::<Result<_, String>>()?;
         Ok(Bodies { kind, tests, none })
+    }
+
+    /// One test on a body's field (features `test.any_body` and
+    /// `bodies.set_where`).
+    fn body_test(&self, tat: &str, t: &gp_model::objects::BodyTest) -> Result<BodyTest, String> {
+        let (key, v) = t.cmp().ok_or(format!(
+            "{tat}: one of `at_least`, `below`, `equals`, `not_equals` and `near`"
+        ))?;
+        let cmp = match key {
+            "at_least" => BodyCmp::AtLeast,
+            "below" => BodyCmp::Below,
+            "equals" => BodyCmp::Equals,
+            "not_equals" => BodyCmp::NotEquals,
+            _ => BodyCmp::Within(
+                t.within
+                    .ok_or(format!("{tat}.within: a `near` test says how near"))?,
+            ),
+        };
+        Ok(BodyTest {
+            field: Self::field(tat, &t.field)?,
+            bits: t.bits,
+            cmp,
+            value: self.value(&format!("{tat}.{key}"), v)?,
+        })
+    }
+
+    /// Feature `bodies.set_where`: a write to every body that passes.
+    fn set_where(&self, at: &str, sw: &gp_model::objects::SetWhere) -> Result<SetWhere, String> {
+        let kind = self
+            .n
+            .model
+            .entities
+            .keys()
+            .position(|k| *k == sw.entity)
+            .ok_or(format!("{at}.entity: there's no entity `{}`", sw.entity))?;
+        let (key, v) = sw.op().ok_or(format!(
+            "{at}: a write has one of `from`, `add`, `sub`, `xor`, `and` and `or`"
+        ))?;
+        Ok(SetWhere {
+            kind,
+            tests: sw
+                .filter
+                .iter()
+                .enumerate()
+                .map(|(i, t)| self.body_test(&format!("{at}.where[{i}]"), t))
+                .collect::<Result<_, _>>()?,
+            field: Self::field(at, &sw.field)?,
+            op: op_of(key),
+            value: self.value(&format!("{at}.{key}"), v)?,
+        })
     }
 
     fn counter(&self, at: &str, name: &str) -> Result<usize, String> {

@@ -84,11 +84,12 @@ pub enum Actor {
     },
     /// Feature `scene.actors`: a body of an entity's kind that the level
     /// has, found on every step: the `nth` (default the first) of those
-    /// whose field holds the value. It is never removed by the scene. With
-    /// `make`, one is made when none matches.
+    /// that pass every test (feature `bodies.set_where`: any of a body's
+    /// tests, not only `equals`). It is never removed by the scene. With
+    /// `make`, one is made when none matches, its `equals` fields set.
     Bound {
         kind: usize,
-        filter: Option<(Field, Value)>,
+        filter: Vec<BodyTest>,
         nth: Option<Value>,
         make: bool,
     },
@@ -184,6 +185,21 @@ pub enum Does {
     /// Feature `spawn.first_free_slot`: a body is made in the first free
     /// slot from the actor's body ([`crate::objects::spawn`]).
     Spawn(Who, crate::objects::Spawn),
+    /// Feature `bodies.set_where`: every live body of a kind that passes
+    /// the tests is written, in slot order ([`set_where`]).
+    SetWhere(SetWhere),
+}
+
+/// Feature `bodies.set_where`: a write to every live body of `kind` that
+/// passes every test, the bodies taken in the kind's slot order (body
+/// order without one), each tested and written before the next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetWhere {
+    pub kind: usize,
+    pub tests: Vec<BodyTest>,
+    pub field: Field,
+    pub op: Op,
+    pub value: Value,
 }
 
 /// The scene a call runs.
@@ -570,9 +586,9 @@ fn cast(spec: &Spec, w: &mut World, f: &mut Frame, s: &Scene, by: By) {
             } => {
                 if *make && bodies(w, s, by, &Who::of(ai)).is_empty() {
                     let id = push(spec, w, f, *kind);
-                    if let Some((field, v)) = filter {
-                        let v = value(w, s, by, v);
-                        field.write(&mut w.bodies[id], v);
+                    for t in filter.iter().filter(|t| t.cmp == BodyCmp::Equals) {
+                        let v = value(w, s, by, &t.value);
+                        t.field.write(&mut w.bodies[id], v);
                     }
                 }
             }
@@ -785,6 +801,10 @@ fn play(
                 }
                 run.step += 1;
             }
+            Does::SetWhere(sw) => {
+                write_where(spec, w, s, by, sw);
+                run.step += 1;
+            }
         }
     }
 }
@@ -805,13 +825,14 @@ fn bodies(w: &World, s: &Scene, by: By, who: &Who) -> Vec<usize> {
         Actor::Bound {
             kind, filter, nth, ..
         } => {
-            let want = filter
-                .as_ref()
-                .map(|(field, v)| (*field, value(w, s, by, v)));
+            let wants: Vec<(&BodyTest, i64)> = filter
+                .iter()
+                .map(|t| (t, value(w, s, by, &t.value)))
+                .collect();
             let found: Vec<usize> = (0..w.bodies.len())
                 .filter(|i| {
                     let b = &w.bodies[*i];
-                    b.kind == *kind && b.alive && want.is_none_or(|(field, v)| field.read(b) == v)
+                    b.kind == *kind && b.alive && wants.iter().all(|(t, v)| passes(b, t, *v))
                 })
                 .collect();
             (found, Some(nth.as_ref().map_or(0, |n| value(w, s, by, n))))
@@ -978,22 +999,58 @@ fn count(w: &World, s: &Scene, by: By, any: &Bodies) -> usize {
     w.bodies
         .iter()
         .filter(|b| b.kind == any.kind && b.active())
-        .filter(|b| {
-            wants.iter().all(|(t, v)| {
-                let mut a = t.field.read(b);
-                if let Some(m) = t.bits {
-                    a &= m;
-                }
-                match t.cmp {
-                    BodyCmp::AtLeast => a >= *v,
-                    BodyCmp::Below => a < *v,
-                    BodyCmp::Equals => a == *v,
-                    BodyCmp::NotEquals => a != *v,
-                    BodyCmp::Within(d) => (a - *v).abs() < d,
-                }
-            })
-        })
+        .filter(|b| wants.iter().all(|(t, v)| passes(b, t, *v)))
         .count()
+}
+
+/// Whether body `b` passes test `t`, its value `v` read.
+fn passes(b: &Body, t: &BodyTest, v: i64) -> bool {
+    let mut a = t.field.read(b);
+    if let Some(m) = t.bits {
+        a &= m;
+    }
+    match t.cmp {
+        BodyCmp::AtLeast => a >= v,
+        BodyCmp::Below => a < v,
+        BodyCmp::Equals => a == v,
+        BodyCmp::NotEquals => a != v,
+        BodyCmp::Within(d) => (a - v).abs() < d,
+    }
+}
+
+/// Feature `bodies.set_where`: each live body of the kind, in its slot
+/// order, tested and, when it passes every test, written; its values read
+/// as that body comes, so an earlier write is seen by a later test.
+fn write_where(spec: &Spec, w: &mut World, s: &Scene, by: By, sw: &SetWhere) {
+    for i in crate::objects::of_kind(spec, w, sw.kind) {
+        let ok = sw
+            .tests
+            .iter()
+            .all(|t| passes(&w.bodies[i], t, value(w, s, by, &t.value)));
+        if !ok {
+            continue;
+        }
+        let v = value(w, s, by, &sw.value);
+        let v = combine(sw.op, sw.field.read(&w.bodies[i]), v);
+        sw.field.write(&mut w.bodies[i], v);
+    }
+}
+
+/// Feature `bodies.set_where` from a transition as it is taken: its values
+/// read the body whose machine it is (`caller`, the actor at 0) and the
+/// body its reach reached (`other`, at 1); a game's machine reads neither.
+pub fn set_where(spec: &Spec, w: &mut World, by: By, sw: &SetWhere) {
+    let s = Scene {
+        name: String::new(),
+        when: None,
+        counters: Vec::new(),
+        then: None,
+        actors: vec![Actor::Caller, Actor::Other],
+        steps: Vec::new(),
+        pcs: Vec::new(),
+        enter: Vec::new(),
+    };
+    write_where(spec, w, &s, by, sw);
 }
 
 /// Feature `test.any_body`, a counter's `count_of`: how many live bodies

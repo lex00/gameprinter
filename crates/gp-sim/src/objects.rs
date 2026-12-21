@@ -70,6 +70,9 @@ pub struct Trigger {
     pub count_down: Option<Field>,
     /// Feature `spawn.first_free_slot`.
     pub spawn: Option<Spawn>,
+    /// Feature `bodies.set_where`: writes made as the transition is taken,
+    /// before its actions, in an entity's machine or a game's.
+    pub set_where: Vec<crate::scenes::SetWhere>,
 }
 
 /// Feature `contact.reach`.

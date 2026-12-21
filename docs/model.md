@@ -613,6 +613,7 @@ Many games keep their moving things in a table of numbered slots and work it slo
 | `spawn = { entity, slots, field, at }` on a transition | `spawn.first_free_slot` | An entity's machine: taking it makes a body of `entity` in the first slot from 1 to `slots` that no live body of it holds, with the slot in `field`, at the body's place plus `at` (`x` mirrored when it faces left), facing the same way. With every slot held it makes none. A removed body that held the slot gives the new one its words. A scene's `spawn` step does the same from an actor ([scripted scenes](scripted-scenes.md)) |
 | `byte_move = { speed, add, fraction, percent }` on an entity | `move.byte_wrap` | Before its transitions are tested, on a frame the world isn't frozen, the body moves across by an 8.8 speed (256 is a pixel): `speed` is a `counter`, a `field` or a `value`, plus `add`, times `percent` over 100, to the left when it faces left. Its x is a byte that wraps from 255 to 0, the fraction kept in `fraction`. A state's `set` may change it; a profile switch may change `percent` where the model writes it |
 | `count_of = { entity, where, at }` on a counter | `test.any_body` | The counter is the number of live bodies of `entity` that pass every test of `where`, read as the frame starts (`at = "start"`, the default) or ends. Each test names a `field`, `bits` to mask it, and one of `at_least`, `below`, `equals`, `not_equals` and `near` (with `within`: the field less the value, either way, below `within`). It has no `change` |
+| `set_where = [{ entity, where, field, from or add, sub, xor, and, or }]` on a transition | `bodies.set_where` | As the transition is taken, before its actions, every live body of `entity` that passes every test of `where` (the tests `count_of` takes) has `field` written, as a scene's `set` writes it. The bodies are taken in the entity's slot order (body order without one), each tested and written before the next, so any number change in one frame. In an entity's machine a value may read the actor `caller`, the body whose machine it is, and with a `reach` the actor `other`, the body reached, plus or minus a number (`{ actor = "caller", field = "x", minus = [{ value = 3 }] }`); a game's machine reads counters and numbers. A scene's `set_where` step does the same ([scripted scenes](scripted-scenes.md)) |
 
 A transition's `run:SCENE` action runs the scene with the body bound: an actor with `bind = { caller = true }` is the body whose transition it is, and one with `bind = { other = true }` the body its reach reached (feature `scene.caller_actor`, [scripted scenes](scripted-scenes.md)).
 
@@ -635,6 +636,19 @@ bind = { caller = true }
 [[scenes.drop.steps]]
 pc = "$C000"
 spawn = { entity = "seed", slots = 3, field = "word0", at = [0, -8], from = "bee" }
+```
+
+A sweeper fells every pin on its row that it has passed by 4, two on one frame when it passes two:
+
+```toml
+[[entities.sweeper.machine.states.sweep.transition]]
+after = 1
+to = "sweep"
+set_where = [{ entity = "pin", where = [
+  { field = "word0", equals = { actor = "caller", field = "word0" } },
+  { field = "word1", bits = 1, equals = { value = 0 } },
+  { field = "x", below = { actor = "caller", field = "x", minus = [{ value = 3 }] } },
+], field = "word1.b0", or = { value = 1 } }]
 ```
 
 Feature `cost.frame` is the original's CPU cycles for a frame's work, for a game that steps its random generator in the time the frame's work leaves ([cycles](cycles.md), "The cost model"). Its settings are `base` and `[[cost.terms]]`, under a top-level `[cost]`. A term has `cycles`, `tests` that must all hold, and with `per` (an entity) counts once for each active body of it that passes `per_tests`. A test reads one thing and holds when it is `at_least` and `below` its bounds. It reads a `counter` as the frame started (`at = "start"`, the default) or as it ends (`at = "end"`), or an action `held` this frame or `held_before` it (1 or 0). It may also read an action's bits on controller 1's `pad` as pressed this frame (feature `cost.frame_pad`), or a game machine's `state` as the frame started (`machine:state`, 1 or 0). In `per_tests` it may read a body's `ext` `word`. The `pad` test sees the bits as a controller routine reads them. Neither `keep_direction` nor a turn's controller has changed them yet, and a hook's held actions haven't either. `routine` names the code the term stands for. The simulation sums the terms at the end of the frame, before the `hook_last` hooks, in whole cycles; a hook that runs a routine of the original's adds what its branches cost (`ExtCx::add_cycles`), and a hook reads the sum (`ExtCx::frame_cycles`). Nothing else reads it. Donkey Kong's idle loop steps its random register in the cycles the sum leaves before the next NMI.

@@ -20,6 +20,9 @@
 //!   that wraps ([`ByteMove`]).
 //! - Feature `scene.caller_actor`: a scene's actor bound to the body whose
 //!   transition ran it (`scene::Bind::caller`, `scene::Bind::other`).
+//! - Feature `bodies.set_where`: a write to every live body of an entity
+//!   that passes tests, in slot order, from a scene's step or a transition
+//!   ([`SetWhere`]); a bound actor's `where` takes the same tests.
 //!
 //! A body's fields are named as a scene names them: `x`, `y`, `word0` to
 //! `word3`, or one byte of a word (`word2.b0`, [`crate::scene::is_field`]).
@@ -236,6 +239,157 @@ impl BodyTest {
             _ => None,
         }
     }
+}
+
+/// Feature `bodies.set_where`: a write to every live body of `entity` that
+/// passes every test of `where`, from a scene's step or as a transition is
+/// taken. The bodies are taken in the entity's slot order (body order
+/// without one), each tested and written before the next, so any number of
+/// them change in one frame. The write is one field, or one byte of a word
+/// (`word1.b0`), `from` a value or combined with what is there by `add`,
+/// `sub`, `xor`, `and` or `or`, as a scene's `set` takes them. A test's
+/// value may read another actor's field plus or minus a number: in a scene
+/// its actors', in an entity machine's transition `caller` (the body whose
+/// machine it is) and `other` (the body its `reach` reached).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetWhere {
+    pub entity: String,
+    #[serde(rename = "where", default, skip_serializing_if = "Vec::is_empty")]
+    pub filter: Vec<BodyTest>,
+    /// The field written on each body that passes.
+    pub field: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xor: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub and: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub or: Option<Value>,
+}
+
+impl SetWhere {
+    /// The write's value and how it combines, when it has exactly one.
+    #[must_use]
+    pub fn op(&self) -> Option<(&'static str, &Value)> {
+        let all: Vec<(&'static str, &Value)> = [
+            ("from", &self.from),
+            ("add", &self.add),
+            ("sub", &self.sub),
+            ("xor", &self.xor),
+            ("and", &self.and),
+            ("or", &self.or),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| v.as_ref().map(|v| (k, v)))
+        .collect();
+        match all.as_slice() {
+            [one] => Some(*one),
+            _ => None,
+        }
+    }
+
+    /// Every value it reads, with those inside them.
+    pub(crate) fn values<'a>(&'a self, out: &mut Vec<&'a Value>) {
+        for t in &self.filter {
+            t.values(out);
+        }
+        for v in [
+            &self.from, &self.add, &self.sub, &self.xor, &self.and, &self.or,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            v.walk(out);
+        }
+    }
+}
+
+impl BodyTest {
+    /// Every value it reads, with those inside them.
+    pub(crate) fn values<'a>(&'a self, out: &mut Vec<&'a Value>) {
+        for v in [
+            &self.at_least,
+            &self.below,
+            &self.equals,
+            &self.not_equals,
+            &self.near,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            v.walk(out);
+        }
+    }
+}
+
+/// Feature `bodies.set_where`: one write's problems. `scene` holds the
+/// actors its values may read.
+pub(crate) fn set_where(
+    model: &Model,
+    scene: &crate::scene::Scene,
+    sw: &SetWhere,
+    at: &str,
+    add: &mut dyn FnMut(String, &str),
+) {
+    if !model.entities.contains_key(&sw.entity) {
+        add(format!("{at}.entity"), "no entity of that name");
+    }
+    if !is_field(&sw.field) {
+        add(
+            format!("{at}.field"),
+            "isn't a field of a body: x, y, word0 to word3, or a word's byte (word2.b0)",
+        );
+    }
+    for (i, t) in sw.filter.iter().enumerate() {
+        body_test(model, Some(scene), t, &format!("{at}.where[{i}]"), add);
+    }
+    match sw.op() {
+        None => add(
+            at.to_owned(),
+            "a write has one of `from`, `add`, `sub`, `xor`, `and` and `or`",
+        ),
+        Some((k, v)) => {
+            let mut probs: Vec<(String, String)> = Vec::new();
+            crate::scene::check_value(model, scene, v, &format!("{at}.{k}"), &mut |p, m| {
+                probs.push((p, m));
+            });
+            for (p, m) in probs {
+                add(p, &m);
+            }
+        }
+    }
+}
+
+/// The actors a transition's `set_where` reads: `caller`, the body whose
+/// machine it is, and with a `reach`, `other`, the body reached. A game's
+/// machine has none.
+pub fn transition_actors(t: &Transition, entity: Option<&str>) -> crate::scene::Scene {
+    let mut s = crate::scene::Scene::default();
+    let bound = |e: &str, caller: bool| crate::scene::Actor {
+        entity: e.to_owned(),
+        slot: None,
+        free: false,
+        count: None,
+        lazy: false,
+        bind: Some(crate::scene::Bind {
+            caller,
+            other: !caller,
+            ..crate::scene::Bind::default()
+        }),
+    };
+    if let Some(e) = entity {
+        s.actors.insert("caller".into(), bound(e, true));
+        if let Some(r) = &t.reach {
+            s.actors.insert("other".into(), bound(&r.other, false));
+        }
+    }
+    s
 }
 
 fn is_false(b: &bool) -> bool {
@@ -480,6 +634,30 @@ fn transition(
             add(
                 format!("{tat}.spawn.from"),
                 "a transition's spawn is made from its own body: `from` is a scene's",
+            );
+        }
+    }
+    // Feature `bodies.set_where`.
+    let actors = transition_actors(t, entity);
+    for (i, sw) in t.set_where.iter().enumerate() {
+        let sat = format!("{tat}.set_where[{i}]");
+        set_where(model, &actors, sw, &sat, add);
+        let mut vs = Vec::new();
+        sw.values(&mut vs);
+        if vs.iter().any(|v| {
+            v.actor
+                .as_ref()
+                .is_some_and(|a| !actors.actors.contains_key(a))
+        }) {
+            add(
+                sat.clone(),
+                "a transition's write reads the actors `caller` (an entity's machine) and, with a `reach`, `other`",
+            );
+        }
+        if vs.iter().any(|v| v.imm.is_some()) {
+            add(
+                sat,
+                "a transition's write reads no `imm`, which only a scene's `code` holds",
             );
         }
     }
