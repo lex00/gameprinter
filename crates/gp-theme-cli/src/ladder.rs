@@ -349,14 +349,7 @@ pub fn last_kept(file: &std::path::Path) -> anyhow::Result<Option<Kept>> {
 /// Adds `k` to `file` as its last line.
 pub fn keep(file: &std::path::Path, k: &Kept) -> anyhow::Result<()> {
     use anyhow::Context as _;
-    use std::io::Write as _;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(file)
-        .with_context(|| format!("opening {}", file.display()))?;
-    writeln!(f, "{}", serde_json::to_string(k)?)
-        .with_context(|| format!("writing {}", file.display()))
+    gp_evidence::jsonl::append_value(file, k).with_context(|| format!("writing {}", file.display()))
 }
 
 /// One stage now against a kept run.
