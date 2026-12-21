@@ -1884,6 +1884,12 @@ pub struct SpriteLag {
     now: Option<(u64, Vec<gp_sim::world::Body>, Vec<bool>)>,
     /// The frame before it, the same.
     before: Option<(u64, Vec<gp_sim::world::Body>, Vec<bool>)>,
+    /// The last frame seen's counts of turns (`BoardState::turns`, feature
+    /// `sprite.board.clips.turns`), and the frame before's: a clip on
+    /// turns picks its picture by the count as it stood with the bodies
+    /// drawn. None where there is no frame before.
+    turns_now: Vec<[u32; 2]>,
+    turns_before: Option<Vec<[u32; 2]>>,
     /// Core `level.drop_removed`: the bodies the last frame seen dropped as
     /// it started, by their index in the frame before. They are taken out of
     /// that frame's bodies too (being removed, the board drew nothing of
@@ -1933,8 +1939,12 @@ impl SpriteLag {
         if seen != Some(w.frame) {
             let start = self.start.take();
             self.before = if seen.is_some_and(|f| f + 1 == w.frame) {
+                self.turns_before = Some(std::mem::take(&mut self.turns_now));
                 self.now.take()
             } else {
+                // A start's frame before came with no counts: the frame's
+                // own stand.
+                self.turns_before = None;
                 start.map(|(bodies, shown)| (w.frame.wrapping_sub(1), bodies, shown))
             };
             self.dropped.clear();
@@ -1944,15 +1954,22 @@ impl SpriteLag {
                 let gone = gp_sim::systems::removed_to_drop_in(spawns, at_least, bodies);
                 gp_sim::systems::drop_at(bodies, &gone);
                 gp_sim::systems::drop_at(shown, &gone);
+                if let Some(turns) = self.turns_before.as_mut() {
+                    gp_sim::systems::drop_at(turns, &gone);
+                }
                 self.dropped = gone;
             }
             self.now = Some((w.frame, w.bodies.clone(), shown.to_vec()));
+            self.turns_now.clone_from(&w.board.turns);
         }
         let Some((_, bodies, shown)) = self.before.as_ref() else {
             return art.own_frame(w).map(|w| (w, shown.to_vec()));
         };
         let mut l = w.clone();
         l.bodies.clone_from(bodies);
+        if let Some(turns) = &self.turns_before {
+            l.board.turns.clone_from(turns);
+        }
         Some((l, shown.clone()))
     }
 }
@@ -7597,6 +7614,41 @@ asset = "stage2"
         assert_eq!(pic(&w), 1);
         assert_eq!(frame(&mut w, 4), 1);
         assert_eq!(frame(&mut w, 0), 2);
+    }
+
+    /// Feature `sprite.board.clips.turns` on a board whose sprites are a
+    /// frame behind (issue #308): a frame played in turn is drawn with the
+    /// frame before's bodies and the count of turns as it stood with them,
+    /// so the picture swaps a frame after the countdown runs out.
+    #[test]
+    fn a_turns_clip_drawn_a_frame_late_swaps_a_frame_late() {
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, art) = played(
+            dir.path(),
+            "turn_on = { word = 3 }\n\n[[entities.player.board_sprite.clips]]\nevery = 1\nclock = \"turns\"\nframes = [{ picture = { number = 1 } }, { picture = { number = 2 } }]\n",
+            "",
+            "",
+            &[],
+        );
+        assert!(art.sprites_lag());
+        let mut w = World::power_on(&spec);
+        w.bodies[0].ext[3] = 2;
+        let mut lag = SpriteLag::default();
+        let mut frame = |w: &mut World, v: i64| {
+            gp_sim::board::begin(&spec, w);
+            w.bodies[0].ext[3] = v;
+            gp_sim::board::tick(&spec, w);
+            w.frame += 1;
+            let l = lag.lagged(&art, w, &[true]).map(|(l, _)| l);
+            entries(&art, l.as_ref().unwrap_or(w))[0].1
+        };
+        assert_eq!(frame(&mut w, 1), 1);
+        // The countdown runs out: the frame's own count has turned, the
+        // picture drawn has not.
+        assert_eq!(frame(&mut w, 0), 1);
+        assert_eq!(w.board.turns[0][0], 1);
+        assert_eq!(frame(&mut w, 3), 2);
+        assert_eq!(frame(&mut w, 2), 2);
     }
 
     /// Feature `sprite.board.values`: an extra's offsets, picture, flags

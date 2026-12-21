@@ -427,7 +427,7 @@ count_from = { word = 2, byte = 1 }    # the count the game keeps
 frames = [{ picture = { number = 0x20 } }, { picture = { number = 0x21 } }]
 ```
 
-A routine that counts a byte of the object down and swaps its picture each time it runs out is a clip on turns (feature `sprite.board.clips.turns`). `turn_on` on the sprite names the down-counter, a byte source. A clip with `clock = "turns"` goes by how many times it has run out:
+A routine that counts a byte of the object down and swaps its picture each time it runs out is a clip on turns (feature `sprite.board.clips.turns`). `turn_on` on the sprite names the down-counter, a byte source. A clip with `clock = "turns"` goes by how many times it has run out. On a board whose sprites are a frame behind (`present.board.sprites_lag`), a frame is drawn with the count as it stood with the bodies drawn, so the picture swaps on the frame the game's does:
 
 ```toml
 [entities.firefly.board_sprite]
