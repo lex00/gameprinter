@@ -229,21 +229,72 @@ fn derivations(paths: &Paths, games: &Path, g: &str, t: &str) -> u64 {
         .derived
 }
 
-/// `gp progress GAME/THEME [--next]`.
-pub(crate) fn run(paths: &Paths, g: &str, t: &str, next: bool) -> Result<Outcome> {
+/// `gp progress GAME/THEME [--next] [--keep]`.
+pub(crate) fn run(paths: &Paths, g: &str, t: &str, next: bool, keep: bool) -> Result<Outcome> {
     let games = crate::roms_cmd::games_dir(None)
         .context("no games checkout found: run it there, or set GP_GAMES_DIR")?;
-    run_in(paths, &games, g, t, next)
+    run_in(paths, &games, g, t, next, keep)
 }
 
-/// [`run`] on the games checkout `games`.
-fn run_in(paths: &Paths, games: &Path, g: &str, t: &str, next: bool) -> Result<Outcome> {
+/// [`run`] on the games checkout `games`. Without `next`, the ladder is
+/// set against the last run kept in the theme's source folder
+/// (ladder::KEPT_FILE): the stages whose counts changed are printed, and
+/// the exit is 1 when one fell. `keep` adds this run's counts to that
+/// file, unless they are the last kept run's.
+fn run_in(
+    paths: &Paths,
+    games: &Path,
+    g: &str,
+    t: &str,
+    next: bool,
+    keep: bool,
+) -> Result<Outcome> {
     let l = derive(paths, games, g, t, None)?;
     if !next {
-        return Ok(Outcome::ok(
-            serde_json::to_value(&l)?,
-            crate::ladder::text(&l),
-        ));
+        let src = games.join(g).join("themes").join(format!("{t}-src"));
+        let file = src.join(crate::ladder::KEPT_FILE);
+        let was = crate::ladder::last_kept(&file)?;
+        let since = was.as_ref().map(|w| crate::ladder::since(&l, w));
+        let now = crate::ladder::Kept::of(&l, gp_cli_kit::journeys::now_ms());
+        let mut v = serde_json::to_value(&l)?;
+        let mut text = crate::ladder::text(&l);
+        text.push_str("\n\n");
+        match &since {
+            Some(s) => {
+                v["since"] = serde_json::to_value(s)?;
+                text.push_str(&crate::ladder::since_text(s).join("\n"));
+            }
+            None => text.push_str(&format!(
+                "No run is kept yet ({}): --keep keeps this one, and later runs say what changed since",
+                file.display()
+            )),
+        }
+        if keep {
+            anyhow::ensure!(
+                src.is_dir(),
+                "{g}/{t} has no source folder ({}), so there is nowhere to keep its ladder",
+                src.display()
+            );
+            let same = was.as_ref().is_some_and(|w| w.stages == now.stages);
+            if !same {
+                crate::ladder::keep(&file, &now)?;
+            }
+            v["kept"] = json!({ "file": file, "written": !same });
+            text.push_str(&if same {
+                format!(
+                    "\nNot kept again: the counts are the last kept run's ({})",
+                    file.display()
+                )
+            } else {
+                format!("\nKept in {}", file.display())
+            });
+        }
+        let fell = since.as_ref().is_some_and(|s| !s.fell.is_empty());
+        return Ok(Outcome {
+            json: v,
+            text,
+            exit: u8::from(fell),
+        });
     }
     // The step as the loop lists it, so the id here is the one gp loop
     // steps and gp_run's `step` know.
@@ -383,7 +434,7 @@ mod tests {
     #[test]
     fn next_on_a_theme_sends_a_picture_ask_to_the_pending_page_first() {
         let m = made();
-        let o = run_in(&m.paths, &m.games, G, T, true).unwrap();
+        let o = run_in(&m.paths, &m.games, G, T, true, false).unwrap();
         assert_eq!(o.text.lines().next(), Some(gp_mcp::server::PICTURE_ASK));
         assert_eq!(
             o.json["text"].as_str().unwrap().lines().next(),
@@ -391,6 +442,78 @@ mod tests {
         );
         assert!(
             o.text.lines().nth(1).is_some_and(|l| !l.is_empty()),
+            "{}",
+            o.text
+        );
+    }
+
+    /// GitHub issue 316: a theme's ladder keeps its counts and says when a
+    /// stage fell. With no kept run the ladder says so and writes nothing;
+    /// --keep adds one line and not a second for the same counts; a later
+    /// run prints the stages that changed and exits 0 when none fell; and
+    /// against a kept run with less left in a stage, it names the stage
+    /// as fallen and exits 1.
+    #[test]
+    fn a_kept_run_is_what_the_next_is_set_against_and_a_fall_exits_1() {
+        let m = made();
+        let file = m.src.join(crate::ladder::KEPT_FILE);
+        let lines = || {
+            fs::read_to_string(&file)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let o = run_in(&m.paths, &m.games, G, T, false, false).unwrap();
+        assert_eq!(o.exit, 0);
+        assert!(o.text.contains("No run is kept yet"), "{}", o.text);
+        assert!(o.json.get("since").is_none());
+        assert!(!file.exists());
+
+        let o = run_in(&m.paths, &m.games, G, T, false, true).unwrap();
+        assert_eq!((o.exit, lines()), (0, 1));
+        assert_eq!(o.json["kept"]["written"], true);
+        let o = run_in(&m.paths, &m.games, G, T, false, true).unwrap();
+        assert_eq!(
+            (o.exit, lines()),
+            (0, 1),
+            "the same counts are not kept twice"
+        );
+        assert_eq!(o.json["kept"]["written"], false);
+        assert!(o.text.contains("no stage's count changed"), "{}", o.text);
+
+        // The catalogue's last picture gets its record: a rise, no fall.
+        m.adopt_the_rest();
+        let o = run_in(&m.paths, &m.games, G, T, false, false).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(o.json["since"]["fell"], json!([]));
+        assert!(
+            o.text
+                .contains(" 1. Catalogue: 8 of 8 pictures (was 7 of 8), 0 left, was 1"),
+            "{}",
+            o.text
+        );
+        assert_eq!(lines(), 1, "a run without --keep writes nothing");
+
+        // Against a kept run in which Catalogue had nothing left and this
+        // one has: put the kept line back to before the adoption's counts
+        // turned round, by keeping now and reading a theme a picture short.
+        let o = run_in(&m.paths, &m.games, G, T, false, true).unwrap();
+        assert_eq!((o.exit, lines()), (0, 2));
+        let m2 = made();
+        fs::copy(&file, m2.src.join(crate::ladder::KEPT_FILE)).unwrap();
+        let o = run_in(&m2.paths, &m2.games, G, T, false, false).unwrap();
+        assert_eq!(o.exit, 1, "{}", o.text);
+        assert!(
+            o.json["since"]["fell"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("catalogue")),
+            "{}",
+            o.json["since"]
+        );
+        assert!(
+            o.text
+                .contains("FELL  1. Catalogue: 7 of 8 pictures (was 8 of 8), 1 left, was 0"),
             "{}",
             o.text
         );

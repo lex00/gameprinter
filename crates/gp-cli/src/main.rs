@@ -317,7 +317,9 @@ enum Cmd {
     /// it. With GAME/THEME, a ROM theme's ladder: each stage's count over
     /// the theme's catalogue, what is not done, and the first unfinished
     /// stage's next step, all derived on the call; with `--next`, only
-    /// that step. Given a subject, it writes nothing.
+    /// that step. Given a subject, it writes nothing, unless `--keep` is
+    /// given: that keeps the theme's stage counts, and every later run
+    /// says what changed since and exits 1 when a stage fell.
     Progress(progress::ProgressArgs),
     /// Lift a ROM's assets into files and pack them back.
     Assets {

@@ -334,6 +334,11 @@ pub const WRITES_WITH: &[(&str, &[&str])] = &[
 /// that makes it write nothing ([`READS_WITH`]), or none of the flags it
 /// writes with ([`WRITES_WITH`]).
 pub fn reads_with(path: &str, given: &dyn Fn(&str) -> bool) -> bool {
+    // gp progress GAME/THEME --keep adds a line to the theme's source
+    // folder: the one write a subject makes.
+    if path == "progress" && given("keep") {
+        return false;
+    }
     READS_WITH
         .iter()
         .any(|(p, flags)| *p == path && flags.iter().any(|f| given(f)))

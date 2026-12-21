@@ -40,7 +40,8 @@ pub(crate) const VERSION: &str = "progress 2";
 
 #[derive(Args, Debug, Clone)]
 pub struct ProgressArgs {
-    /// What to read the ladder of, and this form writes nothing. GAME/THEME
+    /// What to read the ladder of, and this form writes nothing unless
+    /// --keep is given. GAME/THEME
     /// is a theme of a game in the games checkout, by their folders' names:
     /// a ROM theme's ladder, each stage a question over the theme's
     /// catalogue with its count, what is not done and the first unfinished
@@ -65,6 +66,14 @@ pub struct ProgressArgs {
     /// "What next").
     #[arg(long, conflicts_with_all = ["run", "measure", "write_ignore", "propose_mapping"])]
     pub next: bool,
+    /// With GAME/THEME: keep this run's stage counts as a line in the
+    /// theme's source folder (GAME/themes/THEME-src/ladder.jsonl), unless
+    /// they are the last kept run's. Every `gp progress GAME/THEME` sets
+    /// its counts against the last kept run, prints the stages that
+    /// changed and exits 1 when a stage has more left than it had
+    /// (docs/progress.md, "A kept run"). The only write a subject makes.
+    #[arg(long, requires = "subject", conflicts_with = "next")]
+    pub keep: bool,
     /// With --next: the answer for one of your copies instead of a port: a
     /// theme (a folder under $GP_HOME/work/themes) or a new game (a copy
     /// under $GP_HOME/work/mcp), by its name, or theme/NAME or new/NAME.
@@ -1588,8 +1597,12 @@ pub(crate) fn run(args: &ProgressArgs, paths: &gp_evidence::Paths) -> Result<Out
             args.run.is_none(),
             "--run names a game's gp serve run; a theme's ladder ({game}/{theme}) reads the theme's own run folder"
         );
-        return crate::theme_ladder_loop::run(paths, game, theme, args.next);
+        return crate::theme_ladder_loop::run(paths, game, theme, args.next, args.keep);
     }
+    anyhow::ensure!(
+        !args.keep,
+        "--keep keeps a theme's ladder: name it as GAME/THEME"
+    );
     let template = args.template.as_deref().or(args.subject.as_deref());
     if args.next {
         return crate::next::run(paths, template, args.copy.as_deref());
@@ -2254,6 +2267,7 @@ ids = [6]
             subject: subject.map(str::to_owned),
             template: template.map(str::to_owned),
             next: false,
+            keep: false,
             copy: None,
             run: None,
             measure: false,

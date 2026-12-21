@@ -286,6 +286,198 @@ pub fn next_text(l: &Ladder) -> String {
     out.join("\n")
 }
 
+/// The file in a subject's source folder that keeps each kept run's
+/// counts, a line a run (GitHub issue 316).
+pub const KEPT_FILE: &str = "ladder.jsonl";
+
+/// One stage's count in a kept run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptStage {
+    pub key: String,
+    pub measured: bool,
+    pub done: usize,
+    pub total: usize,
+}
+
+/// A kept run: every stage's count at a time. The ladder is still derived
+/// on each call; a kept run is only what a later one is compared with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    #[serde(rename = "gp-ladder")]
+    pub version: u32,
+    pub at_ms: u64,
+    pub stages: Vec<KeptStage>,
+}
+
+impl Kept {
+    pub fn of(l: &Ladder, at_ms: u64) -> Kept {
+        Kept {
+            version: 1,
+            at_ms,
+            stages: l
+                .stages
+                .iter()
+                .map(|s| KeptStage {
+                    key: s.key.clone(),
+                    measured: s.measured,
+                    done: s.done,
+                    total: s.total,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The last kept run in `file`, or None when there is no file or no line.
+pub fn last_kept(file: &std::path::Path) -> anyhow::Result<Option<Kept>> {
+    use anyhow::Context as _;
+    let text = match std::fs::read_to_string(file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
+    };
+    text.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| {
+            serde_json::from_str(l)
+                .with_context(|| format!("the last line of {} is not a kept run", file.display()))
+        })
+        .transpose()
+}
+
+/// Adds `k` to `file` as its last line.
+pub fn keep(file: &std::path::Path, k: &Kept) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use std::io::Write as _;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .with_context(|| format!("opening {}", file.display()))?;
+    writeln!(f, "{}", serde_json::to_string(k)?)
+        .with_context(|| format!("writing {}", file.display()))
+}
+
+/// One stage now against a kept run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Change {
+    pub n: usize,
+    pub key: String,
+    pub name: String,
+    pub unit: String,
+    pub measured: bool,
+    pub done: usize,
+    pub total: usize,
+    /// The kept run's count, when it measured the stage.
+    pub was: Option<(usize, usize)>,
+    /// It has more left than it had, or it was measured and is not now.
+    pub fell: bool,
+    /// Its count is not the kept run's.
+    pub changed: bool,
+}
+
+/// A ladder against the last kept run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Since {
+    pub at_ms: u64,
+    pub day: String,
+    pub stages: Vec<Change>,
+    /// The keys of the stages that fell.
+    pub fell: Vec<String>,
+}
+
+/// Each stage of `l` against the kept run `was`. A stage fell when it has
+/// more left (total less done) than the kept run had, so new pictures that
+/// come with what they need are no fall, or when the kept run measured it
+/// and this one does not. A stage the kept run does not name is new and
+/// neither fell nor changed.
+pub fn since(l: &Ladder, was: &Kept) -> Since {
+    let stages: Vec<Change> = l
+        .stages
+        .iter()
+        .map(|s| {
+            let k = was.stages.iter().find(|k| k.key == s.key);
+            let before = k.filter(|k| k.measured).map(|k| (k.done, k.total));
+            let fell = match (before, s.measured) {
+                (Some((d, t)), true) => s.total.saturating_sub(s.done) > t.saturating_sub(d),
+                (Some(_), false) => true,
+                (None, _) => false,
+            };
+            let changed = k.is_some_and(|k| {
+                k.measured != s.measured || (s.measured && (k.done, k.total) != (s.done, s.total))
+            });
+            Change {
+                n: s.n,
+                key: s.key.clone(),
+                name: s.name.clone(),
+                unit: s.unit.clone(),
+                measured: s.measured,
+                done: s.done,
+                total: s.total,
+                was: before,
+                fell,
+                changed,
+            }
+        })
+        .collect();
+    Since {
+        at_ms: was.at_ms,
+        day: gp_theme_records::verdict::day_of_ms(was.at_ms),
+        fell: stages
+            .iter()
+            .filter(|c| c.fell)
+            .map(|c| c.key.clone())
+            .collect(),
+        stages,
+    }
+}
+
+/// The comparison's lines: each stage whose count changed, the ones that
+/// fell marked, or that nothing changed.
+pub fn since_text(s: &Since) -> Vec<String> {
+    let mut out = vec![format!("Since the run kept on {}:", s.day)];
+    let now = |c: &Change| {
+        if c.measured {
+            format!("{} of {} {}", c.done, c.total, c.unit)
+        } else {
+            "not measured".to_owned()
+        }
+    };
+    for c in s.stages.iter().filter(|c| c.changed) {
+        let was = match c.was {
+            Some((d, t)) => format!("{d} of {t}"),
+            None => "not measured".to_owned(),
+        };
+        let left = |d: usize, t: usize| t.saturating_sub(d);
+        let moved = match (c.was, c.measured) {
+            (Some((d, t)), true) => {
+                let (a, b) = (left(d, t), left(c.done, c.total));
+                format!(", {b} left, was {a}")
+            }
+            _ => String::new(),
+        };
+        out.push(format!(
+            "  {}{:>2}. {}: {} (was {was}){moved}",
+            if c.fell { "FELL " } else { "" },
+            c.n,
+            c.name,
+            now(c)
+        ));
+    }
+    if out.len() == 1 {
+        out.push("  no stage's count changed".to_owned());
+    }
+    if !s.fell.is_empty() {
+        out.push(format!(
+            "{} {} fell: fix that before anything else",
+            s.fell.len(),
+            if s.fell.len() == 1 { "stage" } else { "stages" }
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
