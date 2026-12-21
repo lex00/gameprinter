@@ -11,12 +11,14 @@ Every fix for a specific game is a general mechanic, primitive or asset kind tha
 ## The catalog
 
 ```text
-gp model mechanics <model> [--all] [--paths] [--module FILE [--assets DIR]] [--json]
+gp model mechanics <game | model> [--all] [--paths] [--module FILE] [--assets DIR] [--json]
 ```
 
 It prints every mechanic the model uses and the class of every model path. The same output has the debt and the problems found by holding the model to the records. The command exits 1 when the model and a record disagree. `--all` adds every component record, used or not; `--paths` lists each path with its class and mechanic.
 
-gp links no game's hook crate, so a model whose hooks are in its game's module gives their records through the module: `--module` names the built module (`gp game build`, or `~/.gameprinter/work/modules/GAME.wasm`), and `--assets` the lifted assets it is loaded with (by default `$GP_HOME/work/assets/SOURCE`). Without `--module`, such a model's hooks have no record, and the catalog lists them as opaque. The first line names the hooks as `module` and the first 12 characters of the module's hash.
+The model is a game of the games checkout by its name (`gp model mechanics rooftop`), as its neighbours take one, or a model folder or `model.toml`.
+
+gp links no game's hook crate, so a model whose hooks are in its game's module gives their records through the module. For a game package with hook code of its own, that is the module built from it with this gp's kit, as `gp picture` builds it (once, then reused from `$GP_HOME/work/modules`); `--module` names another built module (`gp game build`), and `--assets` the lifted assets it is loaded with (by default `$GP_HOME/work/assets/SOURCE`). A model with hooks and neither lists them as opaque; when the game's module can't be built or loaded, a `note:` line says why. The first line names the hooks as `module` and the first 12 characters of the module's hash.
 
 Records are generated from code, never written beside it:
 

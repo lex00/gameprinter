@@ -4,8 +4,10 @@
 //!
 //! Ported from game-printer's mechanics.rs. gp links no game's hook crate,
 //! so a model whose hooks are in its game's module gives their records
-//! through the module (`--module`), as every other tool here runs them;
-//! without it, its hooks are listed as having no record.
+//! through the module: `--module`, or the module built from the game
+//! package's own hook crate (as `gp picture` builds it) when the model's
+//! folder is a package with hooks. A model with neither lists its hooks as
+//! having no record.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -21,21 +23,23 @@ use crate::Outcome;
 
 #[derive(Args)]
 pub struct MechanicsArgs {
-    /// A model folder (holding model.toml) or a model.toml file.
-    pub dir: PathBuf,
+    /// A game of the games checkout by its name, or a model folder
+    /// (holding model.toml) or a model.toml file.
+    pub game: PathBuf,
     /// Also list every component record, used or not.
     #[arg(long)]
     pub all: bool,
     /// Also list every model path with its class and mechanic.
     #[arg(long)]
     pub paths: bool,
-    /// The game's built module, whose hooks describe themselves. Needed
-    /// for a model with hooks to have their records.
+    /// The game's built module, whose hooks describe themselves. Default,
+    /// for a game package with hook code of its own: the module built from
+    /// it with this gp's kit (built once, then reused).
     #[arg(long)]
     pub module: Option<PathBuf>,
-    /// With --module: the model's lifted assets (default:
+    /// The model's lifted assets, for its module (default:
     /// $GP_HOME/work/assets/SOURCE).
-    #[arg(long, requires = "module")]
+    #[arg(long)]
     pub assets: Option<PathBuf>,
 }
 
@@ -52,26 +56,61 @@ pub(crate) fn load_model(dir: &Path) -> Result<Model> {
     gp_model::parts::read_at(&file).with_context(|| file.display().to_string())
 }
 
+/// The model folder or file `arg` names: a path as it is, else a game of
+/// the games checkout by its name.
+fn model_arg(arg: &Path) -> Result<PathBuf> {
+    model_arg_in(arg, crate::roms_cmd::games_dir(None).as_deref())
+}
+
+fn model_arg_in(arg: &Path, games: Option<&Path>) -> Result<PathBuf> {
+    if arg.exists() {
+        return Ok(arg.to_path_buf());
+    }
+    games
+        .and_then(|g| crate::labels::game_folder(g, &arg.to_string_lossy()))
+        .with_context(|| {
+            format!(
+                "{}: no model folder or file, and no game of that name in the games checkout{}",
+                arg.display(),
+                games.map_or(" (none found: set GP_GAMES_DIR)".to_owned(), |g| format!(
+                    " ({})",
+                    g.display()
+                ))
+            )
+        })
+}
+
 /// Prints the catalog. Exits 1 when the model and a record disagree.
 pub(crate) fn run(a: &MechanicsArgs, gp: &Paths) -> Result<Outcome> {
     let (all, paths) = (a.all, a.paths);
-    let model = load_model(&a.dir)?;
-    let (exts, label) = match &a.module {
-        Some(m) => {
-            let dir = if a.dir.is_dir() {
-                a.dir.clone()
-            } else {
-                a.dir.parent().unwrap_or(Path::new(".")).to_owned()
-            };
-            let (source, _) =
-                crate::hosted::Source::open_dir(&dir, a.assets.as_deref(), gp, Some(m))?;
-            let label = format!("module {}", &source.hooks[..source.hooks.len().min(12)]);
-            (source.exts, label)
+    let given = model_arg(&a.game)?;
+    let model = load_model(&given)?;
+    let dir = if given.is_dir() {
+        given.clone()
+    } else {
+        given.parent().unwrap_or(Path::new(".")).to_owned()
+    };
+    // A game package's own hooks, through the module built from them.
+    let own_hooks = a.module.is_none() && matches!(crate::package::hook_code(&dir), Ok(Some(_)));
+    let mut note = None;
+    let (exts, label) = if a.module.is_some() || own_hooks {
+        match crate::hosted::Source::open_dir(&dir, a.assets.as_deref(), gp, a.module.as_deref()) {
+            Ok((source, _)) => {
+                let label = format!("module {}", &source.hooks[..source.hooks.len().min(12)]);
+                (source.exts, label)
+            }
+            Err(e) if a.module.is_none() => {
+                note = Some(format!(
+                    "the game's hook crate couldn't be run for its records, so its hooks show none: {e:#}"
+                ));
+                let (e, l) = gp_exts::registry(&model.model.name);
+                (std::sync::Arc::new(e), l)
+            }
+            Err(e) => return Err(e),
         }
-        None => {
-            let (e, l) = gp_exts::registry(&model.model.name);
-            (std::sync::Arc::new(e), l)
-        }
+    } else {
+        let (e, l) = gp_exts::registry(&model.model.name);
+        (std::sync::Arc::new(e), l)
     };
     let catalog = gp_interp::mechanics::catalog(&model, &exts);
     let mut t = String::new();
@@ -135,6 +174,9 @@ pub(crate) fn run(a: &MechanicsArgs, gp: &Paths) -> Result<Outcome> {
     for p in &catalog.problems {
         let _ = writeln!(t, "{}: {}: {}", p.severity, p.path, p.message);
     }
+    if let Some(n) = &note {
+        let _ = writeln!(t, "note: {n}");
+    }
     if paths {
         for c in &catalog.paths {
             let _ = writeln!(
@@ -152,6 +194,10 @@ pub(crate) fn run(a: &MechanicsArgs, gp: &Paths) -> Result<Outcome> {
     }
     if all {
         json["components"] = json!(gp_interp::mechanics::all_components());
+    }
+    json["hooks_from"] = json!(if label.is_empty() { "none" } else { &label });
+    if let Some(n) = &note {
+        json["note"] = json!(n);
     }
     let exit = u8::from(catalog.errors() > 0);
     Ok(Outcome {
@@ -177,7 +223,7 @@ mod tests {
         };
         let o = run(
             &MechanicsArgs {
-                dir: dir.clone(),
+                game: dir.clone(),
                 all: true,
                 paths: true,
                 module: None,
@@ -191,5 +237,29 @@ mod tests {
         assert!(o.json["components"].is_array());
         assert!(o.json["paths"].is_array());
         assert!(o.text.contains("hooks none"), "{}", o.text);
+    }
+
+    /// The command takes a game by its name, as its neighbours do: a
+    /// folder of the games checkout holding roms.toml, found by its name
+    /// (or its source's id); a path is taken as it is; a name of no game
+    /// is refused, naming the checkout looked in.
+    #[test]
+    fn a_game_is_named_or_a_model_given_by_path() {
+        let d = tempfile::tempdir().unwrap();
+        let games = d.path().join("games");
+        let game = games.join("hopper");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("roms.toml"), "").unwrap();
+        assert_eq!(
+            model_arg_in(Path::new("hopper"), Some(&games)).unwrap(),
+            game
+        );
+        let mosshop = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/mosshop");
+        assert_eq!(model_arg_in(&mosshop, Some(&games)).unwrap(), mosshop);
+        let e = model_arg_in(Path::new("nosuch"), Some(&games)).unwrap_err();
+        assert!(
+            format!("{e:#}").contains("no game of that name in the games checkout"),
+            "{e:#}"
+        );
     }
 }
