@@ -268,7 +268,7 @@ scale = 1024
 
 ## The data layer
 
-`GAME/data/SET.toml` is the one place a port's theme work names the board. A theme never reads it by itself: the theme's build plan names the set (`data = "SET"` in `[build]` of `theme.toml`), and `gp theme build` makes art.txt's `pic` lines from the actors' poses and the set's pictures. The plan's entry `poses ACTOR` places an actor's lines; with no entry they come last.
+`GAME/data/SET.toml` is the one place a port's theme work names the board. A theme never reads it by itself: the theme's build plan names the set (`data = "SET"` in `[build]` of `theme.toml`), and `gp theme build` makes art.txt's `pic` lines from the actors' poses and the set's pictures. The plan's entry `poses ACTOR` places an actor's lines; with no entry they come last. The theme's own lines (art.txt's head, `limit`, the scenes, the made-from head) are records in `[build]` too, placed by the entries `head`, `limit` and `scenes` ([theme-build.md](theme-build.md), "The theme's own records").
 
 ```toml
 format = "gp-data 1"

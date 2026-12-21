@@ -10,6 +10,8 @@
 //! - [`sheets`]: the sheets' plan, its cells derived from the pictures'
 //!   `[draws]`.
 //! - [`theme`]: the theme's own settings (`palette`, `pixel_scale`).
+//! - [`theme_lines`]: the theme's own lines of its built files, made from
+//!   its settings (GitHub issue 309).
 //! - [`actor`]: an actor, a thing of its own the theme draws from sprites
 //!   (GitHub issue 169), and the art.txt lines made from it.
 //! - [`behaviour`]: what an actor shows when something happens that the
@@ -52,4 +54,5 @@ pub mod sheets;
 pub mod shown;
 pub mod sound;
 pub mod theme;
+pub mod theme_lines;
 pub mod verdict;

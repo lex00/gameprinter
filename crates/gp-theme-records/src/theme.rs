@@ -7,8 +7,9 @@
 //!   pixels (the grid a picture is snapped to). Left out, none.
 //!
 //! - `[build]`: how `gp theme build` puts the records' lines of art.txt
-//!   and of the side facts in order, and the theme's own lines no record
-//!   makes yet (crate::build; GitHub issue 208).
+//!   and of the side facts in order, the theme's own lines as records
+//!   (crate::theme_lines; GitHub issue 309), and those no record makes
+//!   yet (crate::build; GitHub issue 208).
 //!
 //! The step after every image call snaps a picture to them (gp-cli's
 //! `theme_snap`, GitHub issue 181). An actor may set a narrower palette.

@@ -10,8 +10,9 @@ A theme's art.txt is built from its records, and the built file is committed, so
 | A behaviour's `timed` or `#+ also` lines | Made from the [behaviour](behaviour.md) (`behaviour::lines`), found in art.txt by their text |
 | A screen's `#+ room` line and every `#+ room_*`, `stage_piece` and `#+ on` line after it; `stage` and `stage_piece` lines before any room; the letters' and digits' `pic letter-*` and `pic counter-*` lines and the `#+ text_*` and `#+ counter_*` lines | Held by a [room](room.md): the screen's, `stage`, `text` (the letters and digits) |
 | A sprite's `pic`, `timed`, `also`, `#+ with`, `#+ recolor`, `#+ also`, `#+ on`, `#+ when` and `#+ mask_sprite` lines | Held by the actor that draws the sprite: by name, by the name less its bank, by the board's sprite code and bank (`1f@0`, the same picture under another entity), else by the actor whose lines draw the same sprite or picture file |
-| Every other line | The theme's own, in its settings' `[build]` (`THEME-src/theme.toml`): the exceptions, lines no record makes yet (on Last Call, 7: the file's head `gp-art 1`, `scale 8`, `#+ draw_scale 4`, `limit off`, and the credits scene's three lines) |
-| A made-from line (`cell`, `fit`, `kept`, `placed`, `not placed`, `hand`, `picture`) | The record of the first picture it names, found as above; `sheets` and `made-with` are the theme's |
+| The file's head (`gp-art 1`, `scale`, `#+ draw_scale`), the `limit` line, and each `#+ scene` with its `#+ scene_when` lines | Made from the theme's settings: `[build.head]`, `[build.limit]` and `[[build.scene]]` (below) |
+| Every other line | The theme's own, in its settings' `[build]` (`THEME-src/theme.toml`): the exceptions, lines no record makes yet |
+| A made-from line (`cell`, `fit`, `kept`, `placed`, `not placed`, `hand`, `picture`) | The record of the first picture it names, found as above; `sheets` and `made-with` are the theme's, made from `[build.made]` |
 | A frame-checks line | The record of the picture it is about |
 
 A note (a `#` line or a blank one) is the record's whose line comes after it; the notes at the end of a file are the last line's.
@@ -21,6 +22,47 @@ A note (a `#` line or a blank one) is the record's whose line comes after it; th
 A record holds its lines of each file in chunks, one after another: `[[art]]`, `[[made_from]]` and `[[frame_checks]]`, each with `lines`, a multi-line string. The theme's settings' `[build]` keeps the order of each file, `art_order`, `made_from_order` and `frame_checks_order`, one entry a line: `theme`, `actor NAME` or `room NAME` (the record's next chunk), or `figure NAME` and `behaviour NAME` (the lines made from it). The theme's own chunks are `[[build.art]]`, `[[build.made_from]]` and `[[build.frame_checks]]`.
 
 A chunk a record has past its entries goes after its last one, a figure no entry names goes after the last figure, and a behaviour no entry names after the last behaviour (else the last figure), so a line added to a record lands beside its others with no edit of the order.
+
+## The theme's own records
+
+The theme's own lines are made from records in `[build]` (GitHub issue 309; `crates/gp-theme-records/src/theme_lines.rs`). Three entries of an order place them: `head`, `limit` and `scenes`. A record no entry places is named, and so is an entry with no record. Each record takes a `note`, written as note lines above its line.
+
+| Record | Fields | Lines | Entry |
+|---|---|---|---|
+| `[build.head]` | `note`, `scale`, `draw_scale`, `draw_scale_note` | `gp-art 1`, the note, `scale N`, `#+ draw_scale N` | `head` in `art_order` |
+| `[build.limit]` | `on`, `note` | `limit on` or `limit off` | `limit` in `art_order` |
+| `[[build.scene]]` | `name`, `file`, `settings`, `note`, and `[[build.scene.when]]` with `once`, `after`, `then`, `note` | `#+ scene NAME FILE settings TITLE`, then a `#+ scene_when` line for each `when` | `scenes` in `art_order` (every scene, in the records' order) |
+| `[build.made]` | `note`, `sheets`, `made_with` | `gp-made-from 1`, the note, `sheets PATH`, `made-with TOOL...` | `head` in `made_from_order` |
+
+`head` in `frame_checks_order` makes `gp-frame-checks 1`. With no `[build.head]`, `head` makes the first line alone. `after` and `then` are lists of tests of the model's counters, each `{ counter = "NAME", cmp = "==", value = 0 }`.
+
+```toml
+[build]
+art_order = """
+head
+poses hopper
+limit
+scenes
+"""
+
+[build.head]
+scale = 8
+draw_scale = 4
+
+[build.limit]
+on = false
+
+[[build.scene]]
+name = "credits"
+file = "scenes/credits.txt"
+settings = "Credits"
+
+[[build.scene.when]]
+after = [{ counter = "pond", cmp = "==", value = 3 }]
+then = [{ counter = "pond", cmp = "==", value = 0 }]
+```
+
+`gp theme build --take` cuts lines onto chunks and knows none of these records. On a theme that has them it is refused, since its cut does not make the files again.
 
 ## The commands
 

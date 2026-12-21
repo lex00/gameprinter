@@ -14,9 +14,10 @@
 //!   lines in the room `text`;
 //! - an actor's lines: the `pic`, `timed`, `also` and `#+` lines of the
 //!   sprites it draws, and its lines of the side facts;
-//! - the theme's own (its settings' `[build]`): the lines no record can
-//!   make yet, the exceptions, such as the file's head (`scale`, `#+
-//!   draw_scale`) and a `#+ scene`.
+//! - the theme's own (its settings' `[build]`): the file's head, the
+//!   `limit` line and the scenes, made from records
+//!   (crate::theme_lines), and the lines no record can make yet, the
+//!   exceptions.
 //!
 //! A note (`#` or a blank line) is the record's whose line follows it. A
 //! record holds its lines in chunks ([`Chunk`]); the plan ([`Plan`]) keeps
@@ -38,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use crate::actor::{self, Actor, Figure};
 use crate::behaviour::{self, Behaviour};
 use crate::room::{self, Room};
+use crate::theme_lines;
 
 /// A built file of a theme made from its records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -105,6 +107,18 @@ pub struct Plan {
     /// issue 297). Empty: none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub view: String,
+    /// The theme's own lines made from records (crate::theme_lines;
+    /// GitHub issue 309), placed by the entries `head`, `limit` and
+    /// `scenes`: art.txt's head, its `limit` line, its scenes, and the
+    /// made-from facts' head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<crate::theme_lines::Head>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<crate::theme_lines::Limit>,
+    #[serde(default, rename = "scene", skip_serializing_if = "Vec::is_empty")]
+    pub scenes: Vec<crate::theme_lines::Scene>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<crate::theme_lines::Made>,
 }
 
 impl Plan {
@@ -339,8 +353,41 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
         problems.extend(bad);
         lines
     };
+    // The theme's own lines made from its settings (GitHub issue 309).
+    let mut placed_own: BTreeSet<&str> = BTreeSet::new();
     for (i, e) in order.iter().enumerate() {
         let e = e.trim();
+        if [theme_lines::HEAD, theme_lines::LIMIT, theme_lines::SCENES].contains(&e) {
+            let p = r.plan;
+            let lines = match e {
+                theme_lines::HEAD => {
+                    let (l, bad) = theme_lines::head_lines(s, p.head.as_ref(), p.made.as_ref());
+                    problems.extend(bad);
+                    Some(l)
+                }
+                theme_lines::LIMIT if s == Stream::Art => {
+                    p.limit.as_ref().map(theme_lines::limit_lines)
+                }
+                theme_lines::SCENES if s == Stream::Art && !p.scenes.is_empty() => {
+                    let (l, bad) = theme_lines::scene_lines(&p.scenes);
+                    problems.extend(bad);
+                    Some(l)
+                }
+                _ => None,
+            };
+            if lines.is_none() {
+                problems.push(format!(
+                    "entry {}: the theme's [build] has nothing for `{e}` in {}",
+                    i + 1,
+                    s.file()
+                ));
+            }
+            if !placed_own.insert(e) {
+                problems.push(format!("entry {}: `{e}` is placed twice", i + 1));
+            }
+            segments.push(lines.unwrap_or_default());
+            continue;
+        }
         if let Some(name) = e.strip_prefix("poses ") {
             match r
                 .actors
@@ -421,6 +468,40 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
         }
         *n += 1;
         last.insert(e.to_owned(), i);
+    }
+    // A record of the theme's own with no entry is named, not left out.
+    let own = [
+        (
+            theme_lines::HEAD,
+            match s {
+                Stream::Art => r.plan.head.is_some(),
+                Stream::MadeFrom => r.plan.made.is_some(),
+                Stream::FrameChecks => false,
+            },
+            if s == Stream::Art {
+                "[build.head]"
+            } else {
+                "[build.made]"
+            },
+        ),
+        (
+            theme_lines::LIMIT,
+            s == Stream::Art && r.plan.limit.is_some(),
+            "[build.limit]",
+        ),
+        (
+            theme_lines::SCENES,
+            s == Stream::Art && !r.plan.scenes.is_empty(),
+            "[[build.scene]]",
+        ),
+    ];
+    for (entry, set, what) in own {
+        if set && !placed_own.contains(entry) {
+            problems.push(format!(
+                "the theme's {what} is placed by no `{entry}` entry of {}'s order",
+                s.file()
+            ));
+        }
     }
     if !problems.is_empty() {
         return Err(problems);
@@ -1126,6 +1207,87 @@ mod tests {
             made(&plan, Some(&data)).unwrap().unwrap(),
             "scale 4\n# the end\npic frame-1-0.png art/hopper.png 16 16 0 0\n"
         );
+    }
+
+    /// GitHub issue 309: the theme's own lines are made from its settings
+    /// where the plan's `head`, `limit` and `scenes` entries put them, and
+    /// a record with no entry is named.
+    #[test]
+    fn the_theme_s_own_lines_are_made_from_its_settings() {
+        let settings: crate::theme::Settings = toml::from_str(
+            r#"[build]
+art_order = "head\nlimit\nscenes\n"
+made_from_order = "head\n"
+frame_checks_order = "head\n"
+
+[build.head]
+note = "Moss Hop in clay."
+scale = 8
+draw_scale = 4
+
+[build.limit]
+on = false
+
+[[build.scene]]
+name = "credits"
+file = "scenes/credits.txt"
+
+[[build.scene.when]]
+then = [{ counter = "pond", cmp = "==", value = 3 }]
+
+[build.made]
+sheets = "sheets.json"
+made_with = ["Runway"]
+"#,
+        )
+        .unwrap();
+        let mut plan = settings.build;
+        let made = |s: Stream, plan: &Plan| {
+            assemble(
+                s,
+                &Records {
+                    plan,
+                    actors: &[],
+                    rooms: &[],
+                    behaviours: &[],
+                    data: None,
+                    view: None,
+                    layers: &[],
+                },
+            )
+        };
+        assert_eq!(
+            made(Stream::Art, &plan).unwrap().unwrap(),
+            "gp-art 1\n# Moss Hop in clay.\nscale 8\n#+ draw_scale 4\nlimit off\n\
+             #+ scene credits scenes/credits.txt\n#+ scene_when credits pond == 3\n"
+        );
+        assert_eq!(
+            made(Stream::MadeFrom, &plan).unwrap().unwrap(),
+            "gp-made-from 1\nsheets sheets.json\nmade-with Runway\n"
+        );
+        assert_eq!(
+            made(Stream::FrameChecks, &plan).unwrap().unwrap(),
+            "gp-frame-checks 1\n"
+        );
+        // The settings are written and read back the same.
+        let text = toml::to_string(&crate::theme::Settings {
+            build: plan.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        let back: crate::theme::Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.build, plan);
+        // A record no entry places, and an entry with no record.
+        plan.art_order = "head\nscenes\n".into();
+        let e = made(Stream::Art, &plan).unwrap_err();
+        assert!(
+            e[0].contains("[build.limit] is placed by no `limit` entry"),
+            "{e:?}"
+        );
+        plan.limit = None;
+        plan.scenes.clear();
+        let e = made(Stream::Art, &plan).unwrap_err();
+        assert!(e[0].contains("has nothing for `scenes`"), "{e:?}");
     }
 
     fn actors() -> Vec<Actor> {
