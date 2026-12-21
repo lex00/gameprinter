@@ -2,6 +2,14 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.36
+
+A clip on turns swaps on the game's frame, and a theme's own lines are records.
+
+Board sprites. A clip with `clock = "turns"` showed its next picture a frame early on a board whose sprites are a frame behind. The frame is now drawn with the count of turns as it stood with the bodies drawn.
+
+Themes. A theme's settings say art.txt's head, its `limit` line, its scenes and the made-from facts' head as records: `[build.head]`, `[build.limit]`, `[[build.scene]]` and `[build.made]`. The plan's entries `head`, `limit` and `scenes` place them. A theme can now build with no copied line of its own. An older gp refuses a theme that has these records.
+
 ## gp 0.1.35
 
 Scenes in a hook's turn, and arithmetic on board values.
