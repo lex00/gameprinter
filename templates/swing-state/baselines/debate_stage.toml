@@ -8,7 +8,7 @@ description = "Plays debate_stage from its start to its goal; found by gp interp
 recorded = "search"
 frames = 874
 holds = ["right@1-40", "a@33-40", "right@106-188", "a@138-188", "a@209-220", "right@209-220", "b@254-293", "right@254-293", "a@286-330", "a@391-444", "b@391-444", "right@391-444", "a@452-467", "b@452-467", "right@452-467", "right@482-559", "a@514-559", "a@582-593", "right@582-593", "right@625-698", "a@657-698", "b@717-756", "right@717-756", "a@749-821"]
-digest = "dfe989b0def937505848ac64465a2aac7e91ba80cbbe74a802956b5995fbfc45"
+digest = "58a98f793f0a80b48adddb4d4b9a519a216f2d4e60eda0ac1e19e25462204da1"
 
 [[expect]]
 frame = 874

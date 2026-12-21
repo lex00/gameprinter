@@ -8,7 +8,7 @@ description = "Plays interchange from its start to its goal; found by gp interp 
 recorded = "search"
 frames = 757
 holds = ["b@1-40", "right@1-40", "a@33-77", "a@79-139", "b@79-139", "right@79-139", "a@155-230", "b@155-230", "right@155-230", "right@232-271", "a@264-271", "a@304-356", "b@304-356", "right@304-356", "a@360-399", "b@360-399", "right@360-399", "a@416-423", "b@416-464", "right@416-464", "b@478-515", "right@478-515", "a@532-576", "b@532-576", "right@532-576", "a@589-648", "b@589-648", "right@589-648", "right@665-704", "a@697-697"]
-digest = "33842c5b436b3a8b8fc49333e646d503f4b89088f5a19583e04f98477abe5a75"
+digest = "0c434689038bb11eb08bfbd7c7509742f9b6cb8722b9844d4933faf587846265"
 
 [[expect]]
 frame = 757
