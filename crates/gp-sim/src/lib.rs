@@ -17,6 +17,7 @@
 //! - [`mechanic`]: mechanic records, what each component and hook is, as data.
 //! - [`save`]: the save record a player's save slot holds.
 //! - [`scenes`]: the scene player, which plays a model's scripted scenes.
+//! - [`objects`]: an object table worked in slot order.
 //! - [`reads`]: what a run reads of its spec, noted for the scorer.
 //!
 //! Determinism: a fixed timestep (one call to [`step`] per frame), the
@@ -36,6 +37,7 @@ pub mod ext;
 pub mod fx;
 pub mod layout;
 pub mod mechanic;
+pub mod objects;
 pub mod reads;
 pub mod rng;
 pub mod save;

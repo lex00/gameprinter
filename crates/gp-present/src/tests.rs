@@ -68,6 +68,7 @@ pub(crate) fn kind(name: &str) -> Kind {
         bounce: None,
         touch_points: Vec::new(),
         lanes: None,
+        objects: Default::default(),
     }
 }
 

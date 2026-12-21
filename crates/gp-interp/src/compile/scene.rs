@@ -18,8 +18,8 @@ use gp_assets::map::{Asset, AssetMap, Region};
 use gp_model::Model;
 use gp_model::scene as ms;
 use gp_sim::scenes::{
-    Actor, Calc, Call, Cmp, Does, Enter, Field, Op, Scene, Set, Step, Target, Test, Value, Wait,
-    Who,
+    Actor, Bodies, BodyCmp, BodyTest, Calc, Call, Cmp, Does, Enter, Field, Op, Scene, Set, Step,
+    Target, Test, Value, Wait, Who,
 };
 use gp_sim::spec::{EventKind, Kind, Machine};
 
@@ -208,6 +208,20 @@ pub(super) fn compile(
         for (aname, a) in &s.actors {
             let aat = format!("{at}.actors.{aname}");
             let ei = entity(&format!("{aat}.entity"), &a.entity)?;
+            if let Some(b) = a.bind.as_ref().filter(|b| b.caller || b.other) {
+                // Feature `scene.caller_actor`.
+                if !s.callable() || b.make || b.nth.is_some() || b.filter.is_some() {
+                    return Err(format!(
+                        "{aat}.bind: `caller` and `other` bind a callable scene's actor, without `where`, `nth` or `make`"
+                    ));
+                }
+                actors.push(if b.caller {
+                    Actor::Caller
+                } else {
+                    Actor::Other
+                });
+                continue;
+            }
             if let Some(b) = &a.bind {
                 actors.push(Actor::Bound {
                     kind: ei,
@@ -280,13 +294,26 @@ pub(super) fn compile(
                 st.call.is_some(),
                 st.timer.is_some(),
                 st.sound.is_some(),
+                st.spawn.is_some(),
             ];
             if kinds_given.iter().filter(|k| **k).count() != 1 {
                 return Err(format!(
-                    "{sat}: a step is one of `set`, `wait`, `goto`, `emit`, `make`, `clear`, `call`, `timer` and `sound`"
+                    "{sat}: a step is one of `set`, `wait`, `goto`, `emit`, `make`, `clear`, `call`, `timer`, `sound` and `spawn`"
                 ));
             }
-            let does = if let Some(set) = &st.set {
+            let does = if let Some(sp) = &st.spawn {
+                // Feature `spawn.first_free_slot`.
+                let spat = format!("{sat}.spawn");
+                let from = sp
+                    .from
+                    .as_deref()
+                    .ok_or(format!("{spat}.from: the actor whose body it is made from"))?;
+                let kind_of = |at: &str, name: &str| entity(at, name);
+                Does::Spawn(
+                    cx.who(&format!("{spat}.from"), from, None, false)?,
+                    super::objects::slot_spawn(&spat, sp, &kind_of)?,
+                )
+            } else if let Some(set) = &st.set {
                 Does::Set(cx.set(&format!("{sat}.set"), set)?)
             } else if let Some(w) = &st.wait {
                 let wat = format!("{sat}.wait");
@@ -365,7 +392,7 @@ pub(super) fn compile(
             } else if let Some(does) = super::work::step(&cx, &sat, st)? {
                 does
             } else {
-                let c = st.call.as_ref().expect("one of the nine");
+                let c = st.call.as_ref().expect("one of the ten");
                 let cat = format!("{sat}.call");
                 let callable = |at: &str, name: &str| match ms::not_runnable(model, name) {
                     Some(why) => Err(format!("{at}: {why}")),
@@ -445,6 +472,28 @@ pub(super) fn compile(
         });
     }
     Ok(out)
+}
+
+/// Feature `test.any_body`, a counter's `count_of`: the bodies it counts,
+/// its values read outside any scene.
+pub(super) fn count_of(
+    n: &Names<'_>,
+    at: &str,
+    k: &gp_model::objects::CountOf,
+) -> Result<Bodies, String> {
+    let map = n.assets.map()?;
+    let code = Code(Vec::new());
+    let cx = Cx {
+        n,
+        map: &map,
+        code: &code,
+        actors: &[],
+    };
+    let any = gp_model::objects::AnyBody {
+        entity: k.entity.clone(),
+        filter: k.filter.clone(),
+    };
+    cx.bodies(at, &any, false)
 }
 
 fn event(n: &Names<'_>, at: &str, name: &str) -> Result<EventKind, String> {
@@ -535,6 +584,16 @@ impl Cx<'_> {
     }
 
     fn test(&self, at: &str, t: &ms::Test) -> Result<Test, String> {
+        if let Some((any, none)) = t.bodies() {
+            let key = if none { "none" } else { "any" };
+            return Ok(Test {
+                on: Value::Const(0),
+                cmp: Cmp::Equals,
+                value: Value::Const(0),
+                bits: None,
+                bodies: Some(Box::new(self.bodies(&format!("{at}.{key}"), any, none)?)),
+            });
+        }
         let on = match (&t.actor, &t.field, &t.counter) {
             (Some(a), Some(f), None) => Value::Actor(
                 self.who(at, a, t.index.as_ref(), false)?,
@@ -567,7 +626,52 @@ impl Cx<'_> {
             cmp,
             value: self.value(&format!("{at}.{key}"), v)?,
             bits: t.bits,
+            bodies: None,
         })
+    }
+
+    /// Feature `test.any_body`: the bodies of an entity that pass tests.
+    fn bodies(
+        &self,
+        at: &str,
+        any: &gp_model::objects::AnyBody,
+        none: bool,
+    ) -> Result<Bodies, String> {
+        let kind = self
+            .n
+            .model
+            .entities
+            .keys()
+            .position(|k| *k == any.entity)
+            .ok_or(format!("{at}.entity: there's no entity `{}`", any.entity))?;
+        let tests = any
+            .filter
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let tat = format!("{at}.where[{i}]");
+                let (key, v) = t.cmp().ok_or(format!(
+                    "{tat}: one of `at_least`, `below`, `equals`, `not_equals` and `near`"
+                ))?;
+                let cmp = match key {
+                    "at_least" => BodyCmp::AtLeast,
+                    "below" => BodyCmp::Below,
+                    "equals" => BodyCmp::Equals,
+                    "not_equals" => BodyCmp::NotEquals,
+                    _ => BodyCmp::Within(
+                        t.within
+                            .ok_or(format!("{tat}.within: a `near` test says how near"))?,
+                    ),
+                };
+                Ok(BodyTest {
+                    field: Self::field(&tat, &t.field)?,
+                    bits: t.bits,
+                    cmp,
+                    value: self.value(&format!("{tat}.{key}"), v)?,
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Bodies { kind, tests, none })
     }
 
     fn counter(&self, at: &str, name: &str) -> Result<usize, String> {

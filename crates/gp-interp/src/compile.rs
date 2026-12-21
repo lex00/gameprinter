@@ -23,6 +23,9 @@ use gp_sim::spec::{
 use crate::lifted::Lifted;
 
 mod board;
+#[cfg(test)]
+mod object_table;
+mod objects;
 mod scene;
 mod work;
 
@@ -412,6 +415,29 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
         }
     }
 
+    // An object table worked in slot order (gp_model::objects): a
+    // transition's reach, bound, frames from a field, count and spawn.
+    for (k, (name, e)) in model.entities.iter().enumerate() {
+        let Some(m) = &e.core.machine else { continue };
+        for (si, (sname, s)) in m.states.iter().enumerate() {
+            for (ti, t) in s.transition.iter().enumerate() {
+                let tat = format!("entities.{name}.machine.states.{sname}.transition[{ti}]");
+                let o = objects::trigger(&tat, model, assets, t, true, &kind_of)?;
+                if let Some(em) = &mut kinds[k].machine {
+                    em.states[si].transitions[ti].objects = o;
+                }
+            }
+        }
+    }
+    for (name, m) in &model.rules {
+        for (sname, s) in &m.states {
+            for (ti, t) in s.transition.iter().enumerate() {
+                let tat = format!("rules.{name}.states.{sname}.transition[{ti}]");
+                objects::trigger(&tat, model, assets, t, false, &kind_of)?;
+            }
+        }
+    }
+
     let mut counters = Vec::new();
     for (name, c) in &model.counters {
         let mut changes = Vec::new();
@@ -726,6 +752,22 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
             "levels.{}.drop_removed: an orbit_part keeps its pivot's index, which dropping removed entities moves",
             l.0
         ));
+    }
+    // Feature `test.any_body`: a counter that counts bodies.
+    for (i, (name, c)) in model.counters.iter().enumerate() {
+        if let Some(k) = &c.count_of {
+            let names = scene::Names {
+                model,
+                assets,
+                machines: &machines,
+                events: &events,
+            };
+            let bodies = scene::count_of(&names, &format!("counters.{name}.count_of"), k)?;
+            counters[i].follows = Some(gp_sim::spec::Follows::Count {
+                bodies: Box::new(bodies),
+                at_end: k.at.as_deref() == Some("end"),
+            });
+        }
     }
     // Feature `scene`: each actor's kind goes after the entities'.
     let names = scene::Names {
@@ -1478,6 +1520,7 @@ fn entity_kind(
             from_y: b.from_y.map(fx),
         }),
         touch_points: p.touch_points.iter().map(|t| t.map(i64::from)).collect(),
+        objects: objects::parts(at, e, refs.counter_of)?,
     })
 }
 
@@ -1710,10 +1753,18 @@ fn transitions(
                     "{tat}: give one of `pressed`, `held` and `released`"
                 ));
             }
+        } else if t.reach.is_some() || t.past.is_some() {
+            // An object table's trigger (gp_model::objects): its parts
+            // are put in once the machines are compiled.
+            if t.on.is_some() {
+                return Err(format!("{tat}: `reach` and `past` go without `on`"));
+            }
         } else if t.on.is_some() == (t.after.is_some() || t.after_from.is_some()) {
             return Err(format!("{tat}: give exactly one of `on` and `after`"));
         }
-        if t.word.is_some() && (!entity || t.after.is_none()) {
+        let timed =
+            t.after.is_some() || t.after_from.is_some() || t.reach.is_some() || t.past.is_some();
+        if t.word.is_some() && (!entity || !timed) {
             return Err(format!(
                 "{tat}.word: belongs to an entity's machine, with `after`"
             ));
@@ -1872,6 +1923,7 @@ fn transitions(
                 .map(|g| guard(&format!("{tat}.if"), g, counter_of))
                 .transpose()?,
             actions,
+            objects: None,
         });
     }
     Ok(out)

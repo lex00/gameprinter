@@ -517,20 +517,34 @@ pub fn rules(spec: &Spec, w: &mut World, f: &mut Frame) {
 
 /// Each entity's own machine: every active entity with one counts a frame
 /// in its state, then takes the first `after` transition whose time is up
-/// and whose condition holds.
+/// and whose condition holds. The bodies are taken in the object table's
+/// order ([`crate::objects::body_order`]: body order, but by slot for an
+/// entity with `slot_order`), and a body with a `byte_move` moves first,
+/// on a frame the world isn't frozen.
 pub fn entity_states(spec: &Spec, w: &mut World, f: &mut Frame) {
-    for i in 0..w.bodies.len() {
+    for i in crate::objects::body_order(spec, w) {
         // An action may have started a level and replaced the bodies.
-        if i >= w.bodies.len() || f.level_started {
+        if f.level_started {
             break;
         }
-        let b = &mut w.bodies[i];
-        let Some(m) = &spec.kinds[b.kind].machine else {
-            continue;
-        };
-        if !b.active() || std::mem::take(&mut f.fresh_bodies[i]) {
+        if i >= w.bodies.len() {
             continue;
         }
+        let Some(m) = &spec.kinds[w.bodies[i].kind].machine else {
+            // `move.byte_wrap` with no machine.
+            let fresh = f.fresh_bodies.get(i).copied().unwrap_or(false);
+            if w.bodies[i].active() && !f.frozen && !fresh {
+                crate::objects::byte_move(spec, w, i);
+            }
+            continue;
+        };
+        if !w.bodies[i].active() || std::mem::take(&mut f.fresh_bodies[i]) {
+            continue;
+        }
+        if !f.frozen {
+            crate::objects::byte_move(spec, w, i);
+        }
+        let b = &mut w.bodies[i];
         // A state with `ground = "land"` (core 0.4.13): from the frame
         // after it is entered, a body off the ground with ground under it
         // stands, whatever moves it.
@@ -550,11 +564,22 @@ pub fn entity_states(spec: &Spec, w: &mut World, f: &mut Frame) {
         }
         let (state, time) = (b.state, b.time);
         let (y, words) = (w.bodies[i].y, w.bodies[i].ext);
+        let mut other = None;
         let due = m.states[state].transitions.iter().position(|t| {
-            let ready = match t.below {
+            let ready = match (t.below, t.objects.as_deref()) {
                 // A depth: taken once the body is there, its `after` up.
-                Some(below) => y >= below && t.after(w).is_none_or(|a| time >= a),
-                None => ready(spec, w, t, time),
+                (Some(below), _) => y >= below && t.after(w).is_none_or(|a| time >= a),
+                (None, Some(o)) => {
+                    let Some(found) = object_ready(spec, w, i, t, o, time) else {
+                        return false;
+                    };
+                    let ok = on_clock(spec, w, t) && guard(t, w);
+                    if ok {
+                        other = found;
+                    }
+                    return ok;
+                }
+                (None, None) => ready(spec, w, t, time),
             };
             // `transition.word`: one of its words in a range.
             let word = t.word.is_none_or(|(k, lo, hi)| {
@@ -564,8 +589,50 @@ pub fn entity_states(spec: &Spec, w: &mut World, f: &mut Frame) {
             ready && word && on_clock(spec, w, t) && guard(t, w)
         });
         if let Some(t) = due {
-            take_entity(spec, w, f, i, t);
+            take_entity_with(spec, w, f, i, t, other);
         }
+    }
+}
+
+/// Whether transition `t` of body `i`, with the object table's triggers
+/// `o`, is due at `time` frames in its state, and the body its reach
+/// reached: a `reach` or a `past` with its `after` up if it has one; else
+/// its frames from a field or its time or press as without `o`; and with
+/// `count_down`, while that field is above 0. Its `word` holds too. None
+/// when it isn't due.
+fn object_ready(
+    spec: &Spec,
+    w: &World,
+    i: usize,
+    t: &crate::spec::Transition,
+    o: &crate::objects::Trigger,
+    time: u32,
+) -> Option<Option<usize>> {
+    let b = &w.bodies[i];
+    let after_up = || match &o.after {
+        Some(a) => time >= crate::objects::after(spec, w, i, a),
+        None => t.after(w).is_none_or(|a| time >= a),
+    };
+    let ready = if o.reach.is_some() || o.past.is_some() {
+        after_up() && o.past.as_ref().is_none_or(|p| crate::objects::past(b, p))
+    } else if o.after.is_some() {
+        after_up()
+            && t.align
+                .is_none_or(|a| a > 0 && w.frame.is_multiple_of(u64::from(a)))
+    } else {
+        ready(spec, w, t, time)
+    };
+    let word = t.word.is_none_or(|(k, lo, hi)| {
+        let v = b.ext[k];
+        lo.is_none_or(|lo| v >= lo) && hi.is_none_or(|hi| v < hi)
+    });
+    let counted = o.count_down.is_none_or(|f| f.read(b) > 0);
+    if !(ready && word && counted) {
+        return None;
+    }
+    match &o.reach {
+        Some(r) => crate::objects::reached(spec, w, i, r).map(Some),
+        None => Some(None),
     }
 }
 
@@ -633,6 +700,22 @@ fn enter(f: &mut Frame, part: &crate::spec::Part) {
 
 /// Takes transition `t` of entity `i`'s machine.
 fn take_entity(spec: &Spec, w: &mut World, f: &mut Frame, i: usize, t: usize) {
+    take_entity_with(spec, w, f, i, t, None);
+}
+
+/// [`take_entity`], `other` the body its reach reached (feature
+/// `contact.reach`). Before its actions: a `count_down` field goes down by
+/// one, the reached body is removed or set in its state, and a `spawn`
+/// makes its body. A `run:` scene is run with the body bound
+/// (feature `scene.caller_actor`).
+fn take_entity_with(
+    spec: &Spec,
+    w: &mut World,
+    f: &mut Frame,
+    i: usize,
+    t: usize,
+    other: Option<usize>,
+) {
     let m = spec.kinds[w.bodies[i].kind]
         .machine
         .as_ref()
@@ -658,12 +741,59 @@ fn take_entity(spec: &Spec, w: &mut World, f: &mut Frame, i: usize, t: usize) {
     if let Some(fresh) = f.fresh_bodies.get_mut(i) {
         *fresh = true;
     }
+    if let Some(o) = tr.objects.as_deref() {
+        object_effects(spec, w, f, i, o, other);
+    }
     for action in &tr.actions {
         match *action {
             Do::Remove => w.bodies[i].alive = false,
             Do::Become(kind) => replace_by(spec, w, f, i, kind),
+            Do::Run(scene) => {
+                let by = crate::scenes::By {
+                    caller: Some(i),
+                    other,
+                };
+                crate::scenes::run_by(spec, w, f, scene, by);
+            }
             a => act(spec, w, f, a),
         }
+    }
+}
+
+/// What taking a transition with the object table's parts `o` does to
+/// body `i` and the body `other` its reach reached, before its actions.
+fn object_effects(
+    spec: &Spec,
+    w: &mut World,
+    f: &mut Frame,
+    i: usize,
+    o: &crate::objects::Trigger,
+    other: Option<usize>,
+) {
+    if let Some(field) = o.count_down {
+        let b = &mut w.bodies[i];
+        let v = field.read(b);
+        field.put(b, (v - 1).max(0));
+    }
+    if let (Some(r), Some(j)) = (&o.reach, other) {
+        if r.remove {
+            w.bodies[j].alive = false;
+        }
+        if let Some(to) = r.other_to
+            && let Some(om) = spec.kinds[w.bodies[j].kind].machine.as_ref()
+        {
+            w.bodies[j].state = to;
+            if !om.states[to].part.keep_time {
+                w.bodies[j].time = 0;
+            }
+            enter(f, &om.states[to].part);
+            if let Some(fresh) = f.fresh_bodies.get_mut(j) {
+                *fresh = true;
+            }
+        }
+    }
+    if let Some(sp) = &o.spawn {
+        crate::objects::spawn(spec, w, f, i, sp);
     }
 }
 
@@ -1331,6 +1461,9 @@ fn follow(spec: &Spec, w: &mut World, at_end: bool) {
             }),
             Some(Follows::Time { machine, at_end: e }) if *e == at_end => {
                 w.machines.get(*machine).map(|m| i64::from(m.time))
+            }
+            Some(Follows::Count { bodies, at_end: e }) if *e == at_end => {
+                Some(crate::scenes::count_of(w, bodies))
             }
             _ => None,
         };
@@ -6603,6 +6736,7 @@ mod tests {
                     bounce: None,
                     touch_points: Vec::new(),
                     lanes: None,
+                    objects: Default::default(),
                 },
                 Kind {
                     name: "bug".into(),
@@ -6675,6 +6809,7 @@ mod tests {
                     bounce: None,
                     touch_points: Vec::new(),
                     lanes: None,
+                    objects: Default::default(),
                 },
             ]
             .into(),
@@ -6771,6 +6906,7 @@ mod tests {
                         freeze: false,
                         part: Default::default(),
                         transitions: vec![Transition {
+                            objects: None,
                             after_counter: None,
                             align_to: None,
                             below: None,
@@ -6791,6 +6927,7 @@ mod tests {
                         freeze: true,
                         part: Default::default(),
                         transitions: vec![Transition {
+                            objects: None,
                             after_counter: None,
                             align_to: None,
                             below: None,
@@ -7242,6 +7379,7 @@ mod tests {
                 ..Default::default()
             },
             transitions: vec![Transition {
+                objects: None,
                 after_counter: None,
                 align_to: None,
                 below: None,
@@ -7356,6 +7494,7 @@ mod tests {
         let mut s = spec();
         s.kinds[1].contact = None;
         let to = |to, after, align| Transition {
+            objects: None,
             after_counter: None,
             align_to: None,
             below: None,
@@ -7541,6 +7680,7 @@ mod tests {
     fn a_state_steps_its_word_and_leaves_on_the_word() {
         let mut s = quiet(spec());
         let t = |to: usize, after: u32, word| Transition {
+            objects: None,
             after_counter: None,
             align_to: None,
             below: None,
@@ -7607,6 +7747,7 @@ mod tests {
             part: Default::default(),
             kind: s.kinds[0].clone(),
             transitions: vec![Transition {
+                objects: None,
                 after_counter: None,
                 align_to: None,
                 below: None,
@@ -8220,6 +8361,7 @@ mod tests {
         });
         let seen = s.counters.len() - 1;
         let t = |pressed: Option<usize>, held: Option<usize>| Transition {
+            objects: None,
             to: 0,
             on: None,
             after: None,
@@ -8388,6 +8530,7 @@ mod tests {
         s.levels[0].next = Some(1);
         s.levels.push(second);
         s.machines[0].states[0].transitions.push(Transition {
+            objects: None,
             after_counter: None,
             align_to: None,
             below: None,
@@ -11086,6 +11229,7 @@ mod tests {
                 part: Default::default(),
                 kind: k,
                 transitions: vec![Transition {
+                    objects: None,
                     after_counter: None,
                     align_to: None,
                     below: None,
@@ -11731,6 +11875,7 @@ mod tests {
         let b = s.counters.len() - 1;
         assert_eq!(clock_of(&s, b), Some(first + 2));
         let t = Transition {
+            objects: None,
             to: 0,
             on: None,
             after: Some(1),
@@ -11777,6 +11922,7 @@ mod tests {
         });
         let clock = s.counters.len() - 1;
         let press = |to: usize, after: Option<u32>| Transition {
+            objects: None,
             to,
             on: None,
             after,
@@ -11879,6 +12025,7 @@ mod tests {
                 state(
                     "falling",
                     vec![Transition {
+                        objects: None,
                         to: 1,
                         on: None,
                         after: None,
@@ -13318,6 +13465,7 @@ mod tests {
             kind: base.clone(),
             transitions: to
                 .map(|(to, after)| Transition {
+                    objects: None,
                     after_counter: None,
                     align_to: None,
                     below: None,

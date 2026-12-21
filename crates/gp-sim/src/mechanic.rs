@@ -1283,6 +1283,39 @@ pub const COMPONENTS: &[Record] = &[
         ..Record::EMPTY
     },
     Record {
+        name: "core.slot_order",
+        version: CORE_VERSION,
+        system: "entity_states",
+        class: "flow",
+        implementation: "gp_sim::objects::body_order",
+        about: "An entity's bodies worked by the slot number a field holds, lowest first: their machines, reaches and moves",
+        params: &[
+            Param::new("field", "choice", "a field"),
+            Param::new("empty", "number", "").optional(),
+        ],
+        reads: &["self.slot"],
+        built_from: &[P::Condition],
+        ..Record::EMPTY
+    },
+    Record {
+        name: "core.byte_move",
+        version: CORE_VERSION,
+        system: "entity_states",
+        class: "movement",
+        implementation: "gp_sim::objects::byte_move",
+        about: "A body moved across by an 8.8 speed, its x a byte that wraps, its fraction kept in a field",
+        params: &[
+            Param::new("speed", "number", "1/256 px/frame"),
+            Param::new("add", "number", "1/256 px/frame").optional(),
+            Param::new("fraction", "choice", "a field"),
+            Param::new("percent", "number", "%").optional(),
+        ],
+        reads: &["self.facing"],
+        writes: &["self.x"],
+        built_from: &[P::Integrator, P::Quantity],
+        ..Record::EMPTY
+    },
+    Record {
         name: "core.flow",
         version: CORE_VERSION,
         carrier: Carrier::Game,

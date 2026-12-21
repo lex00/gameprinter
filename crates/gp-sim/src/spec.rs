@@ -578,6 +578,9 @@ pub struct Kind {
     /// A player's points that a `contact.near` tests, in pixels from its
     /// position.
     pub touch_points: Vec<[i64; 2]>,
+    /// Features `bodies.slot_order` and `move.byte_wrap`
+    /// ([`crate::objects`]).
+    pub objects: crate::objects::Parts,
 }
 
 /// Bouncing off the ground at a point (platformer 0.4.10): see
@@ -1933,6 +1936,9 @@ pub struct Transition {
     /// Taken only while this holds.
     pub guard: Option<Guard>,
     pub actions: Vec<Do>,
+    /// An entity's machine: the object table's triggers and what taking
+    /// it does besides its actions ([`crate::objects::Trigger`]).
+    pub objects: Option<Box<crate::objects::Trigger>>,
 }
 
 /// What a counter follows of a game machine, by index, as a frame starts
@@ -1947,6 +1953,12 @@ pub enum Follows {
     },
     /// The frames the machine has been in its state.
     Time { machine: usize, at_end: bool },
+    /// Feature `test.any_body`: the number of live bodies that pass the
+    /// tests (`count_of`).
+    Count {
+        bodies: Box<crate::scenes::Bodies>,
+        at_end: bool,
+    },
 }
 
 impl Transition {

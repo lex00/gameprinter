@@ -92,6 +92,21 @@ pub enum Actor {
         nth: Option<Value>,
         make: bool,
     },
+    /// Feature `scene.caller_actor`: the body whose transition ran the
+    /// scene ([`run_by`]); no body when something else runs it.
+    Caller,
+    /// Feature `scene.caller_actor`: the body that transition's reach
+    /// reached.
+    Other,
+}
+
+/// The bodies a scene run by a transition binds (feature
+/// `scene.caller_actor`): the body whose transition it is, and the body
+/// its reach reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct By {
+    pub caller: Option<usize>,
+    pub other: Option<usize>,
 }
 
 /// Which body of an actor a step means.
@@ -166,6 +181,9 @@ pub enum Does {
     /// Feature `sound.requests`: a byte written straight to each latch
     /// ([`crate::work::write`]).
     Write(Value, Vec<u8>),
+    /// Feature `spawn.first_free_slot`: a body is made in the first free
+    /// slot from the actor's body ([`crate::objects::spawn`]).
+    Spawn(Who, crate::objects::Spawn),
 }
 
 /// The scene a call runs.
@@ -224,6 +242,37 @@ pub struct Test {
     pub value: Value,
     /// A mask put on the tested value first.
     pub bits: Option<i64>,
+    /// Feature `test.any_body`: the test is on bodies in place of `on`,
+    /// `cmp` and `value`.
+    pub bodies: Option<Box<Bodies>>,
+}
+
+/// Feature `test.any_body`: some live body of `kind` passes every test
+/// (or, with `none`, no body does).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bodies {
+    pub kind: usize,
+    pub tests: Vec<BodyTest>,
+    pub none: bool,
+}
+
+/// A test on a body's field, under a mask, against a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyTest {
+    pub field: Field,
+    pub bits: Option<i64>,
+    pub cmp: BodyCmp,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyCmp {
+    AtLeast,
+    Below,
+    Equals,
+    NotEquals,
+    /// The field less the value, either way, below this.
+    Within(i64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,7 +370,8 @@ impl Field {
         })
     }
 
-    fn read(self, b: &Body) -> i64 {
+    /// The field's value on a body.
+    pub fn read(self, b: &Body) -> i64 {
         match self {
             Self::X => b.x.floor(),
             Self::Y => b.y.floor(),
@@ -458,7 +508,7 @@ pub fn step_now(spec: &Spec, w: &mut World, f: &mut Frame, i: usize) {
     let holds = s
         .when
         .is_none_or(|(machine, state)| w.machines.get(machine).is_some_and(|m| m.state == state))
-        && s.counters.iter().all(|t| test(w, s, t));
+        && s.counters.iter().all(|t| test(w, s, By::default(), t));
     if !holds {
         if w.scenes[i].phase != 0 {
             for a in &s.actors {
@@ -478,10 +528,10 @@ pub fn step_now(spec: &Spec, w: &mut World, f: &mut Frame, i: usize) {
             ..SceneRun::default()
         };
     }
-    cast(spec, w, f, s);
+    cast(spec, w, f, s, By::default());
     if w.scenes[i].phase == 1 {
         let mut run = std::mem::take(&mut w.scenes[i]);
-        let ended = play(spec, w, f, i, &mut run, false);
+        let ended = play(spec, w, f, i, &mut run, false, By::default());
         if ended {
             run.phase = 2;
         }
@@ -499,7 +549,7 @@ pub fn step_now(spec: &Spec, w: &mut World, f: &mut Frame, i: usize) {
 /// Each of a scene's actors has its bodies: an own actor's made at the
 /// start, and again after a level start took them away; a bound actor
 /// with `make` made when none matches.
-fn cast(spec: &Spec, w: &mut World, f: &mut Frame, s: &Scene) {
+fn cast(spec: &Spec, w: &mut World, f: &mut Frame, s: &Scene, by: By) {
     for (ai, a) in s.actors.iter().enumerate() {
         match a {
             Actor::Own { kind, count, lazy } => {
@@ -518,14 +568,15 @@ fn cast(spec: &Spec, w: &mut World, f: &mut Frame, s: &Scene) {
             Actor::Bound {
                 kind, filter, make, ..
             } => {
-                if *make && bodies(w, s, &Who::of(ai)).is_empty() {
+                if *make && bodies(w, s, by, &Who::of(ai)).is_empty() {
                     let id = push(spec, w, f, *kind);
                     if let Some((field, v)) = filter {
-                        let v = value(w, s, v);
+                        let v = value(w, s, by, v);
                         field.write(&mut w.bodies[id], v);
                     }
                 }
             }
+            Actor::Caller | Actor::Other => {}
         }
     }
 }
@@ -542,15 +593,22 @@ fn push(spec: &Spec, w: &mut World, f: &mut Frame, kind: usize) -> usize {
 /// from the first up to its end or its first wait that holds. It keeps no
 /// place: a scene on counters, which keeps one, keeps it as it was.
 pub fn run_now(spec: &Spec, w: &mut World, f: &mut Frame, scene: usize) {
+    run_by(spec, w, f, scene, By::default());
+}
+
+/// [`run_now`] for a transition of body `by.caller`'s machine (feature
+/// `scene.caller_actor`): the scene's `caller` actor is that body and its
+/// `other` actor the body its reach reached.
+pub fn run_by(spec: &Spec, w: &mut World, f: &mut Frame, scene: usize, by: By) {
     let Some(s) = spec.scenes.get(scene) else {
         return;
     };
-    cast(spec, w, f, s);
+    cast(spec, w, f, s, by);
     let mut run = SceneRun {
         phase: 1,
         ..SceneRun::default()
     };
-    if play(spec, w, f, scene, &mut run, true)
+    if play(spec, w, f, scene, &mut run, true, by)
         && let Some(e) = s.then
     {
         crate::systems::emit(spec, w, f, e, None);
@@ -585,6 +643,7 @@ fn play(
     root: usize,
     run: &mut SceneRun,
     once: bool,
+    by: By,
 ) -> bool {
     let limit = 64
         * spec
@@ -607,7 +666,7 @@ fn play(
             }
         };
         if let Some(t) = &step.when
-            && !test(w, s, t)
+            && !test(w, s, by, t)
         {
             run.step += 1;
             run.wait = 0;
@@ -615,7 +674,7 @@ fn play(
         }
         match &step.does {
             Does::Set(set) => {
-                apply(spec, w, s, set);
+                apply(spec, w, s, by, set);
                 run.step += 1;
             }
             Does::Wait(wt) => {
@@ -623,8 +682,8 @@ fn play(
                     (None, None) => true,
                     (n, t) => {
                         n.as_ref()
-                            .is_some_and(|n| i64::from(run.wait) >= value(w, s, n))
-                            || t.as_ref().is_some_and(|t| test(w, s, t))
+                            .is_some_and(|n| i64::from(run.wait) >= value(w, s, by, n))
+                            || t.as_ref().is_some_and(|t| test(w, s, by, t))
                     }
                 };
                 if ended {
@@ -639,7 +698,7 @@ fn play(
                     return false;
                 }
                 for e in &wt.each {
-                    apply(spec, w, s, e);
+                    apply(spec, w, s, by, e);
                 }
                 run.wait = run.wait.saturating_add(1);
                 return false;
@@ -651,7 +710,7 @@ fn play(
                     "scene `{}` jumped {jumps} times in one frame: a loop with no wait",
                     spec.scenes[root].name
                 );
-                if when.as_ref().is_none_or(|t| test(w, s, t)) {
+                if when.as_ref().is_none_or(|t| test(w, s, by, t)) {
                     run.step = *to as u32;
                 } else {
                     run.step += 1;
@@ -668,7 +727,9 @@ fn play(
                 run.step += 1;
             }
             Does::Clear { kind, filter } => {
-                let want = filter.as_ref().map(|(field, v)| (*field, value(w, s, v)));
+                let want = filter
+                    .as_ref()
+                    .map(|(field, v)| (*field, value(w, s, by, v)));
                 for b in w.bodies.iter_mut().filter(|b| b.kind == *kind && b.alive) {
                     if want.is_none_or(|(field, v)| field.read(b) == v) {
                         b.alive = false;
@@ -680,7 +741,7 @@ fn play(
                 let to = match call {
                     Call::Scene(t) => Some(*t),
                     Call::By(v, cases) => {
-                        let v = value(w, s, v);
+                        let v = value(w, s, by, v);
                         cases.iter().find(|c| c.0 == v).map(|c| c.1)
                     }
                 };
@@ -692,7 +753,7 @@ fn play(
                 );
                 match to.filter(|t| *t < spec.scenes.len()) {
                     Some(t) => {
-                        cast(spec, w, f, &spec.scenes[t]);
+                        cast(spec, w, f, &spec.scenes[t], by);
                         run.calls.push((t as u32, run.step + 1));
                         run.step = 0;
                     }
@@ -700,7 +761,7 @@ fn play(
                 }
             }
             Does::Timer(list, scene, delay) => {
-                let d = value(w, s, delay);
+                let d = value(w, s, by, delay);
                 crate::work::schedule(spec, w, *list, *scene, d);
                 run.step += 1;
             }
@@ -709,13 +770,19 @@ fn play(
                 run.step += 1;
             }
             Does::Ask(v) => {
-                let byte = value(w, s, v);
+                let byte = value(w, s, by, v);
                 crate::work::ask(spec, w, byte);
                 run.step += 1;
             }
             Does::Write(v, latches) => {
-                let byte = value(w, s, v);
+                let byte = value(w, s, by, v);
                 crate::work::write(spec, w, latches, byte);
+                run.step += 1;
+            }
+            Does::Spawn(from, sp) => {
+                if let Some(maker) = bodies(w, s, by, from).first() {
+                    crate::objects::spawn(spec, w, f, *maker, sp);
+                }
                 run.step += 1;
             }
         }
@@ -723,7 +790,7 @@ fn play(
 }
 
 /// The live bodies an actor reference means: one, or with `all` every one.
-fn bodies(w: &World, s: &Scene, who: &Who) -> Vec<usize> {
+fn bodies(w: &World, s: &Scene, by: By, who: &Who) -> Vec<usize> {
     let Some(a) = s.actors.get(who.actor) else {
         return Vec::new();
     };
@@ -738,20 +805,34 @@ fn bodies(w: &World, s: &Scene, who: &Who) -> Vec<usize> {
         Actor::Bound {
             kind, filter, nth, ..
         } => {
-            let want = filter.as_ref().map(|(field, v)| (*field, value(w, s, v)));
+            let want = filter
+                .as_ref()
+                .map(|(field, v)| (*field, value(w, s, by, v)));
             let found: Vec<usize> = (0..w.bodies.len())
                 .filter(|i| {
                     let b = &w.bodies[*i];
                     b.kind == *kind && b.alive && want.is_none_or(|(field, v)| field.read(b) == v)
                 })
                 .collect();
-            (found, Some(nth.as_ref().map_or(0, |n| value(w, s, n))))
+            (found, Some(nth.as_ref().map_or(0, |n| value(w, s, by, n))))
+        }
+        Actor::Caller | Actor::Other => {
+            let at = if matches!(a, Actor::Caller) {
+                by.caller
+            } else {
+                by.other
+            };
+            let found = at
+                .filter(|i| w.bodies.get(*i).is_some_and(|b| b.alive))
+                .into_iter()
+                .collect();
+            (found, Some(0))
         }
     };
     if who.all {
         return found;
     }
-    let index = who.index.as_ref().map(|v| value(w, s, v)).or(default);
+    let index = who.index.as_ref().map(|v| value(w, s, by, v)).or(default);
     index
         .and_then(|i| usize::try_from(i).ok())
         .and_then(|i| found.get(i).copied())
@@ -770,18 +851,18 @@ fn combine(op: Op, old: i64, v: i64) -> i64 {
     }
 }
 
-fn apply(spec: &Spec, w: &mut World, s: &Scene, set: &Set) {
-    let v = value(w, s, &set.value);
+fn apply(spec: &Spec, w: &mut World, s: &Scene, by: By, set: &Set) {
+    let v = value(w, s, by, &set.value);
     match &set.to {
         Target::Field(who, field) => {
-            for b in bodies(w, s, who) {
+            for b in bodies(w, s, by, who) {
                 let v = combine(set.op, field.read(&w.bodies[b]), v);
                 field.write(&mut w.bodies[b], v);
             }
         }
         Target::Counter(c) => put_counter(spec, w, *c, set.op, v),
         Target::CounterAt(family, at) => {
-            let c = usize::try_from(value(w, s, at))
+            let c = usize::try_from(value(w, s, by, at))
                 .ok()
                 .and_then(|i| family.get(i));
             if let Some(c) = c {
@@ -821,57 +902,60 @@ pub fn eval(w: &World, v: &Value) -> i64 {
         pcs: Vec::new(),
         enter: Vec::new(),
     };
-    value(w, &bare, v)
+    value(w, &bare, By::default(), v)
 }
 
-fn value(w: &World, s: &Scene, v: &Value) -> i64 {
+fn value(w: &World, s: &Scene, by: By, v: &Value) -> i64 {
     match v {
         Value::Const(n) => *n,
-        Value::Actor(who, field) => bodies(w, s, who)
+        Value::Actor(who, field) => bodies(w, s, by, who)
             .first()
             .map_or(0, |b| field.read(&w.bodies[*b])),
         Value::Counter(c) => w.counters.get(*c).copied().unwrap_or(0),
-        Value::CounterAt(family, at) => usize::try_from(value(w, s, at))
+        Value::CounterAt(family, at) => usize::try_from(value(w, s, by, at))
             .ok()
             .and_then(|i| family.get(i))
             .and_then(|c| w.counters.get(*c))
             .copied()
             .unwrap_or(0),
-        Value::Table(column, row) => usize::try_from(value(w, s, row))
+        Value::Table(column, row) => usize::try_from(value(w, s, by, row))
             .ok()
             .and_then(|r| column.get(r))
             .copied()
             .unwrap_or(0),
         Value::Calc(c) => {
-            let mut n = value(w, s, &c.base);
+            let mut n = value(w, s, by, &c.base);
             if c.signed {
                 n = i64::from(n as u8 as i8);
             }
             if let Some(t) = &c.times {
-                n = n.wrapping_mul(value(w, s, t));
+                n = n.wrapping_mul(value(w, s, by, t));
             }
             if let Some(d) = &c.div {
-                n = n.checked_div(value(w, s, d)).unwrap_or(0);
+                n = n.checked_div(value(w, s, by, d)).unwrap_or(0);
             }
             if let Some(d) = &c.rem {
-                n = n.checked_rem(value(w, s, d)).unwrap_or(0);
+                n = n.checked_rem(value(w, s, by, d)).unwrap_or(0);
             }
             for p in &c.plus {
-                n = n.wrapping_add(value(w, s, p));
+                n = n.wrapping_add(value(w, s, by, p));
             }
             for m in &c.minus {
-                n = n.wrapping_sub(value(w, s, m));
+                n = n.wrapping_sub(value(w, s, by, m));
             }
             if let Some(a) = &c.and {
-                n &= value(w, s, a);
+                n &= value(w, s, by, a);
             }
             n
         }
     }
 }
 
-fn test(w: &World, s: &Scene, t: &Test) -> bool {
-    let (mut a, b) = (value(w, s, &t.on), value(w, s, &t.value));
+fn test(w: &World, s: &Scene, by: By, t: &Test) -> bool {
+    if let Some(any) = &t.bodies {
+        return (count(w, s, by, any) > 0) != any.none;
+    }
+    let (mut a, b) = (value(w, s, by, &t.on), value(w, s, by, &t.value));
     if let Some(m) = t.bits {
         a &= m;
     }
@@ -881,6 +965,51 @@ fn test(w: &World, s: &Scene, t: &Test) -> bool {
         Cmp::Equals => a == b,
         Cmp::NotEquals => a != b,
     }
+}
+
+/// Feature `test.any_body`: how many live bodies of the kind pass every
+/// test, the values read in scene `s`.
+fn count(w: &World, s: &Scene, by: By, any: &Bodies) -> usize {
+    let wants: Vec<(BodyTest, i64)> = any
+        .tests
+        .iter()
+        .map(|t| (t.clone(), value(w, s, by, &t.value)))
+        .collect();
+    w.bodies
+        .iter()
+        .filter(|b| b.kind == any.kind && b.active())
+        .filter(|b| {
+            wants.iter().all(|(t, v)| {
+                let mut a = t.field.read(b);
+                if let Some(m) = t.bits {
+                    a &= m;
+                }
+                match t.cmp {
+                    BodyCmp::AtLeast => a >= *v,
+                    BodyCmp::Below => a < *v,
+                    BodyCmp::Equals => a == *v,
+                    BodyCmp::NotEquals => a != *v,
+                    BodyCmp::Within(d) => (a - *v).abs() < d,
+                }
+            })
+        })
+        .count()
+}
+
+/// Feature `test.any_body`, a counter's `count_of`: how many live bodies
+/// pass every test, whose values read counters and numbers.
+pub fn count_of(w: &World, any: &Bodies) -> i64 {
+    let none = Scene {
+        name: String::new(),
+        when: None,
+        counters: Vec::new(),
+        then: None,
+        actors: Vec::new(),
+        steps: Vec::new(),
+        pcs: Vec::new(),
+        enter: Vec::new(),
+    };
+    count(w, &none, By::default(), any) as i64
 }
 
 /// Where scene `root` is when the original is at the wait whose
@@ -944,7 +1073,7 @@ pub fn entered(spec: &Spec, w: &World, root: usize) -> Option<SceneRun> {
     let e = s
         .enter
         .iter()
-        .find(|e| e.when.iter().all(|t| test(w, s, t)))?;
+        .find(|e| e.when.iter().all(|t| test(w, s, By::default(), t)))?;
     Some(SceneRun {
         phase: 1,
         step: e.step as u32,
@@ -968,7 +1097,7 @@ fn make_hold(spec: &Spec, w: &mut World, s: &Scene) {
             .iter()
             .filter(|t| t.on == Value::Counter(c))
             .collect();
-        if of_c.iter().all(|t| test(w, s, t)) {
+        if of_c.iter().all(|t| test(w, s, By::default(), t)) {
             continue;
         }
         let lo = k.min.unwrap_or(0).max(0);
@@ -976,7 +1105,7 @@ fn make_hold(spec: &Spec, w: &mut World, s: &Scene) {
         w.counters[c] = old;
         for v in lo..=hi {
             w.counters[c] = v;
-            if of_c.iter().all(|t| test(w, s, t)) {
+            if of_c.iter().all(|t| test(w, s, By::default(), t)) {
                 break;
             }
             w.counters[c] = old;
