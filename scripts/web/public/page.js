@@ -299,7 +299,17 @@ resolving.catch(() => {});
 // when a ROM is picked (or one kept plays), or at once for a game that
 // plays from its own files; everything that plays waits for it.
 let installed_ = null;
-const installing = () => (installed_ ??= resolving.then(installGame));
+// However the install is asked for (a ROM picked, a game with its own
+// files, a check), what it found is the page's (`linked`: the share link
+// and the themes left out read it), and an install that fails says so.
+const installing = () =>
+  (installed_ ??= resolving.then(installGame).then(
+    (l) => (linked = l),
+    (err) => {
+      say(`${facts?.title ?? link?.game?.name ?? "The game"} couldn't be installed: ${err.message ?? err}.`, "error");
+      throw err;
+    },
+  ));
 async function installGame(resolved) {
   const x = await install();
   // Which themes play offline (install.js offlineWords): a game of its

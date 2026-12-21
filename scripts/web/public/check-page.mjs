@@ -2361,9 +2361,16 @@ const flip = (b) => {
   return c;
 };
 const source_ = (k) => (u) => new URL(u).pathname.endsWith(`/${k}`);
+// The install asked for on page `pg`, as a ROM picked asks (the page opened
+// with no ROM installs nothing: GitHub issue 188), and waited for.
+const askInstall = async (pg) => {
+  await pg.waitForFunction(() => window.__page !== undefined, null, { timeout: 60000 }).catch(() => {});
+  await pg.evaluate(() => window.__page?.installing?.then(() => {}, () => {})).catch(() => {});
+};
 const refusedInstall = (re, what, { version } = {}) => async (S) => {
   const { p, check } = S;
   await p.goto(`${S.origin}/${LINK}${version ? `@${version}` : ""}`);
+  await askInstall(p);
   await p.waitForFunction(() => document.getElementById("message").dataset.kind === "error", null, { timeout: 60000 }).catch(() => {});
   const said = await p.locator("#message").innerText();
   check(re.test(said), `${what}: the page says so (${said})`);
@@ -2406,6 +2413,7 @@ async function registryLocalChange(S) {
     db.close();
   });
   await p.goto(`${S.origin}/${LINK}`);
+  await askInstall(p);
   await p.waitForFunction(() => document.getElementById("message").dataset.kind === "error", null, { timeout: 30000 }).catch(() => {});
   const said = await p.locator("#message").innerText();
   check(/changed in this browser/.test(said), `a play file changed in this browser is refused (${said})`);
@@ -2517,6 +2525,7 @@ async function registryByAddress(S) {
     if (registryFolder && page.source.url !== ".") await ctx.route((u) => isSourceUrl(S.origin, u), (r) => fromFolder(r));
     await q.goto(`${S.origin}/p?g=${page.game}&r=${local}`);
     await q.waitForFunction(() => window.__page !== undefined, null, { timeout: 60000 }).catch(() => {});
+    await askInstall(q);
     const warned = await q.locator("#message").innerText();
     check(/isn't an https address, so no themes are read from it/.test(warned) && !(await q.locator("#registry-line").isVisible()), `an http registry is refused in words (${warned})`);
     check(!qRequests.some((u) => u.startsWith(local)) && (await installedOf(q)) !== null, "nothing is asked of it, and the game installs from the page's own source");
@@ -2528,6 +2537,7 @@ async function registryByAddress(S) {
     const madeUpKey = "AAAAC3NzaC1lZDI1NTE5AAAAI" + "A".repeat(43);
     await a.page.goto(`${S.origin}/p?g=${page.game}&c=${ART_THEME}&r=${BY_ADDRESS}&rk=${madeUpKey}`);
     await a.page.waitForFunction(() => window.__page !== undefined, null, { timeout: 60000 }).catch(() => {});
+    await askInstall(a.page);
     const keyed = await messageOf(a.page, ["warn", "error"], 30000);
     check(/couldn't be (used|read for themes)/.test(keyed) && /each signature against the root key the link gives/.test(await a.page.locator("#registry-line").innerText()), `with a root key in the link that didn't sign it, its theme is refused (${keyed})`);
     check((await installedOf(a.page)) !== null && (await installedOf(a.page, ART_THEME)) === null, "the game is installed and the theme isn't");
@@ -2538,6 +2548,7 @@ async function registryByAddress(S) {
     const c = await fresh();
     await c.page.goto(`${S.origin}/p?g=${page.game}&c=${ART_THEME}&r=${BY_ADDRESS}`);
     await c.page.waitForFunction(() => window.__page !== undefined, null, { timeout: 60000 }).catch(() => {});
+    await askInstall(c.page);
     const bad = await messageOf(c.page, ["warn", "error"], 30000);
     check(/doesn't match what its maker signed/i.test(bad) && (await installedOf(c.page)) !== null && (await installedOf(c.page, ART_THEME)) === null, `a file changed on that registry refuses its theme, and the game still installs (${bad})`);
     change = null;
