@@ -599,6 +599,44 @@ A counter can follow a game machine in place of changing by events:
 
 A hook, a scene or a picture reads such a counter as any other. It has no `change`.
 
+#### An object table in slot order
+
+Many games keep their moving things in a table of numbered slots and work it slot by slot each frame: the first object in the table moves, tests what it touches and acts before the second does. These keys model that, with no hook. The bodies' fields are those a scene writes: `x`, `y`, a word (`word0` to `word3`) or a byte of one (`word2.b0`).
+
+| Key | Feature | What it does |
+|---|---|---|
+| `slot_order = { field, empty }` on an entity | `bodies.slot_order` | Its bodies are worked by the slot number `field` holds, lowest first, in `entity_states`: their machines, reaches and byte moves. A body whose number is `empty` (default 0) goes after the others. A reach searches the other entity's bodies in its slot order too |
+| `reach = { other, within or ahead, states, same, remove, other_to }` on a transition | `contact.reach` | An entity's machine: taken when a body of `other` is in reach, the first of them by slot. `within = [across, down]` holds when both distances are below these; `ahead = { below, plus }` when `(other x + plus - x) mod 256` is below `below`. `states` keeps the others in those states of their machine, `same = [{ field, bits }]` those whose fields match the body's under the masks. Taking it removes the other (`remove`) or puts its machine in a state (`other_to`), before the actions. A body takes one transition a frame, so a second body in reach is taken the frame after. It goes without `on`; with `after` too it waits that long first |
+| `past = { right, left, row, margin }` on a transition | `transition.past_bound` | An entity's machine: taken once the body is past its bound, right of `right` going right or left of `left` going left. Each is a table's column (`SLOT.COLUMN`), read at the row the body's `row` field holds; `margin` names a field added to the bound. It goes without `on` |
+| `after_from = { field, of, by }` on a transition | `machine.after_from_word` | An entity's machine: the frames are the body's field, read as the transition is tested. With `of` and `by`, the field is that of the body of entity `of` (one with `slot_order`) whose slot number is the body's `by` field |
+| `count_down = FIELD` on a transition | `machine.after_from_word` | An entity's machine: taken only while the field is above 0, and taking it lowers the field by one |
+| `spawn = { entity, slots, field, at }` on a transition | `spawn.first_free_slot` | An entity's machine: taking it makes a body of `entity` in the first slot from 1 to `slots` that no live body of it holds, with the slot in `field`, at the body's place plus `at` (`x` mirrored when it faces left), facing the same way. With every slot held it makes none. A removed body that held the slot gives the new one its words. A scene's `spawn` step does the same from an actor ([scripted scenes](scripted-scenes.md)) |
+| `byte_move = { speed, add, fraction, percent }` on an entity | `move.byte_wrap` | Before its transitions are tested, on a frame the world isn't frozen, the body moves across by an 8.8 speed (256 is a pixel): `speed` is a `counter`, a `field` or a `value`, plus `add`, times `percent` over 100, to the left when it faces left. Its x is a byte that wraps from 255 to 0, the fraction kept in `fraction`. A state's `set` may change it; a profile switch may change `percent` where the model writes it |
+| `count_of = { entity, where, at }` on a counter | `test.any_body` | The counter is the number of live bodies of `entity` that pass every test of `where`, read as the frame starts (`at = "start"`, the default) or ends. Each test names a `field`, `bits` to mask it, and one of `at_least`, `below`, `equals`, `not_equals` and `near` (with `within`: the field less the value, either way, below `within`). It has no `change` |
+
+A transition's `run:SCENE` action runs the scene with the body bound: an actor with `bind = { caller = true }` is the body whose transition it is, and one with `bind = { other = true }` the body its reach reached (feature `scene.caller_actor`, [scripted scenes](scripted-scenes.md)).
+
+```toml
+[entities.bee]
+slot_order = { field = "word0" }
+
+[[entities.bee.machine.states.fly.transition]]
+reach = { other = "flower", within = [8, 8], remove = true }
+to = "full"
+do = ["run:drop"]
+
+[scenes.drop]
+routine = "$C000"
+
+[scenes.drop.actors.bee]
+entity = "bee"
+bind = { caller = true }
+
+[[scenes.drop.steps]]
+pc = "$C000"
+spawn = { entity = "seed", slots = 3, field = "word0", at = [0, -8], from = "bee" }
+```
+
 Feature `cost.frame` is the original's CPU cycles for a frame's work, for a game that steps its random generator in the time the frame's work leaves ([cycles](cycles.md), "The cost model"). Its settings are `base` and `[[cost.terms]]`, under a top-level `[cost]`. A term has `cycles`, `tests` that must all hold, and with `per` (an entity) counts once for each active body of it that passes `per_tests`. A test reads one thing and holds when it is `at_least` and `below` its bounds. It reads a `counter` as the frame started (`at = "start"`, the default) or as it ends (`at = "end"`), or an action `held` this frame or `held_before` it (1 or 0). It may also read an action's bits on controller 1's `pad` as pressed this frame (feature `cost.frame_pad`), or a game machine's `state` as the frame started (`machine:state`, 1 or 0). In `per_tests` it may read a body's `ext` `word`. The `pad` test sees the bits as a controller routine reads them. Neither `keep_direction` nor a turn's controller has changed them yet, and a hook's held actions haven't either. `routine` names the code the term stands for. The simulation sums the terms at the end of the frame, before the `hook_last` hooks, in whole cycles; a hook that runs a routine of the original's adds what its branches cost (`ExtCx::add_cycles`), and a hook reads the sum (`ExtCx::frame_cycles`). Nothing else reads it. Donkey Kong's idle loop steps its random register in the cycles the sum leaves before the next NMI.
 
 ### Timer lists

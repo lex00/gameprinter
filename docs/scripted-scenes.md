@@ -106,6 +106,8 @@ A routine that branches, loops, calls another routine or writes the game's own c
 | `div` and `rem` in a value | `scene.divide` | The whole quotient and the remainder by another value, after `times`. A divisor of 0 gives 0 |
 | `timer = { list, scene, delay }` or `timer = { list, clear = true }` | `timer.list` | A call of the scene put off by `delay` frames in the timer list's first idle entry, or every entry emptied ([model](model.md), "Timer lists") |
 | `sound = { ask }` or `sound = { write, latches }` | `sound.requests` | A request put in the sound queue, sent at the next frame's start, or a byte written straight to each latch on this frame ([model](model.md), "Sound requests") |
+| `spawn = { entity, slots, field, at, from }` | `spawn.first_free_slot` | A body of `entity` is made in the first slot from 1 to `slots` that no live body of it holds, the slot in `field`, at actor `from`'s body plus `at` (`x` mirrored when it faces left). With every slot held it makes none ([the model](model.md), "An object table in slot order") |
+| `when = { any = { entity, where } }` or `{ none = ... }` | `test.any_body` | The test holds when some live body of the entity passes every test of `where` (`any`), or when none does (`none`). Each test names a `field`, `bits`, and one of `at_least`, `below`, `equals`, `not_equals` and `near` with `within`; the values may read an actor's field. It takes no other key of a test |
 | `enter = [{ when, at }, ...]` on the scene | `scene.enter` | Where a start enters a scene that keeps its place, for a game that keeps no resume address. Each way has `when`, tests on counters as `while_counters` takes them, and `at`, a step's label. The first way whose tests all hold puts the scene at that step. A way with no `when` always holds. See "Entering a scene at a start" |
 
 A test also takes `not_equals`, `bits` (the value is masked first) and `index`. A value also takes `word` (an actor's word by number), `index`, and a sum: `signed` reads the byte as signed, then `times`, `div`, `rem`, `plus` or `minus`, then `and`.
@@ -136,6 +138,7 @@ An actor is one body unless it says more (`scene.actors`):
 | `count = N` | The actor is N bodies. A step or a value names one by `index`, and `all = true` writes every one |
 | `lazy = true` | No body is made when the scene starts. A `make` step makes each, and a step with no `index` means the newest |
 | `bind = { where, nth, make }` | The actor is a body the level already has, found on every step and never removed by the scene. `where` keeps the bodies whose field holds a value, `nth` picks one of them, and `make` makes one when none matches |
+| `bind = { caller = true }` or `bind = { other = true }` | In a callable scene (feature `scene.caller_actor`): the body whose transition ran the scene with `run:`, or the body that transition's `reach` reached. Run any other way, the actor has no body and its steps write nothing. It takes no `where`, `nth` or `make` |
 
 A scene with no `while` and no `while_counters` is callable (`scene.call`). Its actors are all bound. A `call` step runs it, a rule's action `run:SCENE` runs it at once on the frame the transition is taken, and a hook runs it with `ExtCx::run_scene`.
 
