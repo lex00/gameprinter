@@ -2,6 +2,22 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.37
+
+A model says an object table's rules, timers, sound requests and input filters, and the code listing counts by clip.
+
+Object tables. An entity's bodies are taken in the order of a slot number in a word (`slot_order`). A transition takes `reach`, a touch between two entities by distances, in slot order, one a frame, and `past`, a body's x passing a bound from a table row. A transition's frames come from a byte of the body's word or of a body related by slot. A body moves by an 8.8 speed with its x a byte (`byte_move`). A step or an action makes a body in the first free numbered slot (`spawn`). A test holds when some or no body of an entity passes tests (`any`, `none`), and a counter follows the count (`count_of`). A scene run by a body's transition binds that body as `caller`. `set_where` writes to every body that passes tests, and an actor's `bind.where` takes the same tests.
+
+Time and order. A timer list holds calls of scenes put off by a delay, counted in named states (`timer`). `frame_order` says the order of scenes and rule machines in a frame. A state mapping runs scenes once a start is loaded (`[[load]]`).
+
+Sound. A step, an action or an event asks a sound board for a request byte. The requests wait in a queue and go to the board's latches as the next frame starts (`sound`).
+
+Input and counters. A stick is filtered to four ways (`four_way`). Input actions come from a counter's bits while tests hold (`from_counter`). A transition is taken on the frame an input is let go (`released`). A counter carries into another at a limit (`carry`). A `set` takes its value from a table, a code byte or a param (`set_from`). A player stands in one of several rows and moves between them (`lanes`), and bobs as it walks (`run.bob`). A mapping field is found by matching a table row's columns.
+
+Tools. `gp code listing` takes a game's name for its ROM, counts each routine by clip over the clip's own frames with `--by-clip`, lists the routine holding an address, and counts a routine entered by a jump. `gp model mechanics` takes `game` and shows the records of a game's own hook crate.
+
+The state. The world's state gained timer lists, the sound queue and the stick's filter, so its version changed. A state saved by an older gp is refused.
+
 ## gp 0.1.36
 
 A clip on turns swaps on the game's frame, and a theme's own lines are records.
