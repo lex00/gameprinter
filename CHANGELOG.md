@@ -2,6 +2,16 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.39
+
+The public page's release check passes again, and the page shows what an install found.
+
+The page. A game played from a ROM installs once a ROM is picked. The install's notices (a link's part left out, a theme not offered, the copy in this browser used) were never shown; the install says them as it ends. An install that fails says so. The share link and the themes left out read what any install found. A page with analytics on loads PostHog's library once the page has loaded and is idle: before a ROM is picked the page fetches 0.6 MB, under the check's 1 MB with everything counted.
+
+The page check. Five sections still waited for an install at page open and ask for it now. The check's scratch copy of the registry has no origin, so `publish-game.sh` takes it.
+
+Refit. A refit from the pose run a theme's source folder keeps is tested end to end on a made-up theme: it fits the pictures the home's whole run fits, byte for byte.
+
 ## gp 0.1.38
 
 A theme's ladder keeps its history, and a refit works from a games checkout alone.

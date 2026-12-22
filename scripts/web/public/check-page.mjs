@@ -1088,16 +1088,11 @@ async function noRomFetch(S) {
   // Time for anything the page would fetch on its own after it knows the game.
   await p.waitForTimeout(3000);
   let bytes = 0;
-  // The limit is on the page and its game. A page whose owner turned
-  // analytics on (build-page.sh with a PostHog key) also loads posthog.js,
-  // 0.8 MB of its own, which is counted apart and said.
-  let analytics = 0;
-  for (const r of got) {
-    const n = (await r.request().sizes().catch(() => null))?.responseBodySize ?? 0;
-    if (new URL(r.url()).pathname === "/posthog.js") analytics += n;
-    else bytes += n;
-  }
-  check(bytes < NO_ROM_BYTES, `before a ROM is picked the page fetched ${(bytes / 1e6).toFixed(2)} MB in ${got.length} requests, under ${NO_ROM_BYTES / (1 << 20)} MB${analytics ? ` (and ${(analytics / 1e6).toFixed(2)} MB of posthog.js, the owner's analytics)` : ""}`);
+  // Everything is counted. A page with analytics on adds posthog.js itself
+  // once it has loaded and is idle (posthog-init.js), never in this check's
+  // automated browser; index.html doesn't name it (the analytics section).
+  for (const r of got) bytes += (await r.request().sizes().catch(() => null))?.responseBodySize ?? 0;
+  check(bytes < NO_ROM_BYTES, `before a ROM is picked the page fetched ${(bytes / 1e6).toFixed(2)} MB in ${got.length} requests, under ${NO_ROM_BYTES / (1 << 20)} MB`);
   const blobs = got.map((r) => r.url()).filter((u) => /\/blobs\/[0-9a-f]{64}$/.test(new URL(u).pathname));
   check(registryStopped || blobs.length === 0, `and no file of ${page.game}'s package (${blobs.length} asked for)`);
   check(registryStopped || (await installedOf(p)) === null, "and nothing is installed");
@@ -1216,7 +1211,8 @@ const ownFilesPage = () => page.rom?.kind === "none";
 // `analytics`) holds neither posthog.js nor posthog-init.js, names neither
 // in index.html, says nothing of PostHog in About, and asks nothing of any
 // PostHog address, nor of any file named for it. A page built with a key
-// names both scripts and says so in About; this check's browser is an
+// names posthog-init.js, which adds posthog.js once the page has loaded
+// and is idle, and says so in About; this check's browser is an
 // automated one (navigator.webdriver), so even then nothing is sent.
 async function analyticsSection(S) {
   const { p, check, errors } = S;
@@ -1236,7 +1232,11 @@ async function analyticsSection(S) {
     check(asked.length === 0, `and it makes no request to PostHog (${asked.map((r) => r.url).join(", ") || "none"})`);
   } else {
     const host = new URL(ph.host ?? "https://us.i.posthog.com").host;
-    check(/<script src="posthog\.js"><\/script>/.test(index) && /<script src="posthog-init\.js"><\/script>/.test(index), "a page built with a PostHog key names posthog.js and posthog-init.js in index.html");
+    check(/<script src="posthog-init\.js"><\/script>/.test(index) && !/src="posthog\.js"/.test(index) && existsSync(join(dist, "posthog.js")), "a page built with a PostHog key names posthog-init.js in index.html and holds posthog.js, which index.html doesn't name: it is added once the page is idle");
+    const init = readFileSync(join(dist, "posthog-init.js"), "utf8");
+    check(/addEventListener\("load"/.test(init) && /lib\.src = "posthog\.js"/.test(init), "and posthog-init.js adds it after the page's load");
+    const early = S.requests.filter((r) => new URL(r.url).pathname === "/posthog.js");
+    check(early.length === 0, `and an automated browser never fetches it (${early.length} requests)`);
     check((await line.count()) === 1 && (await line.isVisible()) && /PostHog/.test(await line.innerText()), "and its About says what is sent to PostHog");
     const asked = S.requests.filter((r) => new URL(r.url).host === host);
     check(asked.length === 0, `and an automated browser asks PostHog's address (${host}) nothing (${asked.map((r) => r.url).join(", ") || "none"})`);

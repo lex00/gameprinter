@@ -376,8 +376,9 @@ sed "s|<title>Game Printer</title>|<title>$title</title>|; s|<h1 id=\"title\" cl
   "$repo/scripts/web/public/index.html" > "$out/index.html"
 cp "$repo/scripts/web/public/page.js" "$repo/scripts/web/public/share.js" "$repo/scripts/web/public/explain.js" "$repo/scripts/web/public/what-is-this.js" "$repo/scripts/web/public/what-is-this.css" "$repo/scripts/web/public/boot.js" "$repo/scripts/web/public/keys.js" "$repo/scripts/web/public/arcade.css" "$repo/scripts/web/public/page.css" "$repo/scripts/web/public/_headers" "$out/"
 # PostHog (public/posthog-init.js), only with a key: its library, pinned in
-# scripts/web/package.json, and the two scripts named last in index.html,
-# with the About box's line saying what is sent. Without one, that line is
+# scripts/web/package.json, and posthog-init.js named last in index.html
+# (it adds posthog.js once the page has loaded and is idle), with the
+# About box's line saying what is sent. Without one, that line is
 # taken out and neither file is in the page.
 if [ -n "$posthog_key" ]; then
   [ -f "$real/scripts/web/node_modules/posthog-js/dist/array.full.no-external.js" ] || npm ci --prefix "$real/scripts/web" --silent --no-audit --no-fund
@@ -393,7 +394,7 @@ if line not in html or html.count("</body>") != 1:
     sys.exit("build-page.sh: index.html has no About line for analytics, or not one </body>")
 if on:
     html = html.replace(line, '<p id="about-analytics">')
-    html = html.replace("</body>", '<script src="posthog.js"></script>\n<script src="posthog-init.js"></script>\n</body>')
+    html = html.replace("</body>", '<script src="posthog-init.js"></script>\n</body>')
 else:
     html = "".join(l for l in html.splitlines(keepends=True) if line not in l)
 open(path, "w").write(html)
