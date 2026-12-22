@@ -50,6 +50,10 @@ The screen is drawn at the game's own resolution (256 by 224 on Donkey Kong), in
 
 The list scrolls to keep the cursor in view. Turning a switch on or off makes the set custom unless it is exactly a mode's. Choosing a mode turns on exactly its switches.
 
+## A value in a range
+
+The settings screen has no value in a range, such as a difficulty from 1 to 5: a line is a switch, on or off, or a mode. What a game can do today is give a number its values as switches of `profiles.toml`, each with the model value it sets (`set`, [the format](formats/profiles.md)), or as modes that turn such switches on; `gp model check` holds them to the model. To try a number while making a game, change it in the model with `model_edit` and play it.
+
 ## Modes
 
 | Mode | What it is |

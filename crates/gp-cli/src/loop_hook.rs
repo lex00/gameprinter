@@ -5,6 +5,8 @@
 //! | Event | What it does |
 //! |---|---|
 //! | `session-start` | Puts the loop's state in the session: gp's and the plugin's versions, why the plugin's MCP server won't start in the session's folder when it won't, whether the runner works the rows, the open yeses, and `gp progress --next` |
+//! | `user-prompt-submit` | Gives the agent the two or three pages, commands, tools or skills that gp search finds for the person's words, or nothing (crate::ask_first) |
+//! | `pre-tool-use` | Refuses the first try to file an issue on gp's own repo, with what there is already for its title (crate::ask_first) |
 //! | `pre-tool-use` | Refuses Edit, Write, MultiEdit and NotebookEdit on a file in a game's folder of a games checkout: a game changes through gp's tools or in a worktree of the games repo, where a commit lands it ([`gp_mcp::server::HOW_A_CHANGE_LANDS`]) |
 //! | `stop` | Refuses the first stop while the person's yes to a paid call or a publish hasn't been used, or such a card raised in the last half hour waits for them; no other card holds a stop |
 //!
@@ -37,6 +39,7 @@ fn guarded(a: &Value) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum HookEvent {
     SessionStart,
+    UserPromptSubmit,
     PreToolUse,
     Stop,
 }
@@ -46,6 +49,7 @@ impl HookEvent {
     pub fn claude_name(self) -> &'static str {
         match self {
             HookEvent::SessionStart => "SessionStart",
+            HookEvent::UserPromptSubmit => "UserPromptSubmit",
             HookEvent::PreToolUse => "PreToolUse",
             HookEvent::Stop => "Stop",
         }
@@ -344,7 +348,11 @@ fn progress_next(home: &Path) -> Option<String> {
     (out.status.success() && !t.is_empty()).then(|| t.join("\n"))
 }
 
-pub(crate) fn run(event: HookEvent, paths: &gp_evidence::Paths) -> Result<Outcome> {
+pub(crate) fn run(
+    event: HookEvent,
+    agent: crate::ask_first::Agent,
+    paths: &gp_evidence::Paths,
+) -> Result<Outcome> {
     let mut raw = String::new();
     if event != HookEvent::SessionStart || !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw)
@@ -355,11 +363,33 @@ pub(crate) fn run(event: HookEvent, paths: &gp_evidence::Paths) -> Result<Outcom
     } else {
         serde_json::from_str(&raw).context("the hook's input isn't JSON")?
     };
-    let f = Facts::gather(paths, input["cwd"].as_str().map(Path::new), event);
+    let worker = std::env::var(gp_mcp::steps::STEP_ENV).is_ok_and(|s| !s.trim().is_empty());
+    let sources = || crate::index_cmd::Sources::here(&paths.home, None);
+    let facts = || Facts::gather(paths, input["cwd"].as_str().map(Path::new), event);
     let answer = match event {
-        HookEvent::SessionStart => Some(session_start(&paths.home, &f)),
-        HookEvent::PreToolUse => pre_tool_use(&input, &f),
-        HookEvent::Stop => stop(&input, &f),
+        HookEvent::SessionStart => {
+            // The prompts of the session search the index as it is.
+            if !worker {
+                let _ = crate::index_cmd::ensure(&sources());
+            }
+            Some(session_start(&paths.home, &facts()))
+        }
+        HookEvent::UserPromptSubmit if worker => None,
+        HookEvent::UserPromptSubmit => {
+            crate::ask_first::on_prompt(&input, &sources(), agent).or_else(|| agent.pass())
+        }
+        HookEvent::PreToolUse => match crate::ask_first::filing(&input).filter(|_| !worker) {
+            Some(title) => crate::ask_first::on_filing(
+                &title,
+                &input,
+                &sources(),
+                agent,
+                &crate::index_cmd::fetch_issues,
+            ),
+            None => pre_tool_use(&input, &facts()),
+        }
+        .or_else(|| agent.pass()),
+        HookEvent::Stop => stop(&input, &facts()),
     };
     // The hook's answer is the whole of stdout, as Claude Code reads it.
     let text = answer.as_ref().map_or_else(String::new, Value::to_string);

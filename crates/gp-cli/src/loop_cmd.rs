@@ -283,16 +283,24 @@ pub enum LoopCmd {
         onto: String,
     },
     /// The gp plugin's hooks for Claude Code (plugin/hooks/hooks.json,
-    /// docs/plugin.md): reads the hook's JSON on stdin and prints its
-    /// answer. session-start puts the loop's state and gp progress --next in
-    /// the session; pre-tool-use refuses a hand edit in a game's folder of
-    /// a games checkout; stop refuses the first stop while a yes waits to be
-    /// used or a card raised in the last half hour waits for the person. A
-    /// worker the runner started (GP_STEP) gets none of them. Reads only.
+    /// docs/plugin.md), and those gp mcp setup writes for another agent:
+    /// reads the hook's JSON on stdin and prints its answer. session-start
+    /// puts the loop's state and gp progress --next in the session;
+    /// user-prompt-submit gives the agent what gp search finds for the
+    /// person's words, or nothing; pre-tool-use refuses a hand edit in a
+    /// game's folder of a games checkout, and the first try to file an issue
+    /// on gp's own repo, with what there is already for its title; stop
+    /// refuses the first stop while a yes waits to be used or a card raised
+    /// in the last half hour waits for the person. A worker the runner
+    /// started (GP_STEP) gets none of them. Writes only the search index and
+    /// the titles it has shown.
     Hook {
         /// The hook's event.
         #[arg(value_enum)]
         event: crate::loop_hook::HookEvent,
+        /// The agent it answers, in that agent's form.
+        #[arg(long, value_enum, default_value = "claude")]
+        agent: crate::ask_first::Agent,
     },
 }
 
@@ -848,7 +856,7 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
             let text = v["says"].as_str().unwrap_or("").to_owned();
             Ok(Outcome::ok(v, text))
         }
-        LoopCmd::Hook { event } => crate::loop_hook::run(*event, paths),
+        LoopCmd::Hook { event, agent } => crate::loop_hook::run(*event, *agent, paths),
         LoopCmd::Steps => {
             let v = steps_json(paths, None);
             let text = steps_text(&v);

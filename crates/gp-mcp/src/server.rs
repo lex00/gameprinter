@@ -81,13 +81,29 @@ macro_rules! picture_ask {
 /// [`picture_ask`] as a constant.
 pub const PICTURE_ASK: &str = picture_ask!();
 
-/// What the server tells a client when it connects.
+/// The rule at the head of the instructions (GitHub issue 344): agents said
+/// gp couldn't do what it does, and filed issues for what it had, without
+/// a search. A test holds its place, before the tools by occasion.
+#[macro_export]
+macro_rules! ask_gp_first {
+    () => {
+        "Before you say gp can't do a thing, and before you build or file one, call search: it answers with the tool and the passage."
+    };
+}
+
+/// [`ask_gp_first`] as a constant.
+pub const ASK_GP_FIRST: &str = ask_gp_first!();
+
+/// What the server tells a client when it connects: the rule to ask gp
+/// first, what gp is, the start, then every tool by the occasion to reach
+/// for it.
 pub const INSTRUCTIONS: &str = concat!(
-    "Game Printer (gp) ports a ROM the person owns and makes their games and themes from templates. gp reads the ROM on their machine the way an emulator does; the model (model.toml) is the game's rules and numbers as text, checked against clips of that ROM. No ROM bytes, art lifted from the ROM or built game go in any repo, commit or release, and the port plays only for someone who has the ROM: porting it is what gp is for, not recreating someone else's game. ",
+    ask_gp_first!(),
+    " Game Printer (gp) makes 2D games: originals with no ROM, template copies and ports of a ROM the person owns, read the way an emulator does. model.toml is a game's rules and numbers, a port's checked against clips of that ROM. No ROM bytes, art lifted from the ROM or built game go in any repo or release; a port plays only for someone who has the ROM, not recreating someone else's game. ",
     agents_start!(),
     " ",
     picture_ask!(),
-    " gp_commands lists every gp command, search finds one, gp_run runs one; a refusal says what to run instead. A copy: registry_search, template_fork, surface_describe, model_edit, contract_edit, validate, run_preview, build_publish, host_your_own, model_refine, model_questions. Art, sound: assets_generate, assets_place, assets_edit, assets_history, assets_export, sound_banks, sound_describe, sound_edit, sound_preview, actor_make, actor_sheet, picture_show, picture_edit, picture_approve, candidate_show, candidate_propose, candidate_review, pose_show, pose_approve. Showing: screen_show, moments, view_now. Code: watch_start, watch_events, watch_watch, watch_hook, watch_detail, watch_explore, watch_point, scene_find, scene_check. Only a paid call and a publish ask the person first, with the cost or public address: wait with next (wait_s) and call again with the ask_id. Ask the person only what they judge by watching, with the clip that shows it. ",
+    " Commands: gp_commands, gp_run. New original: gp_run game new with empty; registry_search, template_fork. Read a game: surface_describe. Tune a number: model_edit, contract_edit, run_preview, validate, model_refine, model_questions. See a frame: screen_show, moments, view_now. Pictures: actor_make, assets_generate, assets_place, assets_edit, assets_history, assets_export, picture_edit. Review them: actor_sheet, picture_show, pose_show, candidate_show, candidate_propose, candidate_review, picture_approve, pose_approve. Sound: sound_describe, sound_banks, sound_edit, sound_preview. Read a ROM's code: watch_start, watch_events, watch_watch, watch_hook, watch_detail, watch_explore, watch_point, scene_find, scene_check. Share: build_publish, host_your_own. Only a paid call and a publish ask first: wait with next (wait_s), then repeat with ask_id. Ask the person only what they judge by watching, with its clip. ",
     how_a_change_lands!(),
     " Prompts: port, porter; skills element-extraction, level-design, theme-generation, character-poses (gp://skills/NAME)."
 );
@@ -608,6 +624,34 @@ mod form_tests {
             assert!(START.contains(step), "the start lacks {step:?}");
         }
         assert!(INSTRUCTIONS.contains(START));
+    }
+
+    /// GitHub issue 344: the rule to ask gp first is the first thing the
+    /// instructions say, and originals and tuning are named among the
+    /// occasions, each with the tool to reach for.
+    #[test]
+    fn the_instructions_begin_with_asking_gp_and_name_originals_and_tuning() {
+        assert!(INSTRUCTIONS.starts_with(ASK_GP_FIRST), "{INSTRUCTIONS}");
+        for w in ["can't do", "build or file", "call search"] {
+            assert!(ASK_GP_FIRST.contains(w), "{ASK_GP_FIRST}");
+        }
+        for (occasion, tool) in [
+            ("New original: ", "gp_run"),
+            ("Tune a number: ", "model_edit"),
+            ("See a frame: ", "screen_show"),
+            ("Pictures: ", "actor_make"),
+            ("Read a ROM's code: ", "watch_start"),
+        ] {
+            assert!(
+                INSTRUCTIONS.contains(&format!("{occasion}{tool}")),
+                "{occasion}{tool}"
+            );
+        }
+        // What next says of the ways in names them too.
+        let ways = crate::next::ways_in().to_string();
+        for w in ["original", "Tune", "search", "game new"] {
+            assert!(ways.contains(w), "{ways}");
+        }
     }
 
     /// GitHub issue 253: the instructions say where an ask about a

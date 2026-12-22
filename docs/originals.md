@@ -4,6 +4,10 @@ Brought from game-printer's docs/originals.md with the three originals, Badge In
 
 A game made here is a template written directly as a model, with no old game behind it. The recipe and some of the code call these the originals (`just originals`, `source.how = "authored"`), and this page does too; elsewhere in the docs "the original" is only the old game being ported. Each plays in the interpreter like any model; the `.nes` data image `gp template build` writes is an internal file the lift reads, and nothing plays it. Its levels and tilesets, tables and palettes are written by hand as data. Its tiles are generated stubs, and its runs are recorded on the model itself. This page covers the first three originals and the tooling they exercise: authored assets and model baselines recorded by search, reachability and composed mechanics with "inspired by" provenance, and the mechanic index that `registry_search` searches. It is the first and second bullets of Milestone 5 in [the roadmap](../ROADMAP.md). The templates are content for the tooling: they give the model and interpreter, composition and reachability, and the templates, stubs and MCP tools something new to run on that isn't Moss Hop or a commercial game.
 
+## Start one
+
+A game with no ROM starts from nothing with `gp game new NAME --empty` (through `gp_run`), or from a template with `template_fork`. `--empty` writes the smallest game that builds and plays: one stage of floor, a player that walks and jumps, a goal and its own plain pictures. Then `next` with `copy` set to its name gives each next step, `model_edit` changes its rules and numbers, and `run_preview` plays them ([a new game from nothing](mcp.md#a-new-game-from-nothing)).
+
 ## Run it
 
 ```sh

@@ -63,7 +63,9 @@ No depth is typed on a version 2 actor. Things are drawn back to front by their 
 
 So one piece can hide an actor before it and stand behind an actor past it.
 
-## A transform
+## A transform: turn, scale or flip a sprite
+
+A transform turns (rotates), scales, flips or shears a sprite: the draw of any pose or room's piece. `gp theme build` writes it into art.txt and both painters, the page's and the tools', draw it. It is fixed for the pose; nothing yet makes one for each frame from where a thing is.
 
 A pose and a piece may carry `transform = [a, b, c, d, e, f]`, a 2x3 matrix about the middle of the draw's box. The first four numbers are in 1024ths and the last two in sixteenths of a game pixel. Left out, it is the identity, `[1024, 0, 0, 1024, 0, 0]`, and a record with none reads as it did.
 

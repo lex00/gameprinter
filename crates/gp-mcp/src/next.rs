@@ -48,6 +48,24 @@ pub struct NextArgs {
     pub wait_s: u64,
 }
 
+/// The ways in that are no port's (GitHub issue 344): what `next` says
+/// beside its step for an original, a number to tune and a question about
+/// gp, each with the call to make.
+pub fn ways_in() -> Value {
+    let run = |args: Value| json!({"tool": "gp_run", "arguments": args});
+    json!([
+        {"for": "Start an original, a game with no ROM",
+         "call": run(json!({"command": "game new", "args": {"game": "NAME", "empty": true}})),
+         "then": "next with copy NAME gives its next step; registry_search and template_fork start from a template instead"},
+        {"for": "Tune a number of a game or a copy: how high a jump is, how fast a body walks",
+         "call": {"tool": "surface_describe", "arguments": {"copy": "NAME"}},
+         "then": "model_edit sets the number, run_preview plays it, validate says what it changed"},
+        {"for": "Whether gp has a thing and how to reach it",
+         "call": {"tool": "search", "arguments": {"query": "WORDS"}},
+         "then": "read its passage and use the tool or command it gives"},
+    ])
+}
+
 /// A game's folder name: letters, digits, `-` and `_`.
 fn game_ok(g: &str) -> bool {
     !g.is_empty()
@@ -137,6 +155,7 @@ pub fn next(config: &Config, a: NextArgs) -> Result<Reply, String> {
     };
     v["changed"] = json!(changed);
     v["waited_s"] = json!(started.elapsed().as_secs());
+    v["ways_in"] = ways_in();
     Ok(Reply::ok(v))
 }
 
@@ -233,6 +252,8 @@ mod tests {
         assert!(!r.is_error);
         assert_eq!(r.json["next"]["who"], "person");
         assert_eq!(r.json["changed"], false);
+        // And the ways in that are no port's.
+        assert_eq!(r.json["ways_in"], ways_in());
         let args = std::fs::read_to_string(d.path().join("args")).unwrap();
         assert_eq!(args.trim(), "--json progress --next --template rooftop");
         assert!(

@@ -10,6 +10,7 @@ mod agent_integrate;
 mod approved;
 mod arcade_rec;
 mod arcade_stage0;
+mod ask_first;
 mod assets;
 mod assets_find;
 mod assets_open;

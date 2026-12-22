@@ -5,6 +5,10 @@
 //! agent"), and `gp loop health` says whether this session's agent has gp
 //! ([`session_line`], GitHub issue 186).
 //!
+//! `--write` also gives the agent the hooks that put gp's search in front
+//! of it ([`hooks_of`], GitHub issue 344), as far as each takes them;
+//! Claude Code's come with the gp plugin.
+//!
 //! Claude Code keeps an account's settings in `$CLAUDE_CONFIG_DIR` when it
 //! is set (one folder an account), else in `~/.claude` and `~/.claude.json`
 //! ([`Account`]). A server in the checkout's `.mcp.json`, or one added for
@@ -122,7 +126,8 @@ pub struct SetupArgs {
     #[arg(long, value_enum)]
     harness: Option<Harness>,
     /// Write the connection into the agent's config (for Claude Code, run
-    /// `claude mcp add`) after printing what it writes. Needs --harness.
+    /// `claude mcp add`), and the hooks that run gp search for it where it
+    /// takes them, after printing what it writes. Needs --harness.
     #[arg(long, requires = "harness")]
     write: bool,
 }
@@ -411,6 +416,149 @@ fn write_json(h: Harness, p: &Path, gp: &str) -> Result<String> {
     Ok(format!("added {key}.gp to {}", p.display()))
 }
 
+/// The hooks `h` takes (crate::ask_first): the file they go in and each as
+/// its event and entry; None for Claude Code, whose plugin carries them.
+/// Cursor's and VS Code's hooks on a prompt add nothing to what the agent
+/// reads, so those two get the one before an issue is filed alone.
+fn hooks_of(h: Harness, user: &Path, gp: &str) -> Option<(PathBuf, Vec<(&'static str, Value)>)> {
+    let gp = if gp.contains(' ') {
+        format!("\"{gp}\"")
+    } else {
+        gp.to_owned()
+    };
+    let run = |event: &str| format!("{gp} loop hook {event} --agent {}", h.key());
+    let (prompt, call) = (run("user-prompt-submit"), run("pre-tool-use"));
+    // Codex counts a timeout in seconds, Gemini CLI in milliseconds.
+    let hook = |command: &str, timeout: u64| json!({"type": "command", "command": command, "timeout": timeout});
+    match h {
+        Harness::Claude => None,
+        Harness::Codex => Some((
+            user.join(".codex").join("hooks.json"),
+            vec![
+                ("UserPromptSubmit", json!({"hooks": [hook(&prompt, 20)]})),
+                (
+                    "PreToolUse",
+                    json!({"matcher": "^Bash$", "hooks": [hook(&call, 60)]}),
+                ),
+            ],
+        )),
+        Harness::Gemini => Some((
+            user.join(".gemini").join("settings.json"),
+            vec![
+                ("BeforeAgent", json!({"hooks": [hook(&prompt, 20_000)]})),
+                (
+                    "BeforeTool",
+                    json!({"matcher": "run_shell_command", "hooks": [hook(&call, 60_000)]}),
+                ),
+            ],
+        )),
+        Harness::Cursor => Some((
+            user.join(".cursor").join("hooks.json"),
+            vec![(
+                "beforeShellExecution",
+                json!({"command": call, "timeout": 60, "matcher": "gh .*issue"}),
+            )],
+        )),
+        Harness::Vscode => Some((
+            user.join(".copilot").join("hooks").join("gp.json"),
+            vec![(
+                "PreToolUse",
+                json!({"type": "command", "command": call, "timeoutSec": 60}),
+            )],
+        )),
+    }
+}
+
+/// Whether `h` has gp's hooks: its hooks file runs `gp loop hook`.
+fn has_hooks(file: &Path) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|t| t.contains("loop hook "))
+}
+
+/// Adds gp's hooks to `file`, keeping what it has.
+fn write_hooks(h: Harness, file: &Path, hooks: &[(&str, Value)]) -> Result<String> {
+    let mut v = json!({});
+    if file.is_file() {
+        let Ok(read) = serde_json::from_str::<Value>(&std::fs::read_to_string(file)?) else {
+            bail!("{} isn't JSON", file.display());
+        };
+        v = read;
+    }
+    let Some(top) = v.as_object_mut() else {
+        bail!("{} isn't a JSON object", file.display());
+    };
+    if matches!(h, Harness::Cursor | Harness::Vscode) {
+        top.entry("version").or_insert(json!(1));
+    }
+    let events = top.entry("hooks").or_insert_with(|| json!({}));
+    let Some(events) = events.as_object_mut() else {
+        bail!("{}'s hooks isn't an object", file.display());
+    };
+    for (event, entry) in hooks {
+        let list = events.entry(*event).or_insert_with(|| json!([]));
+        let Some(list) = list.as_array_mut() else {
+            bail!("{}'s hooks.{event} isn't a list", file.display());
+        };
+        list.push(entry.clone());
+    }
+    if let Some(d) = file.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(file, serde_json::to_string_pretty(&v)? + "\n")
+        .with_context(|| file.display().to_string())?;
+    let names: Vec<&str> = hooks.iter().map(|(e, _)| *e).collect();
+    Ok(format!(
+        "added gp's hooks ({}) to {}",
+        names.join(", "),
+        file.display()
+    ))
+}
+
+/// What `h`'s hooks do, in a line, and what it must do to take them.
+fn hooks_words(h: Harness) -> &'static str {
+    match h {
+        Harness::Claude => {
+            "the gp plugin carries them: a server added by claude mcp add alone has the instructions only"
+        }
+        Harness::Codex => {
+            "gp search on each prompt, and before an issue is filed on gp's repo; Codex runs them once you trust them in /hooks"
+        }
+        Harness::Gemini => "gp search on each prompt, and before an issue is filed on gp's repo",
+        Harness::Cursor | Harness::Vscode => {
+            "gp search before an issue is filed on gp's repo; its hook on a prompt can't add words, so the instructions alone say to search first"
+        }
+    }
+}
+
+/// The setup's lines on `h`'s hooks, written with `write`; and what it
+/// wrote.
+fn setup_hooks(
+    h: Harness,
+    user: &Path,
+    gp: &str,
+    write: bool,
+    text: &mut String,
+) -> Result<(bool, Option<String>)> {
+    let _ = writeln!(text, "  hooks: {}", hooks_words(h));
+    let Some((file, hooks)) = hooks_of(h, user, gp) else {
+        return Ok((false, None));
+    };
+    if has_hooks(&file) {
+        let _ = writeln!(text, "  they are in {} already", file.display());
+        return Ok((true, None));
+    }
+    if !write {
+        let _ = writeln!(text, "  --write adds them to {}", file.display());
+        return Ok((false, None));
+    }
+    let _ = writeln!(text, "  writes into {}:", file.display());
+    for (event, entry) in &hooks {
+        let _ = writeln!(text, "    hooks.{event}: {entry}");
+    }
+    let w = write_hooks(h, &file, &hooks)?;
+    let _ = writeln!(text, "  {w}");
+    Ok((true, Some(w)))
+}
+
 /// Writes `h`'s connection under `user`, returning what changed.
 fn write(h: Harness, user: &Path, claude: &Account, gp: &str) -> Result<String> {
     let p = h.config(user, claude);
@@ -470,10 +618,11 @@ fn setup_in(
             let _ = writeln!(text, "  {w}; a new {again} session has the gp tools");
             wrote = Some(w);
         }
+        let (hooked, wrote_hooks) = setup_hooks(h, user, gp, args.write, &mut text)?;
         list.push(json!({
             "harness": h.key(), "here": f.here, "connected": f.connected, "found": f.found,
             "line": line(h, gp), "writes": snippet(h, gp), "config": h.config(user, claude),
-            "wrote": wrote,
+            "wrote": wrote, "hooks": hooked, "wrote_hooks": wrote_hooks,
         }));
     }
     if !args.write && picked.iter().any(|f| !f.connected) {
@@ -607,6 +756,62 @@ mod tests {
         let elsewhere = tempfile::tempdir().unwrap();
         let f = &harnesses_in(elsewhere.path(), &acct(elsewhere.path()), &code_on_path)[4];
         assert!(f.here && f.found.contains("code on PATH"), "{}", f.found);
+    }
+
+    /// GitHub issue 344: each agent gets the hooks it takes, once, with the
+    /// rest of its file kept, and each runs a gp command there is.
+    #[test]
+    fn setup_gives_each_agent_the_hooks_it_takes() {
+        let t = tempfile::tempdir().unwrap();
+        let user = t.path();
+        let none = |_: &str| false;
+        std::fs::create_dir_all(user.join(".cursor")).unwrap();
+        let had = r#"{"version": 1, "hooks": {"beforeShellExecution": [{"command": "x"}]}}"#;
+        std::fs::write(user.join(".cursor/hooks.json"), had).unwrap();
+        for (h, file, events) in [
+            (
+                Harness::Codex,
+                ".codex/hooks.json",
+                &["UserPromptSubmit", "PreToolUse"][..],
+            ),
+            (
+                Harness::Gemini,
+                ".gemini/settings.json",
+                &["BeforeAgent", "BeforeTool"],
+            ),
+            (
+                Harness::Cursor,
+                ".cursor/hooks.json",
+                &["beforeShellExecution"],
+            ),
+            (Harness::Vscode, ".copilot/hooks/gp.json", &["PreToolUse"]),
+        ] {
+            let go = || setup_in(&args(Some(h), true), (user, &acct(user)), "/bin/gp", &none);
+            let o = go().unwrap();
+            assert_eq!(o.json["harnesses"][0]["hooks"], true);
+            let wrote = std::fs::read_to_string(user.join(file)).unwrap();
+            let v: Value = serde_json::from_str(&wrote).unwrap();
+            assert_eq!(v["hooks"].as_object().unwrap().len(), events.len());
+            for e in events {
+                let last = v["hooks"][*e].as_array().unwrap().last().unwrap();
+                let run = last["command"]
+                    .as_str()
+                    .or(last["hooks"][0]["command"].as_str());
+                let run: Vec<&str> = run.unwrap().split(' ').collect();
+                assert_eq!(run[0], "/bin/gp");
+                assert_eq!(run[5], h.key());
+                if let Err(e) = crate::steps::parse(&run) {
+                    panic!("{run:?}: {e}");
+                }
+            }
+            // Again: they are there, and nothing is written twice.
+            assert!(go().unwrap().json["harnesses"][0]["wrote_hooks"].is_null());
+            assert_eq!(std::fs::read_to_string(user.join(file)).unwrap(), wrote);
+        }
+        let cursor = read_json(&user.join(".cursor/hooks.json"));
+        assert_eq!(cursor["hooks"]["beforeShellExecution"][0]["command"], "x");
+        let gemini = read_json(&user.join(".gemini/settings.json"));
+        assert!(gemini["mcpServers"]["gp"].is_object());
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! Two searches. The tool `search` (GitHub issue 216): one query over gp's
 //! docs, guides, skills, commands, quest-log rows, cached GitHub issues and
 //! picture records, through `gp search` and its derived index
-//! (crates/gp-cli/src/index_cmd.rs), answering with record ids and paths,
-//! never the text ([`find`]).
+//! (crates/gp-cli/src/index_cmd.rs), answering in one call (GitHub issue
+//! 344): each hit's passage and the tool or command with when it is used
+//! ([`find`]).
 //!
 //! Input search: find button holds that reach a goal in the copy's own
 //! model, so a variant can get a baseline that wins (docs/host.md,
@@ -35,17 +36,17 @@ pub struct FindArgs {
     /// What to look for: words (a task, a problem, a command's purpose),
     /// or a query: "exact words", title:pose, +must -not.
     pub query: String,
-    /// Only these kinds: doc, guide, skill, command, row, issue, picture,
-    /// verdict. Left out, every kind.
+    /// Only these kinds: doc, guide, skill, command, tool, row, issue,
+    /// picture, verdict. Left out, every kind, what gp has first.
     #[serde(default)]
     pub kinds: Vec<String>,
-    /// The most hits (default 10, at most 100).
+    /// The most hits (default 5, at most 100).
     #[serde(default)]
     pub limit: Option<usize>,
 }
 
 /// The tool `search`'s description.
-pub const FIND_DESCRIPTION: &str = "One search over gp's docs (each section), guides, skills, every command's help, the quest logs' rows, gameprinter's GitHub issues (as last cached by gp index rebuild --issues) and the theme records (picture prompts, verdicts' words and refusal reasons). Use it to find the command, the doc section or the row or issue already about a task before doing it. Gives hits (id, kind, path, title, score), best first: read the path for the text; a command's id is its words for gp_commands and gp_run. Its index is derived from the files (gp index rebuild): a stale one is built again first, which can take a few seconds.";
+pub const FIND_DESCRIPTION: &str = "Whether gp has a thing and how to reach it, in one call. Ask it before you say gp can't do something, and before you build or file one: words such as turn a sprite, or a game with no ROM. One search over gp's docs (each section), guides, skills, every command's help, these tools, the quest logs' rows, gameprinter's GitHub issues (as last cached by gp index rebuild --issues) and the theme records. Each hit, best first, gives id, kind, path, title, score, the passage that says it, covers (how much of what you asked its title and passage hold, 0 to 1: a low one is about something else) and use: the command, tool or skill with when it is used, a command as the page writes it in written. A command's words go to gp_commands and gp_run. Read the path only for more. Its index is derived from the files: a stale one is built again first, which can take a few seconds.";
 
 /// The tool `search`: `gp search` over the derived index.
 pub fn find(config: &Config, a: FindArgs) -> Result<crate::Reply, String> {
@@ -58,7 +59,7 @@ pub fn find(config: &Config, a: FindArgs) -> Result<crate::Reply, String> {
         args.push(k.clone());
     }
     args.push("--limit".into());
-    args.push(a.limit.unwrap_or(10).clamp(1, 100).to_string());
+    args.push(a.limit.unwrap_or(5).clamp(1, 100).to_string());
     args.push("--".into());
     args.push(a.query.clone());
     let os: Vec<&std::ffi::OsStr> = args.iter().map(|s| s.as_ref()).collect();

@@ -12,17 +12,24 @@
 //! | guide | each section of docs/guides/*.md, when there are guides |
 //! | skill | each section of skills/*/SKILL.md, else the skills this gp carries |
 //! | command | each gp command's help, from gp's own clap tree |
+//! | tool | each named tool of gp's MCP server, its description and its arguments |
 //! | row | each row of every quest log and its archive (`$GP_HOME/mechanics/*/`) |
 //! | issue | gameprinter's GitHub issues, from the cache `gp index rebuild --issues` fills with `gh` |
 //! | picture | each picture record's prompts (a pose's or element's TOML) in the games checkout's theme sources and the home's theme runs |
 //! | verdict | each verdict line with its words or reason (`verdicts.jsonl`), and a candidate's refusal reason |
 //!
-//! A search returns record ids and paths, never the text. Only
+//! A search answers (GitHub issue 344): each hit is a record's id and path,
+//! the short passage of it that holds the words, and how to reach what it
+//! says ([`reach`]): the commands and tools it names with when each is
+//! used, or how to read the record. With no kind asked for, the pages on
+//! what gp does and has come before the records of work done ([`weigh`]).
+//! The hooks that run the search for an agent are in crate::ask_first. Only
 //! [`gp_search::rebuild`] writes the index: `gp index rebuild`, and `gp
 //! search` when the index is missing or stale. Filing a row (`gp mechanic
 //! propose`) reads the index as it is for a likely duplicate
 //! ([`likely_duplicates`]) and rebuilds nothing.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -58,8 +65,8 @@ pub struct SearchArgs {
     /// `+must -not`).
     #[arg(required = true, num_args = 1..)]
     pub words: Vec<String>,
-    /// Only records of this kind: doc, guide, skill, command, row, issue,
-    /// picture or verdict. Give it again for more.
+    /// Only records of this kind: doc, guide, skill, command, tool, row,
+    /// issue, picture or verdict. Give it again for more.
     #[arg(long = "kind", value_name = "KIND")]
     pub kinds: Vec<String>,
     /// The most hits.
@@ -90,8 +97,23 @@ pub enum IndexCmd {
 }
 
 const KINDS: &[&str] = &[
-    "doc", "guide", "skill", "command", "row", "issue", "picture", "verdict",
+    "doc", "guide", "skill", "command", "tool", "row", "issue", "picture", "verdict",
 ];
+
+/// The kinds that say what gp does and has, not what was done or asked.
+pub(crate) const HAS: &[&str] = &["doc", "guide", "skill", "command", "tool"];
+
+/// What a hit counts for beside another when no kind is asked for: a
+/// research report is not how gp works, and a row, an issue or a picture
+/// record that shares the words comes after what gp has for them.
+pub(crate) fn weigh(kind: &str, id: &str) -> f32 {
+    match kind {
+        "doc" if id.starts_with("doc:docs/research/") => 0.4,
+        "doc" | "guide" | "skill" | "command" | "tool" => 1.0,
+        "issue" => 0.6,
+        _ => 0.4,
+    }
+}
 
 /// Where the index reads from.
 pub(crate) struct Sources {
@@ -129,10 +151,120 @@ fn slug(s: &str) -> String {
     out.trim_end_matches('-').to_owned()
 }
 
-/// A Markdown file's sections: its title and each `## ` or `### `
-/// heading's words,
-/// as entries of `kind` at `rel`.
+/// The first sentence of `s`, on one line, cut at about 200 characters.
+fn first_sentence(s: &str) -> String {
+    let line = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let end = line.find(". ").map_or(line.len(), |i| i + 1);
+    let first = &line[..end];
+    if first.chars().count() <= 200 {
+        return first.to_owned();
+    }
+    let t: String = first.chars().take(200).collect();
+    format!("{}...", t.rsplit_once(' ').map_or(t.as_str(), |(a, _)| a))
+}
+
+/// The commands and named tools `text` names, by their ids in the index
+/// and in its order: `` `gp WORDS` `` or a line of a fence that starts
+/// with one, the longest words that are a command's, and a tool's name in
+/// backticks or with a `_` in it. A command written with arguments keeps
+/// them after a tab ([`Entry::uses`]).
+fn names_in(text: &str, commands: &BTreeSet<String>, tools: &BTreeSet<&str>) -> Vec<String> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut add = |id: String, written: &str| {
+        if !out.iter().any(|(i, _)| *i == id) {
+            out.push((id, written.to_owned()));
+        }
+    };
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let mut from = 0;
+    while let Some(len) = text[from..].find(|c: char| !word(c)).or_else(|| {
+        let rest = text.len() - from;
+        (rest > 0).then_some(rest)
+    }) {
+        let w = &text[from..from + len];
+        let before = text[..from].chars().next_back();
+        let after = text[from + len..].chars().next();
+        let quoted = before == Some('`');
+        if w == "gp" && (quoted || before.is_none_or(|c| c == '\n')) {
+            let phrase = text[from + len..]
+                .split(['`', '\n'])
+                .next()
+                .unwrap_or_default();
+            let words: Vec<&str> = phrase
+                .split_whitespace()
+                .take_while(|w| w.chars().all(word))
+                .take(4)
+                .collect();
+            let known = (1..=words.len())
+                .rev()
+                .map(|n| words[..n].join(" "))
+                .find(|p| commands.contains(p));
+            if let Some(p) = known {
+                let args = phrase.split(" #").next().unwrap_or_default().trim();
+                let written = if args.contains(' ') && args != p && args.len() <= 80 {
+                    format!("gp {args}")
+                } else {
+                    String::new()
+                };
+                add(format!("command:{p}"), &written);
+            }
+        } else if tools.contains(w)
+            && !matches!(w, "gp_run" | "gp_commands")
+            && (w.contains('_') || quoted && after == Some('`'))
+        {
+            add(format!("tool:{w}"), "");
+        }
+        from += len;
+        from += text[from..].chars().next().map_or(0, char::len_utf8);
+    }
+    let join = |(id, written): (String, String)| {
+        if written.is_empty() {
+            id
+        } else {
+            format!("{id}\t{written}")
+        }
+    };
+    out.into_iter().map(join).collect()
+}
+
+/// Gives each section of a page the commands and tools it names.
+fn name_uses(entries: &mut [Entry]) {
+    let commands: BTreeSet<String> = entries
+        .iter()
+        .filter_map(|e| e.id.strip_prefix("command:").map(str::to_owned))
+        .collect();
+    let list = gp_mcp::tools::list();
+    let tools: BTreeSet<&str> = list.iter().map(|t| t.name).collect();
+    for e in entries {
+        if matches!(e.kind.as_str(), "doc" | "guide" | "skill") {
+            e.uses = names_in(&e.text, &commands, &tools);
+        }
+    }
+}
+
+/// `text` with each name of a test in backticks (five words or more joined
+/// by `_`) as `...`: a sentence run together, whose words would be found
+/// where the page says nothing of them.
+fn without_test_names(text: &str) -> String {
+    let long = |w: &str| w.matches('_').count() >= 4 && !w.contains(char::is_whitespace);
+    text.split('\n')
+        .map(|l| {
+            let parts: Vec<&str> = l
+                .split('`')
+                .enumerate()
+                .map(|(i, w)| if i % 2 == 1 && long(w) { "..." } else { w })
+                .collect();
+            parts.join("`")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A Markdown file's sections: its title and each `## `, `### ` or
+/// `#### ` heading's words, as entries of `kind` at `rel`. A skill's hold
+/// when it is used, its front matter's description.
 fn md_sections(kind: &str, rel: &str, text: &str, out: &mut Vec<Entry>) {
+    let text = &without_test_names(text);
     let mut title = rel.to_owned();
     let mut sections: Vec<(String, String)> = vec![(String::new(), String::new())];
     let mut fence = false;
@@ -152,6 +284,7 @@ fn md_sections(kind: &str, rel: &str, text: &str, out: &mut Vec<Entry>) {
             && let Some(h) = line
                 .strip_prefix("## ")
                 .or_else(|| line.strip_prefix("### "))
+                .or_else(|| line.strip_prefix("#### "))
         {
             sections.push((h.trim().to_owned(), String::new()));
             continue;
@@ -161,7 +294,14 @@ fn md_sections(kind: &str, rel: &str, text: &str, out: &mut Vec<Entry>) {
             s.1.push('\n');
         }
     }
-    let mut used = std::collections::BTreeSet::new();
+    let when = text
+        .lines()
+        .take(12)
+        .find_map(|l| l.strip_prefix("description: "))
+        .filter(|_| kind == "skill")
+        .map(first_sentence)
+        .unwrap_or_default();
+    let mut used = BTreeSet::new();
     for (heading, body) in sections {
         if heading.is_empty() && body.trim().is_empty() {
             continue;
@@ -187,6 +327,8 @@ fn md_sections(kind: &str, rel: &str, text: &str, out: &mut Vec<Entry>) {
                 format!("{title}: {heading}")
             },
             text: body,
+            when: when.clone(),
+            uses: Vec::new(),
         });
     }
 }
@@ -255,6 +397,7 @@ fn commands(out: &mut Vec<Entry>) {
     for c in tree["commands"].as_array().into_iter().flatten() {
         let path = c["path"].as_str().unwrap_or_default();
         let mut text = c["help"].as_str().unwrap_or_default().to_owned();
+        let when = first_sentence(&text);
         for a in c["args"].as_array().into_iter().flatten() {
             for k in ["name", "long", "help"] {
                 if let Some(s) = a[k].as_str() {
@@ -269,6 +412,37 @@ fn commands(out: &mut Vec<Entry>) {
             path: String::new(),
             title: format!("gp {path}"),
             text,
+            when,
+            uses: Vec::new(),
+        });
+    }
+}
+
+/// Each named tool of gp's MCP server: its description, then what its
+/// arguments are for.
+fn tools(out: &mut Vec<Entry>) {
+    fn about(v: &Value, out: &mut String) {
+        let Some(p) = v["properties"].as_object() else {
+            return;
+        };
+        for (name, a) in p {
+            out.push_str(&format!(
+                "\n{name}: {}",
+                a["description"].as_str().unwrap_or_default()
+            ));
+        }
+    }
+    for t in gp_mcp::tools::list() {
+        let mut text = t.description.to_owned();
+        about(&t.input_schema, &mut text);
+        out.push(Entry {
+            id: format!("tool:{}", t.name),
+            kind: "tool".into(),
+            path: String::new(),
+            title: format!("{}: {}", t.name, t.title),
+            text,
+            when: first_sentence(t.description),
+            uses: Vec::new(),
         });
     }
 }
@@ -322,6 +496,7 @@ fn rows(home: &Path, out: &mut Vec<Entry>) {
                     path: f.display().to_string(),
                     title: format!("{game} row {name} ({status})"),
                     text,
+                    ..Entry::default()
                 });
             }
         }
@@ -354,6 +529,7 @@ fn issues(home: &Path, out: &mut Vec<Entry>) {
                 i["state"].as_str().unwrap_or("?").to_lowercase()
             ),
             text,
+            ..Entry::default()
         });
     }
 }
@@ -425,6 +601,7 @@ fn picture_records(dir: &Path, label: &str, out: &mut Vec<Entry>) {
                     path: p.display().to_string(),
                     title: format!("{label} {stem}"),
                     text: [prompts, reasons].concat().join("\n"),
+                    ..Entry::default()
                 });
             } else if name.ends_with(".jsonl") {
                 let Ok(t) = fs::read_to_string(&p) else {
@@ -450,6 +627,7 @@ fn picture_records(dir: &Path, label: &str, out: &mut Vec<Entry>) {
                         path: format!("{}:{}", p.display(), n + 1),
                         title: format!("{label} {what} {kind}").replace("  ", " "),
                         text: reasons.join("\n"),
+                        ..Entry::default()
                     });
                 }
             }
@@ -509,6 +687,8 @@ pub(crate) fn entries(s: &Sources) -> Vec<Entry> {
     }
     skills(s.repo.as_deref(), &mut out);
     commands(&mut out);
+    tools(&mut out);
+    name_uses(&mut out);
     rows(&s.home, &mut out);
     issues(&s.home, &mut out);
     pictures(s.games.as_deref(), &s.home, &mut out);
@@ -528,6 +708,109 @@ pub(crate) fn ensure(s: &Sources) -> Result<(Built, bool)> {
             true,
         )),
     }
+}
+
+/// How to reach a command, a tool or a skill by its id in the index: what
+/// an agent calls and when it is used.
+fn reach_id(id: &str, written: &str, when: &str) -> Option<Value> {
+    let (kind, name) = id.split_once(':')?;
+    match kind {
+        "command" => {
+            let mut v = json!({"command": format!("gp {name}"), "when": when});
+            if !written.is_empty() {
+                v["written"] = json!(written);
+            }
+            Some(v)
+        }
+        "tool" => Some(json!({"tool": name, "when": when})),
+        _ => None,
+    }
+}
+
+/// How to reach what a hit says, and when it is used: the command or tool
+/// it is, the skill it is part of, the commands and tools its section
+/// names, or how to read the record.
+pub(crate) fn reach(h: &Hit) -> Vec<Value> {
+    let rest = h.id.split_once(':').map_or("", |(_, r)| r);
+    let mut out: Vec<Value> = match h.kind.as_str() {
+        "command" | "tool" => reach_id(&h.id, "", &h.when).into_iter().collect(),
+        "skill" => {
+            let name = h.path.split('/').rev().nth(1).unwrap_or_default();
+            vec![json!({"skill": name, "when": h.when})]
+        }
+        "row" => rest
+            .split_once('/')
+            .map(|(g, r)| {
+                json!({"command": format!("gp mechanic show {g} {r}"), "when": "To read the row."})
+            })
+            .into_iter()
+            .collect(),
+        "issue" => vec![json!({
+            "command": format!("gh issue view {rest} --repo {ISSUES_REPO} --comments"),
+            "when": "To read the issue and what was said on it."
+        })],
+        _ => Vec::new(),
+    };
+    out.extend(
+        h.uses
+            .iter()
+            .filter_map(|u| reach_id(&u.id, &u.written, &u.when)),
+    );
+    out
+}
+
+/// A hit as the search answers it.
+pub(crate) fn answer_json(h: &Hit) -> Value {
+    let mut v = hit_json(h);
+    v["passage"] = json!(h.passage);
+    v["covers"] = json!((f64::from(h.covers) * 100.0).round() / 100.0);
+    v["use"] = json!(reach(h));
+    v
+}
+
+/// One way to reach a thing, in words: `gp theme build: Build a theme.`
+pub(crate) fn reach_words(v: &Value) -> String {
+    let (what, name) = ["command", "tool", "skill"]
+        .iter()
+        .find_map(|k| v[*k].as_str().map(|n| (*k, n)))
+        .unwrap_or_default();
+    let lead = if what == "command" {
+        v["written"].as_str().unwrap_or(name).to_owned()
+    } else {
+        format!("{what} {name}")
+    };
+    match v["when"].as_str().filter(|w| !w.is_empty()) {
+        Some(w) => format!("{lead}: {w}"),
+        None => lead,
+    }
+}
+
+/// Searches the index in `dir` for what gp has and what was done or asked:
+/// with no kinds, both, the first weighed before the second ([`weigh`]).
+pub(crate) fn find(dir: &Path, q: &Query) -> Result<Vec<Hit>, String> {
+    if !q.kinds.is_empty() {
+        return gp_search::search(dir, q);
+    }
+    let mut hits = Vec::new();
+    // Apart, so a thousand rows that share a word leave the pages room.
+    for has in [true, false] {
+        let kinds: Vec<String> = KINDS
+            .iter()
+            .filter(|k| HAS.contains(k) == has)
+            .map(|k| (*k).to_owned())
+            .collect();
+        hits.extend(gp_search::search(
+            dir,
+            &Query {
+                kinds: &kinds,
+                weigh: Some(weigh),
+                ..q.clone()
+            },
+        )?);
+    }
+    hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
+    hits.truncate(q.limit.max(1));
+    Ok(hits)
 }
 
 fn hit_json(h: &Hit) -> Value {
@@ -554,13 +837,13 @@ pub fn search_cmd(a: &SearchArgs, paths: &Paths) -> Result<Outcome> {
         ensure(&s)?.1
     };
     let text = a.words.join(" ");
-    let hits = gp_search::search(
+    let hits = find(
         &dir,
         &Query {
             text: &text,
             kinds: &a.kinds,
             limit: a.limit.clamp(1, 100),
-            words_only: false,
+            ..Query::default()
         },
     )
     .map_err(anyhow::Error::msg)?;
@@ -572,7 +855,14 @@ pub fn search_cmd(a: &SearchArgs, paths: &Paths) -> Result<Outcome> {
             } else {
                 format!("  {}", h.path)
             };
-            format!("{:<8} {}  {}{at}", h.kind, h.id, h.title)
+            let mut l = format!("{:<8} {}  {}{at}", h.kind, h.id, h.title);
+            if !h.passage.is_empty() {
+                l.push_str(&format!("\n    {}", h.passage));
+            }
+            for u in reach(h) {
+                l.push_str(&format!("\n    use {}", reach_words(&u)));
+            }
+            l
         })
         .collect();
     if hits.is_empty() {
@@ -583,14 +873,21 @@ pub fn search_cmd(a: &SearchArgs, paths: &Paths) -> Result<Outcome> {
     }
     Ok(Outcome::ok(
         json!({"ok": true, "query": text, "kinds": a.kinds, "rebuilt": rebuilt,
-               "hits": hits.iter().map(hit_json).collect::<Vec<_>>()}),
+               "hits": hits.iter().map(answer_json).collect::<Vec<_>>()}),
         lines.join("\n"),
     ))
 }
 
+/// How long ago the issue cache was filled; None when it never was.
+pub(crate) fn issues_age_ms(home: &Path, now: u64) -> Option<u64> {
+    let t = fs::read_to_string(issues_file(home)).ok()?;
+    let v: Value = serde_json::from_str(&t).ok()?;
+    Some(now.saturating_sub(v["fetched_ms"].as_u64()?))
+}
+
 /// Fills the issue cache from GitHub with `gh` ($GP_GH, else gh): every
 /// issue of [`ISSUES_REPO`], open and closed, with its body. Reads only.
-fn fetch_issues(home: &Path) -> Result<usize> {
+pub(crate) fn fetch_issues(home: &Path) -> Result<usize> {
     let gh = std::env::var("GP_GH")
         .ok()
         .filter(|g| !g.is_empty())
@@ -737,6 +1034,7 @@ pub(crate) fn likely_duplicates(home: &Path, game: &str, row: &str, words: &str)
             kinds: &kinds,
             limit: 6,
             words_only: true,
+            ..Query::default()
         },
     ) else {
         return Vec::new();
@@ -838,6 +1136,7 @@ mod tests {
             path: String::new(),
             title: id.into(),
             text: text.into(),
+            ..Entry::default()
         };
         gp_search::rebuild(
             &index_dir(home),
@@ -864,6 +1163,39 @@ mod tests {
         let near = likely_duplicates(home, "mosshop", "new", "hop rises short of the ledge");
         let ids: Vec<&str> = near.iter().filter_map(|v| v["id"].as_str()).collect();
         assert_eq!(ids, ["row:mosshop/jump-height"]);
+    }
+
+    /// GitHub issue 344: a section gives the commands and tools it names,
+    /// as it writes them, and no word of its prose.
+    #[test]
+    fn a_section_gives_the_commands_and_tools_it_names() {
+        let commands = ["game new", "theme build", "runs list"]
+            .map(str::to_owned)
+            .into();
+        let tools = ["model_edit", "next", "gp_run"].into();
+        let text = "Start with `gp game new NAME --empty` through `gp_run`, then `next`. A gp theme build is prose, and so is what is next.\n```sh\ngp theme build GAME THEME   # its art\n```\nChange it with model_edit; `gp gone` is no command.\n";
+        assert_eq!(
+            names_in(text, &commands, &tools),
+            [
+                "command:game new\tgp game new NAME --empty",
+                "tool:next",
+                "command:theme build\tgp theme build GAME THEME",
+                "tool:model_edit"
+            ]
+        );
+        assert_eq!(
+            without_test_names("`a_b_c_d_e` holds `model_edit` and a_b_c_d_e"),
+            "`...` holds `model_edit` and a_b_c_d_e"
+        );
+    }
+
+    /// Every named tool is an entry with when it is used.
+    #[test]
+    fn every_tool_is_an_entry() {
+        let mut out = Vec::new();
+        tools(&mut out);
+        assert_eq!(out.len(), gp_mcp::tools::list().len());
+        assert!(out.iter().all(|e| !e.when.is_empty()));
     }
 
     #[test]

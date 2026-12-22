@@ -1,5 +1,5 @@
 {
-  "description": "Game Printer's loop rules (docs/plugin.md): the session starts with the loop's state; a hand edit in a game's folder is refused, since a game changes through gp's tools or in a worktree of the games repo where a commit lands it; and a stop waits only on a paid call or a publish, for a yes not used or its card raised in the last half hour.",
+  "description": "Game Printer's loop rules (docs/plugin.md): the session starts with the loop's state; each prompt comes with what gp search finds for its words; an issue on gp's own repo is filed after what there is already for its title was shown; a hand edit in a game's folder is refused, since a game changes through gp's tools or in a worktree of the games repo where a commit lands it; and a stop waits only on a paid call or a publish, for a yes not used or its card raised in the last half hour.",
   "hooks": {
     "SessionStart": [
       {
@@ -12,6 +12,17 @@
         ]
       }
     ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/gp\" loop hook user-prompt-submit",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Edit|Write|MultiEdit|NotebookEdit",
@@ -20,6 +31,27 @@
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/gp\" loop hook pre-tool-use",
             "timeout": 20
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(gh *)",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/gp\" loop hook pre-tool-use",
+            "timeout": 60
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*__(create_issue|issue_write)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/gp\" loop hook pre-tool-use",
+            "timeout": 60
           }
         ]
       }
