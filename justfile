@@ -373,9 +373,10 @@ site-prose:
 # and lanczos filter, its scenes, the theme files it reads, its sound
 # board started beside a loaded state, and the
 # mechanic page's pending page under node (no
-# browser, no game).
+# browser, no game). The two painters are held to each other in a headless
+# browser, skipped where there is none.
 page-tests:
-    node --test scripts/web/public/share.test.mjs scripts/web/public/theme-line.test.mjs scripts/web/page/resample.test.mjs scripts/web/page/scene-play.test.mjs scripts/web/page/scene-modes.test.mjs scripts/web/page/theme-files.test.mjs scripts/web/page/board-boot.test.mjs scripts/web/page/seek-draw.test.mjs scripts/web/page/art-depth.test.mjs mechanic/pending.test.mjs
+    node --test scripts/web/public/share.test.mjs scripts/web/public/theme-line.test.mjs scripts/web/page/resample.test.mjs scripts/web/page/scene-play.test.mjs scripts/web/page/scene-modes.test.mjs scripts/web/page/theme-files.test.mjs scripts/web/page/board-boot.test.mjs scripts/web/page/seek-draw.test.mjs scripts/web/page/art-depth.test.mjs scripts/web/page/painters.test.mjs mechanic/pending.test.mjs
 
 # The checks of a game against its ROM (its module's profiles and clips,
 # its corpus scored, its arcade player and web parity, its MAME captures)
@@ -400,25 +401,27 @@ originals: build
         echo "originals: $t ok"
     done
 
-# The scratch game with its own hook code (crates/gp-exts/scratch/own_rule,
-# docs/originals.md, "A game with its own code"): built from its
+# The scratch games with their own hook code (crates/gp-exts/scratch:
+# own_rule, docs/originals.md, "A game with its own code", and aim, played
+# with a stick and a pointer, docs/controls.md): each built from its
 # authored.toml, held to its pins, its model checked, and its baseline
 # replayed twice, by the hooks gp links (--native) and through the module
 # gp game build makes of the same crate. One digest holds both, so the
-# module's run is the native run. No ROM. The module is built once for a
+# module's run is the native run. No ROM. A module is built once for a
 # kit and its hook code (about a minute) and reused after.
-scratch_dir := "crates/gp-exts/scratch/own_rule"
-
 scratch: build
     #!/usr/bin/env bash
     set -euo pipefail
-    {{gp}} template build {{scratch_dir}} > /dev/null
-    {{gp}} template check {{scratch_dir}} --rom {{quote(gp_home / "work" / "images")}}/own_rule.nes > /dev/null
-    {{gp}} model check {{scratch_dir}} --assets {{quote(gp_home / "work" / "assets")}}/own_rule > /dev/null
-    {{gp}} model fmt --check {{scratch_dir}} > /dev/null
-    {{gp}} interp baselines {{scratch_dir}} --native > /dev/null
-    {{gp}} interp baselines {{scratch_dir}} > /dev/null
-    echo "scratch: own_rule ok, natively and through its module"
+    for name in own_rule aim; do
+        dir="crates/gp-exts/scratch/$name"
+        {{gp}} template build "$dir" > /dev/null
+        {{gp}} template check "$dir" --rom {{quote(gp_home / "work" / "images")}}/"$name.nes" > /dev/null
+        {{gp}} model check "$dir" --assets {{quote(gp_home / "work" / "assets")}}/"$name" > /dev/null
+        {{gp}} model fmt --check "$dir" > /dev/null
+        {{gp}} interp baselines "$dir" --native > /dev/null
+        {{gp}} interp baselines "$dir" > /dev/null
+        echo "scratch: $name ok, natively and through its module"
+    done
 
 # Writes the generated files: CLI.md from gp's commands and schema/ from
 # the Rust types that read each format (schema/README.md).

@@ -169,6 +169,25 @@ pub fn round(n: i64, d: i64) -> i64 {
     (2 * n + d).div_euclid(2 * d)
 }
 
+/// The transform `t`, which is about the middle of a draw's box, made about
+/// another point of it: `arm` is that point from the middle, in [`SUB`]
+/// parts of a game pixel, and it stays where the box has it but for `t`'s
+/// own move. A sprite scaled about its foot has the arm `[0, h / 2]`. Both
+/// painters turn about the middle alone, so this is the one rule for a
+/// pivot (GitHub issue 321); the point is kept to half a part.
+#[must_use]
+pub fn about(t: [i64; 6], arm: [i64; 2]) -> [i64; 6] {
+    let [a, b, c, d, e, f] = t;
+    [
+        a,
+        b,
+        c,
+        d,
+        e + round(arm[0] * (ONE - a) - arm[1] * c, ONE),
+        f + round(arm[1] * (ONE - d) - arm[0] * b, ONE),
+    ]
+}
+
 /// A body's number held to what a view's sums can take.
 fn held(v: i64) -> i64 {
     v.clamp(-(1 << 31), 1 << 31)
@@ -327,6 +346,32 @@ mod tests {
             ]
         );
         assert!(lines(&[]).is_empty());
+    }
+
+    /// A transform about a point of the box leaves the point where it was,
+    /// to half a sixteenth of a pixel, whatever it does.
+    #[test]
+    fn a_transform_about_a_point_leaves_it_where_it_is() {
+        for t in [
+            IDENTITY,
+            [256, 0, 0, 256, 0, 0],
+            [989, 265, -265, 989, 0, 0],
+            [-1536, 0, 300, 777, 0, 0],
+        ] {
+            for arm in [[0, 128], [-128, 128], [37, -5], [0, 0]] {
+                let [a, b, c, d, e, f] = about(t, arm);
+                assert_eq!([a, b, c, d], t[..4]);
+                let x = (a * arm[0] + c * arm[1]) as f64 / ONE as f64 + e as f64;
+                let y = (b * arm[0] + d * arm[1]) as f64 / ONE as f64 + f as f64;
+                assert!((x - arm[0] as f64).abs() <= 0.5, "{t:?} {arm:?}: {x}");
+                assert!((y - arm[1] as f64).abs() <= 0.5, "{t:?} {arm:?}: {y}");
+            }
+        }
+        // The transform's own move is kept.
+        assert_eq!(
+            about([512, 0, 0, 512, 32, 0], [0, 128]),
+            [512, 0, 0, 512, 32, 64]
+        );
     }
 
     fn tilt() -> Placing {

@@ -1,0 +1,194 @@
+//! One sprite scaled and turned, painted by the tools' painter
+//! (gp_look::paint) and kept in `scripts/web/page/painters.json`, which
+//! the page's painter is held to in a real browser
+//! (`scripts/web/page/painters.test.mjs`; GitHub issue 321). The sprite is
+//! made up here. After a change of the painter write the file again:
+//! `GP_WRITE_PAINTERS=1 cargo test -p gp-look --test painters`.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use gp_look::paint::{Pictures, draws};
+use gp_present::art::{ART_SUB, Art, ArtDraw, ArtRules, Of, Src};
+use gp_present::place::{ONE, about};
+use gp_present::{Picture, Present};
+use gp_theme::pix::Rgba;
+
+/// The window, in game pixels a side, and the sprite's box in it.
+const SIDE: i64 = 40;
+const BOX: [i64; 4] = [12, 12, 16, 16];
+const GREY: [u8; 4] = [90, 90, 90, 255];
+
+/// A made-up sprite of `n` pixels a side: a disc with a dark edge, two
+/// colours a side, a light bar and a corner of single-pixel checks. No
+/// two of its quarters are alike, so a wrong turn or flip shows.
+fn sprite(n: u32) -> Rgba {
+    let mut p = Rgba::new(n, n);
+    let c = f64::from(n) / 2.0;
+    for y in 0..n {
+        for x in 0..n {
+            let (dx, dy) = (f64::from(x) + 0.5 - c, f64::from(y) + 0.5 - c);
+            let r = dx.hypot(dy) / c;
+            let colour = if r > 1.0 {
+                [0, 0, 0, 0]
+            } else if r > 0.85 {
+                [20, 16, 40, 255]
+            } else if dx < 0.0 && dy < 0.0 && (x + y) % 2 == 0 {
+                [250, 240, 200, 255]
+            } else if dy.abs() < c / 8.0 {
+                [240, 220, 60, 255]
+            } else if dx < 0.0 {
+                [200, 50, 60, 255]
+            } else {
+                [40, 90, 210, 255]
+            };
+            p.set(x, y, colour);
+        }
+    }
+    p
+}
+
+/// The transforms measured, by name: four scales and three turns about the
+/// middle of the box, and the four scales about its foot
+/// ([`gp_present::place::about`]).
+fn cases() -> Vec<(String, [i64; 6])> {
+    let mut out = Vec::new();
+    for (n, s) in [("1/4", 256), ("1/2", 512), ("3/4", 768), ("3/2", 1536)] {
+        out.push((format!("scale {n}"), [s, 0, 0, s, 0, 0]));
+    }
+    for (deg, cos, sin) in [(15, 989, 265), (45, 724, 724), (90, 0, ONE)] {
+        out.push((format!("turn {deg}"), [cos, sin, -sin, cos, 0, 0]));
+    }
+    for (n, s) in [("1/4", 256), ("1/2", 512), ("3/4", 768), ("3/2", 1536)] {
+        let t = about([s, 0, 0, s, 0, 0], [0, BOX[3] * ART_SUB / 2]);
+        out.push((format!("foot {n}"), t));
+    }
+    out
+}
+
+/// The last row of game pixels the sprite is painted on.
+fn foot(img: &Rgba, scale: i64) -> i64 {
+    let last = (0..img.height)
+        .rev()
+        .find(|&y| (0..img.width).any(|x| img.get(x, y) != GREY))
+        .unwrap();
+    i64::from(last) / scale
+}
+
+fn painted(dir: &Path, art: &Art, scale: i64, t: [i64; 6]) -> Rgba {
+    let side = (SIDE * scale) as u32;
+    let mut img = Rgba::new(side, side);
+    for y in 0..side {
+        for x in 0..side {
+            img.set(x, y, GREY);
+        }
+    }
+    let [x, y, w, h] = BOX.map(|v| v * ART_SUB);
+    let d = ArtDraw {
+        src: Src::Art(0),
+        x,
+        y,
+        w,
+        h,
+        flip_x: false,
+        flip_y: false,
+        alpha: 255,
+        cut: Vec::new(),
+        clip: None,
+        transform: Some(t),
+        lines: Vec::new(),
+        of: Of::Other,
+        by: None,
+    };
+    draws(
+        &mut img,
+        [0, 0],
+        scale,
+        &[d],
+        art,
+        None,
+        &mut Pictures::new(dir),
+    );
+    img
+}
+
+/// A picture's rows as runs, `COUNT*COLOUR`, a colour its place in
+/// `colours`.
+fn rows(p: &Rgba, colours: &mut Vec<[u8; 4]>) -> String {
+    let mut out = String::new();
+    for y in 0..p.height {
+        let mut row: Vec<(usize, u32)> = Vec::new();
+        for x in 0..p.width {
+            let c = p.get(x, y);
+            let k = colours.iter().position(|o| *o == c).unwrap_or_else(|| {
+                colours.push(c);
+                colours.len() - 1
+            });
+            match row.last_mut() {
+                Some((last, n)) if *last == k => *n += 1,
+                _ => row.push((k, 1)),
+            }
+        }
+        let words: Vec<String> = row.iter().map(|(k, n)| format!("{n}*{k}")).collect();
+        let _ = write!(
+            out,
+            "{}\"{}\"",
+            if y == 0 { "" } else { ",\n" },
+            words.join(" ")
+        );
+    }
+    out
+}
+
+#[test]
+fn the_measured_sprite_paints_as_kept_for_the_page() {
+    let mut text = format!(
+        "{{\"note\": \"Written by crates/gp-look/tests/painters.rs\",\n\"side\": {SIDE}, \"box\": {BOX:?}, \"ground\": {GREY:?},\n\"sets\": ["
+    );
+    for (i, scale) in [1i64, 6].into_iter().enumerate() {
+        let d = tempfile::tempdir().unwrap();
+        let pic = sprite((16 * scale) as u32);
+        std::fs::write(d.path().join("s.png"), pic.png()).unwrap();
+        let present = Present {
+            pictures: vec![Picture {
+                file: "s".into(),
+                size: [16, 16],
+            }],
+            ..Present::default()
+        };
+        let rules =
+            ArtRules::read(&format!("gp-art 1\nscale {scale}\npic s s.png 16 16 0 0\n")).unwrap();
+        let art = Art::new(rules, &present).unwrap();
+        let mut colours = Vec::new();
+        let own = rows(&pic, &mut colours);
+        let mut sets = String::new();
+        for (k, (name, t)) in cases().into_iter().enumerate() {
+            let img = painted(d.path(), &art, scale, t);
+            if name.starts_with("foot") {
+                assert_eq!(foot(&img, scale), BOX[1] + BOX[3] - 1, "{name} at {scale}");
+            }
+            let r = rows(&img, &mut colours);
+            let _ = write!(
+                sets,
+                "{}{{\"name\": \"{name}\", \"transform\": {t:?}, \"rows\": [\n{r}]}}",
+                if k == 0 { "" } else { ",\n" }
+            );
+        }
+        let _ = write!(
+            text,
+            "{}{{\"scale\": {scale}, \"colours\": {colours:?},\n\"sprite\": [\n{own}],\n\"cases\": [\n{sets}]}}",
+            if i == 0 { "\n" } else { ",\n" }
+        );
+    }
+    text.push_str("]}\n");
+    let file: PathBuf =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/web/page/painters.json");
+    if std::env::var_os("GP_WRITE_PAINTERS").is_some() {
+        std::fs::write(&file, &text).unwrap();
+    }
+    assert!(
+        std::fs::read_to_string(&file).is_ok_and(|t| t == text),
+        "the tools' painter draws the measured sprite another way than {} has it: write it again with GP_WRITE_PAINTERS=1, then run scripts/web/page/painters.test.mjs",
+        file.display()
+    );
+}

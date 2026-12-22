@@ -147,6 +147,44 @@ A transform turns (rotates), scales, flips or shears a sprite: the draw of any p
 
 A pose and a piece may carry `transform = [a, b, c, d, e, f]`, a 2x3 matrix about the middle of the draw's box. The first four numbers are in 1024ths and the last two in sixteenths of a game pixel. Left out, it is the identity, `[1024, 0, 0, 1024, 0, 0]`, and a record with none reads as it did.
 
+A sprite scaled about its foot must not leave the ground. Both painters turn about the box's middle and nothing else, so a pivot is one rule: `gp_present::place::about(t, arm)` gives the transform about the middle that does what `t` does about another point. `arm` is that point from the middle, in sixteenths of a game pixel; a foot is `[0, h / 2]`. The point stays to within half a sixteenth. GitHub issue 321.
+
+## The two painters
+
+GitHub issue 321. The page's painter is the browser's canvas, which smooths a turned or scaled picture and its edges. The tools' painter (`gp_look::paint`) samples such a draw the same way: the four nearest pixels, weighed by their opacity in sixteenths of the way from one to the next, and a pixel the box covers in part takes that part. The two are the same to a tolerance:
+
+**On a draw with a transform, no pixel's red, green or blue is more than 16 of 255 apart, and the pixels painted are no more than 2 apart on average.**
+
+Measured on 2026-12-22 in Chrome Headless Shell 156.0.8078.4 on a Mac. The art is a made-up sprite in a box of 16 by 16 game pixels on a flat ground: a disc with a dark edge, four flat colours and a quarter of single-pixel checks. At scale 1 its picture is 16 by 16, at scale 6 it is 96 by 96. A pixel counts when either painter paints it. It differs by the largest of its red, green and blue. "Before" is the tools' painter taking the nearest pixel, as it did until this issue.
+
+| Scale | Transform | Pixels | Before: differ | Before: most | Before: mean | Now: differ | Now: most | Now: mean |
+|---|---|---|---|---|---|---|---|---|
+| 1 | scale 1/4 | 16 | 13 | 151 | 58.6 | 8 | 1 | 0.5 |
+| 1 | scale 1/2 | 60 | 45 | 173 | 51.4 | 12 | 1 | 0.2 |
+| 1 | scale 3/4 | 132 | 96 | 158 | 31.6 | 73 | 15 | 1.4 |
+| 1 | scale 3/2 | 504 | 337 | 173 | 32.1 | 200 | 1 | 0.4 |
+| 1 | turn 15 | 236 | 171 | 132 | 30.9 | 141 | 4 | 0.7 |
+| 1 | turn 45 | 248 | 192 | 108 | 27.1 | 162 | 5 | 0.9 |
+| 1 | turn 90 | 208 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 6 | scale 1/4 | 468 | 153 | 151 | 26.0 | 26 | 1 | 0.1 |
+| 6 | scale 1/2 | 1852 | 490 | 173 | 21.3 | 45 | 1 | 0.0 |
+| 6 | scale 3/4 | 4176 | 1173 | 151 | 17.1 | 357 | 1 | 0.1 |
+| 6 | scale 3/2 | 16632 | 4876 | 173 | 16.2 | 1971 | 1 | 0.1 |
+| 6 | turn 15 | 7426 | 2122 | 173 | 15.6 | 1599 | 3 | 0.2 |
+| 6 | turn 45 | 7404 | 2163 | 144 | 15.6 | 1602 | 13 | 0.3 |
+| 6 | turn 90 | 7232 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+The four scales about the foot give the same numbers as about the middle.
+
+Two other ways were measured and not taken:
+
+- The page with smoothing off, against the old nearest pixel. At scale 6 the four scales differed on 56, 130, 508 and 1762 pixels by up to 230: the two break a tie between two pixels different ways. With the tie broken as the canvas breaks it, the scales are equal and the turns differ on 55 and 62 pixels by up to 190. It would make the page's art jagged for the sake of the tools.
+- One Rust painter for both, as wasm in the page. The trial module was 28 KB (12 KB compressed), so its size is no bar. A frame of a room and 60 turned sprites took it 15.3 ms at scale 4 and 34.6 ms at scale 6, where the canvas took 1.9 and 3.7 ms. A frame at 60 a second has 16.7 ms.
+
+`crates/gp-look/tests/painters.rs` writes and holds the tools' pictures of the 22 cases (`scripts/web/page/painters.json`), and `scripts/web/page/painters.test.mjs` paints them on a real browser's canvas and holds them to the tolerance. A browser that paints its canvas on the graphics card may weigh pixels more finely than in sixteenths; that was not measured.
+
+A draw with no transform, or the identity, is painted as it always was in both. There the tools take the nearest pixel and the page smooths, so their pixels are not held to each other.
+
 ## What a pose says besides its picture
 
 GitHub issue 305. A pose says more than one picture. Each entry builds one line of art.txt for each of the board's pictures the pose is.
@@ -447,7 +485,7 @@ builds `#+ room_place door-post 3 9999 over unplaced` in the room's block. On a 
 
 On a screen not drawn by place, a `#+ room_place` line draws nothing. A theme with no view, and a room with no such piece, paint as before.
 
-A transform. A draw with one is turned about the middle of its box. With the identity, or none, a draw is painted by the same steps as before, so its pixels are the same.
+A transform. A draw with one is turned about the middle of its box, and the two painters agree on it to the tolerance under "The two painters". With the identity, or none, a draw is painted by the same steps as before, so its pixels are the same.
 
 A per-line layer. "The same" in the two painters means this: each line draws the same row of the picture over the same rows and columns of the screen, to within one image pixel. The page smooths a strip as it smooths every picture. The tools' painter takes the nearest pixel. Their pixels inside a strip are not held equal.
 

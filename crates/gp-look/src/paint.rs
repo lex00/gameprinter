@@ -12,7 +12,10 @@
 //! ([`room`], for `gp theme look coverage --rooms`), so a theme's rooms are
 //! seen before anyone plays them (row room-preview-offline). A frame's
 //! pictures are sampled to the nearest pixel, where the page smooths them,
-//! and a draw's `cut` (the console's sprite limit) is not left out.
+//! and a draw's `cut` (the console's sprite limit) is not left out. A
+//! draw with a transform is sampled as the page's canvas samples it
+//! ([`Turned`]), so the two are held together there (GitHub issue 321;
+//! docs/formats/format-v1.md, "The two painters").
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -97,6 +100,46 @@ fn blend(img: &mut Rgba, x: i64, y: i64, c: [u8; 3], alpha: u32) {
             255,
         ],
     );
+}
+
+/// The picture's colour at a point of it (in its pixels), its four nearest
+/// pixels weighed as the page's canvas weighs them: each by its opacity,
+/// in sixteenths of the way from one to the next, the picture's edge held
+/// past it. The colour comes multiplied by its opacity.
+fn smooth(p: &Rgba, at: [f64; 2]) -> [f64; 4] {
+    let [(x, fx), (y, fy)] = at.map(|v| {
+        let v = v - 0.5;
+        let low = v.floor();
+        (low as i64, ((v - low) * 16.0 + 1e-6).floor() / 16.0)
+    });
+    let get = |i: i64, j: i64| {
+        let c = p.get(
+            i.clamp(0, i64::from(p.width) - 1) as u32,
+            j.clamp(0, i64::from(p.height) - 1) as u32,
+        );
+        let a = f64::from(c[3]);
+        [0, 1, 2, 3].map(|k| {
+            if k == 3 {
+                a
+            } else {
+                f64::from(c[k]) * a / 255.0
+            }
+        })
+    };
+    let four = [get(x, y), get(x + 1, y), get(x, y + 1), get(x + 1, y + 1)];
+    [0, 1, 2, 3].map(|k| {
+        (four[0][k] * (1.0 - fx) + four[1][k] * fx) * (1.0 - fy)
+            + (four[2][k] * (1.0 - fx) + four[3][k] * fx) * fy
+    })
+}
+
+/// `part` (0 to 1) of a colour [`smooth`] gives over the pixel at (x, y).
+fn lay(img: &mut Rgba, x: i64, y: i64, c: [f64; 4], part: f64) {
+    let (x, y) = (x as u32, y as u32);
+    let under = img.get(x, y);
+    let left = 1.0 - c[3] / 255.0 * part;
+    let mix = |k: usize| (c[k] * part + f64::from(under[k]) * left).round() as u8;
+    img.set(x, y, [mix(0), mix(1), mix(2), 255]);
 }
 
 /// The colour `at` of `n` steps from `top` to `bottom`.
@@ -200,8 +243,9 @@ pub fn draws(
         }
         // A transform: every pixel of the turned box's bounds is taken
         // back through the matrix to the picture ([`Turned`]).
-        if let Some(t) = d.transform {
-            let Some(t) = Turned::new(t, b, scale) else {
+        // The identity is no transform: painted as a draw with none.
+        if let Some(t) = d.transform.filter(|t| *t != gp_present::place::IDENTITY) {
+            let Some(t) = Turned::new(t, d, origin, scale) else {
                 continue;
             };
             let [bx0, by0, bx1, by1] = t.bounds();
@@ -211,19 +255,14 @@ pub fn draws(
             };
             for y in by0.max(cy0)..by1.min(cy1) {
                 for x in bx0.max(cx0)..bx1.min(cx1) {
-                    let Some([u, v]) = t.back(x, y) else {
-                        continue;
-                    };
-                    let mut sx = (u * pw as f64 / b[2] as f64) as i64;
-                    let mut sy = (v * ph as f64 / b[3] as f64) as i64;
-                    if d.flip_x {
-                        sx = pw - 1 - sx;
+                    let ([u, v], part) = t.back(x, y);
+                    if part > 0.0 {
+                        let at = [
+                            if d.flip_x { 1.0 - u } else { u } * pw as f64,
+                            if d.flip_y { 1.0 - v } else { v } * ph as f64,
+                        ];
+                        lay(img, x, y, smooth(p, at), part * f64::from(alpha) / 255.0);
                     }
-                    if d.flip_y {
-                        sy = ph - 1 - sy;
-                    }
-                    let c = p.get(sx.clamp(0, pw - 1) as u32, sy.clamp(0, ph - 1) as u32);
-                    blend(img, x, y, [c[0], c[1], c[2]], u32::from(c[3]) * alpha / 255);
                 }
             }
             continue;
@@ -304,7 +343,10 @@ pub fn line_span(
     }
 }
 
-/// A draw's box under its transform, on an image.
+/// A draw's box under its transform, on an image. The box is where the
+/// draw has it to a sixteenth of a game pixel, not to a whole image pixel,
+/// and its edges are smoothed: a pixel it covers in part takes that part
+/// of it, as on the page's canvas.
 struct Turned {
     /// The matrix in image pixels about the box's middle, and its
     /// inverse's four numbers.
@@ -312,11 +354,13 @@ struct Turned {
     inv: [f64; 4],
     mid: [f64; 2],
     half: [f64; 2],
+    /// How far across the box, and down it, one image pixel is at most.
+    step: [f64; 2],
 }
 
 impl Turned {
     /// None for a transform that flattens the box to nothing.
-    fn new(t: [i64; 6], b: [i64; 4], scale: i64) -> Option<Self> {
+    fn new(t: [i64; 6], d: &ArtDraw, origin: [i64; 2], scale: i64) -> Option<Self> {
         let one = gp_present::place::ONE as f64;
         let k = scale as f64 / ART_SUB as f64;
         let m = [
@@ -331,14 +375,16 @@ impl Turned {
         if det.abs() < 1e-9 {
             return None;
         }
+        let half = [d.w as f64 * k / 2.0, d.h as f64 * k / 2.0];
         Some(Turned {
             m,
             inv: [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det],
             mid: [
-                b[0] as f64 + b[2] as f64 / 2.0,
-                b[1] as f64 + b[3] as f64 / 2.0,
+                origin[0] as f64 + d.x as f64 * k + half[0],
+                origin[1] as f64 + d.y as f64 * k + half[1],
             ],
-            half: [b[2] as f64 / 2.0, b[3] as f64 / 2.0],
+            half,
+            step: [m[3].hypot(m[2]) / det.abs(), m[1].hypot(m[0]) / det.abs()],
         })
     }
 
@@ -362,16 +408,26 @@ impl Turned {
         ]
     }
 
-    /// The point of the box (from its top left, in image pixels) drawn at
-    /// the image's pixel, when it is inside the box.
-    fn back(&self, x: i64, y: i64) -> Option<[f64; 2]> {
+    /// The point of the box drawn at the image's pixel, in parts of its
+    /// width and height from its top left, and how much of the pixel the
+    /// box covers (0 to 1).
+    fn back(&self, x: i64, y: i64) -> ([f64; 2], f64) {
         let (px, py) = (
             x as f64 + 0.5 - self.mid[0] - self.m[4],
             y as f64 + 0.5 - self.mid[1] - self.m[5],
         );
-        let u = self.inv[0] * px + self.inv[2] * py + self.half[0];
-        let v = self.inv[1] * px + self.inv[3] * py + self.half[1];
-        (u >= 0.0 && v >= 0.0 && u < 2.0 * self.half[0] && v < 2.0 * self.half[1]).then_some([u, v])
+        let at = [
+            self.inv[0] * px + self.inv[2] * py + self.half[0],
+            self.inv[1] * px + self.inv[3] * py + self.half[1],
+        ];
+        let part = |k: usize| {
+            let wide = 2.0 * self.half[k];
+            (at[k].min(wide - at[k]) / self.step[k] + 0.5).clamp(0.0, 1.0)
+        };
+        (
+            [at[0] / (2.0 * self.half[0]), at[1] / (2.0 * self.half[1])],
+            part(0) * part(1),
+        )
     }
 }
 
@@ -825,6 +881,22 @@ mod tests {
         img
     }
 
+    /// The same two colours at one picture pixel to a game pixel: a
+    /// transform smooths, and here each pixel it takes is one colour.
+    fn two_halves(d: &Path) -> (Art, Present) {
+        let mut pic = Rgba::new(8, 4);
+        for y in 0..4 {
+            for x in 0..8 {
+                pic.set(x, y, if x < 4 { RED } else { BLUE });
+            }
+        }
+        look(
+            d,
+            "scale 1\npic hero.png two.png 8 4 0 0\n",
+            &[("two.png", pic)],
+        )
+    }
+
     /// With the identity the picture is pixel for pixel what it is with
     /// no transform; a quarter turn stands the box on its end about its
     /// middle; a half scale shrinks it about its middle.
@@ -840,6 +912,8 @@ mod tests {
         same.transform = Some(gp_present::place::IDENTITY);
         assert_eq!(paint_one(d.path(), &art, same).pixels, plain.pixels);
 
+        let d = tempfile::tempdir().unwrap();
+        let (art, _) = two_halves(d.path());
         // A quarter turn: (x, y) goes to (-y, x), so the left end is up.
         let mut turned = art_draw(0, 8, 6, 8, 4);
         turned.transform = Some([0, 1024, -1024, 0, 0, 0]);

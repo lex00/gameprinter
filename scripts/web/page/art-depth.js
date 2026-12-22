@@ -8,7 +8,9 @@
 //
 // The Rust painter (gp_look::paint) draws the same: a transform about the
 // middle of the draw's box, and a layer's line over the same rows and
-// columns of the canvas (`lineStrips` here, `line_span` there).
+// columns of the canvas (`lineStrips` here, `line_span` there). A turned
+// or scaled draw is held to the Rust painter's pixels in a real browser
+// (painters.test.mjs; GitHub issue 321).
 
 // One part in this many of a transform's first four numbers and of a
 // line's scale (gp_present::place::ONE).
