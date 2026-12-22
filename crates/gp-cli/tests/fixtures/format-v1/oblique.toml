@@ -1,0 +1,8 @@
+format = "gp-view 2"
+name = "oblique"
+kind = "oblique"
+origin = [8, 60]
+along = [1024, 0]
+across = [0, -8192]
+up = [0, 768]
+lanes = [0, 1]

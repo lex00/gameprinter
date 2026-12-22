@@ -40,6 +40,12 @@ pub struct Data {
     pub bodies: Vec<Body>,
     #[serde(default, rename = "room", skip_serializing_if = "Vec::is_empty")]
     pub rooms: Vec<RoomData>,
+    /// Version 2 (GitHub issue 310): the board's own lanes, each where the
+    /// game puts the top left of the picture of a body at distance 0 and
+    /// height 0 of it and a step along and up. A view that places holds
+    /// the places it reads to them (`gp theme view check`).
+    #[serde(default, rename = "lane", skip_serializing_if = "Vec::is_empty")]
+    pub lanes: Vec<crate::place::Lane>,
 }
 
 /// A body of the game: the board's pictures of each of its poses.
@@ -63,6 +69,28 @@ pub struct Body {
     /// pictures are `sprite-ENTITY-CODE`; GitHub issue 306).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub entity: String,
+    /// Version 2 (GitHub issue 310): how the place of every body of this
+    /// kind is read. An actor that says none takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<crate::place::Place>,
+    /// Version 2: it has no place on purpose, and a view that places
+    /// leaves it where the game draws it, over what has one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drawn_over: bool,
+}
+
+impl Data {
+    /// The version its record is written as: 2 when it says a place, a
+    /// body drawn over or a lane, else 1, so a data layer from before them
+    /// reads and writes as it did.
+    pub fn version(&self) -> u32 {
+        let new = !self.lanes.is_empty()
+            || self
+                .bodies
+                .iter()
+                .any(|b| b.place.is_some() || b.drawn_over);
+        if new { 2 } else { 1 }
+    }
 }
 
 /// The board's names of one figure of a body's actor.
@@ -162,7 +190,7 @@ pub fn from_text(text: &str) -> Result<Data, String> {
 
 /// A data layer as its file's text.
 pub fn to_text(d: &Data) -> Result<String, String> {
-    record_format::toml_text(Kind::Data, d)
+    record_format::toml_text_of(Kind::Data, d.version(), d)
 }
 
 /// Reads a game's data layer for a set.
@@ -420,6 +448,12 @@ fn pose_lines(
                 p.art, p.size[0], p.size[1], p.at[0], p.at[1]
             ));
             if let Some(place) = &a.place {
+                if matches!(place.lane, crate::place::Source::Band { .. }) {
+                    return Err(
+                        "its place reads a band of the board's; the data layer's body says that place"
+                            .to_owned(),
+                    );
+                }
                 out.push(format!("#+ place {build} {}", place_words(place)?));
             }
             if let Some(t) = p.transform.filter(|t| !t.is_identity()) {
@@ -661,6 +695,28 @@ fn place_words(p: &crate::place::Place) -> Result<String, String> {
         Source::Field(f) if f == "x" || f == "y" => Ok(f.clone()),
         Source::Field(f) => Ok(format!("field:{f}")),
         Source::Counter { counter } if lane => Ok(format!("counter:{counter}")),
+        Source::Band {
+            band,
+            start,
+            step,
+            lanes,
+        } if lane => {
+            if *step <= 0 || lanes.is_empty() {
+                return Err(format!(
+                    "its lane's bands of {band:?} need a `step` over 0 and their `lanes`"
+                ));
+            }
+            let of = if band == "x" || band == "y" {
+                band.clone()
+            } else {
+                format!("field:{band}")
+            };
+            let lanes: Vec<String> = lanes.iter().map(i64::to_string).collect();
+            Ok(format!("band:{of}:{start}:{step}:{}", lanes.join(",")))
+        }
+        Source::Band { band, .. } => Err(format!(
+            "its place reads a band of {band:?} for a distance or height; a band gives a lane only"
+        )),
         Source::Counter { counter } => Err(format!(
             "its place reads the counter {counter:?} for a distance or height; a counter gives a lane only"
         )),
@@ -676,10 +732,82 @@ fn place_words(p: &crate::place::Place) -> Result<String, String> {
     ))
 }
 
+/// art.txt's lines for what a data layer says of the bodies' places
+/// (GitHub issue 310): a `#+ place` for each picture of a body with a
+/// `place`, but those an actor's own place is on already; and for a view
+/// that places, `#+ drawn_over` and the board's own lanes.
+pub fn place_lines(actors: &[Actor], data: &Data, placing: bool) -> (Vec<String>, Vec<String>) {
+    let (mut lines, mut problems) = (Vec::new(), Vec::new());
+    let mut said: BTreeSet<&str> = BTreeSet::new();
+    for a in actors.iter().filter(|a| a.place.is_some()) {
+        for b in data
+            .bodies
+            .iter()
+            .filter(|b| Some(&b.name) == a.body.as_ref())
+        {
+            let drawn = |n: &str| a.poses.iter().any(|p| p.name == n && !p.art.is_empty());
+            for p in b.poses.iter().filter(|p| drawn(&p.name)) {
+                said.extend(p.builds.iter().map(String::as_str));
+            }
+        }
+    }
+    for b in &data.bodies {
+        let builds = || b.poses.iter().flat_map(|p| &p.builds);
+        if let Some(place) = &b.place {
+            match place_words(place) {
+                Ok(w) => {
+                    for build in builds() {
+                        if said.insert(build) {
+                            lines.push(format!("#+ place {build} {w}"));
+                        }
+                    }
+                }
+                Err(e) => problems.push(format!("the set {}, body {}: {e}", data.set, b.name)),
+            }
+        }
+        if placing && b.drawn_over && builds().next().is_some() {
+            let w: Vec<&str> = builds().map(String::as_str).collect();
+            lines.push(format!("#+ drawn_over {}", w.join(" ")));
+        }
+    }
+    if placing {
+        for l in &data.lanes {
+            lines.push(format!(
+                "#+ board_lane {} {} {} {} {} {} {}",
+                l.lane, l.origin[0], l.origin[1], l.along[0], l.along[1], l.up[0], l.up[1]
+            ));
+        }
+    }
+    (lines, problems)
+}
+
 /// art.txt's lines for a view: `#+ view flat` and a `#+ lane` line for
-/// each lane, back to front.
+/// each lane, back to front, or a view that places in its own words.
 pub fn view_lines(v: &crate::place::View) -> Vec<String> {
+    use gp_present::place::{Nearer, Placing};
     let mut out = crate::shown::note_lines(&v.note);
+    match v.placing() {
+        Some(Placing::Oblique(o)) => {
+            let lanes: Vec<String> = o.lanes.iter().map(i64::to_string).collect();
+            let steps: Vec<String> = [o.origin, o.along, o.across, o.up]
+                .iter()
+                .flatten()
+                .map(i64::to_string)
+                .collect();
+            out.push(format!(
+                "#+ view oblique {} {} {}",
+                steps.join(" "),
+                match o.nearer {
+                    Nearer::More => "more",
+                    Nearer::Less => "less",
+                    Nearer::Board => "board",
+                },
+                lanes.join(" ")
+            ));
+            return out;
+        }
+        None => {}
+    }
     out.push(format!("#+ view {}", v.kind));
     for l in v.lanes() {
         out.push(format!(
@@ -969,6 +1097,7 @@ mod tests {
                 screen: "level-0".into(),
                 ..RoomData::default()
             }],
+            lanes: Vec::new(),
         }
     }
 
@@ -1222,6 +1351,60 @@ mod tests {
         assert_eq!(lines[0], "#+ line_layer level-0 floor pieces/floor.png 0 0");
         let (_, problems) = layer_lines(std::slice::from_ref(&floor), None);
         assert!(problems[0].contains("names no data layer"), "{problems:?}");
+    }
+
+    /// GitHub issue 310: the data layer says a kind's place once, for
+    /// every picture of it but those an actor's own place is on.
+    #[test]
+    fn a_kind_s_place_is_said_once_in_the_data_layer() {
+        let text = "format = \"gp-data 2\"\nset = \"s\"\n\n\
+            [[body]]\nname = \"player\"\n\n\
+            [[body.pose]]\nname = \"stand\"\nbuilds = [\"a\"]\n\n\
+            [[body.pose]]\nname = \"swim\"\nbuilds = [\"c\"]\n\n\
+            [body.place]\ndistance = \"x\"\n\n\
+            [body.place.lane]\nband = \"y\"\nstart = 40\nstep = 48\nlanes = [0, 1]\n\n\
+            [[body]]\nname = \"spark\"\ndrawn_over = true\n\n\
+            [[body.pose]]\nname = \"lit\"\nbuilds = [\"d\", \"e\"]\n\n\
+            [[lane]]\nlane = 0\norigin = [0, 40]\nalong = [1, 0]\n";
+        let d = from_text(text).unwrap();
+        assert_eq!(from_text(&to_text(&d).unwrap()).unwrap(), d);
+        assert!(to_text(&d).unwrap().starts_with("format = \"gp-data 2\"\n"));
+        assert!(
+            to_text(&set("s", &["a"], &["b"]))
+                .unwrap()
+                .starts_with("format = \"gp-data 1\"\n")
+        );
+        let band = "#+ place a band:y:40:48:0,1 x 0";
+        let (lines, problems) = place_lines(&[], &d, true);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            lines,
+            [
+                band,
+                "#+ place c band:y:40:48:0,1 x 0",
+                "#+ drawn_over d e",
+                "#+ board_lane 0 0 40 1 0 0 -1",
+            ]
+        );
+        let rules =
+            gp_present::art::ArtRules::read(&format!("gp-art 1\n{}\n", lines.join("\n"))).unwrap();
+        assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+        // An actor's own place on its pose's picture is not said again.
+        let mut hopper = actor::from_text(HOPPER).unwrap();
+        let (lines, _) = place_lines(std::slice::from_ref(&hopper), &d, false);
+        assert_eq!(lines, ["#+ place c band:y:40:48:0,1 x 0"]);
+        // The band's numbers are the board's: no actor says them.
+        hopper.place = d.bodies[0].place.clone();
+        let (_, problems) = pic_lines(&[hopper], &set("s", &["a"], &["b"]));
+        assert!(
+            problems[0].contains("the data layer's body"),
+            "{problems:?}"
+        );
+        let mut bad = d;
+        bad.bodies[0].place.as_mut().unwrap().distance =
+            bad.bodies[0].place.as_ref().unwrap().lane.clone();
+        let (_, problems) = place_lines(&[], &bad, true);
+        assert!(problems[0].contains("a lane only"), "{problems:?}");
     }
 
     /// GitHub issue 305, item 7: every record takes a note, written as

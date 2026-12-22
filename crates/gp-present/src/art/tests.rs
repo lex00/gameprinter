@@ -2040,3 +2040,201 @@ fn a_per_line_layer_is_a_draw_with_its_lines_on_its_lane() {
     assert_eq!(r.depth.layers[0].keys.len(), 1);
     assert_eq!(r.skipped.len(), 2);
 }
+
+/// GitHub issue 310: a view that places what it draws. The hero and the
+/// foe stand on two lanes read from the band their height is in; the hero
+/// carries an `also` picture, and the ball has no place.
+const OBLIQUE: &str = "scale 6\n\
+    pic hero.png a/hero.png 20 24 -2 -8\n\
+    also hero.png a/hat.png 8 8 4 -12\n\
+    pic foe.png a/foe.png 16 16 0 0\n\
+    #+ view oblique 20 180 768 0 512 -20480 0 -1024 more 0 1\n\
+    #+ place hero.png band:y:0:100:0,1 x 0\n\
+    #+ place foe.png band:y:0:100:0,1 x field:up\n\
+    #+ piece level.png floor a/floor.png 256 240 0 0 - 0 under\n\
+    #+ piece level.png post a/post.png 8 40 -4 -40 1 60 over\n";
+
+fn oblique_frame(a: &Art, s: Scene) -> ArtFrame {
+    let up = |_: usize, f: &str| (f == "up").then_some(5);
+    Painter::new().frame_by(a, &present(), &framed(s), 224, &|_, _, _| false, &up)
+}
+
+#[test]
+fn a_view_that_places_moves_a_body_with_all_its_draws() {
+    let a = art(OBLIQUE);
+    assert!(a.rules.skipped.is_empty(), "{:?}", a.rules.skipped);
+    let mut s = Scene {
+        level: Some(0),
+        // The foe on the back lane, the hero on the front one, a ball.
+        bodies: vec![draw(1, 100, 120), draw(2, 40, 60), draw(5, 7, 9)],
+        cells: vec![draw(5, 0, 0).unwrap()],
+        ..Scene::default()
+    };
+    let out = oblique_frame(&a, s.clone());
+    let file = |n: &str| a.files.iter().position(|f| f == n).unwrap() as u32;
+    let at = |n: &str| {
+        let d = out
+            .draws
+            .iter()
+            .find(|d| d.src == Src::Art(file(n)))
+            .unwrap();
+        assert_eq!((d.x % ART_SUB, d.y % ART_SUB, d.transform), (0, 0, None));
+        [d.x / ART_SUB, d.y / ART_SUB]
+    };
+    // The window is 8 down the room. The hero's foot, 8 right of and 16
+    // under his picture's corner, is at 20 + 100 * 3/4 = 95 and 180.
+    assert_eq!(at("a/hero.png"), [95 - 8 - 2, 180 - 8 - 16 - 8]);
+    assert_eq!(at("a/hat.png"), [95 - 8 + 4, 180 - 8 - 16 - 12]);
+    // The foe's: a lane deeper is half a pixel right and 20 up, and he is
+    // 5 over it: 50.5 to the nearest pixel, and 155.
+    assert_eq!(at("a/foe.png"), [51 - 8, 155 - 8 - 16]);
+    // The post is from the view's point for its place, 65 and 180; the
+    // floor, on no lane, is where it says.
+    assert_eq!(at("a/post.png"), [61, 132]);
+    assert_eq!(at("a/floor.png"), [0, -8]);
+    // Back to front, and the ball, which has no place, where the game has
+    // it. Nothing of the board's screen or its changed cells.
+    assert_eq!(
+        art_names(&a, &out),
+        [
+            "a/floor.png",
+            "a/foe.png",
+            "a/post.png",
+            "a/hero.png",
+            "a/hat.png"
+        ]
+    );
+    let last = out.draws.last().unwrap();
+    assert_eq!((last.src, last.x), (Src::Own(5), 7 * ART_SUB));
+    assert_eq!(out.draws.len(), 6);
+    // A board's words are drawn, and a screen that keeps its cuts is the
+    // board's.
+    s.words = true;
+    assert_eq!(oblique_frame(&a, s.clone()).draws.len(), 7);
+    let cut = art(&format!("{OBLIQUE}#+ view_cuts level.png\n"));
+    let out = oblique_frame(&cut, s);
+    assert!(out.draws.iter().any(|d| d.of == Of::Level));
+    assert!(out.draws.iter().any(|d| [d.x, d.y] == [98 * 16, 104 * 16]));
+}
+
+/// A figure's part with no place of its own takes its owner's, and another
+/// sprite of a body its body's, whatever its own picture's rule reads.
+#[test]
+fn a_part_and_another_sprite_take_their_owner_s_place() {
+    let a = art(OBLIQUE);
+    let s = Scene {
+        level: Some(0),
+        // The hero with the ball in his hand, and his other sprite, which
+        // is a foe's picture on another band.
+        bodies: vec![draw(5, 110, 124), draw(1, 100, 120), draw(2, 100, 90)],
+        figure: vec![7, 7, 2],
+        owner: vec![0, 1, 1],
+        ..Scene::default()
+    };
+    let out = oblique_frame(&a, s);
+    let by = |i| {
+        let d = out.draws.iter().find(|d| d.by == Some(i)).unwrap();
+        [d.x / ART_SUB, d.y / ART_SUB]
+    };
+    let hero = by(1);
+    assert_eq!(hero, [85, 148]);
+    // Each as far from him as the game has it (his art is at -2 -8).
+    assert_eq!(by(0), [hero[0] + 2 + 10, hero[1] + 8 + 4]);
+    assert_eq!(by(2), [hero[0] + 2, hero[1] + 8 - 30]);
+}
+
+#[test]
+fn a_band_gives_the_lane_a_coordinate_falls_in() {
+    let read = |w: &str| ArtRules::read(&format!("gp-art 1\n#+ place hero.png {w} x 0\n")).unwrap();
+    for bad in [
+        "band:y:0:0:1",
+        "band:y:0:8",
+        "band:3:0:8:1",
+        "band:counter:n:0:8:1",
+        "band:y:0:8:a",
+    ] {
+        assert_eq!(read(bad).skipped.len(), 1, "{bad}");
+    }
+    assert!(read("band:field:row:0:8:1,2").skipped.is_empty());
+    // A band gives a lane only, and a view names a lane once.
+    for bad in [
+        "place hero.png 0 band:y:0:8:1 0",
+        "view oblique 0 0 1024 0 0 0 0 -1024 more 1 1",
+        "view oblique 0 0 1024 0 0 0 0 -1024 more",
+        "view oblique 0 0 9999999 0 0 0 0 -1024 more 1",
+    ] {
+        let r = ArtRules::read(&format!("gp-art 1\n#+ {bad}\n")).unwrap();
+        assert_eq!(r.skipped.len(), 1, "{bad}");
+    }
+    let a = art(OBLIQUE);
+    let lane = |y| {
+        let f = framed(Scene {
+            level: Some(0),
+            bodies: vec![draw(1, 0, y)],
+            ..Scene::default()
+        });
+        Painter::new().puts(&a, &present(), &f, &|_, _, _| false, &|_, _| None)[0]
+            .map(|p| p.at.lane)
+    };
+    assert_eq!(
+        [-1, 0, 99, 100, 199, 200].map(lane),
+        [None, Some(0), Some(0), Some(1), Some(1), None]
+    );
+}
+
+/// The check of a view: a frame with nothing wrong has no fault, and each
+/// rule names the body that breaks it.
+#[test]
+fn a_view_s_check_names_what_is_out_of_place() {
+    use faults::{Check, Rule};
+    // The board's own lanes: 0 at y 60 and 1 at y 120.
+    let board = "#+ board_lane 0 0 60 1 0 0 -1\n#+ board_lane 1 0 120 1 0 0 -1\n";
+    let found = |rules: &str, bodies: Vec<Option<Draw>>| {
+        let a = art(rules);
+        assert!(a.rules.skipped.is_empty(), "{:?}", a.rules.skipped);
+        let f = framed(Scene {
+            level: Some(0),
+            bodies,
+            ..Scene::default()
+        });
+        let zero = |_: usize, _: &str| Some(0);
+        Check::new(&a)
+            .frame(
+                &Painter::new(),
+                &a,
+                &present(),
+                &f,
+                224,
+                &|_, _, _| false,
+                &zero,
+            )
+            .into_iter()
+            .map(|x| (x.rule, x.body))
+            .collect::<Vec<_>>()
+    };
+    let rules = format!("{OBLIQUE}{board}");
+    let good = vec![draw(1, 100, 120), draw(2, 40, 60)];
+    assert_eq!(found(&rules, good.clone()), []);
+    let mut more = good.clone();
+    more.push(draw(5, 7, 9));
+    assert_eq!(found(&rules, more.clone()), [(Rule::NoPlace, 2)]);
+    let over = format!("{rules}#+ drawn_over ball.png\n");
+    assert_eq!(found(&over, more), []);
+    let lane = rules.replace("place hero.png band:y:0:100:0,1", "place hero.png 9");
+    assert_eq!(found(&lane, good), [(Rule::NoLane, 0)]);
+    assert_eq!(
+        found(&rules, vec![draw(1, 100, 121)]),
+        [(Rule::BoardPoint, 0)]
+    );
+    // 230 along is inside the board's window, and on this view past it.
+    let wide = rules.replace("20 180 768", "20 180 1024");
+    assert_eq!(
+        found(&wide, vec![draw(1, 230, 120)]),
+        [(Rule::OutOfWindow, 0)]
+    );
+    // The foe over the hero on the board; by distance the hero is in
+    // front. With the board's own order he is not.
+    let two = vec![draw(1, 104, 120), draw(2, 100, 120)];
+    assert_eq!(found(&rules, two.clone()), [(Rule::Order, 1)]);
+    assert_eq!(found(&rules.replace(" more ", " board "), two), []);
+}

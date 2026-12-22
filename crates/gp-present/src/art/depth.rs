@@ -10,11 +10,24 @@
 //! - `#+ lane N OX OY AX AY UX UY more|less`: a lane of the view, back to
 //!   front as the lines come: where distance 0 is, one step of distance,
 //!   one step of height, and which end is in front.
+//! - `#+ view oblique OX OY AX AY CX CY UX UY more|less|board LANE...`: a
+//!   view that places what it draws (GitHub issue 310;
+//!   [`crate::place::Oblique`]): the front lane's origin in game pixels,
+//!   then one step along a lane, one lane deeper and one step up in 1024ths
+//!   of a pixel, which of two things on a lane is in front, and the lanes
+//!   back to front. A body is moved so that its foot, the middle of the
+//!   bottom of the game's own picture, stands on the view's point for its
+//!   place, and every draw of it moves with it.
+//! - `#+ board_lane N OX OY AX AY UX UY`: where the game itself puts a
+//!   place of lane N, for the view's check alone ([`super::faults`]).
+//! - `#+ drawn_over BUILD...`: bodies with no place, on purpose.
 //! - `#+ place BUILD LANE DISTANCE HEIGHT`: the place of a body that shows
 //!   the build's picture, each a whole number, `x` or `y` (the body's own
 //!   place in game pixels), `field:NAME` (another field of the body) or,
 //!   for the lane only, `counter:NAME` (the lane whose number a counter
-//!   of the model holds; GitHub issue 305).
+//!   of the model holds; GitHub issue 305) or `band:FROM:START:STEP:N,N...`
+//!   (the lane of the band, STEP wide and the first from START, that `x`,
+//!   `y` or `field:NAME` falls in; GitHub issue 310).
 //! - `#+ piece SCREEN NAME ART W H X Y LANE DISTANCE over|under [a b c d
 //!   e f]`: a room's piece on the screen picture SCREEN (`-`: every
 //!   screen), drawn at X Y of the room, standing on LANE (`-`: behind
@@ -38,7 +51,7 @@
 //! `gp theme build` makes these lines from a theme's version 2 records.
 
 use super::{ART_SUB, ArtDraw, ArtFrame, Of, Src};
-use crate::place::{self, IDENTITY, Lane, Thing};
+use crate::place::{self, At, IDENTITY, Lane, MOST, Nearer, Oblique, Placing, Point, Thing};
 use crate::{Present, Scene};
 
 /// Where one number of a place comes from.
@@ -55,6 +68,15 @@ pub enum From {
     /// A counter of the game's model (`counter:NAME`), for a lane only:
     /// the lane of the view whose number it holds.
     Counter(String),
+    /// The lane of the band a coordinate falls in (`band:...`), for a lane
+    /// only: the first band starts at `start` and each is `step` wide. A
+    /// coordinate in none has no lane.
+    Band {
+        of: Box<From>,
+        start: i64,
+        step: i64,
+        lanes: Vec<i64>,
+    },
 }
 
 /// A body's field this frame: the body's number in the scene and the
@@ -73,8 +95,31 @@ impl From {
             "y" => Ok(From::Y),
             w if w.starts_with("field:") && word(&w[6..]) => Ok(From::Field(w[6..].to_owned())),
             w if w.starts_with("counter:") && word(&w[8..]) => Ok(From::Counter(w[8..].to_owned())),
+            w if w.starts_with("band:") => {
+                // The coordinate may hold a colon of its own (`field:row`).
+                let v: Vec<&str> = w[5..].rsplitn(4, ':').collect();
+                let [lanes, step, start, of] = v[..] else {
+                    return Err(());
+                };
+                let of = From::read(of)?;
+                let step = num(step)?;
+                if step <= 0 || !matches!(of, From::X | From::Y | From::Field(_)) {
+                    return Err(());
+                }
+                Ok(From::Band {
+                    of: Box::new(of),
+                    start: num(start)?,
+                    step,
+                    lanes: lanes.split(',').map(int).collect::<Result<_, _>>()?,
+                })
+            }
             n => n.parse().map(From::Fixed).map_err(|_| ()),
         }
+    }
+
+    /// Whether it gives a lane and nothing else.
+    fn lane_only(&self) -> bool {
+        matches!(self, From::Counter(_) | From::Band { .. })
     }
 
     /// Its value for body `i` at `x`, `y`: a counter's is the lane of
@@ -83,7 +128,7 @@ impl From {
         &self,
         i: usize,
         [x, y]: [i64; 2],
-        lanes: &[Lane],
+        lanes: &[i64],
         counters: super::Holds,
         fields: Fields,
     ) -> Option<i64> {
@@ -92,10 +137,17 @@ impl From {
             From::X => Some(x),
             From::Y => Some(y),
             From::Field(f) => fields(i, f),
-            From::Counter(c) => lanes
-                .iter()
-                .find(|l| counters(c, "==", l.lane))
-                .map(|l| l.lane),
+            From::Counter(c) => lanes.iter().find(|l| counters(c, "==", **l)).copied(),
+            From::Band {
+                of,
+                start,
+                step,
+                lanes: by,
+            } => {
+                let v = of.value(i, [x, y], lanes, counters, fields)?;
+                let band = v.saturating_sub(*start).div_euclid(*step);
+                by.get(usize::try_from(band).ok()?).copied()
+            }
         }
     }
 }
@@ -141,8 +193,15 @@ pub struct LayerRule {
 /// The rules of a theme on the new format.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DepthRules {
-    /// `#+ view flat` was read: the theme is on the new format.
+    /// A `#+ view` was read: the theme is on the new format.
     pub view: bool,
+    /// The view, when it places what it draws. None: a flat view, which
+    /// sorts and moves nothing.
+    pub placing: Option<Placing>,
+    /// `#+ board_lane`: where the game itself puts a place.
+    pub board: Vec<Lane>,
+    /// `#+ drawn_over`: pictures of bodies with no place, on purpose.
+    pub over: Vec<String>,
     pub lanes: Vec<Lane>,
     pub places: Vec<PlaceRule>,
     pub pieces: Vec<PieceRule>,
@@ -154,6 +213,20 @@ pub struct DepthRules {
 
 fn int(w: &str) -> Result<i64, ()> {
     w.parse().map_err(|_| ())
+}
+
+/// A view's number: whole, and no larger than its sums can take.
+fn num(w: &str) -> Result<i64, ()> {
+    int(w).and_then(|n| if n.abs() <= MOST { Ok(n) } else { Err(()) })
+}
+
+/// Which end of a flat lane is in front, as its line says it.
+fn nearer_less(w: &str) -> Result<bool, ()> {
+    match w {
+        "more" => Ok(false),
+        "less" => Ok(true),
+        _ => Err(()),
+    }
 }
 
 fn six(w: &[&str]) -> Result<[i64; 6], ()> {
@@ -175,6 +248,12 @@ fn dash<T>(w: &str, read: impl Fn(&str) -> Result<T, ()>) -> Result<Option<T>, (
 }
 
 impl DepthRules {
+    /// Takes the view out, and leaves the transforms.
+    pub(super) fn drop_view(&mut self) {
+        self.view = false;
+        self.placing = None;
+    }
+
     /// The screens drawn by their pieces in place of the board's own, by
     /// name: those a piece names, with a view, that keep no cut rules
     /// (GitHub issue 305).
@@ -195,10 +274,63 @@ impl DepthRules {
         out
     }
 
+    /// The numbers of the view's lanes.
+    #[must_use]
+    pub fn lane_numbers(&self) -> Vec<i64> {
+        match &self.placing {
+            Some(v) => v.lanes(),
+            None => self.lanes.iter().map(|l| l.lane).collect(),
+        }
+    }
+
     /// Reads a `#+` line's words when it is one of these rules.
     pub(super) fn line(&mut self, w: &[&str]) -> Result<bool, ()> {
         match w {
             ["view", "flat"] => self.view = true,
+            [
+                "view",
+                "oblique",
+                ox,
+                oy,
+                ax,
+                ay,
+                cx,
+                cy,
+                ux,
+                uy,
+                nearer,
+                lanes @ ..,
+            ] => {
+                let lanes: Vec<i64> = lanes.iter().map(|l| int(l)).collect::<Result<_, _>>()?;
+                let twice = (1..lanes.len()).any(|i| lanes[..i].contains(&lanes[i]));
+                if lanes.is_empty() || twice {
+                    return Err(());
+                }
+                self.placing = Some(Placing::Oblique(Oblique {
+                    origin: [num(ox)?, num(oy)?],
+                    along: [num(ax)?, num(ay)?],
+                    across: [num(cx)?, num(cy)?],
+                    up: [num(ux)?, num(uy)?],
+                    nearer: match *nearer {
+                        "more" => Nearer::More,
+                        "less" => Nearer::Less,
+                        "board" => Nearer::Board,
+                        _ => return Err(()),
+                    },
+                    lanes,
+                }));
+                self.view = true;
+            }
+            ["board_lane", n, ox, oy, ax, ay, ux, uy] => self.board.push(Lane {
+                lane: int(n)?,
+                origin: [num(ox)?, num(oy)?],
+                along: [num(ax)?, num(ay)?],
+                up: [num(ux)?, num(uy)?],
+                nearer_less: false,
+            }),
+            ["drawn_over", builds @ ..] if !builds.is_empty() => {
+                self.over.extend(builds.iter().map(|s| (*s).to_owned()));
+            }
             ["view_cuts", screens @ ..] if !screens.is_empty() => {
                 self.cuts.extend(screens.iter().map(|s| (*s).to_owned()));
             }
@@ -212,17 +344,13 @@ impl DepthRules {
                     origin: [int(ox)?, int(oy)?],
                     along: [int(ax)?, int(ay)?],
                     up: [int(ux)?, int(uy)?],
-                    nearer_less: match *nearer {
-                        "more" => false,
-                        "less" => true,
-                        _ => return Err(()),
-                    },
+                    nearer_less: nearer_less(nearer)?,
                 });
             }
             ["place", build, lane, distance, height] => {
                 let (distance, height) = (From::read(distance)?, From::read(height)?);
-                // A counter gives a lane only.
-                if matches!(distance, From::Counter(_)) || matches!(height, From::Counter(_)) {
+                // A counter and a band give a lane only.
+                if distance.lane_only() || height.lane_only() {
                     return Err(());
                 }
                 self.places.push(PlaceRule {
@@ -343,6 +471,61 @@ impl On {
     }
 }
 
+/// Where a view puts a body this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Where {
+    /// Its foot on this point of the window.
+    At(Point),
+    /// Not in front of the view: it is not drawn.
+    Hidden,
+    /// Its lane is none of the view's: it is drawn where the game has it,
+    /// in its turn.
+    NoLane,
+}
+
+/// A body with a place this frame, under a view that places.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Put {
+    /// The body whose place it takes: itself, or the one it is a part or
+    /// another sprite of.
+    pub owner: usize,
+    pub at: At,
+    /// The owner's foot as the game has it, in the window, in sixteenths:
+    /// the middle of the bottom of the game's own picture.
+    pub from: [i64; 2],
+    pub to: Where,
+}
+
+impl Put {
+    /// Whether it is drawn by its place, or not drawn for it.
+    fn placed(&self) -> bool {
+        self.to != Where::NoLane
+    }
+
+    /// Moves a draw of the body to where the view puts it. False when the
+    /// view does not draw it; one on no lane stays where it is.
+    pub(super) fn carry(&self, d: &mut ArtDraw) -> bool {
+        match self.to {
+            Where::At(to) => moved(d, self.from, to),
+            Where::Hidden => return false,
+            Where::NoLane => {}
+        }
+        true
+    }
+}
+
+/// Moves a draw from where the game has it to where the view does: what
+/// stands at `from` stands at `to`.
+fn moved(d: &mut ArtDraw, from: [i64; 2], to: Point) {
+    let (dx, dy) = (to.x - from[0], to.y - from[1]);
+    d.x += dx;
+    d.y += dy;
+    if let Some(c) = &mut d.clip {
+        c[0] += dx;
+        c[1] += dy;
+    }
+}
+
 /// The rules resolved against a build's pictures and the look's files.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Depth {
@@ -355,8 +538,25 @@ pub struct Depth {
     layers: Vec<(u32, On)>,
     /// `#+ view_cuts`: the screens that keep their cut rules, by picture.
     cuts: Vec<u32>,
-    /// `#+ view flat` was read.
+    /// A `#+ view` was read.
     view: bool,
+    /// The view places what it draws.
+    placing: bool,
+    /// `#+ drawn_over`, by picture.
+    over: Vec<u32>,
+}
+
+/// A frame's scene as a view reads it: the bodies' own pictures' sizes,
+/// the window's offset, the counters and the bodies' fields.
+#[derive(Clone, Copy)]
+pub struct Seen<'a> {
+    pub scene: &'a Scene,
+    /// A picture's size in game pixels.
+    pub size: &'a dyn Fn(u32) -> [i64; 2],
+    /// The room's top left from the window's.
+    pub room: [i64; 2],
+    pub counters: super::Holds<'a>,
+    pub fields: Fields<'a>,
 }
 
 impl Depth {
@@ -400,7 +600,15 @@ impl Depth {
                 .collect(),
             cuts: rules.cuts.iter().filter_map(|s| pic(s)).collect(),
             view: rules.view,
+            placing: rules.placing.is_some(),
+            over: rules.over.iter().filter_map(|s| pic(s)).collect(),
         }
+    }
+
+    /// Takes the view out, and leaves the transforms.
+    pub(super) fn drop_view(&mut self) {
+        self.view = false;
+        self.placing = false;
     }
 
     /// Whether the screen `level` is drawn by place: the theme has a view
@@ -411,16 +619,91 @@ impl Depth {
     }
 
     /// Whether the screen `level` is drawn by its pieces alone: it is drawn
-    /// by place and a piece names it. The board's own screen is then not
-    /// drawn under them (GitHub issue 305).
+    /// by place and a piece names it, or the view places what it draws. The
+    /// board's own screen is then not drawn under them (GitHub issue 305).
     #[must_use]
     pub fn replaces(&self, level: Option<u32>) -> bool {
-        self.by_place(level)
-            && level.is_some()
-            && self
-                .pieces
-                .iter()
-                .any(|(_, on)| matches!(on, On::Screen(Some(p)) if Some(*p) == level))
+        self.places(level)
+            || self.by_place(level)
+                && level.is_some()
+                && self
+                    .pieces
+                    .iter()
+                    .any(|(_, on)| matches!(on, On::Screen(Some(p)) if Some(*p) == level))
+    }
+
+    /// Whether the screen `level` is drawn by a view that places what it
+    /// draws: the board's own screen, the level's changed cells and the
+    /// masks are laid out for the board, and none of them is drawn.
+    #[must_use]
+    pub fn places(&self, level: Option<u32>) -> bool {
+        self.placing && self.by_place(level)
+    }
+
+    /// Whether a body showing `pic` has no place on purpose
+    /// (`#+ drawn_over`).
+    #[must_use]
+    pub fn drawn_over(&self, pic: u32) -> bool {
+        self.over.contains(&pic)
+    }
+
+    /// By body: where the view puts it this frame. None for one with no
+    /// place it can read, and on a screen no placing view draws. Another
+    /// sprite of a body ([`Scene::owner`]) takes that body's place, and a
+    /// part of a figure ([`Scene::figure`]) with no place of its own that
+    /// of the first body of the figure that has one.
+    #[must_use]
+    pub fn puts(&self, rules: &DepthRules, f: &Seen) -> Vec<Option<Put>> {
+        let s = f.scene;
+        let n = s.bodies.len();
+        let Some(view) = rules.placing.as_ref().filter(|_| self.places(s.level)) else {
+            return vec![None; n];
+        };
+        let lanes = view.lanes();
+        let own = |i: usize| -> Option<Put> {
+            let b = s.bodies.get(i).copied().flatten()?;
+            let [lane, distance, height] = self.places.get(b.pic as usize)?.as_ref()?;
+            let v = |from: &From| from.value(i, [b.x, b.y], &lanes, f.counters, f.fields);
+            let at = At {
+                lane: v(lane)?,
+                distance: v(distance)?,
+                height: v(height)?,
+            };
+            let [w, h] = (f.size)(b.pic);
+            let [ox, oy] = f.room;
+            Some(Put {
+                owner: i,
+                at,
+                from: [
+                    (b.x + ox) * ART_SUB + w * ART_SUB / 2,
+                    (b.y + oy + h) * ART_SUB,
+                ],
+                to: match view.point(at) {
+                    Err(_) => Where::NoLane,
+                    Ok(None) => Where::Hidden,
+                    Ok(Some(p)) => Where::At(Point {
+                        x: p.x + ox * ART_SUB,
+                        y: p.y + oy * ART_SUB,
+                        ..p
+                    }),
+                },
+            })
+        };
+        let first: Vec<Option<Put>> = (0..n)
+            .map(|i| (s.owner_of(i) == i).then(|| own(i)).flatten())
+            .collect();
+        (0..n)
+            .map(|i| {
+                s.bodies[i]?;
+                let o = s.owner_of(i);
+                first.get(o).copied().flatten().or_else(|| {
+                    let figure = s.figure_of(o);
+                    (0..n)
+                        .find(|&j| first[j].is_some() && s.figure_of(j) == figure)
+                        .and_then(|j| first[j])
+                })
+            })
+            .collect()
     }
 
     /// The art files of the pieces on the screen `level`, when it is drawn
@@ -449,19 +732,26 @@ impl Depth {
     /// (`stands`) are sorted with them, each the room drawn again cut to
     /// its boxes; one that hides the bodies with no place has them drawn
     /// just before it (GitHub issue 307).
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// A view that places moves the draws of each body with a place
+    /// ([`Depth::puts`]), those behind the level too, and its pieces; the
+    /// room's cells are not drawn.
     pub(super) fn apply(
         &self,
         rules: &DepthRules,
-        s: &Scene,
-        [ox, oy]: [i64; 2],
+        f: &Seen,
         mark: usize,
         set: Option<&str>,
         stands: Option<Stands>,
         out: &mut ArtFrame,
-        counters: super::Holds,
-        fields: Fields,
     ) {
+        let Seen {
+            scene: s,
+            room: [ox, oy],
+            counters,
+            fields,
+            ..
+        } = *f;
         let pic_of = |i: usize| s.bodies.get(i).copied().flatten();
         for d in &mut out.draws {
             if let (Of::Body(i), Src::Art(_)) = (d.of, d.src)
@@ -475,6 +765,7 @@ impl Depth {
             return;
         }
         let u = ART_SUB;
+        let view = rules.placing.as_ref();
         let mut things: Vec<Thing> = Vec::new();
         let mut groups: Vec<Vec<ArtDraw>> = Vec::new();
         for (r, &(file, on)) in rules.pieces.iter().zip(&self.pieces) {
@@ -491,6 +782,26 @@ impl Depth {
                 r.size[1] * u,
             );
             d.transform = r.transform;
+            // Under a view that places, a piece on a lane stands on the
+            // view's point, its `X Y` from there. One on a lane the view
+            // has not got is not drawn: it has no other place.
+            if let (Some(v), Some(lane)) = (view, r.lane) {
+                let at = At {
+                    lane,
+                    distance: r.distance,
+                    height: 0,
+                };
+                let Ok(Some(p)) = v.point(at) else {
+                    continue;
+                };
+                let room = [ox * u, oy * u];
+                let to = Point {
+                    x: p.x + room[0],
+                    y: p.y + room[1],
+                    ..p
+                };
+                moved(&mut d, room, to);
+            }
             things.push(Thing {
                 piece: true,
                 lane: r.lane,
@@ -527,7 +838,7 @@ impl Depth {
         // The room's cells that stand at a place: the room again, cut to
         // each of their boxes.
         let mut unplaced: Vec<bool> = vec![false; groups.len()];
-        if let Some(st) = stands {
+        if let Some(st) = stands.filter(|_| view.is_none()) {
             let [lw, lh] = st.size;
             for t in st.stands {
                 let draws = t
@@ -550,6 +861,51 @@ impl Depth {
                 unplaced.push(t.unplaced);
             }
         }
+        if let Some(v) = view {
+            let puts = self.puts(rules, f);
+            let mut of_owner: Vec<(usize, usize)> = Vec::new();
+            let mut keep = Vec::new();
+            for (n, mut d) in std::mem::take(&mut out.draws).into_iter().enumerate() {
+                let put =
+                    d.by.and_then(|i| puts.get(i).copied().flatten())
+                        .filter(Put::placed);
+                let Some(put) = put else {
+                    // In its turn: before the level, or after every thing
+                    // with a place.
+                    if n < mark {
+                        keep.push(d);
+                    } else {
+                        out.draws.push(d);
+                    }
+                    continue;
+                };
+                if !put.carry(&mut d) {
+                    continue;
+                }
+                if let Some(&(_, g)) = of_owner.iter().find(|(o, _)| *o == put.owner) {
+                    groups[g].push(d);
+                    continue;
+                }
+                of_owner.push((put.owner, groups.len()));
+                things.push(Thing {
+                    piece: false,
+                    lane: Some(put.at.lane),
+                    distance: put.at.distance,
+                    over_actors: false,
+                });
+                groups.push(vec![d]);
+            }
+            let rest = std::mem::replace(&mut out.draws, keep);
+            let by = v
+                .order(&things)
+                .unwrap_or_else(|_| (0..things.len()).collect());
+            for i in by {
+                out.draws.append(&mut groups[i]);
+            }
+            out.draws.extend(rest);
+            return;
+        }
+        let lanes = rules.lane_numbers();
         // The bodies with a place, each with every draw that is its own.
         let mut rest: Vec<ArtDraw> = Vec::new();
         let mut of_body: Vec<(usize, usize)> = Vec::new();
@@ -557,7 +913,7 @@ impl Depth {
             let placed = match d.of {
                 Of::Body(i) => pic_of(i).and_then(|b| {
                     let [lane, distance, _] = self.places.get(b.pic as usize)?.as_ref()?;
-                    let v = |f: &From| f.value(i, [b.x, b.y], &rules.lanes, counters, fields);
+                    let v = |f: &From| f.value(i, [b.x, b.y], &lanes, counters, fields);
                     // A place it can't read this frame: drawn in its turn.
                     Some((i, v(lane)?, v(distance)?))
                 }),

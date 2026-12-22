@@ -166,6 +166,7 @@ use crate::view::Framed;
 use crate::{Draw, Present, Scene};
 
 pub mod depth;
+pub mod faults;
 pub mod room;
 pub mod sprite;
 pub mod stage;
@@ -2100,6 +2101,24 @@ impl Art {
         !self.depth.by_place(level)
     }
 
+    /// The look with no view: each screen drawn as the board lays it out.
+    /// What the view's check compares a placed frame with
+    /// ([`faults::Check`]).
+    #[must_use]
+    pub fn without_view(&self) -> Art {
+        let mut a = self.clone();
+        a.rules.depth.drop_view();
+        a.depth.drop_view();
+        a
+    }
+
+    /// Whether the screen `level` is drawn by a view that places what it
+    /// draws ([`depth::Depth::places`]).
+    #[must_use]
+    pub fn places(&self, level: Option<u32>) -> bool {
+        self.depth.places(level)
+    }
+
     /// The art files of the pieces placed on the screen `level` by place
     /// (`#+ piece`), in the order of their lines: what a mask draws again
     /// on a screen of pieces (GitHub issue 306). Empty for a screen not
@@ -2450,6 +2469,11 @@ pub struct ArtDraw {
     /// game's own pictures itself (the board's, gp_look::board) leaves out
     /// those the look draws as art, or not at all.
     pub of: Of,
+    /// The body this is a draw of: its own picture, or one drawn with it
+    /// (an `also` picture, a sprite's part, another body's picture its
+    /// sprite took). A view that places moves them together (GitHub issue
+    /// 310).
+    pub by: Option<usize>,
 }
 
 /// What of the scene an [`ArtDraw`] stands for.
@@ -2482,6 +2506,7 @@ impl ArtDraw {
             transform: None,
             lines: Vec::new(),
             of: Of::Other,
+            by: None,
         }
     }
 
@@ -2990,6 +3015,15 @@ impl Painter {
             s.paint_order_by(&|i| sprite::SpritesAt::depth(sprites, &live, i))
         };
         let at = |v: &[bool], i: usize| v.get(i).copied().unwrap_or(false);
+        // A body's draws, each marked as its own.
+        let body = |out: &mut ArtFrame, i: usize| {
+            let from = out.draws.len();
+            body(out, i);
+            for d in &mut out.draws[from..] {
+                d.by = Some(i);
+            }
+        };
+        let placed_by_view = art.depth.places(s.level);
         for &i in &order {
             if at(&s.behind, i) {
                 body(&mut out, i);
@@ -2999,6 +3033,9 @@ impl Painter {
             // A stage built from pieces, else the look's picture for it (a
             // whole screen: the title), else the build's own.
             let d = match (stage, art.pics.get(l as usize).copied().flatten()) {
+                // A view that places what it draws draws none of the
+                // board's layout.
+                _ if placed_by_view => None,
                 (Some(_), _) => {
                     let [w, h] = own(l);
                     Some(ArtDraw::new(Src::Stage(l), ox * u, oy * u, w * u, h * u))
@@ -3012,12 +3049,13 @@ impl Painter {
             }
         }
         self.drift(art, s, ox, oy, &mut out);
-        for &(m, c) in &s.tints {
+        for &(m, c) in s.tints.iter().filter(|_| !placed_by_view) {
             let [w, h] = own(m);
             out.draws
                 .push(ArtDraw::new(Src::Tint(m, c), ox * u, oy * u, w * u, h * u));
         }
-        for (k, d) in s.cells.iter().enumerate() {
+        let laid = |_: &_| s.words || !placed_by_view;
+        for (k, d) in s.cells.iter().enumerate().filter(laid) {
             // A taken rivet: the backdrop, wider beside a ladder.
             if let Some(st) = stage.filter(|_| Art::is(&art.holes, d.pic)) {
                 let (x, y) = (d.x, d.y);
@@ -3124,16 +3162,20 @@ impl Painter {
         }
         art.depth.apply(
             &art.rules.depth,
-            s,
-            [ox, oy],
+            &depth::Seen {
+                scene: s,
+                size: &own,
+                room: [ox, oy],
+                counters,
+                fields,
+            },
             mark,
             art.room_set.as_deref(),
             stands,
             &mut out,
-            counters,
-            fields,
         );
-        if !ghosts_first {
+        // A ghost is a body gone, so a view that places has no place for it.
+        if !ghosts_first && !placed_by_view {
             for (d, a) in &f.ghosts {
                 plain(&mut out, d, d.x + ox, d.y + oy, *a);
             }
@@ -3163,6 +3205,69 @@ impl Painter {
         self.props(art, s, ox, oy, &mut out);
         hud(&mut out, hud_bg, s.hud.len());
         out
+    }
+
+    /// By body: where the view of the look puts it in the frame `f`
+    /// ([`depth::Depth::puts`]), read as [`Painter::frame_by`] reads it.
+    #[must_use]
+    pub fn puts(
+        &self,
+        art: &Art,
+        p: &Present,
+        f: &Framed,
+        counters: Holds,
+        fields: depth::Fields,
+    ) -> Vec<Option<depth::Put>> {
+        let size = |pic: u32| {
+            p.pictures
+                .get(pic as usize)
+                .map_or([0, 0], |x| [i64::from(x.size[0]), i64::from(x.size[1])])
+        };
+        art.depth.puts(
+            &art.rules.depth,
+            &depth::Seen {
+                scene: &f.scene,
+                size: &size,
+                room: [-f.window.x, -f.window.y],
+                counters,
+                fields,
+            },
+        )
+    }
+
+    /// The `#+ under` pieces of game frame `frame` ([`Art::under_draws`])
+    /// put into the draws of a frame a view placed: each moved as its body
+    /// is, just before the body's first draw. A body the frame does not
+    /// draw has none.
+    #[allow(clippy::too_many_arguments)]
+    pub fn under_placed(
+        &self,
+        art: &Art,
+        p: &Present,
+        f: &Framed,
+        frame: u64,
+        counters: Holds,
+        fields: depth::Fields,
+        draws: &mut Vec<ArtDraw>,
+    ) {
+        if art.under.is_empty() {
+            return;
+        }
+        let room = [-f.window.x, -f.window.y];
+        let puts = self.puts(art, p, f, counters, fields);
+        for (i, b) in f.scene.bodies.iter().enumerate() {
+            let mut own = art.under_draws(&[*b], f.scene.level, frame, room);
+            let Some(at) = draws.iter().position(|d| d.by == Some(i)) else {
+                continue;
+            };
+            for d in &mut own {
+                d.by = Some(i);
+                if let Some(put) = puts.get(i).copied().flatten() {
+                    put.carry(d);
+                }
+            }
+            draws.splice(at..at, own);
+        }
     }
 
     fn drift(&self, art: &Art, s: &Scene, ox: i64, oy: i64, out: &mut ArtFrame) {

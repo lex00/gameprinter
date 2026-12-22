@@ -389,6 +389,7 @@ mod tests {
             transform: None,
             lines: Vec::new(),
             of: gp_present::art::Of::Level,
+            by: None,
         });
         d.draws = s;
         let t = Themed {

@@ -9,9 +9,10 @@
 //! - [`At`]: one thing's place on one frame.
 //! - [`View`]: a record of its own, `THEME-src/views/NAME.toml`
 //!   (`format = "gp-view 1"`). Its kind is `flat`: each lane is a line on
-//!   the screen, and a place on it is that many steps along the line.
-//!   A later kind (a turn for each lane, a scale by distance) is one more
-//!   kind here and no change to any actor.
+//!   the screen, and a place on it is that many steps along the line. A
+//!   flat view sorts what is drawn and moves nothing. A view that places
+//!   it too (`gp-view 2`; GitHub issue 310) is one more kind here and no
+//!   change to any actor: `oblique`, parallel lanes from a fixed angle.
 //! - [`Transform`]: a 2x3 matrix a draw may carry, the identity when it
 //!   has none.
 //! - [`order`]: the things of a frame back to front, by their places. A
@@ -37,6 +38,20 @@ pub enum Source {
     /// reads it for a lane only, the lane of the view whose number it
     /// holds (GitHub issue 305).
     Counter { counter: String },
+    /// The lane of the band a coordinate of the board falls in (GitHub
+    /// issue 310): `{ band = "y", start = 40, step = 48, lanes = [0, 1] }`.
+    /// For a lane, and for the data layer alone: the numbers are the
+    /// board's.
+    Band {
+        /// `x`, `y` or another field of the body.
+        band: String,
+        /// Where the first band starts, and how wide each is.
+        #[serde(default)]
+        start: i64,
+        step: i64,
+        /// Each band's lane, in order.
+        lanes: Vec<i64>,
+    },
 }
 
 impl Default for Source {
@@ -63,6 +78,22 @@ impl Source {
             Source::Field(f) => field(f).ok_or_else(|| format!("the body has no field {f:?}")),
             Source::Counter { counter: c } => {
                 counter(c).ok_or_else(|| format!("the model has no counter {c:?}"))
+            }
+            Source::Band {
+                band,
+                start,
+                step,
+                lanes,
+            } => {
+                let v = field(band).ok_or_else(|| format!("the body has no field {band:?}"))?;
+                if *step <= 0 {
+                    return Err(format!("its bands of {band:?} are {step} wide"));
+                }
+                usize::try_from((v - start).div_euclid(*step))
+                    .ok()
+                    .and_then(|k| lanes.get(k))
+                    .copied()
+                    .ok_or_else(|| format!("{band} {v} falls in no band"))
             }
         }
     }
@@ -132,6 +163,8 @@ pub enum Nearer {
     More,
     /// A smaller distance is in front.
     Less,
+    /// What the board paints later is in front. For an oblique view.
+    Board,
 }
 
 /// A lane of a flat view: a line on the screen.
@@ -171,9 +204,29 @@ fn is_more(n: &Nearer) -> bool {
 pub struct View {
     /// Its name, the file's too.
     pub name: String,
-    /// `flat`, the one kind there is.
+    /// `flat` or `oblique`.
     pub kind: String,
-    /// Its lanes, back to front.
+    /// `oblique`: where distance 0 and height 0 of the front lane is, in
+    /// game pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<[i64; 2]>,
+    /// `oblique`: one step of distance, in 1024ths of a game pixel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub along: Option<[i64; 2]>,
+    /// `oblique`: one lane deeper, in 1024ths of a game pixel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub across: Option<[i64; 2]>,
+    /// `oblique`: one step of height, in 1024ths of a game pixel. Left
+    /// out: one pixel up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up: Option<[i64; 2]>,
+    /// `oblique`: which of two things on one lane is in front.
+    #[serde(default, skip_serializing_if = "is_more")]
+    pub nearer: Nearer,
+    /// `oblique`: the lanes' numbers, back to front.
+    #[serde(default, rename = "lanes", skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<i64>,
+    /// `flat`: its lanes, back to front.
     #[serde(default, rename = "lane", skip_serializing_if = "Vec::is_empty")]
     pub lanes: Vec<Lane>,
     /// Written as note lines above its lines (GitHub issue 305).
@@ -181,8 +234,12 @@ pub struct View {
     pub note: crate::shown::Note,
 }
 
-/// The one kind of view there is.
+/// The kind of view that sorts what is drawn and moves nothing.
 pub const FLAT: &str = "flat";
+/// Parallel lanes from a fixed angle (GitHub issue 310).
+pub const OBLIQUE: &str = "oblique";
+/// The kinds of view this gp reads.
+pub const KINDS: [&str; 2] = [FLAT, OBLIQUE];
 
 /// The views folder of a theme's source folder.
 pub fn dir(src: &Path) -> PathBuf {
@@ -197,12 +254,14 @@ pub fn path(src: &Path, name: &str) -> PathBuf {
 /// A view's record from its text.
 pub fn from_text(text: &str) -> Result<View, String> {
     let v: View = record_format::read_toml(Kind::View, text)?;
-    if v.kind != FLAT {
+    if !KINDS.contains(&v.kind.as_str()) {
         return Err(format!(
-            "its kind is {:?}; this gp reads the kind {FLAT:?}",
-            v.kind
+            "its kind is {:?}; this gp reads the kinds {}",
+            v.kind,
+            KINDS.join(" and ")
         ));
     }
+    v.fields()?;
     let mut seen = std::collections::BTreeSet::new();
     for l in &v.lanes {
         if !seen.insert(l.lane) {
@@ -214,7 +273,7 @@ pub fn from_text(text: &str) -> Result<View, String> {
 
 /// A view's record as its file's text.
 pub fn to_text(v: &View) -> Result<String, String> {
-    record_format::toml_text(Kind::View, v)
+    record_format::toml_text_of(Kind::View, v.version(), v)
 }
 
 /// Reads a theme's view.
@@ -240,6 +299,77 @@ pub fn write(src: &Path, v: &View) -> Result<PathBuf, String> {
 }
 
 impl View {
+    /// The version its record is written as: 1 for a flat view, so a
+    /// record from before the others reads and writes as it did.
+    pub fn version(&self) -> u32 {
+        if self.kind == FLAT { 1 } else { 2 }
+    }
+
+    /// Holds the record to the fields its kind takes, in range.
+    fn fields(&self) -> Result<(), String> {
+        let given = [
+            ("origin", self.origin.is_some()),
+            ("along", self.along.is_some()),
+            ("across", self.across.is_some()),
+            ("up", self.up.is_some()),
+            ("nearer", self.nearer != Nearer::More),
+            ("lanes", !self.order.is_empty()),
+            ("[[lane]]", !self.lanes.is_empty()),
+        ];
+        let (takes, needs): (&[&str], &[&str]) = match self.kind.as_str() {
+            OBLIQUE => (
+                &["origin", "along", "across", "up", "nearer", "lanes"],
+                &["origin", "along", "lanes"],
+            ),
+            _ => (&["[[lane]]"], &[]),
+        };
+        for (n, there) in given {
+            if there && !takes.contains(&n) {
+                return Err(format!("the kind {} takes no `{n}`", self.kind));
+            }
+            if !there && needs.contains(&n) {
+                return Err(format!("the kind {} needs `{n}`", self.kind));
+            }
+        }
+        if self.lanes.iter().any(|l| l.nearer == Nearer::Board) {
+            return Err("`nearer = \"board\"` is for an oblique view".to_owned());
+        }
+        for (i, l) in self.order.iter().enumerate() {
+            if self.order[..i].contains(l) {
+                return Err(format!("lane {l} is there twice"));
+            }
+        }
+        let most = gp_present::place::MOST;
+        let steps = [self.origin, self.along, self.across, self.up];
+        if let Some(n) = steps.iter().flatten().flatten().find(|n| n.abs() > most) {
+            return Err(format!(
+                "{n} is out of range; a number of it is {most} at most"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The view as a runtime places by it. None for a flat one, which
+    /// moves nothing.
+    pub fn placing(&self) -> Option<gp_present::place::Placing> {
+        use gp_present::place::{self as p, Oblique, Placing};
+        match self.kind.as_str() {
+            OBLIQUE => Some(Placing::Oblique(Oblique {
+                origin: self.origin.unwrap_or_default(),
+                along: self.along.unwrap_or_default(),
+                across: self.across.unwrap_or_default(),
+                up: self.up.unwrap_or([0, -p::ONE]),
+                nearer: match self.nearer {
+                    Nearer::More => p::Nearer::More,
+                    Nearer::Less => p::Nearer::Less,
+                    Nearer::Board => p::Nearer::Board,
+                },
+                lanes: self.order.clone(),
+            })),
+            _ => None,
+        }
+    }
+
     /// Its lanes as a runtime draws by them.
     pub fn lanes(&self) -> Vec<gp_present::place::Lane> {
         self.lanes
@@ -336,6 +466,52 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("twice"), "{e}");
+    }
+
+    const TILT: &str = "format = \"gp-view 2\"\nname = \"tilt\"\nkind = \"oblique\"\n\
+        origin = [20, 180]\nalong = [768, 0]\nacross = [512, -20480]\nnearer = \"board\"\n\
+        lanes = [0, 1]\n";
+
+    /// GitHub issue 310: an oblique view is version 2 of the record, and a
+    /// flat one stays version 1.
+    #[test]
+    fn an_oblique_view_is_version_2_and_takes_its_own_fields() {
+        let v = from_text(TILT).unwrap();
+        assert_eq!(to_text(&v).unwrap(), TILT);
+        assert!(v.placing().is_some() && view().placing().is_none());
+        for (from, to, want) in [
+            ("along = [768, 0]\n", "", "needs `along`"),
+            ("lanes = [0, 1]", "lanes = [1, 1]", "lane 1 is there twice"),
+            ("[768, 0]", "[9999999, 0]", "out of range"),
+            ("\"oblique\"", "\"flat\"", "takes no `origin`"),
+            (
+                "lanes = [0, 1]\n",
+                "lanes = [0]\n[[lane]]\nlane = 0\norigin = [0, 0]\nalong = [1, 0]\n",
+                "takes no `[[lane]]`",
+            ),
+        ] {
+            let e = from_text(&TILT.replace(from, to)).unwrap_err();
+            assert!(e.contains(want), "{want}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_band_s_lane_is_read_from_a_coordinate() {
+        let p: Place = toml::from_str(
+            "lane = { band = \"y\", start = 40, step = 48, lanes = [2, 0] }\ndistance = \"x\"\n",
+        )
+        .unwrap();
+        let lane = |y| {
+            p.at(&|f| Some(if f == "y" { y } else { 7 }))
+                .map(|a| a.lane)
+        };
+        assert_eq!([40, 87, 88, 135].map(|y| lane(y).unwrap()), [2, 2, 0, 0]);
+        assert!(lane(39).unwrap_err().contains("no band"));
+        assert!(lane(136).is_err());
+        assert_eq!(
+            toml::from_str::<Place>(&toml::to_string(&p).unwrap()).unwrap(),
+            p
+        );
     }
 
     #[test]

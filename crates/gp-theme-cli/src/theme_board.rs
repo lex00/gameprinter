@@ -377,6 +377,29 @@ pub(crate) struct Play {
     pub(crate) start: usize,
 }
 
+/// The original's random draws over a recorded play, recorded on the
+/// person's own romset of the play's set: a game whose play turns on them
+/// follows the play only with these.
+pub(crate) fn draws_of(
+    mapping: &gp_interp::mapping::Mapping,
+    play: &Play,
+    game: &Path,
+    rom: Option<&Path>,
+    paths: &Paths,
+) -> Result<gp_sim::DrawScript> {
+    let r = crate::cli::cli().rom_of_set(paths, game, rom, play.set.as_deref())?;
+    let sets = gp_cli_kit::clipsets::package_sets(game);
+    let other = play.set.as_deref().and_then(|id| {
+        sets.iter()
+            .find(|s| (s.id == id || s.system == id) && !s.scored)
+    });
+    let m = match other {
+        Some(s) => mapping.clone().for_set(&s.id),
+        None => mapping.clone(),
+    };
+    crate::cli::cli().record_draws(&r, &m, &play.log, 0)
+}
+
 pub(crate) fn plays(game: &Path) -> Result<Vec<Play>> {
     let dir = game.join("inputs");
     let mut starts: Vec<PathBuf> = fs::read_dir(&dir)
@@ -514,21 +537,7 @@ pub(crate) fn sheet(
         let mut rt = crate::theme_run::Run::open(&bundle, &game_dir, paths)?;
         not_run = rt.not_run.clone();
         if let Some(m) = &mapping {
-            let draws = crate::cli::cli()
-                .rom_of_set(paths, &game_dir, rom, play.set.as_deref())
-                .and_then(|r| {
-                    let sets = gp_cli_kit::clipsets::package_sets(&game_dir);
-                    let other = play.set.as_deref().and_then(|id| {
-                        sets.iter()
-                            .find(|s| (s.id == id || s.system == id) && !s.scored)
-                    });
-                    let m = match other {
-                        Some(s) => m.clone().for_set(&s.id),
-                        None => m.clone(),
-                    };
-                    crate::cli::cli().record_draws(&r, &m, &play.log, 0)
-                });
-            match draws {
+            match draws_of(m, play, &game_dir, rom, paths) {
                 Ok(d) => rt = rt.with_draws(d)?,
                 Err(e) => no_draws.push(format!("{} ({e:#})", play.name)),
             }

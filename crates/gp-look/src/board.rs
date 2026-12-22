@@ -2072,7 +2072,10 @@ impl BoardArt {
             theme.painter.drop_bodies(lag.dropped());
         }
         let scene = gp_present::Animator::new().scene(present, spec, &w);
-        self.themed(theme, &w, &shown, &scene.rank)
+        // The fields of the bodies the frame is drawn with: the lagged
+        // ones (GitHub issue 310).
+        let fields = |i: usize, name: &str| gp_interp::state::body_field(spec, &w, i, name);
+        self.themed_by(theme, &w, &shown, &scene.rank, &fields)
     }
 }
 
@@ -2095,9 +2098,32 @@ pub struct BoardTheme {
     /// the tests that must hold, by the spec's counter indices. A rule
     /// naming a counter the model hasn't got is passed over.
     counter_off: Vec<(usize, Vec<Test>)>,
+    /// The check of a view that places ([`BoardTheme::check_view`]), and
+    /// what it found wrong with the last frame drawn.
+    check: Option<gp_present::art::faults::Check>,
+    pub view_faults: Vec<gp_present::art::faults::Fault>,
+    /// While it is checked: how many bodies the view had a place for in the
+    /// last frame drawn, None on a screen it does not place.
+    pub placed: Option<u64>,
 }
 
 impl BoardTheme {
+    /// Holds every frame drawn from here on to the theme's view: what is
+    /// out of place is in `view_faults` after each (`gp theme view check`;
+    /// GitHub issue 310).
+    pub fn check_view(&mut self) {
+        self.check = Some(gp_present::art::faults::Check::new(&self.art));
+    }
+
+    /// A picture's name, by its number in the theme's presentation.
+    #[must_use]
+    pub fn picture(&self, pic: u32) -> Option<&str> {
+        self.present
+            .pictures
+            .get(pic as usize)
+            .map(|p| p.file.as_str())
+    }
+
     /// The room rules (`#+ room_fill`, `room_run`, `room_box`, `room_at`) whose class
     /// found no cell on a screen `shown` takes, so they draw nothing
     /// there: each rule's line, its class and those screens, by line.
@@ -2248,6 +2274,9 @@ impl BoardArt {
             last: None,
             rooms,
             counter_off,
+            check: None,
+            view_faults: Vec::new(),
+            placed: None,
         })
     }
 
@@ -2686,12 +2715,29 @@ impl BoardArt {
     /// theme's other draws (props, drift) after it. The painter steps once
     /// for each new game frame (`w.frame`), and starts over when the
     /// frame goes anywhere but one on (a seek, a load).
+    ///
+    /// With no fields of the bodies: a place that reads one leaves its body
+    /// drawn in its turn ([`BoardArt::themed_by`]).
     pub fn themed(
         &self,
         theme: &mut BoardTheme,
         w: &World,
         shown: &[bool],
         rank: &[u32],
+    ) -> Option<Themed> {
+        self.themed_by(theme, w, shown, rank, &|_, _| None)
+    }
+
+    /// [`BoardArt::themed`] with the bodies' fields (`fields`, a field of
+    /// `w`'s body of that number), which a theme's places read (`#+ place
+    /// BUILD field:NAME ...`; GitHub issue 310).
+    pub fn themed_by(
+        &self,
+        theme: &mut BoardTheme,
+        w: &World,
+        shown: &[bool],
+        rank: &[u32],
+        fields: gp_present::art::depth::Fields,
     ) -> Option<Themed> {
         use gp_present::art::{ArtDraw, Of, Src};
         let full = self.draw(w, shown, rank)?;
@@ -2918,7 +2964,13 @@ impl BoardArt {
             figure.push(figure[*b]);
         }
         let all = bodies.len();
+        // Another sprite of a body has that body's fields and its place.
+        let owner: Vec<usize> = (0..n).chain(more.iter().map(|(b, ..)| *b)).collect();
+        let owners = owner.clone();
+        let fields = |i: usize, name: &str| fields(*owners.get(i)?, name);
         let scene = gp_present::Scene {
+            words: true,
+            owner,
             level,
             cells,
             behind: vec![false; all],
@@ -2958,10 +3010,32 @@ impl BoardArt {
             at.and_then(|i| w.counters.get(i))
                 .is_some_and(|x| gp_present::art::cmp_holds(cmp, *x, v))
         };
-        let f =
-            theme
-                .painter
-                .frame_when(&theme.art, &theme.present, &framed, SCREEN_SIZE[1], &holds);
+        let by_view = theme.art.places(framed.scene.level);
+        let f = theme.painter.frame_by(
+            &theme.art,
+            &theme.present,
+            &framed,
+            SCREEN_SIZE[1],
+            &holds,
+            &fields,
+        );
+        if let Some(check) = &theme.check {
+            theme.placed = by_view.then(|| {
+                let puts = theme
+                    .painter
+                    .puts(&theme.art, &theme.present, &framed, &holds, &fields);
+                puts.iter().flatten().count() as u64
+            });
+            theme.view_faults = check.frame(
+                &theme.painter,
+                &theme.art,
+                &theme.present,
+                &framed,
+                SCREEN_SIZE[1],
+                &holds,
+                &fields,
+            );
+        }
         // What the board still draws: what the theme left as the game's own.
         let mut keep_body = vec![false; all];
         let mut keep_cell = unnamed;
@@ -3023,12 +3097,15 @@ impl BoardArt {
         let mut board_at = 0;
         // The pieces drawn under the bodies (`#+ under`), as this game
         // frame has them: after the screen, before the bodies.
-        let mut under = Some(theme.art.under_draws(
-            &framed.scene.bodies,
-            framed.scene.level,
-            w.frame,
-            [0, 0],
-        ));
+        let mut under = Some(if by_view {
+            // A view that places moves each with its body, and draws it
+            // just under him (below).
+            Vec::new()
+        } else {
+            theme
+                .art
+                .under_draws(&framed.scene.bodies, framed.scene.level, w.frame, [0, 0])
+        });
         for d in f.draws.iter() {
             match (d.of, d.src) {
                 // The screen is the board's, in its picture: over that.
@@ -3076,18 +3153,31 @@ impl BoardArt {
         if let Some(under) = under {
             draws.splice(board_at..board_at, under);
         }
-        self.show_through(&theme.art.rules.show_through, &full, &scene_of, &mut draws);
-        // A mask is the board's own: it holds on every screen, one drawn
-        // by place too (GitHub issue 306).
-        self.mask_sprites(
-            &theme.art,
-            framed.scene.level,
-            &full,
-            &scene_of,
-            w.frame,
-            holds,
-            &mut draws,
-        );
+        if by_view {
+            theme.painter.under_placed(
+                &theme.art,
+                &theme.present,
+                &framed,
+                w.frame,
+                &holds,
+                &fields,
+                &mut draws,
+            );
+        } else {
+            self.show_through(&theme.art.rules.show_through, &full, &scene_of, &mut draws);
+            // A mask is the board's own: it holds on every screen, one
+            // drawn by place too (GitHub issue 306), and not where a view
+            // places the bodies away from it (GitHub issue 310).
+            self.mask_sprites(
+                &theme.art,
+                framed.scene.level,
+                &full,
+                &scene_of,
+                w.frame,
+                holds,
+                &mut draws,
+            );
+        }
         let mut picture = if omit.screen
             || omit.bodies.iter().any(|b| *b)
             || omit.cells.iter().any(|c| *c)
@@ -4445,6 +4535,62 @@ asset = "stage2"
             });
         }
         (spec, art, w)
+    }
+
+    /// GitHub issue 310: on a board, a place reads a field of the body the
+    /// frame is drawn with, which is the frame before's. Two made-up bodies
+    /// whose speed is their distance: each is drawn where the last frame's
+    /// speed puts it, and the check of the view reads the same.
+    #[test]
+    fn a_board_s_place_reads_the_fields_of_the_lagged_bodies() {
+        use gp_present::art::{ART_SUB, Src, faults::Rule};
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, art, mut w) = two_bodies(dir.path());
+        let mut theme = art
+            .theme(
+                "gp-art 1\nscale 6\n\
+                 pic sprite-player-02 a/one.png 32 32 0 0\n\
+                 pic sprite-player-03 a/two.png 32 32 0 0\n\
+                 #+ view oblique 100 200 1024 0 0 -40960 0 -1024 more 0\n\
+                 #+ place sprite-player-02 0 field:vx 0\n\
+                 #+ place sprite-player-03 field:nothing_like_it 0 0\n",
+            )
+            .unwrap();
+        assert!(
+            theme.art.rules.skipped.is_empty(),
+            "{:?}",
+            theme.art.rules.skipped
+        );
+        theme.check_view();
+        let present = art.present();
+        let mut lag = SpriteLag::default();
+        let mut xs = Vec::new();
+        for vx in [10, 60, 90] {
+            w.frame += 1;
+            w.bodies[0].vx = gp_sim::Fx::from_int(vx);
+            let t = art
+                .themed_lagged(&mut theme, &mut lag, &present, &spec, &w, &[true, true])
+                .unwrap();
+            let d = t
+                .frame
+                .draws
+                .iter()
+                .find(
+                    |d| matches!(d.src, Src::Art(k) if theme.art.files[k as usize] == "a/one.png"),
+                )
+                .unwrap();
+            assert_eq!(d.y, (200 - 32) * ART_SUB);
+            xs.push(d.x / ART_SUB + 16 - 100);
+            // The second body's place reads a field no body has: drawn in
+            // its turn, and named.
+            let found: Vec<Rule> = theme.view_faults.iter().map(|f| f.rule).collect();
+            assert_eq!(found, [Rule::NoPlace]);
+            assert_eq!(
+                theme.picture(theme.view_faults[0].pic),
+                Some("sprite-player-03")
+            );
+        }
+        assert_eq!(xs[1..], [10, 60]);
     }
 
     /// A banked name (`NAME@BANK`, the flags' low two bits) is drawn in

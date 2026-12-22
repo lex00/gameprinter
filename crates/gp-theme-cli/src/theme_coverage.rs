@@ -737,21 +737,7 @@ pub(crate) fn run(a: &CoverageArgs, paths: &Paths) -> Result<Outcome> {
         let mut rt = crate::theme_run::Run::open(&bundle, &game_dir, paths)?;
         not_run.clone_from(&rt.not_run);
         if let Some(m) = &mapping {
-            let draws = crate::cli::cli()
-                .rom_of_set(paths, &game_dir, a.rom.as_deref(), play.set.as_deref())
-                .and_then(|r| {
-                    let sets = gp_cli_kit::clipsets::package_sets(&game_dir);
-                    let other = play.set.as_deref().and_then(|id| {
-                        sets.iter()
-                            .find(|s| (s.id == id || s.system == id) && !s.scored)
-                    });
-                    let m = match other {
-                        Some(s) => m.clone().for_set(&s.id),
-                        None => m.clone(),
-                    };
-                    crate::cli::cli().record_draws(&r, &m, &play.log, 0)
-                });
-            match draws {
+            match crate::theme_board::draws_of(m, play, &game_dir, a.rom.as_deref(), paths) {
                 Ok(d) => rt = rt.with_draws(d)?,
                 Err(e) => no_draws.push(format!("{} ({e:#})", play.name)),
             }

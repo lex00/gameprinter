@@ -99,12 +99,20 @@ fn said(home: &Path, theme: &Path, what: &str) -> Vec<String> {
     out
 }
 
-#[test]
-fn moss_hop_s_actors_play_on_its_data_layer_and_build_on_a_second_unchanged() {
-    let d = tempfile::tempdir().unwrap();
-    let home = d.path().join("home");
+/// Moss Hop built from source, its art lifted, and a games checkout in
+/// `d` with its data layer and a new theme, `blocks`.
+struct Setup {
+    home: PathBuf,
+    games: PathBuf,
+    game: PathBuf,
+    theme: PathBuf,
+    src: PathBuf,
+}
+
+fn setup(d: &Path) -> Setup {
+    let home = d.join("home");
     let built = Command::new(repo().join("scripts/mosshop/build.sh"))
-        .arg(d.path())
+        .arg(d)
         .output()
         .expect("running scripts/mosshop/build.sh");
     assert!(
@@ -114,7 +122,7 @@ fn moss_hop_s_actors_play_on_its_data_layer_and_build_on_a_second_unchanged() {
     );
     std::fs::create_dir_all(home.join("roms/nes")).unwrap();
     let rom = home.join("roms/nes/mosshop.nes");
-    std::fs::copy(d.path().join("mosshop.nes"), &rom).unwrap();
+    std::fs::copy(d.join("mosshop.nes"), &rom).unwrap();
     let assets = home.join("work/assets/mosshop");
     let a = assets.to_str().unwrap();
     ok(&gp(
@@ -136,7 +144,7 @@ fn moss_hop_s_actors_play_on_its_data_layer_and_build_on_a_second_unchanged() {
     ));
 
     // A games checkout with the game's data layer beside its themes.
-    let games = d.path().join("games");
+    let games = d.join("games");
     let game = games.join("mosshop");
     copy_dir(&repo().join("templates/mosshop/data"), &game.join("data"));
     std::fs::write(game.join("roms.toml"), "").unwrap();
@@ -157,12 +165,19 @@ fn moss_hop_s_actors_play_on_its_data_layer_and_build_on_a_second_unchanged() {
             "Blocks",
         ],
     ));
-    let before = to_draw(&home, &theme);
-    assert!(
-        before.iter().any(|l| l.contains("(entity.player)")) && before.len() >= 2,
-        "{before:?}"
-    );
-    copy_dir(&fixture().join("blocks-src"), &src);
+    Setup {
+        home,
+        games,
+        game,
+        theme,
+        src,
+    }
+}
+
+/// The fixture's records into the theme's source, a square for each of its
+/// pictures.
+fn blocks(s: &Setup) {
+    copy_dir(&fixture().join("blocks-src"), &s.src);
     for pic in [
         "hopper-stand",
         "hopper-dying",
@@ -171,8 +186,27 @@ fn moss_hop_s_actors_play_on_its_data_layer_and_build_on_a_second_unchanged() {
         "pillar",
         "haze",
     ] {
-        square(&theme.join(format!("theme/art/{pic}.png")), 16 * 6);
+        square(&s.theme.join(format!("theme/art/{pic}.png")), 16 * 6);
     }
+}
+
+#[test]
+fn moss_hop_s_actors_play_on_its_data_layer_and_build_on_a_second_unchanged() {
+    let d = tempfile::tempdir().unwrap();
+    let s = setup(d.path());
+    let Setup {
+        home,
+        games,
+        game,
+        theme,
+        src,
+    } = &s;
+    let before = to_draw(home, theme);
+    assert!(
+        before.iter().any(|l| l.contains("(entity.player)")) && before.len() >= 2,
+        "{before:?}"
+    );
+    blocks(&s);
 
     let g = games.to_str().unwrap();
     let build = |write: bool| {
@@ -180,7 +214,7 @@ fn moss_hop_s_actors_play_on_its_data_layer_and_build_on_a_second_unchanged() {
         if write {
             args.push("--write");
         }
-        gp(&home, &args)
+        gp(home, &args)
     };
     ok(&build(true));
     let art = std::fs::read_to_string(theme.join("theme/art.txt")).unwrap();
@@ -216,14 +250,14 @@ fn moss_hop_s_actors_play_on_its_data_layer_and_build_on_a_second_unchanged() {
     );
     // The game takes the theme: the hero and the foe are drawn. The
     // digits are no actor's, and still wait.
-    let after = to_draw(&home, &theme);
+    let after = to_draw(home, theme);
     assert!(
         !after.iter().any(|l| l.contains("(entity.")),
         "still to draw after the build: {after:?}"
     );
     // The room in pieces draws the screen in place of the board's own,
     // and the check counts its pieces (GitHub issue 305).
-    let counted = said(&home, &theme, "drawn by place");
+    let counted = said(home, theme, "drawn by place");
     assert!(
         counted
             .iter()
@@ -233,7 +267,7 @@ fn moss_hop_s_actors_play_on_its_data_layer_and_build_on_a_second_unchanged() {
     );
     // The records name nothing of the board's.
     let check = gp(
-        &home,
+        home,
         &["theme", "actor", "check", "mosshop", "blocks", "--games", g],
     );
     ok(&check);
@@ -278,8 +312,132 @@ fn moss_hop_s_actors_play_on_its_data_layer_and_build_on_a_second_unchanged() {
          #+ line_key haze 40 0 1024 0\n\
          #+ line_key haze 48 128 2048 0\n"
     );
+    assert_eq!(actor_files(src), actor_files(&fixture().join("blocks-src")));
+}
+
+/// GitHub issue 310: the same theme under an oblique view. The data layer
+/// says each kind's place once, the actors say none, and `gp theme view
+/// check` plays a recorded run of the game and finds every body where the
+/// view and the board say; a body with no place, and a place that is not
+/// the board's, it names.
+#[test]
+fn moss_hop_s_bodies_are_placed_by_an_oblique_view() {
+    let d = tempfile::tempdir().unwrap();
+    let s = setup(d.path());
+    blocks(&s);
+    for n in ["hopper", "slug"] {
+        let p = s.src.join(format!("actors/{n}.toml"));
+        let text = std::fs::read_to_string(&p).unwrap();
+        let place = "[place]\nlane = 0\ndistance = \"x\"\nheight = \"y\"\n\n";
+        assert!(text.contains(place));
+        std::fs::write(&p, text.replace(place, "")).unwrap();
+    }
+    std::fs::copy(
+        fixture().join("oblique.toml"),
+        s.src.join("views/oblique.toml"),
+    )
+    .unwrap();
+    std::fs::copy(
+        fixture().join("placed.toml"),
+        s.game.join("data/placed.toml"),
+    )
+    .unwrap();
+    let settings = s.src.join("theme.toml");
+    let text = std::fs::read_to_string(&settings).unwrap();
+    std::fs::write(
+        &settings,
+        text.replace("data = \"mosshop\"", "data = \"placed\"")
+            .replace("view = \"flat\"", "view = \"oblique\""),
+    )
+    .unwrap();
+    let g = s.games.to_str().unwrap();
+    let build = || {
+        ok(&gp(
+            &s.home,
+            &[
+                "theme", "build", "mosshop", "blocks", "--games", g, "--write",
+            ],
+        ));
+        std::fs::read_to_string(s.theme.join("theme/art.txt")).unwrap()
+    };
+    let art = build();
+    for line in [
+        "#+ view oblique 8 60 1024 0 0 -8192 0 768 more 0 1\n",
+        "#+ place frame-1-0.png 1 x y\n",
+        "#+ place frame-3-0.png band:y:0:240:0 x y\n",
+        "#+ board_lane 1 0 0 1 0 0 1\n",
+    ] {
+        assert!(art.contains(line), "{line}: {art}");
+    }
+    let rules = gp_present::art::ArtRules::read(&art).unwrap();
+    assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+
+    // The game with a run of it recorded: right, with a hop now and then.
+    let play = d.path().join("play");
+    copy_dir(&repo().join("templates/mosshop"), &play);
+    let manifest = std::fs::read_to_string(play.join("template.toml")).unwrap();
+    let map = repo().join("assets/mosshop.toml").canonicalize().unwrap();
+    std::fs::write(
+        play.join("template.toml"),
+        manifest.replace("../../assets/mosshop.toml", map.to_str().unwrap()),
+    )
+    .unwrap();
+    std::fs::create_dir_all(play.join("baselines")).unwrap();
+    std::fs::write(
+        play.join("baselines/main.toml"),
+        "format = \"0.1.0\"\nmodel = \"mosshop\"\nlevel = \"main\"\nrecorded = \"hand\"\n\
+         frames = 300\nholds = [\"right@20-200\", \"a@60-75\", \"a@120-140\"]\ndigest = \"\"\n",
+    )
+    .unwrap();
+    let check = || {
+        let o = gp(
+            &s.home,
+            &[
+                "--json",
+                "theme",
+                "view",
+                "check",
+                s.theme.to_str().unwrap(),
+                "--game",
+                play.to_str().unwrap(),
+            ],
+        );
+        let text = String::from_utf8_lossy(&o.stdout).into_owned();
+        let v: serde_json::Value = serde_json::from_str(&text)
+            .unwrap_or_else(|e| panic!("{e}: {text}{}", String::from_utf8_lossy(&o.stderr)));
+        (o.status.success(), v)
+    };
+    let (passed, v) = check();
+    assert!(passed, "{v:#}");
+    assert_eq!(v["frames_by_place"], 300, "{v:#}");
+    assert_eq!(v["board_lanes_checked"], true);
+    // The hero on every frame, and slugs besides.
+    assert!(v["places"].as_u64().unwrap() > 600, "{v:#}");
+
+    // The slugs with no place, and the hero's not where the board has him.
+    let layer = s.game.join("data/placed.toml");
+    let text = std::fs::read_to_string(&layer).unwrap();
+    let slug = "\n[body.place]\ndistance = \"x\"\nheight = \"y\"\n\n\
+                [body.place.lane]\nband = \"y\"\nstart = 0\nstep = 240\nlanes = [0]\n";
+    let lane = "lane = 1\norigin = [0, 0]";
+    assert!(text.contains(slug) && text.contains(lane));
+    std::fs::write(
+        &layer,
+        text.replace(slug, "")
+            .replace(lane, "lane = 1\norigin = [0, 1]"),
+    )
+    .unwrap();
+    build();
+    let (passed, v) = check();
+    assert!(!passed);
+    let rules: std::collections::BTreeSet<&str> = v["wrong"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["rule"].as_str().unwrap())
+        .collect();
     assert_eq!(
-        actor_files(&src),
-        actor_files(&fixture().join("blocks-src"))
+        rules.into_iter().collect::<Vec<_>>(),
+        ["board_point", "no_place"]
     );
 }

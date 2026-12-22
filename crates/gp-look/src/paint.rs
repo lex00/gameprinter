@@ -453,6 +453,7 @@ pub fn room(
         transform: None,
         lines: Vec::new(),
         of: Of::Level,
+        by: None,
     }];
     list.extend(theme.art.moving_draws(built.pic, frame, [0, 0], None));
     list.extend(
@@ -793,6 +794,7 @@ mod tests {
             transform: None,
             lines: Vec::new(),
             of: Of::Other,
+            by: None,
         }
     }
 

@@ -4,6 +4,11 @@
 //! to front by their places. A theme's records (gp-theme-records' `place`)
 //! hold the same numbers and sort through [`order`], so the record and
 //! the painter can't disagree.
+//!
+//! A flat view sorts and moves nothing. A [`Placing`] view also says where
+//! each thing is drawn (GitHub issue 310): [`Placing::point`] is the point
+//! of the screen a place's foot stands on, and [`Placing::back`] is the
+//! place on the ground under a point of the screen.
 
 /// A place in the game's terms on one frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -59,6 +64,16 @@ fn lane(lanes: &[Lane], n: i64) -> Result<(usize, &Lane), String> {
         .ok_or_else(|| format!("the view has no lane {n}"))
 }
 
+/// At one place: pieces actors stand in front of, then actors, then pieces
+/// that cover them.
+fn tie(t: &Thing) -> u8 {
+    match (t.piece, t.over_actors) {
+        (true, false) => 0,
+        (false, _) => 1,
+        (true, true) => 2,
+    }
+}
+
 /// Where a place is on the screen, in game pixels.
 pub fn screen(lanes: &[Lane], at: At) -> Result<[i64; 2], String> {
     let (_, l) = lane(lanes, at.lane)?;
@@ -90,17 +105,183 @@ pub fn order(lanes: &[Lane], things: &[Thing]) -> Result<Vec<usize>, String> {
                 )
             }
         };
-        // At one place: pieces actors stand in front of, then actors, then
-        // pieces that cover them.
-        let tie = match (t.piece, t.over_actors) {
-            (true, false) => 0,
-            (false, _) => 1,
-            (true, true) => 2,
-        };
-        keyed.push((rank, near, tie, i));
+        keyed.push((rank, near, tie(t), i));
     }
     keyed.sort_unstable();
     Ok(keyed.into_iter().map(|(_, _, _, i)| i).collect())
+}
+
+/// Parts of a game pixel a [`Point`] is in: a draw's own
+/// ([`crate::art::ART_SUB`]).
+pub const SUB: i64 = 16;
+
+/// The largest number a view's line may hold, either way: a sum of a place
+/// by it never overflows.
+pub const MOST: i64 = 1 << 20;
+
+/// Where a view puts the foot of a thing at a place: a point of the
+/// screen, in [`SUB`] parts of a game pixel, and the scale it is drawn at
+/// about that point, in [`ONE`]ths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Point {
+    pub x: i64,
+    pub y: i64,
+    pub scale: i64,
+}
+
+/// Which of two things on one lane of an oblique view is in front.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Nearer {
+    /// The larger distance.
+    #[default]
+    More,
+    /// The smaller distance.
+    Less,
+    /// The one the board draws later.
+    Board,
+}
+
+/// An oblique view: parallel lanes seen from a fixed angle, one step on
+/// the screen for each axis.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Oblique {
+    /// Where distance 0 and height 0 of the front lane is, in game pixels.
+    pub origin: [i64; 2],
+    /// One step of distance, of one lane deeper and of height, each in
+    /// [`ONE`]ths of a game pixel.
+    pub along: [i64; 2],
+    pub across: [i64; 2],
+    pub up: [i64; 2],
+    pub nearer: Nearer,
+    /// The lanes' numbers, back to front.
+    pub lanes: Vec<i64>,
+}
+
+/// A view that places what it draws.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Placing {
+    Oblique(Oblique),
+}
+
+/// `n / d` to the nearest whole number, a half up. `d` is over 0.
+#[must_use]
+pub fn round(n: i64, d: i64) -> i64 {
+    (2 * n + d).div_euclid(2 * d)
+}
+
+/// A body's number held to what a view's sums can take.
+fn held(v: i64) -> i64 {
+    v.clamp(-(1 << 31), 1 << 31)
+}
+
+impl Oblique {
+    /// How many lanes deeper than the front one lane `n` is.
+    fn deep(&self, n: i64) -> Result<i64, String> {
+        self.lanes
+            .iter()
+            .rev()
+            .position(|l| *l == n)
+            .map(|k| k as i64)
+            .ok_or_else(|| format!("the view has no lane {n}"))
+    }
+
+    /// The point of a place, in [`ONE`]ths of a game pixel.
+    fn exact(&self, deep: i64, distance: i64, height: i64) -> [i64; 2] {
+        [0, 1].map(|k| {
+            self.origin[k] * ONE
+                + held(distance) * self.along[k]
+                + deep * self.across[k]
+                + held(height) * self.up[k]
+        })
+    }
+}
+
+impl Placing {
+    /// The numbers of its lanes.
+    #[must_use]
+    pub fn lanes(&self) -> Vec<i64> {
+        match self {
+            Placing::Oblique(o) => o.lanes.clone(),
+        }
+    }
+
+    /// The point of the screen the foot of a thing at `at` stands on. An
+    /// oblique view's is a whole game pixel, so a picture is moved and
+    /// never sampled again. None: it is not in front of the view, and is
+    /// not drawn. An error names a lane the view has not got.
+    pub fn point(&self, at: At) -> Result<Option<Point>, String> {
+        match self {
+            Placing::Oblique(o) => {
+                let [x, y] = o
+                    .exact(o.deep(at.lane)?, at.distance, at.height)
+                    .map(|v| round(v, ONE) * SUB);
+                Ok(Some(Point { x, y, scale: ONE }))
+            }
+        }
+    }
+
+    /// The place at `height` under the point `[x, y]` of the screen (in
+    /// [`SUB`] parts of a game pixel), what [`Placing::point`] turns round:
+    /// the nearest lane, and the whole distance along it nearest the point.
+    /// Of two lanes as near, the one in front. None when no place of the
+    /// view is there (a view with no lane, or with no step along one).
+    #[must_use]
+    pub fn back(&self, [x, y]: [i64; 2], height: i64) -> Option<At> {
+        match self {
+            Placing::Oblique(o) => {
+                let [ax, ay] = o.along.map(i128::from);
+                let long = ax * ax + ay * ay;
+                if long == 0 {
+                    return None;
+                }
+                let mut best: Option<(i128, At)> = None;
+                for (deep, lane) in (0i64..).zip(o.lanes.iter().rev()) {
+                    let [ox, oy] = o.exact(deep, 0, height);
+                    let (px, py) = (
+                        i128::from(held(x) * (ONE / SUB) - ox),
+                        i128::from(held(y) * (ONE / SUB) - oy),
+                    );
+                    let d = (2 * (px * ax + py * ay) + long).div_euclid(2 * long);
+                    // How far the point is from the lane's line, squared
+                    // and times `long`.
+                    let off = (px * ay - py * ax).pow(2);
+                    if best.is_none_or(|(b, _)| off < b) {
+                        let distance = i64::try_from(d).ok()?;
+                        best = Some((
+                            off,
+                            At {
+                                lane: *lane,
+                                distance,
+                                height,
+                            },
+                        ));
+                    }
+                }
+                best.map(|(_, at)| at)
+            }
+        }
+    }
+
+    /// [`order`] for this view: the things of a frame back to front.
+    pub fn order(&self, things: &[Thing]) -> Result<Vec<usize>, String> {
+        let mut keyed = Vec::with_capacity(things.len());
+        for (i, t) in things.iter().enumerate() {
+            let key = match (self, t.lane) {
+                (_, None) => (0, 0),
+                (Placing::Oblique(o), Some(n)) => (
+                    o.lanes.len() as i64 - o.deep(n)?,
+                    match o.nearer {
+                        Nearer::More => t.distance,
+                        Nearer::Less => -t.distance,
+                        Nearer::Board => 0,
+                    },
+                ),
+            };
+            keyed.push((key, tie(t), i));
+        }
+        keyed.sort_unstable();
+        Ok(keyed.into_iter().map(|(_, _, i)| i).collect())
+    }
 }
 
 /// Every screen line of a per-line layer from its key lines, each `[row,
@@ -146,6 +327,136 @@ mod tests {
             ]
         );
         assert!(lines(&[]).is_empty());
+    }
+
+    fn tilt() -> Placing {
+        Placing::Oblique(Oblique {
+            origin: [20, 200],
+            // A step of three quarters of a pixel; a lane half a pixel
+            // right and 40 and a half up.
+            along: [768, 0],
+            across: [512, -41472],
+            up: [0, -ONE],
+            nearer: Nearer::More,
+            lanes: vec![7, 3, 5],
+        })
+    }
+
+    /// GitHub issue 310: an oblique view's point is its origin and a step
+    /// for each axis, the steps no whole pixels and the point one.
+    #[test]
+    fn an_oblique_view_steps_along_across_and_up() {
+        let v = tilt();
+        let at = |lane, distance, height| {
+            let p = v
+                .point(At {
+                    lane,
+                    distance,
+                    height,
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!((p.x % SUB, p.y % SUB, p.scale), (0, 0, ONE));
+            [p.x / SUB, p.y / SUB]
+        };
+        // The front lane is the last listed.
+        assert_eq!(at(5, 0, 0), [20, 200]);
+        assert_eq!(at(5, 40, 0), [50, 200]);
+        assert_eq!(at(5, 1, 0), [21, 200]);
+        assert_eq!(at(5, 40, 12), [50, 188]);
+        // One and two lanes deeper: 40.5 and 81 up, half a pixel to the
+        // nearest whole one.
+        assert_eq!(at(3, 40, 0), [51, 160]);
+        assert_eq!(at(7, 40, 0), [51, 119]);
+        assert!(
+            v.point(At {
+                lane: 9,
+                ..At::default()
+            })
+            .unwrap_err()
+            .contains("no lane 9")
+        );
+    }
+
+    /// The point of a place turned back is the place (GitHub issue 330
+    /// reads a pointer by it): every lane, distance and height.
+    #[test]
+    fn an_oblique_view_turns_a_point_back_to_its_place() {
+        for nearer in [Nearer::More, Nearer::Less, Nearer::Board] {
+            let Placing::Oblique(o) = tilt();
+            // A lane that runs down and right as well.
+            for along in [[768, 0], [1024, 256], [-1500, 700]] {
+                let v = Placing::Oblique(Oblique {
+                    along,
+                    nearer,
+                    ..o.clone()
+                });
+                for lane in [7, 3, 5] {
+                    for distance in (-40..200).step_by(7) {
+                        for height in [0, 9, -3] {
+                            let at = At {
+                                lane,
+                                distance,
+                                height,
+                            };
+                            let p = v.point(at).unwrap().unwrap();
+                            let b = v.back([p.x, p.y], height).unwrap();
+                            assert_eq!((b.lane, b.height), (lane, height));
+                            // A step under a pixel gives two distances one
+                            // pixel.
+                            assert!((b.distance - distance).abs() <= 1, "{at:?} {b:?}");
+                        }
+                    }
+                }
+            }
+        }
+        let still = Placing::Oblique(Oblique {
+            lanes: vec![0],
+            ..Oblique::default()
+        });
+        assert_eq!(still.back([0, 0], 0), None);
+    }
+
+    #[test]
+    fn an_oblique_view_sorts_lanes_first_and_can_keep_the_board_s_order() {
+        let Placing::Oblique(o) = tilt();
+        let body = |lane, distance| Thing {
+            piece: false,
+            lane: Some(lane),
+            distance,
+            over_actors: false,
+        };
+        let post = |over_actors| Thing {
+            piece: true,
+            over_actors,
+            ..body(3, 10)
+        };
+        let wall = Thing {
+            lane: None,
+            ..post(false)
+        };
+        let things = [
+            body(5, 0),
+            body(3, 90),
+            body(3, 10),
+            post(true),
+            post(false),
+            body(7, 999),
+            wall,
+        ];
+        let by = |nearer| {
+            Placing::Oblique(Oblique {
+                nearer,
+                ..o.clone()
+            })
+            .order(&things)
+            .unwrap()
+        };
+        assert_eq!(by(Nearer::More), [6, 5, 4, 2, 3, 1, 0]);
+        assert_eq!(by(Nearer::Less), [6, 5, 1, 4, 2, 3, 0]);
+        // The bodies as the board lists them, between the pieces they
+        // stand in front of and those that cover them.
+        assert_eq!(by(Nearer::Board), [6, 5, 4, 1, 2, 3, 0]);
     }
 
     #[test]

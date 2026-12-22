@@ -1,0 +1,55 @@
+format = "gp-data 2"
+set = "placed"
+
+[[body]]
+name = "player"
+
+[body.place]
+lane = 1
+distance = "x"
+height = "y"
+
+[[body.pose]]
+name = "stand"
+builds = ["frame-1-0.png"]
+
+[[body.pose]]
+name = "dying"
+builds = ["frame-0-0.png"]
+
+[[body]]
+name = "slug"
+
+[body.place]
+distance = "x"
+height = "y"
+
+[body.place.lane]
+band = "y"
+start = 0
+step = 240
+lanes = [0]
+
+[[body.pose]]
+name = "crawl"
+builds = ["frame-3-0.png"]
+
+[[body.pose]]
+name = "flat"
+builds = ["frame-2-0.png"]
+
+[[room]]
+name = "start"
+screen = "level-main.png"
+
+[[lane]]
+lane = 0
+origin = [0, 0]
+along = [1, 0]
+up = [0, 1]
+
+[[lane]]
+lane = 1
+origin = [0, 0]
+along = [1, 0]
+up = [0, 1]

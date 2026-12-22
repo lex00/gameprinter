@@ -568,6 +568,12 @@ pub enum ThemeCmd {
     /// same bytes again; with --write it writes the records and takes the
     /// side files away.
     Build(crate::theme_build::BuildArgs),
+    /// A theme's view that places what it draws (docs/formats/format-v1.md):
+    /// check it on the game's recorded runs.
+    View {
+        #[command(subcommand)]
+        cmd: crate::theme_view::ViewCmd,
+    },
     /// The image models gp calls and what each takes (GitHub issue 265):
     /// whether it changes a region by a mask, how many results a call
     /// gives, how many references and how long a prompt it takes, its
@@ -962,6 +968,7 @@ pub fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Result<Outco
         ThemeCmd::Element { cmd } => crate::theme_element::run(cmd, paths),
         ThemeCmd::Actor { cmd } => crate::theme_actor::run(cmd, paths),
         ThemeCmd::Build(args) => crate::theme_build::run(args, paths),
+        ThemeCmd::View { cmd } => crate::theme_view::run(cmd, paths),
         ThemeCmd::Models => Ok(crate::theme_models::run()),
         ThemeCmd::Pose { cmd } => crate::theme_pose::run(cmd, paths),
         ThemeCmd::Pending {

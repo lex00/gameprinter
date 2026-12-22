@@ -785,9 +785,23 @@ pub struct Scene {
     /// end is a figure of its own, numbered as itself. A large-art look's
     /// `#+ with` rule asks what the other bodies of a figure show.
     pub figure: Vec<usize>,
+    /// By body: the body it is another sprite of (a board's body drawn as
+    /// several, each its own draw), whose place it takes. A body past the
+    /// end is its own.
+    pub owner: Vec<usize>,
+    /// Whether `cells` are the game's words and numbers (a board's
+    /// counters and texts), not cells of the level the game changed: a view
+    /// that places draws the first and not the second.
+    pub words: bool,
 }
 
 impl Scene {
+    /// The body `i` is a sprite of ([`Scene::owner`]).
+    #[must_use]
+    pub fn owner_of(&self, i: usize) -> usize {
+        self.owner.get(i).copied().unwrap_or(i)
+    }
+
     /// The figure body `i` is part of ([`Scene::figure`]).
     #[must_use]
     pub fn figure_of(&self, i: usize) -> usize {

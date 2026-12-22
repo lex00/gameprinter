@@ -571,9 +571,27 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
         let has_pieces = r.rooms.iter().any(|x| !x.pieces.is_empty());
         if let Some(v) = r.view {
             tail.extend(crate::data::view_lines(v));
+            let placing = v.placing().is_some();
+            if let Some(d) = r.data {
+                let (lines, bad) = crate::data::place_lines(r.actors, d, placing);
+                tail.extend(lines);
+                problems.extend(bad);
+            }
+            // A view that places draws none of the board's layout, so no
+            // piece laid on its cells (GitHub issue 310).
+            if placing {
+                for x in r.rooms {
+                    for p in x.pieces.iter().filter(|p| p.by_cells()) {
+                        problems.push(format!(
+                            "room {}: piece {} is laid by cells of the board's screen, and the view {} places what it draws: give the piece a size and a place (`size`, `at`, `lane`, `distance`)",
+                            x.name, p.name, v.name
+                        ));
+                    }
+                }
+            }
             // A room not yet in pieces keeps its cut rules (GitHub issue
             // 305).
-            if has_pieces {
+            if has_pieces || placing {
                 tail.extend(crate::room_lines::view_cuts(r.rooms));
             }
         } else if has_pieces || !r.layers.is_empty() {

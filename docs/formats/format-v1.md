@@ -12,9 +12,9 @@ The code is in `crates/gp-theme-records/src`: `place.rs`, `data.rs`, `line_layer
 |---|---|---|
 | `gp-actor 2` | `THEME-src/actors/NAME.toml` | The body it is, its place and its poses ([actor.md](actor.md)) |
 | `gp-room 2` | `THEME-src/rooms/NAME.toml` | Its pieces, each with a place ([room.md](room.md)) |
-| `gp-view 1` | `THEME-src/views/NAME.toml` | How a place becomes a place on the screen |
+| `gp-view 1`, `gp-view 2` | `THEME-src/views/NAME.toml` | How a place becomes a place on the screen. A flat view is version 1; one that places what it draws is version 2 |
 | `gp-line-layer 1` | `THEME-src/line-layers/NAME.toml` | A picture drawn line by line |
-| `gp-data 1` | `GAME/data/SET.toml` | The board's pictures of each pose of each body, for one set of the game's ROMs |
+| `gp-data 1`, `gp-data 2` | `GAME/data/SET.toml` | The board's pictures of each pose of each body, for one set of the game's ROMs. Version 2 also says places |
 
 ## A place
 
@@ -29,11 +29,37 @@ height = "y"
 
 A lane may also come from a counter of the model: `lane = { counter = "bar" }`. The lane is the view's lane whose number the counter holds. A counter gives a lane only. A field other than `x` and `y` reads that field of the body (`lane = "row"`). Both are GitHub issue 305.
 
-The body's screen place stays its own, as the game gives it, so a clip still checks it.
+The body's screen place stays its own, as the game gives it, so a clip still checks it. Only a view that places what it draws (below) draws the body elsewhere.
+
+### A place said once
+
+GitHub issue 310. The data layer may say the place of every body of a kind, and no actor need repeat it. An actor's own `[place]` is used for its pictures all the same.
+
+```toml
+format = "gp-data 2"
+set = "main"
+
+[[body]]
+name = "runner"
+
+[body.place]
+distance = "x"
+height = "climb"
+
+[body.place.lane]
+band = "y"
+start = 40
+step = 48
+lanes = [0, 1, 2]
+```
+
+`band` gives a lane from the band a coordinate falls in: the first band starts at `start`, each is `step` wide, and `lanes` gives each band's lane in order. Outside the bands the body has no place. The numbers are the board's, so only the data layer says a band.
+
+`drawn_over = true` on a body says it has no place on purpose. `[[lane]]` tables, written as a flat view's, say where the game itself puts the top left of a body's picture for a place. Both are read by `gp theme view check` alone.
 
 ## A view
 
-A view has a kind. The one kind is `flat`: each lane is a line on the screen.
+A view has a kind. A `flat` view sorts what is drawn and moves nothing: each lane is a line on the screen. The other kinds also place what is drawn.
 
 ```toml
 format = "gp-view 1"
@@ -49,7 +75,59 @@ up = [0, 1]
 
 A place is at `origin + distance * along + height * up`, in game pixels. `up` is one pixel up when left out. `nearer = "less"` says the smaller distance is in front; left out, the larger one is. The lanes are listed back to front. On Moss Hop this view gives each body's place of today on every frame (`reach::tests::the_flat_view_gives_moss_hop_s_screen_places_frame_for_frame`).
 
-A second kind of view (a turn for each lane, a scale by distance) is one more kind here and no change to an actor.
+### A view that places what it draws
+
+GitHub issue 310. The other kinds are one more record here and no change to an actor. On a screen drawn by place:
+
+- A body with a place is moved so that its foot stands on the view's point for its place. The foot is the middle of the bottom of the game's own picture. Every draw of the body moves with it: its `also` pictures, its sprite's parts, its `under` cycle. A pose's own offset (`at`) stays.
+- Another sprite of a body takes the body's place. A figure's part with no place of its own takes the figure's.
+- A piece on a lane has its `at` from the view's point for its `lane` and `distance`, so `at = [-8, -48]` stands a piece 16 wide and 48 high on its foot. A piece with no lane is at its place on the screen, behind everything.
+- The board's own screen, the level's changed cells, its `stand` pieces, tints, masks and fading ghosts are laid out for the board, and are not drawn. A piece laid by cells is a problem the build names.
+- A body with no place is drawn after, where the game has it. So is one whose lane the view has not got.
+- A screen of a version 1 room (`#+ view_cuts`) is drawn as it was.
+
+The view's points are the room's, so they scroll with it.
+
+### An oblique view
+
+Parallel lanes from a fixed angle.
+
+```toml
+format = "gp-view 2"
+name = "tilt"
+kind = "oblique"
+origin = [20, 200]
+along = [768, 0]
+across = [512, -20480]
+up = [0, -1024]
+nearer = "board"
+lanes = [2, 1, 0]
+```
+
+`origin` is where distance 0 and height 0 of the front lane is, in game pixels. `along` is one step of distance, `across` one lane deeper and `up` one step of height, each in 1024ths of a game pixel. `up` left out is one pixel up. `lanes` are the lanes' numbers, back to front. The point is
+
+`origin + (deep * across + distance * along + height * up) / 1024`
+
+where `deep` is how many lanes behind the front one the lane is. It is rounded to the nearest whole game pixel, a half up, so a picture is moved and never drawn between pixels. The sums are whole numbers in both painters.
+
+Lanes come first in the painted order, then the distance. `nearer = "less"` puts the smaller distance in front, and `nearer = "board"` keeps the order the game paints its bodies in within a lane.
+
+`gp_present::place::Placing::back` turns a point of the screen and a height back into a place: the nearest lane, and the distance along it.
+
+### Checking a view
+
+`gp theme view check THEME --game GAME` plays the game's recorded runs (its clips in `inputs/` and its baselines in `baselines/`) and names, by run and frames:
+
+| Rule | What is wrong |
+|---|---|
+| `no_place` | A body drawn on a screen drawn by place has no place it can read, and is not `drawn_over` |
+| `no_lane` | A body's lane is none of the view's |
+| `board_point` | The data layer's own lanes put a body's place somewhere else than the game does |
+| `out_of_window` | The game's picture is inside the window and the view's draw is not |
+| `part` | A draw of a body did not move with it |
+| `order` | Two bodies of one lane overlap on the board, and the view paints them the other way round |
+
+It exits 1 when there is one, or when no frame was drawn by place. `--run NAME` plays one run.
 
 ## Depth
 
@@ -319,8 +397,11 @@ This gp reads both versions. A version 1 record stays version 1 when it is writt
 | Line | Says |
 |---|---|
 | `#+ view flat` | The theme is drawn by place |
+| `#+ view oblique OX OY AX AY CX CY UX UY more\|less\|board LANE...` | An oblique view: the origin, the steps along, across and up, which end is nearer, and the lanes back to front |
+| `#+ drawn_over PICTURE...` | Bodies with no place on purpose, for the check |
+| `#+ board_lane N OX OY AX AY UX UY` | The game's own lane N, for the check |
 | `#+ lane N OX OY AX AY UX UY more\|less` | Lane N: its origin on the screen, a step along it, a step up, and which end is nearer |
-| `#+ place PICTURE LANE DISTANCE HEIGHT` | Where the body showing this picture of the game's is. Each is a number, `x` or `y` (the body's own place) or `field:NAME`. A lane may be `counter:NAME` |
+| `#+ place PICTURE LANE DISTANCE HEIGHT` | Where the body showing this picture of the game's is. Each is a number, `x` or `y` (the body's own place) or `field:NAME`. A lane may be `counter:NAME`, or `band:FROM:START:STEP:LANE,LANE...` with `x`, `y` or `field:NAME` as FROM |
 | `#+ piece SCREEN NAME ART W H X Y LANE DISTANCE over\|under [a b c d e f] [sets=A,B]` | A room's piece on each screen the data layer gives its room. Lane `-` is behind every lane. With `sets=`, on those ROM sets only |
 | `#+ view_cuts SCREEN...` | The screens of version 1 rooms: they keep their cut rules and are not drawn by place |
 | `#+ room_place CLASS LANE DISTANCE over\|under [unplaced]` | In a `#+ room` block: the class's cells stand at a place. The room is drawn again over them in depth order (GitHub issue 307) |
