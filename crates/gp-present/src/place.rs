@@ -185,6 +185,43 @@ pub struct Perspective {
     pub tracks: Vec<[i64; 2]>,
 }
 
+/// A level plane a camera sees, covered with one picture (GitHub issue
+/// 329): a floor when it is under the camera, a ceiling when it is over it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Plane {
+    /// How high it is over the ground, as a body's height is: 0 is the
+    /// ground itself.
+    pub height: i64,
+    /// How many steps of distance the picture's height covers, and how many
+    /// steps across its width does. It repeats past that, both ways.
+    pub along: i64,
+    pub across: i64,
+    /// The picture's size, in its own pixels.
+    pub size: [i64; 2],
+}
+
+/// The largest side of a plane's picture.
+pub const PLANE_SIDE: i64 = 4096;
+
+/// The most times a plane's picture is across the window on one line. Far
+/// off, where it would be there more often, it is drawn twice as wide until
+/// it is not: each is then under a 64th of the window.
+const COPIES: i64 = 64;
+
+impl Plane {
+    /// Whether its numbers can be drawn.
+    #[must_use]
+    pub fn sound(&self) -> bool {
+        let side = |v: i64| (1..=PLANE_SIDE).contains(&v);
+        let step = |v: i64| (1..=MOST).contains(&v);
+        step(self.along)
+            && step(self.across)
+            && side(self.size[0])
+            && side(self.size[1])
+            && self.height.abs() <= MOST
+    }
+}
+
 /// A view that places what it draws.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Placing {
@@ -225,6 +262,61 @@ impl Perspective {
                 SUB * near_held(self.height - held(height)) * self.focal,
                 depth,
             )
+    }
+
+    /// The lines of a plane on a window of `size` game pixels, each `[row,
+    /// src, scale, shift]` as [`lines`] gives a layer's, from the horizon
+    /// to the window's edge. A row has a line for each time the picture is
+    /// across it. The picture's bottom edge is at distance 0, its top is
+    /// away from the camera, and its middle is at 0 across. None for a
+    /// plane at the camera's own height: it is seen edge on.
+    ///
+    /// Each line is the plane at the middle of its row, so a foot on the
+    /// plane is within half a row of the line of its distance.
+    #[must_use]
+    pub fn plane(&self, p: &Plane, size: [i64; 2]) -> Vec<[i64; 4]> {
+        let drop = self.height - p.height;
+        if drop == 0 || !p.sound() {
+            return Vec::new();
+        }
+        let [vx, vy] = self.vanish;
+        let rows = if drop > 0 {
+            vy.max(0)..size[1]
+        } else {
+            0..vy.min(size[1])
+        };
+        let deep = i128::from(drop.abs());
+        let [pw, ph] = p.size.map(i128::from);
+        let (one, sub) = (i128::from(ONE), i128::from(SUB));
+        // The window's width, and the vanishing point's column.
+        let wide = i128::from(size[0]) * sub;
+        let mid = i128::from(vx) * sub;
+        let mut out = Vec::new();
+        for row in rows {
+            // The row's middle from the horizon; the depth there is
+            // `deep * focal * SUB / dy`.
+            let dy = i128::from(((row - vy) * SUB + SUB / 2).abs());
+            // How far away along the lanes, times `dy`.
+            let eye = i128::from(if self.less { self.eye } else { -self.eye });
+            let away = eye * dy + deep * i128::from(self.focal) * sub;
+            let period = i128::from(p.along) * dy;
+            let src = sub * ph - 1 - sub * ph * away.rem_euclid(period) / period;
+            // From one picture's middle to the next, times `deep`.
+            let mut pitch = i128::from(p.across) * dy;
+            while pitch * i128::from(COPIES) < wide * deep {
+                pitch *= 2;
+            }
+            // A sixteenth wider than that, so no gap is between two whose
+            // places are rounded apart.
+            let scale = (one * (pitch + deep) + sub * pw * deep - 1) / (sub * pw * deep);
+            let first = (pitch / 2 - mid * deep).div_euclid(pitch);
+            let last = (pitch / 2 + (wide - mid) * deep).div_euclid(pitch);
+            for m in first..=last {
+                let at = mid + (2 * m * pitch + deep).div_euclid(2 * deep);
+                out.push([row, src as i64, scale as i64, (at - wide / 2) as i64]);
+            }
+        }
+        out
     }
 
     fn across(&self, lane: i64) -> Result<i64, String> {
@@ -693,6 +785,78 @@ mod tests {
             assert_eq!(v.back([100 * SUB, 80 * SUB], 0), None);
             assert_eq!(v.back([100 * SUB, 20 * SUB], 0), None);
             assert_eq!(v.back([100 * SUB, 100 * SUB], c.height), None);
+        }
+    }
+
+    /// GitHub issue 329: the lines of a floor and a ceiling are where the
+    /// camera puts a thing that stands on them, and leave no gap.
+    #[test]
+    fn a_plane_s_lines_are_where_the_view_puts_its_places() {
+        for (eye, less, camera) in [(-100, true, 60), (900, false, 60), (-100, true, 25)] {
+            let c = Perspective {
+                eye,
+                less,
+                height: camera,
+                ..hall()
+            };
+            let v = Placing::Perspective(c.clone());
+            for (height, rows) in [(0, 80..224), (110, 0..80)] {
+                // One picture is longer than the plane is seen, but for
+                // the last rows before the horizon.
+                let plane = Plane {
+                    height,
+                    along: 4096,
+                    across: 64,
+                    size: [128, 4096],
+                };
+                let l = c.plane(&plane, [256, 224]);
+                for row in rows.clone() {
+                    let on: Vec<_> = l.iter().filter(|l| l[0] == row).collect();
+                    assert!(!on.is_empty() && on.len() <= 66, "{row}: {}", on.len());
+                    // From edge to edge with no gap.
+                    let edge = |l: &[i64; 4], side: i64| {
+                        (128 + side * 64 * l[2] / 1024) as f64
+                            + l[3] as f64 / 16.0
+                            + side as f64 * (64 * l[2] % 1024) as f64 / 1024.0
+                    };
+                    assert!(edge(on[0], -1) <= 0.0, "{row}");
+                    assert!(edge(on[on.len() - 1], 1) >= 256.0, "{row}");
+                    for w in on.windows(2) {
+                        assert!(edge(w[1], -1) <= edge(w[0], 1), "{row}");
+                    }
+                    // The distance the line shows is on the row.
+                    let mut away = (4096 * 16 - 1 - on[0][1]) / 16;
+                    if away > 2048 {
+                        away -= 4096;
+                    }
+                    let distance = if less { away } else { -away };
+                    let z = c.depth(distance);
+                    if (row - 80).abs() * 1000 > (camera - height).abs() * 200 {
+                        assert!(z > 0, "{row}: {z}");
+                        let y = v.point(At {
+                            height,
+                            distance,
+                            lane: 0,
+                        });
+                        // At the glass there is no place, and there the
+                        // plane is off the window.
+                        let y = y.unwrap().unwrap().y;
+                        let next = c.row(height, z + 1);
+                        let (lo, hi) = (y.min(next), y.max(next));
+                        let mid = row * SUB + SUB / 2;
+                        assert!(lo - 1 <= mid && mid <= hi + 1, "{row}: {lo} {mid} {hi}");
+                    }
+                }
+                assert!(l.iter().all(|l| rows.contains(&l[0])));
+            }
+            // Seen edge on it is not there.
+            let edge = Plane {
+                height: camera,
+                along: 64,
+                across: 64,
+                size: [16, 16],
+            };
+            assert!(c.plane(&edge, [256, 224]).is_empty());
         }
     }
 

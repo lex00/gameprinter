@@ -119,10 +119,17 @@ impl Kind {
     /// game's terms (GitHub issue 296): gp-theme-records writes a record
     /// at version 1 until it holds something only version 2 has. So are
     /// a view's and a data layer's, whose version 2 places what is drawn
-    /// (GitHub issue 310).
+    /// (GitHub issue 310), and a per-line layer's, whose version 2 is a
+    /// plane (GitHub issue 329).
     pub fn current(self) -> u32 {
         match self {
-            Kind::Pose | Kind::Element | Kind::Actor | Kind::Room | Kind::View | Kind::Data => 2,
+            Kind::Pose
+            | Kind::Element
+            | Kind::Actor
+            | Kind::Room
+            | Kind::View
+            | Kind::Data
+            | Kind::LineLayer => 2,
             _ => 1,
         }
     }

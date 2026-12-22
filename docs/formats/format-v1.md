@@ -13,7 +13,7 @@ The code is in `crates/gp-theme-records/src`: `place.rs`, `data.rs`, `line_layer
 | `gp-actor 2` | `THEME-src/actors/NAME.toml` | The body it is, its place and its poses ([actor.md](actor.md)) |
 | `gp-room 2` | `THEME-src/rooms/NAME.toml` | Its pieces, each with a place ([room.md](room.md)) |
 | `gp-view 1`, `gp-view 2` | `THEME-src/views/NAME.toml` | How a place becomes a place on the screen. A flat view is version 1; one that places what it draws is version 2 |
-| `gp-line-layer 1` | `THEME-src/line-layers/NAME.toml` | A picture drawn line by line |
+| `gp-line-layer 1` | `THEME-src/line-layers/NAME.toml` | A picture drawn line by line; version 2 is a plane a camera sees |
 | `gp-data 1`, `gp-data 2` | `GAME/data/SET.toml` | The board's pictures of each pose of each body, for one set of the game's ROMs. Version 2 also says places |
 
 ## A place
@@ -428,6 +428,30 @@ scale = 1024
 
 `row` is the screen line, `src` the picture's row in sixteenths of a pixel, `scale` the width of a picture pixel in 1024ths of a game pixel, and `shift` the picture's middle from the screen's in sixteenths of a game pixel. The lines between two keys take their numbers in proportion. It stands on a lane like a piece. `room` names the room it is in; left out, it is in every room.
 
+### A plane
+
+GitHub issue 329. A layer with a `[plane]` in place of its keys is a level plane covered with the picture. The perspective view makes its lines each frame, from the horizon to the window's edge.
+
+```toml
+format = "gp-line-layer 2"
+name = "floor"
+art = "pieces/floor.png"
+
+[plane]
+size = [512, 256]
+height = 0
+along = 64
+across = 128
+```
+
+`height` is over the ground, as a body's is, and left out it is the ground. Under the camera's height the plane is a floor, over it a ceiling. A camera moved up or down moves the plane's lines and the feet on it together. `along` is how many steps of distance the picture's height covers, and `across` how many steps across its width covers. It repeats past that, both ways, from edge to edge of the window. Its bottom edge is at distance 0 with its top away from the camera, for a ceiling too, and its middle is at 0 across. `size` is the picture's own, 4096 a side at most; `gp theme build` refuses one that is not the file's.
+
+Each line is the plane at the middle of its row, so a foot on the plane is within half a game pixel of the line of its distance. A row holds one line for each time the picture is across it. Where that would be more than 64 times, near the horizon, the picture is drawn twice as wide until it is not. Copies overlap by up to a pixel of the picture and a sixteenth of a game pixel, so a see-through picture can show its seams.
+
+A plane is behind every lane and takes no `lane`, `distance` or keys. Planes are painted over the room's pieces that have no lane, and under the layers with keys. The build refuses a plane under a view that is not a perspective one, or at the camera's own height.
+
+The two painters give a layer's line the same rows and place, but not the same pixels: the page's canvas smooths a row's pixels and the tools take the nearest. On a made-up floor of the measured sprite they are up to 115 of 255 apart and 18 on average at scale 1, and 165 and 19 at scale 6. The tolerance of "The two painters" is not held for layers, with keys or planes.
+
 ## The data layer
 
 `GAME/data/SET.toml` is the one place a port's theme work names the board. A theme never reads it by itself: the theme's build plan names the set (`data = "SET"` in `[build]` of `theme.toml`), and `gp theme build` makes art.txt's `pic` lines from the actors' poses and the set's pictures. The plan's entry `poses ACTOR` places an actor's lines; with no entry they come last. The theme's own lines (art.txt's head, `limit`, the scenes, the made-from head) are records in `[build]` too, placed by the entries `head`, `limit` and `scenes` ([theme-build.md](theme-build.md), "The theme's own records").
@@ -489,6 +513,7 @@ This gp reads both versions. A version 1 record stays version 1 when it is writt
 | `#+ piece SCREEN NAME ART W H X Y LANE DISTANCE over\|under [a b c d e f] [sets=A,B]` | A room's piece on each screen the data layer gives its room. Lane `-` is behind every lane. With `sets=`, on those ROM sets only |
 | `#+ view_cuts SCREEN...` | The screens of version 1 rooms: they keep their cut rules and are not drawn by place |
 | `#+ room_place CLASS LANE DISTANCE over\|under [unplaced]` | In a `#+ room` block: the class's cells stand at a place. The room is drawn again over them in depth order (GitHub issue 307) |
+| `#+ plane SCREEN NAME ART W H HEIGHT ALONG ACROSS` | A plane the camera sees: its picture and that picture's size, how high it is, and how many steps the picture covers along and across |
 | `#+ line_layer SCREEN NAME ART LANE DISTANCE` | A per-line layer; screen `-` is every screen |
 | `#+ line_key NAME ROW SRC SCALE SHIFT` | One key of it |
 | `#+ transform PICTURE a b c d e f` | The transform of the pose showing this picture |

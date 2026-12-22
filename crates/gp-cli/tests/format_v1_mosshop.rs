@@ -372,41 +372,8 @@ fn moss_hop_s_bodies_are_placed_by_an_oblique_view() {
     let rules = gp_present::art::ArtRules::read(&art).unwrap();
     assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
 
-    // The game with a run of it recorded: right, with a hop now and then.
-    let play = d.path().join("play");
-    copy_dir(&repo().join("templates/mosshop"), &play);
-    let manifest = std::fs::read_to_string(play.join("template.toml")).unwrap();
-    let map = repo().join("assets/mosshop.toml").canonicalize().unwrap();
-    std::fs::write(
-        play.join("template.toml"),
-        manifest.replace("../../assets/mosshop.toml", map.to_str().unwrap()),
-    )
-    .unwrap();
-    std::fs::create_dir_all(play.join("baselines")).unwrap();
-    std::fs::write(
-        play.join("baselines/main.toml"),
-        "format = \"0.1.0\"\nmodel = \"mosshop\"\nlevel = \"main\"\nrecorded = \"hand\"\n\
-         frames = 300\nholds = [\"right@20-200\", \"a@60-75\", \"a@120-140\"]\ndigest = \"\"\n",
-    )
-    .unwrap();
-    let check = || {
-        let o = gp(
-            &s.home,
-            &[
-                "--json",
-                "theme",
-                "view",
-                "check",
-                s.theme.to_str().unwrap(),
-                "--game",
-                play.to_str().unwrap(),
-            ],
-        );
-        let text = String::from_utf8_lossy(&o.stdout).into_owned();
-        let v: serde_json::Value = serde_json::from_str(&text)
-            .unwrap_or_else(|e| panic!("{e}: {text}{}", String::from_utf8_lossy(&o.stderr)));
-        (o.status.success(), v)
-    };
+    let play = recorded(d.path());
+    let check = || view_check(&s, &play);
     let (passed, v) = check();
     assert!(passed, "{v:#}");
     assert_eq!(v["frames_by_place"], 300, "{v:#}");
@@ -440,4 +407,112 @@ fn moss_hop_s_bodies_are_placed_by_an_oblique_view() {
         rules.into_iter().collect::<Vec<_>>(),
         ["board_point", "no_place"]
     );
+}
+
+/// A copy of the game with a run of it recorded: right, with a hop now and
+/// then.
+fn recorded(d: &Path) -> PathBuf {
+    let play = d.join("play");
+    copy_dir(&repo().join("templates/mosshop"), &play);
+    let manifest = std::fs::read_to_string(play.join("template.toml")).unwrap();
+    let map = repo().join("assets/mosshop.toml").canonicalize().unwrap();
+    std::fs::write(
+        play.join("template.toml"),
+        manifest.replace("../../assets/mosshop.toml", map.to_str().unwrap()),
+    )
+    .unwrap();
+    std::fs::create_dir_all(play.join("baselines")).unwrap();
+    std::fs::write(
+        play.join("baselines/main.toml"),
+        "format = \"0.1.0\"\nmodel = \"mosshop\"\nlevel = \"main\"\nrecorded = \"hand\"\n\
+         frames = 300\nholds = [\"right@20-200\", \"a@60-75\", \"a@120-140\"]\ndigest = \"\"\n",
+    )
+    .unwrap();
+    play
+}
+
+/// `gp theme view check` of the theme on the copy `play`: whether it
+/// passed, and what it said.
+fn view_check(s: &Setup, play: &Path) -> (bool, serde_json::Value) {
+    let o = gp(
+        &s.home,
+        &[
+            "--json",
+            "theme",
+            "view",
+            "check",
+            s.theme.to_str().unwrap(),
+            "--game",
+            play.to_str().unwrap(),
+        ],
+    );
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    let v: serde_json::Value = serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("{e}: {text}{}", String::from_utf8_lossy(&o.stderr)));
+    (o.status.success(), v)
+}
+
+/// GitHub issues 311 and 329: the theme builds on a camera's view with a
+/// floor, `gp theme view check` plays it, and a plane that can't be made is
+/// refused by what is wrong with it.
+#[test]
+fn moss_hop_is_built_on_a_camera_s_view_with_a_floor() {
+    let d = tempfile::tempdir().unwrap();
+    let s = setup(d.path());
+    blocks(&s);
+    for n in ["hopper", "slug"] {
+        let p = s.src.join(format!("actors/{n}.toml"));
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("height = \"y\"\n"));
+        std::fs::write(&p, text.replace("height = \"y\"\n", "")).unwrap();
+    }
+    let view = "format = \"gp-view 2\"\nname = \"hall\"\nkind = \"perspective\"\nnearer = \"less\"\n\
+        vanish = [128, 60]\nfocal = 100\nheight = 60\neye = -200\n\n[[track]]\nlane = 0\nacross = 0\n";
+    std::fs::write(s.src.join("views/hall.toml"), view).unwrap();
+    square(&s.theme.join("theme/art/floor.png"), 64);
+    let floor = "format = \"gp-line-layer 2\"\nname = \"floor\"\nart = \"art/floor.png\"\n\n\
+        [plane]\nsize = [64, 64]\nalong = 32\nacross = 32\n";
+    let record = s.src.join("line-layers/floor.toml");
+    std::fs::write(&record, floor).unwrap();
+    let settings = s.src.join("theme.toml");
+    let flat = std::fs::read_to_string(&settings).unwrap();
+    let hall = flat.replace("view = \"flat\"", "view = \"hall\"");
+    assert_ne!(flat, hall);
+    let build = || {
+        let g = s.games.to_str().unwrap();
+        gp(
+            &s.home,
+            &[
+                "theme", "build", "mosshop", "blocks", "--games", g, "--write",
+            ],
+        )
+    };
+    let refused = |want: &str| {
+        let o = build();
+        let e =
+            String::from_utf8_lossy(&o.stderr).into_owned() + &String::from_utf8_lossy(&o.stdout);
+        assert!(!o.status.success() && e.contains(want), "{want}: {e}");
+    };
+    refused("needs a perspective view");
+    std::fs::write(&settings, hall).unwrap();
+    std::fs::write(&record, format!("{floor}height = 60\n")).unwrap();
+    refused("edge on");
+    std::fs::write(&record, floor.replace("[64, 64]", "[64, 32]")).unwrap();
+    refused("is 64 by 64");
+    std::fs::write(&record, floor).unwrap();
+    ok(&build());
+    let art = std::fs::read_to_string(s.theme.join("theme/art.txt")).unwrap();
+    for line in [
+        "#+ view perspective 128 60 100 60 -200 less\n#+ track 0 0\n",
+        "#+ plane - floor art/floor.png 64 64 0 32 32\n",
+        "#+ line_layer level-main.png haze art/haze.png - 0\n",
+    ] {
+        assert!(art.contains(line), "{line}: {art}");
+    }
+    let rules = gp_present::art::ArtRules::read(&art).unwrap();
+    assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+    let play = recorded(d.path());
+    let (passed, v) = view_check(&s, &play);
+    assert!(passed, "{v:#}");
+    assert_eq!(v["frames_by_place"], 300, "{v:#}");
 }

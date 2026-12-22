@@ -16,7 +16,7 @@ Every record gp reads and writes says what it is and which version of that, in a
 | `gp-theme` | 1 | A theme's settings, `GAME/themes/THEME-src/theme.toml` ([picture.md](picture.md)), with its build plan in `[build]` ([theme-build.md](theme-build.md)) |
 | `gp-room` | 2 | A room's record, `GAME/themes/THEME-src/rooms/NAME.toml` ([room.md](room.md)): version 2 is a room of pieces with places ([format-v1.md](format-v1.md)), version 1 the room's copied lines |
 | `gp-view` | 2 | A view's record, `GAME/themes/THEME-src/views/NAME.toml` ([format-v1.md](format-v1.md)): version 2 is a view that places what it draws, and a flat view is written as version 1 |
-| `gp-line-layer` | 1 | A per-line layer's record, `GAME/themes/THEME-src/line-layers/NAME.toml` ([format-v1.md](format-v1.md)) |
+| `gp-line-layer` | 2 | A per-line layer's record, `GAME/themes/THEME-src/line-layers/NAME.toml` ([format-v1.md](format-v1.md)): version 2 is a plane a camera sees, and one with keys is written as version 1 |
 | `gp-data` | 2 | A game's data layer for one set, `GAME/data/SET.toml` ([format-v1.md](format-v1.md)): version 2 says places, and one that says none is written as version 1 |
 | `gp-sound` | 1 | A sound's record, `GAME/themes/THEME-src/sounds/ID.toml`: the picture record's shape for a sound (a prompt, derived or adopted source with model, model version and seed; trim, gain and fade steps; outputs with their length and hash; an approval). The format alone: no command writes one yet (GitHub issue 179) |
 | `gp-verdict` | 1 | Each line of a theme's verdicts, `GAME/themes/THEME-src/verdicts.jsonl`, and of a game's locked looks, `GAME/verdicts.jsonl` ([verdict.md](verdict.md)) |

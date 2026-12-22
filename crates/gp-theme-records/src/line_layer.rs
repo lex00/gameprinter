@@ -2,12 +2,17 @@
 //! 278): one picture drawn line by line, each screen line taking its own
 //! row of the picture at its own scale and shift. A floor in perspective
 //! and a road that bends are both this. Its record is
-//! `THEME-src/line-layers/NAME.toml` (`format = "gp-line-layer 1"`).
+//! `THEME-src/line-layers/NAME.toml` (`format = "gp-line-layer 1"`; a
+//! plane's is version 2).
 //!
 //! The record holds a few `[[key]]` lines; the lines between two keys are
 //! theirs in proportion ([`LineLayer::lines`]). It stands on a lane like a
 //! room's piece, so [`crate::place::order`] sorts it with the actors.
-//! No painter draws one yet: that is the painters' issue (297).
+//! Both painters draw one (GitHub issue 297).
+//!
+//! A layer with a `[plane]` in place of its keys is a level plane under or
+//! over the camera of a perspective view, whose lines the view makes
+//! (GitHub issue 329; [`gp_present::place::Plane`]).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,9 +45,40 @@ pub struct LineLayer {
     /// Its key lines, from the top one down: two or more.
     #[serde(default, rename = "key", skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<Line>,
+    /// In place of the keys: the plane its lines are of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plane: Option<Plane>,
     /// Written as note lines above its lines (GitHub issue 305).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: crate::shown::Note,
+}
+
+/// A level plane covered with the layer's picture.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plane {
+    /// The picture's size, in its own pixels.
+    pub size: [i64; 2],
+    /// How high it is over the ground: left out, it is the ground. Over
+    /// the camera's height it is a ceiling.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub height: i64,
+    /// How many steps of distance the picture's height covers before it
+    /// repeats, and how many steps across its width does.
+    pub along: i64,
+    pub across: i64,
+}
+
+impl Plane {
+    /// As a view reads it.
+    pub fn of_view(&self) -> gp_present::place::Plane {
+        gp_present::place::Plane {
+            height: self.height,
+            along: self.along,
+            across: self.across,
+            size: self.size,
+        }
+    }
 }
 
 /// One screen line of a layer.
@@ -79,6 +115,23 @@ pub fn path(src: &Path, name: &str) -> PathBuf {
 /// A layer's record from its text.
 pub fn from_text(text: &str) -> Result<LineLayer, String> {
     let l: LineLayer = record_format::read_toml(Kind::LineLayer, text)?;
+    if let Some(p) = &l.plane {
+        if !l.keys.is_empty() {
+            return Err(
+                "it has a `[plane]` and `[[key]]` lines; a view makes a plane's lines".into(),
+            );
+        }
+        if l.lane.is_some() || l.distance != 0 {
+            return Err("a plane is behind every lane: it takes no `lane` or `distance`".into());
+        }
+        if !p.of_view().sound() {
+            return Err(format!(
+                "its plane's `size` is not 1 to {} a side, or its `along`, `across` or `height` can't be drawn",
+                gp_present::place::PLANE_SIDE
+            ));
+        }
+        return Ok(l);
+    }
     if l.keys.len() < 2 {
         return Err(format!(
             "it has {} `[[key]]` line(s); a layer needs its top and its bottom",
@@ -101,7 +154,7 @@ pub fn from_text(text: &str) -> Result<LineLayer, String> {
 
 /// A layer's record as its file's text.
 pub fn to_text(l: &LineLayer) -> Result<String, String> {
-    record_format::toml_text(Kind::LineLayer, l)
+    record_format::toml_text_of(Kind::LineLayer, l.version(), l)
 }
 
 /// Reads a theme's layer.
@@ -151,6 +204,11 @@ pub fn write(src: &Path, l: &LineLayer) -> Result<PathBuf, String> {
 }
 
 impl LineLayer {
+    /// The version its record is written at: 1 until it is a plane.
+    pub fn version(&self) -> u32 {
+        if self.plane.is_some() { 2 } else { 1 }
+    }
+
     /// Every screen line of the layer, from its first key's row to its
     /// last's: a line between two keys has their numbers in proportion,
     /// rounded down.
@@ -221,6 +279,28 @@ mod tests {
             lines.iter().map(|x| x.shift).collect::<Vec<_>>(),
             [0, -8, -16, -24, -32]
         );
+    }
+
+    /// GitHub issue 329.
+    #[test]
+    fn a_plane_reads_and_writes_whole_and_takes_no_keys() {
+        let text = "format = \"gp-line-layer 2\"\nname = \"sky\"\nart = \"pieces/sky.png\"\n\n\
+            [plane]\nsize = [256, 128]\nheight = 110\nalong = 64\nacross = 128\n";
+        let l = from_text(text).unwrap();
+        assert_eq!(to_text(&l).unwrap(), text);
+        for (from, to, want) in [
+            ("[plane]", "lane = 0\n[plane]", "behind every lane"),
+            ("along = 64", "along = 0", "can't be drawn"),
+            ("[256, 128]", "[256, 0]", "can't be drawn"),
+            (
+                "[plane]",
+                "[[key]]\nrow = 1\nsrc = 0\nscale = 1024\n[plane]",
+                "a view makes",
+            ),
+        ] {
+            let e = from_text(&text.replace(from, to)).unwrap_err();
+            assert!(e.contains(want), "{want}: {e}");
+        }
     }
 
     #[test]

@@ -46,6 +46,11 @@
 //! - `#+ view_cuts SCREEN...`: those screens keep their cut rules (`#+
 //!   room_front`) and are not drawn by place, as a theme with no view. A room not yet in pieces stands beside one that
 //!   is (GitHub issue 305).
+//! - `#+ plane SCREEN NAME ART W H HEIGHT ALONG ACROSS`: a level plane the
+//!   camera of a perspective view sees (GitHub issue 329;
+//!   [`crate::place::Plane`]): its picture, `W` by `H` of its own pixels,
+//!   how high it is over the ground, and how many steps along and across
+//!   the picture covers before it repeats. Behind every lane.
 //! - `#+ line_layer SCREEN NAME ART LANE DISTANCE` and `#+ line_key NAME
 //!   ROW SRC SCALE SHIFT`: a picture drawn line by line between its keys
 //!   ([`crate::place::lines`]).
@@ -59,7 +64,7 @@
 
 use super::{ART_SUB, ArtDraw, ArtFrame, Of, Src};
 use crate::place::{
-    self, At, IDENTITY, Lane, MOST, Nearer, Oblique, Perspective, Placing, Point, Thing,
+    self, At, IDENTITY, Lane, MOST, Nearer, Oblique, Perspective, Placing, Plane, Point, Thing,
 };
 use crate::{Present, Scene};
 
@@ -199,6 +204,15 @@ pub struct LayerRule {
     pub keys: Vec<[i64; 4]>,
 }
 
+/// `#+ plane`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaneRule {
+    pub screen: Option<String>,
+    pub name: String,
+    pub art: String,
+    pub plane: Plane,
+}
+
 /// The rules of a theme on the new format.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DepthRules {
@@ -215,6 +229,7 @@ pub struct DepthRules {
     pub places: Vec<PlaceRule>,
     pub pieces: Vec<PieceRule>,
     pub layers: Vec<LayerRule>,
+    pub planes: Vec<PlaneRule>,
     pub transforms: Vec<(String, [i64; 6])>,
     /// `#+ view_cuts`: the screens that keep their cut rules.
     pub cuts: Vec<String>,
@@ -452,6 +467,23 @@ impl DepthRules {
                 distance: int(distance)?,
                 keys: Vec::new(),
             }),
+            ["plane", screen, name, art, w, h, height, along, across] => {
+                let plane = Plane {
+                    height: num(height)?,
+                    along: num(along)?,
+                    across: num(across)?,
+                    size: [num(w)?, num(h)?],
+                };
+                if !plane.sound() {
+                    return Err(());
+                }
+                self.planes.push(PlaneRule {
+                    screen: dash(screen, |s| Ok(s.to_owned()))?,
+                    name: (*name).to_owned(),
+                    art: (*art).to_owned(),
+                    plane,
+                });
+            }
             ["line_key", name, row, src, scale, shift] => {
                 let l = self.layers.iter_mut().find(|l| l.name == *name).ok_or(())?;
                 let k = [int(row)?, int(src)?, int(scale)?, int(shift)?];
@@ -474,6 +506,7 @@ impl DepthRules {
             .iter()
             .map(|p| p.art.as_str())
             .chain(self.layers.iter().map(|l| l.art.as_str()))
+            .chain(self.planes.iter().map(|l| l.art.as_str()))
     }
 }
 
@@ -591,6 +624,7 @@ pub struct Depth {
     /// Each piece's file and screens, as the rules list them.
     pieces: Vec<(u32, On)>,
     layers: Vec<(u32, On)>,
+    planes: Vec<(u32, On)>,
     /// `#+ view_cuts`: the screens that keep their cut rules, by picture.
     cuts: Vec<u32>,
     /// A `#+ view` was read.
@@ -650,6 +684,11 @@ impl Depth {
                 .collect(),
             layers: rules
                 .layers
+                .iter()
+                .map(|x| (file(&x.art), on(&x.screen)))
+                .collect(),
+            planes: rules
+                .planes
                 .iter()
                 .map(|x| (file(&x.art), on(&x.screen)))
                 .collect(),
@@ -872,6 +911,36 @@ impl Depth {
                 distance: r.distance,
                 height: 0,
                 over_actors: r.over_actors,
+            });
+            groups.push(vec![d]);
+        }
+        // The planes a camera sees (GitHub issue 329), behind every lane:
+        // their lines are the camera's, on its window.
+        for (r, &(file, on)) in rules.planes.iter().zip(&self.planes) {
+            let Some(Placing::Perspective(c)) = view else {
+                break;
+            };
+            if !on.shows(s.level) {
+                continue;
+            }
+            let lines = c.plane(&r.plane, out.size.map(i64::from));
+            let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+                continue;
+            };
+            let mut d = ArtDraw::new(
+                Src::Art(file),
+                0,
+                first[0] * u,
+                i64::from(out.size[0]) * u,
+                (last[0] - first[0] + 1) * u,
+            );
+            d.lines = lines;
+            things.push(Thing {
+                piece: true,
+                lane: None,
+                distance: 0,
+                height: 0,
+                over_actors: false,
             });
             groups.push(vec![d]);
         }

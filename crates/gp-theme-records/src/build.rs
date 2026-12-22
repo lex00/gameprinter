@@ -629,6 +629,22 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
                 ),
             }
         }
+        // A plane's lines are made by a camera (GitHub issue 329).
+        if let Some(v) = r.view {
+            for (l, p) in r.layers.iter().filter_map(|l| l.plane.map(|p| (l, p))) {
+                match v.placing() {
+                    Some(gp_present::place::Placing::Perspective(c)) if c.height != p.height => {}
+                    Some(gp_present::place::Placing::Perspective(_)) => problems.push(format!(
+                        "line layer {}: its plane is as high as the camera of the view {}, which sees it edge on",
+                        l.name, v.name
+                    )),
+                    _ => problems.push(format!(
+                        "line layer {}: a plane needs a perspective view, and the view {} is {}",
+                        l.name, v.name, v.kind
+                    )),
+                }
+            }
+        }
         let (lines, bad) = crate::data::layer_lines(r.layers, r.data);
         tail.extend(lines);
         problems.extend(bad);

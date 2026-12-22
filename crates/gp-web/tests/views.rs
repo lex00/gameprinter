@@ -341,6 +341,94 @@ fn six_bodies_stand_on_a_camera_s_lanes_in_both_painters() {
     assert!(far[0] < 100 && far[1] > 200, "{far:?}");
 }
 
+/// GitHub issue 329: a floor and a ceiling from one camera on the scratch
+/// game. At every distance a body is at in the run its foot is on the
+/// floor's line for that distance, and over the part of the picture that is
+/// under its lane; a higher or lower camera moves the floor's lines and the
+/// foot together; the page has the lines the native runtime has.
+#[test]
+fn a_body_s_foot_stays_on_the_floor_s_line() {
+    let mut seen = Vec::new();
+    for camera in [60i64, 35] {
+        let rules = format!(
+            "gp-art 1\nscale 6\nlimit off\n\
+             pic drifter.png a/d.png 16 16 0 0\n\
+             #+ view perspective 128 80 100 {camera} -60 less\n\
+             #+ track 0 -80\n#+ track 1 40\n\
+             #+ place drifter.png band:y:-120:240:0,1 x 0\n\
+             #+ plane - floor a/floor.png 512 4096 0 4096 256\n\
+             #+ plane - sky a/sky.png 64 64 110 64 64\n"
+        );
+        let mut far = std::collections::BTreeSet::new();
+        let mut first = Vec::new();
+        both(
+            &scratch(&SIX),
+            &rules,
+            240,
+            &|_| 0,
+            &mut |n, spec, w, art, f| {
+                let a = arts(art, f);
+                // The two planes are behind every body.
+                assert_eq!([a[0].0, a[1].0], ["a/floor.png", "a/sky.png"]);
+                assert_eq!(a.len(), 8, "frame {n}");
+                let (floor, sky) = (&a[0].1.lines, &a[1].1.lines);
+                let rows = |l: &[[i64; 4]]| (l[0][0], l[l.len() - 1][0]);
+                let bottom = i64::from(f.size[1]) - 1;
+                assert_eq!((rows(floor), rows(sky)), ((80, bottom), (0, 79)));
+                for (_, d) in &a[2..] {
+                    let b = &w.bodies[d.by.unwrap()];
+                    assert_eq!(spec.kinds[b.kind].name, "drifter");
+                    let t = d.transform.unwrap_or(gp_present::place::IDENTITY);
+                    // The foot: the middle of the box's bottom edge.
+                    let foot = [
+                        (d.x + d.w / 2 + t[4]) as f64 / 16.0,
+                        (d.y + d.h / 2 + t[5]) as f64 / 16.0 + (t[3] * d.h) as f64 / 32768.0,
+                    ];
+                    let across = if b.y.floor() >= 120 { 40.0 } else { -80.0 };
+                    far.insert(b.x.floor());
+                    // The line's own distance is its row of the picture, a
+                    // step to a pixel from the bottom up; the one nearest the
+                    // body's is the body's line, and of the pictures across it the
+                    // one under the foot.
+                    let line = floor
+                        .iter()
+                        .min_by_key(|l| {
+                            let off = (128 * 16 + l[3] - (foot[0] * 16.0) as i64).abs();
+                            (((4096 * 16 - 1 - l[1]) - 16 * b.x.floor()).abs(), off)
+                        })
+                        .unwrap();
+                    let by = foot[1] - (line[0] as f64 + 0.5);
+                    assert!(by.abs() <= 0.6, "frame {n}: {foot:?} on {line:?}");
+                    // Two pixels of the picture to a step across, its middle at
+                    // 0; under the foot is the lane's place.
+                    let at =
+                        (foot[0] - 128.0 - line[3] as f64 / 16.0) * 1024.0 / line[2] as f64 / 2.0;
+                    let half = 0.6 * across / (line[0] as f64 + 0.5 - 80.0);
+                    assert!(
+                        (at - across).abs() <= half.abs() + 1.0,
+                        "frame {n}: {at}, not {across}"
+                    );
+                    if n == 0 {
+                        first.push(foot[1]);
+                    }
+                }
+                if n == 0 {
+                    seen.push((first.clone(), floor.clone()));
+                }
+            },
+        );
+        assert!(far.len() > 150, "{} distances", far.len());
+        assert!(far.first().unwrap() < &40 && far.last().unwrap() > &200);
+    }
+    // The lower camera: every foot is nearer the horizon, and so is the
+    // floor's every line.
+    let (high, low) = (&seen[0], &seen[1]);
+    assert!(high.0.iter().zip(&low.0).all(|(h, l)| h > l));
+    let src = |l: &[[i64; 4]], row| l.iter().find(|l| l[0] == row).unwrap()[1];
+    // (Down to where the lower one's distances are under 0.)
+    assert!((90..135).all(|r| src(&high.1, r) < src(&low.1, r)));
+}
+
 /// A body behind the camera is not drawn, nor what is drawn with it, in
 /// either painter; it is drawn again when it is past it.
 #[test]

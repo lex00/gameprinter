@@ -205,6 +205,30 @@ impl Loaded {
     }
 }
 
+/// Refuses a plane whose record has another size than its picture in the
+/// theme folder `dir`: the view makes its lines by the record's (GitHub
+/// issue 329). A picture not there yet is not checked.
+fn plane_sizes(layers: &[gp_theme_records::line_layer::LineLayer], dir: &Path) -> Result<()> {
+    for l in layers {
+        let (Some(p), at) = (&l.plane, dir.join(&l.art)) else {
+            continue;
+        };
+        if !at.exists() {
+            continue;
+        }
+        let (w, h) = gp_theme::pix::Rgba::size_of(&at).map_err(anyhow::Error::msg)?;
+        if [i64::from(w), i64::from(h)] != p.size {
+            bail!(
+                "line layer {}: its plane's `size` is {:?}, and {} is {w} by {h}",
+                l.name,
+                p.size,
+                l.art
+            );
+        }
+    }
+    Ok(())
+}
+
 fn side_stream(file: &str) -> Option<Stream> {
     Stream::ALL
         .into_iter()
@@ -523,6 +547,7 @@ pub fn run(a: &BuildArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> {
         ));
     }
     let l = load(&f.src)?;
+    plane_sizes(&l.layers, &f.dir)?;
     let Some(art) = l.built(Stream::Art)? else {
         return Ok(Outcome::ok(
             json!({"theme": at, "plan": false}),

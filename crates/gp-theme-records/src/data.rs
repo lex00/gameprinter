@@ -889,6 +889,13 @@ pub fn layer_lines(
             }
         };
         lines.extend(crate::shown::note_lines(&l.note));
+        if let Some(p) = &l.plane {
+            lines.push(format!(
+                "#+ plane {screen} {} {} {} {} {} {} {}",
+                l.name, l.art, p.size[0], p.size[1], p.height, p.along, p.across
+            ));
+            continue;
+        }
         lines.push(format!(
             "#+ line_layer {screen} {} {} {} {}",
             l.name,
@@ -1366,6 +1373,20 @@ mod tests {
         floor.room = Some("start".into());
         let (lines, _) = layer_lines(std::slice::from_ref(&floor), Some(&d));
         assert_eq!(lines[0], "#+ line_layer level-0 floor pieces/floor.png 0 0");
+        // A plane is one line, its lines the view's (GitHub issue 329).
+        let sky = crate::line_layer::from_text(
+            "name = \"sky\"\nart = \"pieces/sky.png\"\nroom = \"start\"\n\
+             [plane]\nsize = [256, 128]\nheight = 110\nalong = 64\nacross = 128\n",
+        )
+        .unwrap();
+        let (lines, _) = layer_lines(&[sky], Some(&d));
+        assert_eq!(
+            lines,
+            ["#+ plane level-0 sky pieces/sky.png 256 128 110 64 128"]
+        );
+        let rules = gp_present::art::ArtRules::read(&format!("gp-art 1\n{}\n", lines[0])).unwrap();
+        assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+        assert_eq!(rules.depth.planes.len(), 1);
         let (_, problems) = layer_lines(std::slice::from_ref(&floor), None);
         assert!(problems[0].contains("names no data layer"), "{problems:?}");
     }
