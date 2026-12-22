@@ -10,6 +10,23 @@ use gp_evidence::input_log::ArcadeLayout;
 
 /// The first line of a `.presses` file.
 pub const PRESSES_HEAD: &str = "gp-presses 0";
+/// The first line of one with a span of an analog axis or the pointer
+/// (`left_x=52@10-60`, `press=120,88@30-34`), and otherwise the same.
+pub const PRESSES_HEAD_ANALOG: &str = "gp-presses 1";
+
+/// The first line a `.presses` file of these spans is written with.
+pub fn presses_head(spans: &[String]) -> &'static str {
+    if has_analog(spans) {
+        PRESSES_HEAD_ANALOG
+    } else {
+        PRESSES_HEAD
+    }
+}
+
+/// Whether any of these spans is of an analog axis or the pointer.
+pub fn has_analog(spans: &[String]) -> bool {
+    spans.iter().any(|s| gp_evidence::analog::is_span(s))
+}
 
 /// A `.presses` file: its frames, its spans, and for an arcade game the
 /// set and button columns its spans name.
@@ -29,8 +46,9 @@ pub const ARCADE_LINE: &str = "arcade ";
 
 pub fn parse_presses(text: &str) -> anyhow::Result<Presses> {
     let mut lines = text.lines().peekable();
-    if lines.next() != Some(PRESSES_HEAD) {
-        bail!("a presses file starts with {PRESSES_HEAD:?}");
+    let head = lines.next().unwrap_or("");
+    if ![PRESSES_HEAD, PRESSES_HEAD_ANALOG].contains(&head) {
+        bail!("a presses file starts with {PRESSES_HEAD:?} or {PRESSES_HEAD_ANALOG:?}");
     }
     let frames = lines
         .next()
@@ -56,6 +74,9 @@ pub fn parse_presses(text: &str) -> anyhow::Result<Presses> {
         .filter(|l| !l.is_empty())
         .map(str::to_owned)
         .collect();
+    if head == PRESSES_HEAD && has_analog(&spans) {
+        bail!("a presses file with an axis or the pointer starts with {PRESSES_HEAD_ANALOG:?}");
+    }
     Ok(Presses {
         frames,
         spans,
@@ -125,4 +146,26 @@ pub fn package_sets(game: &Path) -> Vec<PackageSet> {
             scored: i == scored,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file of buttons reads as it always did; one with an axis or a
+    /// press names the version that has them, and its log is version 2.
+    #[test]
+    fn a_presses_file_with_an_axis_names_its_version() {
+        let old = parse_presses("gp-presses 0\nframes 9\nright@0-5\n").unwrap();
+        assert_eq!(presses_head(&old.spans), PRESSES_HEAD);
+        let log = log_of_presses(&old).unwrap();
+        assert!(log.starts_with("gp-input-log 0\n"), "{log}");
+        let text = "gp-presses 1\nframes 9\nleft_x=52@0-5\npress=20,30@6-6\n";
+        let new = parse_presses(text).unwrap();
+        assert_eq!(presses_head(&new.spans), PRESSES_HEAD_ANALOG);
+        let log = log_of_presses(&new).unwrap();
+        assert!(log.starts_with("gp-input-log 2\n"), "{log}");
+        assert!(log.contains("P ........ p:20,30!\n"), "{log}");
+        assert!(parse_presses(&text.replace("presses 1", "presses 0")).is_err());
+    }
 }

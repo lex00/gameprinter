@@ -175,6 +175,21 @@ Feature `input.from_counter` (`[[input.from_counter]]` entries, each `counter`, 
 
 Feature `input.turn` (`turn = { counter, actions }` under `[input]`) is for players who take turns: while the counter is k, the listed actions read controller k + 1, and the others controller 1. A runtime gives the model each controller's byte (`gp_sim::systems::step_pads`; the runtime protocol's `buttons` holds controller 2 in its second byte). Donkey Kong's player routine reads the pad at $15 + 2 times $52 ($D175), so player 2 walks, climbs and jumps from controller 2, while Start and Select come from controller 1 ($CF42, $CE8B).
 
+Feature `input.axes` (`[input.axes.NAME]` tables) names the analog axes the game's own code reads with `ExtCx::axis`: `left_x`, `left_y`, `right_x`, `right_y` (each -127 to 127, right and down positive), `left_trigger` and `right_trigger` (0 to 127). No component of the model reads one. `hint` is the words the page's key hint and How to play show after the control's name; two axes with the same words are shown once. A run that moves an axis the model doesn't name is refused, so none is dropped unsaid.
+
+Feature `input.pointer` (`[input.pointer]`) says the game's own code reads a mouse or a finger with `ExtCx::pointer` and `ExtCx::pointer_pressed`. `hint` is what a press does, and `pad` what to do in its place with a pad; without `pad` the page says the game needs a mouse or a finger. `in` is what its place is measured in: `level` (the default), the level's pixel under it through the view, or `screen`, the screen's pixel.
+
+```toml
+[input.axes.left_x]
+hint = "rolls the ball"
+
+[input.pointer]
+hint = "sends the ball there"
+pad = "aim with the right stick"
+```
+
+Both are whole numbers, read and recorded once ([controls](controls.md#sticks-and-triggers)). A game played with them alone may leave `[input.actions]` out.
+
 ### Asset slots
 
 ```toml

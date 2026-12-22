@@ -197,6 +197,7 @@ pub(crate) fn refine_one(
                 polled: false,
                 pads: f.buttons.to_le_bytes(),
                 reset: f.reset,
+                analog: gp_evidence::analog::Analog::of(f),
             })
             .collect();
         Some(crate::lockstep::record_draws(

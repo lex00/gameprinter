@@ -855,6 +855,24 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
         scenes,
         board: board::compile(model, assets)?,
         work,
+        analog: model.input.as_ref().and_then(analog),
+    })
+}
+
+/// Features `input.axes` and `input.pointer`: what of a frame's analog
+/// input the game reads, `None` for a game of buttons.
+fn analog(i: &gp_model::model::Input) -> Option<gp_sim::input::Declared> {
+    use gp_model::model::{AnalogAxis, PointerPlane};
+    use gp_sim::input::{Declared, Plane};
+    if i.axes.is_empty() && i.pointer.is_none() {
+        return None;
+    }
+    Some(Declared {
+        axes: AnalogAxis::ALL.map(|a| i.axes.contains_key(&a)),
+        pointer: i.pointer.as_ref().map(|p| match p.plane {
+            PointerPlane::Level => Plane::Level,
+            PointerPlane::Screen => Plane::Screen,
+        }),
     })
 }
 

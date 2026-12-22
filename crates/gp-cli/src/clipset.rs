@@ -18,8 +18,21 @@ use gp_runtime::Runtime as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-/// The clip set format's version.
-pub(crate) const FORMAT: &str = "0.5.0";
+/// The newest clip set format: 0.6.0 adds presses with an analog axis or
+/// the pointer.
+pub(crate) const FORMAT: &str = "0.6.0";
+/// The format a set of buttons alone is still written in.
+const FORMAT_BUTTONS: &str = "0.5.0";
+
+/// The format a set of these clips is written in: the oldest that says all
+/// they hold.
+pub(crate) fn format_of(clips: &[Recipe]) -> &'static str {
+    if clips.iter().any(|c| has_analog(&c.presses)) {
+        FORMAT
+    } else {
+        FORMAT_BUTTONS
+    }
+}
 
 /// Whether this gp reads a file of format `v`: the same major and minor,
 /// or an older one, which each version only adds to.
@@ -36,8 +49,8 @@ pub(crate) const DENSE: &str = "dense";
 /// The kept clip set in a game's folder.
 pub(crate) const FILE: &str = "clips.toml";
 pub(crate) use gp_cli_kit::clipsets::{
-    ARCADE_LINE, PRESSES_HEAD, PackageSet, Presses, log_of, log_of_presses, package_sets,
-    parse_presses,
+    ARCADE_LINE, PackageSet, Presses, has_analog, log_of, log_of_presses, package_sets,
+    parse_presses, presses_head,
 };
 
 /// What a clip set was made from.
@@ -232,6 +245,12 @@ pub(crate) fn parse(text: &str, file: &Path) -> anyhow::Result<ClipSet> {
             set.clipset.format
         );
     }
+    if format_of(&set.clips) == FORMAT && !set.clipset.format.starts_with("0.6.") {
+        bail!(
+            "{}: a clip has an axis or the pointer in its presses, which needs clip set format {FORMAT}",
+            file.display()
+        );
+    }
     let mut seen = BTreeSet::new();
     for c in &set.clips {
         if !seen.insert(c.id.as_str()) {
@@ -271,7 +290,7 @@ pub(crate) fn inside(p: &str) -> bool {
 
 /// A `.presses` file's text.
 pub(crate) fn presses_text(p: &Presses) -> String {
-    let mut s = format!("{PRESSES_HEAD}\nframes {}\n", p.frames);
+    let mut s = format!("{}\nframes {}\n", presses_head(&p.spans), p.frames);
     if let Some(a) = &p.arcade {
         s.push_str(&format!("{ARCADE_LINE}{} {}\n", a.system, a.columns));
     }

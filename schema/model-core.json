@@ -473,6 +473,20 @@
         "both"
       ]
     },
+    "AxisUse": {
+      "description": "Feature `input.axes`: what the game does with an axis.",
+      "type": "object",
+      "properties": {
+        "hint": {
+          "description": "What it does, in a few words after the control's name on the page\n(\"rolls the ball\"). Two axes of one stick with the same words are\nshown once.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "hint"
+      ]
+    },
     "Bind": {
       "description": "Which of an entity's live bodies a bound actor is.",
       "type": "object",
@@ -4067,11 +4081,37 @@
       "type": "object",
       "properties": {
         "actions": {
-          "description": "Action names to buttons. Extensions read actions by name.",
+          "description": "Action names to buttons. Extensions read actions by name. A game\nplayed with the axes or the pointer alone may have none.",
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Button"
-          }
+          },
+          "default": {}
+        },
+        "axes": {
+          "description": "Feature `input.axes`: the analog axes the game's code reads\n(`ExtCx::axis`), each with what it does. A page samples and shows\nonly these, and a run that holds another is refused.",
+          "type": "object",
+          "properties": {
+            "left_trigger": {
+              "$ref": "#/$defs/AxisUse"
+            },
+            "left_x": {
+              "$ref": "#/$defs/AxisUse"
+            },
+            "left_y": {
+              "$ref": "#/$defs/AxisUse"
+            },
+            "right_trigger": {
+              "$ref": "#/$defs/AxisUse"
+            },
+            "right_x": {
+              "$ref": "#/$defs/AxisUse"
+            },
+            "right_y": {
+              "$ref": "#/$defs/AxisUse"
+            }
+          },
+          "additionalProperties": false
         },
         "device": {
           "$ref": "#/$defs/Device"
@@ -4091,6 +4131,17 @@
           "description": "Feature `input.keep_direction`: the pad's directions are latched as\na game filters them. A direction that acted on the frame before and\nis still held stays the only one, and newly held ones wait until it\nis let go; with none of them held, every direction held acts.\nOne single-screen game's pad routine ($F549) keeps the old\ndirections that are still held, so Up added while walking left doesn't climb until Left\nis let go.",
           "type": "boolean"
         },
+        "pointer": {
+          "description": "Feature `input.pointer`: the game's code reads a mouse or a finger\n(`ExtCx::pointer`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PointerUse"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "turn": {
           "description": "Feature `input.turn`: in a game whose players take turns, the\nplayer whose turn it is plays from their own controller. While the\ncounter is k, these actions read controller k + 1; every other\naction reads controller 1. One single-screen game's player routine\nreads the pad at $15 + 2 times the player in $52 ($D175), so player 2 plays\nfrom controller 2, while Start and Select are read from controller\n1 only ($CF42, $CE8B).",
           "anyOf": [
@@ -4105,8 +4156,7 @@
       },
       "additionalProperties": false,
       "required": [
-        "device",
-        "actions"
+        "device"
       ]
     },
     "KeepAxis": {
@@ -4829,6 +4879,46 @@
       "additionalProperties": false,
       "required": [
         "row"
+      ]
+    },
+    "PointerPlane": {
+      "description": "Feature `input.pointer`: what a pointer's place is measured in.",
+      "oneOf": [
+        {
+          "description": "The level's pixels, through the view: the place in the world under\nthe pointer.",
+          "type": "string",
+          "const": "level"
+        },
+        {
+          "description": "The screen's pixels, from the picture's top left corner.",
+          "type": "string",
+          "const": "screen"
+        }
+      ]
+    },
+    "PointerUse": {
+      "description": "Feature `input.pointer`: what the game does with a mouse or a finger.",
+      "type": "object",
+      "properties": {
+        "hint": {
+          "description": "What a press does, in a few words after \"a click or a tap\" on the\npage (\"sends the ball there\").",
+          "type": "string"
+        },
+        "in": {
+          "description": "What its place is measured in.",
+          "$ref": "#/$defs/PointerPlane"
+        },
+        "pad": {
+          "description": "What to do in its place with a pad, in a few words after \"with a\npad\" (\"aim with the right stick\"). Without it the page says the\ngame needs a mouse or a finger.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "hint"
       ]
     },
     "Present": {

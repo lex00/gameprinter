@@ -1153,11 +1153,7 @@ pub fn input(config: &Config, model: &Model, a: &PreviewArgs) -> Result<Vec<Inpu
     Ok(log
         .frames
         .iter()
-        .map(|f| InputFrame {
-            buttons: f.buttons_word(),
-            axes: Vec::new(),
-            reset: f.reset,
-        })
+        .map(InputFrame::from)
         .collect())
 }
 

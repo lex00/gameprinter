@@ -258,7 +258,9 @@ impl JsonSchema for Ratio {
 #[serde(deny_unknown_fields)]
 pub struct Input {
     pub device: Device,
-    /// Action names to buttons. Extensions read actions by name.
+    /// Action names to buttons. Extensions read actions by name. A game
+    /// played with the axes or the pointer alone may have none.
+    #[serde(default)]
     pub actions: BTreeMap<String, Button>,
     /// Feature `input.keep_direction`: the pad's directions are latched as
     /// a game filters them. A direction that acted on the frame before and
@@ -294,6 +296,100 @@ pub struct Input {
     /// other actions pass as they are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from_counter: Vec<FromCounter>,
+    /// Feature `input.axes`: the analog axes the game's code reads
+    /// (`ExtCx::axis`), each with what it does. A page samples and shows
+    /// only these, and a run that holds another is refused.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub axes: BTreeMap<AnalogAxis, AxisUse>,
+    /// Feature `input.pointer`: the game's code reads a mouse or a finger
+    /// (`ExtCx::pointer`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<PointerUse>,
+}
+
+/// Feature `input.axes`: an analog axis of controller 1. A stick's axis is
+/// -127 to 127, right and down positive; a trigger's is 0 to 127.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalogAxis {
+    LeftX,
+    LeftY,
+    RightX,
+    RightY,
+    LeftTrigger,
+    RightTrigger,
+}
+
+impl AnalogAxis {
+    /// Every axis, in the order an input frame holds them
+    /// (`gp_runtime::AXES`).
+    pub const ALL: [AnalogAxis; 6] = [
+        Self::LeftX,
+        Self::LeftY,
+        Self::RightX,
+        Self::RightY,
+        Self::LeftTrigger,
+        Self::RightTrigger,
+    ];
+
+    /// Its name in the model.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::LeftX => "left_x",
+            Self::LeftY => "left_y",
+            Self::RightX => "right_x",
+            Self::RightY => "right_y",
+            Self::LeftTrigger => "left_trigger",
+            Self::RightTrigger => "right_trigger",
+        }
+    }
+}
+
+/// Feature `input.axes`: what the game does with an axis.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AxisUse {
+    /// What it does, in a few words after the control's name on the page
+    /// ("rolls the ball"). Two axes of one stick with the same words are
+    /// shown once.
+    pub hint: String,
+}
+
+/// Feature `input.pointer`: what the game does with a mouse or a finger.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PointerUse {
+    /// What a press does, in a few words after "a click or a tap" on the
+    /// page ("sends the ball there").
+    pub hint: String,
+    /// What to do in its place with a pad, in a few words after "with a
+    /// pad" ("aim with the right stick"). Without it the page says the
+    /// game needs a mouse or a finger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad: Option<String>,
+    /// What its place is measured in.
+    #[serde(default, rename = "in", skip_serializing_if = "PointerPlane::is_level")]
+    pub plane: PointerPlane,
+}
+
+/// Feature `input.pointer`: what a pointer's place is measured in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerPlane {
+    /// The level's pixels, through the view: the place in the world under
+    /// the pointer.
+    #[default]
+    Level,
+    /// The screen's pixels, from the picture's top left corner.
+    Screen,
+}
+
+impl PointerPlane {
+    fn is_level(&self) -> bool {
+        *self == Self::Level
+    }
 }
 
 /// Feature `input.from_counter`: one source of presses that stand in for

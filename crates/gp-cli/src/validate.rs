@@ -134,14 +134,7 @@ struct Run {
 }
 
 fn inputs_of(log: &InputLog) -> Vec<InputFrame> {
-    log.frames
-        .iter()
-        .map(|f| InputFrame {
-            buttons: f.buttons_word(),
-            axes: Vec::new(),
-            reset: f.reset,
-        })
-        .collect()
+    log.frames.iter().map(InputFrame::from).collect()
 }
 
 fn read(path: &Path) -> Result<String> {

@@ -769,6 +769,7 @@ fn writes_nes(
         polled: true,
         pads: i.pads,
         reset: i.reset,
+        analog: i.analog,
     };
     for c in clips {
         let n = c.inputs.len() as u64;

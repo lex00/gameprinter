@@ -333,6 +333,7 @@ fn feed(i: &InputFrame) -> InputFrame {
         polled: true,
         pads: i.pads,
         reset: i.reset,
+        analog: i.analog,
     }
 }
 

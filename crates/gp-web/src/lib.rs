@@ -769,16 +769,37 @@ impl Preview {
     /// (`Interp::advance`): a model with core `input.turn` reads the turn's
     /// player's controller.
     pub fn step_pads(&mut self, buttons: u16, reset: bool) -> Result<(), String> {
+        self.step_input(&InputFrame {
+            buttons: u32::from(buttons),
+            reset,
+            ..InputFrame::default()
+        })
+    }
+
+    /// The game's place under a spot of the picture as it stands, `x` and
+    /// `y` in [`pointer::PLACE_ONE`]ths of its width and height, for the
+    /// next frame's pointer; `None` for a model that reads no pointer.
+    pub fn place(&self, x: u32, y: u32) -> Option<[i32; 2]> {
+        let (spec, world) = (self.interp.spec(), self.interp.world());
+        let plane = spec.analog.as_ref()?.pointer?;
+        let p = self.present.as_ref()?;
+        let scene = self.anim.scene(p, spec, world);
+        let f = self
+            .viewer
+            .frame(p, spec, world, &scene, gp_present::view::SUB);
+        Some(pointer::place(&pointer::seen(plane, &f.window), [x, y]))
+    }
+
+    /// [`Preview::step_pads`] with everything a frame of input holds: the
+    /// axes and the pointer too, for a model that declares them.
+    pub fn step_input(&mut self, input: &InputFrame) -> Result<(), String> {
+        let reset = input.reset;
         let hooks = if self.sound.as_ref().is_some_and(|s| !s.roles.is_on()) {
             gp_sim::ext::hook_apu(self.interp.spec(), self.interp.world(), self.interp.exts())
         } else {
             Vec::new()
         };
-        let events = self.interp.advance(&InputFrame {
-            buttons: u32::from(buttons),
-            axes: Vec::new(),
-            reset,
-        })?;
+        let events = self.interp.advance(input)?;
         if let Some(s) = &mut self.sound {
             s.step(self.interp.world(), &events, &hooks);
         }
@@ -1076,56 +1097,18 @@ impl Preview {
         .to_string()
     }
 
-    /// Runs a frames file (`gp-frames 1`, docs/generator.md) from this
+    /// Runs a frames file ([`gp_runtime::frames`]) from this
     /// state and returns the hash lines `headless --hashes` would write:
     /// this state's first, then one per frame.
     pub fn run_frames(&mut self, frames: &str) -> Result<String, String> {
         let mut out = String::new();
         hash_line(&mut out, &self.hash());
-        for (b, r) in parse_frames(frames)? {
-            self.step_pads(b, r)?;
+        for f in gp_runtime::frames::parse(frames)? {
+            self.step_input(&f)?;
             hash_line(&mut out, &self.hash());
         }
         Ok(out)
     }
-}
-
-/// Reads a frames file's lines into controller bits (controller 2's in the
-/// high byte, from the word after controller 1's when there is one) and
-/// resets.
-pub fn parse_frames(text: &str) -> Result<Vec<(u16, bool)>, String> {
-    let mut lines = text.lines();
-    if lines.next() != Some(gp_frames_header()) {
-        return Err("not a frames file".into());
-    }
-    lines
-        .enumerate()
-        .map(|(i, l)| {
-            let mut words = l.split_whitespace();
-            let b = words
-                .next()
-                .and_then(|w| u8::from_str_radix(w, 16).ok())
-                .ok_or(format!("frames line {}: no controller bits", i + 2))?;
-            let mut b = u16::from(b);
-            let mut r = false;
-            for w in words {
-                match w {
-                    "r" => r = true,
-                    w => {
-                        let p2 = u8::from_str_radix(w, 16)
-                            .map_err(|_| format!("frames line {}: `{w}`", i + 2))?;
-                        b |= u16::from(p2) << 8;
-                    }
-                }
-            }
-            Ok((b, r))
-        })
-        .collect()
-}
-
-/// The frames file's first line, as `gp_look::FRAMES_HEADER` has it.
-pub fn gp_frames_header() -> &'static str {
-    "gp-frames 1"
 }
 
 /// One hash in hex and a newline.
@@ -1180,6 +1163,7 @@ impl gp_present::shell::Target for ShellTarget<'_> {
     }
 }
 
+pub mod pointer;
 pub mod rt;
 
 #[cfg(target_arch = "wasm32")]
@@ -1272,17 +1256,6 @@ switches = ["no_lag", "steady", "slow"]
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn frames_parse_with_resets() {
-        let f = parse_frames("gp-frames 1\n01\n80 r\n").unwrap();
-        assert_eq!(f, vec![(1, false), (0x80, true)]);
-        // Controller 2's bits after controller 1's, as the generator writes them.
-        let f = parse_frames("gp-frames 1\n00 08\n01 40 r\n").unwrap();
-        assert_eq!(f, vec![(0x0800, false), (0x4001, true)]);
-        assert!(parse_frames("01\n").is_err());
-        assert!(parse_frames("gp-frames 1\n01 x\n").is_err());
-    }
 
     /// The page's save slots and rewind put a state back with
     /// `load_state` and step on: the hashes are a straight run's. Moss Hop
@@ -1897,6 +1870,7 @@ mod tests {
                         buttons: input(f).into(),
                         axes: Vec::new(),
                         reset: false,
+                        pointer: None,
                     })
                     .unwrap();
                 let (spec, world) = (interp.spec(), interp.world());
@@ -1966,7 +1940,7 @@ mod tests {
         );
         // A hook runs: the demo turns the slug round every 30 frames, so
         // the hashes part from the model without it.
-        let frames = format!("{}\n{}", gp_frames_header(), "00\n".repeat(40));
+        let frames = format!("{}\n{}", gp_runtime::frames::HEADER, "00\n".repeat(40));
         let mut with = Preview::load(&hooked("hooks_demo", "demo_turn")).unwrap();
         let mut plain = Preview::load(&mosshop_bundle_with(|t| {
             t.replace("name = \"mosshop\"", "name = \"hooks_demo\"")
@@ -1980,7 +1954,7 @@ mod tests {
 
     #[test]
     fn the_frames_header_is_the_generators() {
-        assert_eq!(gp_frames_header(), gp_look::FRAMES_HEADER);
+        assert_eq!(gp_runtime::frames::HEADER, gp_look::FRAMES_HEADER);
     }
 
     #[test]

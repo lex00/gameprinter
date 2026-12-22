@@ -157,6 +157,7 @@ impl Player {
             polled: false,
             pads: [pads[0], pads[1], 0, 0],
             reset,
+            analog: Default::default(),
         };
         self.nes.clear_audio();
         frame.polled = self.nes.step(frame).map_err(text)?.polled;

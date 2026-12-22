@@ -183,6 +183,7 @@ pub fn run_frames_with(
             polled: true,
             pads: i.pads,
             reset: i.reset,
+            analog: i.analog,
         };
         let outcome = c.step(&mut nes, input)?;
         let writes = nes

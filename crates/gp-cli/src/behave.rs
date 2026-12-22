@@ -140,6 +140,7 @@ fn run_clip(
             polled: true,
             pads: f.pads,
             reset: f.reset,
+            analog: f.analog,
         };
         if input.reset {
             col.will_reset();

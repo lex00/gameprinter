@@ -205,6 +205,52 @@ pub extern "C" fn gp_step(buttons: u32, reset: u32) -> i32 {
     result(with_preview(|p| p.step_pads(buttons as u16, reset != 0)).map(|_| String::new()))
 }
 
+/// [`gp_step`] with the frame's analog input, for a model that declares it
+/// (`input.axes`, `input.pointer`): the six axes in `gp_runtime::AXES`'
+/// order, and the pointer's `state` (0 none, 1 there, 2 pressed) with its
+/// place in the game's units ([`gp_place`]'s).
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_step_input(
+    buttons: u32,
+    reset: u32,
+    a0: i32,
+    a1: i32,
+    a2: i32,
+    a3: i32,
+    a4: i32,
+    a5: i32,
+    state: u32,
+    x: i32,
+    y: i32,
+) -> i32 {
+    let axes = [a0, a1, a2, a3, a4, a5];
+    let input = gp_runtime::InputFrame {
+        buttons: buttons & 0xffff,
+        // Past its range: left to the step to refuse.
+        axes: axes
+            .iter()
+            .map(|&a| i16::try_from(a).unwrap_or(i16::MAX))
+            .collect(),
+        reset: reset != 0,
+        pointer: (state != 0).then_some(gp_runtime::Pointer {
+            x,
+            y,
+            down: state == 2,
+        }),
+    };
+    result(with_preview(|p| p.step_input(&input)).map(|()| String::new()))
+}
+
+/// The game's place under a spot of the picture shown (`Preview::place`),
+/// `x,y` in the output buffer, empty for a model that reads no pointer.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_place(x: u32, y: u32) -> i32 {
+    result(with_preview(|p| {
+        Ok(p.place(x, y)
+            .map_or_else(String::new, |[x, y]| format!("{x},{y}")))
+    }))
+}
+
 /// The storage name the model's high scores are kept under
 /// (`Preview::kept_file`) in the output buffer; 1 when the model keeps none.
 #[unsafe(no_mangle)]

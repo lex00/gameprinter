@@ -7,7 +7,8 @@
 //! way: which button is which ([`Layout`]), when a stick counts as pushed,
 //! when a lever is pulled and let go ([`StickPull`]), and which buttons
 //! each game frame reads from the changes since the last one
-//! ([`Timeline`]). [`Controls`] holds the three together.
+//! ([`Timeline`]). [`analog`] reads the sticks, the triggers and a pointer
+//! as whole numbers. [`Controls`] holds them together.
 //!
 //! Ported from mechanic/input-timeline.js and mechanic/screen.js
 //! (`gamepadBits`, `secondStick`), which the owner tuned by hand on
@@ -16,6 +17,9 @@
 //! .... it was ok in testing locally").
 
 use std::collections::BTreeMap;
+
+pub mod analog;
+use analog::{Axes, Reading, Readings, Spot};
 
 /// How far a stick must be pushed along an axis to count as a direction.
 pub const STICK_ON: f32 = 0.5;
@@ -136,6 +140,8 @@ pub struct RawPad {
     /// The first four axes: the left stick's x and y, the right stick's.
     /// An axis the pad hasn't got is NaN.
     pub axes: [f32; 4],
+    /// How far the left and the right trigger are pressed, 0 to 1.
+    pub triggers: [f32; 2],
 }
 
 /// A pad's lever: the axes seen at rest and the pull.
@@ -355,6 +361,12 @@ impl Timeline {
         bits
     }
 
+    /// The time the last frame taken read at.
+    #[must_use]
+    pub fn read_at(&self) -> f64 {
+        self.taken
+    }
+
     /// The buttons the game frame at time `t` reads, at `now`. Frames are
     /// taken in order. A press that began and ended since the last frame
     /// taken is read once, so a quick tap isn't lost.
@@ -408,6 +420,8 @@ pub struct Controls {
     timeline: Timeline,
     /// The pads handed in since the last [`Controls::set`].
     polled: Vec<RawPad>,
+    axes: Axes,
+    readings: Readings,
 }
 
 impl Controls {
@@ -441,16 +455,37 @@ impl Controls {
     /// (controller 1 in the low byte, 2 in the next). The buttons they
     /// give, as kept for the frames to take.
     pub fn set(&mut self, keys: u32, t: f64) -> u32 {
+        self.set_with(keys, 0, t)
+    }
+
+    /// [`Controls::set`] with the keys that stand in for a right stick and
+    /// the triggers ([`analog::stand_in`]).
+    pub fn set_with(&mut self, keys: u32, stand: u32, t: f64) -> u32 {
         let pads = std::mem::take(&mut self.polled);
         let travel = self.timeline.opts.stick_travel;
         let bits = keys | self.pads.bits(self.layout, &pads, travel);
         self.timeline.set(bits, t);
+        let axes = self.axes.read(self.layout, &pads, keys, stand);
+        self.readings.axes(axes, t);
         bits
+    }
+
+    /// The pointer from time `t` on ([`analog::spot`]).
+    pub fn pointer(&mut self, spot: Option<Spot>, t: f64) {
+        self.readings.spot(spot, t);
     }
 
     /// The buttons the game frame at time `t` reads, at `now`.
     pub fn take(&mut self, t: f64, now: f64) -> u32 {
-        self.timeline.take(t, now)
+        let bits = self.timeline.take(t, now);
+        self.readings.take(self.timeline.read_at());
+        bits
+    }
+
+    /// The axes and the pointer the last frame taken read.
+    #[must_use]
+    pub fn reading(&self) -> Reading {
+        self.readings.last()
     }
 
     /// The newest press let go: the ms it was held and the frames that
@@ -476,6 +511,7 @@ mod tests {
             index: 0,
             buttons,
             axes,
+            triggers: [0.0; 2],
         }
     }
 
@@ -545,6 +581,7 @@ mod tests {
             index: 1,
             buttons: 1 << 2,
             axes: [0.0, -0.9, 0.9, 0.9],
+            triggers: [0.0; 2],
         };
         let bits = p.bits(Layout::Nes, &[one, two], 6.0);
         assert_eq!(bits & 0xff, 1 | 8 | 128, "A, Start, right");
@@ -645,6 +682,16 @@ mod tests {
         // No pad handed in: the keys alone.
         assert_eq!(c.set(0, 20.0), 0);
         assert_eq!(c.take(33.0, 34.0), 0);
+        // The stick a quarter over is no button and is an axis, read at the
+        // frame's own time.
+        c.pad(pad(0, [0.25, 0.0, 0.0, 0.0]));
+        assert_eq!(c.set(0, 40.0), 0);
+        assert_eq!(c.take(66.0, 67.0), 0);
+        assert_eq!(c.reading().axes, [15, 0, 0, 0, 0, 0]);
+        // The pad gone: at rest.
+        c.set(0, 80.0);
+        c.take(99.0, 100.0);
+        assert_eq!(c.reading(), Reading::default());
         // Settings out of range are brought inside it.
         c.set_options(Options {
             lead_ms: 500.0,

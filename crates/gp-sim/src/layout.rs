@@ -6,12 +6,30 @@
 //! (`World::canonical` and `World::from_canonical`), with whitespace and
 //! `//` comments left out, so rewording a comment or reformatting changes
 //! nothing and any change to a written or read field changes the version.
+//! Code between a pair of `// optional part:` marks inside the layout is
+//! left out too: it writes nothing in a state without the part and names
+//! its own version in the bytes when there is one ([`crate::input`]), so a
+//! state without it keeps its bytes and its version.
 //! Two lanes that change the layout get different versions, and a merge of
 //! both gets a third, with nothing to number.
 
 const SOURCE: &str = include_str!("world.rs");
 const BEGIN: &[u8] = b"// state layout: begin";
 const END: &[u8] = b"// state layout: end";
+
+const PART_BEGIN: &[u8] = b"// optional part: begin";
+const PART_END: &[u8] = b"// optional part: end";
+
+const fn starts(hay: &[u8], needle: &[u8], at: usize) -> bool {
+    let mut j = 0;
+    while j < needle.len() {
+        if at + j >= hay.len() || hay[at + j] != needle[j] {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
 
 const fn find(hay: &[u8], needle: &[u8], from: usize) -> usize {
     let mut i = from;
@@ -36,6 +54,10 @@ pub const fn version_of(src: &[u8]) -> u32 {
     let mut i = begin;
     while i < end {
         let c = src[i];
+        if starts(src, PART_BEGIN, i) {
+            i = find(src, PART_END, i) + PART_END.len();
+            continue;
+        }
         if c == b'/' && i + 1 < end && src[i + 1] == b'/' {
             while i < end && src[i] != b'\n' {
                 i += 1;
@@ -69,6 +91,17 @@ mod tests {
         let c = version_of(src("out.push(b.band);out.push(b.flag);").as_bytes());
         assert_eq!(a, b);
         assert_ne!(a, c);
+    }
+
+    #[test]
+    fn an_optional_part_is_left_out_and_what_follows_isn_t() {
+        let part = "// optional part: begin\nx(&mut out);\n// optional part: end\n";
+        let a = version_of(src("a();\nb();").as_bytes());
+        assert_eq!(a, version_of(src(&format!("a();\n{part}b();")).as_bytes()));
+        assert_ne!(
+            version_of(src("a();").as_bytes()),
+            version_of(src(&format!("a();\n{part}b();")).as_bytes())
+        );
     }
 
     #[test]

@@ -392,11 +392,7 @@ fn scenarios(config: &Config, model: &Model) -> Result<Vec<(String, Vec<InputFra
             let frames = log
                 .frames
                 .iter()
-                .map(|f| InputFrame {
-                    buttons: f.buttons_word(),
-                    axes: Vec::new(),
-                    reset: f.reset,
-                })
+                .map(InputFrame::from)
                 .collect();
             let name = p
                 .file_stem()

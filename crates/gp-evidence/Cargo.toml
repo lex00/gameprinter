@@ -9,6 +9,9 @@ license.workspace = true
 [dependencies]
 blake3 = "1.8.7"
 dirs = "7.0.0"
+# The input frame a log's frame becomes, and the words of its axes. It has
+# no dependencies of its own.
+gp-runtime = { version = "0.1.0", path = "../gp-runtime" }
 hex = "0.4.3"
 # Pinned exactly: trace and event chunks are stored compressed and named by
 # hash, so a compressor that wrote different bytes would change recording IDs.

@@ -43,6 +43,7 @@ pub fn run(
             polled: true,
             pads: i.pads,
             reset: i.reset,
+            analog: i.analog,
         };
         c.step(&mut nes, input)?;
     }

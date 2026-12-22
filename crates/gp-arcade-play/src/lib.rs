@@ -231,6 +231,7 @@ impl Player {
             polled: self.mcr.polled(),
             pads: [bits as u8, 0, 0, 0],
             reset: false,
+            analog: Default::default(),
         });
         self.pictures.push(self.mcr.picture_hash());
     }

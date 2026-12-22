@@ -1,5 +1,5 @@
 {
-  "$id": "game-printer:scoring-corpus@0.5.0",
+  "$id": "game-printer:scoring-corpus@0.6.0",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Scoring corpus manifest, `corpus.toml` beside a clip set",
   "type": "object",

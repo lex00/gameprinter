@@ -124,6 +124,8 @@ Everything in `gp-sim` is integer or fixed-point arithmetic: `Fx` is a signed 64
 
 `World::canonical` writes the canonical state in little-endian order. It starts with the magic `GPSM` and the version. The version is computed, never counted: it is an FNV-1a hash of the code between the two layout marks in `crates/gp-sim/src/world.rs` (`// state layout: begin` and `end`, around `World::canonical` and `World::from_canonical`), with whitespace and `//` comments left out (`gp_sim::layout`). Changing a field that is written or read changes the hash and rewording a comment does not. Two lanes that change the layout therefore get different versions, and a merge of both gets a third. In game-printer it was a hand-counted number until 2026-10-30, last 19.
 
+An analog frame adds a part after all the rest: the four bytes `GPAN`, the part's own version (1), the six axes, a flags byte (bit 0 a pointer is there, 1 it is pressed, 2 it was pressed the frame before) and its place as two 32-bit numbers (`gp_sim::input`). A frame with every axis at rest and no pointer has no such part, so a run of buttons alone keeps the bytes, the hashes and the version it had before analog input (2026-12-22). The code that writes and reads it sits between `// optional part:` marks, which the version's hash leaves out; a change to its bytes raises the part's own version. A spec's digest leaves the declaration out the same way when a model has none.
+
 After the version, the state holds these parts:
 
 | Part | Bytes |

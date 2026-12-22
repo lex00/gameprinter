@@ -9,8 +9,8 @@
 use std::path::Path;
 
 use gp_runtime::{
-    Capabilities, Entry, Event, InputFrame, LoadHow, LoadNote, PatchResult, Rect, Until, Value,
-    WIT_PACKAGE,
+    Capabilities, Entry, Event, InputFrame, LoadHow, LoadNote, PatchResult, Pointer, Rect, Until,
+    Value, WIT_PACKAGE,
 };
 use wit_parser::{FunctionKind, Resolve, Type, TypeDefKind, TypeId};
 
@@ -133,8 +133,18 @@ fn records_match() {
         buttons: 0,
         axes: vec![],
         reset: false,
+        pointer: None,
     };
-    assert_eq!(record_fields("input-frame"), ["buttons", "axes", "reset"]);
+    assert_eq!(
+        record_fields("input-frame"),
+        ["buttons", "axes", "reset", "pointer"]
+    );
+    let _ = Pointer {
+        x: 0,
+        y: 0,
+        down: false,
+    };
+    assert_eq!(record_fields("pointer"), ["x", "y", "down"]);
     let _ = Rect {
         x: 0,
         y: 0,

@@ -15,11 +15,13 @@
 //! Selectors and run-until conditions share one small grammar, in
 //! [`select`]. docs/runtime-protocol.md describes both.
 
+pub mod analog;
+pub mod frames;
 pub mod select;
 pub mod wire;
 
 /// The WIT package this crate mirrors.
-pub const WIT_PACKAGE: &str = "game-printer:runtime@0.4.0";
+pub const WIT_PACKAGE: &str = "game-printer:runtime@0.5.0";
 
 /// The package of wit/game/game.wit a game's module built from this tool's
 /// kit exports. A module answers `info` (`wire::INFO`) with
@@ -32,13 +34,45 @@ pub type Path = String;
 
 /// One frame of input. `buttons` holds one byte per controller port, port 1
 /// in the low byte; NES bits are A, B, Select, Start, Up, Down, Left, Right
-/// from bit 0. `axes` is for sources with analog input. `reset` presses the
-/// reset button at the start of the frame, before it runs.
+/// from bit 0. `axes` is controller 1's analog axes in [`AXES`]' order,
+/// each -[`AXIS_MAX`] to [`AXIS_MAX`]; an empty list, or the end of a short
+/// one, is at rest. `pointer` is a mouse or a finger in the game's own
+/// units, absent when it isn't on the picture. Both are whole numbers,
+/// quantised once where the device is read (docs/controls.md). `reset`
+/// presses the reset button at the start of the frame, before it runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputFrame {
     pub buttons: u32,
     pub axes: Vec<i16>,
     pub reset: bool,
+    pub pointer: Option<Pointer>,
+}
+
+/// The analog axes a frame carries, in the order [`InputFrame::axes`] holds
+/// them: each stick across (right is positive) and down (down is
+/// positive), then the triggers, which rest at 0 and go to [`AXIS_MAX`].
+pub const AXES: [&str; 6] = [
+    "left_x",
+    "left_y",
+    "right_x",
+    "right_y",
+    "left_trigger",
+    "right_trigger",
+];
+
+/// An axis at its end.
+pub const AXIS_MAX: i16 = 127;
+
+/// The first of [`AXES`] that is a trigger: it has no negative side.
+pub const FIRST_TRIGGER: usize = 4;
+
+/// Where a mouse or a finger is on a frame, in the game's own units (a
+/// place in its level, or on its screen), and whether it is pressed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pointer {
+    pub x: i32,
+    pub y: i32,
+    pub down: bool,
 }
 
 impl InputFrame {
@@ -46,9 +80,35 @@ impl InputFrame {
     pub fn pads(pads: [u8; 4]) -> Self {
         Self {
             buttons: u32::from_le_bytes(pads),
-            axes: Vec::new(),
-            reset: false,
+            ..Self::default()
         }
+    }
+
+    /// Whether an axis is off its rest or a pointer is there: what a
+    /// source with buttons alone refuses.
+    pub fn is_analog(&self) -> bool {
+        self.pointer.is_some() || self.axes.iter().any(|&a| a != 0)
+    }
+
+    /// The axes as a fixed list, the ones not given at rest. Refuses one
+    /// too many and one past its range.
+    pub fn axes_all(&self) -> Result<[i8; AXES.len()], String> {
+        let mut out = [0i8; AXES.len()];
+        if self.axes.len() > out.len() {
+            return Err(format!(
+                "{} axes in an input frame; there are {}",
+                self.axes.len(),
+                out.len()
+            ));
+        }
+        for (k, &v) in self.axes.iter().enumerate() {
+            let least = if k < FIRST_TRIGGER { -AXIS_MAX } else { 0 };
+            out[k] = i8::try_from(v)
+                .ok()
+                .filter(|_| (least..=AXIS_MAX).contains(&v))
+                .ok_or_else(|| format!("axis {} is {v}, outside {least} to {AXIS_MAX}", AXES[k]))?;
+        }
+        Ok(out)
     }
 }
 

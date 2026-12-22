@@ -35,9 +35,14 @@ pub const NOT_A_SAVE: &str = "Can't load this save: it is damaged";
 /// carries (`headless --spec-digest`) and the preview reports
 /// (`gp_spec_digest`).
 pub fn spec_digest(spec: &Spec) -> String {
-    blake3::hash(format!("{spec:?}").as_bytes())
-        .to_hex()
-        .to_string()
+    let text = format!("{spec:?}");
+    // A game that reads no axis and no pointer keeps the digest it had
+    // before a spec could say so, and with it its saves and its module.
+    let text = match text.strip_suffix(", analog: None }") {
+        Some(t) => format!("{t} }}"),
+        None => text,
+    };
+    blake3::hash(text.as_bytes()).to_hex().to_string()
 }
 
 /// One save.

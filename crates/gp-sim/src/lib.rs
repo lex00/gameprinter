@@ -16,6 +16,7 @@
 //! - [`draws`]: a random draws script, the original's draws a lockstep
 //!   rebuild takes in place of its generator's.
 //! - [`ext`]: the `ext` boundary, hand-written hooks as an [`ext::Ext`] trait.
+//! - [`input`]: the analog axes and the pointer a frame may hold.
 //! - [`mechanic`]: mechanic records, what each component and hook is, as data.
 //! - [`save`]: the save record a player's save slot holds.
 //! - [`scenes`]: the scene player, which plays a model's scripted scenes.
@@ -31,13 +32,15 @@
 /// method with a default is a minor change, since every hook crate still
 /// builds and runs as before; a changed or removed one is a major change.
 /// 1.1 added [`Ext::sound_requests`]; 1.2 added [`trig`], [`motion`] and
-/// [`Fx`]'s divide, root and product toward zero.
-pub const SIM_API: &str = "1.2";
+/// [`Fx`]'s divide, root and product toward zero; 1.3 added
+/// [`ExtCx::axis`], [`ExtCx::pointer`] and [`ExtCx::pointer_pressed`].
+pub const SIM_API: &str = "1.3";
 
 pub mod board;
 pub mod draws;
 pub mod ext;
 pub mod fx;
+pub mod input;
 pub mod layout;
 pub mod mechanic;
 pub mod motion;
@@ -56,6 +59,7 @@ pub mod world;
 pub use draws::DrawScript;
 pub use ext::{Ext, ExtCx, Exts};
 pub use fx::Fx;
+pub use input::{Analog, Pointer};
 pub use spec::Spec;
-pub use systems::{Event, step, step_pads, step_with_draws, step_with_ext};
+pub use systems::{Event, step, step_input, step_pads, step_with_draws, step_with_ext};
 pub use world::World;

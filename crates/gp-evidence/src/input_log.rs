@@ -20,6 +20,13 @@
 //! the frame runs. Logs without a reset are still written as version 0, so
 //! their bytes and hashes don't change.
 //!
+//! Format version 2 adds the analog axes and the pointer of a frame that
+//! has them, after its controllers: `a:52,0,0,0,0,0` is the six axes
+//! ([`crate::analog::AXES`]) and `p:120,88` a pointer in the game's own
+//! units, `p:120,88!` while it is pressed. A frame without the words is at
+//! rest, as every frame of an older log is, and a log at rest throughout is
+//! still written as version 0 or 1.
+//!
 //! # An arcade log
 //!
 //! An arcade game's log is spelt as the MAME oracle's input log
@@ -47,9 +54,13 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-/// The newest format version: 1, which adds resets. A log without a reset
-/// is written as [`FORMAT_VERSION_NO_RESET`].
-pub const FORMAT_VERSION: u32 = 1;
+use crate::analog::{self, Analog};
+
+/// The newest format version: 2, which adds analog axes and a pointer. A
+/// log is written as the oldest version that says all it holds.
+pub const FORMAT_VERSION: u32 = 2;
+/// The version a log with a reset and nothing analog is written as.
+pub const FORMAT_VERSION_RESET: u32 = 1;
 /// The version a log without any reset is written as.
 pub const FORMAT_VERSION_NO_RESET: u32 = 0;
 const ORDER: &[u8; 8] = b"RLDUTSBA";
@@ -77,6 +88,9 @@ pub struct InputFrame {
     /// before it runs (a soft reset). Format version 1 only.
     #[serde(default)]
     pub reset: bool,
+    /// Controller 1's axes and the pointer. Format version 2 only.
+    #[serde(default, skip_serializing_if = "Analog::is_rest")]
+    pub analog: Analog,
 }
 
 impl InputFrame {
@@ -87,6 +101,7 @@ impl InputFrame {
             polled: true,
             pads: [pad, 0, 0, 0],
             reset: false,
+            analog: Analog::default(),
         }
     }
 
@@ -163,8 +178,9 @@ impl InputLog {
         let version = match header.strip_prefix("gp-input-log ") {
             Some("0") => 0,
             Some("1") => 1,
+            Some("2") => 2,
             Some(v) => return Err(err(n, format!("unsupported format version {v}"))),
-            None => return Err(err(n, "expected `gp-input-log 0` or `gp-input-log 1`")),
+            None => return Err(err(n, "expected `gp-input-log` and a version from 0 to 2")),
         };
 
         let (n, line) = lines
@@ -204,13 +220,20 @@ impl InputLog {
                     )
                 })?;
             }
-            if fields.next().is_some() {
-                return Err(err(n, "more controller fields than declared"));
+            let mut frame = Analog::default();
+            for word in fields {
+                if !frame.read_word(word).map_err(|m| err(n, m))? {
+                    return Err(err(n, "more controller fields than declared"));
+                }
+                if version < 2 {
+                    return Err(err(n, "axes and a pointer need format version 2"));
+                }
             }
             frames.push(InputFrame {
                 polled,
                 pads,
                 reset,
+                analog: frame,
             });
         }
         Ok(Self {
@@ -312,8 +335,10 @@ impl InputLog {
         if let Some(a) = &self.arcade {
             return self.arcade_text(a);
         }
-        let version = if self.has_resets() {
+        let version = if self.has_analog() {
             FORMAT_VERSION
+        } else if self.has_resets() {
+            FORMAT_VERSION_RESET
         } else {
             FORMAT_VERSION_NO_RESET
         };
@@ -330,9 +355,16 @@ impl InputLog {
                     out.push(if pad & bit != 0 { *letter as char } else { '.' });
                 }
             }
+            out.push_str(&frame.analog.words());
             out.push('\n');
         }
         out
+    }
+
+    /// Whether any frame has an axis off its rest or a pointer, which needs
+    /// format version 2.
+    pub fn has_analog(&self) -> bool {
+        self.frames.iter().any(|f| !f.analog.is_rest())
     }
 
     /// Whether any frame presses reset, which needs format version 1.
@@ -364,7 +396,8 @@ pub const P2: &str = "p2:";
 /// The first two controllers of `frames` as button spans, the inverse of
 /// [`generate`]: one span for each run of frames holding the same buttons,
 /// none for frames holding nothing, controller 1's first and then
-/// controller 2's with the `p2:` prefix. `None` when a frame presses reset
+/// controller 2's with the `p2:` prefix, then the axes' and the pointer's
+/// ([`analog::spans_of`]). `None` when a frame presses reset
 /// or a third or fourth controller, which spans can't say.
 pub fn spans_of(frames: &[InputFrame]) -> Option<Vec<String>> {
     const NAMES: [(u8, &str); 8] = [
@@ -403,6 +436,7 @@ pub fn spans_of(frames: &[InputFrame]) -> Option<Vec<String>> {
             i = j + 1;
         }
     }
+    out.extend(analog::spans_of(frames));
     Some(out)
 }
 
@@ -410,6 +444,9 @@ pub fn spans_of(frames: &[InputFrame]) -> Option<Vec<String>> {
 /// `start@120-124` holds Start on frames 120 to 124, `right+b@130-` holds
 /// Right and B from frame 130 to the end. A span with the `p2:` prefix is
 /// controller 2's (`p2:start@60-60`), and the log then has two controllers.
+/// `left_x=52@10-60` holds an axis there, `press=120,88@30-34` presses the
+/// pointer at a place in the game's own units and `point=120,88@30-34` only
+/// puts it there; `left_x=52;53*4;50@10-15` gives each frame its value.
 /// Frames count from 0; every frame is marked polled, since the runtime
 /// records what the game actually read.
 pub fn generate(frames: usize, spans: &[&str]) -> Result<InputLog, InputLogError> {
@@ -419,11 +456,20 @@ pub fn generate(frames: usize, spans: &[&str]) -> Result<InputLog, InputLogError
             polled: true,
             pads: [0; 4],
             reset: false,
+            analog: Analog::default(),
         };
         frames
     ];
     for (i, spec) in spans.iter().enumerate() {
         let bad = |message: String| err(i + 1, format!("span {spec:?}: {message}"));
+        if let Some((name, rest)) = spec.split_once('=') {
+            let (list, range) = rest
+                .split_once('@')
+                .ok_or_else(|| bad("expected NAME=VALUE@FROM-TO, e.g. left_x=52@10-20".into()))?;
+            let (from, to) = span_range(range, frames).map_err(bad)?;
+            analog::apply(name, list, &mut log.frames[from..=to]).map_err(bad)?;
+            continue;
+        }
         let (port, body) = match spec.strip_prefix(P2) {
             Some(rest) => {
                 log.controllers = 2;
@@ -486,6 +532,7 @@ pub fn generate_arcade(
             polled: true,
             pads: [0; 4],
             reset: false,
+            analog: Analog::default(),
         };
         frames
     ];
@@ -625,6 +672,7 @@ mod tests {
             polled: false,
             pads: [button::RIGHT | button::A, button::START, 0, 0],
             reset: false,
+            analog: Default::default(),
         });
         let text = log.to_text();
         assert_eq!(
@@ -643,6 +691,7 @@ mod tests {
             polled: true,
             pads: [button::START, 0, 0, 0],
             reset: true,
+            analog: Default::default(),
         });
         let text = log.to_text();
         assert_eq!(
@@ -669,6 +718,7 @@ mod tests {
             polled: true,
             pads: [button::A, button::B, 0, 0],
             reset: false,
+            analog: Default::default(),
         };
         assert_eq!(f.buttons_word(), 0x0201);
     }

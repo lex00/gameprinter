@@ -224,10 +224,7 @@ pub(crate) fn cli(paths: &gp_evidence::Paths, o: &CarryArgs) -> anyhow::Result<c
             let inputs: Vec<gp_runtime::InputFrame> = log
                 .frames
                 .iter()
-                .map(|f| gp_runtime::InputFrame {
-                    reset: f.reset,
-                    ..gp_runtime::InputFrame::pads(f.pads)
-                })
+                .map(gp_runtime::InputFrame::from)
                 .collect();
             let mut or =
                 OriginalRuntime::of_rom(&rom).map_err(|e| anyhow::anyhow!("the ROM: {e}"))?;

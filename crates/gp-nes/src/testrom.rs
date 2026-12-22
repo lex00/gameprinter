@@ -140,6 +140,7 @@ mod tests {
             polled: true,
             pads: [p1, p2, 0, 0],
             reset: false,
+            analog: Default::default(),
         }
     }
 

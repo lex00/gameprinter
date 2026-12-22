@@ -250,6 +250,9 @@ pub struct World {
     /// entries, the sound queue, the turn byte and this frame's latch
     /// writes ([`crate::work`]).
     pub work: crate::work::WorkState,
+    /// The frame's analog axes and pointer ([`crate::input`]), at rest in
+    /// a game of buttons.
+    pub analog: crate::input::Held,
     /// The spec's profile, from [`Spec::profile`]: not in the canonical
     /// state, which is the same in every profile, but in the hash.
     pub profile: Option<String>,
@@ -706,6 +709,9 @@ impl World {
             out.push(*l);
             out.push(*b);
         }
+        // optional part: begin
+        crate::input::write_part(&self.analog, &mut out);
+        // optional part: end
         out
     }
 
@@ -1047,6 +1053,10 @@ impl World {
         for _ in 0..r.count(2)? {
             w.work.sent.push((r.u8()?, r.u8()?));
         }
+        // optional part: begin
+        w.analog = crate::input::read_part(&bytes[r.at..])?;
+        r.at = bytes.len();
+        // optional part: end
         if r.at != bytes.len() {
             return Err(format!(
                 "{} bytes left over after the model state",

@@ -99,11 +99,7 @@ impl Session {
         let mut events = Vec::new();
         let mut dropped = 0usize;
         for f in &log.frames {
-            let frame = InputFrame {
-                buttons: f.buttons_word(),
-                axes: Vec::new(),
-                reset: f.reset,
-            };
+            let frame = InputFrame::from(f);
             for e in self.rt.step(std::slice::from_ref(&frame))? {
                 if e.kind == gp_interp::runtime::FRAME_KIND {
                     continue;

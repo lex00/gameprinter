@@ -1810,6 +1810,7 @@ mod tests {
                 polled: false,
                 pads: [p1, p2, 0, 0],
                 reset: false,
+                analog: Default::default(),
             });
         }
         let rec = record_rom(&store, &rom, &input);

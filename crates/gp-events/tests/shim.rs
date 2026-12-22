@@ -89,6 +89,7 @@ fn run(watch: Option<bool>) -> (Option<Levels>, Vec<u8>) {
             polled: true,
             pads: [0; 4],
             reset: f == 50,
+            analog: Default::default(),
         };
         match watch {
             Some(_) => {

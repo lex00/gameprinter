@@ -1,6 +1,7 @@
 //! Evidence for Game Printer: where it lives, how it's addressed, and the
 //! formats recordings are made of. See docs/formats/recording.md.
 
+pub mod analog;
 pub mod baseline;
 pub mod chunk;
 pub mod dump;

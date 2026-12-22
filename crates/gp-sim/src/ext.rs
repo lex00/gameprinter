@@ -400,6 +400,32 @@ impl ExtCx<'_> {
             .is_some_and(|a| self.world.pressed(self.spec, a))
     }
 
+    /// An analog axis this frame, by its name ([`crate::input::AXES`]):
+    /// `left_x` is -127 (left) to 127 (right), `left_y` -127 (up) to 127
+    /// (down), a trigger 0 to 127. The dead zone is applied already: a
+    /// stick let go is 0. 0 for an axis the model doesn't declare
+    /// (`input.axes`).
+    pub fn axis(&self, name: &str) -> i64 {
+        crate::input::AXES
+            .iter()
+            .position(|a| *a == name)
+            .map_or(0, |k| self.world.analog.now.axes[k].into())
+    }
+
+    /// The pointer this frame, a mouse or a finger, at its place in the
+    /// game's own units: the level's pixels, or the screen's when the
+    /// model's `input.pointer` says so. None when it isn't on the picture,
+    /// and for a model that declares none.
+    pub fn pointer(&self) -> Option<crate::input::Pointer> {
+        self.world.analog.now.pointer
+    }
+
+    /// Whether the pointer is pressed this frame and wasn't the frame
+    /// before.
+    pub fn pointer_pressed(&self) -> bool {
+        self.world.analog.pressed()
+    }
+
     /// Holds an input action, by name, for the rest of this frame, or lets
     /// it go: the systems after this hook see the pad so, and the next
     /// frame counts it as held on this one. A game that plays itself, as

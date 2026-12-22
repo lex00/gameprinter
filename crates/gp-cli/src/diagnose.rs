@@ -137,6 +137,7 @@ mod tests {
                 polled,
                 pads: [pad, 0, 0, 0],
                 reset: false,
+                analog: Default::default(),
             })
             .collect();
         log

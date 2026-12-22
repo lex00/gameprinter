@@ -483,11 +483,7 @@ fn step_seeing(
         && let OriginalRuntime::Nes(n) = o
     {
         let mut map = gp_nes::coverage::CodeMap::new();
-        let input = gp_runtime::InputFrame {
-            buttons: f.buttons_word(),
-            axes: Vec::new(),
-            reset: f.reset,
-        };
+        let input = gp_runtime::InputFrame::from(f);
         n.step_each(&input, &mut map, &mut |pc, _, _| {
             if targets.contains(&pc) {
                 ran.insert(pc);
@@ -501,11 +497,7 @@ fn step_seeing(
         && let OriginalRuntime::Arcade(a) = o
     {
         a.mcr_mut().set_trace(true);
-        let stepped = a.advance(&gp_runtime::InputFrame {
-            buttons: f.buttons_word(),
-            axes: Vec::new(),
-            reset: f.reset,
-        });
+        let stepped = a.advance(&gp_runtime::InputFrame::from(f));
         let trace = a.mcr_mut().take_trace();
         a.mcr_mut().set_trace(false);
         stepped.map_err(anyhow::Error::msg)?;

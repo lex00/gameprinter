@@ -575,7 +575,7 @@ pub(crate) fn cli(paths: &gp_evidence::Paths, o: &DenseArgs) -> anyhow::Result<c
     fs::create_dir_all(&out_dir)?;
     let mut set = crate::clipset::ClipSet {
         clipset: crate::clipset::Header {
-            format: crate::clipset::FORMAT.into(),
+            format: crate::clipset::format_of(&[]).into(),
             game: inp.game.clone(),
             rom: crate::roms::sha256_of(&rom)?,
             generator: format!("gp capture dense, seed {}", o.seed),

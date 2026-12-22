@@ -103,8 +103,10 @@ impl NesRuntime {
     ) -> Result<bool, String> {
         self.settled = std::sync::OnceLock::new();
         let pads = input.buttons.to_le_bytes();
-        if !input.axes.is_empty() || pads[2] != 0 || pads[3] != 0 {
-            return Err("gp-nes applies controllers 1 and 2 only, with no axes".into());
+        if input.is_analog() || pads[2] != 0 || pads[3] != 0 {
+            return Err(
+                "gp-nes applies controllers 1 and 2 only, with no axes and no pointer".into(),
+            );
         }
         let mut watch = crate::coverage::Watch::default();
         let out = self
@@ -114,6 +116,7 @@ impl NesRuntime {
                     polled: false,
                     pads,
                     reset: input.reset,
+                    analog: Default::default(),
                 },
                 |bus| watch.before(bus, map),
             )
@@ -151,8 +154,10 @@ impl NesRuntime {
     ) -> Result<bool, String> {
         self.settled = std::sync::OnceLock::new();
         let pads = input.buttons.to_le_bytes();
-        if !input.axes.is_empty() || pads[2] != 0 || pads[3] != 0 {
-            return Err("gp-nes applies controllers 1 and 2 only, with no axes".into());
+        if input.is_analog() || pads[2] != 0 || pads[3] != 0 {
+            return Err(
+                "gp-nes applies controllers 1 and 2 only, with no axes and no pointer".into(),
+            );
         }
         let mut watch = crate::coverage::Watch::default();
         let out = self
@@ -162,6 +167,7 @@ impl NesRuntime {
                     polled: false,
                     pads,
                     reset: input.reset,
+                    analog: Default::default(),
                 },
                 |bus| {
                     watch.before(bus, map);
@@ -191,8 +197,10 @@ impl NesRuntime {
     ) -> Result<bool, String> {
         self.settled = std::sync::OnceLock::new();
         let pads = input.buttons.to_le_bytes();
-        if !input.axes.is_empty() || pads[2] != 0 || pads[3] != 0 {
-            return Err("gp-nes applies controllers 1 and 2 only, with no axes".into());
+        if input.is_analog() || pads[2] != 0 || pads[3] != 0 {
+            return Err(
+                "gp-nes applies controllers 1 and 2 only, with no axes and no pointer".into(),
+            );
         }
         let mut watch = crate::coverage::Watch::default();
         let out = self
@@ -202,6 +210,7 @@ impl NesRuntime {
                     polled: false,
                     pads,
                     reset: input.reset,
+                    analog: Default::default(),
                 },
                 |bus| {
                     watch.before(bus, map);
@@ -232,8 +241,10 @@ impl NesRuntime {
     ) -> Result<bool, String> {
         self.settled = std::sync::OnceLock::new();
         let pads = input.buttons.to_le_bytes();
-        if !input.axes.is_empty() || pads[2] != 0 || pads[3] != 0 {
-            return Err("gp-nes applies controllers 1 and 2 only, with no axes".into());
+        if input.is_analog() || pads[2] != 0 || pads[3] != 0 {
+            return Err(
+                "gp-nes applies controllers 1 and 2 only, with no axes and no pointer".into(),
+            );
         }
         tracer.frame_start(self.nes.bus_mut_for_observers());
         let mut watch = crate::coverage::Watch::default();
@@ -244,6 +255,7 @@ impl NesRuntime {
                     polled: false,
                     pads,
                     reset: input.reset,
+                    analog: Default::default(),
                 },
                 |bus| {
                     watch.before(bus, map);
@@ -343,8 +355,8 @@ impl NesRuntime {
     /// Runs one frame and returns whether the game polled the controllers.
     fn advance(&mut self, input: &InputFrame) -> Result<bool, String> {
         self.settled = std::sync::OnceLock::new();
-        if !input.axes.is_empty() {
-            return Err("the NES has no analog input; axes must be empty".into());
+        if input.is_analog() {
+            return Err("the NES has no analog axes and no pointer".into());
         }
         let pads = input.buttons.to_le_bytes();
         if pads[2] != 0 || pads[3] != 0 {
@@ -356,6 +368,7 @@ impl NesRuntime {
                 polled: false,
                 pads,
                 reset: input.reset,
+                analog: Default::default(),
             })
             .map_err(|e| format!("frame {}: {e}", self.nes.frame() + 1))?;
         Ok(out.polled)
@@ -905,6 +918,7 @@ mod tests {
                 polled: false,
                 pads: [pad, 0, 0, 0],
                 reset: false,
+                analog: Default::default(),
             })
             .unwrap();
             let want: Vec<Event> = nes.take_events().iter().map(stream_event).collect();
@@ -999,6 +1013,7 @@ mod tests {
                 polled: false,
                 pads: i.buttons.to_le_bytes(),
                 reset: i.reset,
+                analog: Default::default(),
             })
             .unwrap();
         }
@@ -1017,6 +1032,7 @@ mod tests {
                 polled: false,
                 pads: [pad, 0, 0, 0],
                 reset: false,
+                analog: Default::default(),
             })
             .unwrap();
             assert_eq!(rt.canonical_state(), nes.canonical_state().unwrap());
@@ -1233,6 +1249,7 @@ mod tests {
             reset: false,
             buttons: 0,
             axes: vec![3],
+            pointer: None,
         };
         assert!(rt.step(&[analog]).is_err());
         assert_eq!(rt.frame(), 0);

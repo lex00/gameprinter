@@ -95,8 +95,8 @@ impl ArcadeRuntime {
 
     /// Runs one frame and returns whether the game read its inputs.
     pub fn advance(&mut self, input: &InputFrame) -> Result<bool, String> {
-        if !input.axes.is_empty() {
-            return Err("the arcade board has no analog input; axes must be empty".into());
+        if input.is_analog() {
+            return Err("the arcade board has no analog axes and no pointer".into());
         }
         if input.reset {
             return Err("the arcade board's reset isn't modelled".into());

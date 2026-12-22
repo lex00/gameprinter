@@ -4,6 +4,7 @@
 //! page"). Everything goes through `std::fs`, so the same code runs
 //! natively and on wasm32-wasip1 over the page's in-memory file system.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub mod arcade;
@@ -707,6 +708,10 @@ pub fn prep_model(
         // The controls the model reads (`nes-pad` or `arcade`), so the
         // player keys and reads a gamepad by them.
         "device": model.input.as_ref().map_or(gp_model::model::Device::NesPad, |i| i.device),
+        // The analog axes and the pointer the model reads (features
+        // `input.axes`, `input.pointer`) with their words for the key
+        // hint, null for a game of buttons.
+        "input": analog_hints(&model),
         // The lifted files of the model's board art, under board/.
         "board": board,
         // Screen pixels to one of an arcade model's units when its
@@ -982,6 +987,24 @@ struct GameFile {
     /// the list's stand-in ([`play_only`]).
     #[serde(default)]
     levels: Option<Vec<String>>,
+}
+
+/// What preview.json says of the axes and the pointer a model reads: each
+/// axis' words by its name, and the pointer's with what to do with a pad
+/// in its place (null: the game needs a mouse or a finger). Null for a
+/// game of buttons.
+fn analog_hints(model: &Model) -> serde_json::Value {
+    let Some(i) = model
+        .input
+        .as_ref()
+        .filter(|i| !i.axes.is_empty() || i.pointer.is_some())
+    else {
+        return serde_json::Value::Null;
+    };
+    serde_json::json!({
+        "axes": i.axes.iter().map(|(a, u)| (a.name(), u.hint.as_str())).collect::<BTreeMap<_, _>>(),
+        "pointer": i.pointer.as_ref().map(|p| serde_json::json!({"hint": p.hint, "pad": p.pad})),
+    })
 }
 
 /// Each stage of the model's stages list (core `stages`) whose level isn't

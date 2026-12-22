@@ -252,6 +252,7 @@ fn apply_shift(log: &mut InputLog, shift: i64) -> Result<()> {
             polled: true,
             pads: [0; 4],
             reset: false,
+            analog: Default::default(),
         };
         log.frames.splice(0..0, std::iter::repeat_n(empty, k));
     } else {
@@ -574,6 +575,7 @@ pub fn parse_inp(bytes: &[u8]) -> Result<Movie> {
             polled: true,
             pads: c.bits().to_le_bytes(),
             reset: false,
+            analog: Default::default(),
         })
         .collect();
     Ok(Movie {
@@ -799,6 +801,7 @@ fn fm2_frame(n: usize, rest: &str, index: usize, p0: u32, p1: u32) -> Result<Opt
         polled: true,
         pads,
         reset,
+        analog: Default::default(),
     }))
 }
 
@@ -1005,6 +1008,7 @@ fn bk2_input(text: &str) -> Result<(u8, Vec<InputFrame>)> {
                 polled: true,
                 pads,
                 reset,
+                analog: Default::default(),
             });
         }
     }

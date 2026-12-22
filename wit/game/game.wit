@@ -6,7 +6,7 @@
 // keep the built-in interpreter and implement only game-printer:runtime.
 // That is why these calls sit beside the runtime protocol and not in it:
 // gp-nes and the hookless interpreter never implement them, and the protocol
-// stays at 0.4.0.
+// stays as it is.
 //
 // A change a hook can see (Ext, ExtCx, Body, World, Spec) is a version of
 // the sim-api the module declares (gp_sim::SIM_API), not of this file. An
@@ -28,7 +28,7 @@ interface module {
   // a content spec major against `content-spec-majors` (the module draws
   // themes, so the module and not the page is what has to support it).
   record module-info {
-    // The runtime protocol it exports, such as `0.4.0`.
+    // The runtime protocol it exports, such as `0.5.0`.
     runtime-wit: string,
     // gp-sim's sim-api major version (gp_sim::SIM_API), as `package.toml`'s
     // `sim-api`. A minor version never changes it.
@@ -101,8 +101,8 @@ interface module {
 
 // Per-run controls a scorer sets on a runtime before stepping it.
 interface run {
-  use game-printer:runtime/types@0.4.0.{value};
-  use game-printer:runtime/session@0.4.0.{runtime};
+  use game-printer:runtime/types@0.5.0.{value};
+  use game-printer:runtime/session@0.5.0.{runtime};
 
   // Several paths of the session's frame read in one call, since 0.2.0: each
   // selector's values as `query` gives them, without their paths, or its
@@ -206,7 +206,7 @@ interface run {
 // fixed ABI the page's loader defines; gp's native host and the page speak
 // the same calls.
 world game-module {
-  include game-printer:runtime/full-runtime@0.4.0;
+  include game-printer:runtime/full-runtime@0.5.0;
   export module;
   export run;
 }

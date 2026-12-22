@@ -6,10 +6,12 @@
 
 use std::cell::RefCell;
 
-use crate::{Controls, Layout, Options, RawPad};
+use crate::{Controls, Layout, Options, RawPad, analog};
 
 thread_local! {
     static CONTROLS: RefCell<Controls> = RefCell::new(Controls::default());
+    /// The triggers of the pad handed in next ([`gp_controls_triggers`]).
+    static TRIGGERS: RefCell<[f32; 2]> = const { RefCell::new([0.0; 2]) };
 }
 
 /// Starts the controls over in a layout: 1 an arcade cabinet's, else the
@@ -52,8 +54,64 @@ pub extern "C" fn gp_controls_pad(index: u32, buttons: u32, a0: f32, a1: f32, a2
             index,
             buttons,
             axes: [a0, a1, a2, a3],
+            triggers: TRIGGERS.take(),
         });
     });
+}
+
+/// How far the triggers of the pad the next [`gp_controls_pad`] hands in
+/// are pressed, 0 to 1 each.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_controls_triggers(left: f32, right: f32) {
+    TRIGGERS.set([left, right]);
+}
+
+/// [`gp_controls_set`] with the keys held that stand in for a right stick
+/// and the triggers ([`analog::stand_in`]'s bits).
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_controls_set_with(keys: u32, stand: u32, t: f64) -> u32 {
+    CONTROLS.with(|c| c.borrow_mut().set_with(keys, stand, t))
+}
+
+/// The pointer at time `t`: `state` 0 gone, 1 over the picture, 2 pressed,
+/// at `x`, `y` from the corner of the picture, which is `w` by `h`, all in
+/// the page's own pixels ([`analog::spot`]).
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_controls_pointer(x: f64, y: f64, w: f64, h: f64, state: u32, t: f64) {
+    let spot = if state == 0 {
+        None
+    } else {
+        analog::spot(x, y, w, h, state == 2)
+    };
+    CONTROLS.with(|c| c.borrow_mut().pointer(spot, t));
+}
+
+/// An axis the last frame taken read ([`analog::AXES`]): -127 to 127, 0
+/// for another number.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_controls_axis(which: usize) -> i32 {
+    CONTROLS.with(|c| {
+        let axes = c.borrow().reading().axes;
+        axes.get(which).copied().map_or(0, i32::from)
+    })
+}
+
+/// The pointer the last frame taken read: `which` 0 its state (0 none, 1
+/// over the picture, 2 pressed), 1 and 2 its place across and down in
+/// [`analog::PLACE_ONE`]ths of the picture.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_controls_spot(which: u32) -> u32 {
+    CONTROLS.with(|c| {
+        let Some(s) = c.borrow().reading().spot else {
+            return 0;
+        };
+        match which {
+            0 => 1 + u32::from(s.down),
+            1 => s.x,
+            2 => s.y,
+            _ => 0,
+        }
+    })
 }
 
 /// The controls at time `t` (ms): the pads handed in since the last call

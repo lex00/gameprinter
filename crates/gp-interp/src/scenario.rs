@@ -139,15 +139,7 @@ impl Scenario {
                 input_log::generate(n, &spans).map_err(|e| e.to_string())?
             }
         };
-        Ok(log
-            .frames
-            .iter()
-            .map(|f| InputFrame {
-                buttons: f.buttons_word(),
-                axes: Vec::new(),
-                reset: f.reset,
-            })
-            .collect())
+        Ok(log.frames.iter().map(InputFrame::from).collect())
     }
 
     /// Its presses as an input log's text, the store's format.

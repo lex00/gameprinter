@@ -1028,6 +1028,7 @@ mod tests {
             polled: false,
             pads: [0; 4],
             reset: false,
+            analog: Default::default(),
         }
     }
 

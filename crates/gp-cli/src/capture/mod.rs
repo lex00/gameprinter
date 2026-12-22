@@ -240,10 +240,7 @@ impl Inputs {
                     .map_err(|e| anyhow::anyhow!("the ROM: {e}"))?;
                 let inputs: Vec<gp_runtime::InputFrame> = log.frames[..upto]
                     .iter()
-                    .map(|f| gp_runtime::InputFrame {
-                        reset: f.reset,
-                        ..gp_runtime::InputFrame::pads(f.pads)
-                    })
+                    .map(gp_runtime::InputFrame::from)
                     .collect();
                 gp_runtime::Runtime::step(&mut o, &inputs).map_err(anyhow::Error::msg)?;
                 Ok(gp_runtime::Runtime::snapshot(&o))

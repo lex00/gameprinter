@@ -97,19 +97,15 @@ fn run() -> Result<(), String> {
             .map_err(|e| format!("{}: {e}", b.display()))?
             .input()
             .map_err(|e| format!("{}: {e}", b.display()))?;
-        let mut frames = Vec::new();
-        for f in &log.frames {
-            let word = f.buttons_word();
-            if word > 0xFF {
-                return Err(format!("{}: a model reads controller 1 only", b.display()));
-            }
-            frames.push((word as u8, f.reset));
+        let frames: Vec<gp_runtime::InputFrame> = log.frames.iter().map(Into::into).collect();
+        if frames.iter().any(|f| f.buttons > 0xFF) {
+            return Err(format!("{}: a model reads controller 1 only", b.display()));
         }
         let name = b
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .ok_or_else(|| format!("{}: no file name", b.display()))?;
-        let frames_text = gp_look::frames_file(&frames);
+        let frames_text = gp_runtime::frames::text(&frames)?;
         let mut p = gp_web::Preview::load(&bundle.to_bytes())?;
         let hashes = p.run_frames(&frames_text)?;
         write(

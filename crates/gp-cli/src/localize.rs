@@ -1762,7 +1762,7 @@ fn grade(
         let mut changes: Vec<(usize, u8)> = Vec::new();
         let mut last: Option<u8> = None;
         let mut fired = None;
-        for (fi, f) in l.iter().chain(std::iter::repeat_n(&InputFrame { polled: true, pads: [0; 4], reset: false }, 240)).enumerate() {
+        for (fi, f) in l.iter().chain(std::iter::repeat_n(&InputFrame { polled: true, pads: [0; 4], reset: false, analog: Default::default() }, 240)).enumerate() {
             let mut prev: Option<u16> = None;
             let mut hit = false;
             nes.step_with(*f, |bus| {
@@ -2100,6 +2100,7 @@ fn check_run(
         polled: true,
         pads: [0; 4],
         reset: false,
+        analog: Default::default(),
     };
     let mut fired: Vec<Value> = Vec::new();
     let mut changes: Vec<(usize, u8)> = Vec::new();
@@ -2267,6 +2268,7 @@ fn collect(
         polled: true,
         pads: [0; 4],
         reset: false,
+        analog: Default::default(),
     };
     while sims < budget {
         let pick = if way == "undirected" {

@@ -1185,10 +1185,7 @@ pub(crate) fn query_frames_on(
             .map(|f| {
                 cursor
                     .input(f)
-                    .map(|f| gp_runtime::InputFrame {
-                        reset: f.reset,
-                        ..gp_runtime::InputFrame::pads(f.pads)
-                    })
+                    .map(|f| gp_runtime::InputFrame::from(&f))
                     .context("the input log ends before the range")
             })
             .collect::<Result<_>>()?;

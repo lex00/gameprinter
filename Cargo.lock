@@ -1416,6 +1416,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "dirs 7.0.0",
+ "gp-runtime",
  "hex",
  "lz4_flex",
  "schemars",

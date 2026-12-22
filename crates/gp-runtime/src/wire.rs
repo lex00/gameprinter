@@ -4,7 +4,12 @@
 //! exports stay fixed as calls are added. Integers are little-endian,
 //! strings and lists start with a u32 count.
 
-use crate::{Entry, Event, InputFrame, LoadHow, LoadNote, Rect, Until, Value};
+use crate::{Entry, Event, InputFrame, LoadHow, LoadNote, Pointer, Rect, Until, Value};
+
+/// An input frame's flags byte: the reset button (the whole byte before
+/// runtime 0.5.0), and that a pointer follows the axes.
+const INPUT_RESET: u8 = 1;
+const INPUT_POINTER: u8 = 2;
 
 pub const LOAD: u32 = 1;
 pub const INFO: u32 = 2;
@@ -164,10 +169,20 @@ impl Writer {
     }
     pub fn input(&mut self, i: &InputFrame) {
         self.u32(i.buttons);
-        self.bool(i.reset);
+        let pointer = if i.pointer.is_some() {
+            INPUT_POINTER
+        } else {
+            0
+        };
+        self.0.push(u8::from(i.reset) * INPUT_RESET | pointer);
         self.count(i.axes.len());
         for a in &i.axes {
             self.0.extend(a.to_le_bytes());
+        }
+        if let Some(p) = i.pointer {
+            self.u32(p.x as u32);
+            self.u32(p.y as u32);
+            self.bool(p.down);
         }
     }
     pub fn inputs(&mut self, list: &[InputFrame]) {
@@ -305,7 +320,10 @@ impl<'a> Reader<'a> {
     }
     pub fn input(&mut self) -> R<InputFrame> {
         let buttons = self.u32()?;
-        let reset = self.bool()?;
+        let flags = self.u8()?;
+        if flags & !(INPUT_RESET | INPUT_POINTER) != 0 {
+            return Err(format!("an input frame with flags {flags}"));
+        }
         let n = self.count()?;
         let axes = self
             .take(n * 2)?
@@ -314,10 +332,20 @@ impl<'a> Reader<'a> {
             .iter()
             .map(|c| i16::from_le_bytes(*c))
             .collect();
+        let pointer = if flags & INPUT_POINTER != 0 {
+            Some(Pointer {
+                x: self.u32()? as i32,
+                y: self.u32()? as i32,
+                down: self.bool()?,
+            })
+        } else {
+            None
+        };
         Ok(InputFrame {
             buttons,
             axes,
-            reset,
+            reset: flags & INPUT_RESET != 0,
+            pointer,
         })
     }
     pub fn inputs(&mut self) -> R<Vec<InputFrame>> {
@@ -396,6 +424,11 @@ mod tests {
             buttons: 0x0281,
             axes: vec![-1, 2],
             reset: true,
+            pointer: Some(Pointer {
+                x: -3,
+                y: 70_000,
+                down: true,
+            }),
         };
         let note = LoadNote {
             path: "p".into(),
@@ -422,6 +455,19 @@ mod tests {
         assert_eq!(r.notes().unwrap(), vec![note]);
         assert!(r.until().unwrap().met);
         assert_eq!(r.value_rows().unwrap(), rows);
+    }
+
+    /// A frame of buttons is written as before the pointer, so a module
+    /// built from an older kit reads it, and its frames read here.
+    #[test]
+    fn a_frame_of_buttons_keeps_its_bytes() {
+        let mut w = Writer::default();
+        w.input(&InputFrame {
+            buttons: 0x81,
+            reset: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(w.0, [0x81, 0, 0, 0, 1, 0, 0, 0, 0]);
     }
 
     #[test]

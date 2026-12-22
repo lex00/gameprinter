@@ -1211,6 +1211,7 @@ mod tests {
                 polled,
                 pads: [pad, 0, 0, 0],
                 reset: false,
+                analog: Default::default(),
             });
         }
         let lines = lines_of(&log);

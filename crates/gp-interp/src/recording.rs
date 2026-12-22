@@ -145,11 +145,7 @@ pub struct Recorded {
 }
 
 pub fn input_frame(f: &gp_evidence::InputFrame) -> InputFrame {
-    InputFrame {
-        buttons: f.buttons_word(),
-        axes: Vec::new(),
-        reset: f.reset,
-    }
+    InputFrame::from(f)
 }
 
 fn frame_hash(rt: &Interp) -> FrameHash {

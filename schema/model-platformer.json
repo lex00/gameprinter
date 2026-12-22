@@ -340,6 +340,20 @@
       ],
       "type": "string"
     },
+    "AxisUse": {
+      "additionalProperties": false,
+      "description": "Feature `input.axes`: what the game does with an axis.",
+      "properties": {
+        "hint": {
+          "description": "What it does, in a few words after the control's name on the page\n(\"rolls the ball\"). Two axes of one stick with the same words are\nshown once.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hint"
+      ],
+      "type": "object"
+    },
     "Bind": {
       "additionalProperties": false,
       "description": "Which of an entity's live bodies a bound actor is.",
@@ -5126,7 +5140,33 @@
           "additionalProperties": {
             "$ref": "#/$defs/Button"
           },
-          "description": "Action names to buttons. Extensions read actions by name.",
+          "default": {},
+          "description": "Action names to buttons. Extensions read actions by name. A game\nplayed with the axes or the pointer alone may have none.",
+          "type": "object"
+        },
+        "axes": {
+          "additionalProperties": false,
+          "description": "Feature `input.axes`: the analog axes the game's code reads\n(`ExtCx::axis`), each with what it does. A page samples and shows\nonly these, and a run that holds another is refused.",
+          "properties": {
+            "left_trigger": {
+              "$ref": "#/$defs/AxisUse"
+            },
+            "left_x": {
+              "$ref": "#/$defs/AxisUse"
+            },
+            "left_y": {
+              "$ref": "#/$defs/AxisUse"
+            },
+            "right_trigger": {
+              "$ref": "#/$defs/AxisUse"
+            },
+            "right_x": {
+              "$ref": "#/$defs/AxisUse"
+            },
+            "right_y": {
+              "$ref": "#/$defs/AxisUse"
+            }
+          },
           "type": "object"
         },
         "device": {
@@ -5147,6 +5187,17 @@
           "description": "Feature `input.keep_direction`: the pad's directions are latched as\na game filters them. A direction that acted on the frame before and\nis still held stays the only one, and newly held ones wait until it\nis let go; with none of them held, every direction held acts.\nOne single-screen game's pad routine ($F549) keeps the old\ndirections that are still held, so Up added while walking left doesn't climb until Left\nis let go.",
           "type": "boolean"
         },
+        "pointer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PointerUse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `input.pointer`: the game's code reads a mouse or a finger\n(`ExtCx::pointer`)."
+        },
         "turn": {
           "anyOf": [
             {
@@ -5160,8 +5211,7 @@
         }
       },
       "required": [
-        "device",
-        "actions"
+        "device"
       ],
       "type": "object"
     },
@@ -7175,6 +7225,46 @@
         "y_at",
         "count",
         "counter"
+      ],
+      "type": "object"
+    },
+    "PointerPlane": {
+      "description": "Feature `input.pointer`: what a pointer's place is measured in.",
+      "oneOf": [
+        {
+          "const": "level",
+          "description": "The level's pixels, through the view: the place in the world under\nthe pointer.",
+          "type": "string"
+        },
+        {
+          "const": "screen",
+          "description": "The screen's pixels, from the picture's top left corner.",
+          "type": "string"
+        }
+      ]
+    },
+    "PointerUse": {
+      "additionalProperties": false,
+      "description": "Feature `input.pointer`: what the game does with a mouse or a finger.",
+      "properties": {
+        "hint": {
+          "description": "What a press does, in a few words after \"a click or a tap\" on the\npage (\"sends the ball there\").",
+          "type": "string"
+        },
+        "in": {
+          "$ref": "#/$defs/PointerPlane",
+          "description": "What its place is measured in."
+        },
+        "pad": {
+          "description": "What to do in its place with a pad, in a few words after \"with a\npad\" (\"aim with the right stick\"). Without it the page says the\ngame needs a mouse or a finger.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "hint"
       ],
       "type": "object"
     },

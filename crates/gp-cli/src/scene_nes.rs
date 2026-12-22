@@ -180,6 +180,7 @@ pub(crate) fn nes_trace(
         polled: true,
         pads: i.pads,
         reset: i.reset,
+        analog: i.analog,
     };
     if (inputs.len() as u64) < last {
         anyhow::bail!(

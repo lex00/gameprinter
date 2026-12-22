@@ -20,6 +20,9 @@ use crate::Interp;
 
 /// The format's version.
 pub const FORMAT: &str = "0.1.0";
+/// The format of one whose holds include an analog axis or the pointer
+/// (`left_x=52@10-60`, `press=120,88@30-34`), and otherwise as [`FORMAT`].
+pub const FORMAT_ANALOG: &str = "0.2.0";
 
 /// The directory a template keeps its model baselines in.
 pub const DIR: &str = "baselines";
@@ -59,10 +62,15 @@ pub struct Expect {
 impl ModelBaseline {
     pub fn parse(text: &str) -> Result<Self, String> {
         let b: ModelBaseline = toml::from_str(text).map_err(|e| e.to_string())?;
-        if b.format != FORMAT {
+        if ![FORMAT, FORMAT_ANALOG].contains(&b.format.as_str()) {
             return Err(format!(
-                "format {} isn't {FORMAT}, the one this gp reads",
+                "format {} isn't {FORMAT} or {FORMAT_ANALOG}, the ones this gp reads",
                 b.format
+            ));
+        }
+        if b.format == FORMAT && format_of(&b.holds) != FORMAT {
+            return Err(format!(
+                "holds with an axis or the pointer need format {FORMAT_ANALOG}"
             ));
         }
         if let Some(e) = b.expects.iter().find(|e| e.frame > b.frames) {
@@ -93,6 +101,16 @@ impl ModelBaseline {
     pub fn input(&self) -> Result<InputLog, String> {
         let holds: Vec<&str> = self.holds.iter().map(String::as_str).collect();
         gp_evidence::input_log::generate(self.frames, &holds).map_err(|e| e.to_string())
+    }
+}
+
+/// The format a baseline with these holds is written in: [`FORMAT`] unless
+/// one is of an axis or the pointer.
+pub fn format_of(holds: &[String]) -> &'static str {
+    if holds.iter().any(|h| gp_evidence::analog::is_span(h)) {
+        FORMAT_ANALOG
+    } else {
+        FORMAT
     }
 }
 
@@ -190,11 +208,7 @@ pub fn run_on<R: Runs>(rt: &mut R, input: &InputLog, expects: &[Expect]) -> Resu
     let mut hashes = vec![hash(rt)];
     read(0, rt, &mut got);
     for (i, f) in input.frames.iter().enumerate() {
-        rt.step(std::slice::from_ref(&InputFrame {
-            buttons: f.buttons_word(),
-            axes: Vec::new(),
-            reset: f.reset,
-        }))?;
+        rt.step(std::slice::from_ref(&InputFrame::from(f)))?;
         hashes.push(hash(rt));
         read(i + 1, rt, &mut got);
     }
@@ -241,6 +255,16 @@ mod tests {
         let text = b.to_toml("A comment");
         assert!(text.starts_with("# A comment\n"));
         assert_eq!(ModelBaseline::parse(&text).unwrap(), b);
+        // An axis' span needs the format that has them.
+        let analog = text.replace("right@0-9", "left_x=52@0-9");
+        assert!(
+            ModelBaseline::parse(&analog)
+                .unwrap_err()
+                .contains(FORMAT_ANALOG)
+        );
+        let analog = ModelBaseline::parse(&analog.replace(FORMAT, FORMAT_ANALOG)).unwrap();
+        assert_eq!(format_of(&analog.holds), FORMAT_ANALOG);
+        assert_eq!(analog.input().unwrap().frames[9].analog.axes[0], 52);
         let late = text.replace("frame = 10", "frame = 11");
         assert!(ModelBaseline::parse(&late).is_err());
     }

@@ -313,6 +313,11 @@ pub struct Spec {
     /// The order of the frame's work, its timer lists and its sound board
     /// (features `frame.order`, `timer.list`, `sound.requests`).
     pub work: crate::work::Work,
+    /// The analog axes and the pointer the game reads (features
+    /// `input.axes`, `input.pointer`), none for a game of buttons alone.
+    /// Kept last: [`crate::save::spec_digest`] leaves it out when it is
+    /// none, so such a game's digest is what it was before analog input.
+    pub analog: Option<crate::input::Declared>,
 }
 
 /// Core `input.from_counter`: while every test holds, the controller bits

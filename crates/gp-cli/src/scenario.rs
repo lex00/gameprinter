@@ -788,6 +788,7 @@ fn draws_of(
             polled: false,
             pads: f.buttons.to_le_bytes(),
             reset: f.reset,
+            analog: gp_evidence::analog::Analog::of(f),
         })
         .collect();
     let d = match original {

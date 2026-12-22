@@ -349,6 +349,7 @@ impl Stepper for ModuleStepper {
             buttons: u32::from(buttons),
             axes: Vec::new(),
             reset: false,
+            pointer: None,
         };
         let events = self
             .rt

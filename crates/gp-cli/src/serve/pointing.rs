@@ -474,12 +474,8 @@ fn model_at(
         if n as u64 == frame {
             side = Some(model_side(&rt, model, rect));
         }
-        rt.step(&[gp_runtime::InputFrame {
-            buttons: f.buttons_word(),
-            axes: Vec::new(),
-            reset: f.reset,
-        }])
-        .map_err(anyhow::Error::msg)?;
+        rt.step(&[gp_runtime::InputFrame::from(f)])
+            .map_err(anyhow::Error::msg)?;
         push(&rt, track);
     }
     Ok(side.unwrap_or_else(|| model_side(&rt, model, rect)))

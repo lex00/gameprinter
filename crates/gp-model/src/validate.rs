@@ -893,6 +893,9 @@ pub fn validate(model: &Model) -> Vec<Problem> {
             }
         }
     }
+    if let Some(i) = &model.input {
+        input_hints(&mut c, i);
+    }
     input_filters(&mut c, model, &input_actions);
     if let Some(t) = model.input.as_ref().and_then(|i| i.turn.as_ref()) {
         if !model.counters.contains_key(&t.counter) {
@@ -3116,6 +3119,24 @@ fn value_from(c: &mut Checker, model: &Model, at: &str, v: &crate::model::ValueF
                 format!("{at}.table"),
                 format!("`{t}` isn't SLOT.COLUMN of an asset slot of the model"),
             );
+        }
+    }
+}
+
+/// Features `input.axes` and `input.pointer`: words the page can show.
+fn input_hints(c: &mut Checker, i: &crate::model::Input) {
+    let mut say = |at: String, words: &str| {
+        if words.trim().is_empty() || words.contains(['\n', '\r']) {
+            c.add(at, "is one line of words, which the page shows");
+        }
+    };
+    for (a, u) in &i.axes {
+        say(format!("input.axes.{}.hint", a.name()), &u.hint);
+    }
+    if let Some(p) = &i.pointer {
+        say("input.pointer.hint".into(), &p.hint);
+        if let Some(pad) = &p.pad {
+            say("input.pointer.pad".into(), pad);
         }
     }
 }

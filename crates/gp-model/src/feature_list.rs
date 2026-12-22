@@ -2298,6 +2298,19 @@ pub const FEATURES: &[Feature] = &[
         "Input actions taken from a counter's bits in place of the pad while counter tests hold: an attract mode's demo presses",
         &["input.from_counter"],
     ),
+    // Issues #322, #330 and #331's analog input.
+    core(
+        "input.axes",
+        "",
+        "The analog axes of a pad the game's own code reads, each with the words the page's key hint shows for it",
+        &["input.axes"],
+    ),
+    core(
+        "input.pointer",
+        "",
+        "A mouse or a finger the game's own code reads, in the level's or the screen's pixels, with the page's words for it and for a pad in its place",
+        &["input.pointer"],
+    ),
     plat(
         "lanes",
         "",

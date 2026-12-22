@@ -23,7 +23,15 @@
 // original's through a state mapping (gp_interp::translate). Model runtimes
 // (the interpreter, a generated build) must implement it; a runtime with no
 // model (gp-nes) refuses it and leaves the flag unset.
-package game-printer:runtime@0.4.0;
+//
+// 0.5.0 (2026-12-22): `input-frame` gains `pointer`, a mouse or a finger in
+// the game's own units, and `axes` gets its meaning: controller 1's six
+// analog axes in a fixed order, -127 to 127, a short list at rest past its
+// end. A frame of buttons alone is as it was, and a module built for 0.4.0
+// still runs one. Model runtimes read both for a model that declares them
+// ([input.axes], [input.pointer]) and refuse them for any other; the
+// consoles and boards (gp-nes, gp-arcade) refuse both.
+package game-printer:runtime@0.5.0;
 
 interface types {
   // A model path such as `entities.enemies[*].pos`, or for a runtime with no
@@ -33,13 +41,26 @@ interface types {
 
   // One frame of input. `buttons` holds one byte per controller port, port 1
   // in the low byte; NES bits are A, B, Select, Start, Up, Down, Left, Right
-  // from bit 0. `axes` is for sources with analog input. `reset` presses
-  // the console's reset button at the start of the frame, before it runs;
-  // a runtime holding the last input past the end of a run doesn't repeat it.
+  // from bit 0. `axes` is controller 1's analog axes: left stick across and
+  // down, right stick across and down, left trigger, right trigger, each
+  // -127 to 127 (a trigger 0 to 127) and at rest when the list ends before
+  // it. `reset` presses the console's reset button at the start of the
+  // frame, before it runs; a runtime holding the last input past the end of
+  // a run doesn't repeat it. `pointer` is a mouse or a finger, none when it
+  // isn't on the picture.
   record input-frame {
     buttons: u32,
     axes: list<s16>,
     reset: bool,
+    pointer: option<pointer>,
+  }
+
+  // Where the pointer is, in the game's own units, and whether it is
+  // pressed.
+  record pointer {
+    x: s32,
+    y: s32,
+    down: bool,
   }
 
   record rect {

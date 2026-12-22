@@ -79,6 +79,18 @@ impl std::fmt::Debug for Interp {
     }
 }
 
+/// A protocol frame's axes and pointer as the simulation takes them.
+pub fn analog_of(input: &InputFrame) -> Result<gp_sim::Analog, String> {
+    Ok(gp_sim::Analog {
+        axes: input.axes_all()?,
+        pointer: input.pointer.map(|p| gp_sim::Pointer {
+            x: p.x,
+            y: p.y,
+            down: p.down,
+        }),
+    })
+}
+
 impl Interp {
     /// Compiles the model with its lifted assets and powers it on.
     pub fn load(model: &Model, assets: &Lifted) -> Result<Self, String> {
@@ -233,12 +245,15 @@ impl Interp {
     }
 
     /// Runs one frame. Controllers 1 and 2 drive a model (controller 2 only
-    /// one with core `input.turn`). A reset starts the game over from its
+    /// one with core `input.turn`), and the axes and the pointer it declares
+    /// (features `input.axes`, `input.pointer`): one it doesn't is refused,
+    /// so no run loses input unsaid. A reset starts the game over from its
     /// power-on state, but the frame count goes on.
     pub fn advance(&mut self, input: &InputFrame) -> Result<Vec<gp_sim::Event>, String> {
         self.view.take();
-        if !input.axes.is_empty() {
-            return Err("the model's input device has no analog axes".into());
+        let analog = analog_of(input)?;
+        if let Some(why) = analog.undeclared(&self.spec) {
+            return Err(why);
         }
         if input.buttons > 0xFFFF {
             return Err("a model reads controllers 1 and 2 only".into());
@@ -253,10 +268,11 @@ impl Interp {
             }
         }
         let [p1, p2, ..] = input.buttons.to_le_bytes();
-        Ok(gp_sim::step_pads(
+        Ok(gp_sim::step_input(
             &self.spec,
             &mut self.world,
             [p1, p2],
+            analog,
             &self.exts,
             &mut self.draws,
         ))

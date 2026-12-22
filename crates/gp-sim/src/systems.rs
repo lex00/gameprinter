@@ -123,7 +123,8 @@ pub fn step_with_draws(
 }
 
 /// [`step_with_draws`] with each controller's bits, controller 1 first,
-/// for a model whose players play from their own (core `input.turn`).
+/// for a model whose players play from their own (core `input.turn`), and
+/// controller 1's axes and the pointer at rest.
 pub fn step_pads(
     spec: &Spec,
     w: &mut World,
@@ -131,6 +132,20 @@ pub fn step_pads(
     exts: &Exts,
     draws: &mut Option<crate::draws::DrawScript>,
 ) -> Vec<Event> {
+    step_input(spec, w, pads, crate::input::Analog::default(), exts, draws)
+}
+
+/// [`step_pads`] with the frame's analog axes and pointer, for a model
+/// that declares them ([`Spec::analog`]).
+pub fn step_input(
+    spec: &Spec,
+    w: &mut World,
+    pads: [u8; 2],
+    analog: crate::input::Analog,
+    exts: &Exts,
+    draws: &mut Option<crate::draws::DrawScript>,
+) -> Vec<Event> {
+    w.analog.next(analog);
     let mut f = begin_frame_pads(spec, w, pads);
     f.draws = draws.take();
     frame_start_hooks(spec, w, &mut f, exts);
@@ -6997,6 +7012,7 @@ mod tests {
             scenes: Vec::new(),
             board: crate::board::Board::default(),
             work: crate::work::Work::default(),
+            analog: None,
             four_way: None,
             from_counter: Vec::new(),
         }
@@ -8458,6 +8474,89 @@ mod tests {
         };
         assert!(!walk([0x80, 0]), "controller 1 isn't the turn's");
         assert!(walk([0, 0x80]), "controller 2 is");
+    }
+
+    /// A body that goes as fast as the left stick is over, and to the
+    /// place the pointer is pressed at.
+    struct Steered;
+
+    impl crate::ext::Ext for Steered {
+        fn step(&self, cx: &mut crate::ext::ExtCx<'_>) {
+            // A pixel and a half a frame with the stick at its end.
+            cx.me.vx = Fx::from_raw(cx.axis("left_x") * 3 * Fx::ONE.raw() / 254);
+            cx.me.x = cx.me.x.add(cx.me.vx);
+            if cx.pointer_pressed() {
+                let p = cx.pointer().unwrap();
+                (cx.me.x, cx.me.y) = (n(p.x.into()), n(p.y.into()));
+                cx.me.ext[0] += 1;
+            }
+        }
+    }
+
+    /// GitHub issues 322 and 330: a hook reads an axis and a press, a run
+    /// put back from its canonical state goes on the same, and a run of
+    /// buttons alone has the bytes and the digest it had before.
+    #[test]
+    fn a_hook_reads_an_axis_and_a_press() {
+        use crate::input::{Analog, Declared, Plane, Pointer};
+        let mut s = quiet(spec());
+        let plain = crate::save::spec_digest(&s);
+        let old = format!("{s:?}").replace(", analog: None }", " }");
+        assert_eq!(plain, blake3::hash(old.as_bytes()).to_hex().to_string());
+        s.kinds[1].ext = Some("steered".into());
+        s.analog = Some(Declared {
+            axes: [true, false, false, false, false, false],
+            pointer: Some(Plane::Level),
+        });
+        assert_ne!(crate::save::spec_digest(&s), plain);
+        let mut exts = crate::ext::Exts::new();
+        exts.insert("steered".into(), Box::new(Steered));
+        let i = World::power_on(&s)
+            .bodies
+            .iter()
+            .position(|b| b.kind == 1)
+            .unwrap();
+        let go = |w: &mut World, x: i8, p: Option<(i32, i32, bool)>| {
+            let a = Analog {
+                axes: [x, 0, 0, 0, 0, 0],
+                pointer: p.map(|(x, y, down)| Pointer { x, y, down }),
+            };
+            step_input(&s, w, [0, 0], a, &exts, &mut None);
+            w.bodies[i].clone()
+        };
+        let moved = |x: i8| {
+            let mut w = World::power_on(&s);
+            let from = w.bodies[i].x;
+            for _ in 0..4 {
+                go(&mut w, x, None);
+            }
+            w.bodies[i].x.sub(from)
+        };
+        assert_eq!(moved(127), n(6));
+        assert_eq!(moved(-127), n(-6));
+        assert_eq!(moved(0), Fx::ZERO);
+        assert!(
+            moved(64) > n(3) && moved(64) < n(4),
+            "half way is half as fast"
+        );
+
+        let mut w = World::power_on(&s);
+        let at_rest = w.canonical().len();
+        go(&mut w, 0, None);
+        assert_eq!(w.canonical().len(), at_rest, "a frame at rest adds nothing");
+        // The pointer over the picture does nothing until it is pressed,
+        // and a press held is one press.
+        go(&mut w, 0, Some((90, 40, false)));
+        assert!(w.canonical().len() > at_rest);
+        let b = go(&mut w, 0, Some((90, 40, true)));
+        assert_eq!((b.x, b.y, b.ext[0]), (n(90), n(40), 1));
+        // The run put back here knows the press is held.
+        let mut back = World::from_canonical(&s, &w.canonical()).unwrap();
+        assert_eq!(back, w);
+        for w in [&mut w, &mut back] {
+            assert_eq!(go(w, 0, Some((10, 40, true))).ext[0], 1);
+        }
+        assert_eq!(back.hash(), w.hash());
     }
 
     /// Feature `transition.held`: taken on every frame the action is held,

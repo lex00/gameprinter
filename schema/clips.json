@@ -1,5 +1,5 @@
 {
-  "$id": "game-printer:clips@0.5.0",
+  "$id": "game-printer:clips@0.6.0",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Clip set, `clips.toml`",
   "description": "A clip set file.",

@@ -58,10 +58,7 @@ pub(crate) fn query(
     };
     let rom = crate::clip_score::rom_of(paths, &game, rom)?;
     let mut o = crate::original::OriginalRuntime::of_rom(&rom)?;
-    let input = |f: &gp_evidence::input_log::InputFrame| InputFrame {
-        reset: f.reset,
-        ..InputFrame::pads(f.pads)
-    };
+    let input = |f: &gp_evidence::input_log::InputFrame| InputFrame::from(f);
     // Power-on is frame 0; the log's frame i is the step to frame i + 1.
     let mut rows = Vec::new();
     for (i, f) in log.frames.iter().enumerate().take(range.end as usize) {

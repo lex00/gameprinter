@@ -785,7 +785,7 @@ pub(crate) fn init(
     }
     let c = CorpusFile {
         corpus: Head {
-            format: cs::FORMAT.into(),
+            format: cs::format_of(&now.set.clips).into(),
             name: name.into(),
             version: v.to_string(),
             title: title.unwrap_or_default().into(),
@@ -1061,7 +1061,7 @@ fn bump_as(
     if write {
         let h = &now.set.clipset;
         m.corpus.version = to.to_string();
-        m.corpus.format = cs::FORMAT.into();
+        m.corpus.format = cs::format_of(&now.set.clips).into();
         m.corpus.hash = now.hash.clone();
         m.corpus.metadata = now.metadata.clone();
         if !h.rom.is_empty() {
@@ -1108,7 +1108,7 @@ pub(crate) fn accept_curves(dir: &Path, g: &cs::Regen) -> Result<usize> {
         }
     }
     set.clipset.mapping = g.mapping.clone();
-    set.clipset.format = cs::FORMAT.into();
+    set.clipset.format = cs::format_of(&set.clips).into();
     fs::write(&file, format!("{head}{}", toml::to_string(&set)?))?;
     Ok(changed)
 }

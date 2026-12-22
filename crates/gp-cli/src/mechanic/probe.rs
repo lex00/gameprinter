@@ -268,12 +268,8 @@ pub(crate) fn peek(o: &OriginalRuntime, a: u16) -> Result<u8> {
 
 /// One frame on the original.
 pub(crate) fn step(o: &mut OriginalRuntime, f: &InputFrame) -> Result<()> {
-    o.step(&[gp_runtime::InputFrame {
-        buttons: f.buttons_word(),
-        axes: Vec::new(),
-        reset: f.reset,
-    }])
-    .map_err(anyhow::Error::msg)?;
+    o.step(&[gp_runtime::InputFrame::from(f)])
+        .map_err(anyhow::Error::msg)?;
     Ok(())
 }
 /// Why `--save` keeps no clip of a cell whose draws a `draw` step set.
@@ -414,6 +410,7 @@ pub(crate) fn press(p: u16) -> InputFrame {
         polled: true,
         pads: [p1, p2, 0, 0],
         reset: false,
+        analog: Default::default(),
     }
 }
 

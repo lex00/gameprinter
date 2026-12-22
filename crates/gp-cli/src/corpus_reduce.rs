@@ -1929,6 +1929,7 @@ mod tests {
             polled: true,
             pads: [if tap { 1 << 6 } else { 0 }, 0, 0, 0],
             reset: false,
+            analog: Default::default(),
         };
         let clip = crate::reach::ClipInput {
             set: String::new(),

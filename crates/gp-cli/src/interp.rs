@@ -270,8 +270,11 @@ pub(crate) fn run(a: &RunArgs, paths: &Paths) -> Result<Outcome> {
         fs::write(out, text).with_context(|| format!("writing {}", out.display()))?;
     }
     if let Some(out) = &a.frames {
-        fs::write(out, frames_file(&inputs)?)
-            .with_context(|| format!("writing {}", out.display()))?;
+        fs::write(
+            out,
+            gp_runtime::frames::text(&inputs).map_err(|e| anyhow!("{e}"))?,
+        )
+        .with_context(|| format!("writing {}", out.display()))?;
     }
     let leaves = gp_interp::state::leaves(rt.spec(), rt.world());
     let state: Vec<(String, String)> = leaves
@@ -312,23 +315,6 @@ pub(crate) fn run(a: &RunArgs, paths: &Paths) -> Result<Outcome> {
         }),
         text.trim_end().to_owned(),
     ))
-}
-
-/// A frames file (`gp-frames 1`): a line a frame, controller 1's bits in
-/// hex, then controller 2's when any is down, then `r` on a reset.
-fn frames_file(inputs: &[gp_runtime::InputFrame]) -> Result<String> {
-    let mut s = format!("{}\n", gp_look::FRAMES_HEADER);
-    for f in inputs {
-        let b = u16::try_from(f.buttons)
-            .map_err(|_| anyhow!("a frames file holds controllers 1 and 2 only"))?;
-        let [b1, b2] = b.to_le_bytes();
-        s.push_str(&format!("{b1:02x}"));
-        if b2 != 0 {
-            s.push_str(&format!(" {b2:02x}"));
-        }
-        s.push_str(if f.reset { " r\n" } else { "\n" });
-    }
-    Ok(s)
 }
 
 /// The state mapping: the given file, or the model directory's.
@@ -685,17 +671,5 @@ mod tests {
         );
         assert_eq!(a[1].agreed, 2);
         assert_eq!(a[1].first, Some((11, 105, "4".to_owned(), "5".to_owned())));
-    }
-
-    #[test]
-    fn a_frames_file_has_a_line_a_frame_and_marks_resets() {
-        let f = |buttons, reset| gp_runtime::InputFrame {
-            buttons,
-            axes: Vec::new(),
-            reset,
-        };
-        let text = super::frames_file(&[f(0x01, false), f(0x0880, true)]).unwrap();
-        assert_eq!(text, "gp-frames 1\n01\n80 08 r\n");
-        assert!(super::frames_file(&[f(0x1_0000, false)]).is_err());
     }
 }
