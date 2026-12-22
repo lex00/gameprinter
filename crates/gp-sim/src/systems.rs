@@ -8005,6 +8005,115 @@ mod tests {
         assert!(crate::ext::hook_apu(&s, &w, &crate::ext::Exts::new()).is_empty());
     }
 
+    /// The hook of docs/game-maths.md: a body that slides to a stop, curves
+    /// and bounces off a wall.
+    struct Slider;
+
+    impl crate::ext::Ext for Slider {
+        fn step(&self, cx: &mut crate::ext::ExtCx<'_>) {
+            use crate::motion::{Line, bounce, slowed};
+            use crate::trig::{atan2, cos, length, sin};
+
+            let (friction, curl) = (cx.param("friction"), cx.param("curl"));
+            let (wall, keep) = (cx.param("wall"), cx.param("keep"));
+            let me = &mut *cx.me;
+            let speed = slowed(length(me.vx, me.vy), friction);
+            let heading = atan2(me.vy, me.vx).add(curl);
+            me.vx = speed.mul_toward_zero(cos(heading));
+            me.vy = speed.mul_toward_zero(sin(heading));
+            me.x = me.x.add(me.vx);
+            me.y = me.y.add(me.vy);
+            bounce(&mut me.x, &mut me.vx, Line::AtMost(wall), keep);
+        }
+    }
+
+    #[test]
+    fn a_hook_slides_curves_and_bounces_with_the_helpers() {
+        let mut s = quiet(spec());
+        s.kinds[1].ext = Some("slider".into());
+        for (name, v) in [
+            ("friction", Fx(0x800)),
+            ("curl", Fx(0x80)),
+            ("wall", n(100)),
+            ("keep", Fx(0xC000)),
+        ] {
+            s.kinds[1].ext_params.insert(name.into(), v);
+        }
+        let mut exts = crate::ext::Exts::new();
+        exts.insert("slider".into(), Box::new(Slider));
+        let mut w = World::power_on(&s);
+        let (x, y) = (n(60), w.bodies[1].y);
+        w.bodies[1].x = x;
+        w.bodies[1].vx = n(3);
+        let (mut hits, mut stopped) = (0, None);
+        for f in 0..200 {
+            let before = w.bodies[1];
+            step_with_ext(&s, &mut w, 0, &exts);
+            let b = w.bodies[1];
+            assert!(b.x <= n(100), "frame {f}: past the wall");
+            hits += u32::from(before.vx > Fx::ZERO && b.vx < Fx::ZERO);
+            if (b.vx, b.vy) == (Fx::ZERO, Fx::ZERO) {
+                stopped.get_or_insert(f);
+                assert!(stopped == Some(f) || (b.x, b.y) == (before.x, before.y));
+            }
+        }
+        assert_eq!(hits, 1, "one bounce off the wall");
+        assert!(stopped.is_some_and(|f| f > 20 && f < 100), "{stopped:?}");
+        assert!(w.bodies[1].y != y, "it curved off its line");
+    }
+
+    /// The helpers of [`crate::motion`] and the components agree where they
+    /// do the same thing: for the same pull a spring steps as `oscillate`
+    /// does, and for the same speed kept a body on the line it hits leaves
+    /// as `bounce` sends it.
+    #[test]
+    fn the_motion_helpers_agree_with_oscillate_and_bounce() {
+        for (away, speed) in [(4, 0), (4, 1), (-4, 0), (-4, 1)] {
+            let mut s = quiet(spec());
+            s.kinds[1].oscillate = Some(crate::spec::Oscillate {
+                vertical: true,
+                center: n(away),
+                force: q(0.25),
+                max_speed: n(2),
+                low: None,
+                starts_at_rest: false,
+                move_first: false,
+                rest_creep_every: None,
+            });
+            let mut w = World::power_on(&s);
+            w.bodies[1].home[1] = w.bodies[1].y;
+            w.bodies[1].vy = n(speed);
+            let (mut y, mut vy) = (w.bodies[1].y, w.bodies[1].vy);
+            let rest = y.add(n(away));
+            oscillate(&s, &mut w, 1);
+            crate::motion::spring(&mut y, &mut vy, rest, q(0.0625), Fx::ZERO);
+            assert_eq!((y, vy), (w.bodies[1].y, w.bodies[1].vy), "{away} {speed}");
+        }
+
+        let mut s = quiet(spec());
+        s.kinds[1].bounce = Some(crate::spec::Bounce {
+            point: [n(4), n(8)],
+            speed: n(-3),
+            snap: 0,
+            from_y: None,
+        });
+        for (vy, bounces) in [(4, true), (-1, false)] {
+            let mut w = World::power_on(&s);
+            // Its point is on the floor's top.
+            w.bodies[1].y = n(40);
+            w.bodies[1].vy = n(vy);
+            let (mut y, mut v) = (n(40), n(vy));
+            let line = crate::motion::Line::AtMost(n(40));
+            bounce(&s, &mut w, 1);
+            assert_eq!(
+                crate::motion::bounce(&mut y, &mut v, line, q(0.75)),
+                bounces
+            );
+            assert_eq!(w.bodies[1].bounced, bounces);
+            assert_eq!((y, v), (w.bodies[1].y, w.bodies[1].vy));
+        }
+    }
+
     /// Asks the sound board for its count on every frame, from latch 1.
     struct Asks;
 

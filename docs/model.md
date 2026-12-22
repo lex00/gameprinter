@@ -1331,6 +1331,8 @@ pub fn exts() -> gp_sim::Exts
 
 A hook's numbers are the model's `ext_params` and its tables the model's `ext_tables` and `ext_rows`, each with evidence, so the crate holds no numbers of its own. The game's random numbers come from its own register where the model keeps one as a counter (Donkey Kong's `random`, stepped by `dk_idle`); otherwise a hook draws from the world's generator.
 
+For sines, a divide, a slide, a spring or a bounce, a hook calls gp-sim's own functions: [maths for a game's code](game-maths.md).
+
 ## Decisions
 
 | Question | Decision |

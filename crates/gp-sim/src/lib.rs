@@ -5,6 +5,8 @@
 //! and their canonical state hashes match.
 //!
 //! - [`fx`]: fixed-point numbers, the only numbers game logic reads.
+//! - [`trig`]: sine, cosine, arctangent and length, in fixed point.
+//! - [`motion`]: a slide, a spring and a bounce, for a game's hook code.
 //! - [`rng`]: the seeded random number generator kept in the world.
 //! - [`spec`]: a game as the simulation runs it.
 //! - [`world`]: the state that changes, with its canonical bytes.
@@ -28,8 +30,9 @@
 /// as major.minor. A package's `sim-api` names the major it needs. An added
 /// method with a default is a minor change, since every hook crate still
 /// builds and runs as before; a changed or removed one is a major change.
-/// 1.1 added [`Ext::sound_requests`].
-pub const SIM_API: &str = "1.1";
+/// 1.1 added [`Ext::sound_requests`]; 1.2 added [`trig`], [`motion`] and
+/// [`Fx`]'s divide, root and product toward zero.
+pub const SIM_API: &str = "1.2";
 
 pub mod board;
 pub mod draws;
@@ -37,6 +40,7 @@ pub mod ext;
 pub mod fx;
 pub mod layout;
 pub mod mechanic;
+pub mod motion;
 pub mod objects;
 pub mod reads;
 pub mod rng;
@@ -45,6 +49,7 @@ pub mod scenes;
 pub mod spec;
 pub mod springboard;
 pub mod systems;
+pub mod trig;
 pub mod work;
 pub mod world;
 

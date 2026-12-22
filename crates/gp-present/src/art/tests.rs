@@ -421,6 +421,24 @@ fn whole_number_sine() {
     assert!((isin(250) - 707).abs() <= 2);
 }
 
+/// Every value is the one `isin` gave from the table it had of its own
+/// before it read the core's (#333).
+#[test]
+fn the_cores_sine_leaves_every_value_as_it_was() {
+    const Q: [i64; 17] = [
+        0, 98, 195, 290, 383, 471, 556, 634, 707, 773, 831, 882, 924, 957, 981, 995, 1000,
+    ];
+    for t in 0..2000 {
+        let half = t % 1000;
+        let pos = half.min(1000 - half) * 32;
+        let (k, r) = ((pos / 1000) as usize, pos % 1000);
+        let up = Q.get(k + 1).map_or(0, |next| (next - Q[k]) * r / 1000);
+        let was = if t < 1000 { Q[k] + up } else { -(Q[k] + up) };
+        assert_eq!(isin(t), was, "{t}");
+        assert_eq!(isin(t - 2000), was, "{t} a turn back");
+    }
+}
+
 #[test]
 fn a_screen_in_place_of_the_level_draws_as_the_looks_picture() {
     let p = present();

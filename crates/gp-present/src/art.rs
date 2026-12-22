@@ -3300,23 +3300,21 @@ fn turn(f: &mut Facing, at: [i64; 2], turn: i64) {
 }
 
 /// sin(pi t / 1000) in thousandths, for t in thousandths of a half turn
-/// (whole numbers, so every runtime sways the same).
+/// (whole numbers, so every runtime sways the same): the core's sine
+/// ([`gp_sim::trig::sin`]) at every 64th of a turn, in thousandths, and a
+/// straight line between, which looks' drawn places and strengths were made
+/// with.
 fn isin(t: i64) -> i64 {
-    const Q: [i64; 17] = [
-        0, 98, 195, 290, 383, 471, 556, 634, 707, 773, 831, 882, 924, 957, 981, 995, 1000,
-    ];
     let t = t.rem_euclid(2000);
     let (t, sign) = if t >= 1000 { (t - 1000, -1) } else { (t, 1) };
     // Up to the quarter, then back down.
     let q = if t > 500 { 1000 - t } else { t };
-    let pos = q * 32;
-    let (k, r) = ((pos / 1000) as usize, pos % 1000);
-    let v = if k >= 16 {
-        Q[16]
-    } else {
-        Q[k] + (Q[k + 1] - Q[k]) * r / 1000
+    let (k, r) = (q * 32 / 1000, q * 32 % 1000);
+    let at = |k: i64| {
+        let angle = gp_sim::Fx(k << (gp_sim::fx::FRAC_BITS - 6));
+        (gp_sim::trig::sin(angle).raw() * 1000 + 0x8000) >> gp_sim::fx::FRAC_BITS
     };
-    sign * v
+    sign * (at(k) + (at(k + 1) - at(k)) * r / 1000)
 }
 
 #[cfg(test)]

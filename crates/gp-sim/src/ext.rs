@@ -13,6 +13,9 @@
 //! order when it returns. Hooks follow the simulation's rules: fixed-point
 //! only, no clock, no state outside the world (a body's `ext` words hold a
 //! hook's own counters), no iteration over a hash map.
+//!
+//! For sines, a slide, a spring or a bounce, a hook calls [`crate::trig`]
+//! and [`crate::motion`] (docs/game-maths.md).
 
 use std::collections::BTreeMap;
 
