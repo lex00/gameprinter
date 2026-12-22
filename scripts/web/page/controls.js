@@ -35,6 +35,61 @@ export const LAYOUTS = Object.freeze({
   }),
 });
 
+/** A pad's analog axes in the order a frame holds them
+ * (gp_runtime::AXES), and the parts of the picture's size a spot is
+ * counted in (gp_controls::analog::PLACE_ONE). */
+export const AXES = Object.freeze(["left_x", "left_y", "right_x", "right_y", "left_trigger", "right_trigger"]);
+export const PLACE_ONE = 1 << 24;
+
+// The keys that stand in for a right stick and the triggers, by the bits
+// gp_controls_set_with takes (analog::stand_in): right stick left, right,
+// up, down, then each trigger. The right stick's are a second controller's
+// directions, which a game that reads a right stick gives up. The left
+// stick's are the game's own directions, which the module reads itself.
+const STAND = ["left2", "right2", "up2", "down2"].map((a) => [keysOf(a), a.startsWith("up") || a.startsWith("down") ? "right_y" : "right_x"])
+  .concat([[["KeyQ"], "left_trigger"], [["KeyE"], "right_trigger"]]);
+
+/** What a game reads beside its buttons, for its key hint and How to play:
+ * a row for each stick, trigger and pointer the model names (preview.json's
+ * `input`), with the model's own words. Each `{control, does, keys, note}`:
+ * the pad's control in words, what it does, the keys that stand in for it
+ * (`KeyboardEvent.code`s) and what a player without it does. Empty for a
+ * game of buttons. */
+export function inputRows(input, layout = LAYOUTS.nes) {
+  if (!input) return [];
+  const axes = input.axes ?? {};
+  const rows = [];
+  const names = layout.names ?? NES;
+  const dirKey = (d) => layout.keys[names.indexOf(d)]?.[0];
+  for (const [side, keys] of [
+    ["left", { x: ["left", "right"].map(dirKey), y: ["up", "down"].map(dirKey) }],
+    ["right", { x: [STAND[0][0][0], STAND[1][0][0]], y: [STAND[2][0][0], STAND[3][0][0]] }],
+  ]) {
+    const [x, y] = [axes[`${side}_x`], axes[`${side}_y`]];
+    if (x !== undefined && x === y) rows.push({ control: `${side} stick`, does: x, keys: [...keys.x, ...keys.y], note: "" });
+    else {
+      if (x !== undefined) rows.push({ control: `${side} stick across`, does: x, keys: keys.x, note: "" });
+      if (y !== undefined) rows.push({ control: `${side} stick up and down`, does: y, keys: keys.y, note: "" });
+    }
+  }
+  for (const [name, key] of [["left_trigger", "KeyQ"], ["right_trigger", "KeyE"]]) {
+    if (axes[name] !== undefined) rows.push({ control: name.replace("_", " "), does: axes[name], keys: [key], note: "" });
+  }
+  if (input.pointer) {
+    const { hint, pad } = input.pointer;
+    rows.push({ control: "a press on the picture", does: hint, keys: [], note: pad ? `with a pad: ${pad}` : "needs a mouse or a finger" });
+  }
+  return rows;
+}
+const keyWord = (k) => k.replace(/^Arrow(.*)/, (_, d) => `${d.toLowerCase()} arrow`).replace(/^Key/, "");
+/** A row of inputRows as a line of words. */
+export function inputLine({ control, does, keys, note }) {
+  const k = keys.filter(Boolean);
+  const arrows = k.length === 4 && k.every((c) => c.startsWith("Arrow"));
+  const or = arrows ? " or the arrows" : k.length ? ` or ${k.map(keyWord).join(", ")}` : "";
+  return `${control}${or}: ${does}${note ? ` (${note})` : ""}`;
+}
+
 /** The timing's settings a person may change, with the module's defaults
  * (crates/gp-controls, Options) and how often the gamepad is polled. */
 export const DEFAULTS = Object.freeze({ leadMs: 8, assistMs: 0, pollMs: 4, stickTravel: 6 });
@@ -69,6 +124,7 @@ export class Controls {
     this.timer = 0;
     this.opts = { ...DEFAULTS };
     this.bits = 0;
+    this.input = null;
     this.setLayout(layout);
     this.setOptions(options);
   }
@@ -79,6 +135,15 @@ export class Controls {
     this.x.gp_controls_layout(this.layout.arcade ? 1 : 0);
     this.poll();
   }
+
+  /** What the game reads beside its buttons (preview.json's `input`), null
+   * for none: takeInput gives those and no other, and the keys that stand
+   * in for one it reads are that one's alone. */
+  declare(input) {
+    this.input = input ?? null;
+    this.poll();
+  }
+  reads(axis) { return this.input?.axes?.[axis] !== undefined; }
 
   /** New settings: leadMs, assistMs, stickTravel (the module keeps each
    * inside its range, and `opts` has them as it keeps them) and pollMs.
@@ -113,7 +178,15 @@ export class Controls {
   keyBits() {
     let bits = 0;
     this.layout.keys.forEach((ks, bit) => { if (ks.some((k) => this.down.has(k))) bits |= 1 << bit; });
-    this.layout.keys2.forEach((ks, bit) => { if (ks.some((k) => this.down.has(k))) bits |= 1 << (bit + 8); });
+    const stick = new Set(STAND.slice(0, 4).filter(([, axis]) => this.reads(axis)).flatMap(([ks]) => ks));
+    this.layout.keys2.forEach((ks, bit) => { if (ks.some((k) => this.down.has(k) && !stick.has(k))) bits |= 1 << (bit + 8); });
+    return bits;
+  }
+
+  /** The keys held that stand in for a right stick and the triggers. */
+  standBits() {
+    let bits = 0;
+    STAND.forEach(([ks, axis], bit) => { if (this.reads(axis) && ks.some((k) => this.down.has(k))) bits |= 1 << bit; });
     return bits;
   }
 
@@ -125,9 +198,12 @@ export class Controls {
       let buttons = 0;
       for (let i = 0; i < 32 && i < g.buttons.length; i++) if (g.buttons[i]?.pressed) buttons |= 1 << i;
       const a = (i) => (typeof g.axes[i] === "number" ? g.axes[i] : NaN);
+      const pull = (i) => g.buttons[i]?.value ?? (g.buttons[i]?.pressed ? 1 : 0);
+      this.x.gp_controls_triggers?.(pull(6), pull(7));
       this.x.gp_controls_pad(g.index, buttons >>> 0, a(0), a(1), a(2), a(3));
     }
-    this.bits = this.x.gp_controls_set(this.keyBits() >>> 0, t) >>> 0;
+    const keys = this.keyBits() >>> 0;
+    this.bits = (this.x.gp_controls_set_with ? this.x.gp_controls_set_with(keys, this.standBits(), t) : this.x.gp_controls_set(keys, t)) >>> 0;
     return this.bits;
   }
 
@@ -150,6 +226,24 @@ export class Controls {
   take(t, now = performance.now()) {
     this.poll(now);
     return this.x.gp_controls_take(t, now) >>> 0;
+  }
+
+  /** The pointer, a mouse or a finger, at time `t`: `state` 0 gone, 1 over
+   * the picture, 2 pressed, at `x`, `y` from the picture's corner on the
+   * page, where it is `w` by `h`. */
+  point(x, y, w, h, state, t) { this.x.gp_controls_pointer?.(x, y, w, h, state, stamp(t)); }
+
+  /** `take`, with what the game reads beside its buttons: `[buttons,
+   * axes, spot]`, `axes` in AXES' order (null at rest) and `spot` the
+   * pointer's `{x, y, down}` in PLACE_ONEths of the picture (null with
+   * none on it). */
+  takeInput(t, now = performance.now()) {
+    const b = this.take(t, now);
+    if (!this.input) return [b, null, null];
+    const axes = AXES.map((a, i) => (this.reads(a) ? this.x.gp_controls_axis(i) : 0));
+    const state = this.input.pointer ? this.x.gp_controls_spot(0) : 0;
+    const spot = state ? { x: this.x.gp_controls_spot(1) >>> 0, y: this.x.gp_controls_spot(2) >>> 0, down: state === 2 } : null;
+    return [b, axes.some((v) => v) ? axes : null, spot];
   }
 
   /** The buttons as they are now, read by no frame. */

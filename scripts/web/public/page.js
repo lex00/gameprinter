@@ -679,9 +679,22 @@ function drawTouch(layout) {
   for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) pad.addEventListener(ev, () => hold([]));
   pad.addEventListener("contextmenu", (e) => e.preventDefault());
 }
+// How to play's lines about the sticks, the triggers and the pointer of a
+// game that reads them, in its model's own words, as its frame gives them
+// (`{gp: "keys", input}`; none for a game of buttons).
+function showInput(lines) {
+  for (const p of $("howto").querySelectorAll("p[data-input]")) p.remove();
+  for (const t of Array.isArray(lines) ? lines : []) {
+    const p = document.createElement("p");
+    p.dataset.input = "";
+    p.textContent = `${t.charAt(0).toUpperCase()}${t.slice(1)}.`;
+    $("howto").append(p);
+  }
+}
 addEventListener("message", (e) => {
   const m = e.data;
   if (e.origin !== location.origin || e.source !== frame.contentWindow || !m || m.gp !== "keys") return;
+  showInput(m.input);
   void showLegend(m.layout === "arcade" ? "arcade" : "nes").then(() => legendPlays(!frame.hidden));
 });
 

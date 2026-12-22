@@ -27,7 +27,8 @@ pub enum InputLogCmd {
         /// Number of frames.
         #[arg(long, required_unless_present = "baseline")]
         frames: Option<usize>,
-        /// Buttons held over a frame range, e.g. `start@120-124` or `right+b@130-`
+        /// Buttons, an axis (`left_x=52@10-60`) or the pointer
+        /// (`press=120,88@30-34`) held over a frame range, e.g. `start@120-124` or `right+b@130-`
         /// (to the end). Repeat for more spans. Buttons: a, b, select, start, up,
         /// down, left, right; for an arcade log, its layout's (coin, start1,
         /// right, left, down, up, tap).

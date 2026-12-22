@@ -4648,7 +4648,7 @@ fn post_report(s: &Server, v: &Value) -> Result<Response> {
         link = json!({"from_clip": v["clip"]});
     } else if let Some(t) = v["model_frames"]
         .as_str()
-        .filter(|t| t.starts_with("gp-frames 1\n"))
+        .filter(|t| gp_runtime::frames::is_frames(t))
     {
         let dir = s.paths.home.join("reports").join(&s.game);
         fs::create_dir_all(&dir)?;

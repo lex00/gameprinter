@@ -30,6 +30,58 @@ The keys of each layout are the shell's table (`gp_present::shell::keys`, writte
 
 The module shares no memory with the page: numbers in, numbers out (`src/abi.rs`).
 
+## Sticks and triggers
+
+A game whose code reads a stick or a trigger names it in its model (`[input.axes.NAME]`, [the model](model.md)); its hook reads it with `ExtCx::axis(NAME)`. The six are `left_x`, `left_y`, `right_x`, `right_y`, `left_trigger` and `right_trigger`, of controller 1. A stick's axis is a whole number from -127 to 127, right and down positive; a trigger's is 0 to 127; at rest each is 0.
+
+The number is made once, in `crates/gp-controls/src/analog.rs`, and is the input from there on: the frame holds it, a recording keeps it, and a replay reads no device. The dead zone comes out there (a stick inside 0.15 of its reach, measured round, is at rest, and just past it is 1; a trigger's is 0.05), so a game takes none out itself. Each game frame reads the newest value at or before its own time, as it does its buttons. A pad unplugged is at rest.
+
+A key held is an axis at its end, for a person with no pad: the left stick is the game's own direction keys (and the d-pad), the right stick I, J, K and L, the left trigger Q and the right trigger E. I, J, K and L are a second controller's directions, which a game that reads a right stick gives up. A stick off its rest wins over the keys. The left stick still presses the d-pad's directions past half its way, in every game.
+
+The left trigger rewinds on the page, and a trigger the game reads is the game's: Backspace rewinds.
+
+## The pointer
+
+A game whose code reads a mouse or a finger says so (`[input.pointer]`), and its hook reads `ExtCx::pointer()` (its place and whether it is pressed, none when it isn't on the picture) and `ExtCx::pointer_pressed()` (true on the first frame of a press). Its place is in the game's own units, whole pixels: the level's under it (`in = "level"`, the default) or the screen's (`in = "screen"`).
+
+The page hands gp-controls where the pointer is on the picture and the picture's size on the page, and each frame reads one spot, in 2^24ths of the picture, so the size and the scale are gone. The game's module turns the spot into the game's place on the frame it is read for, in whole numbers, in one function (`gp_web::pointer::place`). That place is what the frame holds. The spot goes through the flat view's window, wide or not. A theme's view that places what it draws ([format v1](formats/format-v1.md)) has an inverse of its own, `gp_present::place::Placing::back`, which is not joined to it: under such a view a spot is still read as the flat view has it.
+
+A press that came and went between two frames is read once, where it was. A press made while the settings screen is open, or while the game is held, is not the game's.
+
+On a touch screen a finger on the picture is the pointer and the pad under the game stays for the keys. A finger lifted is no pointer; a mouse is one while it is over the picture. The first finger down is the pointer until it is up.
+
+## What a recording holds
+
+| Format | With an axis or the pointer | Buttons alone, as before |
+|---|---|---|
+| The runtime protocol's input frame ([runtime protocol](runtime-protocol.md)) | `axes`, `pointer`, protocol 0.5.0 | The same bytes on the wire |
+| An input log | `gp-input-log 2`: ` a:52,0,0,0,0,0` and ` p:120,88!` (`!`: pressed) at a frame's end | 0 and 1 |
+| A frames file (`gp_runtime::frames`; the page's `run=`, a play kept from the page) | `gp-frames 2`, the same two words | `gp-frames 1` |
+| A `.presses` file | `gp-presses 1` | `gp-presses 0` |
+| A clip set | 0.6.0 | 0.5.0 |
+| A model baseline | 0.2.0 | 0.1.0 |
+| The canonical state ([the interpreter](interpreter.md)) | The part `GPAN` at its end | No such part: the same bytes and hash |
+
+Each is written in its older version unless a frame has an axis off its rest or a pointer, and reads both. An axis in a file of the older version is refused.
+
+As spans (a baseline's `holds`, `gp input-log generate --hold`, a `.presses` file) an axis is `left_x=52@10-60`, or a value a stretch, `left_x=52;53*4;50@10-15` (`*4`: four frames); a pointer is `point=120,88@30-34` over a place and `press=120,88@30-34` pressed there.
+
+A stick in a hand is never still, and that is what a clip grows by. Measured on 600 frames (ten seconds) of made-up play, 2026-12-22:
+
+| Play | `.presses` spans | Frames file |
+|---|---|---|
+| Buttons alone | 173 bytes | 1,812 |
+| and a stick held at one value | 190 | 10,512 |
+| and both its axes off by 1 either way each frame | 4,229 | 10,696 |
+| and a stick swept round | 4,132 | 11,930 |
+| and two sticks, a trigger and a moving pointer | 15,098 | 19,906 |
+
+## What the page says
+
+`inputRows` in `controls.js` makes the key hint's words, ALL KEYS' rows and the public page's How to play lines from the model's own (`hint`, and the pointer's `pad`): "left stick or the arrows: rolls the ball", "a press on the picture: sends the ball there (with a pad: roll it with the left stick)". A pointer with no `pad` says "needs a mouse or a finger". A game that declares nothing has the hint it had.
+
+`crates/gp-exts/scratch/aim` is a game with a stick and a pointer and no button at all, kept for the tests (`just scratch`); `scripts/web/aim.sh` builds it for the page check's section `pointer`.
+
 ## What a page does
 
 ```js
@@ -41,6 +93,10 @@ addEventListener("keyup", (e) => controls.keyUp(e.code, e.timeStamp));
 addEventListener("blur", () => controls.clearKeys());
 // for each game frame, at its own time:
 const buttons = controls.take(frameTime, performance.now());
+// or, for a game that reads a stick or the pointer (preview.json's `input`):
+controls.declare(cfg.input);
+controls.point(x, y, width, height, state, e.timeStamp);  // 0 gone, 1 over, 2 pressed
+const [b, axes, spot] = controls.takeInput(frameTime, performance.now());
 controls.setOptions({ leadMs: 4 });   // a person's setting; controls.opts as kept
 controls.lastPress();                  // {ms, frames} of the newest press, or null
 ```
@@ -50,6 +106,8 @@ A button drawn on a page presses the game the same way. The public page's legend
 A late browser frame catches up four game frames at most; the frame's own time is the present less what is still owed.
 
 ## Where it stands
+
+The screen page (`mechanic/screen.js`) reads buttons alone: it plays the original beside the model, and no original has a stick or a pointer. Its model frame plays a frames file of either version.
 
 The public player (`preview.js`) and the screen page (`mechanic/screen.js`, the original beside the model) both read their controls this way, since 2026-11-25. The screen page's server serves `controls.js` and `shell-keys.js` from `scripts/web/page` and `gp_controls.wasm` from beside the player (`scripts/web/build-play.sh` builds both, or `$GP_CONTROLS_WASM`). On the NES layout a gamepad on the screen page is now the shell's table, as on the public page (A the bottom button, B the left and the right); the screen page had A on the bottom and the right, B on the left and the top. The screen page's GAME SPEED stays the page's own.
 

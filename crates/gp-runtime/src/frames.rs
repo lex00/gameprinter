@@ -77,6 +77,12 @@ pub fn parse(text: &str) -> Result<Vec<InputFrame>, String> {
         .collect()
 }
 
+/// Whether a text is a frames file, by its first line.
+#[must_use]
+pub fn is_frames(text: &str) -> bool {
+    matches!(text.lines().next(), Some(HEADER | HEADER_ANALOG))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,6 +116,7 @@ mod tests {
         assert!(parse(&t.replace("gp-frames 2", "gp-frames 1")).is_err());
         assert!(parse("01\n").is_err());
         assert!(parse("gp-frames 1\n01 x\n").is_err());
+        assert!(is_frames(&t) && is_frames("gp-frames 1\n") && !is_frames("gp-frames 3\n"));
         f[0].buttons = 0x1_0000;
         assert!(text(&f).is_err());
     }

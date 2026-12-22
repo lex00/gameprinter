@@ -2,7 +2,7 @@
 
 A clip set is a list of clips as recipes: each clip's start and presses, which anyone can make again from the ROM, with the curve the original must give on them. It holds no snapshot, no frames and no other game data. It came from game-printer's docs/formats/clips.md. There a template kept its clips in `clips.toml`; here a game keeps them in its corpus plan, `corpus.toml` with its presses in `inputs/` ([scoring corpus format](scoring-corpus.md)), which holds no curves. The clip set format is still what the search commands write and what several readers take, and a game's `corpus.toml` can be given wherever a clip set is asked for.
 
-`crates/gp-cli/src/clipset.rs` is the code that reads and makes them, and its JSON Schema is `schema/clips.json`, which `gp self schemas` writes from the Rust types. This page describes format `0.5.0`, which added controller 2's presses, spans with the `p2:` prefix. 0.4.0 had added `[import]`, 0.3.0 the `dense` clip kind and its `coverage` hash, and 0.2.0 the recipe and content hashes. A reader takes the same major and minor version, and older ones, which each version only adds to. Choosing clips again never changes the model's hash, since a model's text doesn't include its clips.
+`crates/gp-cli/src/clipset.rs` is the code that reads and makes them, and its JSON Schema is `schema/clips.json`, which `gp self schemas` writes from the Rust types. This page describes format `0.6.0`, which added the axes and the pointer ([controls](../controls.md#what-a-recording-holds)); a set with neither is still written as `0.5.0`, which added controller 2's presses, spans with the `p2:` prefix. 0.4.0 had added `[import]`, 0.3.0 the `dense` clip kind and its `coverage` hash, and 0.2.0 the recipe and content hashes. A reader takes the same major and minor version, and older ones, which each version only adds to. Choosing clips again never changes the model's hash, since a model's text doesn't include its clips.
 
 | Reads a clip set | How |
 |---|---|
@@ -47,7 +47,7 @@ context = "save_point"
 
 | Key | Required | What |
 |---|---|---|
-| `format` | yes | `"0.5.0"` |
+| `format` | yes | `"0.5.0"`, or `"0.6.0"` for a set with an axis or the pointer in a clip's presses |
 | `game` | no | The game's ID |
 | `rom` | no | The ROM's headerless SHA-256, as the game's `roms.toml` gives it. A reader refuses to make the clips on another ROM |
 | `generator` | no | What made the clips |
@@ -97,7 +97,7 @@ right@120-180
 right+b@181-240
 ```
 
-The first line is the format, the second the frame count, then one span a line, controller 2's with the `p2:` prefix. An arcade game's files say which set and buttons they're for on their third line, `arcade tapper CSRLDUT`, and name the buttons `coin`, `start1`, `up`, `down`, `left`, `right` and `tap`. A save point's presses from power-on are the player's own, as a baseline's are, and are committed; the snapshot they lead to is not.
+The first line is the format (`gp-presses 1` for a file with an axis or the pointer), the second the frame count, then one span a line, controller 2's with the `p2:` prefix, an axis as `left_x=52@10-60` and the pointer as `press=120,88@30-34`. An arcade game's files say which set and buttons they're for on their third line, `arcade tapper CSRLDUT`, and name the buttons `coin`, `start1`, `up`, `down`, `left`, `right` and `tap`. A save point's presses from power-on are the player's own, as a baseline's are, and are committed; the snapshot they lead to is not.
 
 A save point's start whose frame doesn't read the controller, where its presses from power-on end, goes on into the clip's own presses to the first frame that does, and the clip starts there. A clip from power-on is one: frame 0 reads nothing, and Donkey Kong first reads the controller a few frames in. The frames before the start move from the front of the clip's presses to the end of the start's input, so the original plays the same input to the same last frame, as the mechanic page scores such a clip (`clipset::take_on`). A clip whose frames end first can't be made.
 

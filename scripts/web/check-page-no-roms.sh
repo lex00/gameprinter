@@ -13,6 +13,8 @@
 #       scripts/web/mosshop-hud.sh, drawn by the page's own player
 #   theme-sound-takes                   scripts/web/mosshop-takes.sh's
 #   touch                               the touch pad
+#   pointer                             the scratch game scripts/web/aim.sh
+#       builds, played with a stick and a pointer
 # The same sections run again on the page gp page build makes from it
 # (--from the page, --registry the folder, --game test/own-hop: the page
 # and its registry in one folder, as a person hosting their own game has),
@@ -23,7 +25,7 @@
 # the project's own (`just mosshop` assembles it).
 #   scripts/web/check-page-no-roms.sh WORK BROWSER MOSSHOP_ROM
 # WORK is emptied and made again. GP names the gp to run (default
-# target/debug/gp). Each of the eight sections must run and pass on both pages: a section
+# target/debug/gp). Each of the nine sections must run and pass on both pages: a section
 # the page check leaves out (it prints why on a `skip` line) fails it.
 # Exit codes: 0 passed, 1 a section failed or didn't run, 2 couldn't build.
 set -euo pipefail
@@ -65,11 +67,12 @@ built "gp registry init" "$w/registry.log" "$gp" registry init "$w/registry" --n
 built "publish-game.sh" "$w/publish.log" env GP="$gp" bash "$real/scripts/web/publish-game.sh" "$w/own-hop" "$w/page.play" "$w/registry" --no-check
 built "mosshop-hud.sh" "$w/mosshop-hud.log" env GP="$gp" bash "$real/scripts/web/mosshop-hud.sh" "$w/page.mosshop"
 built "mosshop-takes.sh" "$w/mosshop-takes.log" env GP="$gp" bash "$real/scripts/web/mosshop-takes.sh" "$w/page.mosshop-takes"
+built "aim.sh" "$w/aim.log" env GP="$gp" bash "$real/scripts/web/aim.sh" "$w/page.aim"
 
 built "gp page build" "$w/built.log" "$gp" page build "$w/built" --from "$w/page" --registry "$w/registry" --game test/own-hop
 say "Own Hop's page in $w/page, its registry in $w/registry; gp page build's page with the registry beside it in $w/built"
 
-sections="analytics own-game own-game-tampered-blob own-game-tampered-manifest theme-hud-over theme-in-region theme-sound-takes touch"
+sections="analytics own-game own-game-tampered-blob own-game-tampered-manifest theme-hud-over theme-in-region theme-sound-takes touch pointer"
 only="^($(echo $sections | tr ' ' '|'))\$"
 # check_on NAME DIST REGISTRY: the page check's sections on the page in
 # DIST, installing from REGISTRY; each must run and pass.
@@ -78,7 +81,7 @@ check_on() {
   local log="$w/check-$name.log"
   node "$real/scripts/web/public/check-page.mjs" --dist "$dist" --play "$w/page.play" --browser "$browser" \
     --games "$w/games" --registry-folder "$registry" \
-    --mosshop "$w/page.mosshop" --mosshop-takes "$w/page.mosshop-takes" \
+    --mosshop "$w/page.mosshop" --mosshop-takes "$w/page.mosshop-takes" --aim "$w/page.aim" \
     --shots "$w/shots-$name" --only "$only" > "$log" 2>&1 || status=$?
   cat "$log"
   local missing=()
@@ -97,4 +100,4 @@ check_on() {
 # The page build-page.sh made, then the one gp page build made from it.
 check_on build-page "$w/page" "$w/registry"
 check_on page-build "$w/built" "$w/built"
-say "the eight sections that need no ROM passed on Own Hop's page and on gp page build's, with no ROM and no games checkout"
+say "the nine sections that need no ROM passed on Own Hop's page and on gp page build's, with no ROM and no games checkout"

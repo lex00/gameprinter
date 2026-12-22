@@ -9,6 +9,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { framesText, parseFrames } from "../scripts/web/page/frames.js";
 import { ASK_WORDS, CHOICES, CLICK, LEAD_FRAMES, POINT_KEY, askInput, boxFrom, choiceWords, clipStart, modelFraction, reportBody, reportState, reportWorkspace, screenPoint, sideOf, underThings, underWords } from "./point-tell.js";
 
 const read = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), "utf8");
@@ -79,7 +80,7 @@ test("the screen page holds the game while pointing, takes the box and posts the
   assert.match(preview, /m\.gp === "under"[\s\S]{0,600}t\.under/);
   assert.match(preview, /m\.gp === "played"[\s\S]{0,400}framesText\(steps\.slice\(0, watched\.at\)\)/);
   const fn = (name) => preview.slice(preview.indexOf(`function ${name}(`)).match(/^[\s\S]*?\n}\n/)[0];
-  const { parseFrames, framesText, artUnder, mostOver } = new Function(`${fn("parseFrames")}\n${fn("framesText")}\n${fn("artUnder")}\n${fn("mostOver")}\nreturn { parseFrames, framesText, artUnder, mostOver };`)();
+  const { artUnder, mostOver } = new Function(`${fn("artUnder")}\n${fn("mostOver")}\nreturn { artUnder, mostOver };`)();
   const text = "gp-frames 1\n00\n81\n04 02\n00 r\n10 01 r\n";
   assert.equal(framesText(parseFrames(text)), text);
   // A large-art frame 256 by 240 game pixels; places in sixteenths.

@@ -11,6 +11,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { framesText, parseFrames } from "../scripts/web/page/frames.js";
 import { PIECE_BYTES, RECORD_IN_SOLO, audioKeeper, clock, fitInto, pieceSender, startVideo, videoEnding, videoName, videoSize, videoType } from "./video-record.js";
 
 const read = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), "utf8");
@@ -145,8 +146,6 @@ test("the model's frame plays its sound the way the page around offers, and give
   assert.equal((src.match(/src\.connect\(audio\.destination\)/g) ?? []).length, 0, "no sound goes straight to the speakers");
   assert.equal((src.match(/src\.connect\(speakers\(audio\)\)/g) ?? []).length, 2);
   assert.match(src, /parent\.__gpAudioOut\(audio\)/);
-  const fn = (name) => src.slice(src.indexOf(`function ${name}(`)).match(/^[\s\S]*?\n}\n/)[0];
-  const { parseFrames, framesText } = new Function(`${fn("parseFrames")}\n${fn("framesText")}\nreturn { parseFrames, framesText };`)();
   const text = "gp-frames 1\n00\n81\n04 02\n00 r\n10 01 r\n";
   assert.equal(framesText(parseFrames(text)), text);
   assert.match(src, /m\.gp === "played"[\s\S]{0,400}framesText\(steps\.slice\(0, watched\.at\)\)/);

@@ -114,7 +114,7 @@ fn done(home: &Path, game: &str, req: &Request) -> Response {
     // that are no frames file are not kept (GitHub issue 284).
     let frames = v["frames"]
         .as_str()
-        .filter(|f| f.starts_with("gp-frames 1\n"));
+        .filter(|f| gp_runtime::frames::is_frames(f));
     if let Some(frames) = frames
         && let Err(e) = fs::write(base.with_extension("frames"), frames)
     {

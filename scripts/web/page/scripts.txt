@@ -9,6 +9,7 @@ preview.js
 level.js
 shell-keys.js
 controls.js
+frames.js
 storage.js
 storage-wit.js
 module-host.js

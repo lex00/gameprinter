@@ -130,9 +130,11 @@ The canonical state is the machine's snapshot: both CPUs, the timers, every RAM 
 
 ## The protocol in Rust
 
-`wit/runtime/runtime.wit` (`game-printer:runtime@0.4.0`) is the definition. `crates/gp-runtime` mirrors its `session` interface as a Rust trait named `Runtime`, with a Rust type for each WIT type. `gp_nes::protocol::NesRuntime`, `gp_arcade::protocol::ArcadeRuntime` and `gp_interp::Interp` implement the trait, and so do a few runtimes inside `gp-cli` that wrap the original or a model for a command. A test in `gp-runtime` (`tests/wit.rs`) parses the WIT and compares it with the trait's source and the types. It fails on any difference in the methods and their parameters, or in the fields and cases of the types.
+`wit/runtime/runtime.wit` (`game-printer:runtime@0.5.0`) is the definition. `crates/gp-runtime` mirrors its `session` interface as a Rust trait named `Runtime`, with a Rust type for each WIT type. `gp_nes::protocol::NesRuntime`, `gp_arcade::protocol::ArcadeRuntime` and `gp_interp::Interp` implement the trait, and so do a few runtimes inside `gp-cli` that wrap the original or a model for a command. A test in `gp-runtime` (`tests/wit.rs`) parses the WIT and compares it with the trait's source and the types. It fails on any difference in the methods and their parameters, or in the fields and cases of the types.
 
 game-printer's AGENTS.md said to generate bindings from WIT rather than write them; here the trait is written by hand ([ARCHITECTURE.md](../ARCHITECTURE.md)), since nothing crosses a component boundary yet, so there's nothing to bind. Every caller (the CLI, the tests) is Rust in this workspace, and calls `gp-nes` directly. Building `gp-nes` as a component would need `wit-bindgen`'s export glue plus a host, and would copy snapshots, query results and events across the boundary on every call, where `fork` is now a 5 us clone of a Rust value. The component is generated from the WIT once a runtime has to load as one, and it wraps the Rust runtime. The sync test is what keeps that cheap.
+
+Version `0.5.0` (2026-12-22) adds `input-frame.pointer`, a mouse or a finger at a place in the game's own units, and says what `axes` holds: none, or six whole numbers from -127 to 127 in the order `gp_runtime::AXES` gives ([controls](controls.md)). An empty list and no pointer are at rest. A frame of buttons has the bytes it had, so a module built for 0.4.0 plays it. A runtime that has no such device refuses one (`gp-nes` and the arcade do), and the interpreter refuses an axis or a pointer its model doesn't declare.
 
 Version `0.4.0` (2026-10-29) adds `load-state(state)` and the capability `load-state`, with the `load-note` record and the `load-how` enum. It loads a canonical model state (the bytes `canonical-state` returns, `gp-sim`'s `GPSM`) into any runtime of the same model. It returns a note for each part it approximated or couldn't load (`path`, `how` as `loaded`, `approximated` or `missing`, and `why`); a runtime that loads the whole state returns none. Where `restore` takes only the same runtime's opaque snapshot, `load-state` takes a state another runtime made or a tool built: `gp_interp::translate` builds one from the original's state through the state mapping, with notes of its own. What runtimes must change: a model runtime implements it and sets the flag (the interpreter does: its canonical state is its snapshot, so it loads in full); one with no model refuses it and leaves the flag unset (`gp-nes` refuses, pointing at `restore`). Tools that build input frames are unaffected.
 
@@ -144,7 +146,7 @@ How the NES runtime implements each operation:
 
 | Operation | `gp-nes` |
 |---|---|
-| `step(inputs)` | One frame per input. `buttons` holds port 1 in the low byte, then port 2; ports 3 and 4 and analog axes are refused |
+| `step(inputs)` | One frame per input. `buttons` holds port 1 in the low byte, then port 2; ports 3 and 4, analog axes and a pointer are refused |
 | `run-until(condition, inputs, max-frames)` | As in [Conditions](#conditions). Inputs past the end hold the last one |
 | `frame()` | Frames since power-on |
 | `snapshot()` / `restore(snap)` | `tetanes-core`'s save state, behind a header with the frame, the held buttons and the runtime version. A snapshot from another runtime version is refused |

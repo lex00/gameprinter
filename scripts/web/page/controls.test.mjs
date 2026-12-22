@@ -9,7 +9,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { Controls } from "./controls.js";
+import { AXES, Controls, PLACE_ONE, inputLine, inputRows } from "./controls.js";
 
 const wasm = process.env.GP_CONTROLS_WASM;
 const skip = wasm ? false : "GP_CONTROLS_WASM isn't set";
@@ -23,7 +23,7 @@ Object.defineProperty(globalThis, "navigator", {
     getGamepads: () => pads.map((p, index) => ({
       index,
       connected: true,
-      buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: (p.buttons ?? []).includes(i) })),
+      buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: (p.buttons ?? []).includes(i), value: p.values?.[i] ?? ((p.buttons ?? []).includes(i) ? 1 : 0) })),
       axes: p.axes ?? [0, 0, 0, 0],
     })),
   },
@@ -139,4 +139,75 @@ test("the newest press: the ms held and the frames that read it", { skip }, () =
   assert.deepEqual(c.lastPress(), { ms: 5, frames: 0 });
   c.x.gp_controls_take(132, 133);
   assert.deepEqual(c.lastPress(), { ms: 5, frames: 1 });
+});
+
+const AIM = {
+  axes: { left_x: "rolls the ball", left_y: "rolls the ball", right_x: "looks", right_trigger: "rolls it twice as fast" },
+  pointer: { hint: "sends the ball there", pad: "roll it with the left stick" },
+};
+
+test("a game that reads sticks takes them as whole numbers, and no other's", { skip }, () => {
+  pads = [{ axes: [0, 0, 0, 0] }];
+  const c = open("nes", { leadMs: 0 });
+  pads = [{ axes: [0.58, 0, 0.58, 0.58], values: { 6: 1, 7: 1 } }];
+  c.poll(1);
+  assert.deepEqual(c.takeInput(performance.now())[1], null, "a game of buttons takes none");
+  c.declare(AIM);
+  const [, axes, spot] = c.takeInput(performance.now());
+  assert.equal(axes[0], 64, "half of what is past the dead zone");
+  assert.ok(axes[2] > 0, "the right stick across, read");
+  assert.equal(axes[3], 0, "up and down, not read by this game");
+  assert.deepEqual(axes.slice(4), [0, 127], "the right trigger alone");
+  assert.equal(spot, null);
+  assert.ok(axes.every(Number.isInteger));
+});
+
+test("held keys stand in for the sticks and the triggers", { skip }, () => {
+  pads = [];
+  const c = open("nes", { leadMs: 0 });
+  c.keyDown("KeyL", 1);
+  assert.equal(c.bits >> 8, 128, "the second controller's right, for a game with no right stick");
+  c.declare(AIM);
+  assert.equal(c.now() >> 8, 0, "the right stick's now");
+  c.takeInput(performance.now());
+  c.keyDown("ArrowLeft", 2);
+  c.keyDown("KeyE", 2);
+  c.keyDown("KeyQ", 2);
+  const [b, axes] = c.takeInput(performance.now());
+  assert.equal(b, 64, "left is pressed too");
+  assert.deepEqual(axes, [-127, 0, 127, 0, 0, 127]);
+  c.clearKeys();
+  assert.equal(c.takeInput(performance.now())[1], null, "at rest");
+});
+
+test("the pointer is the same spot at any size of the picture, and a click is read once", { skip }, () => {
+  pads = [];
+  const c = open("nes", { leadMs: 0 });
+  c.declare(AIM);
+  const at = (k) => {
+    c.point(64 * k, 60 * k, 256 * k, 240 * k, 2, 1);
+    return c.takeInput(performance.now())[2];
+  };
+  const one = at(1);
+  assert.deepEqual(one, { x: PLACE_ONE / 4, y: PLACE_ONE / 4, down: true });
+  for (const k of [2, 2.5, 3.37]) assert.deepEqual(at(k), one);
+  c.point(0, 0, 1, 1, 0, performance.now());
+  assert.equal(c.takeInput(performance.now())[2], null, "gone");
+  c.point(64, 60, 256, 240, 2, performance.now());
+  c.point(64, 60, 256, 240, 1, performance.now());
+  assert.equal(c.takeInput(performance.now())[2].down, true, "pressed and let go between two frames");
+  assert.equal(c.takeInput(performance.now())[2].down, false);
+});
+
+test("the hint is made from the game's own words, and a game of buttons has none", () => {
+  assert.equal(AXES.length, 6);
+  assert.deepEqual(inputRows(null), []);
+  assert.deepEqual(inputRows(AIM).map(inputLine), [
+    "left stick or the arrows: rolls the ball",
+    "right stick across or J, L: looks",
+    "right trigger or E: rolls it twice as fast",
+    "a press on the picture: sends the ball there (with a pad: roll it with the left stick)",
+  ]);
+  const needs = inputRows({ axes: {}, pointer: { hint: "fires", pad: null } });
+  assert.deepEqual(needs.map(inputLine), ["a press on the picture: fires (needs a mouse or a finger)"]);
 });

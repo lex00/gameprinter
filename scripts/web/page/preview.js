@@ -98,7 +98,8 @@
 
 import { withLevel } from "./level.js";
 import { AUTOSAVE_SLOT, BINDINGS, NES, SCREEN, QUICK_SLOTS, SHELL_SETTINGS, exportName, slotName, whenName } from "./shell-keys.js";
-import { LAYOUTS, openControls } from "./controls.js";
+import { LAYOUTS, inputLine, inputRows, openControls } from "./controls.js";
+import { framesText, parseFrames } from "./frames.js";
 import { openStorage } from "./storage.js";
 import { ModuleHost } from "./module-host.js";
 import { artFiles, readArt, readPieces, roomAgainAfter } from "./theme-files.js";
@@ -165,8 +166,19 @@ class Preview {
     if (code !== 0) throw new Error(this.out());
     return this.last;
   }
-  step(buttons, reset) {
-    this.check(this.run("gp_step", buttons, reset ? 1 : 0));
+  // One frame: the buttons, and `analog` (frames.js) for a game that reads
+  // an axis or the pointer.
+  step(buttons, reset, analog = null) {
+    if (!analog) return void this.check(this.run("gp_step", buttons, reset ? 1 : 0));
+    const [x, y, down] = analog.pointer ?? [0, 0, false];
+    const state = analog.pointer ? (down ? 2 : 1) : 0;
+    this.check(this.run("gp_step_input", buttons, reset ? 1 : 0, ...(analog.axes ?? [0, 0, 0, 0, 0, 0]), state, x, y));
+  }
+  // The game's place `[x, y]` under a spot of the picture as it stands
+  // (controls.js's `spot`), worked out by the module.
+  place(spot) {
+    const s = this.check(this.run("gp_place", spot.x, spot.y));
+    return s ? s.split(",").map(Number) : null;
   }
   hash() {
     return hex(this.host.call("gp_hash", [], 3).out);
@@ -724,25 +736,6 @@ const loadBoard = (bundle) => {
 // its art is open, else the game's module.
 const artHost = (p) => (boardDraw?.on ? boardDraw : p);
 
-function parseFrames(s) {
-  const lines = s.trim().split("\n");
-  if (lines.shift() !== "gp-frames 1") throw new Error("not a frames file");
-  // Controller 1's bits, then controller 2's when it holds any (in the
-  // high byte, as gp_step takes them), then `r` on a reset.
-  return lines.map((l) => {
-    const [b, ...rest] = l.split(/\s+/);
-    let bits = parseInt(b, 16);
-    for (const w of rest) if (w && w !== "r") bits |= (parseInt(w, 16) & 0xff) << 8;
-    return [bits, rest.includes("r")];
-  });
-}
-
-/** Frames as parseFrames reads them, back to a frames file's text. */
-function framesText(steps) {
-  const hex = (b) => b.toString(16).padStart(2, "0");
-  return "gp-frames 1\n" + steps.map(([b, r]) => [hex(b & 0xff), ...(b >> 8 ? [hex(b >> 8)] : []), ...(r ? ["r"] : [])].join(" ") + "\n").join("");
-}
-
 // Where the game's files come from: with `files=idb:GAME` in the URL, the
 // files a ROM lift stored in this browser (scripts/web/public/lift.js);
 // with `files=here`, fetched from beside the page; else the installed
@@ -896,6 +889,43 @@ addEventListener("message", (e) => {
   if (m.down) controls?.keyDown(m.code);
   else controls?.keyUp(m.code);
 });
+// The pointer of a game that reads one, handed to the controls as it moves
+// over the picture: a mouse, a pen, or a finger on the picture (the pad
+// the page draws stays for the keys). One at a time: the first down is the
+// pointer until it is up. A finger lifted is no pointer; a mouse is one
+// while it is over the picture.
+function readPointer(el) {
+  el.style.touchAction = "none";
+  let held = null;
+  const say = (e, state) => {
+    const r = el.getBoundingClientRect();
+    controls?.point(e.clientX - r.left, e.clientY - r.top, r.width, r.height, state, e.timeStamp);
+  };
+  el.addEventListener("pointerdown", (e) => {
+    if (held !== null || e.button > 0) return;
+    held = e.pointerId;
+    try { el.setPointerCapture(held); } catch { /* the pointer is gone already */ }
+    window.focus();
+    e.preventDefault();
+    say(e, 2);
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (held === null ? e.pointerType !== "touch" : e.pointerId === held) say(e, held === null ? 1 : 2);
+  });
+  const up = (e) => {
+    if (e.pointerId !== held) return;
+    held = null;
+    say(e, e.type === "pointerup" && e.pointerType !== "touch" ? 1 : 0);
+  };
+  el.addEventListener("pointerup", up);
+  el.addEventListener("pointercancel", up);
+  el.addEventListener("lostpointercapture", up);
+  el.addEventListener("pointerleave", (e) => { if (held === null) say(e, 0); });
+  addEventListener("blur", () => {
+    held = null;
+    controls?.point(0, 0, 1, 1, 0);
+  });
+}
 // The page lost the keyboard: no key is held, since a key let go while
 // another window has it never says so here.
 addEventListener("blur", () => {
@@ -1174,6 +1204,7 @@ async function main() {
   // and hands each frame its buttons; here the game's loop takes them.
   if (!q.has("control")) {
     controls = await openControls("gp_controls.wasm", cfg.device === "arcade" ? "arcade" : "nes");
+    controls.declare(cfg.input);
     controls.start();
   }
   const host = await openHost(gameModule);
@@ -2196,6 +2227,7 @@ async function main() {
   mark("assets-loaded");
 
   const canvas = document.getElementById("game");
+  if (controls && cfg.input?.pointer) readPointer(canvas);
   const [vl, vt, vw, vh] = cfg.visible;
   canvas.width = vw;
   canvas.height = vh;
@@ -2762,10 +2794,12 @@ async function main() {
   if (script && q.has("from")) {
     const from = Math.min(end, Number(q.get("from")));
     for (; frame < from; frame++) {
-      const [b, r] = script[frame];
-      p.step(b, r);
+      const [b, r, n] = script[frame];
+      p.step(b, r, n);
     }
   }
+  const inputs = [];
+  if (cfg.input) t.playedText = () => framesText(inputs);
   let held = false;
   let soundNoteAt = 0;
   // A gamepad player whose sound the browser still holds (no click or key
@@ -2814,6 +2848,8 @@ async function main() {
       // The game holds while the screen is open: no step, no time owed.
       // It holds at power-on too until the high scores kept are read.
       acc = 0;
+      // A press made while the game holds is not the game's.
+      if (cfg.input && controls) controls.takeInput(now, performance.now());
       draw();
       st?.draw();
       requestAnimationFrame(loop);
@@ -2825,8 +2861,8 @@ async function main() {
       acc -= tick * slow;
       if (script) {
         if (frame >= end) break;
-        const [b, r] = script[frame];
-        p.step(b, r);
+        const [b, r, n] = script[frame];
+        p.step(b, r, n);
       } else if (sh && (held = sh.before())) {
         // The shell put a state back (a rewind or a load), or frame advance
         // is holding the tick: no step.
@@ -2834,7 +2870,7 @@ async function main() {
         continue;
       } else {
         // The frame's own time: the present less what is still owed.
-        const b = controls.take(now - acc, performance.now());
+        const [b, axes, spot] = controls.takeInput(now - acc, performance.now());
         // Half a second after the sound was last asked for, so a context
         // still starting isn't taken for one held.
         if (!prompted && hasSound && padBits() && sound()?.state !== "running" && performance.now() - audioAsked > 500) {
@@ -2848,7 +2884,14 @@ async function main() {
           sh?.say("Sound starts once you press a key or click the game (a browser rule)");
         }
         mask &= b;
-        p.step(b & ~mask, resetPressed);
+        // The pointer's place is worked out once, here, on the picture the
+        // person sees; the whole numbers are the frame's input.
+        const at = spot && p.place(spot);
+        const analog = axes || at ? { axes, pointer: at && [...at, spot.down] } : null;
+        p.step(b & ~mask, resetPressed, analog);
+        // The frames as they were played, for the checks: a frames file
+        // `run=` plays again.
+        if (cfg.input) inputs.push([b & ~mask, resetPressed, analog]);
         resetPressed = false;
       }
       frame += 1;
@@ -3169,7 +3212,10 @@ function shell(p, cfg, canvas, profileNow, host) {
   const muteKeys = keySpan(["pulse1", "pulse2", "triangle", "noise", "dmc"].map((c) => `mute-${c}`));
   const gameKeys = takenKeys();
   const fullKey = keySpan(["fullscreen"]);
+  const analogRows = inputRows(cfg.input, LAYOUT);
+  const analogLines = analogRows.map(inputLine);
   const help = () =>
+    (analogLines.length ? `${analogLines.join(", ")}, ` : "") +
     (gameKeys.length ? `${gameKeys.join(", ")}, ` : "") +
     (!can
       ? "F8 scale (this gp_web.wasm has no gp_state; rebuild it for saves and rewind)"
@@ -3191,6 +3237,7 @@ function shell(p, cfg, canvas, profileNow, host) {
   t.keys = () => {
     const names = LAYOUT.names ?? NES;
     const play = LAYOUT.keys.map((ks, bit) => row(buttonName(names[bit] ?? `button ${bit + 1}`), ks.join(", "))).filter((r) => r.keys);
+    for (const r of analogRows) if (r.keys.length) play.push(row(`${buttonName(r.control)}: ${r.does}`, r.keys.join(", ")));
     if (p.hasSettings()) play.push(row("Settings", "Escape"));
     const saves = [];
     if (can && !settings.console_only) {
@@ -3212,7 +3259,7 @@ function shell(p, cfg, canvas, profileNow, host) {
       { name: "Time", rows: [row("Pause", "F2"), row("One frame", "F3"), row("Slow motion", "F4")] },
     ];
   };
-  if (pageKeys) parent.postMessage({ gp: "keys", layout: LAYOUT.arcade ? "arcade" : "nes" }, location.origin);
+  if (pageKeys) parent.postMessage({ gp: "keys", layout: LAYOUT.arcade ? "arcade" : "nes", ...(analogLines.length ? { input: analogLines } : {}) }, location.origin);
   // Picture and sound options, kept per game.
   const wides = ["off", "16:10", "16:9"];
   const channels = ["pulse1", "pulse2", "triangle", "noise", "dmc"];
@@ -3401,7 +3448,9 @@ function shell(p, cfg, canvas, profileNow, host) {
       ["quick-save", BINDINGS.find((b) => b.action === "quick-save")?.standard ?? []],
       ["quick-load", BINDINGS.find((b) => b.action === "quick-load")?.standard ?? []],
     ];
-    const rw = BINDINGS.filter((b) => b.action === "rewind").flatMap((b) => b.standard);
+    // A trigger the game reads is the game's: Backspace rewinds.
+    const theirs = new Set([cfg.input?.axes?.left_trigger !== undefined && 6, cfg.input?.axes?.right_trigger !== undefined && 7]);
+    const rw = BINDINGS.filter((b) => b.action === "rewind").flatMap((b) => b.standard).filter((i) => !theirs.has(i));
     for (const g of navigator.getGamepads?.() ?? []) {
       if (!g || !g.connected) continue;
       if (rw.some((i) => g.buttons[i]?.pressed)) rewind = true;
@@ -3725,8 +3774,8 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
     const from = start;
     reset(still);
     const sends = firstSends((i) => {
-      const [b, r] = steps[i] ?? [0, 0];
-      still.p.step(b, r);
+      const [b, r, n] = steps[i] ?? [0, 0];
+      still.p.step(b, r, n);
       return still.p.soundRequests();
     });
     start = null;
@@ -3753,8 +3802,8 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
     heard ??= heardTo(m, to);
     if (heard) sound?.wake();
     while (m.at < to) {
-      const [b, r] = steps[m.at];
-      m.p.step(b, r);
+      const [b, r, n] = steps[m.at];
+      m.p.step(b, r, n);
       m.at += 1;
       if (m !== watched) continue;
       sound?.frame(heard);

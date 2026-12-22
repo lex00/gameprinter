@@ -3033,6 +3033,116 @@ async function themeSoundTakes(S) {
   check(S.errors.length === 0, `no page errors (${S.errors.join("; ")})`);
 }
 
+// ---- A stick and a pointer (GitHub issues 322, 330 and 331) ----
+
+// The scratch game aim (scripts/web/aim.sh writes it: --aim DIR, default
+// DIST.aim), with its own module in the place of the page's: a ball the
+// left stick rolls and a press sends to its spot. The pad is one this
+// check makes up, and the mouse is the browser's own.
+const aimDir = resolve(opt("aim") ?? `${dist}.aim`);
+const aimHere = existsSync(join(aimDir, "bundle.json")) && existsSync(join(aimDir, "gp_web.wasm"));
+async function pointerSection(S) {
+  const { p, check } = S;
+  await S.context.route(
+    (u) => u.origin === S.origin && u.pathname.startsWith("/game/") && existsSync(join(aimDir, decodeURIComponent(u.pathname.slice("/game/".length)))),
+    (route) => {
+      const path = new URL(route.request().url()).pathname;
+      const f = join(aimDir, decodeURIComponent(path.slice("/game/".length)));
+      if (!f.startsWith(aimDir) || statSync(f).isDirectory()) return route.fulfill({ status: 404, body: "" });
+      const headers = Object.fromEntries(headersFor(path));
+      headers["content-type"] = types[extname(f)] ?? "application/octet-stream";
+      return route.fulfill({ status: 200, headers, body: readFileSync(f) });
+    },
+  );
+  await S.context.addInitScript(() => {
+    window.__stick = null;
+    navigator.getGamepads = () =>
+      window.__stick
+        ? [{ index: 0, connected: true, buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })), axes: [...window.__stick, 0, 0] }]
+        : [];
+  });
+  const played = () => S.gp(() => window.__gp.playedText().trim().split("\n").slice(1));
+  const pressedAt = (lines) => [...new Set(lines.flatMap((l) => l.match(/p:\S+!/g) ?? []))];
+  const spots = [];
+  for (const scale of ["1", "2", "fit"]) {
+    await p.goto(`${S.origin}/game/index.html?files=here&scale=${scale}`);
+    check(await S.waitFrames(10), `at scale ${scale} the game plays`);
+    const box = await p.locator("canvas#game").boundingBox();
+    await p.mouse.click(box.x + box.width * 0.75, box.y + box.height * 0.25, { delay: 60 });
+    await p.waitForTimeout(200);
+    const at = pressedAt(await played());
+    spots.push(at.join(" "));
+    check(at.length === 1, `at scale ${scale} (${Math.round(box.width)} by ${Math.round(box.height)}) the press is one place of the game (${at.join(" ")})`);
+  }
+  // Full screen, asked for as the page around asks, just after a click.
+  await S.gp(() => postMessage({ gp: "fullscreen" }, location.origin));
+  await p.waitForFunction(() => document.fullscreenElement !== null, null, { timeout: 3000 }).catch(() => {});
+  if (await p.evaluate(() => document.fullscreenElement !== null)) {
+    await p.waitForTimeout(200);
+    const from = (await played()).length;
+    const box = await p.locator("canvas#game").boundingBox();
+    await p.mouse.click(box.x + box.width * 0.75, box.y + box.height * 0.25, { delay: 60 });
+    await p.waitForTimeout(200);
+    const at = pressedAt((await played()).slice(from));
+    spots.push(at.join(" "));
+    check(at.length === 1, `in full screen (${Math.round(box.width)} by ${Math.round(box.height)}) the press is one place of the game (${at.join(" ")})`);
+    await p.evaluate(() => document.exitFullscreen());
+  } else S.lines.push("note  pointer: the browser didn't enter full screen, so no spot is pressed there");
+  check(new Set(spots).size === 1 && spots[0] === "p:192,60!", `the same spot is the same game place at each size (${spots.join(", ")})`);
+  const hint = await S.gp(() => window.__gp.keyHint());
+  check(/left stick or the arrows: rolls the ball/.test(hint) && /a press on the picture: sends the ball there \(with a pad: roll it with the left stick\)/.test(hint), `the key hint names the stick and the pointer in the game's own words ("${hint}")`);
+  // A finger on the picture, then lifted: a pointer while it is down.
+  await p.mouse.move(0, 0);
+  await p.goto(`${S.origin}/game/index.html?files=here&scale=1`);
+  await S.waitFrames(10);
+  const fingered = await S.gp(async () => {
+    const from = window.__gp.playedText().trim().split("\n").length;
+    const c = document.getElementById("game");
+    const r = c.getBoundingClientRect();
+    const send = (type) => c.dispatchEvent(new PointerEvent(type, { pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true, cancelable: true, clientX: r.left + r.width / 4, clientY: r.top + r.height / 2 }));
+    const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+    send("pointermove");
+    await wait(80);
+    send("pointerdown");
+    await wait(80);
+    send("pointerup");
+    await wait(120);
+    return window.__gp.playedText().trim().split("\n").slice(from);
+  });
+  const down = fingered.filter((l) => l.includes("p:"));
+  check(down.length > 1 && down.every((l) => l.endsWith("p:64,120!")) && !fingered.at(-1).includes("p:"), `a finger is the pointer while it is on the picture and none after (${down.length} frames, ${down[0]})`);
+  // The stick held half way, then let go.
+  await S.gp(() => (window.__stick = [0, 0]));
+  await p.waitForTimeout(100);
+  await S.gp(() => (window.__stick = [-0.58, 0]));
+  await p.waitForTimeout(300);
+  await S.gp(() => (window.__stick = [0, 0]));
+  await p.waitForTimeout(100);
+  const text = await S.gp(() => window.__gp.playedText());
+  check(/ a:-64,0,0,0,0,0/.test(text), "a stick held half way is half of the axis, a whole number");
+  const n = text.trim().split("\n").length - 1;
+  const live = await S.gp(() => window.__gp.hashes);
+  S.runs.set("aim", text);
+  await p.goto(`${S.origin}/game/index.html?files=here&run=aim`);
+  check(await S.waitFrames(n + 1, 40000), `what was played plays again from its frames file (${n} frames)`);
+  const again = await S.gp(() => window.__gp.hashes);
+  const differs = Array.from({ length: n + 1 }, (_, i) => i).find((i) => again[i] !== live[i]);
+  check(differs === undefined, `to the same state on every frame (${differs === undefined ? "all" : `frame ${differs} differs`})`);
+  // Its baseline, played by gp into runs/ (aim.sh).
+  await p.goto(`${S.origin}/game/index.html?files=here&test`);
+  await p.waitForFunction(() => window.__gp?.results || window.__gp?.error, null, { timeout: 40000 }).catch(() => {});
+  const ran = await S.gp(() => window.__gp.results ?? []);
+  check(ran.length === 1 && ran[0].agrees, `the scripted run of a stick and a press gives gp's state on every frame here (${JSON.stringify(ran.map((r) => [r.name, r.frames, r.agrees]))})`);
+  // The page around the frame puts the same words in How to play.
+  await p.goto(`${S.origin}/${entry}`);
+  await p.waitForFunction(() => window.__page !== undefined, null, { timeout: 60000 }).catch(() => {});
+  await p.evaluate(() => (document.getElementById("game").src = "game/index.html?files=here&keys=page"));
+  await p.waitForFunction(() => document.querySelector("#howto p[data-input]"), null, { timeout: 20000 }).catch(() => {});
+  const howto = await p.evaluate(() => [...document.querySelectorAll("#howto p[data-input]")].map((e) => e.textContent));
+  check(howto.length === 3 && howto[0] === "Left stick or the arrows: rolls the ball.", `How to play says them too (${howto.join(" ")})`);
+  check(S.errors.length === 0, `no page errors (${S.errors.join("; ")})`);
+}
+
 // ---- A game with its own pictures, by its name: no ROM (docs/web.md, "A game with its own pictures") ----
 
 // A made-up game that plays from its own files (scripts/web/test-registry.sh
@@ -3807,6 +3917,8 @@ if (mosshopRegionHere) add("theme-in-region", 10, themeInRegion);
 else skips.push(`skip  theme-in-region: no Moss Hop build with the made-up theme instart at ${mosshopDir} (scripts/web/mosshop-hud.sh DIR makes one; give it with --mosshop DIR)`);
 if (takesHere) add("theme-sound-takes", 10, themeSoundTakes);
 else skips.push(`skip  theme-sound-takes: no Moss Hop build with the made-up sound role at ${takesDir} (scripts/web/mosshop-takes.sh DIR makes one; give it with --mosshop-takes DIR)`);
+if (aimHere) add("pointer", 15, pointerSection);
+else skips.push(`skip  pointer: no build of the scratch game aim at ${aimDir} (scripts/web/aim.sh DIR makes one; give it with --aim DIR)`);
 if (arcadeThemeHere) add("arcade-theme", 20, arcadeTheme, { arcade: true });
 else if (!arcadeThemeFacts) skips.push(`skip  arcade-theme: no game of the games checkout (${gamesDir}) has a page-check.toml [arcade.theme]`);
 else skips.push(`skip  arcade-theme: no ${ARCADE_TITLE} build with the made-up theme at ${arcadeThemeDir} (${join(arcadeGame.dir, arcadeThemeFacts.script ?? "its page-check.toml's [arcade.theme] script")} DIR makes one from $GP_ROM_DIR/arcade/${ARCADE_SET}.zip; give it with --arcade-theme DIR)`);
