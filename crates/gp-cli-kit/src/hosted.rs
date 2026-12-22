@@ -338,7 +338,13 @@ struct ModuleStepper {
 }
 
 impl Stepper for ModuleStepper {
-    fn step(&mut self, spec: &Spec, w: &mut World, buttons: u8) -> Vec<gp_sim::Event> {
+    fn step(
+        &mut self,
+        spec: &Spec,
+        w: &mut World,
+        buttons: u8,
+        analog: gp_sim::Analog,
+    ) -> Vec<gp_sim::Event> {
         let state = w.canonical();
         if state != self.last {
             self.rt
@@ -347,9 +353,8 @@ impl Stepper for ModuleStepper {
         }
         let input = InputFrame {
             buttons: u32::from(buttons),
-            axes: Vec::new(),
             reset: false,
-            pointer: None,
+            ..gp_interp::runtime::frame_of(&analog)
         };
         let events = self
             .rt

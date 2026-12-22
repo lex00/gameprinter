@@ -49,9 +49,6 @@ pub const ENTRIES: &[Entry] = &[
 /// game with its own hook code and no ROM, for the tests and `just check`.
 pub const SCRATCH: &str = "crates/gp-exts/scratch/own_rule";
 
-/// The scratch game played with a stick and a pointer (docs/controls.md).
-pub const SCRATCH_AIM: &str = "crates/gp-exts/scratch/aim";
-
 /// A model's hooks and the label recordings store for them.
 pub struct Hooks {
     pub exts: Exts,

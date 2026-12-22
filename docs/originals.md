@@ -154,6 +154,8 @@ equals = "badged_in"
 
 Recording all of a template's levels, with the reachability search beside it, takes 0.4 to 3 seconds in a release build; the nine runs searched between 616 and 946 places each. They hold the jump button a lot, as the search does, so they show that each level can be finished, not how a person plays it.
 
+A game its buttons don't move, but a stick or a pointer does ([controls](controls.md)), is searched by those (`gp_interp::roam`): each stick the model declares held eight ways, half and all the way, with and without each trigger, and a press at spots around the player, breadth first over the places it comes to. `gp interp reach` says the goal was reached by the axes and the pointer, and `--record` keeps the run. Such a baseline's format is 0.2.0, with spans as `left_x=64@10-69` and `press=300,60@120-124`.
+
 A baseline can be written by hand too: `recorded = "hand"`, the holds, and `digest = ""`. `gp interp baselines --write` fills in the digest and the end state. The same flag records new runs' results after a change meant to change play; for a change that moves the goal or a gap, `gp interp reach --record` finds new runs.
 
 The digest covers the canonical state, so a canonical-state version bump (core 0.4.0 took it from 4 to 5; it is 18 now) changes every baseline's digest without changing a run. Re-record with `gp interp baselines --write` for all three originals and read `git diff templates/*/baselines`: only the `digest` lines should move. That was done on 2026-10-30 for the bumps since core 0.4.0, which had never been re-recorded: frames and end states were unchanged. `just originals` stops at the first original that fails, so the other two can fail unseen.
@@ -208,6 +210,8 @@ just scratch    # in just check
 ```
 
 It builds the game's assets, checks its model, and replays `baselines/main.toml` twice: `gp interp baselines DIR --native` with the hooks gp links, and `gp interp baselines DIR` through the module `gp game build` makes. One digest holds both, so the module's run is the native run. `--native` works only for a model gp links hooks for, which is gp's own test models.
+
+`crates/gp-exts/scratch/aim`, beside it, is played with a stick and a pointer and has no button: a ball that rolls as the left stick says and goes to the spot pressed. `just scratch` holds it the same way.
 
 ### Its pictures
 

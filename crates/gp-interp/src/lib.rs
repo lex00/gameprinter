@@ -66,6 +66,7 @@ pub mod moments;
 pub mod reach;
 pub mod reads;
 pub mod recording;
+pub mod roam;
 pub mod runtime;
 pub mod scenario;
 pub mod screen;

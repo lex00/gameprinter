@@ -55,7 +55,7 @@ says = "The corpus plan: curves leave the package and are derived (format 1.0.0)
 | `clip` | Each clip: `id`; `name`, `source` and `why` (metadata); `start`, a `.presses` file of the presses from power-on, whose frames are where the clip starts; `presses`, a `.presses` file or spans inline; `frames` |
 | `changelog` | One entry a version: `version`, `date`, `says`, and the IDs `added`, `removed` and `changed` |
 
-A `.presses` file is `gp-presses 0`, `frames N` and a span a line (`right@18-351`).
+A `.presses` file is `gp-presses 0`, `frames N` and a span a line (`right@18-351`), or `gp-presses 1` with an axis or the pointer in it ([clips](clips.md#presses-files)).
 
 An arcade clip's presses carry an `arcade SET COLUMNS` line, which names the romset the clip plays. A corpus can hold clips on more than one of the game's sets. A clip whose set is another `[[rom.entry]]` of the game's `package.toml` (matched by its `id` or its MAME `system`, whatever its `role`) is made and scored on that set's ROM, found by its hash in the ROM folder. It plays with that set's assets, lifted by the game's asset map into `$GP_HOME/work/assets/SOURCE@SET` and lifted again when the map changes. Every other clip plays the scored set, and `[target] rom` stays the scored set's hash. A clip on a set the package doesn't name is an error, and so is a clip whose set's ROM isn't in the ROM folder; the error names the set. `gp corpus score`, `gp clip score`, `gp picture` and `gp clip check` score each clip on its own set, and `gp clip presses` replays a new clip on its own set. The set isn't in the recipe hash: it is the presses' own line, which the start's hash already holds.
 
@@ -163,7 +163,7 @@ A clip proves the model matches the original for its presses; it says nothing ab
 | under the floor | How many presses break any rule of the floor, of all the clip's presses |
 | verdict | `a person could`, or `a person could not` with the first press under the floor: its frame, its control and why |
 
-A control is one button or one direction: up, down, left and right are each their own, so a lever pushed up and at once down is no gap. The last line counts the clips a person could play, and how many of each `source`. `gp corpus show` prints the same count with the clips a person could not play, and the scoreboard (`gp loop health`, the loop's page) has it as a line, A PERSON COULD PLAY: N of M of the game's tests. Nothing is changed: it measures and labels.
+A control is one button or one direction: up, down, left and right are each their own, so a lever pushed up and at once down is no gap. A stick past half its way is a press of that way, a trigger in past half a press of it, and the pointer pressed a press; how finely a stick is held and how far the pointer goes between two presses are held to nothing, since the floor has no number for them. The last line counts the clips a person could play, and how many of each `source`. `gp corpus show` prints the same count with the clips a person could not play, and the scoreboard (`gp loop health`, the loop's page) has it as a line, A PERSON COULD PLAY: N of M of the game's tests. Nothing is changed: it measures and labels.
 
 The floor is one table in `crates/gp-cli/src/feasible.rs` (`FLOOR`):
 

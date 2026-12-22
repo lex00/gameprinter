@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Subcommand;
-use gp_evidence::Paths;
+use gp_evidence::{InputFrame, Paths};
 use gp_interp::baseline::{self, Expect, ModelBaseline};
 use gp_interp::stage::{self, Measures};
 use gp_model::Model;
@@ -95,7 +95,41 @@ pub fn reach_cmd(
             .iter()
             .position(|l| &l.name == name)
             .with_context(|| format!("the model has no level `{name}`"))?;
-        let r = gp_interp::reach::reach(&spec, i, &src).map_err(|e| anyhow!("{e}"))?;
+        let r = gp_interp::reach::reach(&spec, i, &src);
+        // A game moved by a stick or a pointer, whose buttons don't get
+        // there: searched by what it reads.
+        let by_buttons = r.as_ref().is_ok_and(|r| r.goal_path.is_some());
+        if spec.analog.is_some() && !by_buttons {
+            let run = gp_interp::roam::roam(&spec, i, &src).map_err(|e| anyhow!("{e}"))?;
+            ok &= run.is_some();
+            let mut entry =
+                json!({"level": name, "reachable": run.is_some(), "by": "axes and pointer"});
+            match &run {
+                None => text.push_str(&format!(
+                    "{name}: goal NOT reached by the axes and the pointer the model reads, in {} places at most\n",
+                    gp_interp::roam::LIMIT
+                )),
+                Some(run) => {
+                    text.push_str(&format!(
+                        "{name}: goal reached by the axes and the pointer the model reads, in {} frames ({} places, {} moves searched)\n",
+                        run.input.len(),
+                        run.searched,
+                        run.moves
+                    ));
+                    entry["frames"] = json!(run.input.len());
+                    entry["searched"] = json!(run.searched);
+                    if record {
+                        let input: Vec<InputFrame> = run.input.iter().map(analog_frame).collect();
+                        let path = write_recorded(model, &m, name, input, &src, module)?;
+                        text.push_str(&format!("  recorded it -> {}\n", path.display()));
+                        entry["recorded"] = json!(path);
+                    }
+                }
+            }
+            out.push(entry);
+            continue;
+        }
+        let r = r.map_err(|e| anyhow!("{e}"))?;
         let env = match gp_interp::reach::envelope(&spec, i, &src) {
             Ok(e) => Some(e),
             Err(e) if variant_failure(&e) => bail!("{e}"),
@@ -146,7 +180,14 @@ pub fn reach_cmd(
                     entry["recorded"] = Value::Null;
                 }
                 Some(p) => {
-                    let path = write_recorded(model, &m, name, &p, &src, module)?;
+                    let path = write_recorded(
+                        model,
+                        &m,
+                        name,
+                        p.buttons.iter().map(|b| button_frame(*b)).collect(),
+                        &src,
+                        module,
+                    )?;
                     text.push_str(&format!(
                         "  recorded a run of {} frames through {} places ({} searched) -> {}\n",
                         p.buttons.len(),
@@ -167,20 +208,38 @@ pub fn reach_cmd(
     })
 }
 
+/// A frame of a run a search found: these buttons, everything else at rest.
+fn button_frame(buttons: u8) -> InputFrame {
+    InputFrame {
+        polled: true,
+        pads: [buttons, 0, 0, 0],
+        ..InputFrame::default()
+    }
+}
+
+/// A frame of these axes and this pointer, with no button.
+fn analog_frame(a: &gp_sim::Analog) -> InputFrame {
+    InputFrame {
+        analog: gp_evidence::analog::Analog::of(&gp_interp::runtime::frame_of(a)),
+        ..button_frame(0)
+    }
+}
+
 fn write_recorded(
     model: &Path,
     m: &Model,
     level: &str,
-    p: &gp_interp::reach::Playthrough,
+    mut played: Vec<InputFrame>,
     src: &Source,
     module: Option<&Path>,
 ) -> Result<PathBuf> {
-    let frames = p.buttons.len() + TAIL;
-    let mut buttons = p.buttons.clone();
-    buttons.resize(frames, 0);
-    let holds = baseline::holds_from_buttons(&buttons);
+    let frames = played.len() + TAIL;
+    played.resize(frames, button_frame(0));
+    let buttons: Vec<u8> = played.iter().map(|f| f.pads[0]).collect();
+    let mut holds = baseline::holds_from_buttons(&buttons);
+    holds.extend(gp_evidence::analog::spans_of(&played));
     let mut b = ModelBaseline {
-        format: baseline::FORMAT.into(),
+        format: baseline::format_of(&holds).into(),
         model: m.model.name.clone(),
         level: level.to_owned(),
         description: Some(format!(

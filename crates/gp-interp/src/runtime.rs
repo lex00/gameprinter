@@ -79,6 +79,24 @@ impl std::fmt::Debug for Interp {
     }
 }
 
+/// The simulation's axes and pointer as a protocol frame with no button:
+/// the inverse of [`analog_of`].
+pub fn frame_of(a: &gp_sim::Analog) -> InputFrame {
+    InputFrame {
+        axes: if a.axes == [0; 6] {
+            Vec::new()
+        } else {
+            a.axes.iter().map(|&v| v.into()).collect()
+        },
+        pointer: a.pointer.map(|p| gp_runtime::Pointer {
+            x: p.x,
+            y: p.y,
+            down: p.down,
+        }),
+        ..InputFrame::default()
+    }
+}
+
 /// A protocol frame's axes and pointer as the simulation takes them.
 pub fn analog_of(input: &InputFrame) -> Result<gp_sim::Analog, String> {
     Ok(gp_sim::Analog {

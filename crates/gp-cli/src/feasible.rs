@@ -17,6 +17,13 @@
 //! held into the clip's first frame or out past its last is cut by the
 //! clip's edge: its length isn't known, so it is not held to the floor's
 //! press length, though its gaps and its count are.
+//!
+//! A stick pushed past half its way is a press of that way ("left stick
+//! right"), as it is a direction to a game of buttons
+//! (`gp_controls::STICK_ON`), a trigger in past half is a press of it, and
+//! so is a pointer pressed (docs/controls.md). How near a stick is to a
+//! value, and how far a pointer goes between two presses, are held to
+//! nothing: the floor has no number for them.
 
 use std::path::Path;
 
@@ -106,8 +113,50 @@ fn lasts(frames: u64, floor_ms: u64, fps_milli: u64) -> bool {
     frames * 1_000_000 >= floor_ms * fps_milli
 }
 
-/// The log's controls: a name and where its bit is (port, bit).
-fn controls(log: &InputLog) -> Vec<(String, usize, u8)> {
+/// What a control is on a frame.
+#[derive(Debug, Clone, Copy)]
+enum Where {
+    /// A bit of a controller's buttons.
+    Button(usize, u8),
+    /// An axis at least half its way, this way (1 or -1).
+    Axis(usize, i16),
+    /// The pointer pressed.
+    Pointer,
+}
+
+impl Where {
+    fn held(self, f: &gp_evidence::InputFrame) -> bool {
+        match self {
+            Self::Button(port, bit) => f.pads[port] & bit != 0,
+            Self::Axis(k, way) => i16::from(f.analog.axes[k]) * way > 63,
+            Self::Pointer => f.analog.pointer.is_some_and(|p| p.down),
+        }
+    }
+}
+
+/// The log's controls: a name and where it is, its buttons and then the
+/// sticks, the triggers and the pointer.
+fn controls(log: &InputLog) -> Vec<(String, Where)> {
+    let mut out: Vec<(String, Where)> = buttons(log)
+        .into_iter()
+        .map(|(name, port, bit)| (name, Where::Button(port, bit)))
+        .collect();
+    for (k, name) in gp_runtime::AXES.iter().enumerate() {
+        if k >= gp_runtime::FIRST_TRIGGER {
+            out.push((name.replace('_', " "), Where::Axis(k, 1)));
+            continue;
+        }
+        let stick = name[..name.len() - 2].to_owned() + " stick";
+        let ways = [["right", "left"], ["down", "up"]][k % 2];
+        out.push((format!("{stick} {}", ways[0]), Where::Axis(k, 1)));
+        out.push((format!("{stick} {}", ways[1]), Where::Axis(k, -1)));
+    }
+    out.push(("the pointer".into(), Where::Pointer));
+    out
+}
+
+/// The log's buttons: a name and where its bit is (port, bit).
+fn buttons(log: &InputLog) -> Vec<(String, usize, u8)> {
     match &log.arcade {
         Some(a) => a
             .columns
@@ -146,16 +195,16 @@ fn presses(log: &InputLog, frames: &[gp_evidence::InputFrame]) -> Vec<Vec<Press>
     let n = frames.len();
     controls(log)
         .into_iter()
-        .map(|(name, port, bit)| {
+        .map(|(name, at)| {
             let mut out = Vec::new();
             let mut i = 0;
             while i < n {
-                if frames[i].pads[port] & bit == 0 {
+                if !at.held(&frames[i]) {
                     i += 1;
                     continue;
                 }
                 let mut j = i;
-                while j + 1 < n && frames[j + 1].pads[port] & bit != 0 {
+                while j + 1 < n && at.held(&frames[j + 1]) {
                     j += 1;
                 }
                 out.push(Press {
@@ -530,6 +579,33 @@ mod tests {
         let log = arcade(&["tap@10-14", "tap@16-21"], 100);
         let m = measure(&log, &log.frames, 30_000, &FLOOR);
         assert!(m.first.unwrap().why.contains("let go 1 frame (33 ms)"));
+    }
+
+    /// A stick past half its way, a trigger in past half and a press of
+    /// the pointer are held to the floor as a button is (GitHub issue 331).
+    #[test]
+    fn a_stick_a_trigger_and_a_pointer_are_presses_too() {
+        let of = |spans: &[&str]| {
+            let log = gp_evidence::input_log::generate(200, spans).unwrap();
+            measure(&log, &log.frames, 60_000, &FLOOR)
+        };
+        let m = of(&[
+            "left_x=100@10-40",
+            "left_y=-30@10-40",
+            "right_trigger=127@20-30",
+            "point=20,20@50-60",
+            "press=40,40@61-66",
+        ]);
+        assert_eq!(m.presses, 3, "a stick short of half is no press");
+        assert!(m.could(), "{:?}", m.first);
+        let m = of(&["left_x=-127@10-10"]);
+        let f = m.first.unwrap();
+        assert_eq!(f.control, "left stick left");
+        assert!(f.why.contains("held 1 frame"), "{}", f.why);
+        let m = of(&["press=40,40@10-14", "press=90,40@16-20"]);
+        let f = m.first.unwrap();
+        assert_eq!((f.frame, f.control.as_str()), (16, "the pointer"));
+        assert!(f.why.contains("let go 1 frame"), "{}", f.why);
     }
 
     #[test]

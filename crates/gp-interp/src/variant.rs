@@ -13,7 +13,7 @@ use std::cell::RefCell;
 
 use gp_model::Model;
 use gp_sim::spec::{Spec, State, System, Tile};
-use gp_sim::{Event, Exts, Fx, World, step_with_ext};
+use gp_sim::{Analog, Event, Exts, Fx, World};
 
 /// How a search changes the model it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,7 +205,8 @@ pub fn flat_floor(s: &mut Spec, level: usize) -> Result<(), String> {
 /// Steps a world the search holds: the model's hooks run on it through the
 /// game's module, or natively when there are none.
 pub trait Stepper {
-    fn step(&mut self, spec: &Spec, w: &mut World, buttons: u8) -> Vec<Event>;
+    /// One frame with controller 1's buttons and the axes and the pointer.
+    fn step(&mut self, spec: &Spec, w: &mut World, buttons: u8, analog: Analog) -> Vec<Event>;
 }
 
 /// A spec variant and what steps worlds of it.
@@ -224,7 +225,15 @@ impl<'a> Variant<'a> {
 
     /// One frame of `w` with these buttons, and its events.
     pub fn step(&self, w: &mut World, buttons: u8) -> Vec<Event> {
-        self.stepper.borrow_mut().step(&self.spec, w, buttons)
+        self.step_input(w, buttons, Analog::default())
+    }
+
+    /// [`Variant::step`] with the axes and the pointer too, for a model
+    /// that declares them.
+    pub fn step_input(&self, w: &mut World, buttons: u8, analog: Analog) -> Vec<Event> {
+        self.stepper
+            .borrow_mut()
+            .step(&self.spec, w, buttons, analog)
     }
 }
 
@@ -246,8 +255,8 @@ pub struct NativeSim<'a>(pub &'a Exts);
 struct NativeStepper<'a>(&'a Exts);
 
 impl Stepper for NativeStepper<'_> {
-    fn step(&mut self, spec: &Spec, w: &mut World, buttons: u8) -> Vec<Event> {
-        step_with_ext(spec, w, buttons, self.0)
+    fn step(&mut self, spec: &Spec, w: &mut World, buttons: u8, analog: Analog) -> Vec<Event> {
+        gp_sim::step_input(spec, w, [buttons, 0], analog, self.0, &mut None)
     }
 }
 
