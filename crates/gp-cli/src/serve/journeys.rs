@@ -20,7 +20,7 @@
 //! | `POST /api/journeys/start` | `{journey: "theme", game, game_kind?, title, style}`, `{journey: "new", template, name}` or `{journey: "new", empty: true, name}`: makes the copy (`gp theme look new` under `$GP_HOME/work/themes/`, `template_fork` under `$GP_HOME/work/mcp/`, or for a game from nothing `gp game new NAME --empty` there) and its journey record |
 //! | `GET /api/journeys/{kind}/{name}` | A copy: its `next` answer (steps, whose turn, facts), its buttons' last runs, and its files; opening it makes it the copy opened last |
 //! | `POST /api/journeys/{kind}/{name}/set` | `{style?}` or `{step, done}`: the person's style words, or a step only they can finish marked done or not |
-//! | `GET`, `POST /api/journeys/{kind}/{name}/do/{which}` | A button's last run, or starts it: a theme's `look-check`, `look-play`, `shots`, `compare`; a new game's `build`, `render`, `verify`, `undo` |
+//! | `GET`, `POST /api/journeys/{kind}/{name}/do/{which}` | A button's last run, or starts it: a theme's `look-check`, `look-play`, `shots`, `compare`; a new game's `build`, `render`, `verify`, `undo`, `share`, and `keep` and `drop` (`gp game keep`, `gp game drop`: its changes as one commit, or its files put back) |
 //! | `GET /api/journeys/theme/{name}/look/{*file}` | The theme's game as SEE IT IN THE GAME serves it (`gp theme look play`, on 127.0.0.1 at a port of its own), passed through here so PLAY can hold it in a frame of this page: its headers allow only a frame of its own origin |
 //! | `GET /api/journeys/{kind}/{name}/file/{*file}` | `stage.png` (the stage by what each piece is), `shots/...` (the theme in the game), `compare/...` (the theme beside the game's own pictures, moment by moment), `play/...` (the new game built to play) |
 //! | `GET /share/{*file}` | The page and the person's own registry together (`gp game share`'s, `$GP_HOME/work/share/`), under the public page's headers: `/share/p?g=local/NAME` plays a new game they shared |
@@ -101,6 +101,7 @@ const FILES: &[&str] = &[
     "journeys/journey.js",
     "journeys/tabs.js",
     "journeys/reach.js",
+    "journeys/tune.js",
     "journeys/journeys.css",
 ];
 
@@ -407,7 +408,7 @@ fn the_copy(ctx: &Ctx, params: &Params) -> Result<j::Copy, Fail> {
 fn actions(kind: Kind) -> &'static [&'static str] {
     match kind {
         Kind::Theme => &["look-check", "look-play", "shots", "compare"],
-        Kind::New => &["build", "render", "verify", "undo", "share"],
+        Kind::New => &["build", "render", "verify", "undo", "share", "keep", "drop"],
     }
 }
 
@@ -458,9 +459,21 @@ fn detail(ctx: &Ctx, _req: &Request, params: &Params) -> Result<Response, Fail> 
                 files["stage"] = json!(format!("{base}/stage.png?t={}", mtime(&png)));
                 files["stage_current"] = json!(mtime(&png) >= j::newest(&c.dir));
             }
-            if play_dir(home, &c.name).join("index.html").is_file() {
+            let play = play_dir(home, &c.name);
+            if play.join("index.html").is_file() {
                 files["play"] = json!(format!("{base}/play/index.html?files=here"));
+                // When it was built: PLAY plays a newer build by this.
+                files["play_built_ms"] = json!(mtime(&play.join("manifest.json")));
             }
+            // When the game's files last changed: PLAY builds a change
+            // made since the build it plays.
+            files["changed_ms"] = json!(j::newest(&c.dir));
+            // What of the game isn't kept yet (`gp game changed`): PLAY
+            // says so beside the game, with KEEP and DROP.
+            files["working"] = match crate::game_keep::status(&c.dir, &ctx.paths) {
+                Ok(v) => v,
+                Err(e) => json!({"error": format!("{e:#}")}),
+            };
             files["verify"] = j::read(home, c.kind, &c.name, "verify.json");
         }
     }
@@ -688,6 +701,10 @@ fn call_of(home: &Path, c: &j::Copy, which: &str) -> Result<(&'static str, Value
             run("game share", json!({"dir": dir}), 1800),
             false,
         ),
+        // The game as a working copy (crate::game_keep): its changes kept
+        // as one commit, or its files put back, on the person's press.
+        (Kind::New, "keep") => ("gp_run", run("game keep", json!({"dir": dir}), 900), false),
+        (Kind::New, "drop") => ("gp_run", run("game drop", json!({"dir": dir}), 300), false),
         (Kind::New, "undo") => (
             "gp_run",
             run("level undo", json!({"game": c.name}), 300),
@@ -969,6 +986,31 @@ mod tests {
     /// words, then shows the game; a POST that can't reach the server isn't
     /// sent twice. The file is one /start/ serves. Skipped where there is no
     /// node.
+    /// PLAY's fast loop for a new game (mechanic/journeys/tune.test.mjs):
+    /// a change is built once, a newer build is ready, and what isn't kept
+    /// is listed. The file is one /start/ serves. Skipped where there is no
+    /// node.
+    #[test]
+    fn play_builds_a_change_once_and_lists_what_is_not_kept() {
+        assert!(FILES.contains(&"journeys/tune.js"));
+        assert!(actions(Kind::New).contains(&"keep") && actions(Kind::New).contains(&"drop"));
+        let test = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../mechanic/journeys/tune.test.mjs");
+        match std::process::Command::new("node")
+            .arg("--test")
+            .arg(&test)
+            .output()
+        {
+            Ok(o) => assert!(
+                o.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(_) => eprintln!("skipped: no node"),
+        }
+    }
+
     #[test]
     fn the_first_screen_waits_for_a_server_moving_onto_a_new_gp() {
         assert!(FILES.contains(&"journeys/reach.js"));

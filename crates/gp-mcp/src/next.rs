@@ -59,7 +59,7 @@ pub fn ways_in() -> Value {
          "then": "next with copy NAME gives its next step; registry_search and template_fork start from a template instead"},
         {"for": "Tune a number of a game or a copy: how high a jump is, how fast a body walks",
          "call": {"tool": "surface_describe", "arguments": {"copy": "NAME"}},
-         "then": "model_edit sets the number, run_preview plays it, validate says what it changed"},
+         "then": "model_edit sets the number, run_preview plays it, validate says what it changed. While the person is tuning by playing, change the copy's files only: PLAY on its page builds and plays each change. Commit nothing until they say keep: gp_run game keep (one commit), game drop (the files put back), game changed (what isn't kept)"},
         {"for": "Whether gp has a thing and how to reach it",
          "call": {"tool": "search", "arguments": {"query": "WORDS"}},
          "then": "read its passage and use the tool or command it gives"},

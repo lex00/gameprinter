@@ -1,0 +1,48 @@
+// PLAY's fast loop for a new game (tune.js), checked without a browser.
+// Run with `node --test mechanic/journeys/tune.test.mjs`; `cargo test`
+// runs it too.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { tuneStep, workingLines } from "./tune.js";
+
+test("a change made since the build is built once, and a failed build isn't tried again", () => {
+  const at = { shown: 100, tried: 0 };
+  // Nothing built yet: the first build is the person's press.
+  assert.equal(tuneStep({ changed_ms: 50 }, { state: "never" }, at), "");
+  // As built: nothing to do.
+  assert.equal(tuneStep({ changed_ms: 90, play_built_ms: 100 }, { state: "done" }, at), "");
+  // Changed since: build it, once.
+  assert.equal(tuneStep({ changed_ms: 120, play_built_ms: 100 }, { state: "done" }, at), "build");
+  at.tried = 120;
+  assert.equal(tuneStep({ changed_ms: 120, play_built_ms: 100 }, { state: "done" }, at), "");
+  // While it builds nothing else starts.
+  assert.equal(tuneStep({ changed_ms: 130, play_built_ms: 100 }, { state: "running" }, at), "");
+  // A build of this change that failed (started after it, in another tab
+  // say) isn't started again; the next change is.
+  const fresh = { shown: 100, tried: 0 };
+  assert.equal(tuneStep({ changed_ms: 120, play_built_ms: 100 }, { state: "failed", started_ms: 125 }, fresh), "");
+  assert.equal(tuneStep({ changed_ms: 140, play_built_ms: 100 }, { state: "failed", started_ms: 125 }, fresh), "build");
+});
+
+test("a build newer than the one played is ready, and the first one just plays", () => {
+  assert.equal(tuneStep({ changed_ms: 120, play_built_ms: 150 }, { state: "done" }, { shown: 100, tried: 120 }), "ready");
+  assert.equal(tuneStep({ changed_ms: 120, play_built_ms: 150 }, { state: "done" }, { shown: 150, tried: 120 }), "");
+  // No frame yet: there is nothing to be newer than.
+  assert.equal(tuneStep({ changed_ms: 120, play_built_ms: 150 }, { state: "done" }, { shown: 0, tried: 0 }), "");
+});
+
+test("what isn't kept is a line a file, with each value that moved", () => {
+  const lines = workingLines([
+    { file: "model.toml", how: "changed", values: [{ path: "entities.player.run.walk_speed", was: "1", is: "2" }], more: 0 },
+    { file: "ext/src/lib.rs", how: "changed", values: [], more: 0 },
+    { file: "notes.txt", how: "added", values: [], more: 3 },
+  ]);
+  assert.deepEqual(lines, [
+    "changed model.toml",
+    "  entities.player.run.walk_speed: 1 -> 2",
+    "changed ext/src/lib.rs",
+    "added notes.txt",
+    "  and 3 more values",
+  ]);
+  assert.deepEqual(workingLines(undefined), []);
+});

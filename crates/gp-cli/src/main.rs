@@ -72,6 +72,7 @@ mod from_trace;
 mod game;
 mod game_empty;
 mod game_hooks;
+mod game_keep;
 mod game_new;
 mod game_share;
 mod gaps;
@@ -1369,6 +1370,43 @@ enum GameCmd {
         #[arg(long)]
         hook: Option<String>,
     },
+    /// What of a game's folder differs from the game as it was last kept:
+    /// each file added, changed or removed, and for a TOML file each value
+    /// that moved, by its path. A game is tuned by changing its files and
+    /// playing them on the page, with nothing committed; this says what is
+    /// not kept yet. For a folder in a git repo "last kept" is the repo's
+    /// HEAD; for one in none (a copy under $GP_HOME/work/mcp) gp keeps a
+    /// repo of its own for it in $GP_HOME/work/kept, made the first time
+    /// this is asked. Example: gp game changed $GP_HOME/work/mcp/my_hop
+    Changed {
+        /// The game's folder, holding model.toml
+        dir: PathBuf,
+    },
+    /// Keep a game's changes: everything in its folder that differs from
+    /// the game as last kept, as one commit (of the folder's own files and
+    /// no others, in its git repo, or in the repo gp keeps for a copy).
+    /// Run it on the person's word, when they have played the change and
+    /// said keep. It then replays the game's baselines and names each that
+    /// has to be recorded again. Nothing is pushed. Example: gp game keep
+    /// $GP_HOME/work/mcp/my_hop -m "A faster walk"
+    Keep {
+        /// The game's folder, holding model.toml
+        dir: PathBuf,
+        /// The commit's subject (default: the game's name and how many
+        /// files changed). Example: -m "A faster walk"
+        #[arg(short, long)]
+        message: Option<String>,
+    },
+    /// Drop a game's changes: its folder's files put back as they were
+    /// last kept, and files it didn't have then removed. What is taken
+    /// away is first kept as a commit of its own (refs/gp/dropped/...),
+    /// which the output names, so a drop made by mistake can be had back.
+    /// Run it on the person's word. Example: gp game drop
+    /// $GP_HOME/work/mcp/my_hop
+    Drop {
+        /// The game's folder, holding model.toml
+        dir: PathBuf,
+    },
     /// Run a game's hook crate tests as `gp game build` builds it: in a
     /// copy of the kit's tree under $GP_HOME/work/module-build, in the
     /// sandbox, offline, with the package's lock, for this machine. Nothing
@@ -1971,6 +2009,15 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
             },
             &gp_evidence::Paths::from_env()?,
         ),
+        Cmd::Game {
+            cmd: GameCmd::Changed { dir },
+        } => game_keep::changed(dir, &gp_evidence::Paths::from_env()?),
+        Cmd::Game {
+            cmd: GameCmd::Keep { dir, message },
+        } => game_keep::keep(dir, message.as_deref(), &gp_evidence::Paths::from_env()?),
+        Cmd::Game {
+            cmd: GameCmd::Drop { dir },
+        } => game_keep::drop(dir, &gp_evidence::Paths::from_env()?),
         Cmd::Game {
             cmd: GameCmd::Test { dir, kit },
         } => {

@@ -63,8 +63,9 @@ pub const START: &str = agents_start!();
 /// The most words [`INSTRUCTIONS`] may have (GitHub issue 183): what gp
 /// is, the start, the tools by name and the rules. The rest is in the
 /// tools' descriptions, the prompts and the skills. 330 since issue 253
-/// added [`PICTURE_ASK`].
-pub const INSTRUCTIONS_WORDS: usize = 330;
+/// added [`PICTURE_ASK`]; 346 since issue 332 added the rule for tuning by
+/// playing (change the copy only, commit on the person's keep).
+pub const INSTRUCTIONS_WORDS: usize = 346;
 
 /// Where an ask about a picture goes (GitHub issue 253): the person asks
 /// in chat mid-session for a pose or sprite changed, and it goes on the
@@ -103,7 +104,7 @@ pub const INSTRUCTIONS: &str = concat!(
     agents_start!(),
     " ",
     picture_ask!(),
-    " Commands: gp_commands, gp_run. New original: gp_run game new with empty; registry_search, template_fork. Read a game: surface_describe. Tune a number: model_edit, contract_edit, run_preview, validate, model_refine, model_questions. See a frame: screen_show, moments, view_now. Pictures: actor_make, assets_generate, assets_place, assets_edit, assets_history, assets_export, picture_edit. Review them: actor_sheet, picture_show, pose_show, candidate_show, candidate_propose, candidate_review, picture_approve, pose_approve. Sound: sound_describe, sound_banks, sound_edit, sound_preview. Read a ROM's code: watch_start, watch_events, watch_watch, watch_hook, watch_detail, watch_explore, watch_point, scene_find, scene_check. Share: build_publish, host_your_own. Only a paid call and a publish ask first: wait with next (wait_s), then repeat with ask_id. Ask the person only what they judge by watching, with its clip. ",
+    " Commands: gp_commands, gp_run. New original: gp_run game new with empty; registry_search, template_fork. Read a game: surface_describe. Tune a number: model_edit, contract_edit, run_preview, validate, model_refine, model_questions. See a frame: screen_show, moments, view_now. Pictures: actor_make, assets_generate, assets_place, assets_edit, assets_history, assets_export, picture_edit. Review them: actor_sheet, picture_show, pose_show, candidate_show, candidate_propose, candidate_review, picture_approve, pose_approve. Sound: sound_describe, sound_banks, sound_edit, sound_preview. Read a ROM's code: watch_start, watch_events, watch_watch, watch_hook, watch_detail, watch_explore, watch_point, scene_find, scene_check. Share: build_publish, host_your_own. Only a paid call and a publish ask first: wait with next (wait_s), then repeat with ask_id. Ask the person only what they judge by watching, with its clip. While they tune by playing, change the copy only; commit on their keep: gp_run game keep. ",
     how_a_change_lands!(),
     " Prompts: port, porter; skills element-extraction, level-design, theme-generation, character-poses (gp://skills/NAME)."
 );

@@ -176,6 +176,29 @@ A rule the model's components can't say is the game's own code: a hook crate bes
 
 The crate depends on `gp-sim` (and `gp-cycles`) and nothing else, has no build script, and its `gp-sim` path serves an editor only: the build gives it gp's crates from the kit. A game with no `Cargo.lock` is built with the kit's; `gp game build DIR --update-lock` writes one to commit with a game that is published.
 
+### Tuning it by playing
+
+A game is judged by playing it. The person says what feels wrong, an agent changes the game, and the person plays again, with nothing committed, published or pushed for them to see the change.
+
+The game's folder is the working copy. An agent changes its files freely: a number or a rule with `model_edit`, a line of `ext/src/lib.rs` by hand. PLAY on the game's page (`/start/?copy=new/NAME&tab=play`) does the rest while it is open:
+
+| What | How |
+|---|---|
+| A change is built | The page asks every second and a half; when the game's files are newer than the build it plays, it builds them (`build_publish`), once a change. A game with hook code gets its module beside the build (`gp game build`, reused until the code changes) |
+| The new build is played | PLAY says "A new build is ready" with PLAY THE NEW BUILD, or loads it at once when "Play each new build at once" is ticked (kept in the browser). The game being played is not touched until then |
+| Where the person was | The new build starts at the level being played (`?level=`), from its start. A value does not change in a game under way: a run holds one set of values ([settings](settings.md)) |
+| What isn't kept | PLAY lists each file that differs from the game as it was last kept, and for a TOML file each value that moved (`entities.player.run.walk_speed: 1 -> 2`), with KEEP and DROP |
+
+| Command | What it does |
+|---|---|
+| `gp game changed DIR` | What differs from the game as last kept. Commits nothing |
+| `gp game keep DIR [-m WORDS]` | Everything that differs, as one commit, on the person's word. It then replays the game's baselines and names each that has to be recorded again (`gp interp baselines DIR --write`, then keep again) |
+| `gp game drop DIR` | The files as they were last kept. What it takes away is first kept as a commit of its own (`refs/gp/dropped/NAME/TIME`), which it names |
+
+"Last kept" is the HEAD of the git repo the folder is in, and keep commits the folder's own files and no others. A folder in no repo (a copy under `$GP_HOME/work/mcp`) has a repo gp keeps for it outside the folder, `$GP_HOME/work/kept/NAME.git`, made the first time one of the three is asked, with the folder as it then was as its first commit. Nothing is pushed anywhere.
+
+How long a change takes to reach the person's eyes is in GitHub issue 332, measured. A number or a rule of the model is built in about two seconds; a line of hook code takes its module's build, about a minute.
+
 ### The scratch game
 
 `crates/gp-exts/scratch/own_rule` is a game made by those steps, kept for the tests: one screen, a player, and a drifter that only the hook `own_rule_drift` moves. It is thrown to the right, slides to a stop, curves, bounces off a wall and counts the bounce in the counter `bounces`. gp links the same crate (`gp_exts::ENTRIES`), so one file is run both ways:

@@ -416,7 +416,10 @@ pub const TABLE: &[Row] = &[
     r("game attest", J, PUBLISH),
     r("game build", J, Write),
     r("game fetch", J, Write),
+    r("game changed", J, Read),
+    r("game drop", J, Write),
     r("game hooks", J, Write),
+    r("game keep", J, Write),
     r("game kit", J, Write),
     r("game new", J, Write),
     r("game score", J, Write),
@@ -497,6 +500,7 @@ pub const TABLE: &[Row] = &[
     // --write (and the records with --take --write); else says what
     // would change.
     r("theme build", J, Write),
+    r("theme view check", J, Read),
     // Reads what theme element check and theme pose recipe-check read
     // (the theme's art.txt, made-from.txt, pictures and element records,
     // and the poses' records in the run folder) and runs the records'

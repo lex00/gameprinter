@@ -647,6 +647,13 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
         "output": run_step(config, &mut preview, "scripts/web/build-preview.sh")?,
     }));
 
+    // A game with its own code plays through its module, beside the page
+    // (GitHub issue 332: until then a copy with a hook crate was built to
+    // play without it, and the page's own interpreter refused its model).
+    if let Some(said) = module_beside(&dir, &out)? {
+        steps.push(json!({"step": "module", "output": [said]}));
+    }
+
     let mut names = Vec::new();
     walk(&out, &out, &mut names)?;
     let mut files = BTreeMap::new();
@@ -681,6 +688,52 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
         // the public page is served (crate::page_headers).
         "serve": format!("gp host serve --port 0 --play {}", out.display()),
     })))
+}
+
+/// Whether the game in `dir` has code of its own: its package.toml names a
+/// hook crate.
+fn has_hooks(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("package.toml"))
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .is_some_and(|t| t.contains_key("hooks"))
+}
+
+/// The module of a game with hook code as `out/module.wasm`, built by this
+/// gp (`gp game build DIR`: from its kit, once for the hook code as it is,
+/// and reused after), and what was done; a game with none has none there.
+fn module_beside(dir: &Path, out: &Path) -> Result<Option<String>, String> {
+    let module = out.join("module.wasm");
+    if !has_hooks(dir) {
+        if module.exists() {
+            fs::remove_file(&module).map_err(|e| format!("{}: {e}", module.display()))?;
+        }
+        return Ok(None);
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("finding gp: {e}"))?;
+    let o = Command::new(exe)
+        .args(["--json", "game", "build"])
+        .arg(dir)
+        .env("GP_NO_HINTS", "1")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("running gp game build: {e}"))?;
+    if !o.status.success() {
+        let err = String::from_utf8_lossy(&o.stderr);
+        let last: Vec<&str> = err.lines().rev().take(12).collect();
+        return Err(format!(
+            "the game's own code didn't build (gp game build {}): {}",
+            dir.display(),
+            last.into_iter().rev().collect::<Vec<_>>().join("\n")
+        ));
+    }
+    let v: Value = serde_json::from_slice(&o.stdout)
+        .map_err(|e| format!("gp game build's answer: {e}"))?;
+    let built = v["module"]
+        .as_str()
+        .ok_or("gp game build named no module")?;
+    fs::copy(built, &module).map_err(|e| format!("copying {built}: {e}"))?;
+    Ok(Some(v["said"].as_str().unwrap_or("built").to_owned()))
 }
 
 #[cfg(test)]

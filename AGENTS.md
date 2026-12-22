@@ -29,6 +29,7 @@ Served as MCP prompts and resources (`gp://skills/NAME`), and as files in `skill
 
 - A commit lands a change, in gameprinter or in a game. For gameprinter: commit, run the tests of the code it touches, publish the build (`gp self publish`), push to `main`. GitHub's checks run after.
 - A commit's subject is 72 characters or fewer and ends with its issue number; the detail goes in the body. `.githooks/commit-msg`, `just check` and GitHub's check refuse a longer one.
+- While the person is tuning a game by playing it, change the game's own files and nothing else: its page builds and plays each change. Land nothing until they say keep (`gp game keep DIR`, one commit); `gp game drop DIR` puts the game back (docs/originals.md, "Tuning it by playing").
 - A problem with a game or theme is a row in the game's quest log; a problem with gp is a GitHub issue. No ISSUES.md.
 - Nothing made from a ROM leaves the machine.
 - Ask the person only what they judge by watching, with the clip that shows it. Tell them what a paid call cost and what a publish made public.
