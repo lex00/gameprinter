@@ -214,7 +214,7 @@ impl Files {
                     match e.as_ref().and_then(|e| e.span().map(|s| (e, s))) {
                         Some((e, s)) => {
                             let (file, line) = self.locate(s.start);
-                            format!("{file} line {line}: {}", e.message().trim())
+                            format!("{file} line {line}: {}", needs(e.message().trim()))
                         }
                         None => format!(
                             "{}: {}",
@@ -338,11 +338,31 @@ fn to_text<T: Serialize>(part: &T) -> String {
     toml::to_string(part).expect("a parsed model serializes")
 }
 
+/// A parse error's words with what the table needs, for a field left out:
+/// "missing field `hitbox`" alone sent a person who typed a new kind of
+/// body to the schema (GitHub issue 327).
+fn needs(message: &str) -> String {
+    let Some(field) = message
+        .strip_prefix("missing field `")
+        .and_then(|m| m.strip_suffix('`'))
+    else {
+        return message.to_owned();
+    };
+    let what = match field {
+        "hitbox" => {
+            "a kind of body needs a `hitbox` table (`x`, `y`, `w`, `h`, in pixels from its top left) beside its `size`"
+        }
+        "size" => "a kind of body needs `size = [W, H]` in pixels",
+        _ => "this table needs it",
+    };
+    format!("{message}: {what} (docs/model.md says what each table takes)")
+}
+
 fn at_line(name: &str, text: &str, e: &toml::de::Error) -> Error {
     let line = e.span().map_or(1, |s| {
         text[..s.start.min(text.len())].matches('\n').count() + 1
     });
-    Error::Parse(format!("{name} line {line}: {}", e.message().trim()))
+    Error::Parse(format!("{name} line {line}: {}", needs(e.message().trim())))
 }
 
 /// The file of a model laid out by the rule that holds a model path's
@@ -585,5 +605,13 @@ mod tests {
         assert_eq!(fs::read_to_string(d.path().join(MODEL_FILE)).unwrap(), one);
         assert!(is_model_file("model/scenes.toml") && is_model_file("model.toml"));
         assert!(!is_model_file("model/a/b.toml") && !is_model_file("mapping.toml"));
+    }
+
+    #[test]
+    fn a_missing_field_says_what_the_table_needs() {
+        let said = needs("missing field `hitbox`");
+        assert!(said.contains("`x`, `y`, `w`, `h`"), "{said}");
+        assert!(needs("missing field `other`").contains("docs/model.md"));
+        assert_eq!(needs("invalid type: string"), "invalid type: string");
     }
 }
