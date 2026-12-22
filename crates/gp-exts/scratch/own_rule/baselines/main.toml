@@ -1,0 +1,25 @@
+# The drifter's whole throw: its slide, its curve, its bounce off the wall
+# and its stop, with the player walking a few steps under it.
+format = "0.1.0"
+model = "own_rule"
+level = "main"
+description = "The drifter is thrown, bounces off the wall once and stops, while the player walks right"
+recorded = "hand"
+frames = 240
+holds = ["right@30-60"]
+digest = "9631523b5c843dc0436515300ee4d113f22a2634da01f82872551c1d809c297d"
+
+[[expect]]
+frame = 240
+path = "level"
+equals = "main"
+
+[[expect]]
+frame = 240
+path = "rules.game.state"
+equals = "playing"
+
+[[expect]]
+frame = 240
+path = "counters.bounces"
+equals = "1"

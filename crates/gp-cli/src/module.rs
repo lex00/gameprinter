@@ -54,7 +54,7 @@ exec "$rustc" "--remap-path-prefix=$GP_MODULE_SRC=/gp-module" "--remap-path-pref
 /// set, else the checkout this gp was built from when its crates are
 /// still there (a source build). None for an installed gp away from its
 /// source (issue 46), and always under crate::repo::hide_built.
-fn tool_src() -> Option<PathBuf> {
+pub(crate) fn tool_src() -> Option<PathBuf> {
     if crate::repo::built_hidden() {
         return None;
     }
@@ -173,9 +173,22 @@ fn slot_manifest(ext: &Path) -> Result<String> {
         .get_mut("dependencies")
         .and_then(toml::Value::as_table_mut)
     {
+        // Each gp crate comes from the kit, whatever the crate's own
+        // manifest says of where it is (a path on its author's machine, or
+        // a bare version).
         for (dep, v) in d.iter_mut() {
-            if let Some(t) = v.as_table_mut() {
-                t.insert("path".into(), format!("../{dep}").into());
+            let path = toml::Value::String(format!("../{dep}"));
+            match v.as_table_mut() {
+                Some(t) => {
+                    t.remove("version");
+                    t.remove("git");
+                    t.insert("path".into(), path);
+                }
+                None => {
+                    let mut t = toml::Table::new();
+                    t.insert("path".into(), path);
+                    *v = toml::Value::Table(t);
+                }
             }
         }
     }
@@ -728,7 +741,11 @@ pub(crate) fn built_for(home: &Path, dir: &Path) -> Result<Option<(PathBuf, Stri
                 if o.exit != 0 {
                     bail!("{}", o.text);
                 }
-                "; the package's Cargo.lock doesn't fit this gp's kit, so it was built with the kit's (gp game build --update-lock writes it)".to_owned()
+                if dir.join("Cargo.lock").is_file() {
+                    "; the package's Cargo.lock doesn't fit this gp's kit, so it was built with the kit's (gp game build --update-lock writes it)".to_owned()
+                } else {
+                    "; the package has no Cargo.lock, so it was built with the kit's (gp game build --update-lock writes one, to commit with a game that is published)".to_owned()
+                }
             }
         };
         fs::rename(&tmp, &out)?;
@@ -739,6 +756,38 @@ pub(crate) fn built_for(home: &Path, dir: &Path) -> Result<Option<(PathBuf, Stri
         .map_err(|_| anyhow!("poisoned"))?
         .insert(dir, (code, found.clone()));
     Ok(Some(found))
+}
+
+/// Where `gp game build` writes a module it was given no file for:
+/// `home/work/modules/NAME.wasm`, NAME the package folder's.
+pub(crate) fn named_out(home: &Path, dir: &Path) -> PathBuf {
+    let name = dir
+        .canonicalize()
+        .ok()
+        .and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "module".to_owned());
+    home.join("work").join("modules").join(format!("{name}.wasm"))
+}
+
+/// Why the game in `dir` has no module to build, with what gives it one:
+/// what `gp game build` says of a folder [`built_for`] answers None for.
+pub(crate) fn why_no_module(dir: &Path) -> String {
+    let has_hooks = read_table(&dir.join("package.toml"))
+        .ok()
+        .is_some_and(|m| m.get("hooks").is_some());
+    let has_crate = dir.join(crate::game_hooks::CRATE).join("Cargo.toml").is_file();
+    let d = dir.display();
+    match (has_hooks, has_crate) {
+        (false, true) => format!(
+            "{d} has a hook crate (ext/) and no [hooks] in a package.toml, which names the crate and its models, so no module is built: gp game hooks {d} writes it"
+        ),
+        (false, false) => format!(
+            "{d} has no code of its own (no hook crate), so it needs no module and plays in gp's own build: gp game hooks {d} gives it one"
+        ),
+        (true, _) => format!(
+            "{d}: its package.toml has [hooks] and the crate it names holds no code: gp game hooks {d} says what is there"
+        ),
+    }
 }
 
 /// The module [`built_for`] made for the package in `dir` as its hook code

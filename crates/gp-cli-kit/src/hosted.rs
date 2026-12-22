@@ -57,6 +57,29 @@ impl Source {
         paths: &Paths,
         module: Option<&Path>,
     ) -> Result<(Self, std::path::PathBuf)> {
+        Self::open_dir_how(dir, assets, paths, module, false)
+    }
+
+    /// [`Self::open_dir`] with no module at all: the model runs in the
+    /// built-in interpreter with the hooks gp itself links for it
+    /// (`gp_exts`, the tests' own models), though its folder is a game
+    /// package with a hook crate. For holding a module's run to the native
+    /// run of the same code (`gp interp baselines --native`).
+    pub fn open_dir_native(
+        dir: &Path,
+        assets: Option<&Path>,
+        paths: &Paths,
+    ) -> Result<(Self, std::path::PathBuf)> {
+        Self::open_dir_how(dir, assets, paths, None, true)
+    }
+
+    fn open_dir_how(
+        dir: &Path,
+        assets: Option<&Path>,
+        paths: &Paths,
+        module: Option<&Path>,
+        native: bool,
+    ) -> Result<(Self, std::path::PathBuf)> {
         let model = gp_model::parts::read(dir).with_context(|| dir.display().to_string())?;
         let assets = match assets {
             Some(a) => a.to_owned(),
@@ -77,6 +100,7 @@ impl Source {
         // module is named, so a stale module is never picked up.
         let own = match module {
             Some(_) => None,
+            None if native => None,
             None => crate::host::cli().module_built_for(&paths.home, dir)?,
         };
         let module = module.or(own.as_ref().map(|o| o.0.as_path()));

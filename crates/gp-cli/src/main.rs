@@ -70,6 +70,7 @@ mod findings_clip;
 mod from_trace;
 mod game;
 mod game_empty;
+mod game_hooks;
 mod game_new;
 mod game_share;
 mod gaps;
@@ -535,11 +536,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: registry::RegistryCmd,
     },
-    /// Search gp's docs, guides, skills, commands, quest-log rows, cached
-    /// GitHub issues and picture records (their prompts and verdicts) with
-    /// one query. Gives each hit's record id and path, not its text. The
-    /// index is derived from the files (docs/search.md): a missing or
-    /// stale one is built again first.
+    /// Whether gp has a thing and how to reach it: one query over gp's docs,
+    /// guides, skills, commands, MCP tools, quest-log rows, cached GitHub
+    /// issues and picture records (their prompts and verdicts). Gives each
+    /// hit's record id and path, the short passage that says it, and the
+    /// command or tool with when it is used. The index is derived from the
+    /// files (docs/search.md): a missing or stale one is built again first.
     ///
     /// Example: gp search pose approve --kind command
     Search(index_cmd::SearchArgs),
@@ -1099,9 +1101,16 @@ enum InterpCmd {
     Baselines {
         /// A model directory holding model.toml and baselines/.
         model: PathBuf,
-        /// The game's built module. Needed for a model with hooks.
+        /// The game's built module (default, for a game with hook code:
+        /// the one built from this gp's kit, as gp game build gives it).
         #[arg(long)]
         module: Option<PathBuf>,
+        /// Run no module: the built-in interpreter with the hooks gp
+        /// itself links for the model, which only gp's own test models
+        /// have. With the default run it holds a module to the native run
+        /// of the same code.
+        #[arg(long, conflicts_with = "module")]
+        native: bool,
         /// The model's lifted assets (default:
         /// $GP_HOME/work/assets/<model.source>).
         #[arg(long, value_name = "DIR")]
@@ -1326,7 +1335,11 @@ enum GameCmd {
     /// hook crate breaks the rules, 2 when the build fails. With no
     /// `--kit` and no `-o`, the module is built from this gp's own kit into
     /// $GP_HOME/work/modules (or reused from there), as every tool that
-    /// opens the model does, and its path printed.
+    /// opens the model does, and its path printed. A package with no
+    /// Cargo.lock is built with the kit's; `--update-lock` writes the
+    /// package's from it, to commit. With `--kit` or `--update-lock` and no
+    /// `-o`, the module is written to $GP_HOME/work/modules/NAME.wasm.
+    /// Example: gp game build $GP_HOME/work/mcp/my_hop
     Build {
         dir: PathBuf,
         /// The module kit (default: this gp's, made once with gp game kit).
@@ -1337,6 +1350,23 @@ enum GameCmd {
         /// Write the package's Cargo.lock from the kit's, first.
         #[arg(long)]
         update_lock: bool,
+    },
+    /// Give a game its own code: a hook crate in DIR/ext (one hook that
+    /// counts frames, to write the game's rule in), and the [hooks] of
+    /// DIR/package.toml that names it, so `gp game build` and `gp game
+    /// share` build its module. The crate depends on gp-sim alone, by a
+    /// path to this gp's source. Writes over nothing: on a game that has
+    /// its crate it only puts that path right and adds a missing [hooks].
+    /// Then give a kind of body the hook in model.toml (`ext = "HOOK"`).
+    /// Example: gp game hooks $GP_HOME/work/mcp/my_hop
+    Hooks {
+        /// The game's folder, holding model.toml. Example:
+        /// $GP_HOME/work/mcp/my_hop
+        dir: PathBuf,
+        /// The first hook's name: letters, digits and _ (default: the
+        /// model's name and _rule). Example: --hook my_hop_drift
+        #[arg(long)]
+        hook: Option<String>,
     },
     /// Run a game's hook crate tests as `gp game build` builds it: in a
     /// copy of the kit's tree under $GP_HOME/work/module-build, in the
@@ -1693,6 +1723,7 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
                 InterpCmd::Baselines {
                     model,
                     module,
+                    native,
                     assets,
                     write,
                 },
@@ -1701,6 +1732,7 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
             assets.as_deref(),
             *write,
             module.as_deref(),
+            *native,
             &gp_evidence::Paths::from_env()?,
         ),
         Cmd::Interp {
@@ -1912,18 +1944,32 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
                         serde_json::json!({ "module": m, "said": said }),
                         format!("{}: {said}", m.display()),
                     )),
-                    None => anyhow::bail!("{} has no hook code, so no module", dir.display()),
+                    None => anyhow::bail!("{}", module::why_no_module(dir)),
                 },
-                (_, None) => anyhow::bail!("give the module's file with -o"),
-                (kit, Some(out)) => {
+                (kit, out) => {
                     let kit = match kit {
                         Some(k) => k.clone(),
                         None => module::own_kit(&home)?,
                     };
-                    module::build(dir, &kit, out, *update_lock)
+                    // With no -o, a build that names its kit or writes the
+                    // lock leaves its module beside the others gp builds.
+                    let out = match out {
+                        Some(o) => o.clone(),
+                        None => module::named_out(&home, dir),
+                    };
+                    module::build(dir, &kit, &out, *update_lock)
                 }
             }
         }
+        Cmd::Game {
+            cmd: GameCmd::Hooks { dir, hook },
+        } => game_hooks::run(
+            &game_hooks::Given {
+                dir,
+                hook: hook.as_deref(),
+            },
+            &gp_evidence::Paths::from_env()?,
+        ),
         Cmd::Game {
             cmd: GameCmd::Test { dir, kit },
         } => {

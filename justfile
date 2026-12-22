@@ -284,6 +284,7 @@ _check-rust:
     scripts/check/step.sh interp-mosshop just --no-deps _interp-mosshop
     scripts/check/step.sh template-check {{gp}} template check templates/mosshop --rom {{quote(mosshop_rom)}}
     scripts/check/step.sh originals just --no-deps originals
+    scripts/check/step.sh scratch just --no-deps scratch
     scripts/check/step.sh test-hook scripts/test-hook.sh
     scripts/check/step.sh romguard python3 -I -B -m unittest discover -s scripts/romguard -q
     scripts/check/step.sh site-prose just --no-deps site-prose
@@ -398,6 +399,26 @@ originals: build
         {{gp}} interp baselines "templates/$t" > /dev/null
         echo "originals: $t ok"
     done
+
+# The scratch game with its own hook code (crates/gp-exts/scratch/own_rule,
+# docs/originals.md, "A game with its own code"): built from its
+# authored.toml, held to its pins, its model checked, and its baseline
+# replayed twice, by the hooks gp links (--native) and through the module
+# gp game build makes of the same crate. One digest holds both, so the
+# module's run is the native run. No ROM. The module is built once for a
+# kit and its hook code (about a minute) and reused after.
+scratch_dir := "crates/gp-exts/scratch/own_rule"
+
+scratch: build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{gp}} template build {{scratch_dir}} > /dev/null
+    {{gp}} template check {{scratch_dir}} --rom {{quote(gp_home / "work" / "images")}}/own_rule.nes > /dev/null
+    {{gp}} model check {{scratch_dir}} --assets {{quote(gp_home / "work" / "assets")}}/own_rule > /dev/null
+    {{gp}} model fmt --check {{scratch_dir}} > /dev/null
+    {{gp}} interp baselines {{scratch_dir}} --native > /dev/null
+    {{gp}} interp baselines {{scratch_dir}} > /dev/null
+    echo "scratch: own_rule ok, natively and through its module"
 
 # Writes the generated files: CLI.md from gp's commands and schema/ from
 # the Rust types that read each format (schema/README.md).

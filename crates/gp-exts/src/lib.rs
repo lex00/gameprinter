@@ -1,8 +1,13 @@
 //! The hook crates the tool's own builds run, by model. It holds only the
-//! demo hook: a game's hook crate lives with the game, and the page's build
+//! tests' own hooks: the demo hook, and the scratch game's
+//! (scratch/own_rule, a whole game package whose hook crate is also built
+//! into a module, so the same code runs both ways and the two are
+//! compared). A game's hook crate lives with the game, and the page's build
 //! is given one as a build input in phase 2.1.
 
 mod demo;
+#[path = "../scratch/own_rule/ext/src/lib.rs"]
+mod own_rule;
 #[cfg(test)]
 mod hashing;
 
@@ -20,11 +25,22 @@ pub struct Entry {
 }
 
 /// Every model with hooks.
-pub const ENTRIES: &[Entry] = &[Entry {
-    model: "hooks_demo",
-    key: "demo",
-    exts: demo::exts,
-}];
+pub const ENTRIES: &[Entry] = &[
+    Entry {
+        model: "hooks_demo",
+        key: "demo",
+        exts: demo::exts,
+    },
+    Entry {
+        model: "own_rule",
+        key: "own_rule",
+        exts: own_rule::exts,
+    },
+];
+
+/// The scratch game's folder in a checkout, from the checkout's top: a
+/// game with its own hook code and no ROM, for the tests and `just check`.
+pub const SCRATCH: &str = "crates/gp-exts/scratch/own_rule";
 
 /// A model's hooks and the label recordings store for them.
 pub struct Hooks {
@@ -84,6 +100,20 @@ mod tests {
         assert!(for_model("mosshop").is_none());
     }
 
+    /// The scratch game's model names the hook its crate has, and the
+    /// model's name is its row's.
+    #[test]
+    fn the_scratch_game_names_its_own_hook() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scratch/own_rule");
+        let model = std::fs::read_to_string(dir.join("model.toml")).unwrap();
+        assert!(model.contains("name = \"own_rule\""));
+        let h = for_model("own_rule").unwrap();
+        for hook in h.exts.keys() {
+            assert!(model.contains(&format!("ext = \"{hook}\"")), "{hook}");
+        }
+        assert!(h.label.starts_with("gp-exts own_rule "), "{}", h.label);
+    }
+
     /// Every row names a crate build.rs hashed, and every hook crate under
     /// templates/ has a row.
     #[test]
@@ -108,7 +138,10 @@ mod tests {
                 .map(|v| v.trim_matches('"').to_owned())
                 .unwrap()
         };
-        for e in ENTRIES.iter().filter(|e| e.key != "demo") {
+        for e in ENTRIES
+            .iter()
+            .filter(|e| e.key != "demo" && e.key != "own_rule")
+        {
             let own = name_of(&templates.join(e.key));
             let derived = std::fs::read_dir(&templates).unwrap().flatten().any(|d| {
                 let manifest =

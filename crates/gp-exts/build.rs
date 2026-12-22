@@ -35,6 +35,14 @@ fn main() {
         env!("CARGO_PKG_VERSION"),
         hook_hash(&here, std::slice::from_ref(&demo))
     ));
+    // The scratch game's hook crate, a game package in this crate.
+    let scratch = here.join("scratch/own_rule/ext");
+    println!("cargo:rerun-if-changed=scratch/own_rule/ext/src/lib.rs");
+    rows.push(format!(
+        "(\"own_rule\", \"gp-exts own_rule\", {:?}, {:?})",
+        env!("CARGO_PKG_VERSION"),
+        hook_hash(&scratch, &[scratch.join("src/lib.rs")])
+    ));
     println!("cargo:rerun-if-env-changed=GP_HOOK_MODELS");
     if std::env::var_os("GP_HOOK_MODELS").is_some() {
         let ext = root.join("crates/gp-ext-game");

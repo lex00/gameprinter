@@ -246,9 +246,23 @@ pub fn baselines_cmd(
     assets: Option<&Path>,
     write: bool,
     module: Option<&Path>,
+    native: bool,
     paths: &Paths,
 ) -> Result<Outcome> {
-    let src = source(model, assets, paths, module)?;
+    // A game package's own module, built from this gp's kit when none is
+    // named: each baseline's run below opens the model again at its level,
+    // and until GitHub issue 327 that run was given no module, so a game
+    // with hook code replayed only with --module.
+    let own = match module {
+        None if !native => crate::module::built_for(&paths.home, &model_dir(model))?.map(|m| m.0),
+        _ => None,
+    };
+    let module = module.or(own.as_deref());
+    let src = if native {
+        Source::open_dir_native(&model_dir(model), assets, paths)?.0
+    } else {
+        source(model, assets, paths, module)?
+    };
     let m = src.parse_model()?;
     let dir = model_dir(model).join(baseline::DIR);
     let mut files: Vec<PathBuf> = fs::read_dir(&dir)

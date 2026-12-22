@@ -58,9 +58,33 @@ fn next_words(h: &Hint) -> String {
 
 /// The hint for a command path (`theme sheet`), one or two lines, or
 /// None for a command no ladder uses.
+#[cfg(test)]
 pub fn hint(cmd: &str) -> Option<String> {
-    let mut rows = HINTS.iter().filter(|r| r.cmd == cmd);
-    let first = rows.next()?;
+    hint_for(cmd, None)
+}
+
+/// A ladder of porting a ROM: its steps say nothing true of a game with no
+/// ROM.
+fn of_a_port(h: &Hint) -> bool {
+    matches!(h.ladder.kind, "port" | "port measure" | "rom theme")
+}
+
+/// [`hint`], for a command whose arguments name `own`, a game of the
+/// person's own with no ROM (a copy under `$GP_HOME/work/mcp`): the rows of
+/// a port's ladders are left out, and a command with no other row says
+/// where the game's own steps are (GitHub issue 327: `gp model check` on
+/// an original said "step 4 of 13, Finding the player").
+pub fn hint_for(cmd: &str, own: Option<&str>) -> Option<String> {
+    let mut rows = HINTS
+        .iter()
+        .filter(|r| r.cmd == cmd && (own.is_none() || !of_a_port(r)));
+    let Some(first) = rows.next() else {
+        let name = own?;
+        HINTS.iter().find(|r| r.cmd == cmd)?;
+        return Some(format!(
+            "hint: {name} is a game of your own, with no ROM. Next: gp progress --next --copy {name} says its next step."
+        ));
+    };
     let mut out = format!(
         "hint: gp {cmd} belongs to {}, {} ({}). Next: {}.",
         first.ladder.name,
@@ -87,12 +111,32 @@ pub fn hint(cmd: &str) -> Option<String> {
     Some(out)
 }
 
+/// The person's own game the command line names, if any: an argument that
+/// is a copy's name or its folder under `$GP_HOME/work/mcp`.
+fn own_game() -> Option<String> {
+    let root = gp_evidence::Paths::from_env()
+        .ok()?
+        .home
+        .join("work")
+        .join("mcp")
+        .canonicalize()
+        .ok()?;
+    std::env::args().skip(1).find_map(|a| {
+        if a.starts_with('-') {
+            return None;
+        }
+        let dir = root.join(&a).canonicalize().ok()?;
+        (dir.parent() == Some(root.as_path()) && dir.join("model.toml").is_file())
+            .then(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))?
+    })
+}
+
 /// Prints a command's hint on stderr, unless GP_NO_HINTS is set.
 pub fn print(cmd: &str) {
     if std::env::var("GP_NO_HINTS").is_ok_and(|v| !v.is_empty() && v != "0") {
         return;
     }
-    if let Some(h) = hint(cmd) {
+    if let Some(h) = hint_for(cmd, own_game().as_deref()) {
         eprintln!("{h}");
     }
 }
@@ -189,5 +233,19 @@ mod tests {
                 "hint: gp theme sheet belongs to the theme procedure, step 2 of 12, {look} (skill theme-generation; MCP next). Next: paid art after the person's yes, then gp theme fit."
             )
         );
+    }
+
+    #[test]
+    fn a_game_with_no_rom_gets_no_step_of_a_port() {
+        let port = hint("model check").unwrap();
+        assert!(port.contains("of 13"), "{port}");
+        let own = hint_for("model check", Some("my_hop")).unwrap();
+        assert!(!own.contains("of 13"), "{own}");
+        assert!(own.contains("my_hop"), "{own}");
+        // A command with a row of the new game's own ladder keeps it.
+        let share = hint_for("game share", Some("my_hop")).unwrap();
+        assert!(share.contains(gp_mcp::ladders::NEW.name), "{share}");
+        // A command no ladder uses stays quiet.
+        assert!(hint_for("no such command", Some("my_hop")).is_none());
     }
 }
