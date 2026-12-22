@@ -464,6 +464,18 @@ pub fn run(
     let mut pkg = toml::Table::new();
     pkg.insert("package".into(), toml::Value::Table(package));
     pkg.insert("page".into(), toml::Value::Table(page_facts));
+    // A game with hook code keeps its [hooks], which says whose module the
+    // package ships (GitHub issue 327).
+    let hooks = table(&dir.join("package.toml")).and_then(|t| t.get("hooks").cloned());
+    if hooks.is_none() && dir.join("ext").is_dir() {
+        bail!(
+            "{} has hook code (ext/) and no [hooks] in a package.toml, so its module can't be built and {title} isn't shared: write a package.toml there with [package] name = \"{name}\" and [hooks] crate = \"ext\", models = [\"{copy}\"]",
+            dir.display()
+        );
+    }
+    if let Some(h) = &hooks {
+        pkg.insert("hooks".into(), h.clone());
+    }
     fs::write(stage.join("package.toml"), toml::to_string(&pkg)?)?;
 
     // The page and the package's play/ files, by build-page.sh's road for a
@@ -511,6 +523,14 @@ pub fn run(
     let stage_play = stage.join("play");
     fs::create_dir_all(&stage_play)?;
     copy_tree(&play, &stage_play)?;
+    // A game with hook code ships its module, built from the game's own
+    // folder: the page refuses hook code with no module.
+    if hooks.is_some() {
+        let (module, _) = crate::module::built_for(&paths.home, &dir)?
+            .with_context(|| format!("{} has [hooks] and no hook code", dir.display()))?;
+        fs::copy(&module, stage_play.join("module.wasm"))
+            .with_context(|| format!("copying {}", module.display()))?;
+    }
 
     // Into the person's registry, and the page, its source the registry at
     // the road's address.
