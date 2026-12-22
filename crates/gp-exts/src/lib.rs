@@ -1,15 +1,17 @@
 //! The hook crates the tool's own builds run, by model. It holds only the
-//! tests' own hooks: the demo hook, and the scratch game's
-//! (scratch/own_rule, a whole game package whose hook crate is also built
-//! into a module, so the same code runs both ways and the two are
-//! compared). A game's hook crate lives with the game, and the page's build
+//! tests' own hooks: the demo hook, and the scratch games' (scratch/own_rule
+//! and scratch/aim, which is played with a stick and a pointer: whole game
+//! packages whose hook crates are also built into modules, so the same
+//! code runs both ways and the two are compared). A game's hook crate lives with the game, and the page's build
 //! is given one as a build input in phase 2.1.
 
+#[path = "../scratch/aim/ext/src/lib.rs"]
+mod aim;
 mod demo;
-#[path = "../scratch/own_rule/ext/src/lib.rs"]
-mod own_rule;
 #[cfg(test)]
 mod hashing;
+#[path = "../scratch/own_rule/ext/src/lib.rs"]
+mod own_rule;
 
 use gp_sim::Exts;
 
@@ -36,11 +38,19 @@ pub const ENTRIES: &[Entry] = &[
         key: "own_rule",
         exts: own_rule::exts,
     },
+    Entry {
+        model: "aim",
+        key: "aim",
+        exts: aim::exts,
+    },
 ];
 
 /// The scratch game's folder in a checkout, from the checkout's top: a
 /// game with its own hook code and no ROM, for the tests and `just check`.
 pub const SCRATCH: &str = "crates/gp-exts/scratch/own_rule";
+
+/// The scratch game played with a stick and a pointer (docs/controls.md).
+pub const SCRATCH_AIM: &str = "crates/gp-exts/scratch/aim";
 
 /// A model's hooks and the label recordings store for them.
 pub struct Hooks {
@@ -100,18 +110,23 @@ mod tests {
         assert!(for_model("mosshop").is_none());
     }
 
-    /// The scratch game's model names the hook its crate has, and the
+    /// Each scratch game's model names the hook its crate has, and the
     /// model's name is its row's.
     #[test]
-    fn the_scratch_game_names_its_own_hook() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scratch/own_rule");
-        let model = std::fs::read_to_string(dir.join("model.toml")).unwrap();
-        assert!(model.contains("name = \"own_rule\""));
-        let h = for_model("own_rule").unwrap();
-        for hook in h.exts.keys() {
-            assert!(model.contains(&format!("ext = \"{hook}\"")), "{hook}");
+    fn the_scratch_games_name_their_own_hooks() {
+        for name in ["own_rule", "aim"] {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("scratch")
+                .join(name);
+            let model = std::fs::read_to_string(dir.join("model.toml")).unwrap();
+            assert!(model.contains(&format!("name = \"{name}\"")));
+            let h = for_model(name).unwrap();
+            for hook in h.exts.keys() {
+                assert!(model.contains(&format!("ext = \"{hook}\"")), "{hook}");
+            }
+            let label = format!("gp-exts {name} ");
+            assert!(h.label.starts_with(&label), "{}", h.label);
         }
-        assert!(h.label.starts_with("gp-exts own_rule "), "{}", h.label);
     }
 
     /// Every row names a crate build.rs hashed, and every hook crate under
@@ -140,7 +155,7 @@ mod tests {
         };
         for e in ENTRIES
             .iter()
-            .filter(|e| e.key != "demo" && e.key != "own_rule")
+            .filter(|e| !["demo", "own_rule", "aim"].contains(&e.key))
         {
             let own = name_of(&templates.join(e.key));
             let derived = std::fs::read_dir(&templates).unwrap().flatten().any(|d| {

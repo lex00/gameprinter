@@ -1,0 +1,27 @@
+# Template manifest for Aim, a game started from nothing (gp game
+# new --empty). An original (docs/originals.md): its assets are written in
+# authored.toml, and `gp template build --write` keeps the pins below.
+[template]
+format = "0.1.1"
+id = "aim"
+title = "Aim"
+tier = "open"
+model = "model.toml"
+contract = "fidelity.toml"
+
+[source]
+id = "aim"
+platform = "nes"
+how = "authored"
+accepts = ["cf7703cf6a0b098a0eb8c748a29df6958ba3dcdebac4f953c082c72a0b8cd077"]
+
+[recipe]
+asset_map = "asset-map.toml"
+asset_map_sha256 = "6a347a4884e7155ec4434dfac493781efd6879f1a4ad7309aa082c97739b5a89"
+lifted_sha256 = "32e394a3a3d88aaf137709b866e130320f67e03b8437fa386e52ab6c549a1fae"
+
+[slots]
+level = "layout"
+metatiles = "tileset"
+palettes = "palettes"
+tiles = "graphics"

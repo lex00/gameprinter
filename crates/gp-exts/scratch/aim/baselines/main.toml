@@ -1,0 +1,31 @@
+# The ball rolled right with the stick half way, then twice as fast up and
+# right with the trigger in, then sent to a spot pressed past the first
+# screen, and left to come to rest there.
+format = "0.2.0"
+model = "aim"
+level = "main"
+description = "The ball follows the stick held half way, then goes to the spot pressed"
+recorded = "hand"
+frames = 260
+holds = ["left_x=64@10-69", "left_x=127@80-99", "left_y=-40@80-99", "right_trigger=127@90-99", "point=300,60@110-119", "press=300,60@120-124", "point=300,60@125-140"]
+digest = "6bdd92d642bbdb388b9a58ef4c2906d11d32ac029a3cb3fc067330d2791aa745"
+
+[[expect]]
+frame = 70
+path = "counters.presses"
+equals = "0"
+
+[[expect]]
+frame = 260
+path = "level"
+equals = "main"
+
+[[expect]]
+frame = 260
+path = "rules.game.state"
+equals = "playing"
+
+[[expect]]
+frame = 260
+path = "counters.presses"
+equals = "1"
