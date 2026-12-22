@@ -975,3 +975,78 @@ fn a_pasted_cell_has_an_enhance_record_with_or_without_the_run_s() {
         "{\"character\":[\"a.png\"]}"
     );
 }
+
+/// GitHub issue 317, end to end: a home that never ran the theme has only
+/// the run its source folder keeps (`THEME-src/pose-run`: the run's
+/// committed text and the picked pictures, no sheet picture and no side
+/// file beside a cell). A refit from that run alone writes the pictures a
+/// refit from the home's whole run writes, byte for byte.
+#[test]
+fn a_run_kept_in_the_source_folder_alone_fits_the_same_pictures() {
+    let w = world();
+    // As an enhance run leaves a home: a record beside each cell it pasted.
+    // The theme clears a box of the player's sprite, which a sheet's
+    // drawing is cut by and a pasted cell is not.
+    fs::create_dir_all(w.run.join("sheets/cells")).unwrap();
+    for id in ["A01", "A02"] {
+        fs::write(w.run.join(format!("sheets/cells/{id}.enhanced.json")), "{}").unwrap();
+    }
+    let art = w.theme.join("theme/art.txt");
+    let clear: Vec<String> = (1..16).map(|p| format!("{p}=-")).collect();
+    let text = fs::read_to_string(&art).unwrap();
+    fs::write(
+        &art,
+        format!(
+            "{text}#+ recolor sprite-player-02 box=8,8,23,23 {}\n",
+            clear.join(" ")
+        ),
+    )
+    .unwrap();
+    let whole = run(&w.paths, &asked(&w, &w.out, 4, false)).unwrap();
+    assert_eq!(whole.exit, 0, "{}", whole.text);
+    let uncut = Rgba::load(&w.out.join("theme/art/sprite-player-02-bank1.png")).unwrap();
+    assert_eq!(
+        uncut.get(63, 63),
+        RED,
+        "the home's run fitted a cut picture"
+    );
+
+    let kept = pose::source_run(&w.src);
+    let all = files_below(&w.run);
+    let mut copied = Vec::new();
+    for f in &all {
+        let picture = f.ends_with(".png") && !f.starts_with("sheets/");
+        if pose::committed(f) || picture {
+            let to = kept.join(f);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::copy(w.run.join(f), &to).unwrap();
+            copied.push(f.clone());
+        }
+    }
+    assert!(
+        copied.iter().any(|f| f.ends_with("A01.toml"))
+            && !copied
+                .iter()
+                .any(|f| f.starts_with("sheets/") && f.ends_with(".png")),
+        "the kept run isn't the committed one: {copied:?} of {all:?}"
+    );
+    fs::remove_dir_all(&w.run).unwrap();
+
+    let out = w._d.path().join("refit-out-kept");
+    let mut ask = asked(&w, &out, 4, false);
+    ask.theme_dir = Some(&w.theme);
+    let alone = run(&w.paths, &ask).unwrap();
+    assert_eq!(alone.exit, 0, "{}", alone.text);
+    assert_eq!(
+        alone.json["poses_fitted"],
+        json!(["A01", "A02"]),
+        "{}",
+        alone.text
+    );
+    assert_eq!(
+        snapshot(&out.join("theme")),
+        snapshot(&w.out.join("theme")),
+        "the source folder's run alone fitted other pictures:\n{}",
+        alone.text
+    );
+}
