@@ -11,27 +11,30 @@ use gp_runtime::InputFrame;
 use gp_sim::{Spec, World};
 use gp_web::Preview;
 
+const SCRATCH: &str = include_str!("../../gp-exts/scratch/own_rule/model.toml");
 const MOSSHOP: &str = include_str!("../../../templates/mosshop/model.toml");
 
 /// A model with a level of open floor, `cells` wide, the ground's top at
-/// 192.
-fn bundle(model: &str, assets: &str, cells: usize, more: &[(&str, &str)]) -> Vec<u8> {
+/// 192: the level's character for ground, and how many metatiles the game
+/// has.
+fn bundle(
+    model: &str,
+    assets: &str,
+    (ground, tiles): (&str, u8),
+    cells: usize,
+    more: &[(&str, &str)],
+) -> Vec<u8> {
     let model = gp_model::Model::parse(model).unwrap();
     let tile = |t: u8| {
         format!(
-            "[[metatile]]\ntiles = [{t}, {t}, {t}, {t}]\nsolid = {}\nkind = 0\n",
-            u8::from((1..=3).contains(&t))
+            "[[metatile]]\ntiles = [{t}, {t}, {t}, {t}]\nsolid = {}\n{}",
+            u8::from((1..=3).contains(&t)),
+            if tiles == 9 { "kind = 0\n" } else { "" }
         )
     };
     let rows: Vec<String> = (0..15)
         .map(|r| {
-            let c = if r >= 13 {
-                "S"
-            } else if r == 12 {
-                "M"
-            } else {
-                "."
-            };
+            let c = if r >= 12 { ground } else { "." };
             format!("\"{}\",", c.repeat(cells))
         })
         .collect();
@@ -41,7 +44,7 @@ fn bundle(model: &str, assets: &str, cells: usize, more: &[(&str, &str)]) -> Vec
             "metatiles.toml",
             format!(
                 "schema = 1\nasset = \"metatiles\"\n{}",
-                (0..9).map(tile).collect::<String>()
+                (0..tiles).map(tile).collect::<String>()
             ),
         ),
         (
@@ -61,6 +64,7 @@ fn mosshop() -> Vec<u8> {
     bundle(
         MOSSHOP,
         include_str!("../../../assets/mosshop.toml"),
+        ("S", 9),
         32,
         &[(
             "slugs.toml",
@@ -227,4 +231,143 @@ fn moss_hop_is_placed_by_an_oblique_view_in_both_painters() {
         in_front.insert(at("a/hero.png") > at("a/post.png"));
     });
     assert_eq!(in_front.len(), 2, "he walks past the post");
+}
+
+/// The scratch game with its drifters at `at` in place of its one.
+fn scratch(at: &[[i64; 2]]) -> Vec<u8> {
+    let one = "[[levels.main.spawn]]\nentity = \"drifter\"\nx = 176\ny = 48\n";
+    assert!(SCRATCH.contains(one));
+    let all: String = at
+        .iter()
+        .map(|[x, y]| format!("[[levels.main.spawn]]\nentity = \"drifter\"\nx = {x}\ny = {y}\n\n"))
+        .collect();
+    bundle(
+        &SCRATCH.replace(one, &all),
+        include_str!("../../gp-exts/scratch/own_rule/asset-map.toml"),
+        ("#", 4),
+        16,
+        &[],
+    )
+}
+
+/// Six distances on two lanes: three bodies in the upper half of the
+/// screen, on lane 0, and three in the lower, on lane 1.
+const SIX: [[i64; 2]; 6] = [
+    [8, 24],
+    [40, 40],
+    [72, 56],
+    [104, 140],
+    [136, 150],
+    [168, 160],
+];
+
+/// GitHub issue 311: a camera at the left end of the scratch game looks
+/// along it. In every frame of a run each of six bodies at six distances
+/// on two lanes stands on its lane's line at the scale its distance gives,
+/// the nearer in front, and the page draws what the native runtime does.
+/// (Their pixels: crates/gp-look/tests/painters.rs, `camera`.)
+#[test]
+fn six_bodies_stand_on_a_camera_s_lanes_in_both_painters() {
+    let rules = "gp-art 1\nscale 6\nlimit off\n\
+        pic drifter.png a/d.png 16 16 0 0\n\
+        also drifter.png a/hat.png 8 8 4 -8\n\
+        #+ view perspective 128 80 100 60 -60 less\n\
+        #+ track 0 -80\n#+ track 1 40\n\
+        #+ place drifter.png band:y:-120:240:0,1 x 0\n";
+    let (mut lanes, mut far) = (std::collections::BTreeSet::new(), [i64::MAX, 0]);
+    both(
+        &scratch(&SIX),
+        rules,
+        240,
+        &|_| 0,
+        &mut |n, spec, w, art, f| {
+            let drifters: Vec<usize> = (0..w.bodies.len())
+                .filter(|&i| spec.kinds[w.bodies[i].kind].name == "drifter")
+                .collect();
+            assert_eq!(drifters.len(), 6, "frame {n}");
+            let mut order = Vec::new();
+            for (d, hat) in arts(art, f).chunks(2).map(|c| {
+                assert_eq!((c[0].0, c[1].0), ("a/d.png", "a/hat.png"));
+                (c[0].1, c[1].1)
+            }) {
+                let i = d.by.unwrap();
+                assert_eq!(hat.by, Some(i));
+                order.push(i);
+                let b = &w.bodies[i];
+                let lane = i64::from(b.y.floor() >= 120);
+                let z = b.x.floor() + 60;
+                lanes.insert(lane);
+                far = [far[0].min(z), far[1].max(z)];
+                // Where the camera's sums put the foot, in game pixels.
+                let scale = 100.0 / z as f64;
+                let foot = [
+                    128.0 + [-80.0, 40.0][lane as usize] * scale,
+                    80.0 + 60.0 * scale,
+                ];
+                // A point of the draw's box, its transform done.
+                let at = |d: &ArtDraw, px: f64, py: f64| {
+                    let t = d.transform.unwrap_or(gp_present::place::IDENTITY);
+                    let (hx, hy) = (px * d.w as f64 / 2.0, py * d.h as f64 / 2.0);
+                    let mid = [d.x as f64 + d.w as f64 / 2.0, d.y as f64 + d.h as f64 / 2.0];
+                    [0, 1].map(|k| {
+                        (mid[k]
+                            + (t[k] as f64 * hx + t[2 + k] as f64 * hy) / 1024.0
+                            + t[4 + k] as f64)
+                            / 16.0
+                    })
+                };
+                let near = |a: [f64; 2], b: [f64; 2], what: &str| {
+                    assert!(
+                        (a[0] - b[0]).abs() < 0.1 && (a[1] - b[1]).abs() < 0.1,
+                        "frame {n}, body {i}, {what}: {a:?}, not {b:?}"
+                    );
+                };
+                near(at(d, 0.0, 1.0), foot, "foot");
+                near(
+                    at(d, -1.0, -1.0),
+                    [foot[0] - 8.0 * scale, foot[1] - 16.0 * scale],
+                    "corner",
+                );
+                // The hat is over his head, smaller with him.
+                near(at(hat, 0.0, 1.0), [foot[0], foot[1] - 16.0 * scale], "hat");
+            }
+            // The far ones first.
+            assert_eq!(order.len(), 6, "frame {n}");
+            let z: Vec<i64> = order.iter().map(|&i| w.bodies[i].x.floor()).collect();
+            assert!(z.windows(2).all(|p| p[0] >= p[1]), "frame {n}: {z:?}");
+        },
+    );
+    assert_eq!(lanes.len(), 2);
+    assert!(far[0] < 100 && far[1] > 200, "{far:?}");
+}
+
+/// A body behind the camera is not drawn, nor what is drawn with it, in
+/// either painter; it is drawn again when it is past it.
+#[test]
+fn a_body_behind_the_camera_is_not_drawn() {
+    let rules = "gp-art 1\nscale 6\nlimit off\n\
+        pic drifter.png a/d.png 16 16 0 0\n\
+        also drifter.png a/hat.png 8 8 4 -8\n\
+        #+ view perspective 128 80 100 60 100 less\n\
+        #+ track 0 0\n\
+        #+ place drifter.png 0 x 0\n";
+    let mut seen = std::collections::BTreeSet::new();
+    both(
+        &scratch(&[[40, 48]]),
+        rules,
+        120,
+        &|_| 0,
+        &mut |n, spec, w, art, f| {
+            let b = w
+                .bodies
+                .iter()
+                .find(|b| spec.kinds[b.kind].name == "drifter")
+                .unwrap();
+            // One step in front is nearer than the glass.
+            let shown = b.x.floor() - 100 > 1;
+            assert_eq!(arts(art, f).len(), if shown { 2 } else { 0 }, "frame {n}");
+            seen.insert(shown);
+        },
+    );
+    assert_eq!(seen.len(), 2, "it passes the camera");
 }

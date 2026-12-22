@@ -86,7 +86,7 @@ GitHub issue 310. The other kinds are one more record here and no change to an a
 - A body with no place is drawn after, where the game has it. So is one whose lane the view has not got.
 - A screen of a version 1 room (`#+ view_cuts`) is drawn as it was.
 
-The view's points are the room's, so they scroll with it.
+An oblique view's points are the room's, so they scroll with it. A camera's are the window's.
 
 ### An oblique view
 
@@ -114,6 +114,48 @@ Lanes come first in the painted order, then the distance. `nearer = "less"` puts
 
 `gp_present::place::Placing::back` turns a point of the screen and a height back into a place: the nearest lane, and the distance along it.
 
+### A perspective view
+
+GitHub issue 311. A camera that does not move looks along the lanes, level with the ground. Everything meets at the vanishing point.
+
+```toml
+format = "gp-view 2"
+name = "hall"
+kind = "perspective"
+vanish = [128, 80]
+focal = 200
+height = 60
+eye = -100
+nearer = "less"
+
+[[track]]
+lane = 0
+across = -80
+
+[[track]]
+lane = 1
+across = 40
+```
+
+`vanish` is the vanishing point, in game pixels of the window. `focal` is how far off a thing is drawn at its own size. `height` is how high the camera is over the ground, `eye` where it is along the lanes (left out, 0), and each `[[track]]` a lane and how far across it is from the camera. All are in steps of the places' own numbers. `nearer = "less"` puts the camera at the small end, looking toward the larger distances. Left out, it looks the other way.
+
+The sums are whole numbers in both painters. `round` is to the nearest, a half up. Points are in sixteenths of a game pixel and scales in 1024ths:
+
+```
+z     = distance - eye                      (nearer = "less"; else eye - distance)
+scale = round(1024 * focal / z)
+x     = 16 * vanish.x + round(16 * across * focal / z)
+y     = 16 * vanish.y + round(16 * (camera height - height) * focal / z)
+```
+
+A body's foot stands on that point, and each of its draws is scaled about it, over a transform of its own. So is a piece on a lane, about its place. A body with `z` of 0 or under is behind the camera and is not drawn, nor is anything drawn with it. So is one nearer than a 64th of `focal`, which is at the glass.
+
+The farthest is painted first, whatever its lane. Of two at one distance, the one whose foot is lower on the screen is in front. Then a piece and an actor fall as they do on any lane.
+
+`Placing::back` gives the place under a point of the window: the row gives the distance, for the height asked, and the column the nearest lane. A point at or over the horizon has none. Far off, one row is many steps deep: the distance is right to about `z * z / (32 * focal * camera height)` steps.
+
+The ground's shadow, a cut-away and a pose picked by the view are not in it.
+
 ### Checking a view
 
 `gp theme view check THEME --game GAME` plays the game's recorded runs (its clips in `inputs/` and its baselines in `baselines/`) and names, by run and frames:
@@ -125,7 +167,7 @@ Lanes come first in the painted order, then the distance. `nearer = "less"` puts
 | `board_point` | The data layer's own lanes put a body's place somewhere else than the game does |
 | `out_of_window` | The game's picture is inside the window and the view's draw is not |
 | `part` | A draw of a body did not move with it |
-| `order` | Two bodies of one lane overlap on the board, and the view paints them the other way round |
+| `order` | Two bodies of one lane overlap on the board, and the view paints them the other way round. Not checked of a perspective view, where the nearer is in front |
 
 It exits 1 when there is one, or when no frame was drawn by place. `--run NAME` plays one run.
 
@@ -151,7 +193,7 @@ A sprite scaled about its foot must not leave the ground. Both painters turn abo
 
 ## The two painters
 
-GitHub issue 321. The page's painter is the browser's canvas, which smooths a turned or scaled picture and its edges. The tools' painter (`gp_look::paint`) samples such a draw the same way: the four nearest pixels, weighed by their opacity in sixteenths of the way from one to the next, and a pixel the box covers in part takes that part. The two are the same to a tolerance:
+GitHub issue 321. The page's painter is the browser's canvas, which smooths a turned or scaled picture and its edges. The tools' painter (`gp_look::paint`) samples such a draw the same way: the four nearest pixels, weighed by their opacity in sixteenths of the way from one to the next, and at the edge of a turned box a pixel it covers in part takes that part. An upright box, scaled or not, has the pixels whose middle it covers, whole. The two are the same to a tolerance:
 
 **On a draw with a transform, no pixel's red, green or blue is more than 16 of 255 apart, and the pixels painted are no more than 2 apart on average.**
 
@@ -173,15 +215,17 @@ Measured on 2026-12-22 in Chrome Headless Shell 156.0.8078.4 on a Mac. The art i
 | 6 | turn 15 | 7426 | 2122 | 173 | 15.6 | 1599 | 3 | 0.2 |
 | 6 | turn 45 | 7404 | 2163 | 144 | 15.6 | 1602 | 13 | 0.3 |
 | 6 | turn 90 | 7232 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 1 | a camera's frame | 523 | | | | 166 | 12 | 0.4 |
+| 6 | a camera's frame | 17270 | | | | 2803 | 1 | 0.2 |
 
-The four scales about the foot give the same numbers as about the middle.
+The four scales about the foot give the same numbers as about the middle. The camera's frame is six bodies on two lanes of a perspective view, at scales from about 1/5 to 4 and standing between pixels.
 
 Two other ways were measured and not taken:
 
 - The page with smoothing off, against the old nearest pixel. At scale 6 the four scales differed on 56, 130, 508 and 1762 pixels by up to 230: the two break a tie between two pixels different ways. With the tie broken as the canvas breaks it, the scales are equal and the turns differ on 55 and 62 pixels by up to 190. It would make the page's art jagged for the sake of the tools.
 - One Rust painter for both, as wasm in the page. The trial module was 28 KB (12 KB compressed), so its size is no bar. A frame of a room and 60 turned sprites took it 15.3 ms at scale 4 and 34.6 ms at scale 6, where the canvas took 1.9 and 3.7 ms. A frame at 60 a second has 16.7 ms.
 
-`crates/gp-look/tests/painters.rs` writes and holds the tools' pictures of the 22 cases (`scripts/web/page/painters.json`), and `scripts/web/page/painters.test.mjs` paints them on a real browser's canvas and holds them to the tolerance. A browser that paints its canvas on the graphics card may weigh pixels more finely than in sixteenths; that was not measured.
+`crates/gp-look/tests/painters.rs` writes and holds the tools' pictures of the 24 cases (`scripts/web/page/painters.json`), and `scripts/web/page/painters.test.mjs` paints them on a real browser's canvas and holds them to the tolerance. A browser that paints its canvas on the graphics card may weigh pixels more finely than in sixteenths; that was not measured.
 
 A draw with no transform, or the identity, is painted as it always was in both. There the tools take the nearest pixel and the page smooths, so their pixels are not held to each other.
 
@@ -436,6 +480,8 @@ This gp reads both versions. A version 1 record stays version 1 when it is writt
 |---|---|
 | `#+ view flat` | The theme is drawn by place |
 | `#+ view oblique OX OY AX AY CX CY UX UY more\|less\|board LANE...` | An oblique view: the origin, the steps along, across and up, which end is nearer, and the lanes back to front |
+| `#+ view perspective VX VY FOCAL HEIGHT EYE more\|less` | A camera: the vanishing point, how far off a thing has its own size, how high and where it is, and which end is nearer |
+| `#+ track LANE ACROSS` | A lane of that view |
 | `#+ drawn_over PICTURE...` | Bodies with no place on purpose, for the check |
 | `#+ board_lane N OX OY AX AY UX UY` | The game's own lane N, for the check |
 | `#+ lane N OX OY AX AY UX UY more\|less` | Lane N: its origin on the screen, a step along it, a step up, and which end is nearer |

@@ -243,8 +243,17 @@ pub fn draws(
         }
         // A transform: every pixel of the turned box's bounds is taken
         // back through the matrix to the picture ([`Turned`]).
-        // The identity is no transform: painted as a draw with none.
-        if let Some(t) = d.transform.filter(|t| *t != gp_present::place::IDENTITY) {
+        // The identity is no transform: painted as a draw with none, but in
+        // a box that starts between two of the image's pixels.
+        let whole = |v: i64| v * scale % ART_SUB == 0;
+        let still = |t: &[i64; 6]| {
+            *t == gp_present::place::IDENTITY
+                && whole(d.x)
+                && whole(d.y)
+                && whole(d.w)
+                && whole(d.h)
+        };
+        if let Some(t) = d.transform.filter(|t| !still(t)) {
             let Some(t) = Turned::new(t, d, origin, scale) else {
                 continue;
             };
@@ -344,9 +353,10 @@ pub fn line_span(
 }
 
 /// A draw's box under its transform, on an image. The box is where the
-/// draw has it to a sixteenth of a game pixel, not to a whole image pixel,
-/// and its edges are smoothed: a pixel it covers in part takes that part
-/// of it, as on the page's canvas.
+/// draw has it to a sixteenth of a game pixel, not to a whole image pixel.
+/// Its edges are as on the page's canvas: of a turned box a pixel it covers
+/// in part takes that part of it, and an upright one has the pixels whose
+/// middle it covers, whole.
 struct Turned {
     /// The matrix in image pixels about the box's middle, and its
     /// inverse's four numbers.
@@ -356,6 +366,8 @@ struct Turned {
     half: [f64; 2],
     /// How far across the box, and down it, one image pixel is at most.
     step: [f64; 2],
+    /// The box's sides are still along the image's.
+    upright: bool,
 }
 
 impl Turned {
@@ -384,6 +396,7 @@ impl Turned {
                 origin[1] as f64 + d.y as f64 * k + half[1],
             ],
             half,
+            upright: (t[1] == 0 && t[2] == 0) || (t[0] == 0 && t[3] == 0),
             step: [m[3].hypot(m[2]) / det.abs(), m[1].hypot(m[0]) / det.abs()],
         })
     }
@@ -422,6 +435,13 @@ impl Turned {
         ];
         let part = |k: usize| {
             let wide = 2.0 * self.half[k];
+            if self.upright {
+                return if at[k] >= 0.0 && at[k] < wide {
+                    1.0
+                } else {
+                    0.0
+                };
+            }
             (at[k].min(wide - at[k]) / self.step[k] + 0.5).clamp(0.0, 1.0)
         };
         (

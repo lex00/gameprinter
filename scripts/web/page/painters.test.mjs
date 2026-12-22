@@ -7,7 +7,8 @@
 // writes and holds). No pixel's red, green or blue may be more than MOST
 // apart, nor the pixels either paints more than MEAN apart on average:
 // the tolerance docs/formats/format-v1.md states. A sprite scaled about
-// its foot has its foot on the same row of game pixels at every scale.
+// its foot has its foot on the same row of game pixels at every scale. The
+// last case is a frame of six bodies a camera's view placed (issue 311).
 //
 // Needs scripts/web/node_modules (playwright-core) and a Chromium: the one
 // GP_CHROME names, else the headless shell in $GP_HOME/work. Skipped, and
@@ -64,8 +65,7 @@ function measure(kept) {
       ctx.fillRect(0, 0, side, side);
       // As the page draws a theme's art (preview.js, drawArt).
       ctx.imageSmoothingEnabled = true;
-      const [x, y, w, h] = kept.box.map((v) => v * 16);
-      window.paintPicture(ctx, own, [["art", 0], x, y, w, h, false, false, 255, [], null, c.transform, []], scale);
+      for (const [x, y, w, h, ...t] of c.draws) window.paintPicture(ctx, own, [["art", 0], x, y, w, h, false, false, 255, [], null, t, []], scale);
       const got = ctx.getImageData(0, 0, side, side).data;
       const want = pixels(c.rows, colours);
       const m = { scale, name: c.name, painted: 0, differ: 0, most: 0, sum: 0, foot: -1 };
@@ -110,6 +110,6 @@ test("a sprite scaled and turned is the same in both painters, to the tolerance"
     assert.ok(m.painted > 0, `${at}: nothing painted`);
     assert.ok(m.most <= MOST, `${at}: a pixel is ${m.most} of 255 apart, more than ${MOST}`);
     assert.ok(mean <= MEAN, `${at}: the pixels are ${mean.toFixed(2)} apart on average, more than ${MEAN}`);
-    if (m.name.startsWith("foot")) assert.equal(m.foot, kept.box[1] + kept.box[3] - 1, `${at}: the foot moved`);
+    if (m.name.startsWith("foot")) assert.equal(m.foot, kept.foot, `${at}: the foot moved`);
   }
 });

@@ -806,6 +806,23 @@ pub fn view_lines(v: &crate::place::View) -> Vec<String> {
             ));
             return out;
         }
+        Some(Placing::Perspective(p)) => {
+            out.push(format!(
+                "#+ view perspective {} {} {} {} {} {}",
+                p.vanish[0],
+                p.vanish[1],
+                p.focal,
+                p.height,
+                p.eye,
+                if p.less { "less" } else { "more" }
+            ));
+            out.extend(
+                p.tracks
+                    .iter()
+                    .map(|[lane, across]| format!("#+ track {lane} {across}")),
+            );
+            return out;
+        }
         None => {}
     }
     out.push(format!("#+ view {}", v.kind));

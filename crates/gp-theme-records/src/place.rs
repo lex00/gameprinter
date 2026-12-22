@@ -12,7 +12,8 @@
 //!   the screen, and a place on it is that many steps along the line. A
 //!   flat view sorts what is drawn and moves nothing. A view that places
 //!   it too (`gp-view 2`; GitHub issue 310) is one more kind here and no
-//!   change to any actor: `oblique`, parallel lanes from a fixed angle.
+//!   change to any actor: `oblique`, parallel lanes from a fixed angle,
+//!   and `perspective`, a camera that does not move (issue 311).
 //! - [`Transform`]: a 2x3 matrix a draw may carry, the identity when it
 //!   has none.
 //! - [`order`]: the things of a frame back to front, by their places. A
@@ -204,7 +205,7 @@ fn is_more(n: &Nearer) -> bool {
 pub struct View {
     /// Its name, the file's too.
     pub name: String,
-    /// `flat` or `oblique`.
+    /// `flat`, `oblique` or `perspective`.
     pub kind: String,
     /// `oblique`: where distance 0 and height 0 of the front lane is, in
     /// game pixels.
@@ -221,11 +222,28 @@ pub struct View {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub up: Option<[i64; 2]>,
     /// `oblique`: which of two things on one lane is in front.
+    /// `perspective`: which end of the lanes the camera is at.
     #[serde(default, skip_serializing_if = "is_more")]
     pub nearer: Nearer,
     /// `oblique`: the lanes' numbers, back to front.
     #[serde(default, rename = "lanes", skip_serializing_if = "Vec::is_empty")]
     pub order: Vec<i64>,
+    /// `perspective`: the vanishing point, in game pixels of the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vanish: Option<[i64; 2]>,
+    /// `perspective`: how far off a thing is drawn at its own size, in
+    /// steps of distance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focal: Option<i64>,
+    /// `perspective`: how high the camera is over the ground.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<i64>,
+    /// `perspective`: where the camera is along the lanes. Left out: 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye: Option<i64>,
+    /// `perspective`: its lanes.
+    #[serde(default, rename = "track", skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<Track>,
     /// `flat`: its lanes, back to front.
     #[serde(default, rename = "lane", skip_serializing_if = "Vec::is_empty")]
     pub lanes: Vec<Lane>,
@@ -234,12 +252,23 @@ pub struct View {
     pub note: crate::shown::Note,
 }
 
+/// A lane of a perspective view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Track {
+    pub lane: i64,
+    /// How far across it is from the camera, to the right.
+    pub across: i64,
+}
+
 /// The kind of view that sorts what is drawn and moves nothing.
 pub const FLAT: &str = "flat";
 /// Parallel lanes from a fixed angle (GitHub issue 310).
 pub const OBLIQUE: &str = "oblique";
+/// A camera that does not move (GitHub issue 311).
+pub const PERSPECTIVE: &str = "perspective";
 /// The kinds of view this gp reads.
-pub const KINDS: [&str; 2] = [FLAT, OBLIQUE];
+pub const KINDS: [&str; 3] = [FLAT, OBLIQUE, PERSPECTIVE];
 
 /// The views folder of a theme's source folder.
 pub fn dir(src: &Path) -> PathBuf {
@@ -258,7 +287,7 @@ pub fn from_text(text: &str) -> Result<View, String> {
         return Err(format!(
             "its kind is {:?}; this gp reads the kinds {}",
             v.kind,
-            KINDS.join(" and ")
+            KINDS.join(", ")
         ));
     }
     v.fields()?;
@@ -314,12 +343,21 @@ impl View {
             ("up", self.up.is_some()),
             ("nearer", self.nearer != Nearer::More),
             ("lanes", !self.order.is_empty()),
+            ("vanish", self.vanish.is_some()),
+            ("focal", self.focal.is_some()),
+            ("height", self.height.is_some()),
+            ("eye", self.eye.is_some()),
+            ("[[track]]", !self.tracks.is_empty()),
             ("[[lane]]", !self.lanes.is_empty()),
         ];
         let (takes, needs): (&[&str], &[&str]) = match self.kind.as_str() {
             OBLIQUE => (
                 &["origin", "along", "across", "up", "nearer", "lanes"],
                 &["origin", "along", "lanes"],
+            ),
+            PERSPECTIVE => (
+                &["nearer", "vanish", "focal", "height", "eye", "[[track]]"],
+                &["vanish", "focal", "height", "[[track]]"],
             ),
             _ => (&["[[lane]]"], &[]),
         };
@@ -331,17 +369,35 @@ impl View {
                 return Err(format!("the kind {} needs `{n}`", self.kind));
             }
         }
-        if self.lanes.iter().any(|l| l.nearer == Nearer::Board) {
+        let camera_board = self.kind == PERSPECTIVE && self.nearer == Nearer::Board;
+        if camera_board || self.lanes.iter().any(|l| l.nearer == Nearer::Board) {
             return Err("`nearer = \"board\"` is for an oblique view".to_owned());
         }
-        for (i, l) in self.order.iter().enumerate() {
-            if self.order[..i].contains(l) {
+        if self.focal.is_some_and(|f| f <= 0) {
+            return Err("its `focal` is not over 0".to_owned());
+        }
+        let numbers: Vec<i64> = self
+            .order
+            .iter()
+            .copied()
+            .chain(self.tracks.iter().map(|t| t.lane))
+            .collect();
+        for (i, l) in numbers.iter().enumerate() {
+            if numbers[..i].contains(l) {
                 return Err(format!("lane {l} is there twice"));
             }
         }
         let most = gp_present::place::MOST;
         let steps = [self.origin, self.along, self.across, self.up];
-        if let Some(n) = steps.iter().flatten().flatten().find(|n| n.abs() > most) {
+        if let Some(n) = steps
+            .iter()
+            .flatten()
+            .flatten()
+            .chain(self.vanish.iter().flatten())
+            .chain([&self.focal, &self.height, &self.eye].into_iter().flatten())
+            .chain(self.tracks.iter().map(|t| &t.across))
+            .find(|n| n.abs() > most)
+        {
             return Err(format!(
                 "{n} is out of range; a number of it is {most} at most"
             ));
@@ -352,7 +408,7 @@ impl View {
     /// The view as a runtime places by it. None for a flat one, which
     /// moves nothing.
     pub fn placing(&self) -> Option<gp_present::place::Placing> {
-        use gp_present::place::{self as p, Oblique, Placing};
+        use gp_present::place::{self as p, Oblique, Perspective, Placing};
         match self.kind.as_str() {
             OBLIQUE => Some(Placing::Oblique(Oblique {
                 origin: self.origin.unwrap_or_default(),
@@ -365,6 +421,14 @@ impl View {
                     Nearer::Board => p::Nearer::Board,
                 },
                 lanes: self.order.clone(),
+            })),
+            PERSPECTIVE => Some(Placing::Perspective(Perspective {
+                vanish: self.vanish.unwrap_or_default(),
+                focal: self.focal.unwrap_or(1),
+                height: self.height.unwrap_or_default(),
+                eye: self.eye.unwrap_or_default(),
+                less: self.nearer == Nearer::Less,
+                tracks: self.tracks.iter().map(|t| [t.lane, t.across]).collect(),
             })),
             _ => None,
         }
@@ -415,6 +479,7 @@ pub fn order(view: &View, things: &[Thing]) -> Result<Vec<String>, String> {
             piece: t.piece,
             lane: t.lane,
             distance: t.distance,
+            height: 0,
             over_actors: t.over_actors,
         })
         .collect();
@@ -491,6 +556,40 @@ mod tests {
             ),
         ] {
             let e = from_text(&TILT.replace(from, to)).unwrap_err();
+            assert!(e.contains(want), "{want}: {e}");
+        }
+    }
+
+    /// GitHub issue 311.
+    #[test]
+    fn a_perspective_view_takes_a_camera_and_its_tracks() {
+        let text = "format = \"gp-view 2\"\nname = \"hall\"\nkind = \"perspective\"\n\
+            nearer = \"less\"\nvanish = [128, 80]\nfocal = 200\nheight = 60\neye = -100\n\n\
+            [[track]]\nlane = 0\nacross = -80\n\n[[track]]\nlane = 1\nacross = 40\n";
+        let v = from_text(text).unwrap();
+        assert_eq!(to_text(&v).unwrap(), text);
+        let lines = crate::data::view_lines(&v);
+        assert_eq!(
+            lines,
+            [
+                "#+ view perspective 128 80 200 60 -100 less",
+                "#+ track 0 -80",
+                "#+ track 1 40",
+            ]
+        );
+        // What a runtime reads of the lines is the record's view.
+        let rules =
+            gp_present::art::ArtRules::read(&format!("gp-art 1\n{}\n", lines.join("\n"))).unwrap();
+        assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+        assert_eq!(rules.depth.placing, v.placing());
+        for (from, to, want) in [
+            ("focal = 200\n", "", "needs `focal`"),
+            ("focal = 200", "focal = 0", "not over 0"),
+            ("lane = 1", "lane = 0", "lane 0 is there twice"),
+            ("\"less\"", "\"board\"", "oblique view"),
+            ("eye = -100", "along = [1, 0]", "takes no `along`"),
+        ] {
+            let e = from_text(&text.replace(from, to)).unwrap_err();
             assert!(e.contains(want), "{want}: {e}");
         }
     }

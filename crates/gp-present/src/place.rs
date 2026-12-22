@@ -41,6 +41,8 @@ pub struct Thing {
     /// Its lane. None: behind every lane (a back wall).
     pub lane: Option<i64>,
     pub distance: i64,
+    /// How high it stands: a perspective view alone reads it.
+    pub height: i64,
     /// A piece only: whether an actor at its very place is behind it.
     pub over_actors: bool,
 }
@@ -157,10 +159,81 @@ pub struct Oblique {
     pub lanes: Vec<i64>,
 }
 
+/// The largest scale a perspective view draws at, in [`ONE`]ths: 64 times
+/// the picture's own. What is nearer than that is at the camera's glass,
+/// and is not drawn.
+pub const NEAREST: i64 = 64 * ONE;
+
+/// A perspective view from a camera that does not move (GitHub issue 311).
+/// It looks along the lanes, level with the ground, and everything meets at
+/// the vanishing point.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Perspective {
+    /// The vanishing point, in game pixels of the window.
+    pub vanish: [i64; 2],
+    /// How far off a thing is drawn at its own size, in steps of distance.
+    pub focal: i64,
+    /// How high the camera is over the ground.
+    pub height: i64,
+    /// Where the camera is along the lanes.
+    pub eye: i64,
+    /// It looks toward the larger distances, so a smaller one is nearer;
+    /// else the other way.
+    pub less: bool,
+    /// The lanes, each its number and how far it is across from the
+    /// camera, to the right.
+    pub tracks: Vec<[i64; 2]>,
+}
+
 /// A view that places what it draws.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Placing {
     Oblique(Oblique),
+    Perspective(Perspective),
+}
+
+/// A number of a perspective view's sums, held to what they can take.
+fn near_held(v: i64) -> i64 {
+    v.clamp(-MOST, MOST)
+}
+
+impl Perspective {
+    /// How far in front of the camera a distance is; 0 or under is behind.
+    #[must_use]
+    pub fn depth(&self, distance: i64) -> i64 {
+        let ahead = held(distance) - self.eye;
+        if self.less { ahead } else { -ahead }
+    }
+
+    /// The scale of what is `depth` in front of the camera. None when it
+    /// is behind it or at the glass ([`NEAREST`]).
+    #[must_use]
+    pub fn scale(&self, depth: i64) -> Option<i64> {
+        if depth <= 0 {
+            return None;
+        }
+        let s = round(ONE * self.focal, depth);
+        (s <= NEAREST).then_some(s)
+    }
+
+    /// The row of the window, in [`SUB`] parts of a game pixel, of what is
+    /// `height` over the ground and `depth` in front.
+    #[must_use]
+    pub fn row(&self, height: i64, depth: i64) -> i64 {
+        self.vanish[1] * SUB
+            + round(
+                SUB * near_held(self.height - held(height)) * self.focal,
+                depth,
+            )
+    }
+
+    fn across(&self, lane: i64) -> Result<i64, String> {
+        self.tracks
+            .iter()
+            .find(|t| t[0] == lane)
+            .map(|t| t[1])
+            .ok_or_else(|| format!("the view has no lane {lane}"))
+    }
 }
 
 /// `n / d` to the nearest whole number, a half up. `d` is over 0.
@@ -221,7 +294,15 @@ impl Placing {
     pub fn lanes(&self) -> Vec<i64> {
         match self {
             Placing::Oblique(o) => o.lanes.clone(),
+            Placing::Perspective(p) => p.tracks.iter().map(|t| t[0]).collect(),
         }
+    }
+
+    /// Whether its points are the window's own, which a room that scrolls
+    /// does not move: a camera's are.
+    #[must_use]
+    pub fn on_window(&self) -> bool {
+        matches!(self, Placing::Perspective(_))
     }
 
     /// The point of the screen the foot of a thing at `at` stands on. An
@@ -236,6 +317,15 @@ impl Placing {
                     .map(|v| round(v, ONE) * SUB);
                 Ok(Some(Point { x, y, scale: ONE }))
             }
+            Placing::Perspective(p) => {
+                let across = p.across(at.lane)?;
+                let depth = p.depth(at.distance);
+                Ok(p.scale(depth).map(|scale| Point {
+                    x: p.vanish[0] * SUB + round(SUB * across * p.focal, depth),
+                    y: p.row(at.height, depth),
+                    scale,
+                }))
+            }
         }
     }
 
@@ -243,7 +333,10 @@ impl Placing {
     /// [`SUB`] parts of a game pixel), what [`Placing::point`] turns round:
     /// the nearest lane, and the whole distance along it nearest the point.
     /// Of two lanes as near, the one in front. None when no place of the
-    /// view is there (a view with no lane, or with no step along one).
+    /// view is there (a view with no lane, or with no step along one; for a
+    /// camera, a point at or past the horizon, where that height never is).
+    /// Far from a camera a row of the screen is many steps deep, and the
+    /// place is as near as the row tells.
     #[must_use]
     pub fn back(&self, [x, y]: [i64; 2], height: i64) -> Option<At> {
         match self {
@@ -278,6 +371,25 @@ impl Placing {
                 }
                 best.map(|(_, at)| at)
             }
+            Placing::Perspective(p) => {
+                let up = SUB * near_held(p.height - held(height)) * p.focal;
+                let down = held(y) - p.vanish[1] * SUB;
+                if up == 0 || down == 0 || (up > 0) != (down > 0) {
+                    return None;
+                }
+                let depth = round(up.abs(), down.abs()).max(1);
+                let across = i128::from(held(x) - p.vanish[0] * SUB) * i128::from(depth);
+                let wide = i128::from(SUB * p.focal);
+                let lane = p
+                    .tracks
+                    .iter()
+                    .min_by_key(|t| (i128::from(t[1]) * wide - across).abs())?[0];
+                Some(At {
+                    lane,
+                    distance: if p.less { p.eye + depth } else { p.eye - depth },
+                    height,
+                })
+            }
         }
     }
 
@@ -286,7 +398,7 @@ impl Placing {
         let mut keyed = Vec::with_capacity(things.len());
         for (i, t) in things.iter().enumerate() {
             let key = match (self, t.lane) {
-                (_, None) => (0, 0),
+                (_, None) => (i64::MIN, 0),
                 (Placing::Oblique(o), Some(n)) => (
                     o.lanes.len() as i64 - o.deep(n)?,
                     match o.nearer {
@@ -295,6 +407,13 @@ impl Placing {
                         Nearer::Board => 0,
                     },
                 ),
+                // The farthest first; at one distance, the one whose foot
+                // is lower on the screen in front.
+                (Placing::Perspective(p), Some(n)) => {
+                    p.across(n)?;
+                    let depth = p.depth(t.distance);
+                    (-depth, if depth > 0 { p.row(t.height, depth) } else { 0 })
+                }
             };
             keyed.push((key, tie(t), i));
         }
@@ -428,7 +547,9 @@ mod tests {
     #[test]
     fn an_oblique_view_turns_a_point_back_to_its_place() {
         for nearer in [Nearer::More, Nearer::Less, Nearer::Board] {
-            let Placing::Oblique(o) = tilt();
+            let Placing::Oblique(o) = tilt() else {
+                unreachable!()
+            };
             // A lane that runs down and right as well.
             for along in [[768, 0], [1024, 256], [-1500, 700]] {
                 let v = Placing::Oblique(Oblique {
@@ -462,13 +583,155 @@ mod tests {
         assert_eq!(still.back([0, 0], 0), None);
     }
 
+    fn hall() -> Perspective {
+        Perspective {
+            vanish: [128, 80],
+            focal: 200,
+            height: 60,
+            eye: -100,
+            less: true,
+            tracks: vec![[0, -80], [1, 40]],
+        }
+    }
+
+    /// GitHub issue 311: a camera's lane is a line to the vanishing point,
+    /// and a thing on it is smaller the farther it is.
+    #[test]
+    fn a_perspective_view_puts_a_place_on_its_lane_s_line() {
+        let v = Placing::Perspective(hall());
+        let at = |lane, distance, height| {
+            v.point(At {
+                lane,
+                distance,
+                height,
+            })
+            .unwrap()
+        };
+        // 200 in front is drawn at its own size: 80 left of the vanishing
+        // point and 60 under it.
+        let own = Point {
+            x: (128 - 80) * SUB,
+            y: (80 + 60) * SUB,
+            scale: ONE,
+        };
+        assert_eq!(at(0, 100, 0), Some(own));
+        // Twice as far is half of all three, and 30 up is half the way.
+        let half = Point {
+            x: (128 - 40) * SUB,
+            y: (80 + 30) * SUB,
+            scale: ONE / 2,
+        };
+        assert_eq!(at(0, 300, 0), Some(half));
+        assert_eq!(at(0, 300, 30).unwrap().y, (80 + 15) * SUB);
+        // Behind the camera, beside it and at the glass: not drawn.
+        for d in [-101, -100, -98] {
+            assert_eq!(at(0, d, 0), None, "{d}");
+        }
+        assert!(at(0, -96, 0).is_some());
+        // Every distance of a lane is on one line, to a sixteenth.
+        for d in (-90..2000).step_by(13) {
+            for (lane, across) in [(0, -80), (1, 40)] {
+                let p = at(lane, d, 0).unwrap();
+                let (dx, dy) = (p.x - 128 * SUB, p.y - 80 * SUB);
+                assert!((dx * 60 - dy * across).abs() <= 60 + 80, "{lane} {d}");
+            }
+        }
+        assert!(
+            v.point(At {
+                lane: 7,
+                ..At::default()
+            })
+            .is_err()
+        );
+        // The other way: the larger distance is nearer.
+        let back = Placing::Perspective(Perspective {
+            eye: 500,
+            less: false,
+            ..hall()
+        });
+        let p = |distance| {
+            back.point(At {
+                distance,
+                ..At::default()
+            })
+            .unwrap()
+        };
+        assert_eq!(p(300), Some(own));
+        assert_eq!(p(501), None);
+    }
+
+    /// A point of a camera's screen turned back is its place, as near as a
+    /// sixteenth of a pixel tells (GitHub issue 330 reads a pointer by it).
+    #[test]
+    fn a_perspective_view_turns_a_point_back_to_its_place() {
+        for (eye, less) in [(-100, true), (900, false)] {
+            let c = Perspective {
+                eye,
+                less,
+                ..hall()
+            };
+            let v = Placing::Perspective(c.clone());
+            for lane in [0, 1] {
+                for distance in (-90..800).step_by(11) {
+                    // On the ground, over it, and over the camera.
+                    for height in [0, 25, 90] {
+                        let at = At {
+                            lane,
+                            distance,
+                            height,
+                        };
+                        let p = v.point(at).unwrap().unwrap();
+                        let b = v.back([p.x, p.y], height).unwrap();
+                        assert_eq!((b.lane, b.height), (lane, height), "{at:?}");
+                        let z = c.depth(distance);
+                        let step = z * z / (2 * SUB * c.focal * (c.height - height).abs()) + 1;
+                        assert!((b.distance - distance).abs() <= step, "{at:?} {b:?}");
+                    }
+                }
+            }
+            // The horizon and the sky have no ground.
+            assert_eq!(v.back([100 * SUB, 80 * SUB], 0), None);
+            assert_eq!(v.back([100 * SUB, 20 * SUB], 0), None);
+            assert_eq!(v.back([100 * SUB, 100 * SUB], c.height), None);
+        }
+    }
+
+    #[test]
+    fn a_perspective_view_sorts_by_distance_and_then_by_the_foot() {
+        let v = Placing::Perspective(hall());
+        let body = |lane, distance, height| Thing {
+            piece: false,
+            lane: Some(lane),
+            distance,
+            height,
+            over_actors: false,
+        };
+        let things = [
+            body(0, 50, 0),
+            body(1, 300, 0),
+            body(1, 50, 20),
+            Thing {
+                piece: true,
+                lane: None,
+                ..body(0, 0, 0)
+            },
+            body(0, 299, 0),
+        ];
+        // The wall, the far two, then at one distance the higher one
+        // behind the one on the ground.
+        assert_eq!(v.order(&things).unwrap(), [3, 1, 4, 2, 0]);
+    }
+
     #[test]
     fn an_oblique_view_sorts_lanes_first_and_can_keep_the_board_s_order() {
-        let Placing::Oblique(o) = tilt();
+        let Placing::Oblique(o) = tilt() else {
+            unreachable!()
+        };
         let body = |lane, distance| Thing {
             piece: false,
             lane: Some(lane),
             distance,
+            height: 0,
             over_actors: false,
         };
         let post = |over_actors| Thing {
@@ -524,12 +787,14 @@ mod tests {
             piece: false,
             lane: Some(0),
             distance,
+            height: 0,
             over_actors: false,
         };
         let door = Thing {
             piece: true,
             lane: Some(0),
             distance: 50,
+            height: 0,
             over_actors: true,
         };
         assert_eq!(

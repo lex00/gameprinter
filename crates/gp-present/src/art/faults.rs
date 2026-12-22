@@ -12,11 +12,12 @@
 //!   picture is;
 //! - every draw of a body moved as the body did;
 //! - where two bodies of one lane overlap on the board, the one the board
-//!   paints later is painted later.
+//!   paints later is painted later. Not of a perspective view: there the
+//!   nearer is in front.
 
 use super::depth::{Fields, Where};
 use super::{ART_SUB, Art, ArtDraw, Holds, Painter};
-use crate::place;
+use crate::place::{self, Placing};
 use crate::view::Framed;
 use crate::{Draw, Present};
 
@@ -62,9 +63,22 @@ pub struct Check {
     plain: Art,
 }
 
-/// A draw's box, `[x0, y0, x1, y1]` in sixteenths.
+/// The box a draw covers, its transform done, `[x0, y0, x1, y1]` in
+/// sixteenths.
 fn bounds(d: &ArtDraw) -> [i64; 4] {
-    [d.x, d.y, d.x + d.w, d.y + d.h]
+    let [x0, y0, x1, y1] = [d.x, d.y, d.x + d.w, d.y + d.h];
+    let Some([a, b, c, e, tx, ty]) = d.transform else {
+        return [x0, y0, x1, y1];
+    };
+    let mut out = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+    for (sx, sy) in [(-1, -1), (1, -1), (1, 1), (-1, 1)] {
+        let (px, py) = (sx * d.w, sy * d.h);
+        let two = 2 * place::ONE;
+        let x = place::round((x0 + x1) * place::ONE + a * px + c * py, two) + tx;
+        let y = place::round((y0 + y1) * place::ONE + b * px + e * py, two) + ty;
+        out = [out[0].min(x), out[1].min(y), out[2].max(x), out[3].max(y)];
+    }
+    out
 }
 
 fn overlap(a: [i64; 4], b: [i64; 4]) -> bool {
@@ -206,6 +220,11 @@ impl Check {
             {
                 stood.push((i, put.at.lane, bounds(d), *a, *z));
             }
+        }
+        // From a camera one lane's bodies are apart by their distance, and
+        // the nearer is in front whatever the board does.
+        if matches!(art.rules.depth.placing, Some(Placing::Perspective(_))) {
+            return out;
         }
         for (k, a) in stood.iter().enumerate() {
             for b in &stood[k + 1..] {

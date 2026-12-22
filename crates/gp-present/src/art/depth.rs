@@ -18,6 +18,13 @@
 //!   back to front. A body is moved so that its foot, the middle of the
 //!   bottom of the game's own picture, stands on the view's point for its
 //!   place, and every draw of it moves with it.
+//! - `#+ view perspective VX VY FOCAL HEIGHT EYE more|less`: a camera
+//!   that does not move (GitHub issue 311; [`crate::place::Perspective`]):
+//!   the vanishing point in game pixels of the window, how far off a thing
+//!   is drawn at its own size, how high the camera is, where it is along
+//!   the lanes, and which end of them is nearer. Each body, and each piece
+//!   on a lane, is scaled about its foot by its distance.
+//! - `#+ track LANE ACROSS`: a lane of that view, how far across it is.
 //! - `#+ board_lane N OX OY AX AY UX UY`: where the game itself puts a
 //!   place of lane N, for the view's check alone ([`super::faults`]).
 //! - `#+ drawn_over BUILD...`: bodies with no place, on purpose.
@@ -51,7 +58,9 @@
 //! `gp theme build` makes these lines from a theme's version 2 records.
 
 use super::{ART_SUB, ArtDraw, ArtFrame, Of, Src};
-use crate::place::{self, At, IDENTITY, Lane, MOST, Nearer, Oblique, Placing, Point, Thing};
+use crate::place::{
+    self, At, IDENTITY, Lane, MOST, Nearer, Oblique, Perspective, Placing, Point, Thing,
+};
 use crate::{Present, Scene};
 
 /// Where one number of a place comes from.
@@ -321,6 +330,31 @@ impl DepthRules {
                 }));
                 self.view = true;
             }
+            ["view", "perspective", vx, vy, focal, height, eye, nearer] => {
+                let focal = num(focal)?;
+                if focal <= 0 {
+                    return Err(());
+                }
+                self.placing = Some(Placing::Perspective(Perspective {
+                    vanish: [num(vx)?, num(vy)?],
+                    focal,
+                    height: num(height)?,
+                    eye: num(eye)?,
+                    less: nearer_less(nearer)?,
+                    tracks: Vec::new(),
+                }));
+                self.view = true;
+            }
+            ["track", lane, across] => {
+                let Some(Placing::Perspective(p)) = &mut self.placing else {
+                    return Err(());
+                };
+                let lane = int(lane)?;
+                if p.tracks.iter().any(|t| t[0] == lane) {
+                    return Err(());
+                }
+                p.tracks.push([lane, num(across)?]);
+            }
             ["board_lane", n, ox, oy, ax, ay, ux, uy] => self.board.push(Lane {
                 lane: int(n)?,
                 origin: [num(ox)?, num(oy)?],
@@ -515,7 +549,8 @@ impl Put {
 }
 
 /// Moves a draw from where the game has it to where the view does: what
-/// stands at `from` stands at `to`.
+/// stands at `from` stands at `to`, and a view that scales scales the draw
+/// about that point, over its own transform.
 fn moved(d: &mut ArtDraw, from: [i64; 2], to: Point) {
     let (dx, dy) = (to.x - from[0], to.y - from[1]);
     d.x += dx;
@@ -523,6 +558,26 @@ fn moved(d: &mut ArtDraw, from: [i64; 2], to: Point) {
     if let Some(c) = &mut d.clip {
         c[0] += dx;
         c[1] += dy;
+    }
+    // Moved by whole pixels at its own size, it is painted as it was. By a
+    // part of one it has a transform, which both painters smooth alike.
+    if to.scale == place::ONE && dx % ART_SUB == 0 && dy % ART_SUB == 0 {
+        return;
+    }
+    let s = to.scale;
+    let by = |v: i64| place::round(v * s, place::ONE);
+    // From the box's middle to the point, in halves of a sixteenth.
+    let arm = [2 * (to.x - d.x) - d.w, 2 * (to.y - d.y) - d.h];
+    let t = d.transform.unwrap_or(IDENTITY);
+    let shift =
+        |k: usize| place::round(2 * s * t[4 + k] + (place::ONE - s) * arm[k], 2 * place::ONE);
+    d.transform = Some([by(t[0]), by(t[1]), by(t[2]), by(t[3]), shift(0), shift(1)]);
+    if let Some(c) = &mut d.clip {
+        let (x1, y1) = (to.x + by(c[0] + c[2] - to.x), to.y + by(c[1] + c[3] - to.y));
+        c[0] = to.x + by(c[0] - to.x);
+        c[1] = to.y + by(c[1] - to.y);
+        c[2] = x1 - c[0];
+        c[3] = y1 - c[1];
     }
 }
 
@@ -671,19 +726,24 @@ impl Depth {
             };
             let [w, h] = (f.size)(b.pic);
             let [ox, oy] = f.room;
+            let corner = if view.on_window() { [0, 0] } else { f.room };
+            // An oblique view's points are whole pixels, so the foot is too:
+            // of an odd width, the pixel left of the middle.
+            let half = if view.on_window() {
+                w * ART_SUB / 2
+            } else {
+                w / 2 * ART_SUB
+            };
             Some(Put {
                 owner: i,
                 at,
-                from: [
-                    (b.x + ox) * ART_SUB + w * ART_SUB / 2,
-                    (b.y + oy + h) * ART_SUB,
-                ],
+                from: [(b.x + ox) * ART_SUB + half, (b.y + oy + h) * ART_SUB],
                 to: match view.point(at) {
                     Err(_) => Where::NoLane,
                     Ok(None) => Where::Hidden,
                     Ok(Some(p)) => Where::At(Point {
-                        x: p.x + ox * ART_SUB,
-                        y: p.y + oy * ART_SUB,
+                        x: p.x + corner[0] * ART_SUB,
+                        y: p.y + corner[1] * ART_SUB,
                         ..p
                     }),
                 },
@@ -795,10 +855,14 @@ impl Depth {
                     continue;
                 };
                 let room = [ox * u, oy * u];
-                let to = Point {
-                    x: p.x + room[0],
-                    y: p.y + room[1],
-                    ..p
+                let to = if v.on_window() {
+                    p
+                } else {
+                    Point {
+                        x: p.x + room[0],
+                        y: p.y + room[1],
+                        ..p
+                    }
                 };
                 moved(&mut d, room, to);
             }
@@ -806,6 +870,7 @@ impl Depth {
                 piece: true,
                 lane: r.lane,
                 distance: r.distance,
+                height: 0,
                 over_actors: r.over_actors,
             });
             groups.push(vec![d]);
@@ -831,6 +896,7 @@ impl Depth {
                 piece: true,
                 lane: r.lane,
                 distance: r.distance,
+                height: 0,
                 over_actors: false,
             });
             groups.push(vec![d]);
@@ -855,6 +921,7 @@ impl Depth {
                     piece: true,
                     lane: Some(t.lane),
                     distance: t.distance,
+                    height: 0,
                     over_actors: t.over_actors,
                 });
                 groups.push(draws);
@@ -891,6 +958,7 @@ impl Depth {
                     piece: false,
                     lane: Some(put.at.lane),
                     distance: put.at.distance,
+                    height: put.at.height,
                     over_actors: false,
                 });
                 groups.push(vec![d]);
@@ -932,6 +1000,7 @@ impl Depth {
                 piece: false,
                 lane: Some(lane),
                 distance,
+                height: 0,
                 over_actors: false,
             });
             groups.push(vec![d]);

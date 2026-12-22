@@ -2238,3 +2238,55 @@ fn a_view_s_check_names_what_is_out_of_place() {
     assert_eq!(found(&rules, two.clone()), [(Rule::Order, 1)]);
     assert_eq!(found(&rules.replace(" more ", " board "), two), []);
 }
+
+/// The check covers a camera's view (GitHub issue 311): scaled draws that
+/// moved with their body pass; one near the glass is out of the window;
+/// what overlaps on the board may be painted the other way round.
+#[test]
+fn a_camera_s_view_is_checked_too() {
+    use faults::{Check, Rule};
+    let rules = "scale 6\n\
+        pic hero.png a/hero.png 20 24 -2 -8\n\
+        also hero.png a/hat.png 8 8 4 -12\n\
+        pic foe.png a/foe.png 16 16 0 0\n\
+        #+ view perspective 128 80 200 60 -100 less\n#+ track 0 -80\n#+ track 1 40\n\
+        #+ place hero.png 0 x 0\n#+ place foe.png 0 x 0\n";
+    let a = art(rules);
+    assert!(a.rules.skipped.is_empty(), "{:?}", a.rules.skipped);
+    let found = |bodies: Vec<Option<Draw>>| {
+        let f = framed(Scene {
+            level: Some(0),
+            bodies,
+            ..Scene::default()
+        });
+        let none = |_: usize, _: &str| None;
+        Check::new(&a)
+            .frame(
+                &Painter::new(),
+                &a,
+                &present(),
+                &f,
+                224,
+                &|_, _, _| false,
+                &none,
+            )
+            .into_iter()
+            .map(|x| (x.rule, x.body))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found(vec![draw(1, 100, 120), draw(2, 104, 120)]), []);
+    assert_eq!(found(vec![draw(2, 104, 120), draw(1, 100, 120)]), []);
+    assert_eq!(found(vec![draw(1, 0, 120)]), [(Rule::OutOfWindow, 0)]);
+    // Each draw is half its size at twice the distance, about the foot,
+    // and a transform of its own is under the view's.
+    let turned = art(&format!("{rules}#+ transform foe.png 0 1024 -1024 0 0 0\n"));
+    let f = framed(Scene {
+        level: Some(0),
+        bodies: vec![draw(2, 300, 120)],
+        ..Scene::default()
+    });
+    let d = &Painter::new().frame(&turned, &present(), &f, 224).draws[0];
+    // The foot is at 88, 110; the box's middle 8 over it, now 4 over.
+    assert_eq!([d.x, d.y], [80 * ART_SUB, 94 * ART_SUB]);
+    assert_eq!(d.transform, Some([0, 512, -512, 0, 0, 4 * ART_SUB]));
+}

@@ -9,9 +9,10 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use gp_look::paint::{Pictures, draws};
-use gp_present::art::{ART_SUB, Art, ArtDraw, ArtRules, Of, Src};
-use gp_present::place::{ONE, about};
-use gp_present::{Picture, Present};
+use gp_present::art::{ART_SUB, Art, ArtDraw, ArtRules, Of, Painter, Src};
+use gp_present::place::{IDENTITY, ONE, about};
+use gp_present::view::{Framed, Window};
+use gp_present::{Picture, Present, Scene};
 use gp_theme::pix::Rgba;
 
 /// The window, in game pixels a side, and the sprite's box in it.
@@ -75,16 +76,10 @@ fn foot(img: &Rgba, scale: i64) -> i64 {
     i64::from(last) / scale
 }
 
-fn painted(dir: &Path, art: &Art, scale: i64, t: [i64; 6]) -> Rgba {
-    let side = (SIDE * scale) as u32;
-    let mut img = Rgba::new(side, side);
-    for y in 0..side {
-        for x in 0..side {
-            img.set(x, y, GREY);
-        }
-    }
+/// The sprite's draw in its box under `t`.
+fn one(t: [i64; 6]) -> ArtDraw {
     let [x, y, w, h] = BOX.map(|v| v * ART_SUB);
-    let d = ArtDraw {
+    ArtDraw {
         src: Src::Art(0),
         x,
         y,
@@ -99,12 +94,63 @@ fn painted(dir: &Path, art: &Art, scale: i64, t: [i64; 6]) -> Rgba {
         lines: Vec::new(),
         of: Of::Other,
         by: None,
+    }
+}
+
+/// The art draws of a frame with six bodies on two lanes of a camera's
+/// view (GitHub issue 311): each at its own distance and scale, between
+/// pixels, one of them at its own size.
+fn camera(art: &Art, present: &Present) -> Vec<ArtDraw> {
+    let bodies = [(4, 0), (9, 1), (16, 0), (24, 1), (41, 0), (77, 1)];
+    let framed = Framed {
+        scene: Scene {
+            level: Some(1),
+            bodies: bodies
+                .iter()
+                .map(|&(x, y)| {
+                    Some(gp_present::Draw {
+                        pic: 0,
+                        x,
+                        y,
+                        flip_x: false,
+                        flip_y: false,
+                    })
+                })
+                .collect(),
+            ..Scene::default()
+        },
+        window: Window {
+            x: 0,
+            y: 0,
+            w: SIDE as u32,
+            h: SIDE as u32,
+            ..Window::default()
+        },
+        ..Framed::default()
     };
+    let f = Painter::new().frame(art, present, &framed, SIDE as u32);
+    let draws: Vec<ArtDraw> = f
+        .draws
+        .into_iter()
+        .filter(|d| matches!(d.src, Src::Art(_)))
+        .collect();
+    assert_eq!(draws.len(), bodies.len());
+    draws
+}
+
+fn painted(dir: &Path, art: &Art, scale: i64, list: &[ArtDraw]) -> Rgba {
+    let side = (SIDE * scale) as u32;
+    let mut img = Rgba::new(side, side);
+    for y in 0..side {
+        for x in 0..side {
+            img.set(x, y, GREY);
+        }
+    }
     draws(
         &mut img,
         [0, 0],
         scale,
-        &[d],
+        list,
         art,
         None,
         &mut Pictures::new(dir),
@@ -143,34 +189,59 @@ fn rows(p: &Rgba, colours: &mut Vec<[u8; 4]>) -> String {
 #[test]
 fn the_measured_sprite_paints_as_kept_for_the_page() {
     let mut text = format!(
-        "{{\"note\": \"Written by crates/gp-look/tests/painters.rs\",\n\"side\": {SIDE}, \"box\": {BOX:?}, \"ground\": {GREY:?},\n\"sets\": ["
+        "{{\"note\": \"Written by crates/gp-look/tests/painters.rs\",\n\"side\": {SIDE}, \"foot\": {}, \"ground\": {GREY:?},\n\"sets\": [",
+        BOX[1] + BOX[3] - 1
     );
     for (i, scale) in [1i64, 6].into_iter().enumerate() {
         let d = tempfile::tempdir().unwrap();
         let pic = sprite((16 * scale) as u32);
         std::fs::write(d.path().join("s.png"), pic.png()).unwrap();
         let present = Present {
-            pictures: vec![Picture {
-                file: "s".into(),
-                size: [16, 16],
-            }],
+            pictures: vec![
+                Picture {
+                    file: "s".into(),
+                    size: [16, 16],
+                },
+                Picture {
+                    file: "room".into(),
+                    size: [40, 40],
+                },
+            ],
             ..Present::default()
         };
-        let rules =
-            ArtRules::read(&format!("gp-art 1\nscale {scale}\npic s s.png 16 16 0 0\n")).unwrap();
+        let rules = ArtRules::read(&format!(
+            "gp-art 1\nscale {scale}\npic s s.png 16 16 0 0\n\
+             #+ view perspective 21 6 16 30 0 less\n#+ track 0 -9\n#+ track 1 7\n\
+             #+ place s band:y:0:1:0,1 x 0\n"
+        ))
+        .unwrap();
         let art = Art::new(rules, &present).unwrap();
         let mut colours = Vec::new();
         let own = rows(&pic, &mut colours);
         let mut sets = String::new();
-        for (k, (name, t)) in cases().into_iter().enumerate() {
-            let img = painted(d.path(), &art, scale, t);
+        let mut all: Vec<(String, Vec<ArtDraw>)> = cases()
+            .into_iter()
+            .map(|(n, t)| (n, vec![one(t)]))
+            .collect();
+        all.push(("camera".into(), camera(&art, &present)));
+        for (k, (name, list)) in all.into_iter().enumerate() {
+            let img = painted(d.path(), &art, scale, &list);
             if name.starts_with("foot") {
                 assert_eq!(foot(&img, scale), BOX[1] + BOX[3] - 1, "{name} at {scale}");
             }
+            // Each draw's box and its transform, ten numbers.
+            let boxes: Vec<Vec<i64>> = list
+                .iter()
+                .map(|d| {
+                    let mut v = vec![d.x, d.y, d.w, d.h];
+                    v.extend(d.transform.unwrap_or(IDENTITY));
+                    v
+                })
+                .collect();
             let r = rows(&img, &mut colours);
             let _ = write!(
                 sets,
-                "{}{{\"name\": \"{name}\", \"transform\": {t:?}, \"rows\": [\n{r}]}}",
+                "{}{{\"name\": \"{name}\", \"draws\": {boxes:?}, \"rows\": [\n{r}]}}",
                 if k == 0 { "" } else { ",\n" }
             );
         }
