@@ -432,8 +432,17 @@ rmdir "$out.facts"
 # A game with hooks ships its own module; one without (a game `gp game new`
 # made) plays in the page's own interpreter.
 if python3 -I -c 'import sys, tomllib; sys.exit(0 if "hooks" in tomllib.load(open(sys.argv[1], "rb")) else 1)' "$game/package.toml"; then
-  "$gp" game kit -o "$real/target/module-kit" >/dev/null
-  GP_HOME="$home" "$gp" game build "$game" --kit "$real/target/module-kit" -o "$play/module.wasm"
+  if [ -f "$game/Cargo.lock" ]; then
+    "$gp" game kit -o "$real/target/module-kit" >/dev/null
+    GP_HOME="$home" "$gp" game build "$game" --kit "$real/target/module-kit" -o "$play/module.wasm"
+  else
+    # A game with no Cargo.lock yet (a person's copy that `gp game hooks`
+    # gave its crate): the module gp's own tools build for it, with the
+    # kit's lock, built once for its hook code and reused.
+    made=$(GP_HOME="$home" GP_NO_HINTS=1 "$gp" --json game build "$game" |
+      python3 -I -c 'import sys, json; print(json.load(sys.stdin)["module"])')
+    cp "$made" "$play/module.wasm"
+  fi
   lap "the game's module"
 fi
 echo "page $(du -sk "$out" | cut -f1) KB in $out"
