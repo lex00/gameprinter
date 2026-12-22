@@ -160,6 +160,42 @@ The digest covers the canonical state, so a canonical-state version bump (core 0
 
 `run_preview` and `assets_place` read a template's model baselines when its source has no ROM baselines, so `assets_place` proves the simulation unchanged on an original the way it does on Moss Hop. They run each input from the model's start level. `validate` still holds a model to its contract against ROM baselines only (open-questions row, M5).
 
+## A game with its own code
+
+A rule the model's components can't say is the game's own code: a hook crate beside its `model.toml` ([the interpreter](interpreter.md), "Hooks in gp"), built with the interpreter into the game's module ([modules](modules.md)). The road, with no ROM anywhere:
+
+| Step | Command | What it does |
+|---|---|---|
+| 1 | `gp game new NAME --empty` | The smallest game, in `$GP_HOME/work/mcp/NAME` |
+| 2 | `gp game hooks DIR` | Writes `ext/Cargo.toml` and `ext/src/lib.rs` (one hook, `NAME_rule` or `--hook`, that counts frames), and the `[hooks]` of `package.toml` that names the crate and its model. It writes over nothing; on a game that has its crate it puts the crate's path to gp's crates right for this gp |
+| 3 | `model_edit`, or by hand | A kind of body takes the hook: `ext = "NAME_rule"` under `[entities.KIND]`, with a `hitbox` and a `sprite` like any body, and the hook's numbers as `ext_params` |
+| 4 | Write the rule in `ext/src/lib.rs` | Through `ExtCx`: the body, counters, parameters, actions, tiles, events, spawning. [Maths for a game's code](game-maths.md) has the slide, spring, bounce and sines |
+| 5 | `gp model check DIR`, then `gp game build DIR` | The module, built in a sandbox from this gp's kit into `$GP_HOME/work/modules` and reused until the hook code changes. About a minute the first time |
+| 6 | `gp interp baselines DIR` | Replays the game's baselines through the module. A baseline written by hand (`recorded = "hand"`, `digest = ""`) is filled in with `--write` |
+| 7 | `gp game share DIR` | Builds the game for the page with its module as `play/module.wasm`, and prints the link `gp serve` plays it at |
+
+The crate depends on `gp-sim` (and `gp-cycles`) and nothing else, has no build script, and its `gp-sim` path serves an editor only: the build gives it gp's crates from the kit. A game with no `Cargo.lock` is built with the kit's; `gp game build DIR --update-lock` writes one to commit with a game that is published.
+
+### The scratch game
+
+`crates/gp-exts/scratch/own_rule` is a game made by those steps, kept for the tests: one screen, a player, and a drifter that only the hook `own_rule_drift` moves. It is thrown to the right, slides to a stop, curves, bounces off a wall and counts the bounce in the counter `bounces`. gp links the same crate (`gp_exts::ENTRIES`), so one file is run both ways:
+
+```sh
+just scratch    # in just check
+```
+
+It builds the game's assets, checks its model, and replays `baselines/main.toml` twice: `gp interp baselines DIR --native` with the hooks gp links, and `gp interp baselines DIR` through the module `gp game build` makes. One digest holds both, so the module's run is the native run. `--native` works only for a model gp links hooks for, which is gp's own test models.
+
+### Its pictures
+
+The theme road takes a game from `--empty` with no paid call as far as a dry run goes: `gp theme kit` lists a slot for each kind of body, `gp theme look new` starts the theme with each slot to draw, `gp theme sheet` writes the grids and prompts with the calls' cost, and `gp theme look check` names what is still to draw. What the road assumes of such a game:
+
+- Words for each pose (`themes/kit/words.toml`), which a port's are written from a contact sheet of the old game's frames. A new game has plain shapes, so the words come from the person. Without them the sheets say only the frame and `gp theme generate` makes no call.
+- A style card (`--style`), which the person names.
+- The kit calls a body by its role and a number (`entity.enemy_206`, "foe"), not by the name its model gives it, and describes its colours as a console's three to a tile, which a large-art theme isn't held to.
+- The stage's own tiles are no slot of the kit, for this game as for Moss Hop: a theme changes them by its palette and tile rules.
+- `gp theme look sheet` is for a game drawn from an arcade board's art, and says so.
+
 ## Reachability
 
 `gp interp reach` puts `gp_interp::reach` (from the mechanics research (game-printer's docs/research/mechanics.md, not carried here)) behind a command. With the player alone in a level it lists the places it can stand, whether the goal is one of them and the jump's envelope:
@@ -226,5 +262,5 @@ A search can require mechanics (`mechanics`, as `role:mechanic` or a mechanic fo
 - The originals are platformers, the schema's one genre. Their art is stub tiles until someone draws it, and the stub tiles fill the NES pattern table's shape (docs/stubs.md, "Limits").
 - No tool composes mechanics yet: the conversions above were done by hand, and the composition check (one writer, interfaces, order, ratios) isn't built.
 - The search finds a run, not a good one. It holds the jump button whenever it can, and with `PLAYTHROUGH_LIMIT` (4,000 places) it may miss a run a level does have; a level with momentum puzzles needs the reachability search's own limits lifted first (open-questions, "Does the reachability search carry momentum and see enemies?").
-- A model baseline holds what the interpreter does. A built module's run of an original isn't checked against it yet.
+- A model baseline holds what the interpreter does. A built module's run is held to it for the scratch game alone (`just scratch`); the three originals have no hook code and no module.
 - `validate` and the contract's metric checks of borrowed mechanics against their sources' profiles aren't run on originals: the contract says what's intended, and nothing measures it yet.

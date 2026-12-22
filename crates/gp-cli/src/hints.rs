@@ -241,7 +241,14 @@ mod tests {
         assert!(port.contains("of 13"), "{port}");
         let own = hint_for("model check", Some("my_hop")).unwrap();
         assert!(!own.contains("of 13"), "{own}");
-        assert!(own.contains("my_hop"), "{own}");
+        assert!(own.contains("level design"), "{own}");
+        // One with rows of a port alone says where the game's own steps are.
+        let only = HINTS
+            .iter()
+            .find(|r| of_a_port(r) && HINTS.iter().filter(|o| o.cmd == r.cmd).all(of_a_port))
+            .unwrap();
+        let said = hint_for(only.cmd, Some("my_hop")).unwrap();
+        assert!(said.contains("--copy my_hop"), "{said}");
         // A command with a row of the new game's own ladder keeps it.
         let share = hint_for("game share", Some("my_hop")).unwrap();
         assert!(share.contains(gp_mcp::ladders::NEW.name), "{share}");

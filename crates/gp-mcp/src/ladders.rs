@@ -1189,6 +1189,12 @@ pub const HINTS: &[Hint] = &[
     ),
     h("game share", &NEW, "share", ""),
     h(
+        "game hooks",
+        &NEW,
+        "change_stage",
+        "write the rule in ext/src/lib.rs, then gp game build DIR",
+    ),
+    h(
         "page build",
         &HOST,
         "page",

@@ -416,6 +416,7 @@ pub const TABLE: &[Row] = &[
     r("game attest", J, PUBLISH),
     r("game build", J, Write),
     r("game fetch", J, Write),
+    r("game hooks", J, Write),
     r("game kit", J, Write),
     r("game new", J, Write),
     r("game score", J, Write),
