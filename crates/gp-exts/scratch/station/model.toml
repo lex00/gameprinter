@@ -1,0 +1,227 @@
+[model]
+schema = "0.4.0"
+name = "station"
+title = "Station"
+description = "The scratch game gp's tests hold lanes at any angle to: six walkers go up and down six rows, a row each, at a pace the left stick sets, moved by the hook crate in ext/ alone"
+source = "station"
+view = "side"
+frame_rate = "60"
+systems = ["rules", "entity_states", "counters", "spawn", "platformer.player", "platformer.enemies", "platformer.contact", "exits", "camera"]
+start_level = "main"
+
+[model.extensions]
+platformer = "0.4.0"
+
+[input]
+device = "nes-pad"
+
+[input.actions]
+
+[input.axes.left_x]
+hint = "hurries the walkers or holds them back"
+
+[assets.level]
+kind = "level-grid"
+role = "layout"
+description = "The stage: one character a cell, from the metatiles' legend"
+
+[assets.level.from]
+source = "station"
+asset = "level"
+
+[assets.metatiles]
+kind = "metatiles"
+role = "tileset"
+description = "Air, ground with grass on top, the goal's flag, and earth"
+item_roles = ["background", "terrain", "goal", "terrain"]
+
+[assets.metatiles.from]
+source = "station"
+asset = "metatiles"
+
+[assets.palettes]
+kind = "palettes"
+role = "palettes"
+item_roles = ["terrain", "terrain", "goal", "background", "player", "enemy", "hazard", "collectible"]
+
+[assets.palettes.from]
+source = "station"
+asset = "palettes"
+
+[assets.tiles]
+kind = "tiles"
+role = "graphics"
+description = "Plain shapes drawn in tiles.pix"
+
+[assets.tiles.from]
+source = "station"
+asset = "tiles"
+
+[entities.player]
+description = "The walker on the first row"
+ext = "station_walk"
+role = "player"
+size = [16, 16]
+
+[entities.player.ext_params]
+far = 80
+near = 8
+pace = "0.25"
+pull = "0.375"
+
+[entities.player.hitbox]
+h = 16
+w = 16
+x = 0
+y = 0
+
+[entities.player.sprite]
+palette = 4
+slot = "tiles"
+tiles = [2, 3, 18, 19]
+width = 2
+
+[entities.walker]
+description = "A walker on a row of its own"
+ext = "station_walk"
+role = "npc"
+size = [16, 16]
+
+[entities.walker.ext_params]
+far = 80
+near = 8
+pace = "0.25"
+pull = "0.375"
+
+[entities.walker.hitbox]
+h = 16
+w = 16
+x = 0
+y = 0
+
+[entities.walker.sprite]
+palette = 5
+slot = "tiles"
+tiles = [2, 3, 18, 19]
+width = 2
+
+[levels.main]
+description = "Six rows, 32 pixels apart, a walker on each"
+grid = "level"
+kill_below = 240
+size = [16, 15]
+solid_property = "solid"
+tile_size = 16
+tileset = "metatiles"
+
+[levels.main.goal]
+x = 240
+
+[[levels.main.spawn]]
+entity = "player"
+x = 8
+y = 16
+
+[[levels.main.spawn]]
+entity = "walker"
+x = 20
+y = 48
+
+[[levels.main.spawn]]
+entity = "walker"
+x = 32
+y = 80
+
+[[levels.main.spawn]]
+entity = "walker"
+x = 44
+y = 112
+
+[[levels.main.spawn]]
+entity = "walker"
+x = 56
+y = 144
+
+[[levels.main.spawn]]
+entity = "walker"
+x = 68
+y = 176
+
+[cameras.main]
+follow = "player"
+axis = "x"
+size = [256, 240]
+lead = [112, 0]
+clamp_to_level = true
+
+[rules.game]
+initial = "playing"
+
+[rules.game.states.dying]
+description = "The stage waits a moment, then starts again"
+freeze = true
+
+[[rules.game.states.dying.transition]]
+to = "playing"
+after = 60
+do = ["restart-level"]
+
+[[rules.game.states.playing.transition]]
+to = "won"
+on = "goal.reached"
+
+[[rules.game.states.playing.transition]]
+to = "dying"
+on = "player.died"
+
+[rules.game.states.won]
+description = "The goal is reached: the game is won"
+freeze = true
+
+[evidence.assets]
+source = "stated"
+confidence = 100
+note = "Written by gp game new --empty, for the person to change"
+
+[[evidence.assets.refs]]
+at = "template:station"
+
+[evidence.cameras]
+source = "stated"
+confidence = 100
+note = "Written by gp game new --empty, for the person to change"
+
+[[evidence.cameras.refs]]
+at = "template:station"
+
+[evidence.entities]
+source = "stated"
+confidence = 100
+note = "Written by gp game new --empty, for the person to change"
+
+[[evidence.entities.refs]]
+at = "template:station"
+
+[evidence.input]
+source = "stated"
+confidence = 100
+note = "Written by gp game new --empty, for the person to change"
+
+[[evidence.input.refs]]
+at = "template:station"
+
+[evidence.levels]
+source = "stated"
+confidence = 100
+note = "Written by gp game new --empty, for the person to change"
+
+[[evidence.levels.refs]]
+at = "template:station"
+
+[evidence.rules]
+source = "stated"
+confidence = 100
+note = "Written by gp game new --empty, for the person to change"
+
+[[evidence.rules.refs]]
+at = "template:station"

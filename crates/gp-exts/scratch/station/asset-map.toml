@@ -1,0 +1,44 @@
+# Asset map for Station, an original template (docs/originals.md). Written by
+# gp template build from the template's authored.toml; don't edit it by hand.
+# The offsets are into the data image the build makes, which holds the
+# authored assets one after another and no code.
+schema = 1
+source = "station"
+title = "Station"
+sha256 = "7e05d548633f8637ef34f6b514f0e1edd68324fdf5164879b1ae6e4eead21b07"
+
+[[asset]]
+name = "tiles"
+format = "chr-2bpp"
+region = "chr"
+offset = 0x0000
+tiles = 32
+tiles_per_row = 16
+
+[[asset]]
+name = "palettes"
+format = "palette"
+region = "prg"
+offset = 0x0000
+count = 8
+
+[[asset]]
+name = "metatiles"
+format = "metatiles"
+region = "prg"
+offset = 0x0020
+count = 4
+names = ["air", "ground", "goal", "earth"]
+property = [
+  { name = "solid", region = "prg", offset = 0x0030 },
+]
+
+[[asset]]
+name = "level"
+format = "level-grid"
+region = "prg"
+offset = 0x0034
+width = 16
+height = 15
+legend = ".#G="
+metatiles = "metatiles"

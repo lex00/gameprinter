@@ -455,6 +455,9 @@ fn pose_lines(
                     );
                 }
                 out.push(format!("#+ place {build} {}", place_words(place)?));
+                if place.turned {
+                    out.push(format!("#+ turned {build}"));
+                }
             }
             out.extend(angle_lines(a, p, build)?);
             if let Some(t) = p.transform.filter(|t| !t.is_identity()) {
@@ -825,6 +828,9 @@ pub fn place_lines(actors: &[Actor], data: &Data, placing: bool) -> (Vec<String>
                     for build in builds() {
                         if said.insert(build) {
                             lines.push(format!("#+ place {build} {w}"));
+                            if place.turned {
+                                lines.push(format!("#+ turned {build}"));
+                            }
                         }
                     }
                 }
@@ -903,6 +909,25 @@ pub fn view_lines(v: &crate::place::View) -> Vec<String> {
                 c.tracks
                     .iter()
                     .map(|[lane, across]| format!("#+ track {lane} {across}")),
+            );
+            return out;
+        }
+        Some(Placing::Radial(r)) => {
+            out.push(format!(
+                "#+ view radial {} {} {} {} {} {} {} {}",
+                r.origin[0],
+                r.origin[1],
+                r.start,
+                r.along[0],
+                r.along[1],
+                r.up[0],
+                r.up[1],
+                r.circle
+            ));
+            out.extend(
+                v.rays
+                    .iter()
+                    .map(|r| format!("#+ ray {} {}", r.lane, r.angle)),
             );
             return out;
         }

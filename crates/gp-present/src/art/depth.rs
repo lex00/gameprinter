@@ -33,6 +33,16 @@
 //!   field of the first body that has it). One it can't read is 0. A thing
 //!   is scaled about its foot by how far ahead it is, and leans with what
 //!   the camera sees.
+//! - `#+ view radial OX OY START AX AY UX UY CIRCLE`: lanes that come out
+//!   from one centre at any angle (GitHub issue 342;
+//!   [`crate::place::Radial`]): the centre in game pixels, how many steps
+//!   out from it distance 0 is, a step out across the window and down it and
+//!   one step up in 1024ths of a pixel, and how much of a lane's angle is a
+//!   whole turn. What stands lower on the screen is in front.
+//! - `#+ ray LANE ANGLE`: a lane of it: 0 runs straight down the window, a
+//!   quarter turn to the right.
+//! - `#+ turned BUILD...`: a body that shows one of these pictures is drawn
+//!   for a lane straight down and turned with its own, about its foot.
 //! - `#+ track LANE ACROSS`: a lane of either camera's, how far across it is.
 //! - `#+ board_lane N OX OY AX AY UX UY`: where the game itself puts a
 //!   place of lane N, for the view's check alone ([`super::faults`]).
@@ -57,6 +67,12 @@
 //!   with a last word `sets=A,B` only on a lift of one of those ROM sets.
 //!   A screen with a piece of its own is drawn by its pieces: the board's
 //!   screen is not drawn under them (GitHub issue 305).
+//! - `#+ piece_turned SCREEN NAME`: that piece, of a line before it, is
+//!   turned with its lane as `#+ turned` turns a body, about its place.
+//! - `#+ piece_base SCREEN NAME X1 Y1 X2 Y2 TALL`: the line that piece
+//!   stands on in a radial view, in game pixels from its own top left, and
+//!   how tall it is over it. It is cut where a thing it overlaps stands on
+//!   the line's rows (`spans.rs`).
 //! - `#+ view_cuts SCREEN...`: those screens keep their cut rules (`#+
 //!   room_front`) and are not drawn by place, as a theme with no view. A room not yet in pieces stands beside one that
 //!   is (GitHub issue 305).
@@ -91,10 +107,11 @@ use std::borrow::Cow;
 
 use super::angles::AngleRules;
 use super::far::{FarRule, Stand};
+use super::spans::{self, Line, Stood};
 use super::{ART_SUB, ArtDraw, ArtFrame, Of, Src};
 use crate::place::{
     self, At, Camera, IDENTITY, Lane, MOST, Nearer, Oblique, Perspective, Placing, Plane, Point,
-    Thing, World,
+    Radial, Ray, Thing, World,
 };
 use crate::{Present, Scene};
 
@@ -292,6 +309,18 @@ pub struct PieceRule {
     pub transform: Option<[i64; 6]>,
     /// `sets=A,B`: the ROM sets it is drawn on. Empty: every set.
     pub sets: Vec<String>,
+    /// `#+ piece_turned`: it is turned with its lane.
+    pub turned: bool,
+    /// `#+ piece_base`: the line it stands on.
+    pub base: Option<Base>,
+}
+
+/// `#+ piece_base`: the line a piece stands on, from its own top left, and
+/// how tall it is over it, in game pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Base {
+    pub ends: [[i64; 2]; 2],
+    pub tall: i64,
 }
 
 /// `#+ line_layer` with its `#+ line_key` lines.
@@ -393,6 +422,8 @@ pub struct DepthRules {
     pub placing: Option<Placing>,
     /// `#+ view camera`: what its numbers are read from.
     pub camera: Option<CameraRule>,
+    /// `#+ turned`: pictures of bodies turned with their lane.
+    pub turned: Vec<String>,
     /// `#+ faces` and `#+ angle` ([`super::angles`]).
     pub angles: AngleRules,
     /// `#+ board_lane`: where the game itself puts a place.
@@ -577,6 +608,49 @@ impl DepthRules {
                 self.camera = Some(rule);
                 self.view = true;
             }
+            ["view", "radial", n @ ..] => {
+                let n: Vec<i64> = n.iter().map(|w| num(w)).collect::<Result<_, _>>()?;
+                let [ox, oy, start, ax, ay, ux, uy, circle] = n[..] else {
+                    return Err(());
+                };
+                if ax <= 0 || ay <= 0 || circle <= 0 {
+                    return Err(());
+                }
+                self.placing = Some(Placing::Radial(Radial {
+                    origin: [ox, oy],
+                    start,
+                    along: [ax, ay],
+                    up: [ux, uy],
+                    circle,
+                    rays: Vec::new(),
+                }));
+                self.view = true;
+            }
+            ["ray", lane, angle] => {
+                let Some(Placing::Radial(r)) = &mut self.placing else {
+                    return Err(());
+                };
+                let lane = int(lane)?;
+                if r.rays.iter().any(|x| x.lane == lane) {
+                    return Err(());
+                }
+                let angle = turns(num(angle)?, r.circle);
+                r.rays.push(Ray { lane, angle });
+            }
+            ["turned", builds @ ..] if !builds.is_empty() => {
+                self.turned.extend(builds.iter().map(|s| (*s).to_owned()));
+            }
+            ["piece_turned", screen, name] => self.piece(screen, name)?.turned = true,
+            ["piece_base", screen, name, x1, y1, x2, y2, tall] => {
+                let base = Base {
+                    ends: [[num(x1)?, num(y1)?], [num(x2)?, num(y2)?]],
+                    tall: num(tall)?,
+                };
+                if base.tall < 0 {
+                    return Err(());
+                }
+                self.piece(screen, name)?.base = Some(base);
+            }
             ["track", lane, across] => {
                 let tracks = match &mut self.placing {
                     Some(Placing::Perspective(p)) => &mut p.tracks,
@@ -686,6 +760,8 @@ impl DepthRules {
                         kept(six(rest)?)
                     },
                     sets,
+                    turned: false,
+                    base: None,
                 });
             }
             ["line_layer", screen, name, art, lane, distance] => self.layers.push(LayerRule {
@@ -740,6 +816,15 @@ impl DepthRules {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// The last piece of that name on that screen, as their lines name it.
+    fn piece(&mut self, screen: &str, name: &str) -> Result<&mut PieceRule, ()> {
+        self.pieces
+            .iter_mut()
+            .rev()
+            .find(|p| p.name == name && p.screen.as_deref().unwrap_or("-") == screen)
+            .ok_or(())
     }
 
     /// The art files the rules draw, in the order given.
@@ -947,6 +1032,8 @@ pub struct Depth {
     placing: bool,
     /// `#+ drawn_over`, by picture.
     over: Vec<u32>,
+    /// `#+ turned`, by picture.
+    turned: Vec<u32>,
 }
 
 /// A frame's scene as a view reads it: the bodies' own pictures' sizes,
@@ -1016,6 +1103,7 @@ impl Depth {
             view: rules.view,
             placing: rules.placing.is_some(),
             over: rules.over.iter().filter_map(|s| pic(s)).collect(),
+            turned: rules.turned.iter().filter_map(|s| pic(s)).collect(),
         }
     }
 
@@ -1089,7 +1177,15 @@ impl Depth {
                 owner: i,
                 at,
                 from: [0, 1].map(|k| foot[k] + f.room[k] * ART_SUB),
-                to: lands(view, at, f.room),
+                to: match lands(view, at, f.room) {
+                    Where::At(p) if s.bodies[i].is_some_and(|b| self.turned.contains(&b.pic)) => {
+                        Where::At(Point {
+                            turn: p.turn + view.lane_turn(at.lane),
+                            ..p
+                        })
+                    }
+                    to => to,
+                },
             })
         };
         let first: Vec<Option<Put>> = (0..n)
@@ -1255,6 +1351,8 @@ impl Depth {
         let view = now.as_deref();
         let mut things: Vec<Thing> = Vec::new();
         let mut groups: Vec<Vec<ArtDraw>> = Vec::new();
+        // The lines the pieces stand on, by the thing's number.
+        let mut lines: Vec<(usize, Line)> = Vec::new();
         for (r, &(file, on)) in rules.pieces.iter().zip(&self.pieces) {
             if !on.shows(s.level)
                 || !(r.sets.is_empty() || set.is_some_and(|x| r.sets.iter().any(|y| y == x)))
@@ -1279,9 +1377,12 @@ impl Depth {
                     distance: r.distance,
                     height: 0,
                 };
-                let Ok(Some(p)) = v.point(at) else {
+                let Ok(Some(mut p)) = v.point(at) else {
                     continue;
                 };
+                if r.turned {
+                    p.turn += v.lane_turn(lane);
+                }
                 let room = [ox * u, oy * u];
                 let to = if v.on_window() {
                     p
@@ -1293,6 +1394,14 @@ impl Depth {
                     }
                 };
                 moved(&mut d, room, to);
+                if let Some(b) = &r.base {
+                    let on = |p: [i64; 2]| to.carry([0, 1].map(|k| (r.at[k] + p[k]) * u));
+                    let line = Line {
+                        ends: b.ends.map(on),
+                        tall: b.tall * u,
+                    };
+                    lines.push((things.len(), line));
+                }
             }
             things.push(Thing {
                 piece: true,
@@ -1483,6 +1592,22 @@ impl Depth {
                 groups.push(t.draws);
             }
             let rest = std::mem::replace(&mut out.draws, keep);
+            if let Placing::Radial(r) = v {
+                let mut lines = lines.into_iter().peekable();
+                let stood = things
+                    .into_iter()
+                    .zip(groups)
+                    .enumerate()
+                    .map(|(i, (thing, draws))| Stood {
+                        thing,
+                        draws,
+                        line: lines.next_if(|l| l.0 == i).map(|l| l.1),
+                    })
+                    .collect();
+                out.draws.extend(spans::sort(r, f.room, stood));
+                out.draws.extend(rest);
+                return;
+            }
             let by = v
                 .order(&things)
                 .unwrap_or_else(|_| (0..things.len()).collect());

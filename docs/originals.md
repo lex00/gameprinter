@@ -219,6 +219,8 @@ It builds the game's assets, checks its model, and replays `baselines/main.toml`
 
 `crates/gp-exts/scratch/glide` is held for a camera that moves and turns ([format v1](formats/format-v1.md#a-camera-that-moves-and-turns)): its hook flies the player over a field with three posts on it, and counters say how high it is and how it is turned. `crates/gp-web/tests/camera.rs` holds each post's foot to its spot of the ground on every frame of the baseline, natively and in the page's module; `scripts/web/glide.sh` makes its page.
 
+`crates/gp-exts/scratch/station` is held for lanes at any angle ([format v1](formats/format-v1.md#a-radial-view)): its hook walks six bodies out and back on six rows, and two looks lay the rows out as six lanes at 60 degrees round a centre, one with a picture for each lane and one that turns one picture. `crates/gp-web/tests/radial.rs` holds each walker between the pieces behind it and before it on every frame of the baseline; `scripts/web/station.sh` makes its page.
+
 ### Its pictures
 
 The theme road takes a game from `--empty` with no paid call as far as a dry run goes: `gp theme kit` lists a slot for each kind of body, `gp theme look new` starts the theme with each slot to draw, `gp theme sheet` writes the grids and prompts with the calls' cost, and `gp theme look check` names what is still to draw. What the road assumes of such a game:

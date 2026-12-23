@@ -15,7 +15,9 @@
 //!   mirrored, so one picture does for both sides.
 //!
 //! The nearest angle's picture takes the place of the `pic` line's, but not
-//! of a pose sequence's (`#+ play`). A view that sees everything from one
+//! of a pose sequence's (`#+ play`). In a radial view (GitHub issue 342) a
+//! body that faces 0 faces out along its lane, and the angle is the lane's: a
+//! picture for each lane. A view that sees everything from one
 //! side (a flat one, an oblique one) draws the `pic` line's.
 
 use gp_sim::Fx;

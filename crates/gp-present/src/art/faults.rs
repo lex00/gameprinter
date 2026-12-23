@@ -12,8 +12,8 @@
 //!   picture is;
 //! - every draw of a body moved as the body did;
 //! - where two bodies of one lane overlap on the board, the one the board
-//!   paints later is painted later. Not of a camera's view: there the
-//!   nearer is in front.
+//!   paints later is painted later. Not of a camera's view nor a radial
+//!   one: there the nearer is in front.
 //!
 //! A camera that moves passes things by (`#+ view camera`), so none has to
 //! stay inside its window, and a place so far across on no lane has no point
@@ -65,24 +65,6 @@ pub struct Fault {
 /// A look's view and the same look without it, made once for every frame.
 pub struct Check {
     plain: Art,
-}
-
-/// The box a draw covers, its transform done, `[x0, y0, x1, y1]` in
-/// sixteenths.
-fn bounds(d: &ArtDraw) -> [i64; 4] {
-    let [x0, y0, x1, y1] = [d.x, d.y, d.x + d.w, d.y + d.h];
-    let Some([a, b, c, e, tx, ty]) = d.transform else {
-        return [x0, y0, x1, y1];
-    };
-    let mut out = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
-    for (sx, sy) in [(-1, -1), (1, -1), (1, 1), (-1, 1)] {
-        let (px, py) = (sx * d.w, sy * d.h);
-        let two = 2 * place::ONE;
-        let x = place::round((x0 + x1) * place::ONE + a * px + c * py, two) + tx;
-        let y = place::round((y0 + y1) * place::ONE + b * px + e * py, two) + ty;
-        out = [out[0].min(x), out[1].min(y), out[2].max(x), out[3].max(y)];
-    }
-    out
 }
 
 fn overlap(a: [i64; 4], b: [i64; 4]) -> bool {
@@ -213,7 +195,7 @@ impl Check {
             }
             if !matches!(art.rules.depth.placing, Some(Placing::Camera(_)))
                 && inside(own_box(p, b, f))
-                && let Some((_, d)) = now.iter().find(|(_, d)| !inside(bounds(d)))
+                && let Some((_, d)) = now.iter().find(|(_, d)| !inside(d.bounds()))
             {
                 fault(
                     Rule::OutOfWindow,
@@ -222,24 +204,25 @@ impl Check {
                         put.at.lane,
                         put.at.distance,
                         put.at.height,
-                        px(bounds(d))
+                        px(d.bounds())
                     ),
                 );
             }
             if put.owner == i
                 && let (Some((a, d)), Some((z, _))) = (was.first(), now.first())
             {
-                stood.push((i, put.at.lane, bounds(d), *a, *z));
+                stood.push((i, put.at.lane, d.bounds(), *a, *z));
             }
         }
         // From a camera one lane's bodies are apart by their distance, and
-        // the nearer is in front whatever the board does.
+        // the nearer is in front whatever the board does. So is the one
+        // lower on the screen in a radial view.
         if art
             .rules
             .depth
             .placing
             .as_ref()
-            .is_some_and(Placing::on_window)
+            .is_some_and(Placing::sorts_by_sight)
         {
             return out;
         }

@@ -23,7 +23,7 @@ The room-piece originals are in three places: `element-originals/` and the piece
 
 ## Version 2: pieces with places
 
-A version 2 room is a list of pieces ([format-v1.md](format-v1.md); GitHub issue 296). Each `[[piece]]` has a `name`, its picture `art`, its `size` and where it is drawn (`at`), and where it stands in the game's terms: a `lane` (left out: behind every lane) and a `distance` along it. `over_actors = true` puts it in front of an actor at its very place. A piece may carry a `transform`.
+A version 2 room is a list of pieces ([format-v1.md](format-v1.md); GitHub issue 296). Each `[[piece]]` has a `name`, its picture `art`, its `size` and where it is drawn (`at`), and where it stands in the game's terms: a `lane` (left out: behind every lane) and a `distance` along it. `over_actors = true` puts it in front of an actor at its very place. A piece may carry a `transform`. Under a [radial view](format-v1.md#a-radial-view) a piece on a lane may be `turned` with it, and a long one says the line it stands on (`base = [[X1, Y1], [X2, Y2]]`, `tall`).
 
 An actor is in front of a piece or behind it by their places, so the same piece can hide one actor and stand behind another. `gp theme actor check` refuses a version 2 room that keeps an `[[art]]`, `[[made_from]]` or `[[frame_checks]]` block.
 

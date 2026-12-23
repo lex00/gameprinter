@@ -14,7 +14,8 @@
 //!   it too (`gp-view 2`; GitHub issue 310) is one more kind here and no
 //!   change to any actor: `oblique`, parallel lanes from a fixed angle,
 //!   and `perspective`, a camera that does not move (issue 311). `camera`
-//!   is one that moves and turns, and is version 3 (issue 326).
+//!   is one that moves and turns, and is version 3 (issue 326). `radial`,
+//!   lanes from one centre at any angle, is version 4 (issue 342).
 //! - [`Transform`]: a 2x3 matrix a draw may carry, the identity when it
 //!   has none.
 //! - [`order`]: the things of a frame back to front, by their places. A
@@ -121,6 +122,10 @@ pub struct Place {
     /// grows to the right. For its pictures by angle (`[[pose.angle]]`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub faces: Option<crate::line_layer::Turn>,
+    /// Drawn for a lane that runs straight down the window, and turned with
+    /// its own about its foot (GitHub issue 342). For a `radial` view.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turned: bool,
 }
 
 impl Place {
@@ -237,20 +242,26 @@ fn is_more(n: &Nearer) -> bool {
 pub struct View {
     /// Its name, the file's too.
     pub name: String,
-    /// `flat`, `oblique`, `perspective` or `camera`.
+    /// `flat`, `oblique`, `perspective`, `camera` or `radial`.
     pub kind: String,
     /// `oblique`: where distance 0 and height 0 of the front lane is, in
-    /// game pixels.
+    /// game pixels. `radial`: the centre its lanes come out from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<[i64; 2]>,
+    /// `radial`: how many steps out from the centre distance 0 is. Left
+    /// out: 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<i64>,
     /// `oblique`: one step of distance, in 1024ths of a game pixel.
+    /// `radial`: one step out on a lane that runs across the window, and on
+    /// one that runs down it. Left out: a pixel each.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub along: Option<[i64; 2]>,
     /// `oblique`: one lane deeper, in 1024ths of a game pixel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub across: Option<[i64; 2]>,
-    /// `oblique`: one step of height, in 1024ths of a game pixel. Left
-    /// out: one pixel up.
+    /// `oblique` and `radial`: one step of height, in 1024ths of a game
+    /// pixel. Left out: one pixel up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub up: Option<[i64; 2]>,
     /// `oblique`: which of two things on one lane is in front.
@@ -280,6 +291,13 @@ pub struct View {
     /// `perspective` and `camera`: its lanes.
     #[serde(default, rename = "track", skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<Track>,
+    /// `radial`: how much of a lane's angle is a whole turn. Left out: 360,
+    /// for degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circle: Option<i64>,
+    /// `radial`: its lanes.
+    #[serde(default, rename = "ray", skip_serializing_if = "Vec::is_empty")]
+    pub rays: Vec<Ray>,
     /// `flat`: its lanes, back to front.
     #[serde(default, rename = "lane", skip_serializing_if = "Vec::is_empty")]
     pub lanes: Vec<Lane>,
@@ -409,6 +427,16 @@ pub struct Track {
     pub across: i64,
 }
 
+/// A lane of a radial view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ray {
+    pub lane: i64,
+    /// Which way it runs out: 0 straight down the window, and it grows to
+    /// the right hand side, so 90 of 360 runs to the right.
+    pub angle: i64,
+}
+
 /// The kind of view that sorts what is drawn and moves nothing.
 pub const FLAT: &str = "flat";
 /// Parallel lanes from a fixed angle (GitHub issue 310).
@@ -417,8 +445,10 @@ pub const OBLIQUE: &str = "oblique";
 pub const PERSPECTIVE: &str = "perspective";
 /// A camera that moves and turns (GitHub issue 326).
 pub const CAMERA: &str = "camera";
+/// Lanes from one centre, each at any angle (GitHub issue 342).
+pub const RADIAL: &str = "radial";
 /// The kinds of view this gp reads.
-pub const KINDS: [&str; 4] = [FLAT, OBLIQUE, PERSPECTIVE, CAMERA];
+pub const KINDS: [&str; 5] = [FLAT, OBLIQUE, PERSPECTIVE, CAMERA, RADIAL];
 
 /// The views folder of a theme's source folder.
 pub fn dir(src: &Path) -> PathBuf {
@@ -484,6 +514,7 @@ impl View {
         match self.kind.as_str() {
             FLAT => 1,
             CAMERA => 3,
+            RADIAL => 4,
             _ => 2,
         }
     }
@@ -503,6 +534,9 @@ impl View {
             ("eye", self.eye.is_some()),
             ("[camera]", self.camera.is_some()),
             ("[[track]]", !self.tracks.is_empty()),
+            ("start", self.start.is_some()),
+            ("circle", self.circle.is_some()),
+            ("[[ray]]", !self.rays.is_empty()),
             ("[[lane]]", !self.lanes.is_empty()),
         ];
         let (takes, needs): (&[&str], &[&str]) = match self.kind.as_str() {
@@ -517,6 +551,10 @@ impl View {
             CAMERA => (
                 &["vanish", "focal", "[camera]", "[[track]]"],
                 &["vanish", "focal", "[camera]"],
+            ),
+            RADIAL => (
+                &["origin", "start", "along", "up", "circle", "[[ray]]"],
+                &["origin", "[[ray]]"],
             ),
             _ => (&["[[lane]]"], &[]),
         };
@@ -543,6 +581,7 @@ impl View {
             .iter()
             .copied()
             .chain(self.tracks.iter().map(|t| t.lane))
+            .chain(self.rays.iter().map(|r| r.lane))
             .collect();
         for (i, l) in numbers.iter().enumerate() {
             if numbers[..i].contains(l) {
@@ -550,6 +589,12 @@ impl View {
             }
         }
         let most = gp_present::place::MOST;
+        if self.circle.is_some_and(|c| c <= 0) {
+            return Err("its `circle` is not over 0".to_owned());
+        }
+        if self.kind == RADIAL && self.along.is_some_and(|a| a.iter().any(|n| *n <= 0)) {
+            return Err("its `along` is not over 0 both ways".to_owned());
+        }
         let steps = [self.origin, self.along, self.across, self.up];
         if let Some(n) = steps
             .iter()
@@ -557,6 +602,8 @@ impl View {
             .flatten()
             .chain(self.vanish.iter().flatten())
             .chain([&self.focal, &self.height, &self.eye].into_iter().flatten())
+            .chain([&self.start, &self.circle].into_iter().flatten())
+            .chain(self.rays.iter().map(|r| &r.angle))
             .chain(self.tracks.iter().map(|t| &t.across))
             .find(|n| n.abs() > most)
         {
@@ -598,6 +645,24 @@ impl View {
                 tracks: self.tracks.iter().map(|t| [t.lane, t.across]).collect(),
                 ..self.camera.clone().unwrap_or_default().fixed()
             })),
+            RADIAL => {
+                let circle = self.circle.unwrap_or(DEGREES);
+                Some(Placing::Radial(p::Radial {
+                    origin: self.origin.unwrap_or_default(),
+                    start: self.start.unwrap_or_default(),
+                    along: self.along.unwrap_or([p::ONE; 2]),
+                    up: self.up.unwrap_or([0, -p::ONE]),
+                    circle,
+                    rays: self
+                        .rays
+                        .iter()
+                        .map(|r| p::Ray {
+                            lane: r.lane,
+                            angle: gp_present::art::depth::turns(r.angle, circle),
+                        })
+                        .collect(),
+                }))
+            }
             _ => None,
         }
     }
@@ -691,8 +756,8 @@ mod tests {
 
     #[test]
     fn a_view_of_another_kind_or_with_a_lane_twice_is_refused() {
-        let e = from_text("name = \"v\"\nkind = \"radial\"\n").unwrap_err();
-        assert!(e.contains("radial") && e.contains("flat"), "{e}");
+        let e = from_text("name = \"v\"\nkind = \"spiral\"\n").unwrap_err();
+        assert!(e.contains("spiral") && e.contains("flat"), "{e}");
         let e = from_text(
             "name = \"v\"\nkind = \"flat\"\n[[lane]]\nlane = 0\norigin = [0, 0]\nalong = [1, 0]\n\
              [[lane]]\nlane = 0\norigin = [0, 0]\nalong = [1, 0]\n",
@@ -795,6 +860,41 @@ mod tests {
                 "reads a band",
             ),
             ("\"camera\"", "\"perspective\"", "needs `height`"),
+        ] {
+            let e = from_text(&text.replace(from, to)).unwrap_err();
+            assert!(e.contains(want), "{want}: {e}");
+        }
+    }
+
+    /// GitHub issue 342.
+    #[test]
+    fn a_radial_view_has_a_ray_for_each_lane() {
+        let text = "format = \"gp-view 4\"\nname = \"station\"\nkind = \"radial\"\n\
+            origin = [128, 120]\nstart = 12\nalong = [1024, 700]\n\n\
+            [[ray]]\nlane = 0\nangle = 0\n\n[[ray]]\nlane = 1\nangle = 61\n";
+        let v = from_text(text).unwrap();
+        assert_eq!(to_text(&v).unwrap(), text);
+        let lines = crate::data::view_lines(&v);
+        assert_eq!(
+            lines,
+            [
+                "#+ view radial 128 120 12 1024 700 0 -1024 360",
+                "#+ ray 0 0",
+                "#+ ray 1 61",
+            ]
+        );
+        let rules =
+            gp_present::art::ArtRules::read(&format!("gp-art 1\n{}\n", lines.join("\n"))).unwrap();
+        assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+        assert_eq!(rules.depth.placing, v.placing());
+        for (from, to, want) in [
+            ("origin = [128, 120]\n", "", "needs `origin`"),
+            ("lane = 1", "lane = 0", "lane 0 is there twice"),
+            ("[1024, 700]", "[1024, 0]", "not over 0"),
+            ("start = 12", "circle = 0", "`circle`"),
+            ("start = 12", "start = 9999999", "out of range"),
+            ("start = 12", "eye = 4", "takes no `eye`"),
+            ("\"radial\"", "\"flat\"", "takes no `origin`"),
         ] {
             let e = from_text(&text.replace(from, to)).unwrap_err();
             assert!(e.contains(want), "{want}: {e}");

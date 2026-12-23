@@ -106,6 +106,13 @@ fn one(t: [i64; 6]) -> ArtDraw {
 /// pixels, one of them at its own size.
 fn camera(art: &Art, present: &Present) -> Vec<ArtDraw> {
     let bodies = [(4, 0), (9, 1), (16, 0), (24, 1), (41, 0), (77, 1)];
+    let draws = frame(art, present, &bodies);
+    assert_eq!(draws.len(), bodies.len());
+    draws
+}
+
+/// The art draws of a frame with these bodies.
+fn frame(art: &Art, present: &Present, bodies: &[(i64, i64)]) -> Vec<ArtDraw> {
     let framed = Framed {
         scene: Scene {
             level: Some(1),
@@ -133,13 +140,36 @@ fn camera(art: &Art, present: &Present) -> Vec<ArtDraw> {
         ..Framed::default()
     };
     let f = Painter::new().frame(art, present, &framed, SIDE as u32);
-    let draws: Vec<ArtDraw> = f
-        .draws
+    f.draws
         .into_iter()
         .filter(|d| matches!(d.src, Src::Art(_)))
-        .collect();
-    assert_eq!(draws.len(), bodies.len());
-    draws
+        .collect()
+}
+
+/// The art draws of a frame in a radial view (GitHub issue 342): two pieces
+/// that stand on a line, one turned with its lane and one upright, each cut
+/// for the bodies before and behind it.
+fn radial(present: &Present, scale: i64) -> Vec<ArtDraw> {
+    let rules = ArtRules::read(&format!(
+        "gp-art 1\nscale {scale}\npic s s.png 16 16 0 0\n\
+         #+ view radial 20 20 0 1024 1024 0 -1024 360\n#+ ray 0 0\n#+ ray 1 70\n#+ ray 2 200\n\
+         #+ place s band:y:0:1:0,1,2 x 0\n\
+         #+ piece - bar s.png 16 16 -8 0 1 -4 under\n#+ piece_turned - bar\n\
+         #+ piece_base - bar 8 0 8 16 0\n\
+         #+ piece - rail s.png 16 16 -12 -10 0 6 under\n#+ piece_base - rail 0 10 16 16 6\n"
+    ))
+    .unwrap();
+    assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+    let art = Art::new(rules, present).unwrap();
+    let list = frame(&art, present, &[(10, 0), (9, 1), (3, 2)]);
+    let cut = |turned: bool| {
+        list.iter()
+            .filter(|d| d.clip.is_some() && d.transform.is_some() == turned)
+            .count()
+    };
+    assert!(cut(true) > 1 && cut(false) > 1, "{list:?}");
+    // The pieces alone, over the flat ground the other turns are measured on.
+    list.into_iter().filter(|d| d.clip.is_some()).collect()
 }
 
 fn painted(dir: &Path, art: &Art, scale: i64, list: &[ArtDraw]) -> Rgba {
@@ -251,17 +281,25 @@ fn the_measured_sprite_paints_as_kept_for_the_page() {
             .map(|(n, t)| (n, vec![one(t)]))
             .collect();
         all.push(("camera".into(), camera(&art, &present)));
+        all.push(("radial".into(), radial(&present, scale)));
         for (k, (name, list)) in all.into_iter().enumerate() {
             let img = painted(d.path(), &art, scale, &list);
             if name.starts_with("foot") {
                 assert_eq!(foot(&img, scale), BOX[1] + BOX[3] - 1, "{name} at {scale}");
             }
-            // Each draw's box and its transform, ten numbers.
+            // Each draw's box and its transform, ten numbers, and its clip's
+            // four when it has one.
             let boxes: Vec<Vec<i64>> = list
                 .iter()
                 .map(|d| {
                     let mut v = vec![d.x, d.y, d.w, d.h];
                     v.extend(d.transform.unwrap_or(IDENTITY));
+                    v.extend(
+                        d.clip
+                            .unwrap_or_default()
+                            .iter()
+                            .filter(|_| d.clip.is_some()),
+                    );
                     v
                 })
                 .collect();

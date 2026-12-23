@@ -1,0 +1,38 @@
+gp-art 1
+# Station seen from straight above: one picture of a walker and one of a bar,
+# drawn for the lane that runs down the window and turned with each lane's
+# angle.
+scale 4
+limit off
+#+ view radial 128 120 12 1024 1024 0 -1024 360
+#+ ray 0 0
+#+ ray 1 60
+#+ ray 2 120
+#+ ray 3 180
+#+ ray 4 240
+#+ ray 5 300
+#+ place frame-0-0.png band:y:0:32:0,1,2,3,4,5 x 0
+#+ place frame-1-0.png band:y:0:32:0,1,2,3,4,5 x 0
+pic frame-0-0.png art/walk-0.png 12 20 2 -4
+#+ turned frame-0-0.png
+pic frame-1-0.png art/walk-0.png 12 20 2 -4
+#+ turned frame-1-0.png
+#+ piece - floor art/floor.png 256 240 0 0 - 0 under
+#+ piece - bar-0 art/bar.png 8 40 9 0 0 18 under
+#+ piece_turned - bar-0
+#+ piece_base - bar-0 4 0 4 40 0
+#+ piece - bar-1 art/bar.png 8 40 9 0 1 18 under
+#+ piece_turned - bar-1
+#+ piece_base - bar-1 4 0 4 40 0
+#+ piece - bar-2 art/bar.png 8 40 9 0 2 18 under
+#+ piece_turned - bar-2
+#+ piece_base - bar-2 4 0 4 40 0
+#+ piece - bar-3 art/bar.png 8 40 9 0 3 18 under
+#+ piece_turned - bar-3
+#+ piece_base - bar-3 4 0 4 40 0
+#+ piece - bar-4 art/bar.png 8 40 9 0 4 18 under
+#+ piece_turned - bar-4
+#+ piece_base - bar-4 4 0 4 40 0
+#+ piece - bar-5 art/bar.png 8 40 9 0 5 18 under
+#+ piece_turned - bar-5
+#+ piece_base - bar-5 4 0 4 40 0

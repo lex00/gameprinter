@@ -1,0 +1,21 @@
+# The six walkers up and down their rows for ten seconds, hurried and held
+# back by the stick, so that each passes every part of its lane at another
+# time than the rest (GitHub issue 342).
+format = "0.2.0"
+model = "station"
+level = "main"
+description = "Six walkers on their lanes, hurried and held back"
+recorded = "hand"
+frames = 600
+holds = ["left_x=90@60-118", "left_x=-50@150-215", "left_x=127@260-330", "left_x=-127@360-374", "left_x=40@420-520", "left_x=-30@540-580"]
+digest = "80a547408242b0d7debbe8f9d543cebdd0ca95092e875bc74acf7e0369bfaa0c"
+
+[[expect]]
+frame = 600
+path = "level"
+equals = "main"
+
+[[expect]]
+frame = 600
+path = "rules.game.state"
+equals = "playing"

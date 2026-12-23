@@ -388,8 +388,13 @@ pub fn draws(
                 continue;
             };
             let [bx0, by0, bx1, by1] = t.bounds();
+            // Its clip is on the window, as the page has it, and its own box
+            // is where it was before the turn: no bound on it.
             let (cx0, cy0, cx1, cy1) = match d.clip {
-                Some(_) => (x0, y0, x1, y1),
+                Some([x, y, w, h]) => {
+                    let [x, y] = [origin[0] + px(x), origin[1] + px(y)];
+                    (x.max(0), y.max(0), (x + px(w)).min(iw), (y + px(h)).min(ih))
+                }
                 None => (0, 0, iw, ih),
             };
             for y in by0.max(cy0)..by1.min(cy1) {

@@ -1,0 +1,27 @@
+# Template manifest for Station, a game started from nothing (gp game
+# new --empty). An original (docs/originals.md): its assets are written in
+# authored.toml, and `gp template build --write` keeps the pins below.
+[template]
+format = "0.1.1"
+id = "station"
+title = "Station"
+tier = "open"
+model = "model.toml"
+contract = "fidelity.toml"
+
+[source]
+id = "station"
+platform = "nes"
+how = "authored"
+accepts = ["7e05d548633f8637ef34f6b514f0e1edd68324fdf5164879b1ae6e4eead21b07"]
+
+[recipe]
+asset_map = "asset-map.toml"
+asset_map_sha256 = "d6618eccb0b814c6598202b37b9c69a7edeb1d8a3aac072da0313a7e4da81e9a"
+lifted_sha256 = "9fc4edc99037e0a4b5642185ae62901a1df32aadede936b7e820543683047fd5"
+
+[slots]
+level = "layout"
+metatiles = "tileset"
+palettes = "palettes"
+tiles = "graphics"

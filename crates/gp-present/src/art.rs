@@ -192,6 +192,7 @@ pub mod ground;
 pub mod panel;
 pub mod plays;
 pub mod room;
+mod spans;
 pub mod sprite;
 pub mod stage;
 pub mod typeface;
@@ -2620,6 +2621,24 @@ impl ArtDraw {
             of: Of::Other,
             by: None,
         }
+    }
+
+    /// The box it covers, its transform done and no clip, `[x0, y0, x1, y1]`
+    /// in sixteenths.
+    pub(crate) fn bounds(&self) -> [i64; 4] {
+        use crate::place::{ONE, round};
+        let [x0, y0, x1, y1] = [self.x, self.y, self.x + self.w, self.y + self.h];
+        let Some([a, b, c, e, tx, ty]) = self.transform else {
+            return [x0, y0, x1, y1];
+        };
+        let mut out = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+        for (sx, sy) in [(-1, -1), (1, -1), (1, 1), (-1, 1)] {
+            let (px, py) = (sx * self.w, sy * self.h);
+            let x = round((x0 + x1) * ONE + a * px + c * py, 2 * ONE) + tx;
+            let y = round((y0 + y1) * ONE + b * px + e * py, 2 * ONE) + ty;
+            out = [out[0].min(x), out[1].min(y), out[2].max(x), out[3].max(y)];
+        }
+        out
     }
 
     /// What a frame's JSON adds to a draw after its clip: nothing for a

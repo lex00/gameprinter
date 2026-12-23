@@ -15,10 +15,15 @@
 //! A camera that moves and turns ([`Camera`], GitHub issue 326) places a
 //! thing by its place in the world, whose first number is how far across it
 //! is and no lane.
+//!
+//! Lanes that come out from a centre at any angle are a [`Radial`] view
+//! (GitHub issue 342). It sorts by the foot's row on the screen.
 
 mod camera;
+mod radial;
 
 pub use camera::{Camera, Seen, World, bearing, nearest_angle};
+pub use radial::{Radial, Ray};
 
 /// A place in the game's terms on one frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -83,7 +88,7 @@ fn lane(lanes: &[Lane], n: i64) -> Result<(usize, &Lane), String> {
 
 /// At one place: pieces actors stand in front of, then actors, then pieces
 /// that cover them.
-fn tie(t: &Thing) -> u8 {
+pub(crate) fn tie(t: &Thing) -> u8 {
     match (t.piece, t.over_actors) {
         (true, false) => 0,
         (false, _) => 1,
@@ -336,6 +341,8 @@ pub enum Placing {
     Perspective(Perspective),
     /// A camera that moves and turns, as it is on one frame.
     Camera(Camera),
+    /// Lanes from one centre, each at an angle of its own.
+    Radial(Radial),
 }
 
 /// A number of a perspective view's sums, held to what they can take.
@@ -598,21 +605,49 @@ impl Placing {
             Placing::Oblique(o) => o.lanes.clone(),
             Placing::Perspective(p) => p.tracks.iter().map(|t| t[0]).collect(),
             Placing::Camera(c) => c.tracks.iter().map(|t| t[0]).collect(),
+            Placing::Radial(r) => r.rays.iter().map(|r| r.lane).collect(),
         }
     }
 
     /// Whether a place in it may be so far across and on no lane.
     #[must_use]
     pub fn takes_across(&self) -> bool {
+        self.on_window()
+    }
+
+    /// Whether it sees a thing from a side of its own, so that a picture by
+    /// the angle is picked ([`Placing::seen_from`]).
+    #[must_use]
+    pub fn sees_sides(&self) -> bool {
         !matches!(self, Placing::Oblique(_))
     }
 
-    /// How far across a place is: its own number, or its lane's.
+    /// Whether the nearer of two things is in front whatever order the board
+    /// paints them in.
+    #[must_use]
+    pub fn sorts_by_sight(&self) -> bool {
+        !matches!(self, Placing::Oblique(_))
+    }
+
+    /// How far a thing drawn to lie along its lane is turned to the right
+    /// there ([`Radial::turn`]): what a theme asks for with `turned`. 0 in a
+    /// view whose lanes have no angle, and on a lane it has not got.
+    #[must_use]
+    pub fn lane_turn(&self, lane: i64) -> i64 {
+        match self {
+            Placing::Radial(r) => r.turn(lane).unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// How far across a place is: its own number, or its lane's. A radial
+    /// view's lane has its angle there, in parts of a turn.
     fn across(&self, lane: i64, across: Option<i64>) -> Result<i64, String> {
         match (self, across) {
-            (Placing::Oblique(_), Some(n)) => Err(format!(
-                "{n} across is no lane, and an oblique view has lanes alone"
+            (Placing::Oblique(_) | Placing::Radial(_), Some(n)) => Err(format!(
+                "{n} across is no lane, and a view with no camera has lanes alone"
             )),
+            (Placing::Radial(r), None) => r.angle(lane).map(gp_sim::Fx::raw),
             (_, Some(n)) => Ok(n),
             (Placing::Oblique(o), None) => o.deep(lane),
             (Placing::Perspective(p), None) => p.across(lane),
@@ -622,8 +657,9 @@ impl Placing {
 
     /// The angle a thing at `at` that faces `faces` is seen from, both in
     /// turns ([`Camera::sees`]); 0 faces the way a fixed camera looks, and
-    /// along the world for one that turns. The one place it is worked out:
-    /// a picture for each of a few angles is picked by it
+    /// along the world for one that turns. In a radial view 0 faces out along
+    /// the thing's lane, and the angle is the lane's less that. The one place
+    /// it is worked out: a picture for each of a few angles is picked by it
     /// ([`nearest_angle`], [`crate::art::angles`]). None for a view that sees
     /// every thing from one side.
     #[must_use]
@@ -638,6 +674,11 @@ impl Placing {
             Placing::Oblique(_) => None,
             Placing::Perspective(p) => Some(p.camera().sees(w(p.along(at.distance)), faces)),
             Placing::Camera(c) => Some(c.sees(w(at.distance), faces)),
+            // Every lane is seen from the window's bottom edge, and what
+            // faces out along one shows the side the lane's angle says.
+            Placing::Radial(_) => Some(gp_sim::Fx::from_raw(
+                (across - faces.raw()).rem_euclid(FINE),
+            )),
         }
     }
 
@@ -649,8 +690,8 @@ impl Placing {
     }
 
     /// The point of the screen the foot of a thing at `at` stands on. An
-    /// oblique view's is a whole game pixel, so a picture is moved and
-    /// never sampled again. None: it is not in front of the view, and is
+    /// oblique and a radial view's is a whole game pixel, so a picture is
+    /// moved and never sampled again. None: it is not in front of the view, and is
     /// not drawn. An error names a lane the view has not got.
     pub fn point(&self, at: At) -> Result<Option<Point>, String> {
         let across = self.across(at.lane, at.across)?;
@@ -671,6 +712,11 @@ impl Placing {
                 along: at.distance,
                 up: at.height,
             })),
+            Placing::Radial(r) => Ok(Some(r.point(
+                gp_sim::Fx::from_raw(across),
+                at.distance,
+                at.height,
+            ))),
             Placing::Perspective(p) => {
                 let across = held(across);
                 let depth = p.depth(at.distance);
@@ -695,6 +741,7 @@ impl Placing {
     #[must_use]
     pub fn back(&self, [x, y]: [i64; 2], height: i64) -> Option<At> {
         match self {
+            Placing::Radial(r) => r.back([x, y], height),
             Placing::Oblique(o) => {
                 let [ax, ay] = o.along.map(i128::from);
                 let long = ax * ax + ay * ay;
@@ -767,7 +814,7 @@ impl Placing {
     #[must_use]
     pub fn meet_across(&self, at: [i64; 2], known: [Option<i64>; 3]) -> Option<(i128, [i64; 3])> {
         match self {
-            Placing::Oblique(_) => None,
+            Placing::Oblique(_) | Placing::Radial(_) => None,
             Placing::Camera(c) => c
                 .meet(at, known)
                 .map(|(off, w)| (off, [w.across, w.along, w.up])),
@@ -797,6 +844,7 @@ impl Placing {
     ) -> Option<(i128, At)> {
         let whole = |v: i128| i64::try_from(v).ok().filter(|v| v.abs() <= 1 << 31);
         match self {
+            Placing::Radial(r) => r.meet([x, y], lane, distance, height),
             Placing::Oblique(o) => {
                 let from = o.exact(
                     o.deep(lane).ok()?,
@@ -910,6 +958,7 @@ impl Placing {
     #[must_use]
     pub fn on_lanes(&self, [x, y]: [i64; 2], height: i64) -> bool {
         match self {
+            Placing::Radial(r) => r.on_lanes([x, y], height),
             Placing::Oblique(o) => {
                 let from = o.exact(0, 0, height);
                 let px = [x, y].map(|v| held(v).div_euclid(SUB) * ONE);
@@ -991,6 +1040,8 @@ impl Placing {
                     });
                     (-depth, row)
                 }
+                // The one whose foot is lower on the screen is in front.
+                Placing::Radial(r) => (r.row(gp_sim::Fx::from_raw(across), t.distance), 0),
             };
             keyed.push((key, tie(t), i));
         }

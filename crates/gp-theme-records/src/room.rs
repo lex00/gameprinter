@@ -133,6 +133,20 @@ pub struct Piece {
     /// A transform on the draw. Left out: the identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<crate::place::Transform>,
+    /// Drawn for a lane that runs straight down the window, and turned with
+    /// its own about its place (GitHub issue 342). For a `radial` view.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turned: bool,
+    /// The line it stands on, `[[X1, Y1], [X2, Y2]]` in game pixels from its
+    /// own top left: a counter along a lane, or from one lane to the next
+    /// (GitHub issue 342). It is cut there between what stands before it and
+    /// behind it. Left out: it stands on one spot, its place. For a `radial`
+    /// view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<[[i64; 2]; 2]>,
+    /// With a `base`: how tall it is over that line, in game pixels.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tall: i64,
     /// The ROM sets it is drawn on. Left out: every set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sets: Vec<String>,

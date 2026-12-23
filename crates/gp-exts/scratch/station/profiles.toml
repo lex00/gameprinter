@@ -1,0 +1,7 @@
+# Profiles for Station (docs/formats/profiles.md). The game has no
+# switches yet, so "normal" is the game as written.
+format = "0.2.0"
+
+[presets.normal]
+description = "The game as written: it has no switches yet"
+switches = []

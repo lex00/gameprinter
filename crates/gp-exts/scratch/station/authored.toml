@@ -1,0 +1,66 @@
+# Station: the assets, as data (docs/originals.md). `gp template build`
+# lays them out and writes asset-map.toml; levels are one character per
+# 16x16 cell, from the metatiles' chars.
+format = "0.1.0"
+source = "station"
+title = "Station"
+
+# The pictures: 32 tiles of 8x8, 16 a row, drawn in tiles.pix.
+[[asset]]
+name = "tiles"
+format = "chr-2bpp"
+tiles = 32
+tiles_per_row = 16
+file = "tiles.pix"
+
+# Four background palettes, then four sprite palettes (the player, then
+# three spare). NES color numbers. The stage is drawn in the first: sky
+# blue, brown earth, green grass on top, dark earth.
+[[asset]]
+name = "palettes"
+format = "palette"
+palettes = [
+  [0x21, 0x17, 0x2A, 0x07],
+  [0x21, 0x17, 0x2A, 0x07],
+  [0x21, 0x28, 0x16, 0x0F],
+  [0x21, 0x30, 0x10, 0x00],
+  [0x21, 0x16, 0x30, 0x0F],
+  [0x21, 0x12, 0x30, 0x0F],
+  [0x21, 0x06, 0x26, 0x0F],
+  [0x21, 0x28, 0x38, 0x0F],
+]
+
+[[asset]]
+name = "metatiles"
+format = "metatiles"
+properties = ["solid"]
+metatile = [
+  { name = "air", char = ".", tiles = [0x00, 0x00, 0x00, 0x00], solid = 0 },
+  { name = "ground", char = "#", tiles = [0x01, 0x01, 0x01, 0x01], solid = 1 },
+  { name = "goal", char = "G", tiles = [0x04, 0x05, 0x14, 0x15], solid = 0 },
+  { name = "earth", char = "=", tiles = [0x06, 0x06, 0x06, 0x06], solid = 1 },
+]
+
+# The stage: one screen. The six walkers go along six rows of it, 32 pixels
+# apart; a theme lays the rows out round a centre.
+[[asset]]
+name = "level"
+format = "level-grid"
+metatiles = "metatiles"
+rows = [
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "...............G",
+  "################",
+]

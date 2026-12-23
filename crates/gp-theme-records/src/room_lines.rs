@@ -345,6 +345,15 @@ pub fn placed_lines(rooms: &[Room], data: &Data) -> (Vec<String>, Vec<String>) {
                     l.push_str(&format!(" sets={}", p.sets.join(",")));
                 }
                 lines.push(l);
+                if p.turned {
+                    lines.push(format!("#+ piece_turned {screen} {}", p.name));
+                }
+                if let Some([a, b]) = p.base {
+                    lines.push(format!(
+                        "#+ piece_base {screen} {} {} {} {} {} {}",
+                        p.name, a[0], a[1], b[0], b[1], p.tall
+                    ));
+                }
             }
         }
     }

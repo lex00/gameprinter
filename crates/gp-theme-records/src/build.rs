@@ -629,6 +629,7 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
                 problems.extend(bad);
             }
             problems.extend(camera_problems(r, v));
+            problems.extend(radial_problems(r, v));
             // A view that places draws none of the board's layout, so no
             // piece laid on its cells (GitHub issue 310).
             if placing {
@@ -749,36 +750,91 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
 
 /// What the theme's records ask of a camera that its view `v` hasn't one
 /// for: a place so far across, and a picture by the angle it is seen from
-/// (GitHub issues 326 and 351).
+/// (GitHub issues 326 and 351), which a radial view's lanes give too (342).
 fn camera_problems(r: &Records, v: &crate::place::View) -> Vec<String> {
     use gp_present::place::Placing;
     let placing = v.placing();
-    if placing.as_ref().is_some_and(Placing::on_window) {
+    if placing.as_ref().is_some_and(Placing::takes_across) {
         return Vec::new();
     }
+    let sides = placing.as_ref().is_some_and(Placing::sees_sides);
     let across = |p: &Option<crate::place::Place>| p.as_ref().is_some_and(|p| p.across.is_some());
     let mut out = Vec::new();
-    let mut say = |what: String| {
+    let mut say = |what: String, kinds: &str| {
         out.push(format!(
-            "{what}, for a view of the kind perspective or camera, and the view {} is {}",
+            "{what}, for a view of the kind {kinds}, and the view {} is {}",
             v.name, v.kind
         ));
     };
+    const CAMERAS: &str = "perspective or camera";
     for a in r.actors {
         if across(&a.place) {
-            say(format!("actor {}: its place has an `across`", a.name));
+            say(
+                format!("actor {}: its place has an `across`", a.name),
+                CAMERAS,
+            );
         }
-        if let Some(p) = a.poses.iter().find(|p| !p.angles.is_empty()) {
-            say(format!(
-                "actor {}: pose {} has an `[[angle]]`",
-                a.name, p.name
-            ));
+        if let Some(p) = a.poses.iter().find(|p| !sides && !p.angles.is_empty()) {
+            say(
+                format!("actor {}: pose {} has an `[[angle]]`", a.name, p.name),
+                "perspective, camera or radial",
+            );
         }
     }
     for b in r.data.iter().flat_map(|d| &d.bodies) {
         if across(&b.place) {
-            say(format!("body {}: its place has an `across`", b.name));
+            say(
+                format!("body {}: its place has an `across`", b.name),
+                CAMERAS,
+            );
         }
+    }
+    out
+}
+
+/// What the theme's records ask of a radial view (GitHub issue 342) that its
+/// view `v` is not: to turn a draw with its lane, and to cut a piece where it
+/// stands on a line. And a piece whose fields for one don't go together.
+fn radial_problems(r: &Records, v: &crate::place::View) -> Vec<String> {
+    let mut out = Vec::new();
+    let turned = |p: &Option<crate::place::Place>| p.as_ref().is_some_and(|p| p.turned);
+    let mut asks = Vec::new();
+    for a in r.actors.iter().filter(|a| turned(&a.place)) {
+        asks.push(format!("actor {}: its place is `turned`", a.name));
+    }
+    for b in r.data.iter().flat_map(|d| &d.bodies) {
+        if turned(&b.place) {
+            asks.push(format!("body {}: its place is `turned`", b.name));
+        }
+    }
+    for x in r.rooms {
+        for p in &x.pieces {
+            let what = format!("room {}: piece {}", x.name, p.name);
+            if p.turned {
+                asks.push(format!("{what} is `turned`"));
+            }
+            if p.base.is_some() {
+                asks.push(format!("{what} has a `base`"));
+            }
+            if (p.turned || p.base.is_some()) && (p.lane.is_none() || p.by_cells()) {
+                out.push(format!(
+                    "{what}: `turned` and `base` are for a piece placed on a `lane`"
+                ));
+            }
+            if p.tall < 0 || p.tall != 0 && p.base.is_none() {
+                out.push(format!(
+                    "{what}: `tall` goes with a `base`, and is 0 or more"
+                ));
+            }
+        }
+    }
+    if v.kind != crate::place::RADIAL {
+        out.extend(asks.into_iter().map(|a| {
+            format!(
+                "{a}, for a view of the kind radial, and the view {} is {}",
+                v.name, v.kind
+            )
+        }));
     }
     out
 }
@@ -1416,6 +1472,89 @@ mod tests {
             ("circle = 256", "circle = 0", "a `circle` of 1 or more"),
         ] {
             let e = made(&post.replace(from, to), flight, ground).unwrap_err();
+            assert!(e.iter().any(|e| e.contains(want)), "{want}: {e:?}");
+        }
+    }
+
+    /// GitHub issue 342: a radial view turns a body and a piece with their
+    /// lane, cuts a piece along the line it stands on and shows a body's
+    /// picture for its lane; what another view hasn't got is named.
+    #[test]
+    fn a_radial_view_s_turned_draws_and_long_pieces_are_named_by_record() {
+        let walker = "format = \"gp-actor 2\"\nname = \"walker\"\nbody = \"walker\"\n\n[place]\n\
+            lane = 0\ndistance = \"x\"\nturned = true\n\n[[pose]]\nname = \"walk\"\n\
+            art = \"art/walk.png\"\nsize = [12, 20]\n\n[[pose.angle]]\ndegrees = 60\n\
+            art = \"art/walk-60.png\"\nsize = [12, 20]\n";
+        let hall = "format = \"gp-room 2\"\nname = \"hall\"\n\n[[piece]]\nname = \"bar\"\n\
+            art = \"art/bar.png\"\nsize = [8, 40]\nat = [9, 0]\nlane = 1\ndistance = 18\n\
+            turned = true\nbase = [[4, 0], [4, 40]]\ntall = 3\n";
+        let data = crate::data::from_text(
+            "set = \"first\"\n[[body]]\nname = \"walker\"\n[[body.pose]]\nname = \"walk\"\n\
+             builds = [\"frame-0-0.png\"]\n[[room]]\nname = \"hall\"\nscreen = \"level-main.png\"\n",
+        )
+        .unwrap();
+        let radial = "format = \"gp-view 4\"\nname = \"station\"\nkind = \"radial\"\n\
+            origin = [128, 120]\n[[ray]]\nlane = 0\nangle = 0\n[[ray]]\nlane = 1\nangle = 60\n";
+        let tilt = "format = \"gp-view 2\"\nname = \"tilt\"\nkind = \"oblique\"\norigin = [0, 0]\n\
+            along = [1024, 0]\nacross = [0, -1024]\nlanes = [1, 0]\n";
+        let plan = Plan {
+            art_order: "theme\nposes walker\n".into(),
+            art: vec![Chunk {
+                lines: "gp-art 1\nscale 4".into(),
+            }],
+            data: "first".into(),
+            ..Plan::default()
+        };
+        let made = |room: &str, view: &str| {
+            assemble(
+                Stream::Art,
+                &Records {
+                    plan: &plan,
+                    actors: &[crate::actor::from_text(walker).unwrap()],
+                    rooms: &[crate::room::from_text(room).unwrap()],
+                    behaviours: &[],
+                    data: Some(&data),
+                    view: Some(&crate::place::from_text(view).unwrap()),
+                    layers: &[],
+                },
+            )
+        };
+        let text = made(hall, radial).unwrap().unwrap();
+        for line in [
+            "#+ view radial 128 120 0 1024 1024 0 -1024 360",
+            "#+ ray 1 60",
+            "#+ turned frame-0-0.png",
+            "#+ angle frame-0-0.png 60 art/walk-60.png 12 20 0 0",
+            "#+ piece_turned level-main.png bar",
+            "#+ piece_base level-main.png bar 4 0 4 40 3",
+        ] {
+            assert_eq!(
+                text.lines().filter(|l| *l == line).count(),
+                1,
+                "{line}\n{text}"
+            );
+        }
+        let rules = gp_present::art::ArtRules::read(&text).unwrap();
+        assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+        let e = made(hall, tilt).unwrap_err().join("\n");
+        for want in [
+            "pose walk has an `[[angle]]`, for a view of the kind perspective, camera or radial",
+            "its place is `turned`, for a view of the kind radial",
+            "piece bar is `turned`",
+            "piece bar has a `base`",
+        ] {
+            assert!(e.contains(want), "{want}: {e}");
+        }
+        for (from, to, want) in [
+            ("lane = 1\n", "", "placed on a `lane`"),
+            (
+                "base = [[4, 0], [4, 40]]\n",
+                "",
+                "`tall` goes with a `base`",
+            ),
+            ("tall = 3", "tall = -3", "0 or more"),
+        ] {
+            let e = made(&hall.replace(from, to), radial).unwrap_err();
             assert!(e.iter().any(|e| e.contains(want)), "{want}: {e:?}");
         }
     }

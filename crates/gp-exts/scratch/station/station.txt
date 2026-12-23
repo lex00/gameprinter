@@ -1,0 +1,71 @@
+gp-art 1
+# Station with six lanes round a centre (scripts/web/station.sh): a walker on
+# each, drawn upright with a picture for its lane, a bar beside each lane, a post
+# across from it, and a rail from each lane's end to the next one's. The bars and
+# the rails say the line they stand on, so each is cut between what is before it
+# and behind it.
+scale 4
+limit off
+#+ view radial 128 120 12 1024 1024 0 -1024 360
+#+ ray 0 0
+#+ ray 1 60
+#+ ray 2 120
+#+ ray 3 180
+#+ ray 4 240
+#+ ray 5 300
+#+ place frame-0-0.png band:y:0:32:0,1,2,3,4,5 x 0
+#+ place frame-1-0.png band:y:0:32:0,1,2,3,4,5 x 0
+pic frame-0-0.png art/walk-0.png 12 20 2 -4
+#+ faces frame-0-0.png field:vx 2
+#+ angle frame-0-0.png 0 art/walk-0.png 12 20 2 -4
+#+ angle frame-0-0.png 60 art/walk-60.png 12 20 2 -4
+#+ angle frame-0-0.png 120 art/walk-120.png 12 20 2 -4
+#+ angle frame-0-0.png 180 art/walk-180.png 12 20 2 -4
+#+ angle frame-0-0.png 240 art/walk-120.png 12 20 2 -4 flip
+#+ angle frame-0-0.png 300 art/walk-60.png 12 20 2 -4 flip
+pic frame-1-0.png art/walk-0.png 12 20 2 -4
+#+ faces frame-1-0.png field:vx 2
+#+ angle frame-1-0.png 0 art/walk-0.png 12 20 2 -4
+#+ angle frame-1-0.png 60 art/walk-60.png 12 20 2 -4
+#+ angle frame-1-0.png 120 art/walk-120.png 12 20 2 -4
+#+ angle frame-1-0.png 180 art/walk-180.png 12 20 2 -4
+#+ angle frame-1-0.png 240 art/walk-120.png 12 20 2 -4 flip
+#+ angle frame-1-0.png 300 art/walk-60.png 12 20 2 -4 flip
+#+ piece - floor art/floor.png 256 240 0 0 - 0 under
+#+ piece - hub art/hub.png 28 50 -14 -36 0 -12 under
+#+ piece - bar-0 art/bar-0.png 8 50 9 -10 0 18 under
+#+ piece_base - bar-0 4 10 4 50 10
+#+ piece - bar-1 art/bar-1.png 40 38 4 -25 1 18 under
+#+ piece_base - bar-1 0 17 35 37 10
+#+ piece - bar-2 art/bar-2.png 40 38 -9 -45 2 18 under
+#+ piece_base - bar-2 4 37 39 17 10
+#+ piece - bar-3 art/bar-3.png 8 50 -17 -50 3 18 under
+#+ piece_base - bar-3 4 50 4 10 10
+#+ piece - bar-4 art/bar-4.png 40 38 -44 -23 4 18 under
+#+ piece_base - bar-4 36 38 1 18 10
+#+ piece - bar-5 art/bar-5.png 40 38 -31 -3 5 18 under
+#+ piece_base - bar-5 40 18 5 38 10
+#+ piece - post-0 art/post-0.png 4 18 -14 -16 0 38 under
+#+ piece_base - post-0 0 18 4 18 14
+#+ piece - post-1 art/post-1.png 5 19 -8 -6 1 38 under
+#+ piece_base - post-1 0 18 4 18 14
+#+ piece - post-2 art/post-2.png 5 19 4 -6 2 38 under
+#+ piece_base - post-2 0 18 4 18 14
+#+ piece - post-3 art/post-3.png 4 18 10 -16 3 38 under
+#+ piece_base - post-3 0 18 4 18 14
+#+ piece - post-4 art/post-4.png 5 19 3 -27 4 38 under
+#+ piece_base - post-4 1 19 5 19 14
+#+ piece - post-5 art/post-5.png 5 19 -9 -27 5 38 under
+#+ piece_base - post-5 1 19 5 19 14
+#+ piece - rail-0 art/rail-0.png 78 54 -1 -53 0 76 under
+#+ piece_base - rail-0 1 53 77 9 8
+#+ piece - rail-1 art/rail-1.png 3 96 -1 -96 1 76 under
+#+ piece_base - rail-1 1 96 1 8 8
+#+ piece - rail-2 art/rail-2.png 78 54 -77 -53 2 76 under
+#+ piece_base - rail-2 77 53 1 9 8
+#+ piece - rail-3 art/rail-3.png 78 54 -77 -9 3 76 under
+#+ piece_base - rail-3 77 9 1 53 8
+#+ piece - rail-4 art/rail-4.png 3 96 -2 -8 4 76 under
+#+ piece_base - rail-4 2 8 2 96 8
+#+ piece - rail-5 art/rail-5.png 78 54 -1 -9 5 76 under
+#+ piece_base - rail-5 1 9 77 53 8

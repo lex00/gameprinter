@@ -10,7 +10,9 @@
 // either paints more than `mean` apart on average. painters.json's `held`
 // lists every game of the checkout with its two numbers, and each is held. A sprite scaled about
 // its foot has its foot on the same row of game pixels at every scale. The
-// last case is a frame of six bodies a camera's view placed (issue 311).
+// last two cases are a frame of six bodies a camera's view placed (issue 311),
+// and the pieces of a radial view, one of them turned, each cut between the
+// bodies before and behind it (issue 342).
 //
 // Needs scripts/web/node_modules (playwright-core) and a Chromium: the one
 // GP_CHROME names, else the headless shell in $GP_HOME/work. Skipped, and
@@ -64,7 +66,7 @@ function measure(kept) {
       ctx.fillRect(0, 0, side, side);
       // As the page draws a theme's art (preview.js, drawArt).
       ctx.imageSmoothingEnabled = true;
-      for (const [x, y, w, h, ...t] of c.draws) window.paintPicture(ctx, own, [["art", 0], x, y, w, h, false, false, 255, [], null, t, []], scale);
+      for (const [x, y, w, h, ...t] of c.draws) window.paintPicture(ctx, own, [["art", 0], x, y, w, h, false, false, 255, [], t.length > 6 ? t.slice(6) : null, t.slice(0, 6), []], scale);
       const got = ctx.getImageData(0, 0, side, side).data;
       const want = pixels(c.rows, colours);
       const m = { scale, name: c.name, painted: 0, differ: 0, most: 0, sum: 0, foot: -1 };

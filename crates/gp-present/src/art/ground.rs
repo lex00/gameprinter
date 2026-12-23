@@ -303,6 +303,13 @@ impl Painter {
             };
             let by = |v: i64| place::round(v * to.scale, place::ONE);
             let half = by(w * ART_SUB / 2);
+            // A body turned about its foot is under the spot turned back.
+            let at = place::Point {
+                turn: -to.turn,
+                scale: place::ONE,
+                ..to
+            }
+            .carry([at[0] - to.x, at[1] - to.y]);
             if put.owner == i
                 && (to.x - half..=to.x + half).contains(&at[0])
                 && (to.y - by(h * ART_SUB)..=to.y + ART_SUB).contains(&at[1])
