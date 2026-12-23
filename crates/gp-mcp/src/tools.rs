@@ -1150,11 +1150,7 @@ pub fn input(config: &Config, model: &Model, a: &PreviewArgs) -> Result<Vec<Inpu
             log.frames.len()
         ));
     }
-    Ok(log
-        .frames
-        .iter()
-        .map(InputFrame::from)
-        .collect())
+    Ok(log.frames.iter().map(InputFrame::from).collect())
 }
 
 /// A runtime value as JSON: integers and flags as themselves, fixed-point

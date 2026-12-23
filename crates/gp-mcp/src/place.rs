@@ -389,11 +389,7 @@ fn scenarios(config: &Config, model: &Model) -> Result<Vec<(String, Vec<InputFra
                     .input()
                     .map_err(|e| e.to_string())?
             };
-            let frames = log
-                .frames
-                .iter()
-                .map(InputFrame::from)
-                .collect();
+            let frames = log.frames.iter().map(InputFrame::from).collect();
             let name = p
                 .file_stem()
                 .unwrap_or_default()

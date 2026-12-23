@@ -727,8 +727,8 @@ fn module_beside(dir: &Path, out: &Path) -> Result<Option<String>, String> {
             last.into_iter().rev().collect::<Vec<_>>().join("\n")
         ));
     }
-    let v: Value = serde_json::from_slice(&o.stdout)
-        .map_err(|e| format!("gp game build's answer: {e}"))?;
+    let v: Value =
+        serde_json::from_slice(&o.stdout).map_err(|e| format!("gp game build's answer: {e}"))?;
     let built = v["module"]
         .as_str()
         .ok_or("gp game build named no module")?;

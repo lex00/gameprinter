@@ -488,7 +488,11 @@ pub(crate) const REACH: &[Reach] = &[
     r("theme actor check", Doc, "docs/formats/actor.md"),
     r("theme actor skin", Doc, "docs/formats/actor.md"),
     r("theme build", Gp, "crates/gp-theme-cli/src/theme_actor.rs"),
-    r("theme view check", Test, "crates/gp-cli/tests/format_v1_mosshop.rs"),
+    r(
+        "theme view check",
+        Test,
+        "crates/gp-cli/tests/format_v1_mosshop.rs",
+    ),
     r("theme models", Doc, "docs/theme-kit.md"),
     r("theme pose edit", Mcp, "crates/gp-mcp/src/picture_tools.rs"),
     r("theme pose prune", Repo, "scripts/web/check-mechanic.mjs"),
