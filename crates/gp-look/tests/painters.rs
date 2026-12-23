@@ -2,7 +2,10 @@
 //! (gp_look::paint) and kept in `scripts/web/page/painters.json`, which
 //! the page's painter is held to in a real browser
 //! (`scripts/web/page/painters.test.mjs`; GitHub issue 321). The sprite is
-//! made up here. After a change of the painter write the file again:
+//! made up here. The file also names how far apart each game of the
+//! checkout lets the two painters be, from its contract (`[painters]` in
+//! `fidelity.toml`; GitHub issue 328), and the page's test holds the
+//! painters to every one. After a change of the painter write the file again:
 //! `GP_WRITE_PAINTERS=1 cargo test -p gp-look --test painters`.
 
 use std::fmt::Write as _;
@@ -186,11 +189,34 @@ fn rows(p: &Rgba, colours: &mut Vec<[u8; 4]>) -> String {
     out
 }
 
+/// What each game of the checkout with a contract holds the painters to:
+/// its folder's name, the most a pixel may be apart and the mean.
+fn held() -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut out = Vec::new();
+    for games in ["templates", "crates/gp-exts/scratch"] {
+        for e in std::fs::read_dir(root.join(games)).unwrap() {
+            let dir = e.unwrap().path();
+            let Ok(text) = std::fs::read_to_string(dir.join(gp_contract::CONTRACT_FILE)) else {
+                continue;
+            };
+            let p = gp_contract::Contract::parse(&text)
+                .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+                .painters();
+            let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+            out.push(format!("[\"{name}\", {}, {}]", p.most, p.mean));
+        }
+    }
+    out.sort();
+    out.join(", ")
+}
+
 #[test]
 fn the_measured_sprite_paints_as_kept_for_the_page() {
     let mut text = format!(
-        "{{\"note\": \"Written by crates/gp-look/tests/painters.rs\",\n\"side\": {SIDE}, \"foot\": {}, \"ground\": {GREY:?},\n\"sets\": [",
-        BOX[1] + BOX[3] - 1
+        "{{\"note\": \"Written by crates/gp-look/tests/painters.rs\",\n\"side\": {SIDE}, \"foot\": {}, \"ground\": {GREY:?},\n\"held\": [{}],\n\"sets\": [",
+        BOX[1] + BOX[3] - 1,
+        held()
     );
     for (i, scale) in [1i64, 6].into_iter().enumerate() {
         let d = tempfile::tempdir().unwrap();
@@ -259,7 +285,7 @@ fn the_measured_sprite_paints_as_kept_for_the_page() {
     }
     assert!(
         std::fs::read_to_string(&file).is_ok_and(|t| t == text),
-        "the tools' painter draws the measured sprite another way than {} has it: write it again with GP_WRITE_PAINTERS=1, then run scripts/web/page/painters.test.mjs",
+        "the tools' painter draws the measured sprite, or a game's contract holds the painters, another way than {} has it: write it again with GP_WRITE_PAINTERS=1, then run scripts/web/page/painters.test.mjs",
         file.display()
     );
 }

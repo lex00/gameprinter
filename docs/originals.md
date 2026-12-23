@@ -160,7 +160,7 @@ A baseline can be written by hand too: `recorded = "hand"`, the holds, and `dige
 
 The digest covers the canonical state, so a canonical-state version bump (core 0.4.0 took it from 4 to 5; it is 18 now) changes every baseline's digest without changing a run. Re-record with `gp interp baselines --write` for all three originals and read `git diff templates/*/baselines`: only the `digest` lines should move. That was done on 2026-10-30 for the bumps since core 0.4.0, which had never been re-recorded: frames and end states were unchanged. `just originals` stops at the first original that fails, so the other two can fail unseen.
 
-`run_preview` and `assets_place` read a template's model baselines when its source has no ROM baselines, so `assets_place` proves the simulation unchanged on an original the way it does on Moss Hop. They run each input from the model's start level. `validate` still holds a model to its contract against ROM baselines only (open-questions row, M5).
+`run_preview` and `assets_place` read a template's model baselines when its source has no ROM baselines, so `assets_place` proves the simulation unchanged on an original the way it does on Moss Hop. They run each input from the model's start level. `gp validate` on an original holds it to its contract by them ([validation](validation.md#an-originals-own-baselines)).
 
 ## A game with its own code
 
@@ -290,4 +290,4 @@ A search can require mechanics (`mechanics`, as `role:mechanic` or a mechanic fo
 - No tool composes mechanics yet: the conversions above were done by hand, and the composition check (one writer, interfaces, order, ratios) isn't built.
 - The search finds a run, not a good one. It holds the jump button whenever it can, and with `PLAYTHROUGH_LIMIT` (4,000 places) it may miss a run a level does have; a level with momentum puzzles needs the reachability search's own limits lifted first (open-questions, "Does the reachability search carry momentum and see enemies?").
 - A model baseline holds what the interpreter does. A built module's run is held to it for the scratch game alone (`just scratch`); the three originals have no hook code and no module.
-- `validate` and the contract's metric checks of borrowed mechanics against their sources' profiles aren't run on originals: the contract says what's intended, and nothing measures it yet.
+- The contract's metric checks of borrowed mechanics against their sources' profiles aren't run on originals: `gp validate` holds an original's play exactly by its own baselines, and nothing measures a tolerance yet.

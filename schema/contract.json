@@ -19,6 +19,17 @@
         }
       ]
     },
+    "painters": {
+      "description": "Features `painters.most` and `painters.mean`: how far the page's\npicture of a frame may be from the tools' picture of it\n([`Contract::painters`] with the defaults).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Painters"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "rule": {
       "type": "array",
       "items": {
@@ -120,6 +131,35 @@
           "const": "free"
         }
       ]
+    },
+    "Painters": {
+      "description": "How far apart the page's painter and the tools' painter may be on a draw\nwith a transform (docs/formats/format-v1.md, \"The two painters\"). A\npixel is as far apart as the largest of its red, green and blue, of 255.",
+      "type": "object",
+      "properties": {
+        "mean": {
+          "description": "The most the painted pixels may be apart on average. Left out, 2.",
+          "type": "integer",
+          "format": "uint8",
+          "default": 2,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "most": {
+          "description": "The most any one pixel may be apart. Left out, 16.",
+          "type": "integer",
+          "format": "uint8",
+          "default": 16,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "Rule": {
       "type": "object",

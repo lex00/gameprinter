@@ -57,6 +57,48 @@ pub struct Contract {
     /// (docs/formats/scoring-corpus.md), checked by `gp corpus score`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corpus: Option<CorpusBars>,
+    /// Features `painters.most` and `painters.mean`: how far the page's
+    /// picture of a frame may be from the tools' picture of it
+    /// ([`Contract::painters`] with the defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub painters: Option<Painters>,
+}
+
+/// How far apart the page's painter and the tools' painter may be on a draw
+/// with a transform (docs/formats/format-v1.md, "The two painters"). A
+/// pixel is as far apart as the largest of its red, green and blue, of 255.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Painters {
+    /// The most any one pixel may be apart. Left out, 16.
+    #[serde(default = "Painters::most")]
+    pub most: u8,
+    /// The most the painted pixels may be apart on average. Left out, 2.
+    #[serde(default = "Painters::mean")]
+    pub mean: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl Painters {
+    fn most() -> u8 {
+        16
+    }
+
+    fn mean() -> u8 {
+        2
+    }
+}
+
+impl Default for Painters {
+    /// What GitHub issue 321 measured the two painters to hold.
+    fn default() -> Self {
+        Self {
+            most: Self::most(),
+            mean: Self::mean(),
+            note: None,
+        }
+    }
 }
 
 /// The bars every clip of the model's scoring corpus is held to.
@@ -304,6 +346,12 @@ impl Contract {
         toml::from_str(text).map_err(|e| Error::Parse(e.to_string()))
     }
 
+    /// How far the two painters may be apart: the contract's `[painters]`,
+    /// or the defaults with none.
+    pub fn painters(&self) -> Painters {
+        self.painters.clone().unwrap_or_default()
+    }
+
     /// The canonical text.
     pub fn to_toml(&self) -> String {
         toml::to_string(self).expect("a parsed contract serializes")
@@ -362,6 +410,15 @@ impl Contract {
             if let Err(e) = c.longest_frames(model.model.frame_rate.milli()) {
                 add("corpus.longest_stretch".into(), e);
             }
+        }
+        if let Some(p) = self.painters.as_ref().filter(|p| p.mean > p.most) {
+            add(
+                "painters.mean".into(),
+                format!(
+                    "{} on average is more than the most any pixel may be apart, {}",
+                    p.mean, p.most
+                ),
+            );
         }
         let bound = self.bind(model);
         let facts: Vec<Concrete> = gp_model::facts(&model.to_tree())

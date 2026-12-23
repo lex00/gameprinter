@@ -4,9 +4,11 @@
 // page's painter (art-depth.js) paints a made-up sprite scaled and turned
 // on the canvas of a real browser, and each picture is compared with the
 // tools' painter's (painters.json, which crates/gp-look/tests/painters.rs
-// writes and holds). No pixel's red, green or blue may be more than MOST
-// apart, nor the pixels either paints more than MEAN apart on average:
-// the tolerance docs/formats/format-v1.md states. A sprite scaled about
+// writes and holds). How far apart they may be is each game's contract's to
+// say (`[painters]` in fidelity.toml, docs/formats/contract.md; issue 328):
+// no pixel's red, green or blue more than `most` apart, nor the pixels
+// either paints more than `mean` apart on average. painters.json's `held`
+// lists every game of the checkout with its two numbers, and each is held. A sprite scaled about
 // its foot has its foot on the same row of game pixels at every scale. The
 // last case is a frame of six bodies a camera's view placed (issue 311).
 //
@@ -19,9 +21,6 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
-
-const MOST = 16;
-const MEAN = 2;
 
 function browserPath() {
   if (process.env.GP_CHROME) return process.env.GP_CHROME;
@@ -102,14 +101,17 @@ test("a sprite scaled and turned is the same in both painters, to the tolerance"
   } finally {
     await browser.close();
   }
+  assert.ok(kept.held.length > 0, "no game's contract is held");
   assert.equal(found.length, kept.sets.reduce((n, s) => n + s.cases.length, 0));
   for (const m of found) {
     const mean = m.sum / m.painted;
     const at = `${m.name} at scale ${m.scale}`;
     if (process.env.GP_SHOW) console.log(`${at}: ${m.painted} painted, ${m.differ} differ, ${m.most} at most, ${mean.toFixed(2)} on average`);
     assert.ok(m.painted > 0, `${at}: nothing painted`);
-    assert.ok(m.most <= MOST, `${at}: a pixel is ${m.most} of 255 apart, more than ${MOST}`);
-    assert.ok(mean <= MEAN, `${at}: the pixels are ${mean.toFixed(2)} apart on average, more than ${MEAN}`);
+    for (const [game, most, average] of kept.held) {
+      assert.ok(m.most <= most, `${at}: a pixel is ${m.most} of 255 apart, more than ${most}, which ${game}'s contract allows`);
+      assert.ok(mean <= average, `${at}: the pixels are ${mean.toFixed(2)} apart on average, more than ${average}, which ${game}'s contract allows`);
+    }
     if (m.name.startsWith("foot")) assert.equal(m.foot, kept.foot, `${at}: the foot moved`);
   }
 });

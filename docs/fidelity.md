@@ -4,6 +4,29 @@ The fidelity score is one number that says how close a rebuilt game's play is to
 
 It is a different thing from the fidelity contract (`fidelity.toml`, [formats/contract.md](formats/contract.md)), which says how close each part of the model must be, where the score says how close the evidence shows it is.
 
+## What a game is held to
+
+Play is exact in every game. Pictures are held as the contract says.
+
+| | A port | An original (a game made here) |
+|---|---|---|
+| Play | Every clip of its corpus exact on state, against the original's run | Every one of its own baselines the same digest on every frame. A digest that moves fails, unless only `free` values differ from the last commit ([validation](validation.md#an-originals-own-baselines)) |
+| The numbers | The contract's levels and tolerances, against recordings | The contract says which values are `free`. A tolerance on a `metric` rule isn't measured: there is nothing older to measure from |
+| Pictures against the old game | Said, never required | None: there is no old game |
+| The page's picture against the tools' | The contract's `[painters]`, 16 and 2 of 255 by default ([contract](formats/contract.md#the-painters)) | The same |
+
+The checks that compare pictures, and what each does on an original:
+
+| Check | Compares | On an original |
+|---|---|---|
+| `gp corpus score`'s picture line, and `gp validate` on a port, which prints it | The screen measure: the original's screen and the model's, on each compared frame of a clip. Said, not decided | Doesn't run: it has no corpus |
+| `gp picture`, `gp clip check` | The same measure, put down to causes, or held to the clip's kept measure after a commit | Doesn't run: it has no clips |
+| `gp interp compare`'s `screen` | The same measure, on one recording | Doesn't run: it has no ROM and no mapping |
+| `gp theme look check` | A theme's pictures with the game's own: each pose's body box and floor within the theme kit's tolerance, and no picture a copy of the game's | Runs, against the pictures the original was built with (`gp template build`). It never compares two frames |
+| The page check's picture sections (`check-page.mjs`, `pictures-rom-*`) | The page's canvas with the SHA-256 kept in the game's `page-pictures.txt`, exactly | Doesn't run: its moments are for games played from a ROM |
+| `painters.test.mjs` | The page's painter with the tools', on a made-up sprite | Holds to its contract's `[painters]` |
+| The gate | Nothing now: it was deleted on 2026-12-17 ([landing](landing.md)), and `gp clip check` after a commit is what is left of it | As `gp clip check` |
+
 ## What gameprinter has
 
 | Where | What |

@@ -22,7 +22,7 @@ With neither `--against` nor `--store`, `gp validate GAME` runs the check that f
 |---|---|---|
 | Its source has recordings of the original in the checkout's `baselines/<source>` (only Moss Hop today) | The fidelity contract against them, exactly as `--against baselines/<source>` runs it, with that run's JSON at the top level. A person's copy (a folder in no git work tree) also gets the changed-game check, under `changed`, and that check decides `ok` and the exit code (`decided_by` is `changed`): the contract's result is beside it under `contract` (`ok`, `exit`, `passed`, `failed` and `says`, "differs from the original, as you changed it" when the change shows; its checks stay at the top level). For the original in the checkout nothing changes: `ok` and the exit are the contract's | `contract` (`also` is `changed` for a copy) |
 | It holds a corpus (`corpus.toml`) and is an original: in a git work tree, or a published package as `gp game fetch` writes one | A port's: the corpus scored on the model as `gp game score` scores it (the game's module built from this gp's kit when it has hooks, the ROM from `$GP_ROM_DIR`), NES or arcade. It says state and picture apart, each on its own line: state is every clip exact (the clips that aren't are named), picture is every compared screen frame the same (the clips that differ are named, with their counts). A port passes on state alone, NES or arcade, its picture said, as the [publish rule](packages.md#publishing-an-arcade-game) asks. The score record is kept in `$GP_HOME/work/validate/GAME/score.json`. Of the flags it takes only `--module` | `port` |
-| Anything else: a person's copy (a copy of a port too, since it holds the port's corpus but was changed on purpose), or a game made here | A changed or new game's: the model is well formed (`gp model check`, its evidence read against the checkout for a copy of a template), then every stage is reached and finished | `changed` |
+| Anything else: a person's copy (a copy of a port too, since it holds the port's corpus but was changed on purpose), or a game made here | A changed or new game's: the model is well formed (`gp model check`, its evidence read against the checkout for a copy of a template), then every stage is reached and finished. An original with baselines of its own is held to its contract by them too ([below](#an-originals-own-baselines)) | `changed` |
 
 Recordings of an original read a change made on purpose (a higher jump, a faster barrel) as a failure, so a changed game is held to what the person can still do in it instead. Each stage is checked by the tool that already checks one of its kind:
 
@@ -41,6 +41,19 @@ gp validate tapper --which               # says a port's corpus score fits, and 
 ```
 
 The MCP tool `validate` runs the same command on a copy, unless `baselines` names some, and returns `check`, `also`, `why`, `decided_by`, `contract`, `changed` and `port` with the contract's fields.
+
+### An original's own baselines
+
+An original (a game in a git work tree with no corpus and no recordings of an old game) that has model baselines (`MODEL/baselines/`, [originals](originals.md#model-baselines)) is held to its contract by them, after its stages (GitHub issue 328; `crates/gp-cli/src/validate_own.rs`). Each is replayed as `gp interp baselines` replays it:
+
+| The run | Result |
+|---|---|
+| Its digest and expectations are as recorded | Passes |
+| It moved, and every value that differs from the game's last commit is `free` in `fidelity.toml` | The committed values are played too. If they give the recorded run, free values alone moved it, and it passes, naming them. If they don't, it fails |
+| It moved, and a value that differs is at any other level, or in the model's header | Fails, naming each such value with its level |
+| It moved, and no value differs, or the game has no contract or no commit to compare with | Fails, saying which |
+
+A value is `free` only when it is free as a whole, in every aspect the contract names and under every `when`. A change to `metric` or `structural` values fails here however small: a digest says that play moved, not by how much. A change that is meant is recorded with `gp interp baselines DIR --write`, after which the check passes. A person's copy (in no git work tree) isn't held so. The JSON is `changed.baselines`: `ok`, `runs` (each `baseline`, `level`, `ok`, `same`, `said`) and `differs` (each `path`, `was`, `is`, `level`).
 
 ### Difficulty against a target
 

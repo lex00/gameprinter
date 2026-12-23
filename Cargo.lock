@@ -1542,6 +1542,7 @@ dependencies = [
  "blake3",
  "gp-arcade",
  "gp-assets",
+ "gp-contract",
  "gp-interp",
  "gp-model",
  "gp-present",

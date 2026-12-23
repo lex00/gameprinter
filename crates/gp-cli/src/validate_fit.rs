@@ -6,7 +6,7 @@
 //! |---|---|
 //! | Its source has recordings of the original in the checkout's `baselines/<source>` (Moss Hop) | The fidelity contract against them, as `--against baselines/<source>` runs it; for a person's copy, the changed-game check too, which decides `ok` and the exit code, with the contract's result beside it |
 //! | It holds a corpus (`corpus.toml`) and is an original: in a git work tree, or a published package | A port's: its corpus scored on the model (`gp corpus score`, as `gp game score` runs it), on NES and arcade alike |
-//! | Anything else: a person's copy, or a game made here | A changed or new game's: the model is well formed (`gp model check`) and every stage can be reached and finished |
+//! | Anything else: a person's copy, or a game made here | A changed or new game's: the model is well formed (`gp model check`) and every stage can be reached and finished; an original's own baselines are held to its contract too ([`crate::validate_own`]) |
 //!
 //! A game someone changed on purpose (a higher jump, a faster barrel) is
 //! not held to recordings of the original: they would read the change as
@@ -67,6 +67,16 @@ pub(crate) struct Holds {
     pub original: bool,
     /// Where the folder is an original, the words that say so.
     pub original_why: Option<String>,
+    /// Its own model baselines (`MODEL/baselines/`), how many.
+    pub own: usize,
+}
+
+impl Holds {
+    /// The original's own baselines are what holds it to its contract: it
+    /// has some, and nothing recorded of an old game.
+    fn held_by_own(&self) -> bool {
+        self.original && self.own > 0 && self.baselines.is_none() && !self.corpus
+    }
 }
 
 /// The choice and its reason, in words.
@@ -112,7 +122,16 @@ pub(crate) fn choose(name: &str, h: &Holds) -> (Fit, Option<Fit>, String) {
         Fit::Changed,
         None,
         format!(
-            "{what} the check is the one for a game changed on purpose or made new: the model well formed (gp model check), and every stage reached and finished (gp level verify, gp interp reach and its playthrough)"
+            "{what} the check is the one for a game changed on purpose or made new: the model well formed (gp model check), and every stage reached and finished (gp level verify, gp interp reach and its playthrough){}",
+            if h.held_by_own() {
+                format!(
+                    ". It is an original with {} baseline{} of its own, so its play is held to its contract by them too (gp interp baselines)",
+                    h.own,
+                    if h.own == 1 { "" } else { "s" }
+                )
+            } else {
+                String::new()
+            }
         ),
     )
 }
@@ -134,6 +153,7 @@ pub(crate) fn holds(dir: &Path, model: Option<&Model>) -> Holds {
         corpus: dir.join(crate::corpus_score::FILE).is_file(),
         original: original_why.is_some(),
         original_why,
+        own: crate::validate_own::count(dir),
     }
 }
 
@@ -212,7 +232,7 @@ pub(crate) fn run(args: &ValidateArgs, paths: &Paths, which: bool) -> Result<Out
             if also == Some(Fit::Changed) {
                 // A person's copy: the changed game's check decides, and the
                 // contract says how far the change moved it.
-                let c = changed(&dir, &name, model.as_ref(), args, &targets, paths)?;
+                let c = changed(&dir, &name, model.as_ref(), args, &targets, false, paths)?;
                 let says = against_original(o.exit);
                 json["contract"] = json!({
                     "ok": json["ok"].clone(), "exit": o.exit,
@@ -244,7 +264,8 @@ pub(crate) fn run(args: &ValidateArgs, paths: &Paths, which: bool) -> Result<Out
             Ok(o)
         }
         Fit::Changed => {
-            let mut o = changed(&dir, &name, model.as_ref(), args, &targets, paths)?;
+            let own = h.held_by_own();
+            let mut o = changed(&dir, &name, model.as_ref(), args, &targets, own, paths)?;
             // A copy of a port still has the port's clips: what they say is
             // how far the change moved it from the original.
             if h.corpus && o.json["complete"] == false && o.json["well_formed"]["ok"] == true {
@@ -466,13 +487,15 @@ struct Stage {
 }
 
 /// A changed or new game's check: the model well formed, then each stage
-/// reached and finished by the tools that check a stage.
+/// reached and finished by the tools that check a stage, then, with `own`,
+/// its own baselines held to its contract.
 fn changed(
     dir: &Path,
     name: &str,
     model: Option<&Model>,
     args: &ValidateArgs,
     targets: &[crate::validate_target::Target],
+    own: bool,
     paths: &Paths,
 ) -> Result<Outcome> {
     let assets = assets_for(dir, model, args, paths);
@@ -515,7 +538,21 @@ fn changed(
         .filter(|s| s.ok.is_none())
         .map(|s| s.level.as_str())
         .collect();
-    let mut ok = well_formed && failed.is_empty();
+    let own = match model {
+        Some(m) if own && well_formed => Some(crate::validate_own::hold(
+            dir,
+            m,
+            assets.as_deref(),
+            args.module.as_deref(),
+            paths,
+        )),
+        _ => None,
+    };
+    if let Some(o) = &own {
+        lines.extend(o.lines.iter().cloned());
+    }
+    let moved = own.as_ref().map_or(0, |o| o.failed);
+    let mut ok = well_formed && failed.is_empty() && own.as_ref().is_none_or(|o| o.ok);
     let mut complete = well_formed && unchecked.is_empty();
     let mut difficulty = Value::Null;
     if !targets.is_empty() {
@@ -545,6 +582,11 @@ fn changed(
             stages.len(),
             failed.join(", ")
         )
+    } else if moved > 0 {
+        format!(
+            "FAIL: {moved} of its own baselines {} what its contract holds",
+            if moved == 1 { "breaks" } else { "break" }
+        )
     } else if off > 0 {
         format!(
             "FAIL: every stage can be reached and finished, but {off} of the measures you set a target for {} off it",
@@ -561,7 +603,7 @@ fn changed(
         )
     } else if unchecked.is_empty() {
         format!(
-            "PASS: {name}'s model is well formed and {} can be reached and finished{}",
+            "PASS: {name}'s model is well formed and {} can be reached and finished{}{}",
             if stages.len() == 1 {
                 "its one stage".to_owned()
             } else {
@@ -571,6 +613,11 @@ fn changed(
                 ""
             } else {
                 ", and every measure you set a target for is on it"
+            },
+            if own.is_some() {
+                ", and its own baselines hold it to its contract"
+            } else {
+                ""
             }
         )
     } else {
@@ -592,7 +639,7 @@ fn changed(
             "ok": ok, "complete": complete,
             "well_formed": {"ok": well_formed, "problems": mc.json["problems"]},
             "stages": stage_json, "failed": failed, "unchecked": unchecked,
-            "difficulty": difficulty,
+            "difficulty": difficulty, "baselines": own.map(|o| o.json),
         }),
         text: lines.join("\n"),
         exit: u8::from(!ok),
@@ -1023,6 +1070,7 @@ mod tests {
             corpus,
             original,
             original_why: original.then(|| "it is in the git work tree /x".into()),
+            own: 0,
         }
     }
 
@@ -1059,6 +1107,22 @@ mod tests {
         let (f, _, why) = choose("g", &holds(false, false, true));
         assert_eq!(f, Fit::Changed);
         assert!(why.contains("no recordings"), "{why}");
+        // The same with baselines of its own: they hold it to its contract.
+        // A person's copy with them, a port and Moss Hop aren't held so.
+        let own = |b, c, o| Holds {
+            own: 3,
+            ..holds(b, c, o)
+        };
+        let (f, _, why) = choose("g", &own(false, false, true));
+        assert_eq!(f, Fit::Changed);
+        assert!(why.contains("3 baselines of its own"), "{why}");
+        for h in [
+            own(false, false, false),
+            own(false, true, true),
+            own(true, false, true),
+        ] {
+            assert!(!h.held_by_own(), "{h:?}");
+        }
     }
 
     #[test]

@@ -358,3 +358,19 @@ fn the_longest_stretch_bar_is_that_many_seconds_of_the_games_own_frames() {
     assert_eq!(bars("2.5s").longest_frames(thirty), Ok(Some(75)));
     assert!(bars("ten").longest_frames(thirty).is_err());
 }
+
+#[test]
+fn a_contract_says_how_far_apart_the_painters_may_be_or_takes_the_measured_default() {
+    let c = Contract::parse(CONTRACT).unwrap();
+    assert_eq!((c.painters().most, c.painters().mean), (16, 2));
+    let with = |t: &str| Contract::parse(&format!("{CONTRACT}\n[painters]\n{t}\n"));
+    let c = with("most = 4").unwrap();
+    assert_eq!((c.painters().most, c.painters().mean), (4, 2));
+    assert_eq!(c.check(&model()), Vec::new());
+    assert_eq!(Contract::parse(&c.to_toml()).unwrap(), c);
+    let p = with("most = 1").unwrap().check(&model());
+    assert_eq!(p.len(), 1, "{p:?}");
+    assert_eq!(p[0].at, "painters.mean");
+    assert!(with("most = 256").is_err());
+    assert!(with("least = 1").is_err());
+}

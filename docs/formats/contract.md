@@ -69,6 +69,26 @@ together = "100%"
 longest_stretch = "10s"
 ```
 
+## The painters
+
+`[painters]` (features `painters.most` and `painters.mean`, GitHub issue 328) says how far the page's picture of a frame may be from the tools' picture of the same frame. The page's painter is the browser's canvas and the tools' is `gp_look::paint` ([format v1](format-v1.md#the-two-painters)).
+
+| Key | Meaning | Left out |
+|---|---|---|
+| `painters.most` | The most any one pixel may be apart, a whole number from 0 to 255 | 16 |
+| `painters.mean` | The most the painted pixels may be apart on average, a whole number from 0 to 255 and no more than `most` | 2 |
+| `painters.note` | Optional, for people | |
+
+The measure: a pixel is as far apart as the largest of its red, green and blue, and the average is over the pixels either painter paints. It is held on a draw with a transform (scaled or turned); a draw with none and a per-line layer are not held. The defaults are what GitHub issue 321 measured, and a contract with no `[painters]` has them.
+
+```toml
+[painters]
+most = 8
+mean = 1
+```
+
+One check reads it. `crates/gp-look/tests/painters.rs` writes each game's two numbers into `scripts/web/page/painters.json` as `held`, for every game of the checkout with a contract (`templates/`, `crates/gp-exts/scratch/`), and fails when a contract says others. `scripts/web/page/painters.test.mjs` (`just page-tests`) paints the measured sprite in a real browser and holds it to every game's. The sprite is one made-up picture, not each game's own art, and a game outside the checkout isn't in the list.
+
 ## Resolution
 
 For one fact (a concrete path from the model, such as `entities.slug.patrol.step`) and one aspect (or none, for the fact as a whole):
@@ -102,6 +122,7 @@ Tolerances inherit too. A fact at the metric level gets each tolerance from the 
 | Conflicting rules | `entities.slug` structural and `entities.slug` metric |
 | A `when` that isn't a condition | `world 1` |
 | A `[corpus]` bar that isn't a percentage or seconds | `together = "all"` |
+| `[painters]` with an average over the most | `most = 1` with `mean = 2` |
 | The wrong model, or a format version this build can't read | `model = "huge"` |
 
 Rules no recording exercises show in `gp validate` as unexercised checks.

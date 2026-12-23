@@ -25,4 +25,5 @@ toml = "1.1.8"
 workspace = true
 
 [dev-dependencies]
+gp-contract = { version = "0.1.0", path = "../gp-contract" }
 tempfile = "3.27.0"
