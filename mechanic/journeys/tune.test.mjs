@@ -52,7 +52,7 @@ test("the frame plays the build at the level, in the game's own look", () => {
   assert.equal(playSrc(link, 7, null, null), `${link}&b=7`);
   assert.equal(playSrc(link, 7, "two b", { themes: [] }), `${link}&b=7&level=two%20b`);
   assert.equal(
-    playSrc(link, 7, "main", { themes: [{ id: "parlour", title: "Parlour" }, { id: "other" }] }),
-    `${link}&b=7&level=main&theme=parlour`,
+    playSrc(link, 7, "main", { themes: [{ id: "plain", title: "Plain" }, { id: "other" }] }),
+    `${link}&b=7&level=main&theme=plain`,
   );
 });
