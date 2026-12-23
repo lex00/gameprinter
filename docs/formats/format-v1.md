@@ -306,14 +306,18 @@ flip = true
 
 `degrees` is how far round the body the camera is: 0 its front, 90 its right side, 180 its back. `at` is as a pose's, and `flip` draws the picture mirrored. The place's `faces` is which way the body faces, as a heading: a number, a field or a counter, with its `circle`. Left out, it faces 0. The angle is the view's to say (`gp_present::place::Placing::seen_from`): a perspective view and a camera say one, and a radial view says the lane's angle less `faces`: a body that faces out shows its front on the lane that runs down the window, its right side on the one to the right and its back on the one that goes up. A picture of a pose sequence is not changed by it.
 
-`crates/gp-exts/scratch/glide` is a camera that flies a recorded path over a ground with three posts standing on it. `crates/gp-web/tests/camera.rs` measures each post's foot against the spot of the ground's own picture that is painted there, on all 600 frames, natively and through the page's module:
+`crates/gp-exts/scratch/glide` is a camera that flies a recorded path over a ground with three posts standing on it. `crates/gp-web/tests/camera.rs` measures each post's foot against the spot of the ground it stands on, on all 600 frames, natively and through the page's module. It keeps the feet in `scripts/web/page/feet.json`, with 496 more all over the window from seven cameras, and each painter is held to a game pixel on them, by the pixel it paints under the foot (`crates/gp-look/tests/ground.rs`, `scripts/web/page/ground.test.mjs`):
 
 | The foot and its spot, 845 feet seen | Most | Mean |
 |---|---|---|
 | Between the lines' middles | 0.15 pixels | 0.05 |
-| As painted, in lines a game pixel high | 4.1 | 0.53 |
+| By the line's own numbers | 0.15 | 0.05 |
+| Painted by the tools, scale 1 | 0.79 | 0.38 |
+| Painted by the tools, scale 4 | 0.29 | 0.12 |
+| Painted by the page, scale 1 | 0.89 | 0.41 |
+| Painted by the page, scale 4 | 0.45 | 0.19 |
 
-The second is the stairs of a line that runs away from the camera toward the window's sides ([below](#a-plane-that-turns)), and is most near the horizon. `scripts/web/glide.sh` makes the game's page: in Chrome Headless Shell 156.0.8078.4 on a Mac, at scale 4, it held 60 frames a second over the path, and a frame took 7.1 ms on average and 9.3 at most, with the canvas made to finish.
+At scale 1 it is how far the foot is from the middle of its pixel. A camera's line says how far off the horizon is, and a painter whose pixels are smaller than a game pixel has the plane's own steps on each row of them (GitHub issue 362). With one step down for the whole line a foot was up to 2.9 pixels off at scale 4 over the flight, and up to 16 toward the window's sides at the horizon. `scripts/web/glide.sh` makes the game's page: in Chrome Headless Shell 156.0.8078.4 on a Mac, at scale 4, it held 60 frames a second over the path, and a frame took 7.1 ms on average and 9.3 at most, with the canvas made to finish. That was before the rows of a line had steps of their own, which add 0.7 to 0.8 ms to painting a screen of ground at scale 4.
 
 ### Checking a view
 
@@ -642,9 +646,9 @@ circle = 400
 
 `by` is a whole number, or the name of a field, read of the first body on the stage that has it. A plane whose field no body has is not turned. `circle` is how much of it is a whole turn: 360 for degrees. Only the plane turns: the view still puts every body where it did, so a body that must stay on its spot of a turned ground needs [a camera that turns](#a-camera-that-moves-and-turns). Under one the build refuses this `turn`: the camera turns the plane itself. `scripts/web/aim.sh` builds a scratch theme, `spin`, whose ground turns as the ball is rolled.
 
-A line of it is a point of the picture and two steps, `gp_present::place::Slant`: `[row, x, y, dx, dy, ex, ey]`, in 65536ths of a picture's pixel. `x, y` is what the left end of the row's middle shows, `dx, dy` the step for a game pixel to the right, and `ex, ey` the step for one down inside the row, which a large-art scale draws. A step across along the picture's row, with a scale and a shift, is a keyed layer's line (`gp_present::place::level`). `Perspective::turned` makes a plane's lines in whole numbers, and any other lines of this form are drawn too: a horizon that tilts is lines whose steps differ.
+A line of it is a point of the picture and two steps, `gp_present::place::Slant`: `[row, x, y, dx, dy, ex, ey, off]`, in 65536ths of a picture's pixel. `x, y` is what the left end of the row's middle shows, `dx, dy` the step for a game pixel to the right, and `ex, ey` the step for one down inside the row, which a large-art scale draws. A step across along the picture's row, with a scale and a shift, is a keyed layer's line (`gp_present::place::level`). `Perspective::turned` makes a plane's lines in whole numbers, and any other lines of this form are drawn too: a horizon that tilts is lines whose steps differ. `off` is 0 here, and the steps are the same all through the line. In the lines of [a camera](#a-camera-that-moves-and-turns) it is how many rows the line's middle is under the horizon, in 65536ths: `t` rows down from the middle the step across is `s = off / (off + t)` times `dx, dy`, and the left end is `t s` times `ex, ey` on, the step down at the left end.
 
-The picture repeats both ways without end, with no seam and no copies. The step down is the plane's own at the middle of the window, so at a large-art scale a line that runs away from the camera has stairs one game pixel high toward the window's sides. Near the horizon a pixel steps over many of the picture's, and fine detail there shimmers: draw a ground with large shapes.
+The picture repeats both ways without end, with no seam and no copies. With a `[plane.turn]` the step down is the plane's own at the middle of the window, so at a large-art scale a line that runs away from the camera has stairs one game pixel high toward the window's sides. A camera's ground has none. Near the horizon a pixel steps over many of the picture's, and fine detail there shimmers: draw a ground with large shapes.
 
 The tools sample the four nearest pixels, wrapped round. The page fills each row with the picture as a repeated pattern under that row's matrix. The two are the same to the tolerance of "The two painters", which `scripts/web/page/ground.test.mjs` holds on the tools' pictures that `crates/gp-look/tests/ground.rs` keeps. Measured in Chrome Headless Shell 156.0.8078.4 on a Mac on 2026-12-22, on a made-up picture of 40 by 24 pixels:
 
@@ -662,11 +666,11 @@ The tools sample the four nearest pixels, wrapped round. The page fills each row
 | a keyed layer's lines in this form | 1 | 1440 | 295 | 15 | 0.91 |
 | a keyed layer's lines in this form | 3 | 12960 | 2901 | 15 | 0.40 |
 | leaning 17 | 1 | 1710 | 936 | 14 | 0.69 |
-| leaning 17 | 3 | 15260 | 6443 | 7 | 0.51 |
+| leaning 17 | 3 | 15260 | 6412 | 11 | 0.50 |
 | leaning -35 | 1 | 1750 | 950 | 8 | 0.67 |
 | leaning down | 1 | 1920 | 626 | 11 | 0.50 |
 | leaning see-through | 1 | 1708 | 1050 | 7 | 0.65 |
-| leaning see-through | 3 | 15257 | 8100 | 4 | 0.54 |
+| leaning see-through | 3 | 15260 | 8075 | 5 | 0.54 |
 
 A plane seen by a camera that leans is painted level on a sheet of its own, as large as the window turned back, and the sheet is then turned as one picture, in both painters. A line turned by itself would have its own edges smoothed, each painter its own way.
 A whole screen of 240 turned lines, a 1024 by 1024 picture, the ground turning on every frame. The page's time is a whole frame of the scratch game, its step and its paint, with the canvas made to finish by reading a pixel back; the game held 60 frames a second at each scale. The tools' is `cargo test --release -p gp-look --lib -- --ignored --nocapture --test-threads=1 frame_time`, beside the same screen of level lines.

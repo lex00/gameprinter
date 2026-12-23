@@ -193,6 +193,16 @@ test("a turned layer's line is a strip under its own matrix", () => {
   assert.deepEqual(at(3, 5), [8, 30]);
   assert.deepEqual(at(3, 7), [12, 30]);
   assert.deepEqual(at(4, 5), [8, 34]);
+  // One that knows how far off its horizon is, here two rows over it, is a
+  // strip for each of the canvas's rows, the step across less the lower it is.
+  const own = slantStrips([[7, 0, 0, one, 0, 0, one, 2 * one]], 0, 16, 2);
+  assert.deepEqual(own.map((s) => s.box), [[0, 14, 2, 1], [0, 15, 2, 1]]);
+  const wide = own.map(({ m }) => m.a / 2);
+  assert.ok(Math.abs(wide[0] - 1.75 / 2) < 1e-12 && Math.abs(wide[1] - 2.25 / 2) < 1e-12, `${wide}`);
+  // At one canvas pixel to a game pixel it is the line's own middle.
+  const [single] = slantStrips([[7, 0, 0, one, 0, 0, one, 2 * one]], 0, 16, 1);
+  assert.deepEqual(single.box, [0, 7, 1, 1]);
+  assert.equal(single.m.a, 1);
   // Both steps along one line: no matrix, and no strip.
   assert.deepEqual(slantStrips([[7, 0, 0, one, one, 2 * one, 2 * one]], 0, 16, 1), []);
   // The picture is a pattern over each strip's box, with nothing read back.

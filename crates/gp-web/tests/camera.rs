@@ -146,11 +146,12 @@ fn in_box(d: &ArtDraw, at: [f64; 2]) -> [f64; 2] {
 }
 
 /// How far, in game pixels, the point `at` of the window is from where the
-/// ground's draw paints the spot `x`, `y` of the field, whose picture has a
-/// pixel for a step and 0, 0 at its middle's bottom edge. The first is on the
-/// ground as it is painted, in lines a game pixel high, each with one size
-/// all through; the second between the middles of two lines, where the
-/// ground is with no such steps.
+/// ground's draw has the spot `x`, `y` of the field, whose picture has a
+/// pixel for a step and 0, 0 at its middle's bottom edge. The first is by the
+/// line's own numbers, as the painters read them
+/// ([`gp_present::place::Slant`]); the second is worked out between the
+/// middles of two lines. What the painters put there is measured on their
+/// pixels: `crates/gp-look/tests/ground.rs`, `scripts/web/page/ground.test.mjs`.
 fn off_spot(ground: &ArtDraw, at: [f64; 2], [x, y]: [i64; 2]) -> [f64; 2] {
     let b = in_box(ground, at);
     let right = (b[0] + ground.w as f64 / 2.0) / 16.0;
@@ -159,7 +160,7 @@ fn off_spot(ground: &ArtDraw, at: [f64; 2], [x, y]: [i64; 2]) -> [f64; 2] {
         ground.slants[0][0],
         ground.slants[ground.slants.len() - 1][0],
     );
-    let line = |row: i64| {
+    let line = |row: i64| -> [f64; 8] {
         let k = (row - ground.slants[0][0]).clamp(0, ground.slants.len() as i64 - 1);
         ground.slants[k as usize].map(|v| v as f64 / 65536.0)
     };
@@ -175,7 +176,7 @@ fn off_spot(ground: &ArtDraw, at: [f64; 2], [x, y]: [i64; 2]) -> [f64; 2] {
         let det = l[3] * down[1] - l[4] * down[0];
         ((u * down[1] - v * down[0]) / det).hypot((l[3] * v - l[4] * u) / det)
     };
-    let middle = |l: [f64; 7]| [l[1] + l[3] * right, l[2] + l[4] * right];
+    let middle = |l: [f64; 8]| [l[1] + l[3] * right, l[2] + l[4] * right];
     let (here, next) = (
         middle(l),
         middle(line(row + if into < 0.0 { -1 } else { 1 })),
@@ -184,15 +185,19 @@ fn off_spot(ground: &ArtDraw, at: [f64; 2], [x, y]: [i64; 2]) -> [f64; 2] {
     let next = [0, 1].map(|k| here[k] + side(next[k] - here[k]));
     // The way from the one to the other as a camera sees it: a line's step is
     // as long as the line is far.
-    let far_off = |l: [f64; 7]| l[3].hypot(l[4]);
+    let far_off = |l: [f64; 8]| l[3].hypot(l[4]);
     let (a, b) = (
         (1.0 - into.abs()) / far_off(l),
         into.abs() / far_off(line(row + if into < 0.0 { -1 } else { 1 })),
     );
     let between = [0, 1].map(|k| (here[k] * a + next[k] * b) / (a + b));
-    let painted = [here[0] + l[5] * into, here[1] + l[6] * into];
+    // The line's own steps, `into` rows from its middle.
+    let near = l[7] / (l[7] + into);
+    assert!(near > 0.0, "a foot over the horizon");
+    let own = [1, 2].map(|k| l[k] + l[k + 4] * into * near + l[k + 2] * near * right);
+    let down = [5, 6].map(|k| (l[k] - l[k - 2] * right / l[7]) * near * near);
     [
-        far(painted, [l[5], l[6]]),
+        far(own, down),
         far(between, [0, 1].map(|k| next[k] - here[k])),
     ]
 }
@@ -266,13 +271,11 @@ fn a_post_s_foot_stays_on_its_spot_of_the_ground() {
             all().sum::<f64>() / offs.len() as f64,
         ]
     };
-    let ([painted, painted_mean], [between, between_mean]) = (of(0), of(1));
+    let ([own, own_mean], [between, between_mean]) = (of(0), of(1));
     println!("frames: {}, feet measured: {}", g.input.len(), offs.len());
     println!("frames by posts on the window: {by_count:?}, posts behind: {behind}");
     println!("heading, nose, lean, high: {turned:?}");
-    println!(
-        "off its spot as painted, game pixels: {painted:.4} at most, {painted_mean:.4} on average"
-    );
+    println!("off its spot by its line, game pixels: {own:.4} at most, {own_mean:.4} on average");
     println!("off its spot between the lines: {between:.4} at most, {between_mean:.4} on average");
     println!("sides seen: {sides:?}");
     assert!(offs.len() > 500, "{}", offs.len());
@@ -280,13 +283,291 @@ fn a_post_s_foot_stays_on_its_spot_of_the_ground() {
     assert!(behind > 0);
     assert!(sides.len() >= 6, "{sides:?}");
     assert!(between < 0.2, "{between}");
-    // The ground is painted in lines a game pixel high, each at one size, so
-    // to the sides and near the horizon its picture goes in steps (GitHub
-    // issue 360) and a foot is off by up to one.
+    // A line has the plane's own steps all through (GitHub issue 362).
+    assert!(own < 0.2, "{own}");
+}
+
+/// The sides of the picture the painters are measured with: a point of it is
+/// as red as it is far across and as green as it is far down, so the colour of
+/// a pixel says which point it shows.
+const CHART: f64 = 256.0;
+/// How many of its pixels a game pixel at the foot is, both ways.
+const FINER: f64 = 8.0;
+
+/// A camera as it is, in floating point.
+struct Eye {
+    /// Across, along and up.
+    at: [f64; 3],
+    /// The sine and cosine of its heading, its pitch and its roll.
+    turns: [(f64, f64); 3],
+}
+
+impl Eye {
+    fn new(at: [i64; 3], turns: [i64; 3]) -> Self {
+        Eye {
+            at: at.map(|v| v as f64),
+            turns: turns.map(|t| (t as f64 / 65536.0 * std::f64::consts::TAU).sin_cos()),
+        }
+    }
+
+    /// Where a spot of the ground is on the window in game pixels, times how
+    /// far ahead it is, and that.
+    fn point(&self, [x, y]: [f64; 2]) -> [f64; 3] {
+        let [(sh, ch), (sp, cp), (sr, cr)] = self.turns;
+        let (dx, dy, dz) = (x - self.at[0], y - self.at[1], -self.at[2]);
+        let (right, level) = (dx * ch - dy * sh, dx * sh + dy * ch);
+        let (up, ahead) = (dz * cp - level * sp, level * cp + dz * sp);
+        [
+            128.0 * ahead + 160.0 * (right * cr - up * sr),
+            96.0 * ahead - 160.0 * (right * sr + up * cr),
+            ahead,
+        ]
+    }
+
+    /// The spot of the ground at a point of the window before it leans.
+    fn spot(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let [(sh, ch), (sp, cp), _] = self.turns;
+        let (right, over) = (x - 128.0, 96.0 - y);
+        let level = 160.0 * cp - over * sp;
+        let far = -self.at[2] / (160.0 * sp + over * cp);
+        [
+            self.at[0] + far * (right * ch + level * sh),
+            self.at[1] + far * (level * ch - right * sh),
+        ]
+    }
+}
+
+/// A foot at `at` (sixteenths of a game pixel on the window) that stands on
+/// `spot`, as the painters are measured with it: the ground's draw, its
+/// picture the chart ([`CHART`]) laid with its middle on the spot and
+/// [`FINER`] pixels to a game pixel there, and `to`, the way from a point of
+/// the chart to the window. A picture laid another way is the same lines with
+/// their numbers for that picture. None where the ground has no line, or only
+/// its smoothed edge.
+fn foot(ground: &ArtDraw, eye: &Eye, at: [f64; 2], spot: [i64; 2]) -> Option<serde_json::Value> {
+    let b = in_box(ground, at);
+    let right = (b[0] + ground.w as f64 / 2.0) / 16.0;
+    let down = (b[1] + ground.h as f64 / 2.0 + ground.y as f64) / 16.0;
+    let row = down.floor() as i64;
+    let left = ground.x as f64 / 16.0;
+    let l = ground.slants.iter().find(|l| l[0] == row)?;
+    let f = |k: usize| l[k] as f64 / 65536.0;
+    // The far edge of one that leans is smoothed into what is behind it.
+    if ground.transform.is_some() && row == ground.slants[0][0] {
+        return None;
+    }
+    // A game pixel right and one down at the foot, in the field's pixels, and
+    // the way back from those to the chart's.
+    let a = [f(3), f(4)];
+    let d = match l[7] {
+        // Straight down: the same all through.
+        0 => [f(5), f(6)],
+        _ => [5, 6].map(|k| f(k) - f(k - 2) * right / f(7)),
+    };
+    let det = a[0] * d[1] - a[1] * d[0];
+    let to_chart = |[u, v]: [f64; 2]| {
+        [
+            FINER * (d[1] * u - d[0] * v) / det,
+            FINER * (a[0] * v - a[1] * u) / det,
+        ]
+    };
+    // One that leans is smoothed over the lines beside it.
+    let beside = if ground.transform.is_some() { 2 } else { 0 };
+    let lines: Vec<[i64; 8]> = ground
+        .slants
+        .iter()
+        .filter(|l| (l[0] - row).abs() <= beside)
+        .map(|l| {
+            let f = |k: usize| l[k] as f64 / 65536.0;
+            // What the line shows over the foot, from the spot, in the
+            // field's pixels: the copy of the field by the camera's own.
+            let eyes = eye.spot([left + right, l[0] as f64 + 0.5]);
+            let near = |v: f64, to: f64| v + ((to - v) / 1024.0).round() * 1024.0;
+            let from = [
+                near(f(1) + f(3) * right - 512.0, eyes[0]) - spot[0] as f64,
+                near(f(2) + f(4) * right, -eyes[1]) + spot[1] as f64,
+            ];
+            let start = to_chart([from[0] - f(3) * right, from[1] - f(4) * right]);
+            let [across, step] = [to_chart([f(3), f(4)]), to_chart([f(5), f(6)])];
+            let fine = |v: f64| (v * 65536.0).round() as i64;
+            let on = start.map(|v| fine((v + CHART / 2.0).rem_euclid(CHART)));
+            [
+                l[0],
+                on[0],
+                on[1],
+                fine(across[0]),
+                fine(across[1]),
+                fine(step[0]),
+                fine(step[1]),
+                l[7],
+            ]
+        })
+        .collect();
+    // The same for each point of the chart: the three of a corner say it all.
+    let back = |[u, v]: [f64; 2]| {
+        let (u, v) = (u / FINER, v / FINER);
+        eye.point([
+            spot[0] as f64 + a[0] * u + d[0] * v,
+            spot[1] as f64 - a[1] * u - d[1] * v,
+        ])
+    };
+    let mid = -CHART / 2.0;
+    let [o, u, v] = [[mid, mid], [mid + 1.0, mid], [mid, mid + 1.0]].map(back);
+    let ahead = back([0.0, 0.0])[2];
+    let to: Vec<f64> = (0..3)
+        .flat_map(|k| [u[k] - o[k], v[k] - o[k], o[k]])
+        .map(|v| format!("{:.6e}", v / ahead).parse().unwrap())
+        .collect();
+    Some(json!({
+        "foot": at.map(|v| v / 16.0), "row": row, "to": to,
+        "draw": [["art", 0], ground.x, ground.y, ground.w, ground.h, false, false, 255, [], null, ground.transform, [], lines],
+    }))
+}
+
+/// The feet both painters are measured on, in `scripts/web/page/feet.json`:
+/// each post's over the flight, and points all over the window from cameras
+/// that look every way. After a change of the ground's lines write it again:
+/// `GP_WRITE_PAINTERS=1 cargo test -p gp-web --test camera`.
+#[test]
+fn the_feet_are_as_kept_for_the_painters() {
+    let g = game();
+    let mut flight = Vec::new();
+    both(&g, &mut |_, spec, world, art, f| {
+        let file = |d: &ArtDraw| match d.src {
+            Src::Art(i) => art.files[i as usize].clone(),
+            _ => String::new(),
+        };
+        let counter = |name: &str| {
+            let at = spec.counters.names().position(|x| x == name).unwrap();
+            world.counters[at]
+        };
+        let ground = f.draws.iter().find(|d| file(d) == "art/field.png").unwrap();
+        let me = &world.bodies[0];
+        let eye = Eye::new(
+            [me.x.floor(), me.y.floor(), counter("high")],
+            ["heading", "nose", "lean"].map(counter),
+        );
+        for d in &f.draws {
+            if !d.slants.is_empty() || file(d).contains("hills") {
+                continue;
+            }
+            let at = on_window(d, [0.0, d.h as f64 / 2.0]);
+            if !(0.0..4096.0).contains(&at[0]) || !(0.0..3584.0).contains(&at[1]) {
+                continue;
+            }
+            // The post it is a picture of.
+            let off = |post: &[i64; 2]| {
+                let [x, y, z] = eye.point(post.map(|v| v as f64));
+                if z <= 0.0 {
+                    return f64::MAX;
+                }
+                (x / z - at[0] / 16.0).hypot(y / z - at[1] / 16.0)
+            };
+            let spot = world.bodies[1..4]
+                .iter()
+                .map(|b| [b.x.floor(), b.y.floor()])
+                .min_by(|a, b| off(a).total_cmp(&off(b)))
+                .unwrap();
+            assert!(off(&spot) < 0.3, "{}", off(&spot));
+            flight.push(foot(ground, &eye, at, spot).expect("no line under a post"));
+        }
+    });
+    assert_eq!(flight.len(), 845);
+    let (window, looks) = grid();
+    let text = json!({
+        "note": "Written by crates/gp-web/tests/camera.rs",
+        "size": [256, 224], "chart": CHART, "flight": flight, "window": window,
+    })
+    .to_string()
+    .replace("},{\"draw\"", "},\n{\"draw\"")
+        + "\n";
+    println!("{} feet of the window, from {looks} cameras", window.len());
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/web/page/feet.json");
+    if std::env::var_os("GP_WRITE_PAINTERS").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
     assert!(
-        painted < 4.5 && painted_mean < 0.6,
-        "{painted} {painted_mean}"
+        std::fs::read_to_string(&path).is_ok_and(|t| t == text),
+        "the feet are other than {} has them: write it again with GP_WRITE_PAINTERS=1, then run crates/gp-look/tests/ground.rs and scripts/web/page/ground.test.mjs",
+        path.display()
     );
+}
+
+/// Feet all over the window, out to its edges and up to the horizon, and how
+/// many cameras saw them.
+fn grid() -> (Vec<serde_json::Value>, usize) {
+    use gp_present::place::{Camera, World as Spot};
+    let turn = |deg: i64| (deg * 65536 / 360).rem_euclid(65536);
+    let plane = gp_present::place::Plane {
+        height: 0,
+        along: 1024,
+        across: 1024,
+        size: [1024, 1024],
+    };
+    let (mut out, mut looks) = (Vec::new(), 0);
+    for (heading, pitch, roll) in [
+        (0, 0, 0),
+        (37, 0, 0),
+        (123, -14, 0),
+        (290, 6, 0),
+        (45, -90, 0),
+        (200, -4, 19),
+        (78, -30, -64),
+    ] {
+        let turns = [heading, pitch, roll].map(turn);
+        let [heading, pitch, roll] = turns.map(gp_sim::Fx::from_raw);
+        let c = Camera {
+            vanish: [128, 96],
+            focal: 160,
+            at: Spot {
+                across: 40,
+                along: -70,
+                up: 48,
+            },
+            heading,
+            pitch,
+            roll,
+            tracks: Vec::new(),
+        };
+        let eye = Eye::new([40, -70, 48], turns);
+        let seen = c.plane(&plane, [256, 224]).unwrap();
+        let ground = ArtDraw {
+            src: Src::Art(0),
+            x: seen.cover[0] * 16,
+            y: seen.cover[1] * 16,
+            w: seen.cover[2] * 16,
+            h: seen.cover[3] * 16,
+            flip_x: false,
+            flip_y: false,
+            alpha: 255,
+            cut: Vec::new(),
+            clip: None,
+            transform: seen.transform,
+            lines: Vec::new(),
+            slants: seen.lines,
+            of: gp_present::art::Of::Other,
+            by: None,
+        };
+        let had = out.len();
+        for y in [3, 40, 80, 94, 97, 98, 99, 101, 104, 110, 125, 150, 185, 221] {
+            for x in [2, 45, 90, 128, 170, 212, 253] {
+                let at = [x * 16, y * 16 + (x + y) % 16];
+                let Some((_, spot)) = c.meet(at, [None, None, Some(0)]) else {
+                    continue;
+                };
+                // The thing's own place, on whole steps.
+                let Some(p) = c.point(spot) else { continue };
+                if !(0..4096).contains(&p.x) || !(0..3584).contains(&p.y) {
+                    continue;
+                }
+                let at = [p.x as f64, p.y as f64];
+                out.extend(foot(&ground, &eye, at, [spot.across, spot.along]));
+            }
+        }
+        assert!(out.len() > had + 20, "{heading:?} {pitch:?} {roll:?}");
+        looks += 1;
+    }
+    (out, looks)
 }
 
 /// The run replays to the baseline's digest natively, twice, and the page's

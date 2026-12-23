@@ -212,7 +212,9 @@ impl Camera {
     /// picture's bottom edge is at 0 along, its top farther along, and its
     /// middle at 0 across. None when no row shows it.
     ///
-    /// A row is the plane at the row's middle. When the camera leans the rows
+    /// A row is the plane at the row's middle, and says how far it is from the
+    /// horizon, so that a painter whose pixels are smaller than a row has the
+    /// plane at each of them (GitHub issue 362). When the camera leans the rows
     /// are the ones it would see upright, and the whole is turned
     /// ([`Seen::transform`]): along any other line of the screen the plane is
     /// not at one depth, and no even step across its picture shows it.
@@ -228,10 +230,8 @@ impl Camera {
         let [across, along] = [p.across, p.along].map(i128::from);
         let [cx, cy] = [self.at.across, self.at.along].map(|v| i128::from(held(v)));
         let focal = i128::from(self.focal);
-        // Pixels from the point straight ahead: the box's left end, and
-        // twice the window's middle.
+        // Pixels from the point straight ahead to the box's left end.
         let first = i128::from(left - self.vanish[0]);
-        let mid = i128::from(size[0] - 2 * self.vanish[0]);
         let far = |v: i128| v.clamp(-FAR_STEP, FAR_STEP) as i64;
         let mut lines = Vec::new();
         for row in top..top + high {
@@ -248,20 +248,34 @@ impl Camera {
             // `F down`, and a pixel's step to the right.
             let x = cx * F * down + deep * (2 * F * first * ch + level * sh);
             let y = cy * F * down + deep * (level * ch - 2 * F * first * sh);
-            // The step down a row, at the window's middle.
+            // The step down a row, at the left end.
             let slope = |a: i128, b: i128| {
                 // `d/drow` of `deep (a + level b) / (F down)`.
                 deep * (2 * sp * b * down - (a + level * b) * 2 * cp)
             };
             let square = F * down * down;
+            // The rows to the horizon, where `down` is 0. A camera that looks
+            // straight down has none, and its steps are the same all through.
+            let off = if cp == 0 {
+                0
+            } else {
+                far(nearest(F * down * cp.signum(), 2 * cp.abs()))
+            };
             lines.push([
                 row,
                 (nearest(pw * x, down * across) + F * pw / 2).rem_euclid(pw * F) as i64,
                 nearest(-ph * y, down * along).rem_euclid(ph * F) as i64,
                 far(nearest(pw * 2 * F * deep * ch, down * across)),
                 far(nearest(ph * 2 * F * deep * sh, down * along)),
-                far(nearest(pw * F * slope(F * mid * ch, sh), square * across)),
-                far(nearest(-ph * F * slope(-F * mid * sh, ch), square * along)),
+                far(nearest(
+                    pw * F * slope(2 * F * first * ch, sh),
+                    square * across,
+                )),
+                far(nearest(
+                    -ph * F * slope(-2 * F * first * sh, ch),
+                    square * along,
+                )),
+                off,
             ]);
         }
         let (a, b) = (lines.first()?[0], lines.last()?[0]);

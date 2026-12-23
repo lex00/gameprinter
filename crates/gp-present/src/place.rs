@@ -283,14 +283,21 @@ pub const FINE: i64 = 1 << 16;
 const FAR_STEP: i128 = 1 << 48;
 
 /// One screen line of a layer that samples its picture along any line
-/// (GitHub issue 341): `[row, x, y, dx, dy, ex, ey]`. `row` is the screen
+/// (GitHub issue 341): `[row, x, y, dx, dy, ex, ey, off]`. `row` is the screen
 /// line, in game pixels from the window's top. `x, y` is the point of the
 /// picture at the left end of the line's middle, `dx, dy` the step in the
 /// picture for each game pixel to the right and `ex, ey` for each down
 /// inside the line, all in [`FINE`]ths of a picture's pixel. The picture
 /// repeats both ways without end. A line whose two steps are along one line
 /// covers nothing, and is not drawn.
-pub type Slant = [i64; 7];
+///
+/// `off` is how many rows the line's middle is under the horizon (over it,
+/// less than 0), in [`FINE`]ths of a row, for a plane whose steps are its own
+/// all through the line (GitHub issue 362): `t` rows down from the middle the
+/// step across is `s = off / (off + t)` times `dx, dy`, and the left end is
+/// `t s` times `ex, ey` on, the step down at the left end. What is past the
+/// horizon shows the middle's. With 0 the two steps are the same all through.
+pub type Slant = [i64; 8];
 
 /// The line `[row, src, scale, shift]` of a layer that is not turned
 /// ([`lines`]) as a [`Slant`]: the step across is level, and the step down
@@ -309,6 +316,7 @@ pub fn level([row, src, scale, shift]: [i64; 4], pw: i64, wide: i64) -> Slant {
         0,
         0,
         (step / ONE).max(1),
+        0,
     ]
 }
 
@@ -499,6 +507,7 @@ impl Perspective {
                 held(dy_),
                 held(ex),
                 held(ey),
+                0,
             ]
         })
         .collect()
@@ -1503,7 +1512,7 @@ mod tests {
                     rows.clone().collect::<Vec<_>>()
                 );
                 let (sin, cos) = (turn.raw() as f64 / 65536.0 * std::f64::consts::TAU).sin_cos();
-                for [row, x, y, dx, dy, ex, ey] in l {
+                for [row, x, y, dx, dy, ex, ey, _] in l {
                     for col in [0, 90, 128, 255] {
                         let gx = col as f64 + 0.5;
                         let z = f64::from((c.height - height).abs() as i32) * c.focal as f64

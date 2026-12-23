@@ -506,14 +506,16 @@ pub fn line_span(
 /// GitHub issue 341), of the columns `x0..x1` and the rows `y0..y1`: the
 /// line's top left is at `from` and `scale` of the image's pixels are a game
 /// pixel. Each takes the picture's four nearest pixels as [`smooth`] weighs
-/// them, the picture repeated past its edges, as the page's pattern does.
+/// them, the picture repeated past its edges, as the page's pattern does. A
+/// line that says how far off the horizon is has the plane's own steps on
+/// each of the image's rows (GitHub issue 362).
 /// Laid `alpha` strong over what is there; with none it is put on a clear
 /// sheet as it is.
 #[allow(clippy::too_many_arguments)]
 fn slant(
     img: &mut Rgba,
     p: &Rgba,
-    &[_, x, y, dx, dy, ex, ey]: &gp_present::place::Slant,
+    &[_, x, y, dx, dy, ex, ey, off]: &gp_present::place::Slant,
     scale: i64,
     from: [f64; 2],
     [x0, x1]: [i64; 2],
@@ -529,12 +531,24 @@ fn slant(
     // In sixteenths of a picture's pixel, for each of the image's.
     let part = 16.0 / gp_present::place::FINE as f64;
     let k = scale as f64;
-    let step = [dx, dy].map(|v| v as f64 * part / k);
+    let off = off as f64 / gp_present::place::FINE as f64;
     for row in y0..y1 {
         let down = (row as f64 + 0.5 - from[1]) / k - 0.5;
         let right = (x0 as f64 + 0.5 - from[0]) / k;
-        let start = [(x, dx, ex), (y, dy, ey)]
-            .map(|(at, across, e)| (at as f64 + across as f64 * right + e as f64 * down) * part);
+        // How much of the middle's step across this row has, and how much of
+        // the step down is done: past the horizon it is the middle again.
+        let (wide, down) = if off == 0.0 {
+            (1.0, down)
+        } else if (off + down) * off > 0.0 {
+            let s = off / (off + down);
+            (s, down * s)
+        } else {
+            (1.0, 0.0)
+        };
+        let step = [dx, dy].map(|v| v as f64 * wide * part / k);
+        let start = [(x, dx, ex), (y, dy, ey)].map(|(at, across, e)| {
+            (at as f64 + across as f64 * wide * right + e as f64 * down) * part
+        });
         let first = (row * i64::from(img.width) + x0) as usize;
         let line = &mut img.pixels[first..first + (x1 - x0) as usize];
         for (i, under) in line.iter_mut().enumerate() {

@@ -61,6 +61,36 @@ fn poses() -> Vec<Camera> {
     out
 }
 
+/// The lines of a camera's plane as a fixed view says them: the step down
+/// the one at the window's middle, `mid` game pixels from the left, all
+/// through a line. That each knows its horizon is a camera's alone.
+fn as_fixed(lines: &[Slant], mid: i64) -> Vec<Slant> {
+    lines
+        .iter()
+        .map(|&[row, x, y, dx, dy, ex, ey, off]| {
+            assert_ne!(off, 0);
+            let at = |e: i64, d: i64| {
+                let less = nearest(i128::from(mid * d) * F, i128::from(off));
+                e - less as i64
+            };
+            [row, x, y, dx, dy, at(ex, dx), at(ey, dy), 0]
+        })
+        .collect()
+}
+
+/// Whether two planes' lines are the same, to what a rounded step across
+/// leaves in the step down.
+fn same_lines(a: &[Slant], b: &[Slant]) {
+    assert_eq!(a.len(), b.len());
+    for (a, b) in a.iter().zip(b) {
+        assert_eq!((&a[..5], a[7]), (&b[..5], b[7]));
+        for k in [5, 6] {
+            let most = 300 + a[k].abs() / 10_000;
+            assert!((a[k] - b[k]).abs() <= most, "{a:?} {b:?}");
+        }
+    }
+}
+
 /// A camera with none of the three turns is the fixed one: the same points,
 /// the same lines of a plane, the same order.
 #[test]
@@ -110,7 +140,10 @@ fn a_camera_that_does_not_turn_is_the_fixed_one() {
             size: [64, 40],
         };
         let seen = c.plane(&p, [256, 224]).unwrap();
-        assert_eq!(seen.lines, fixed.turned(&p, Fx::ZERO, [256, 224]));
+        same_lines(
+            &as_fixed(&seen.lines, 128),
+            &fixed.turned(&p, Fx::ZERO, [256, 224]),
+        );
         assert_eq!(seen.transform, None);
         assert_eq!([seen.cover[0], seen.cover[2]], [0, 256]);
     }
@@ -128,7 +161,10 @@ fn a_camera_that_does_not_turn_is_the_fixed_one() {
         };
         // `turned` leaves the camera's place along the lanes as it was.
         let lines = c.plane(&p, [256, 224]).unwrap().lines;
-        assert_eq!(lines, fixed.turned(&p, deg(h), [256, 224]));
+        same_lines(
+            &as_fixed(&lines, 128),
+            &fixed.turned(&p, deg(h), [256, 224]),
+        );
     }
 }
 
@@ -238,6 +274,70 @@ fn a_plane_shows_each_spot_where_the_camera_puts_it() {
         }
     }
     assert!(seen > 3000, "{seen}");
+}
+
+/// All through a line the plane is where the camera has it, at the window's
+/// sides as at its middle, for a floor and a ceiling (GitHub issue 362).
+#[test]
+fn a_line_has_the_plane_s_own_steps_down_it() {
+    let (mut seen, mut worst, mut even) = (0, 0f64, 0f64);
+    for c in poses().into_iter().filter(|c| c.roll == Fx::ZERO) {
+        for height in [0, 200] {
+            let p = Plane {
+                height,
+                along: 1024,
+                across: 1024,
+                size: [1024, 1024],
+            };
+            let Some(s) = c.plane(&p, [256, 224]) else {
+                continue;
+            };
+            for l in &s.lines {
+                let [x, y, dx, dy, ex, ey, off] =
+                    [1, 2, 3, 4, 5, 6, 7].map(|k| l[k] as f64 / 65536.0);
+                for t in [-0.45, -0.2, 0.0, 0.3, 0.45] {
+                    // The first row of an image at a scale of 4 is an eighth
+                    // under the horizon. The nearer it is, the more the
+                    // sines' own rounding is of the way there.
+                    if (off + t) * off.signum() < 0.125 {
+                        continue;
+                    }
+                    let k = off / (off + t);
+                    for px in [0.0, 60.0, 128.0, 256.0] {
+                        // Where the row is `t` down, and where what a painter
+                        // has there is on the window. The picture repeats: the
+                        // copy is the one by the ray's own spot.
+                        let on = [px, l[0] as f64 + 0.5 + t];
+                        let a = |v: Fx| v.raw() as f64 / 65536.0 * std::f64::consts::TAU;
+                        let ((sh, ch), (sp, cp)) = (a(c.heading).sin_cos(), a(c.pitch).sin_cos());
+                        let (r, over) = (on[0] - 128.0, 90.0 - on[1]);
+                        let level = 160.0 * cp - over * sp;
+                        let far = (height - 48) as f64 / (160.0 * sp + over * cp);
+                        let want = [
+                            300.0 + far * (r * ch + level * sh),
+                            500.0 + far * (level * ch - r * sh),
+                        ];
+                        let off_by = |[u, v]: [f64; 2]| {
+                            let near = |v: f64, to: f64| v + ((to - v) / 1024.0).round() * 1024.0;
+                            let place =
+                                [near(u - 512.0, want[0]), near(-v, want[1]), height as f64];
+                            let [x, y, _] = exact_at(&c, place);
+                            (x - on[0]).hypot(y - on[1])
+                        };
+                        let put =
+                            off_by([x + ex * t * k + dx * k * px, y + ey * t * k + dy * k * px]);
+                        worst = worst.max(put);
+                        // As it was: the step down at the middle all through.
+                        let [mx, my] = [ex - 128.0 * dx / off, ey - 128.0 * dy / off];
+                        even = even.max(off_by([x + mx * t + dx * px, y + my * t + dy * px]));
+                        seen += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!("{seen} points, at worst {worst:.4} px off, {even:.4} with one step down a line");
+    assert!(seen > 10_000 && worst < 0.7 && even > 4.0, "{seen} {worst}");
 }
 
 /// A plane over the camera is seen above the horizon, one under it below,

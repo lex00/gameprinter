@@ -2647,7 +2647,7 @@ impl ArtDraw {
     /// draw with no transform and no lines, so a look from before them
     /// has the frame it had; else `,TRANSFORM,LINES`, the transform's six
     /// numbers or null, and the lines as rows of four; and `,SLANTS`, rows
-    /// of seven, for a turned layer.
+    /// of eight, for a turned layer.
     #[must_use]
     pub fn more_json(&self) -> String {
         if self.transform.is_none() && self.lines.is_empty() && self.slants.is_empty() {

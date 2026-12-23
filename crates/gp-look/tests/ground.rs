@@ -124,6 +124,7 @@ fn cases() -> Vec<(&'static str, bool, ArtDraw)> {
             -21000,
             21000,
             50000,
+            0,
         ];
     }
     out.push(("tilted", false, tilted));
@@ -226,8 +227,8 @@ fn a_line_of_today_is_a_turned_line_with_a_level_step() {
         [30, 383, 2500, 90],
         [31, 0, 1777, 5],
     ] {
-        let [row, x, y, dx, dy, _, ey] = level(line, pw, wide);
-        assert_eq!((row, dy), (line[0], 0));
+        let [row, x, y, dx, dy, _, ey, off] = level(line, pw, wide);
+        assert_eq!((row, dy, off), (line[0], 0, 0));
         assert!(ey > 0 && ey / 2 < 65536 / 16, "it stays on its row");
         let span = line_span(line, [0, 0], wide, 1, [pw, ph]);
         assert_eq!(y >> 16, span.row);
@@ -284,4 +285,91 @@ fn a_turned_line_keeps_to_its_box_and_clip() {
         }
     }
     assert!((20..80).all(|y| whole.get(0, y) != GREY && whole.get(95, y) != GREY));
+}
+
+/// A foot's draw of `feet.json`; `even` with the step down at the window's
+/// middle all through each line, as a line that does not know its horizon is.
+fn foot_draw(like: &ArtDraw, d: &serde_json::Value, even: bool) -> ArtDraw {
+    let mut out = like.clone();
+    [out.x, out.y, out.w, out.h] = [1, 2, 3, 4].map(|k| d[k].as_i64().unwrap());
+    out.transform = serde_json::from_value(d[10].clone()).unwrap();
+    out.slants = serde_json::from_value(d[12].clone()).unwrap();
+    if even {
+        for l in out.slants.iter_mut().filter(|l| l[7] != 0) {
+            let mid = (128 - out.x / ART_SUB) as f64 * 65536.0 / l[7] as f64;
+            for k in [5, 6] {
+                l[k] -= (l[k - 2] as f64 * mid) as i64;
+            }
+            l[7] = 0;
+        }
+    }
+    out
+}
+
+/// The ground under a thing's foot is the spot it stands on, to one game
+/// pixel, as the tools paint it: over the scratch game glide's flight, and
+/// all over the window (GitHub issue 362). `scripts/web/page/feet.json` has
+/// each foot, which `crates/gp-web/tests/camera.rs` writes; the picture's
+/// colours say which point of it a pixel shows. The page's painter is held to
+/// the same feet in `scripts/web/page/ground.test.mjs`.
+#[test]
+fn the_ground_under_a_foot_is_its_spot() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/web/page/feet.json");
+    let kept: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let chart = kept["chart"].as_f64().unwrap() as u32;
+    let mut picture = Rgba::new(chart, chart);
+    for y in 0..chart {
+        for x in 0..chart {
+            picture.set(x, y, [x as u8, y as u8, 0, 255]);
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("g.png"), picture.png()).unwrap();
+    let (art, like) = look(" turn 1 360");
+    let mut pics = Pictures::new(d.path());
+    for part in ["flight", "window"] {
+        for scale in [1i64, 4] {
+            let mut most = [0f64; 2];
+            let mut sum = [0f64; 2];
+            let feet = kept[part].as_array().unwrap();
+            let mut img = Rgba::new(256 * scale as u32, 224 * scale as u32);
+            for f in feet {
+                let foot = [0, 1].map(|k| f["foot"][k].as_f64().unwrap());
+                let to: Vec<f64> = serde_json::from_value(f["to"].clone()).unwrap();
+                let [px, py] = foot.map(|v| (v * scale as f64) as u32);
+                // At a scale of 1 a line has one row of pixels, on its middle.
+                let ways: &[bool] = if scale == 1 { &[false] } else { &[false, true] };
+                for (k, &even) in ways.iter().enumerate() {
+                    let mut draw = foot_draw(&like[0], &f["draw"], even);
+                    // The game pixel the foot is in is enough.
+                    let [x, y] = foot.map(|v| v as i64 * ART_SUB);
+                    draw.clip = Some([x, y, ART_SUB, ART_SUB]);
+                    img.set(px, py, GREY);
+                    draws(&mut img, [0, 0], scale, &[draw], &art, None, &mut pics);
+                    let c = img.get(px, py);
+                    assert_eq!(c[2], 0, "no ground under {foot:?}");
+                    // Where on the window the point shown is.
+                    let [u, v] = [c[0], c[1]].map(|v| f64::from(v) + 0.5);
+                    let [x, y, z] = [0, 3, 6].map(|k| to[k] * u + to[k + 1] * v + to[k + 2]);
+                    let off = (x / z - foot[0]).hypot(y / z - foot[1]);
+                    most[k] = most[k].max(off);
+                    sum[k] += off;
+                }
+            }
+            let mean = sum.map(|s| s / feet.len() as f64);
+            println!(
+                "{part} at scale {scale}: {} feet, most {:.2} px, mean {:.2}",
+                feet.len(),
+                most[0],
+                mean[0]
+            );
+            if scale > 1 {
+                println!("  with one step down a line {:.2}, {:.2}", most[1], mean[1]);
+            }
+            assert!(most[0] <= 1.0, "{part} at scale {scale}: {}", most[0]);
+            // What it holds is there to be seen.
+            assert!(scale == 1 || most[1] > 1.5, "{part}: {}", most[1]);
+        }
+    }
 }

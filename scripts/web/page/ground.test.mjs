@@ -7,7 +7,10 @@
 // see-through, today's lines said as turned ones, and from a camera that
 // leans (GitHub issue 326). How far apart the two
 // may be is each game's contract's to say, as for a turned sprite
-// (painters.test.mjs; painters.json lists them).
+// (painters.test.mjs; painters.json lists them). And the ground under a
+// thing's foot is the spot it stands on, to a game pixel (GitHub issue 362):
+// feet.json has the feet, which crates/gp-web/tests/camera.rs writes, and
+// crates/gp-look/tests/ground.rs holds the tools' painter to them.
 //
 // Needs what painters.test.mjs needs, and is skipped without it. GP_SHOW=1
 // prints what was measured.
@@ -72,6 +75,29 @@ function measure({ size, top, ground, picture, art, cases }) {
   });
 }
 
+// Runs in the page: how far the ground painted under each foot is from the
+// spot it stands on, in game pixels. A pixel's red and green are the point of
+// the picture it shows, and `to` is the way from there to the window.
+function underFeet({ size, chart, scale, feet }) {
+  const pic = new ImageData(chart, chart);
+  for (let i = 0; i < chart * chart; i++) pic.data.set([i % chart, Math.floor(i / chart), 0, 255], 4 * i);
+  const img = new OffscreenCanvas(chart, chart);
+  img.getContext("2d").putImageData(pic, 0, 0);
+  const ctx = new OffscreenCanvas(...size.map((v) => v * scale)).getContext("2d", { willReadFrequently: true });
+  return feet.map(({ foot, to, draw }) => {
+    const at = foot.map((v) => Math.floor(v * scale));
+    ctx.fillStyle = "rgb(90, 90, 90)";
+    ctx.fillRect(...at, 1, 1);
+    ctx.imageSmoothingEnabled = true;
+    window.paintPicture(ctx, img, draw, scale);
+    const [r, g, b] = ctx.getImageData(...at, 1, 1).data;
+    // Blue is only what is under the ground.
+    if (b) return null;
+    const [x, y, z] = [0, 3, 6].map((k) => to[k] * (r + 0.5) + to[k + 1] * (g + 0.5) + to[k + 2]);
+    return Math.hypot(x / z - foot[0], y / z - foot[1]);
+  });
+}
+
 const exe = browserPath();
 const pw = playwright();
 const skip = !pw ? "no playwright-core in scripts/web/node_modules (npm ci there)" : !exe ? "no Chromium: set GP_CHROME, or fetch the headless shell (scripts/inspector/fetch-browser.sh)" : false;
@@ -103,5 +129,38 @@ test("a turned ground is the same in both painters, to the tolerance", { skip },
       assert.ok(m.most <= most, `${at}: a pixel is ${m.most} of 255 apart, more than ${most}, which ${game}'s contract allows`);
       assert.ok(mean <= average, `${at}: the pixels are ${mean.toFixed(2)} apart on average, more than ${average}, which ${game}'s contract allows`);
     }
+  }
+});
+
+test("the ground under a foot is its spot, to a game pixel", { skip }, async () => {
+  const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
+  const { size, chart, flight, window } = JSON.parse(read("./feet.json"));
+  assert.equal(flight.length, 845);
+  assert.ok(window.length > 400, `${window.length}`);
+  // A line with the step down at the window's middle all through, as one that
+  // doesn't know its horizon has it: what this test holds is there to be seen.
+  const even = (f) => {
+    const slants = f.draw[12].map(([row, x, y, dx, dy, ex, ey, off]) => {
+      const mid = off ? ((128 - f.draw[1] / 16) * 65536) / off : 0;
+      return [row, x, y, dx, dy, ex - mid * dx, ey - mid * dy, 0];
+    });
+    return { ...f, draw: [...f.draw.slice(0, 12), slants] };
+  };
+  const browser = await pw.chromium.launch({ executablePath: exe, args: ["--no-sandbox"] });
+  try {
+    const page = await browser.newPage();
+    await page.addScriptTag({ content: `${read("./art-depth.js").replace(/^export /gm, "")};window.paintPicture = paintPicture;` });
+    for (const [part, feet] of Object.entries({ flight, window }))
+      for (const scale of [1, 4]) {
+        const found = await page.evaluate(underFeet, { size, chart, scale, feet });
+        assert.ok(!found.includes(null), `${part} at scale ${scale}: no ground under a foot`);
+        const most = Math.max(...found);
+        const before = Math.max(...(await page.evaluate(underFeet, { size, chart, scale, feet: feet.map(even) })));
+        if (process.env.GP_SHOW) console.log(`${part} at scale ${scale}: ${found.length} feet, most ${most.toFixed(2)} px, mean ${(found.reduce((a, b) => a + b) / found.length).toFixed(2)}; with one step down a line ${before.toFixed(2)}`);
+        assert.ok(most <= 1, `${part} at scale ${scale}: a foot is ${most} px from its spot`);
+        if (scale > 1) assert.ok(before > 1.5, `${part}: ${before}`);
+      }
+  } finally {
+    await browser.close();
   }
 });
