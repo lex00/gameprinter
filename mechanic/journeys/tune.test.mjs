@@ -3,7 +3,7 @@
 // runs it too.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { tuneStep, workingLines } from "./tune.js";
+import { tuneStep, workingLines, playSrc } from "./tune.js";
 
 test("a change made since the build is built once, and a failed build isn't tried again", () => {
   const at = { shown: 100, tried: 0 };
@@ -45,4 +45,14 @@ test("what isn't kept is a line a file, with each value that moved", () => {
     "  and 3 more values",
   ]);
   assert.deepEqual(workingLines(undefined), []);
+});
+
+test("the frame plays the build at the level, in the game's own look", () => {
+  const link = "/api/journeys/new/g/file/play/index.html?files=here";
+  assert.equal(playSrc(link, 7, null, null), `${link}&b=7`);
+  assert.equal(playSrc(link, 7, "two b", { themes: [] }), `${link}&b=7&level=two%20b`);
+  assert.equal(
+    playSrc(link, 7, "main", { themes: [{ id: "parlour", title: "Parlour" }, { id: "other" }] }),
+    `${link}&b=7&level=main&theme=parlour`,
+  );
 });

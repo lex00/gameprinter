@@ -35,3 +35,18 @@ export function tuneStep(files, job, at) {
   }
   return at.shown && built > at.shown ? "ready" : "";
 }
+
+/** The address the frame plays a build at: the build's stamp (so a new one
+ * is fetched), the level being played, and the game's own look when the
+ * build lists one (`themes/index.json`: the first, a new game's own).
+ * Exported for the tests.
+ * @param {string} link the build's page, with its query
+ * @param {number} built when the build was made
+ * @param {string|null} level
+ * @param {{themes?: {id: string}[]}|null} looks */
+export function playSrc(link, built, level, looks) {
+  const look = looks?.themes?.[0]?.id;
+  return `${link}&b=${built}`
+    + (level ? `&level=${encodeURIComponent(level)}` : "")
+    + (typeof look === "string" && look ? `&theme=${encodeURIComponent(look)}` : "");
+}

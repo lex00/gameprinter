@@ -13,7 +13,7 @@
 // draws PLAY. Nothing here publishes or deletes.
 
 import { mountJourney, when } from "./journey.js";
-import { tuneStep, workingLines } from "./tune.js";
+import { tuneStep, workingLines, playSrc } from "./tune.js";
 
 /** Each copy's tabs, in the order the bar shows them. */
 export const TABS = { theme: ["play", "themes"], new: ["play", "steps"] };
@@ -308,7 +308,7 @@ function tunePane(box, name, nav) {
     if (!link) return;
     const level = levelNow();
     at.shown = v.files.play_built_ms ?? 0;
-    const src = `${link}&b=${at.shown}${level ? `&level=${encodeURIComponent(level)}` : ""}`;
+    const shown = at.shown;
     if (!frame) {
       frame = el("iframe", "cp-game");
       frame.id = "cp-game";
@@ -316,7 +316,13 @@ function tunePane(box, name, nav) {
       frame.allow = "autoplay; gamepad; fullscreen";
       stage.append(frame);
     }
-    frame.src = src;
+    // The game's own look, when the build has one: asked of each build,
+    // since a look is a file of the game like any other.
+    const f = frame;
+    fetch(link.replace(/index\.html.*$/, "themes/index.json"), { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+      .then((looks) => { if (at.shown === shown) f.src = playSrc(link, shown, level, looks); });
     // The levels' names, for the next swap: the state gives a level's place.
     fetch(link.replace(/index\.html.*$/, "preview.json"), { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
