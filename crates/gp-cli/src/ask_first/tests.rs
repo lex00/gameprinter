@@ -133,12 +133,13 @@ fn an_issue_is_shown_what_there_is_before_it_is_filed() {
         cache_issues(home, gp_mcp::asks::now_ms());
         Ok(2)
     };
-    // The first title is now answered by what its own issue wrote down
-    // (the two painters); the second by the transform, as before.
+    // Which of the docs on painters answers the first title moves as the
+    // docs grow, so it is held only to naming them; the second is answered
+    // by the transform.
     for (title, has) in [
         (
             "Research: a draw that is scaled and turned, the same in every painter",
-            "The two painters",
+            "painters",
         ),
         ("Turn/scale a sprite", "turns (rotates), scales, flips"),
     ] {
