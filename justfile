@@ -376,7 +376,7 @@ site-prose:
 # browser, no game). The two painters are held to each other in a headless
 # browser, skipped where there is none.
 page-tests:
-    node --test scripts/web/public/share.test.mjs scripts/web/public/theme-line.test.mjs scripts/web/page/resample.test.mjs scripts/web/page/scene-play.test.mjs scripts/web/page/scene-modes.test.mjs scripts/web/page/theme-files.test.mjs scripts/web/page/board-boot.test.mjs scripts/web/page/seek-draw.test.mjs scripts/web/page/art-depth.test.mjs scripts/web/page/painters.test.mjs scripts/web/page/particles.test.mjs scripts/web/page/level.test.mjs mechanic/pending.test.mjs
+    node --test scripts/web/public/share.test.mjs scripts/web/public/theme-line.test.mjs scripts/web/page/resample.test.mjs scripts/web/page/scene-play.test.mjs scripts/web/page/scene-modes.test.mjs scripts/web/page/theme-files.test.mjs scripts/web/page/board-boot.test.mjs scripts/web/page/seek-draw.test.mjs scripts/web/page/art-depth.test.mjs scripts/web/page/painters.test.mjs scripts/web/page/particles.test.mjs scripts/web/page/far-layers.test.mjs scripts/web/page/level.test.mjs mechanic/pending.test.mjs
 
 # The checks of a game against its ROM (its module's profiles and clips,
 # its corpus scored, its arcade player and web parity, its MAME captures)

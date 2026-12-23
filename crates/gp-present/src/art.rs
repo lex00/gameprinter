@@ -168,6 +168,9 @@
 //!   SEED W H color=RRGGBB|art=FILE`: the particles of a burst the game's
 //!   model starts by this name ([`crate::particles::Emitter`],
 //!   [`bursts`]).
+//! - `#+ far_layer SCREEN NAME ART W H X Y ALONG ACROSS REPEAT STAND`: a
+//!   picture that slides with the level's camera at a rate of its own,
+//!   behind the level, over it or in front of the bodies ([`far`]).
 //!
 //! A [`Painter`] steps once after each game frame, keeping what the rules
 //! need from frame to frame. [`Painter::frame`] turns a framed scene into
@@ -180,6 +183,7 @@ use crate::{Draw, Present, Scene};
 
 pub mod bursts;
 pub mod depth;
+pub mod far;
 pub mod faults;
 pub mod ground;
 pub mod plays;
@@ -1330,6 +1334,7 @@ impl ArtRules {
             named.extend(s.lower.iter().chain(&s.upper).map(String::as_str));
         }
         named.extend(self.mask_sprite.iter().map(String::as_str));
+        named.extend(self.depth.far.iter().filter_map(|r| r.screen.as_deref()));
         for s in &self.sprites {
             named.extend(s.builds());
         }
@@ -2913,6 +2918,7 @@ impl Painter {
             draws: Vec::new(),
             backdrop: None,
         };
+        let out_size = out.size;
         let stage = s.level.and_then(|l| art.stage(l));
         if let Some(st) = stage {
             out.backdrop = Some((
@@ -3118,6 +3124,18 @@ impl Painter {
             }
         };
         let placed_by_view = art.depth.places(s.level);
+        // The far layers with no lane (GitHub issue 338), in their turn.
+        let far = |stand: far::Stand| -> Vec<ArtDraw> {
+            art.depth
+                .far(&art.rules.depth, s.level, [ox, oy], out_size, |x| {
+                    x == stand
+                })
+                .into_iter()
+                .flat_map(|(_, d)| d)
+                .collect()
+        };
+        let behind = far(far::Stand::Behind);
+        out.draws.extend(behind.iter().cloned());
         for &i in &order {
             if at(&s.behind, i) {
                 body(&mut out, i);
@@ -3167,9 +3185,24 @@ impl Painter {
                 ));
                 continue;
             }
-            plain(&mut out, d, d.x + ox, d.y + oy, 255);
+            let mut d = *d;
+            // With a far layer behind the level, the cell stands on it, and
+            // an emptied one of the build's shows it.
+            if !behind.is_empty()
+                && stage.is_none()
+                && let Some(clear) = p.still_cell(d.pic)
+            {
+                let [w, h] = own(d.pic);
+                let cell = [(d.x + ox) * u, (d.y + oy) * u, w * u, h * u];
+                out.draws.extend(far::under_cell(&behind, s.clear, cell));
+                if !matches!(art.pics.get(d.pic as usize), Some(Some(_))) {
+                    d.pic = clear;
+                }
+            }
+            plain(&mut out, &d, d.x + ox, d.y + oy, 255);
             out.draws.last_mut().expect("just drawn").of = Of::Cell(k);
         }
+        out.draws.extend(far(far::Stand::Over));
         let hud_bg = s.hud.len() - s.hud_sprites.min(s.hud.len());
         // A field written in a font of the look's isn't drawn as the HUD's.
         let lettered = art.lettered(p, s);
@@ -3293,6 +3326,7 @@ impl Painter {
                 out.draws.push(d);
             }
         }
+        out.draws.extend(far(far::Stand::Front));
         art.write(p, f, &seen, false, &mut out);
         hud_bg_part(&mut out, true);
         if win.wall > 0 {

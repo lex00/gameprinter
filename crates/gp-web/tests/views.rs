@@ -116,6 +116,7 @@ fn json_of(d: &ArtDraw) -> serde_json::Value {
     let src = match d.src {
         Src::Own(i) => serde_json::json!(["own", i]),
         Src::Art(i) => serde_json::json!(["art", i]),
+        Src::Fill(c) => serde_json::json!(["fill", c]),
         _ => panic!("{:?} is in no test here", d.src),
     };
     let mut v = serde_json::json!([
@@ -134,6 +135,18 @@ fn json_of(d: &ArtDraw) -> serde_json::Value {
 /// each to `see`. Every line of `rules` must be read.
 fn both(
     bundle: &[u8],
+    rules: &str,
+    frames: u32,
+    input: &dyn Fn(u32) -> u8,
+    see: &mut dyn FnMut(u32, &Spec, &World, &Art, &ArtFrame),
+) {
+    both_of(bundle, &present, rules, frames, input, see);
+}
+
+/// [`both`] with the game's pictures as `present` makes them.
+fn both_of(
+    bundle: &[u8],
+    present: &dyn Fn(&Spec) -> Present,
     rules: &str,
     frames: u32,
     input: &dyn Fn(u32) -> u8,
@@ -759,4 +772,146 @@ fn a_press_on_a_body_is_read_by_its_own_rule() {
     assert_eq!(kinds.len(), 2, "both kinds are drawn");
     // On no body: 200 across and 100 down is 192 along and 80 down lane 1.
     assert_eq!(under([200 * 16, 100 * 16]), Under::At([200, 96]));
+}
+
+/// Moss Hop with its own level (templates/mosshop/level-data).
+fn mosshop_level() -> Vec<u8> {
+    let model = gp_model::Model::parse(MOSSHOP).unwrap();
+    let files = [
+        ("assets.toml", include_str!("../../../assets/mosshop.toml")),
+        (
+            "metatiles.toml",
+            include_str!("../../../templates/mosshop/level-data/metatiles.toml"),
+        ),
+        (
+            "level.toml",
+            include_str!("../../../templates/mosshop/level-data/level.toml"),
+        ),
+        (
+            "slugs.toml",
+            include_str!("../../../templates/mosshop/level-data/slugs.toml"),
+        ),
+    ];
+    let files = files.map(|(k, v)| (k.to_owned(), v.to_owned())).into();
+    Bundle::new(&model, Lifted { files }).to_bytes()
+}
+
+/// GitHub issue 338: a far layer at half rate behind Moss Hop's level. Over
+/// a recorded walk (a baseline, its input as gp plays it) it slides half as
+/// far as the level, covers the window from edge to edge, and shows where a
+/// coin was taken; both painters have the same draws in every frame.
+/// Without its line, the frames are as they were.
+#[test]
+fn a_far_layer_slides_half_as_far_as_moss_hop_s_level_in_both_painters() {
+    let walk = gp_interp::baseline::ModelBaseline {
+        format: "0.1.0".into(),
+        model: "mosshop".into(),
+        level: "main".into(),
+        description: None,
+        recorded: "hand".into(),
+        frames: 420,
+        holds: [
+            "right@20-419",
+            "a@48-56",
+            "a@93-112",
+            "a@139-150",
+            "a@191-203",
+            "a@259-287",
+            "a@325-332",
+            "a@336-357",
+            "a@376-391",
+        ]
+        .map(str::to_owned)
+        .into(),
+        digest: String::new(),
+        expects: Default::default(),
+    };
+    let held: Vec<u8> = walk
+        .input()
+        .unwrap()
+        .frames
+        .iter()
+        .map(|f| u8::try_from(InputFrame::from(f).buttons).unwrap())
+        .collect();
+    let frames = held.len() as u32;
+    let input = |f: u32| held[f as usize];
+    // The emptied cell's picture, and the next with its backdrop clear.
+    let empty = std::cell::Cell::new(0);
+    let pictures = |spec: &Spec| {
+        let mut p = present(spec);
+        p.pictures[0].size = [512, 240];
+        let n = p.pictures.len() as u32;
+        empty.set(n);
+        for f in ["sky.png", "sky-clear.png"] {
+            p.pictures.push(Picture {
+                file: f.into(),
+                size: [16, 16],
+            });
+        }
+        p.levels[0].cells = Some(gp_present::CellLook {
+            kinds: vec![(gp_sim::spec::Tile::Empty as u8, n, n + 1)],
+            ..Default::default()
+        });
+        p
+    };
+    let plain = "gp-art 1\nscale 6\nlimit off\npic level.png a/level.png 512 240 0 0\n\
+        pic player.png a/hero.png 16 20 0 -4\n";
+    let far = format!(
+        "{plain}#+ far_layer level.png hills a/hills.png 96 64 0 120 512 1024 along behind\n"
+    );
+    // Each frame of the walk: the level's left edge and a copy's, then the
+    // frame with neither the layer nor what stands on it.
+    let (mut slid, mut without, mut emptied) = (Vec::new(), Vec::new(), 0);
+    let bundle = mosshop_level();
+    both_of(
+        &bundle,
+        &pictures,
+        &far,
+        frames,
+        &input,
+        &mut |n, _, _, art, f| {
+            let is = |d: &ArtDraw, file: &str| matches!(d.src, Src::Art(i) if art.files[i as usize] == file);
+            let level = f.draws.iter().position(|d| is(d, "a/level.png")).unwrap();
+            let copies = &f.draws[..level];
+            assert!(copies.iter().all(|d| is(d, "a/hills.png")), "frame {n}");
+            // Edge to edge, each against the next.
+            let (first, last) = (&copies[0], &copies[copies.len() - 1]);
+            assert!(first.x <= 0 && last.x + last.w >= 256 * 16, "frame {n}");
+            assert!(copies.windows(2).all(|c| c[0].x + c[0].w == c[1].x));
+            slid.push([f.draws[level].x / 16, first.x / 16]);
+            let clear = Src::Own(empty.get() + 1);
+            emptied = emptied.max(f.draws.iter().filter(|d| d.src == clear).count());
+            let mut rest = f.draws.clone();
+            rest.retain(|d| !is(d, "a/hills.png") && !matches!(d.src, Src::Fill(_)));
+            for d in rest.iter_mut().filter(|d| d.src == clear) {
+                d.src = Src::Own(empty.get());
+            }
+            without.push(rest);
+        },
+    );
+    // On every frame the layer is where half the level's way puts it,
+    // whichever of its copies is at the window's edge.
+    for [level, hills] in &slid {
+        assert_eq!((hills + (-level).div_euclid(2)).rem_euclid(96), 0);
+    }
+    // Its own way, a frame's step at a time, is half the level's.
+    let step = |w: &[[i64; 2]]| (w[1][1] - w[0][1] + 48).rem_euclid(96) - 48;
+    let went = [
+        slid[slid.len() - 1][0] - slid[0][0],
+        slid.windows(2).map(step).sum(),
+    ];
+    assert_eq!(went, [-256, -128]);
+    assert!(emptied > 0, "the walk takes a coin");
+    let mut at = 0;
+    both_of(
+        &bundle,
+        &pictures,
+        plain,
+        frames,
+        &input,
+        &mut |n, _, _, _, f| {
+            assert_eq!(f.draws, without[at], "frame {n}");
+            at += 1;
+        },
+    );
 }

@@ -516,3 +516,66 @@ fn moss_hop_is_built_on_a_camera_s_view_with_a_floor() {
     assert!(passed, "{v:#}");
     assert_eq!(v["frames_by_place"], 300, "{v:#}");
 }
+
+/// GitHub issue 338: a theme's far layers are records of its settings, and
+/// `gp theme build` writes each into art.txt on its room's screen. The look
+/// check says so of one the level's own solid sky covers, until the theme
+/// draws the level with a clear one.
+#[test]
+fn moss_hop_s_far_layer_is_built_into_art_txt() {
+    let d = tempfile::tempdir().unwrap();
+    let s = setup(d.path());
+    blocks(&s);
+    let settings = s.src.join("theme.toml");
+    let text = std::fs::read_to_string(&settings).unwrap();
+    let room = std::fs::read_to_string(s.game.join("data/mosshop.toml"))
+        .unwrap()
+        .parse::<toml::Table>()
+        .unwrap()["room"][0]["name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A plain theme, drawn on no view.
+    std::fs::remove_dir_all(s.src.join("rooms")).unwrap();
+    std::fs::remove_dir_all(s.src.join("line-layers")).unwrap();
+    let plan = |far: &str| {
+        text.replace("view = \"flat\"\n", "")
+            .replace("poses slug\n", "poses slug\nfar_layers\n")
+            + far
+    };
+    let hills = format!(
+        "\n\n[[build.far_layer]]\nname = \"hills\"\nart = \"art/haze.png\"\nsize = [96, 96]\n\
+         at = [0, 96]\nrate = [512, 1024]\nrepeat = \"along\"\nroom = \"{room}\"\n"
+    );
+    std::fs::write(&settings, plan(&hills)).unwrap();
+    let build = || {
+        let g = s.games.to_str().unwrap();
+        gp(
+            &s.home,
+            &[
+                "theme", "build", "mosshop", "blocks", "--games", g, "--write",
+            ],
+        )
+    };
+    ok(&build());
+    let art_txt = s.theme.join("theme/art.txt");
+    let art = std::fs::read_to_string(&art_txt).unwrap();
+    let line = "#+ far_layer level-main.png hills art/haze.png 96 96 0 96 512 1024 along behind\n";
+    assert!(art.contains(line) && !art.contains("#+ view"), "{art}");
+    let rules = gp_present::art::ArtRules::read(&art).unwrap();
+    assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+    let covered = || said(&s.home, &s.theme, "nothing of it is seen");
+    assert_eq!(covered().len(), 1, "{:?}", covered());
+    std::fs::write(
+        &art_txt,
+        format!("{art}pic level-main.png art/haze.png 512 240 0 0\n"),
+    )
+    .unwrap();
+    assert!(covered().is_empty(), "{:?}", covered());
+
+    // One on a lane, with no view.
+    std::fs::write(&settings, plan(&format!("{hills}lane = 0\n"))).unwrap();
+    let o = build();
+    let e = String::from_utf8_lossy(&o.stderr).into_owned() + &String::from_utf8_lossy(&o.stdout);
+    assert!(!o.status.success() && e.contains("names no view"), "{e}");
+}

@@ -148,6 +148,29 @@ Under a view that places ([format-v1.md](format-v1.md)), a burst is drawn at the
 
 A theme with no art.txt has the `particles` effect alone, and an arcade board's own picture shows no bursts.
 
+### Far layers
+
+GitHub issue 338. A `#+ far_layer` line is a picture whose place reads the level's camera at a rate of its own: hills that slide slower than the level, leaves that pass faster in front of it. `gp theme build` makes it from a `[[build.far_layer]]` record ([theme-build.md](theme-build.md)). It is a theme's alone: no model, state or digest knows of it.
+
+| Field | Meaning |
+|---|---|
+| `W H` | Its size in game pixels |
+| `X Y` | Where its top left is in the level when the window's top left is the level's |
+| `ALONG ACROSS` | Its rates left to right and up and down, 0 to 4096: 1024 moves with the level, 512 half as far, 0 never |
+| `none`, `along`, `across`, `both` | The ways copies of it go on, edge against edge, across the window. A side that repeats is 8 pixels or more |
+| `behind` | Behind the level and every body |
+| `over` | Over the level and its changed cells, behind the bodies (but those the game draws behind the level) and the HUD |
+| `front` | Over the bodies, under the words and the HUD's sprites |
+| `lane LANE DISTANCE` | On a lane of the theme's view, sorted with the bodies and pieces that have a place ([format-v1.md](format-v1.md)). With no view it isn't drawn, and the build refuses it |
+
+Layers of one `STAND` are painted in the order of their lines. With a draw-only wider window the camera is the wider window's, so a layer still slides at its rate of what the level does.
+
+Its place is a whole game pixel: at half rate it moves one pixel for each two of the level. So its copies meet on the canvas's own pixels in both painters, and neither smooths a seam.
+
+A layer `behind` the level is seen where the level's picture is clear. gp draws a level of metatiles with a solid sky, so the theme gives the level a picture of its own whose sky is clear (`pic level-NAME.png ART W H 0 0`). A stage built from pieces has a backdrop, which covers it. `gp theme look check` names a layer that is covered on every level it is on. Where the game empties a cell (a coin taken), the layer is drawn over the cell as it was built, and the emptied cell's picture over that with its backdrop clear.
+
+A band that follows a camera's heading and pitch is another thing, and not this line.
+
 ### Restyled assets
 
 ```toml
@@ -354,6 +377,7 @@ A `pic` line's offset `DX DY` is not turned with a body the game draws flipped l
 | `transform=a,b,c,d,e,f` on `#+ timed` and `#+ also` | The picture squashed, turned or leaned: a point `(x, y)` from its foot, the middle of its bottom edge, goes to `(a x + c y + e, b x + d y + f)`, `a` to `d` in 1024ths and `e` and `f` in sixteenths of a game pixel. So `1280,0,0,768,0,0` is a squash with its foot on the ground. It is turned round with a body drawn flipped left to right, and takes the place of the picture's `#+ transform` line, which is about the middle | Drawn as it is |
 | `#+ play ENTITY NAME FROM TO ART W H DX DY [over] [transform=...]` | A picture of a pose sequence the game's own code starts by name (the model's `plays`, [the model format](../model.md)), for the frames `FROM` up to `TO` counted from the frame it started on: in the body's place, or with `over` over it, turned with it. A look with a line for a sequence draws all of it. The game's clip of it is not shown, and on frames no line covers the body shows what it would if it played nothing. So the lengths are the look's, longer or shorter than the game's, and the game's run is the same. The count is in the game's state, so a load in the middle shows the same picture. The count of a `timed` line is kept beside the game: a page opened on a save starts it over, and a rewind leaves it where it was. `gp theme look check` refuses a sequence the game hasn't got | The game's own clip |
 | `#+ emitter NAME COUNT LIFE LIFE SPEED SPEED ANGLE ANGLE PULL FADE SEED W H color=RRGGBB\|art=FILE` | What a burst of particles looks like that the model's `present.effects` starts by this name ("Bursts", below; GitHub issue 337) | No burst of that name is drawn |
+| `#+ far_layer SCREEN NAME ART W H X Y ALONG ACROSS none\|along\|across\|both STAND` | A picture that slides with the level's camera at a rate of its own ([Far layers](#far-layers)); screen `-` is every screen | Not drawn |
 | `#+ font NAME FILE`, `#+ font_licence NAME WORDS...`, `#+ type WHAT NAME SIZE RRGGBB [left\|center\|right]` | A font file of the theme's, its licence, and what of the game's words is written in it, how large, in what colour and how lined up ([Fonts](#fonts)) | The game's words drawn in its own letters; a `present.text` not drawn |
 | `#+ under ENTITY DX DY PIECE:FRAMES...` | A stage piece drawn under every body of that entity, whatever its pose: a board's body whose picture is named `sprite-ENTITY-CODE` (`gp_present::art::of_entity`). The piece's middle is `DX` screen pixels right of the middle of the body's picture box, and its top `DY` screen pixels below the box's bottom row (either may be negative); it keeps its own size (`stage_piece`'s `W H`, in stage pixels at the `stage` line's scale) and is not turned when the body is. Its picture is chosen as a `room_react`'s is: each `PIECE` in turn, held `FRAMES` game frames (1 or more), over and over, on the game's own frame number, so a clip replays the same. One draw for each body, after the room and its `room_react` pieces and before the board's picture and the bodies (`gp_present::art::Art::under_draws`); on a screen the theme leaves the board's, after the board's picture, so under the bodies the theme draws. Needs the `stage` line before it. `gp theme look check` names a piece no `stage_piece` line gives and an entity the game draws no body of | Nothing under the bodies |
 | `#+ on SCREEN... under ENTITY DX DY PIECE:FRAMES...` | An `under` line that holds only on those screens; a plain `under` line holds on every screen, and each line that holds draws its piece | |

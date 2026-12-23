@@ -279,7 +279,7 @@ pub fn piece_problems(p: &Piece) -> Vec<String> {
 
 /// The screens a room is in the data layer: each listing's, once, in
 /// order.
-fn screens_of(entries: &[&RoomData]) -> Vec<String> {
+pub(crate) fn screens_of(entries: &[&RoomData]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for e in entries {
         for s in std::iter::once(&e.screen).chain(&e.screens) {
@@ -291,7 +291,7 @@ fn screens_of(entries: &[&RoomData]) -> Vec<String> {
     out
 }
 
-fn entries<'d>(data: &'d Data, room: &str) -> Vec<&'d RoomData> {
+pub(crate) fn entries<'d>(data: &'d Data, room: &str) -> Vec<&'d RoomData> {
     data.rooms.iter().filter(|r| r.name == room).collect()
 }
 

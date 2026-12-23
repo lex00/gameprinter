@@ -121,6 +121,10 @@ pub struct Plan {
     /// by the entry `emitters`.
     #[serde(default, rename = "emitter", skip_serializing_if = "Vec::is_empty")]
     pub emitters: Vec<crate::theme_lines::Emitter>,
+    /// The layers that slide with the level's camera at rates of their own
+    /// (GitHub issue 338), placed by the entry `far_layers`.
+    #[serde(default, rename = "far_layer", skip_serializing_if = "Vec::is_empty")]
+    pub far_layers: Vec<crate::theme_lines::FarLayer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made: Option<crate::theme_lines::Made>,
 }
@@ -366,6 +370,7 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
             theme_lines::LIMIT,
             theme_lines::SCENES,
             theme_lines::EMITTERS,
+            theme_lines::FAR_LAYERS,
         ]
         .contains(&e)
         {
@@ -386,6 +391,11 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
                 }
                 theme_lines::EMITTERS if s == Stream::Art && !p.emitters.is_empty() => {
                     let (l, bad) = theme_lines::emitter_lines(&p.emitters);
+                    problems.extend(bad);
+                    Some(l)
+                }
+                theme_lines::FAR_LAYERS if s == Stream::Art && !p.far_layers.is_empty() => {
+                    let (l, bad) = theme_lines::far_layer_lines(&p.far_layers, r.data, r.view);
                     problems.extend(bad);
                     Some(l)
                 }
@@ -514,6 +524,11 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
             theme_lines::EMITTERS,
             s == Stream::Art && !r.plan.emitters.is_empty(),
             "[[build.emitter]]",
+        ),
+        (
+            theme_lines::FAR_LAYERS,
+            s == Stream::Art && !r.plan.far_layers.is_empty(),
+            "[[build.far_layer]]",
         ),
     ];
     for (entry, set, what) in own {
@@ -1271,7 +1286,7 @@ mod tests {
     fn the_theme_s_own_lines_are_made_from_its_settings() {
         let settings: crate::theme::Settings = toml::from_str(
             r#"[build]
-art_order = "head\nlimit\nscenes\nemitters\n"
+art_order = "head\nlimit\nscenes\nemitters\nfar_layers\n"
 made_from_order = "head\n"
 frame_checks_order = "head\n"
 
@@ -1295,6 +1310,12 @@ name = "puff"
 color = "ffcc00"
 count = 8
 life = [10, 20]
+
+[[build.far_layer]]
+name = "hills"
+art = "art/hills.png"
+size = [64, 48]
+rate = [512, 1024]
 
 [build.made]
 sheets = "sheets.json"
@@ -1321,7 +1342,8 @@ made_with = ["Runway"]
             made(Stream::Art, &plan).unwrap().unwrap(),
             "gp-art 1\n# Moss Hop in clay.\nscale 8\n#+ draw_scale 4\nlimit off\n\
              #+ scene credits scenes/credits.txt\n#+ scene_when credits pond == 3\n\
-             #+ emitter puff 8 10 20 0 0 0 360 0 0 0 1 1 color=ffcc00\n"
+             #+ emitter puff 8 10 20 0 0 0 360 0 0 0 1 1 color=ffcc00\n\
+             #+ far_layer - hills art/hills.png 64 48 0 0 512 1024 none behind\n"
         );
         assert_eq!(
             made(Stream::MadeFrom, &plan).unwrap().unwrap(),
@@ -1347,6 +1369,10 @@ made_with = ["Runway"]
             "{e:?}"
         );
         assert!(e[1].contains("[[build.emitter]] is placed by no"), "{e:?}");
+        assert!(
+            e[2].contains("[[build.far_layer]] is placed by no `far_layers` entry"),
+            "{e:?}"
+        );
         plan.limit = None;
         plan.scenes.clear();
         let e = made(Stream::Art, &plan).unwrap_err();

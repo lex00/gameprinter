@@ -56,6 +56,9 @@
 //! - `#+ line_layer SCREEN NAME ART LANE DISTANCE` and `#+ line_key NAME
 //!   ROW SRC SCALE SHIFT`: a picture drawn line by line between its keys
 //!   ([`crate::place::lines`]).
+//! - `#+ far_layer ...`: a picture that slides with the level's camera at a
+//!   rate of its own ([`super::far`]; GitHub issue 338). With no lane it
+//!   needs no view.
 //! - `#+ transform BUILD a b c d e f`: the transform on the art drawn for
 //!   the build's picture.
 //! - A room's `#+ room_place` lines ([`super::room`]): cells of the room
@@ -64,6 +67,7 @@
 //!
 //! `gp theme build` makes these lines from a theme's version 2 records.
 
+use super::far::{FarRule, Stand};
 use super::{ART_SUB, ArtDraw, ArtFrame, Of, Src};
 use crate::place::{
     self, At, IDENTITY, Lane, MOST, Nearer, Oblique, Perspective, Placing, Plane, Point, Thing,
@@ -232,6 +236,8 @@ pub struct DepthRules {
     pub pieces: Vec<PieceRule>,
     pub layers: Vec<LayerRule>,
     pub planes: Vec<PlaneRule>,
+    /// `#+ far_layer`, back to front.
+    pub far: Vec<FarRule>,
     pub transforms: Vec<(String, [i64; 6])>,
     /// `#+ view_cuts`: the screens that keep their cut rules.
     pub cuts: Vec<String>,
@@ -486,6 +492,7 @@ impl DepthRules {
                     plane,
                 });
             }
+            ["far_layer", rest @ ..] => self.far.push(FarRule::read(rest)?),
             ["line_key", name, row, src, scale, shift] => {
                 let l = self.layers.iter_mut().find(|l| l.name == *name).ok_or(())?;
                 let k = [int(row)?, int(src)?, int(scale)?, int(shift)?];
@@ -509,6 +516,7 @@ impl DepthRules {
             .map(|p| p.art.as_str())
             .chain(self.layers.iter().map(|l| l.art.as_str()))
             .chain(self.planes.iter().map(|l| l.art.as_str()))
+            .chain(self.far.iter().map(|l| l.art.as_str()))
     }
 }
 
@@ -524,7 +532,7 @@ pub struct Stands<'a> {
 
 /// Which screens a piece or a layer is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum On {
+pub(super) enum On {
     Every,
     /// The screen picture of that number; None when the build has no
     /// picture of the name, so never.
@@ -532,7 +540,7 @@ enum On {
 }
 
 impl On {
-    fn shows(self, level: Option<u32>) -> bool {
+    pub(super) fn shows(self, level: Option<u32>) -> bool {
         match self {
             On::Every => true,
             On::Screen(p) => p.is_some() && p == level,
@@ -672,6 +680,7 @@ pub struct Depth {
     pieces: Vec<(u32, On)>,
     layers: Vec<(u32, On)>,
     planes: Vec<(u32, On)>,
+    pub(super) far: Vec<(u32, On)>,
     /// `#+ view_cuts`: the screens that keep their cut rules, by picture.
     cuts: Vec<u32>,
     /// A `#+ view` was read.
@@ -736,6 +745,11 @@ impl Depth {
                 .collect(),
             planes: rules
                 .planes
+                .iter()
+                .map(|x| (file(&x.art), on(&x.screen)))
+                .collect(),
+            far: rules
+                .far
                 .iter()
                 .map(|x| (file(&x.art), on(&x.screen)))
                 .collect(),
@@ -1072,6 +1086,21 @@ impl Depth {
                 over_actors: false,
             });
             groups.push(vec![d]);
+        }
+        // The far layers on a lane (GitHub issue 338).
+        let on_lane = |s: Stand| matches!(s, Stand::Lane { .. });
+        for (stand, draws) in self.far(rules, s.level, f.room, out.size, on_lane) {
+            let Stand::Lane { lane, distance } = stand else {
+                continue;
+            };
+            things.push(Thing {
+                piece: true,
+                lane: Some(lane),
+                distance,
+                height: 0,
+                over_actors: false,
+            });
+            groups.push(draws);
         }
         // The room's cells that stand at a place: the room again, cut to
         // each of their boxes.

@@ -520,6 +520,7 @@ This gp reads both versions. A version 1 record stays version 1 when it is writt
 | `#+ plane SCREEN NAME ART W H HEIGHT ALONG ACROSS` | A plane the camera sees: its picture and that picture's size, how high it is, and how many steps the picture covers along and across |
 | `#+ line_layer SCREEN NAME ART LANE DISTANCE` | A per-line layer; screen `-` is every screen |
 | `#+ line_key NAME ROW SRC SCALE SHIFT` | One key of it |
+| `#+ far_layer SCREEN NAME ART W H X Y ALONG ACROSS REPEAT STAND` | A picture that slides with the level's camera at a rate of its own ([theme.md](theme.md#far-layers)). Its record is `[[build.far_layer]]`; with a `lane` it is sorted on that lane as a per-line layer is, and with none it needs no view |
 | `#+ transform PICTURE a b c d e f` | The transform of the pose showing this picture |
 
 A place reads the body's `x`, `y` or another field, and a lane may read a counter. A field or counter the frame can't read leaves the body drawn in its turn.

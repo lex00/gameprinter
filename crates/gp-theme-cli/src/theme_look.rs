@@ -2123,8 +2123,9 @@ fn added_checks(
             "font" => "`#+ font` takes a new font's name (letters, digits, - and _) and its file in the theme folder".to_owned(),
             "font_licence" => "`#+ font_licence` comes after its font's `#+ font` line and takes the font's name and the licence in words (`gp theme look fonts THEME` lists each)".to_owned(),
             "type" => "`#+ type` comes after its font's `#+ font` line and takes what is written (`hud`, `hud:N`, `screen`, `text` or `text:NAME`), the font's name, its size in game pixels (to a sixteenth, up to 512), its color as RRGGBB, then nothing or one of `left`, `center`, `right`".to_owned(),
+            "far_layer" => "`#+ far_layer` takes the game's screen (`-` for every one), a name, the art, its size W H and its place X Y in game pixels, its rates ALONG ACROSS (0 to 4096, 1024 moves with the level), `none`, `along`, `across` or `both` (a side that repeats is 8 pixels or more), then `behind`, `over`, `front` or `lane LANE DISTANCE`".to_owned(),
             "" => "it says nothing after `#+`".to_owned(),
-            w => format!("no page knows `#+ {w}`; the lines are `#+ draw_scale`, `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under`, the sprite lines (`#+ sprite`, `sprite_depth`, `sprite_anchor`, `sprite_input`, `sprite_frame`, `sprite_slot`) and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_place`, `room_mask`), `#+ recolor`, and a font's (`#+ font`, `font_licence`, `type`)"),
+            w => format!("no page knows `#+ {w}`; the lines are `#+ draw_scale`, `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under`, the sprite lines (`#+ sprite`, `sprite_depth`, `sprite_anchor`, `sprite_input`, `sprite_frame`, `sprite_slot`) and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_place`, `room_mask`), `#+ recolor`, `#+ far_layer`, and a font's (`#+ font`, `font_licence`, `type`)"),
         };
         r.add(
             Group::Files,
@@ -2346,6 +2347,21 @@ fn names_check(rules: &ArtRules, text: &str, art_rel: &str, b: &Built, r: &mut R
             ),
         );
     }
+    // The far layers no level lets be seen (GitHub issue 338).
+    if b.board.is_none() {
+        for (name, screens) in far_covered(rules, &level_pictures(&b.art)) {
+            r.add(
+                Group::Kit,
+                Level::Problem,
+                Some(art_rel),
+                line_of(text, name),
+                format!(
+                    "is a far layer (`{name}`) behind the level, and nothing of it is seen: the picture of {} has no clear pixel. Give the level a picture of the theme's with a clear sky (a `pic` line), or stand the layer `over` it",
+                    screens.join(", ")
+                ),
+            );
+        }
+    }
     let known: Vec<String> = have.iter().map(|s| (*s).to_owned()).collect();
     for (line, names) in &unknown {
         // Each name with the game's nearest, the likely typo's fix.
@@ -2390,6 +2406,54 @@ fn names_check(rules: &ArtRules, text: &str, art_rel: &str, b: &Built, r: &mut R
     if let Err(e) = gp_present::art::Art::new(rules.clone(), b.present()) {
         r.add(Group::Kit, Level::Problem, Some(art_rel), None, format!("the page refuses these rules for this game: {e}. Check the picture names against the game's"));
     }
+}
+
+/// Each level's picture as the build has it, by name, and whether it has a
+/// pixel that is not solid.
+fn level_pictures(art: &gp_look::present::Art) -> Vec<(&str, bool)> {
+    art.present
+        .levels
+        .iter()
+        .filter_map(|l| {
+            let p = art.pictures.get(l.picture? as usize)?;
+            let clear = Rgba::from_png(&p.png).is_ok_and(|i| i.pixels.iter().any(|c| c[3] < 255));
+            Some((p.file.as_str(), clear))
+        })
+        .collect()
+}
+
+/// The far layers behind the level that every level they are on covers, each
+/// with those levels: a stage has a backdrop, and a level the theme gives no
+/// picture is drawn by the build's (`levels`: its name, and whether it has a
+/// clear pixel).
+fn far_covered<'a>(
+    rules: &'a ArtRules,
+    levels: &[(&'a str, bool)],
+) -> Vec<(&'a str, Vec<&'a str>)> {
+    let covers = |name: &str, clear: bool| {
+        let staged = rules
+            .stage
+            .as_ref()
+            .is_some_and(|s| s.levels.iter().any(|l| l.level == name));
+        let own = !rules.pics.iter().any(|p| p.build == name)
+            && !rules.depth.replaced().contains(&name)
+            && rules.depth.placing.is_none();
+        staged || (own && !clear)
+    };
+    rules
+        .depth
+        .far
+        .iter()
+        .filter(|f| f.stand == gp_present::art::far::Stand::Behind)
+        .filter_map(|f| {
+            let on: Vec<_> = levels
+                .iter()
+                .filter(|(n, _)| f.screen.as_deref().is_none_or(|s| s == *n))
+                .collect();
+            (!on.is_empty() && on.iter().all(|(n, clear)| covers(n, *clear)))
+                .then(|| (f.name.as_str(), on.iter().map(|(n, _)| *n).collect()))
+        })
+        .collect()
 }
 
 /// An arcade game's rooms (`#+ room`), built as the page builds them from
@@ -4403,6 +4467,23 @@ fn new(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub issue 338: a far layer behind a level that covers it is named,
+    /// and one that can be seen is not.
+    #[test]
+    fn a_far_layer_a_level_covers_is_named() {
+        let far = "#+ far_layer - hills art/h.png 64 48 0 0 512 1024 along ";
+        let covered = |text: &str, clear: bool| {
+            let rules = ArtRules::read(&format!("gp-art 1\n{text}\n")).unwrap();
+            assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+            !far_covered(&rules, &[("level-main.png", clear)]).is_empty()
+        };
+        assert!(covered(&format!("{far}behind"), false));
+        assert!(!covered(&format!("{far}behind"), true));
+        assert!(!covered(&format!("{far}over"), false));
+        let own = "pic level-main.png art/level.png 512 240 0 0\n";
+        assert!(!covered(&format!("{own}{far}behind"), false));
+    }
     use crate::theme_geometry::{GeoBox, Geometry, Tolerance};
 
     /// A made-up picture: `w` by `h`, drawn (opaque) in the box x0, y0 to

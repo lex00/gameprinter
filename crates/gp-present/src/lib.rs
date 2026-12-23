@@ -998,6 +998,22 @@ impl Present {
             .or_else(|| states.first())
             .and_then(Option::as_ref)
     }
+
+    /// For the picture of a changed cell that lies still over the level's
+    /// picture: what is drawn of it where something is seen behind the
+    /// level (GitHub issue 338). An emptied cell's is the one with its
+    /// backdrop clear; another kind's is itself. None for any other
+    /// picture (a bumped block's, which moves).
+    pub(crate) fn still_cell(&self, pic: u32) -> Option<u32> {
+        let empty = gp_sim::spec::Tile::Empty as u8;
+        let looks = || self.levels.iter().filter_map(|l| l.cells.as_ref());
+        looks()
+            .flat_map(|c| &c.kinds)
+            .filter(|k| k.1 == pic)
+            .map(|&(t, bg, clear)| if t == empty { clear } else { bg })
+            .min_by_key(|&n| n == pic)
+            .or_else(|| looks().any(|c| c.held == Some(pic)).then_some(pic))
+    }
 }
 
 impl Animator {

@@ -25,7 +25,7 @@ A chunk a record has past its entries goes after its last one, a figure no entry
 
 ## The theme's own records
 
-The theme's own lines are made from records in `[build]` (GitHub issue 309; `crates/gp-theme-records/src/theme_lines.rs`). Four entries of an order place them: `head`, `limit`, `scenes` and `emitters`. A record no entry places is named, and so is an entry with no record. Each record takes a `note`, written as note lines above its line.
+The theme's own lines are made from records in `[build]` (GitHub issue 309; `crates/gp-theme-records/src/theme_lines.rs`). Five entries of an order place them: `head`, `limit`, `scenes`, `emitters` and `far_layers`. A record no entry places is named, and so is an entry with no record. Each record takes a `note`, written as note lines above its line.
 
 | Record | Fields | Lines | Entry |
 |---|---|---|---|
@@ -33,6 +33,7 @@ The theme's own lines are made from records in `[build]` (GitHub issue 309; `cra
 | `[build.limit]` | `on`, `note` | `limit on` or `limit off` | `limit` in `art_order` |
 | `[[build.scene]]` | `name`, `file`, `settings`, `note`, and `[[build.scene.when]]` with `once`, `after`, `then`, `note` | `#+ scene NAME FILE settings TITLE`, then a `#+ scene_when` line for each `when` | `scenes` in `art_order` (every scene, in the records' order) |
 | `[[build.emitter]]` | `name`, `color` or `art`, `size`, `count`, `life`, `speed`, `angle`, `pull`, `fade`, `seed`, `note` | `#+ emitter NAME ...`, what a burst of particles looks like ([theme.md](theme.md#bursts)). `life`, `speed` and `angle` are ranges, `[least, most]`; left out, `size` is `[1, 1]`, `angle` all round and the rest 0 | `emitters` in `art_order` |
+| `[[build.far_layer]]` | `name`, `art`, `size`, `at`, `rate`, `repeat`, `stand` or `lane` and `distance`, `room`, `note` | `#+ far_layer SCREEN NAME ...`, a picture that slides with the level's camera at a rate of its own ([theme.md](theme.md#far-layers)), on each screen the data layer gives its `room`; left out, every screen. Left out, `at` is `[0, 0]`, `repeat` none and `stand` `"behind"`. A `lane` is one of the build's view | `far_layers` in `art_order` |
 | `[build.made]` | `note`, `sheets`, `made_with` | `gp-made-from 1`, the note, `sheets PATH`, `made-with TOOL...` | `head` in `made_from_order` |
 
 `head` in `frame_checks_order` makes `gp-frame-checks 1`. With no `[build.head]`, `head` makes the first line alone. `after` and `then` are lists of tests of the model's counters, each `{ counter = "NAME", cmp = "==", value = 0 }`.
@@ -45,6 +46,7 @@ poses hopper
 limit
 scenes
 emitters
+far_layers
 """
 
 [build.head]
@@ -74,6 +76,14 @@ angle = [200, 340]
 pull = 28
 fade = 10
 seed = 9
+
+[[build.far_layer]]
+name = "hills"
+art = "art/hills.png"
+size = [128, 64]
+at = [0, 120]
+rate = [512, 1024]
+repeat = "along"
 ```
 
 `gp theme build --take` cuts lines onto chunks and knows none of these records. On a theme that has them it is refused, since its cut does not make the files again.

@@ -7,11 +7,13 @@
 //! - `[[build.scene]]`: a `#+ scene` line and its `#+ scene_when` lines;
 //! - `[[build.emitter]]`: a `#+ emitter` line, what a burst of particles
 //!   looks like (GitHub issue 337);
+//! - `[[build.far_layer]]`: a `#+ far_layer` line, a picture that slides
+//!   with the level's camera at a rate of its own (GitHub issue 338);
 //! - `[build.made]`: the made-from facts' head, `gp-made-from 1`, `sheets`
 //!   and `made-with`.
 //!
-//! The plan's entries `head`, `limit`, `scenes` and `emitters` place them. Each takes
-//! a `note`, written as note lines above its line
+//! The plan's entries `head`, `limit`, `scenes`, `emitters` and `far_layers`
+//! place them. Each takes a `note`, written as note lines above its line
 //! ([`crate::shown::note_lines`]).
 
 use serde::{Deserialize, Serialize};
@@ -29,6 +31,7 @@ pub const HEAD: &str = "head";
 pub const LIMIT: &str = "limit";
 pub const SCENES: &str = "scenes";
 pub const EMITTERS: &str = "emitters";
+pub const FAR_LAYERS: &str = "far_layers";
 
 /// `[build.head]`: art.txt's head after its first line.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +125,43 @@ pub struct Emitter {
     pub fade: i64,
     #[serde(default)]
     pub seed: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Note,
+}
+
+/// `[[build.far_layer]]`: a picture whose place reads the level's camera
+/// at a rate of its own ([`gp_present::art::far`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FarLayer {
+    pub name: String,
+    /// The theme's picture file.
+    pub art: String,
+    /// Its width and height in game pixels.
+    pub size: [i64; 2],
+    /// Its top left in the level, with the camera at the level's top left.
+    #[serde(default)]
+    pub at: [i64; 2],
+    /// How fast it slides left to right and up and down, in 1024ths of the
+    /// level's own: 1024 moves with the level, 0 never moves.
+    pub rate: [i64; 2],
+    /// `along`, `across` or `both`: the ways it repeats. Left out: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<String>,
+    /// `behind` the level (left out), `over` it and behind the bodies, or in
+    /// `front` of them. None with a `lane`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stand: Option<String>,
+    /// In place of `stand`: the lane of the theme's view it is on, and how
+    /// far along it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance: Option<i64>,
+    /// The room it is in, by its name in the data layer. Left out: every
+    /// room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Note,
 }
@@ -288,9 +328,192 @@ pub fn emitter_lines(emitters: &[Emitter]) -> (Vec<String>, Vec<String>) {
     (out, problems)
 }
 
+/// The numbers of a view's lanes.
+fn lanes_of(v: &crate::place::View) -> Vec<i64> {
+    v.placing()
+        .map_or_else(|| v.lanes().iter().map(|l| l.lane).collect(), |p| p.lanes())
+}
+
+/// Each far layer's `#+ far_layer` line, one for each screen the data layer
+/// `data` gives its room.
+pub fn far_layer_lines(
+    layers: &[FarLayer],
+    data: Option<&crate::data::Data>,
+    view: Option<&crate::place::View>,
+) -> (Vec<String>, Vec<String>) {
+    use gp_present::art::far::{FarRule, REPEATS, Stand};
+    let (mut out, mut problems) = (Vec::new(), Vec::new());
+    for (i, x) in layers.iter().enumerate() {
+        let what = format!("[[build.far_layer]] {}", x.name);
+        word("[[build.far_layer]]: name", &x.name, &mut problems);
+        word(&format!("{what}: art"), &x.art, &mut problems);
+        if layers[..i].iter().any(|y| y.name == x.name) {
+            problems.push(format!("{what}: the name is another far layer's"));
+        }
+        let repeat = x.repeat.as_deref().unwrap_or("none");
+        let Some(&(_, repeat)) = REPEATS.iter().find(|(n, _)| *n == repeat) else {
+            problems.push(format!(
+                "{what}: repeat is {repeat:?}; it is `along`, `across` or `both`"
+            ));
+            continue;
+        };
+        let stand = match (x.stand.as_deref(), x.lane, x.distance) {
+            (None | Some("behind"), None, None) => Stand::Behind,
+            (Some("over"), None, None) => Stand::Over,
+            (Some("front"), None, None) => Stand::Front,
+            (None, Some(lane), distance) => Stand::Lane {
+                lane,
+                distance: distance.unwrap_or(0),
+            },
+            _ => {
+                problems.push(format!(
+                    "{what}: takes a `stand` of `behind`, `over` or `front`, or a `lane` with a `distance`"
+                ));
+                continue;
+            }
+        };
+        if let Stand::Lane { lane, .. } = stand {
+            match view {
+                None => problems.push(format!(
+                    "{what}: is on a lane, and the build plan names no view (`view` in [build])"
+                )),
+                Some(v) if !lanes_of(v).contains(&lane) => {
+                    problems.push(format!("{what}: the view {} has no lane {lane}", v.name));
+                }
+                Some(_) => {}
+            }
+        }
+        let screens: Vec<Option<String>> = match (&x.room, data) {
+            (None, _) => vec![None],
+            (Some(room), Some(d)) => {
+                let entries = crate::room_lines::entries(d, room);
+                crate::room_lines::screens_of(&entries)
+                    .into_iter()
+                    .map(Some)
+                    .collect()
+            }
+            (Some(room), None) => {
+                problems.push(format!(
+                    "{what}: it is in the room {room}, and the build plan names no data layer (`data` in [build])"
+                ));
+                continue;
+            }
+        };
+        if let (true, Some(room), Some(d)) = (screens.is_empty(), &x.room, data) {
+            problems.push(format!("{what}: the set {} has no room {room}", d.set));
+        }
+        out.extend(note_lines(&x.note));
+        for (n, screen) in screens.into_iter().enumerate() {
+            let rule = FarRule {
+                screen,
+                name: x.name.clone(),
+                art: x.art.clone(),
+                size: x.size,
+                at: x.at,
+                rate: x.rate,
+                repeat,
+                stand,
+            };
+            if n == 0 {
+                problems.extend(rule.problems().iter().map(|p| format!("{what}: {p}")));
+            }
+            out.push(format!("#+ far_layer {}", rule.words()));
+        }
+    }
+    (out, problems)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub issue 338: a far layer's record makes the line the art rules
+    /// read, and what is wrong with one is named.
+    #[test]
+    fn a_far_layer_is_made_from_its_record() {
+        let hills: FarLayer = toml::from_str(
+            "name = \"hills\"\nart = \"art/hills.png\"\nsize = [64, 48]\nat = [0, 120]\n\
+             rate = [512, 1024]\nrepeat = \"along\"\n",
+        )
+        .unwrap();
+        let make = |x: &FarLayer| far_layer_lines(std::slice::from_ref(x), None, None);
+        let (l, bad) = make(&hills);
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(
+            l,
+            ["#+ far_layer - hills art/hills.png 64 48 0 120 512 1024 along behind"]
+        );
+        let rules = gp_present::art::ArtRules::read(&format!("gp-art 1\n{}\n", l[0])).unwrap();
+        assert!(rules.skipped.is_empty() && rules.depth.far.len() == 1);
+
+        let view = crate::place::from_text(
+            "format = \"gp-view 1\"\nname = \"flat\"\nkind = \"flat\"\n\n\
+             [[lane]]\nlane = 2\norigin = [0, 0]\nalong = [1, 0]\nup = [0, 1]\nnearer = \"more\"\n",
+        )
+        .unwrap();
+        let on = |lane| FarLayer {
+            lane: Some(lane),
+            distance: Some(40),
+            ..hills.clone()
+        };
+        let with = |x: FarLayer| far_layer_lines(&[x], None, Some(&view));
+        let (l, bad) = with(on(2));
+        assert!(
+            bad.is_empty() && l[0].ends_with(" along lane 2 40"),
+            "{l:?} {bad:?}"
+        );
+        assert!(with(on(3)).1[0].contains("flat has no lane 3"));
+        assert!(make(&on(2)).1[0].contains("names no view"));
+
+        let wrong = |x: FarLayer, says: &str| {
+            let bad = make(&x).1;
+            assert!(bad.iter().any(|b| b.contains(says)), "{says}: {bad:?}");
+        };
+        let h = || hills.clone();
+        wrong(
+            FarLayer {
+                rate: [-1, 0],
+                ..h()
+            },
+            "rate is -1 and 0",
+        );
+        wrong(
+            FarLayer {
+                size: [4, 48],
+                ..h()
+            },
+            "a side that repeats is 8",
+        );
+        wrong(
+            FarLayer {
+                repeat: Some("down".into()),
+                ..h()
+            },
+            "repeat is \"down\"",
+        );
+        wrong(
+            FarLayer {
+                stand: Some("near".into()),
+                ..h()
+            },
+            "takes a `stand`",
+        );
+        wrong(
+            FarLayer {
+                stand: Some("over".into()),
+                ..on(2)
+            },
+            "takes a `stand`",
+        );
+        wrong(
+            FarLayer {
+                room: Some("hall".into()),
+                ..h()
+            },
+            "names no data layer",
+        );
+        assert!(far_layer_lines(&[h(), h()], None, None).1[0].contains("another far layer's"));
+    }
 
     /// GitHub issue 337: an emitter's record makes the line the art rules
     /// read, and what is wrong with one is named.
