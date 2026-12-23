@@ -3133,6 +3133,67 @@ async function pointerSection(S) {
   await p.waitForFunction(() => window.__gp?.results || window.__gp?.error, null, { timeout: 40000 }).catch(() => {});
   const ran = await S.gp(() => window.__gp.results ?? []);
   check(ran.length === 1 && ran[0].agrees, `the scripted run of a stick and a press gives gp's state on every frame here (${JSON.stringify(ran.map((r) => [r.name, r.frames, r.agrees]))})`);
+  // Under a view that places what it draws (aim.sh's two themes): a press
+  // on the ball's drawn foot is the ball's own place, which its lane and
+  // its distance tell, and a press elsewhere sends it there as drawn. The
+  // ball starts at 24, 96 of the level; `lane` is the rows its lane is.
+  // Every spot is in the top 192 rows, so it is on the screen at scale 2.
+  const views = [
+    { theme: "tilt", lane: [64, 128], to: [120, 170], off: [128, 40], what: "over the back lane" },
+    { theme: "hall", lane: [0, 120], to: [153, 117], off: [128, 60], what: "over the horizon" },
+  ];
+  for (const v of views) {
+    const read = [];
+    for (const scale of ["1", "2"]) {
+      await p.goto(`${S.origin}/game/index.html?files=here&scale=${scale}&theme=${v.theme}`);
+      check(await S.waitFrames(10), `in the made-up theme ${v.theme} at scale ${scale} the game plays`);
+      await p.waitForFunction((t) => window.__gp?.theme === t, v.theme, { timeout: 5000 }).catch(() => {});
+      await p.waitForTimeout(300);
+      // The drawn ball's foot, in game pixels: the middle of its colour's
+      // bottom edge.
+      const foot = () =>
+        S.gp(() => {
+          const c = document.getElementById("game");
+          const { data: d } = c.getContext("2d").getImageData(0, 0, c.width, c.height);
+          let [l, r, b] = [Infinity, -1, -1];
+          for (let i = 0; i < d.length; i += 4)
+            if (Math.abs(d[i] - 200) + Math.abs(d[i + 1] - 40) + Math.abs(d[i + 2] - 160) < 12) {
+              const x = (i / 4) % c.width;
+              [l, r, b] = [Math.min(l, x), Math.max(r, x + 1), Math.floor(i / 4 / c.width) + 1];
+            }
+          return b < 0 ? null : [(((l + r) / 2) * 256) / c.width, (b * 240) / c.height];
+        });
+      const press = async ([x, y]) => {
+        const from = (await played()).length;
+        const box = await p.locator("canvas#game").boundingBox();
+        await p.mouse.click(box.x + (x * box.width) / 256, box.y + (y * box.height) / 240, { delay: 60 });
+        await p.waitForTimeout(1500);
+        return pressedAt((await played()).slice(from));
+      };
+      const start = await foot();
+      check(start !== null, `and is drawn in it (the ball's foot at ${start?.map((n) => n.toFixed(1)).join(", ")} of the picture)`);
+      if (!start) continue;
+      const at = await press(start);
+      const [x, y] = (at[0] ?? "").match(/-?\d+/g)?.map(Number) ?? [];
+      check(at.length === 1 && Math.abs(x - 8 - 24) <= 1 && y - 16 >= v.lane[0] && y - 16 < v.lane[1], `a press on its foot is its own place, 24 along its lane, not the pixel a flat view has there (${at.join(" ")})`);
+      check((await press(v.off)).length === 0, `a press ${v.what} is no pointer`);
+      const sent = await press(v.to);
+      read.push(sent.join(" "));
+      const there = await foot();
+      check(sent.length === 1 && there && v.to.every((n, k) => Math.abs(there[k] - n) <= 1.5), `a press at ${v.to.join(", ")} of the picture sends it there as drawn (${there?.map((n) => n.toFixed(1)).join(", ")}, ${sent.join(" ")})`);
+      await S.shot(`pointer-${v.theme}-${scale}.png`);
+    }
+    check(read.length === 2 && read[0] === read[1], `the same spot is the same game place at both sizes in ${v.theme} (${read.join(", ")})`);
+    // Played again with no theme: the recording holds the places.
+    const text = await S.gp(() => window.__gp.playedText());
+    const n = text.trim().split("\n").length - 1;
+    const live = await S.gp(() => window.__gp.hashes);
+    S.runs.set(`aim-${v.theme}`, text);
+    await p.goto(`${S.origin}/game/index.html?files=here&run=aim-${v.theme}`);
+    const ran = await S.waitFrames(n + 1, 40000);
+    const again = await S.gp(() => window.__gp.hashes);
+    check(ran && Array.from({ length: n + 1 }, (_, i) => i).every((i) => again[i] === live[i]), `what was played in ${v.theme} plays again flat to the same state on every frame (${n} frames)`);
+  }
   // The page around the frame puts the same words in How to play.
   await p.goto(`${S.origin}/${entry}`);
   await p.waitForFunction(() => window.__page !== undefined, null, { timeout: 60000 }).catch(() => {});

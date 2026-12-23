@@ -826,15 +826,34 @@ impl Preview {
 
     /// The game's place under a spot of the picture as it stands, `x` and
     /// `y` in [`pointer::PLACE_ONE`]ths of its width and height, for the
-    /// next frame's pointer; `None` for a model that reads no pointer.
+    /// next frame's pointer; `None` for a model that reads no pointer, and
+    /// for a spot that is no place of the game under a look whose view
+    /// places what it draws.
     pub fn place(&self, x: u32, y: u32) -> Option<[i32; 2]> {
         let (spec, world) = (self.interp.spec(), self.interp.world());
         let plane = spec.analog.as_ref()?.pointer?;
         let p = self.present.as_ref()?;
         let scene = self.anim.scene(p, spec, world);
-        let f = self
-            .viewer
-            .frame(p, spec, world, &scene, gp_present::view::SUB);
+        let mut viewer = self.viewer.clone();
+        viewer.options = self.draw_options();
+        let f = viewer.frame(p, spec, world, &scene, gp_present::view::SUB);
+        // A look whose view places what it draws says what is under the
+        // spot (`gp_present::art::ground`).
+        if let Some(art) = &self.art {
+            use gp_present::art::ground::Under;
+            let holds = |c: &str, cmp: &str, v: i64| {
+                let at = spec.counters.names().position(|n| n == c);
+                at.and_then(|i| world.counters.get(i))
+                    .is_some_and(|x| gp_present::art::cmp_holds(cmp, *x, v))
+            };
+            let fields = |i: usize, name: &str| gp_interp::state::body_field(spec, world, i, name);
+            let at = pointer::spot_in([f.window.w, f.window.h], [x, y]);
+            match self.painter.under(art, p, &f, at, &holds, &fields) {
+                Under::Flat => {}
+                Under::Off => return None,
+                Under::At(at) => return Some(pointer::placed(plane, &f.window, at)),
+            }
+        }
         Some(pointer::place(&pointer::seen(plane, &f.window), [x, y]))
     }
 

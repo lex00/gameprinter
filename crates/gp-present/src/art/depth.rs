@@ -734,6 +734,12 @@ impl Depth {
         self.placing && self.by_place(level)
     }
 
+    /// The place rule of the build's picture `pic`: its lane, distance and
+    /// height.
+    pub(super) fn place_of(&self, pic: usize) -> Option<&[From; 3]> {
+        self.places.get(pic)?.as_ref()
+    }
+
     /// Whether a body showing `pic` has no place on purpose
     /// (`#+ drawn_over`).
     #[must_use]

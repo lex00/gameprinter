@@ -167,6 +167,7 @@ use crate::{Draw, Present, Scene};
 
 pub mod depth;
 pub mod faults;
+pub mod ground;
 pub mod room;
 pub mod sprite;
 pub mod stage;

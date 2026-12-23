@@ -11,9 +11,9 @@ use gp_sim::input::Plane;
 pub const PLACE_ONE: u32 = 1 << 24;
 
 /// What the picture shows, as the inverse of its view needs it. A view
-/// that places what it draws (GitHub issues 310 and 311) joins here: a
-/// case for `gp_present::place::Placing`, whose place under a point is
-/// its `back`.
+/// that places what it draws (GitHub issues 310 and 311) has the place of
+/// the level found first ([`spot_in`], `gp_present::art::ground`), and
+/// [`placed`] gives it in the pointer's plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Seen {
     /// The game's own screen: the picture's top left corner in the
@@ -36,6 +36,31 @@ pub fn place(seen: &Seen, spot: [u32; 2]) -> [i32; 2] {
             v.clamp(i32::MIN.into(), i32::MAX.into()) as i32
         }),
     }
+}
+
+/// A spot in sixteenths of a game pixel from the window's top left, as a
+/// view that places what it draws is asked for it.
+#[must_use]
+pub fn spot_in(size: [u32; 2], spot: [u32; 2]) -> [i64; 2] {
+    [0, 1].map(|k| {
+        let n = u64::from(spot[k].min(PLACE_ONE - 1)) * u64::from(size[k]) * 16;
+        (n / u64::from(PLACE_ONE)) as i64
+    })
+}
+
+/// The game's place for a pixel of the level a view found under the spot:
+/// itself, or where the game's screen has it.
+#[must_use]
+pub fn placed(plane: Plane, w: &gp_present::view::Window, at: [i64; 2]) -> [i32; 2] {
+    let from = match plane {
+        Plane::Level => [0, 0],
+        Plane::Screen => w.hud,
+    };
+    [0, 1].map(|k| {
+        at[k]
+            .saturating_sub(from[k])
+            .clamp(i32::MIN.into(), i32::MAX.into()) as i32
+    })
 }
 
 /// What a frame's window shows, for a pointer measured in `plane`.
@@ -81,5 +106,10 @@ mod tests {
         assert_eq!(place(&level, [half - 1, half]), [227, 120]);
         assert_eq!(place(&level, [PLACE_ONE, u32::MAX]), [355, 231]);
         assert_eq!(place(&screen, [half, half]), [128, 120]);
+        // What a view finds is a pixel of the level, and on the screen the
+        // same pixel as the flat view has it.
+        assert_eq!(placed(Plane::Level, &w, [228, 120]), [228, 120]);
+        assert_eq!(placed(Plane::Screen, &w, [228, 120]), [128, 120]);
+        assert_eq!(spot_in([256, 224], [half, PLACE_ONE]), [2048, 224 * 16 - 1]);
     }
 }

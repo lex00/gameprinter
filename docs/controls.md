@@ -44,7 +44,21 @@ The left trigger rewinds on the page, and a trigger the game reads is the game's
 
 A game whose code reads a mouse or a finger says so (`[input.pointer]`), and its hook reads `ExtCx::pointer()` (its place and whether it is pressed, none when it isn't on the picture) and `ExtCx::pointer_pressed()` (true on the first frame of a press). Its place is in the game's own units, whole pixels: the level's under it (`in = "level"`, the default) or the screen's (`in = "screen"`).
 
-The page hands gp-controls where the pointer is on the picture and the picture's size on the page, and each frame reads one spot, in 2^24ths of the picture, so the size and the scale are gone. The game's module turns the spot into the game's place on the frame it is read for, in whole numbers, in one function (`gp_web::pointer::place`). That place is what the frame holds. The spot goes through the flat view's window, wide or not. A theme's view that places what it draws ([format v1](formats/format-v1.md)) has an inverse of its own, `gp_present::place::Placing::back`, which is not joined to it: under such a view a spot is still read as the flat view has it.
+The page hands gp-controls where the pointer is on the picture and the picture's size on the page, and each frame reads one spot, in 2^24ths of the picture, so the size and the scale are gone. The game's module turns the spot into the game's place on the frame it is read for, in whole numbers, in one function (`gp_web::pointer::place`). That place is what the frame holds. The spot goes through the flat view's window, wide or not.
+
+Under a theme's view that places what it draws, oblique or a camera ([format v1](formats/format-v1.md)), the spot is the place the view shows (`gp_present::art::ground`). The view gives the lane, the distance and the height under the spot, and the place rule of a body's kind says which `x` and `y` those are. The game gets the pixel of the level that the foot of a body standing there is on, as a press on that foot gives in the flat view, so its hook reads one thing in every theme. In detail:
+
+- The spot is on the ground, or on whatever height the rule names, not on the picture drawn over it: a press on a tall body's head is the ground behind it. A rule whose height is `y` makes its lane a wall, and the spot is on that.
+- A spot on a drawn body is read by that body's rule, the front one first. Elsewhere the rule with the nearest place reads it, and of two as near the one the theme gives first.
+- A lane goes half way to the one beside it, and an outer lane as far on its open side. A view with one lane has no width, so all its ground is that lane's.
+- Where the lane is a band of rows, the view shows the lane and not the row. The place is the band's middle. A hook that asks whether a press is on a body compares lanes, not rows.
+- What no part of the rule reads, the view doesn't show, and the flat view's pixel stands for it.
+- Far from a camera one row of the picture is many steps deep, and the place is as near as the row tells.
+- With `in = "screen"` the pointer is where the game's own screen has that pixel of the level.
+
+A spot with no place of the game reads as off the picture: no pointer. Those are a spot at or above a camera's horizon, one on no lane, and one outside the level. A theme's screens that keep their cut rules, and a theme that gives nothing a place, are read flat.
+
+A recording holds the place and not the spot, so a run played in one theme plays again in any other, and with no picture, to the same states.
 
 A press that came and went between two frames is read once, where it was. A press made while the settings screen is open, or while the game is held, is not the game's.
 
@@ -80,7 +94,7 @@ A stick in a hand is never still, and that is what a clip grows by. Measured on 
 
 `inputRows` in `controls.js` makes the key hint's words, ALL KEYS' rows and the public page's How to play lines from the model's own (`hint`, and the pointer's `pad`): "left stick or the arrows: rolls the ball", "a press on the picture: sends the ball there (with a pad: roll it with the left stick)". A pointer with no `pad` says "needs a mouse or a finger". A game that declares nothing has the hint it had.
 
-`crates/gp-exts/scratch/aim` is a game with a stick and a pointer and no button at all, kept for the tests (`just scratch`); `scripts/web/aim.sh` builds it for the page check's section `pointer`.
+`crates/gp-exts/scratch/aim` is a game with a stick and a pointer and no button at all, kept for the tests (`just scratch`); `scripts/web/aim.sh` builds it for the page check's section `pointer`, with a made-up theme for each kind of view.
 
 ## What a page does
 

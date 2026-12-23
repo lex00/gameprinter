@@ -459,3 +459,304 @@ fn a_body_behind_the_camera_is_not_drawn() {
     );
     assert_eq!(seen.len(), 2, "it passes the camera");
 }
+
+const AIM: &str = include_str!("../../gp-exts/scratch/aim/model.toml");
+
+/// A view for the ball of the scratch game aim, whose level is 512 by 240.
+struct Aimed {
+    rules: &'static str,
+    /// The lane, distance and height of the ball at `x`, `y`.
+    place: fn(i64, i64) -> [i64; 3],
+    /// How many steps of distance a pixel of the page is, `z` steps from
+    /// the start and at a scale; 0 where a pixel is a step.
+    grain: fn(i64, i64) -> i64,
+    /// Whether the ball's lanes are ground: its row is no more than a lane.
+    ground: bool,
+}
+
+const AIMED: [Aimed; 3] = [
+    // Three lanes of ground, going right and down as they go.
+    Aimed {
+        rules: "gp-art 1\nscale 6\nlimit off\n\
+            pic player.png a/ball.png 16 16 0 0\n\
+            #+ view oblique 20 200 1024 0 12288 -40960 0 -1024 more 2 1 0\n\
+            #+ place player.png band:y:0:64:2,1,0 x 0\n",
+        place: |x, y| [2 - y / 64, x, 0],
+        grain: |_, _| 0,
+        ground: true,
+    },
+    // A wall: the ball's row is its height on one lane.
+    Aimed {
+        rules: "gp-art 1\nscale 6\nlimit off\n\
+            pic player.png a/ball.png 16 16 0 0\n\
+            #+ view oblique 8 20 1024 0 0 -8192 0 1024 more 0 1\n\
+            #+ place player.png 1 x y\n",
+        place: |x, y| [1, x, y],
+        grain: |_, _| 0,
+        ground: false,
+    },
+    // A camera at the left end over two lanes.
+    Aimed {
+        rules: "gp-art 1\nscale 6\nlimit off\n\
+            pic player.png a/ball.png 16 16 0 0\n\
+            #+ view perspective 128 80 100 60 -60 less\n\
+            #+ track 0 -80\n#+ track 1 40\n\
+            #+ place player.png band:y:0:120:0,1 x 0\n",
+        place: |x, y| [y / 120, x, 0],
+        // The row is 60 * 100 / z under the horizon.
+        grain: |x, scale| (x + 60).pow(2) / (6000 * scale) + 1,
+        ground: true,
+    },
+];
+
+/// GitHub issue 330: a press on the ball's drawn foot is the ball's own
+/// place, and a press on a drawn place sends the ball there, under an
+/// oblique view and a camera, at two scales; the page's module and a native
+/// runtime read the same place, and the run recorded plays again natively
+/// to the state the page had on every frame.
+#[test]
+fn a_press_under_a_view_that_places_is_the_place_it_shows() {
+    use gp_present::art::depth::Where;
+    use gp_present::art::ground::Under;
+    use gp_present::place::At;
+    use gp_web::pointer::{PLACE_ONE, spot_in};
+    let bundle = bundle(
+        AIM,
+        include_str!("../../gp-exts/scratch/aim/asset-map.toml"),
+        ("#", 4),
+        32,
+        &[],
+    );
+    let b = Bundle::from_bytes(&bundle).unwrap();
+    for (scale, a) in [1i64, 3]
+        .into_iter()
+        .flat_map(|s| AIMED.iter().map(move |a| (s, a)))
+    {
+        let native = || {
+            let i = Interp::from_bundle(&b).unwrap();
+            let (exts, _) = gp_exts::registry("aim");
+            i.with_exts(std::sync::Arc::new(exts))
+        };
+        let mut game = native();
+        let mut present = present(game.spec());
+        present.pictures[0].size = [512, 240];
+        let art = Art::new(ArtRules::read(a.rules).unwrap(), &present).unwrap();
+        assert!(art.rules.skipped.is_empty(), "{:?}", art.rules.skipped);
+        let view = art.rules.depth.placing.clone().unwrap();
+        let mut page = Preview::load(&bundle).unwrap();
+        page.load_present(&gp_present::text::write(&present))
+            .unwrap();
+        page.load_art(a.rules).unwrap();
+        let mut run = Vec::new();
+        let mut states = Vec::new();
+        // Both runtimes, one frame, to one state.
+        let mut step = |page: &mut Preview, game: &mut Interp, at: Option<[i32; 2]>| {
+            let input = InputFrame {
+                pointer: at.map(|[x, y]| gp_runtime::Pointer { x, y, down: true }),
+                ..InputFrame::default()
+            };
+            page.step_input(&input).unwrap();
+            game.advance(&input).unwrap();
+            assert_eq!(
+                page.state(),
+                game.world().canonical(),
+                "frame {}",
+                run.len()
+            );
+            run.push(input);
+            states.push(page.state());
+        };
+        step(&mut page, &mut game, None);
+        // The spot under a point of the window, in sixteenths: the page's
+        // pixel it is in, as gp-controls hands it over.
+        let spot = |[x, y]: [i64; 2], [w, h]: [u32; 2]| {
+            [(x, w), (y, h)].map(|(v, size)| {
+                let px = (v * scale).div_euclid(16);
+                let size = i64::from(size) * scale;
+                u32::try_from((px * i64::from(PLACE_ONE) + size - 1) / size).unwrap()
+            })
+        };
+        // What a native runtime draws of the state.
+        let framed = |game: &Interp| {
+            let (spec, world) = (game.spec(), game.world());
+            let mut anim = Animator::new();
+            anim.step(&present, spec, world);
+            let scene = anim.scene(&present, spec, world);
+            gp_present::view::Viewer::default().frame(
+                &present,
+                spec,
+                world,
+                &scene,
+                gp_present::view::SUB,
+            )
+        };
+        let fields = |_: usize, _: &str| None;
+        let none = |_: &str, _: &str, _: i64| false;
+        let near = |[x, y]: [i32; 2], [bx, by]: [i64; 2], what: &str| {
+            // The pixel is a foot's: the ball's is 8 across and 16 down.
+            let (gx, gy) = (i64::from(x) - 8, i64::from(y) - 16);
+            let (got, want) = ((a.place)(gx, gy), (a.place)(bx, by));
+            assert_eq!((got[0], got[2]), (want[0], want[2]), "{what}: {x} {y}");
+            let off = (gx - bx).abs();
+            assert!(off <= (a.grain)(bx, scale), "{what}: {gx}, not {bx}");
+        };
+        let mut pressed = 0;
+        for (tx, ty) in [
+            (200, 40),
+            (90, 150),
+            (24, 100),
+            (150, 10),
+            (300, 170),
+            (12, 70),
+        ] {
+            // A press where the view draws the place.
+            let f = framed(&game);
+            let [lane, distance, height] = (a.place)(tx, ty);
+            let to = view
+                .point(At {
+                    lane,
+                    distance,
+                    height,
+                })
+                .unwrap()
+                .unwrap();
+            let room = if view.on_window() {
+                [0, 0]
+            } else {
+                [f.window.x * 16, f.window.y * 16]
+            };
+            let size = [f.window.w, f.window.h];
+            let at = [to.x - room[0], to.y - room[1]];
+            if (0..2).any(|k| at[k] < 0 || at[k] >= i64::from(size[k]) * 16) {
+                continue;
+            }
+            pressed += 1;
+            let s = spot(at, size);
+            let got = page.place(s[0], s[1]).unwrap();
+            near(got, [tx, ty], "the spot pressed");
+            let painter = Painter::new();
+            let under = painter.under(&art, &present, &f, spot_in(size, s), &none, &fields);
+            assert_eq!(under, Under::At(got.map(i64::from)), "natively");
+            step(&mut page, &mut game, Some(got));
+            for _ in 0..260 {
+                step(&mut page, &mut game, None);
+            }
+            // The ball is there: its middle on the pixel.
+            let ball = &game.world().bodies[0];
+            let ball = [ball.x.floor(), ball.y.floor()];
+            assert_eq!(ball, [i64::from(got[0]) - 8, i64::from(got[1]) - 8]);
+            if a.ground {
+                assert_eq!((a.place)(ball[0], ball[1])[0], lane, "its lane");
+            }
+            // And its own drawn foot is its place.
+            let f = framed(&game);
+            let puts = painter.puts(&art, &present, &f, &none, &fields);
+            let Where::At(foot) = puts[0].unwrap().to else {
+                panic!("the ball is not drawn");
+            };
+            let s = spot([foot.x, foot.y], [f.window.w, f.window.h]);
+            near(page.place(s[0], s[1]).unwrap(), ball, "its foot");
+        }
+        assert!(pressed >= 4, "{pressed} presses");
+        // The recorded run, with no picture at all.
+        let mut again = native();
+        for (n, (input, state)) in run.iter().zip(&states).enumerate() {
+            again.advance(input).unwrap();
+            assert!(again.world().canonical() == *state, "frame {n} differs");
+        }
+    }
+}
+
+/// A spot that is no place of the game is no pointer: the sky over a
+/// camera's horizon, beside the lanes, past the level's end, and over an
+/// oblique view's back lane. With no such view the pixel is the flat one.
+#[test]
+fn a_spot_with_no_place_is_no_pointer() {
+    let bundle = bundle(
+        AIM,
+        include_str!("../../gp-exts/scratch/aim/asset-map.toml"),
+        ("#", 4),
+        32,
+        &[],
+    );
+    let mut page = Preview::load(&bundle).unwrap();
+    let mut present = present(
+        Interp::from_bundle(&Bundle::from_bytes(&bundle).unwrap())
+            .unwrap()
+            .spec(),
+    );
+    present.pictures[0].size = [512, 240];
+    page.load_present(&gp_present::text::write(&present))
+        .unwrap();
+    page.step(0, false).unwrap();
+    let at = |page: &Preview, x: u32, y: u32| {
+        let one = |v: u32, size: u32| ((u64::from(v) << 24).div_ceil(size.into())) as u32;
+        page.place(one(x, 256), one(y, 240))
+    };
+    assert_eq!(at(&page, 128, 40), Some([128, 40]));
+    page.load_art(AIMED[2].rules).unwrap();
+    assert_eq!(at(&page, 128, 40), None, "the sky");
+    assert_eq!(at(&page, 128, 80), None, "the horizon");
+    // 60 rows down a step across is a pixel; the ground is -140 to 100.
+    assert!(at(&page, 220, 140).is_some());
+    assert_eq!(at(&page, 230, 140), None, "beside the lanes");
+    // Ten rows down is 600 steps off, past the 512 of the level.
+    assert_eq!(at(&page, 128, 90), None, "past the level's end");
+    assert!(at(&page, 128, 92).is_some());
+    page.load_art(AIMED[0].rules).unwrap();
+    assert_eq!(at(&page, 128, 95), None, "over the back lane");
+    assert!(at(&page, 128, 120).is_some());
+    // The wall is all of the level, and the picture past it no place.
+    page.load_art(AIMED[1].rules).unwrap();
+    assert_eq!(at(&page, 128, 100), Some([120 + 8, 80 + 16]));
+}
+
+/// Two kinds with place rules of their own: a press on the drawn foot of
+/// either is that one's place, by its own rule (a field of it too), and a
+/// press on neither is read by the rule the theme gives first.
+#[test]
+fn a_press_on_a_body_is_read_by_its_own_rule() {
+    use gp_present::art::depth::Where;
+    use gp_present::art::ground::Under;
+    let rules = "gp-art 1\nscale 6\nlimit off\n\
+        pic player.png a/p.png 16 16 0 0\npic drifter.png a/d.png 16 16 0 0\n\
+        #+ view oblique 8 20 1024 0 0 -8192 0 1024 more 0 1\n\
+        #+ place player.png 1 x y\n#+ place drifter.png 0 x field:y\n";
+    let b = Bundle::from_bytes(&scratch(&SIX)).unwrap();
+    let interp = Interp::from_bundle(&b).unwrap();
+    let (spec, world) = (interp.spec(), interp.world());
+    let present = present(spec);
+    let art = Art::new(ArtRules::read(rules).unwrap(), &present).unwrap();
+    let mut anim = Animator::new();
+    anim.step(&present, spec, world);
+    let scene = anim.scene(&present, spec, world);
+    let f = gp_present::view::Viewer::default().frame(
+        &present,
+        spec,
+        world,
+        &scene,
+        gp_present::view::SUB,
+    );
+    let fields = |i: usize, n: &str| gp_interp::state::body_field(spec, world, i, n);
+    let none = |_: &str, _: &str, _: i64| false;
+    let painter = Painter::new();
+    let under = |at| painter.under(&art, &present, &f, at, &none, &fields);
+    let mut kinds = std::collections::BTreeSet::new();
+    for (i, put) in painter
+        .puts(&art, &present, &f, &none, &fields)
+        .iter()
+        .enumerate()
+    {
+        let (Some(put), Some(b)) = (put, f.scene.bodies[i]) else {
+            continue;
+        };
+        let Where::At(foot) = put.to else {
+            panic!("body {i} is not drawn");
+        };
+        assert_eq!(under([foot.x, foot.y]), Under::At([b.x + 8, b.y + 16]));
+        kinds.insert(put.at.lane);
+    }
+    assert_eq!(kinds.len(), 2, "both kinds are drawn");
+    // On no body: 200 across and 100 down is 192 along and 80 down lane 1.
+    assert_eq!(under([200 * 16, 100 * 16]), Under::At([200, 96]));
+}

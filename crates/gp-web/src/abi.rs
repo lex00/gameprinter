@@ -242,7 +242,8 @@ pub extern "C" fn gp_step_input(
 }
 
 /// The game's place under a spot of the picture shown (`Preview::place`),
-/// `x,y` in the output buffer, empty for a model that reads no pointer.
+/// `x,y` in the output buffer, empty for a model that reads no pointer and
+/// for a spot that is no place of the game.
 #[unsafe(no_mangle)]
 pub extern "C" fn gp_place(x: u32, y: u32) -> i32 {
     result(with_preview(|p| {

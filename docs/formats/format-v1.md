@@ -112,7 +112,7 @@ where `deep` is how many lanes behind the front one the lane is. It is rounded t
 
 Lanes come first in the painted order, then the distance. `nearer = "less"` puts the smaller distance in front, and `nearer = "board"` keeps the order the game paints its bodies in within a lane.
 
-`gp_present::place::Placing::back` turns a point of the screen and a height back into a place: the nearest lane, and the distance along it.
+`gp_present::place::Placing::back` turns a point of the screen and a height back into a place: the nearest lane, and the distance along it. A mouse or a finger in a game that reads one goes that way ([controls](../controls.md#the-pointer)), under a camera too.
 
 ### A perspective view
 

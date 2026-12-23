@@ -8,7 +8,9 @@
 //! A flat view sorts and moves nothing. A [`Placing`] view also says where
 //! each thing is drawn (GitHub issue 310): [`Placing::point`] is the point
 //! of the screen a place's foot stands on, and [`Placing::back`] is the
-//! place on the ground under a point of the screen.
+//! place on the ground under a point of the screen. [`Placing::meet`] does
+//! it for one lane, with either number of the place left to find: what a
+//! press is read by ([`crate::art::ground`], GitHub issue 330).
 
 /// A place in the game's terms on one frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -334,6 +336,12 @@ pub fn round(n: i64, d: i64) -> i64 {
     (2 * n + d).div_euclid(2 * d)
 }
 
+/// [`round`] for a divisor of either sign.
+fn nearest(n: i128, d: i128) -> i128 {
+    let (n, d) = if d < 0 { (-n, -d) } else { (n, d) };
+    (2 * n + d).div_euclid(2 * d)
+}
+
 /// The transform `t`, which is about the middle of a draw's box, made about
 /// another point of it: `arm` is that point from the middle, in [`SUB`]
 /// parts of a game pixel, and it stays where the box has it but for `t`'s
@@ -481,6 +489,155 @@ impl Placing {
                     distance: if p.less { p.eye + depth } else { p.eye - depth },
                     height,
                 })
+            }
+        }
+    }
+
+    /// The place on `lane` nearest the point `[x, y]` of the screen (in
+    /// [`SUB`] parts of a game pixel), of those with the `distance` and the
+    /// `height` given: one left out is worked out, and with both left out a
+    /// lane is a wall the point is on. With it, how far off the point the
+    /// place is, squared, in those parts. An oblique view's point is a
+    /// whole game pixel, as the places it draws are. None when the lane has
+    /// no such place, or it isn't in front of a camera.
+    #[must_use]
+    pub fn meet(
+        &self,
+        [x, y]: [i64; 2],
+        lane: i64,
+        distance: Option<i64>,
+        height: Option<i64>,
+    ) -> Option<(i128, At)> {
+        let whole = |v: i128| i64::try_from(v).ok().filter(|v| v.abs() <= 1 << 31);
+        match self {
+            Placing::Oblique(o) => {
+                let from = o.exact(
+                    o.deep(lane).ok()?,
+                    distance.unwrap_or(0),
+                    height.unwrap_or(0),
+                );
+                let px = [x, y].map(|v| held(v).div_euclid(SUB) * ONE);
+                let [px, py] = [0, 1].map(|k| i128::from(px[k] - from[k]));
+                let [along, up] = [o.along, o.up].map(|v| v.map(i128::from));
+                // On the line of the one left out: its number, and how far
+                // off the point is.
+                let on = |[vx, vy]: [i128; 2]| {
+                    let long = vx * vx + vy * vy;
+                    (long > 0).then(|| {
+                        let n = nearest(px * vx + py * vy, long);
+                        (n, (px * vy - py * vx).pow(2) / long)
+                    })
+                };
+                let (d, h, off) = match (distance, height) {
+                    (Some(d), Some(h)) => (d, h, px * px + py * py),
+                    (None, Some(h)) => {
+                        let (d, off) = on(along)?;
+                        (whole(d)?, h, off)
+                    }
+                    (Some(d), None) => {
+                        let (h, off) = on(up)?;
+                        (d, whole(h)?, off)
+                    }
+                    (None, None) => {
+                        let turn = along[0] * up[1] - along[1] * up[0];
+                        if turn == 0 {
+                            return None;
+                        }
+                        let d = nearest(px * up[1] - py * up[0], turn);
+                        let h = nearest(along[0] * py - along[1] * px, turn);
+                        (whole(d)?, whole(h)?, 0)
+                    }
+                };
+                let part = i128::from(ONE / SUB);
+                Some((
+                    off / (part * part),
+                    At {
+                        lane,
+                        distance: d,
+                        height: h,
+                    },
+                ))
+            }
+            Placing::Perspective(p) => {
+                let across = p.across(lane).ok()?;
+                let focal = i128::from(SUB * p.focal);
+                let right = i128::from(held(x) - p.vanish[0] * SUB);
+                let down = i128::from(held(y) - p.vanish[1] * SUB);
+                // A length over the screen's: how far off it is seen so.
+                let seen = |long: i128, on: i128| {
+                    (on != 0 && (long > 0) == (on > 0) && long != 0)
+                        .then(|| nearest(long * focal, on).max(1))
+                };
+                let depth = whole(match (distance, height) {
+                    (Some(d), _) => i128::from(p.depth(d)),
+                    (None, Some(h)) => seen(i128::from(near_held(p.height - held(h))), down)?,
+                    (None, None) => seen(i128::from(across), right)?,
+                })?;
+                p.scale(depth)?;
+                let at = At {
+                    lane,
+                    distance: distance.unwrap_or(if p.less {
+                        p.eye + depth
+                    } else {
+                        p.eye - depth
+                    }),
+                    height: match height {
+                        Some(h) => h,
+                        None => {
+                            whole(i128::from(p.height) - nearest(down * i128::from(depth), focal))?
+                        }
+                    },
+                };
+                let to = self.point(at).ok()??;
+                let gap = |a: i64, b: i64| i128::from(held(a) - b).pow(2);
+                let off = match (distance, height) {
+                    (None, None) => 0,
+                    (Some(_), Some(_)) => gap(x, to.x) + gap(y, to.y),
+                    _ => gap(x, to.x),
+                };
+                Some((off, at))
+            }
+        }
+    }
+
+    /// Whether the point `[x, y]` of the screen (in [`SUB`] parts of a game
+    /// pixel) is on the lanes at `height`. A lane goes half way to the one
+    /// beside it, and an outer one as far on its open side; one lane alone
+    /// has no width, and the whole of that height is its. A camera has none
+    /// at or past the horizon.
+    #[must_use]
+    pub fn on_lanes(&self, [x, y]: [i64; 2], height: i64) -> bool {
+        match self {
+            Placing::Oblique(o) => {
+                let from = o.exact(0, 0, height);
+                let px = [x, y].map(|v| held(v).div_euclid(SUB) * ONE);
+                let [px, py] = [0, 1].map(|k| i128::from(px[k] - from[k]));
+                let [ax, ay] = o.along.map(i128::from);
+                let [cx, cy] = o.across.map(i128::from);
+                let (mut deep, mut one) = (px * ay - py * ax, cx * ay - cy * ax);
+                if one < 0 {
+                    (deep, one) = (-deep, -one);
+                }
+                let n = o.lanes.len() as i128;
+                n > 0 && (n == 1 || one == 0 || (-one..(2 * n - 1) * one).contains(&(2 * deep)))
+            }
+            Placing::Perspective(p) => {
+                let up = i128::from(near_held(p.height - held(height)));
+                let right = i128::from(held(x) - p.vanish[0] * SUB);
+                let down = i128::from(held(y) - p.vanish[1] * SUB);
+                if up == 0 || down == 0 || (up > 0) != (down > 0) || p.tracks.is_empty() {
+                    return false;
+                }
+                let mut t: Vec<i128> = p.tracks.iter().map(|t| i128::from(t[1])).collect();
+                t.sort_unstable();
+                t.dedup();
+                let [first, .., last] = t[..] else {
+                    return true;
+                };
+                // Twice the outer edges, times how far down the point is.
+                let edges = [3 * first - t[1], 3 * last - t[t.len() - 2]];
+                let at = 2 * right * up.abs();
+                (edges[0] * down.abs()..edges[1] * down.abs()).contains(&at)
             }
         }
     }
@@ -673,6 +830,74 @@ mod tests {
             ..Oblique::default()
         });
         assert_eq!(still.back([0, 0], 0), None);
+    }
+
+    /// GitHub issue 330: a lane meets the point of each of its places at
+    /// that place, whichever of its two numbers is left to find, in both
+    /// kinds of view.
+    #[test]
+    fn a_lane_meets_a_point_at_its_place() {
+        let c = hall();
+        let step = |v: &Placing, at: At| match v {
+            Placing::Oblique(_) => 1,
+            Placing::Perspective(p) => {
+                let z = p.depth(at.distance);
+                let near = p.across(at.lane).unwrap().abs().min(p.height - at.height);
+                z * z / (2 * SUB * p.focal * near) + 1
+            }
+        };
+        for v in [tilt(), Placing::Perspective(c)] {
+            for lane in v.lanes() {
+                for distance in (-60..300).step_by(7) {
+                    for height in [0, 9, 31] {
+                        let at = At {
+                            lane,
+                            distance,
+                            height,
+                        };
+                        let p = v.point(at).unwrap().unwrap();
+                        let near = step(&v, at);
+                        for (d, h) in [
+                            (Some(distance), Some(height)),
+                            (None, Some(height)),
+                            (Some(distance), None),
+                            (None, None),
+                        ] {
+                            let (off, b) = v.meet([p.x, p.y], lane, d, h).unwrap();
+                            assert!(off <= 256, "{at:?} {b:?}: {off}");
+                            assert_eq!(b.lane, lane);
+                            assert!((b.distance - distance).abs() <= near, "{at:?} {b:?}");
+                            assert!((b.height - height).abs() <= near, "{at:?} {b:?}");
+                        }
+                    }
+                }
+            }
+        }
+        // A wall straight ahead of the camera is seen edge on.
+        let mut c = hall();
+        c.tracks.push([2, 0]);
+        let v = Placing::Perspective(c);
+        assert_eq!(v.meet([128 * SUB, 100 * SUB], 2, None, None), None);
+        assert!(v.meet([128 * SUB, 100 * SUB], 2, None, Some(0)).is_some());
+        // The sky meets no ground, and a lane the view has not got nothing.
+        assert_eq!(v.meet([128 * SUB, 40 * SUB], 0, None, Some(0)), None);
+        assert_eq!(v.meet([128 * SUB, 100 * SUB], 9, None, Some(0)), None);
+    }
+
+    /// The lanes end half a lane past the outer ones.
+    #[test]
+    fn a_point_past_the_outer_lanes_is_on_none() {
+        // The front lane is at 200 and each is 40 and a half further up.
+        let v = tilt();
+        let on = |y: i64| v.on_lanes([90 * SUB, y * SUB], 0);
+        assert!(on(200) && on(219) && !on(221));
+        assert!(on(119) && on(100) && !on(98));
+        // The camera's tracks are at -80 and 40 across, so the ground is
+        // from -140 to 100: at row 140 a step across is a pixel.
+        let v = Placing::Perspective(hall());
+        let on = |x: i64, y: i64| v.on_lanes([(128 + x) * SUB, y * SUB], 0);
+        assert!(!on(-141, 140) && on(-139, 140) && on(99, 140) && !on(101, 140));
+        assert!(!on(0, 80) && !on(0, 20));
     }
 
     fn hall() -> Perspective {
