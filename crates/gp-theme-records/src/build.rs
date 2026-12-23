@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::actor::{self, Actor, Figure};
 use crate::behaviour::{self, Behaviour};
+use crate::panel_lines::PANELS;
 use crate::room::{self, Room};
 use crate::theme_lines;
 
@@ -125,6 +126,9 @@ pub struct Plan {
     /// (GitHub issue 338), placed by the entry `far_layers`.
     #[serde(default, rename = "far_layer", skip_serializing_if = "Vec::is_empty")]
     pub far_layers: Vec<crate::theme_lines::FarLayer>,
+    /// The theme's panels (GitHub issue 339), placed by the entry `panels`.
+    #[serde(default, rename = "panel", skip_serializing_if = "Vec::is_empty")]
+    pub panels: Vec<crate::panel_lines::Panel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made: Option<crate::theme_lines::Made>,
 }
@@ -371,6 +375,7 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
             theme_lines::SCENES,
             theme_lines::EMITTERS,
             theme_lines::FAR_LAYERS,
+            PANELS,
         ]
         .contains(&e)
         {
@@ -396,6 +401,11 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
                 }
                 theme_lines::FAR_LAYERS if s == Stream::Art && !p.far_layers.is_empty() => {
                     let (l, bad) = theme_lines::far_layer_lines(&p.far_layers, r.data, r.view);
+                    problems.extend(bad);
+                    Some(l)
+                }
+                PANELS if s == Stream::Art && !p.panels.is_empty() => {
+                    let (l, bad) = crate::panel_lines::panel_lines(&p.panels);
                     problems.extend(bad);
                     Some(l)
                 }
@@ -529,6 +539,11 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
             theme_lines::FAR_LAYERS,
             s == Stream::Art && !r.plan.far_layers.is_empty(),
             "[[build.far_layer]]",
+        ),
+        (
+            PANELS,
+            s == Stream::Art && !r.plan.panels.is_empty(),
+            "[[build.panel]]",
         ),
     ];
     for (entry, set, what) in own {

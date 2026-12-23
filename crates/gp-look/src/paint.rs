@@ -19,6 +19,7 @@
 //! is turned ([`slant`]; GitHub issue 341). A letter of a theme's
 //! font is put down one pixel to one, as the page puts it (GitHub issue
 //! 335); [`Art::canvas`] is the scale painted at when it isn't the look's.
+//! A panel's part is smoothed as the page smooths it (GitHub issue 339).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -149,6 +150,50 @@ fn lay(img: &mut Rgba, x: i64, y: i64, c: [f64; 4], part: f64) {
     img.set(x, y, [mix(0), mix(1), mix(2), 255]);
 }
 
+/// Where a part of a picture is taken from one way, in the picture's own
+/// pixels: `at` and `len` of its `own`, drawn `to` pixels long. One drawn
+/// larger than it is starts and ends at the middle of its edge pixels where
+/// the picture goes on past them, so nothing beside it is smoothed into it.
+fn taken([at, len]: [f64; 2], own: f64, to: f64) -> [f64; 2] {
+    if to <= len {
+        return [at, len];
+    }
+    let a = if at > 0.0 { 0.5 } else { 0.0 };
+    let b = if at + len < own { 0.5 } else { 0.0 };
+    [at + a, (len - a - b).max(1.0 / 1024.0)]
+}
+
+/// A part of a picture (`Src::Part`, a panel's) painted on the whole pixels
+/// of its box, smoothed as the page's `paintPart` smooths it. `part` is the
+/// draw's part and `whole` the picture's size, in one unit.
+fn part(
+    img: &mut Rgba,
+    origin: [i64; 2],
+    scale: i64,
+    d: &ArtDraw,
+    p: &Rgba,
+    (part, whole): ([i64; 4], [i64; 2]),
+) {
+    let px = |v: i64| (v * scale).div_euclid(ART_SUB);
+    let (at, size) = ([px(d.x), px(d.y)], [px(d.w), px(d.h)]);
+    let [across, down] = [0, 1].map(|k| {
+        let own = f64::from([p.width, p.height][k]);
+        let from = [part[k], part[k + 2]].map(|v| v as f64 * own / whole[k] as f64);
+        taken(from, own, size[k] as f64)
+    });
+    let (iw, ih) = (i64::from(img.width), i64::from(img.height));
+    let [x0, y0] = [0, 1].map(|k| origin[k] + at[k]);
+    for y in y0.max(0)..(y0 + size[1]).min(ih) {
+        for x in x0.max(0)..(x0 + size[0]).min(iw) {
+            let from = |v: i64, start: i64, [s, len]: [f64; 2], n: i64| {
+                s + ((v - start) as f64 + 0.5) * len / n as f64
+            };
+            let at = [from(x, x0, across, size[0]), from(y, y0, down, size[1])];
+            lay(img, x, y, smooth(p, at), f64::from(d.alpha) / 255.0);
+        }
+    }
+}
+
 /// The colour `at` of `n` steps from `top` to `bottom`.
 fn between(top: [u8; 3], bottom: [u8; 3], at: i64, n: i64) -> [u8; 3] {
     let n = n.max(1);
@@ -207,6 +252,17 @@ pub fn draws(
                     color,
                     alpha,
                 );
+            }
+            continue;
+        }
+        if let Src::Part {
+            art: file,
+            part: from,
+            whole,
+        } = d.src
+        {
+            if let Some(p) = pics.file(art, file) {
+                part(img, origin, scale, d, p, (from, whole));
             }
             continue;
         }

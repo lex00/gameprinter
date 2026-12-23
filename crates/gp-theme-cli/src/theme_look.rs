@@ -32,6 +32,7 @@ pub mod ship;
 
 mod cells;
 mod fonts;
+mod panels;
 mod scene;
 mod sound;
 pub mod starts;
@@ -1686,13 +1687,25 @@ fn report_with(
         added_checks(rules, text, &art_rel, game, built.as_ref().ok(), &mut r);
         // Its fonts, and the game's words written in them.
         let present = built.as_ref().ok().map(Built::present);
-        for f in fonts::found(&folder.theme, rules, present) {
+        let fonts = fonts::found(&folder.theme, rules, present);
+        for f in fonts
+            .into_iter()
+            .chain(panels::found(rules, &images, present))
+        {
             let level = if f.problem {
                 Level::Problem
             } else {
                 Level::Warning
             };
-            let line = line_of(text, &f.word);
+            let starts = |l: &str| {
+                l.strip_prefix(gp_present::art::ADDED)
+                    .is_some_and(|l| l.trim_start().starts_with(&f.word))
+            };
+            let line = if f.word.contains(' ') {
+                text.lines().position(starts).map(|i| i + 1)
+            } else {
+                line_of(text, &f.word)
+            };
             r.add(Group::Files, level, Some(&art_rel), line, f.text);
         }
     }
@@ -2124,8 +2137,10 @@ fn added_checks(
             "font_licence" => "`#+ font_licence` comes after its font's `#+ font` line and takes the font's name and the licence in words (`gp theme look fonts THEME` lists each)".to_owned(),
             "type" => "`#+ type` comes after its font's `#+ font` line and takes what is written (`hud`, `hud:N`, `screen`, `text` or `text:NAME`), the font's name, its size in game pixels (to a sixteenth, up to 512), its color as RRGGBB, then nothing or one of `left`, `center`, `right`".to_owned(),
             "far_layer" => "`#+ far_layer` takes the game's screen (`-` for every one), a name, the art, its size W H and its place X Y in game pixels, its rates ALONG ACROSS (0 to 4096, 1024 moves with the level), `none`, `along`, `across` or `both` (a side that repeats is 8 pixels or more), then `behind`, `over`, `front` or `lane LANE DISTANCE`".to_owned(),
+            "panel" => "`#+ panel` takes a new panel's name (letters, digits, - and _), its picture, the whole picture's size W H in game pixels, how wide its edges are, LEFT RIGHT TOP BOTTOM, with a middle left between them, then nothing or one of `stretch` and `repeat` (a middle that repeats is 4 pixels at least each way)".to_owned(),
+            "panel_on" => "`#+ panel_on` comes after its panel's `#+ panel` line and takes the words it is under (`hud`, `hud:N`, `screen`, `text` or `text:NAME`), the panel's name, then any of pad=LEFT,RIGHT,TOP,BOTTOM (-1024 to 1024) and least=W (1 to 1024), in game pixels".to_owned(),
             "" => "it says nothing after `#+`".to_owned(),
-            w => format!("no page knows `#+ {w}`; the lines are `#+ draw_scale`, `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under`, the sprite lines (`#+ sprite`, `sprite_depth`, `sprite_anchor`, `sprite_input`, `sprite_frame`, `sprite_slot`) and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_place`, `room_mask`), `#+ recolor`, `#+ far_layer`, and a font's (`#+ font`, `font_licence`, `type`)"),
+            w => format!("no page knows `#+ {w}`; the lines are `#+ draw_scale`, `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under`, the sprite lines (`#+ sprite`, `sprite_depth`, `sprite_anchor`, `sprite_input`, `sprite_frame`, `sprite_slot`) and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_place`, `room_mask`), `#+ recolor`, `#+ far_layer`, a font's (`#+ font`, `font_licence`, `type`) and a panel's (`#+ panel`, `panel_on`)"),
         };
         r.add(
             Group::Files,

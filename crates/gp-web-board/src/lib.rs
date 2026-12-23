@@ -150,6 +150,8 @@ fn art_json(t: &gp_look::board::Themed) -> String {
             Src::Backdrop => "[\"backdrop\"]".to_owned(),
             // The board's words are its cells: none is in a font.
             Src::Letter { .. } => continue,
+            // A panel is drawn under words in a font alone.
+            Src::Part { .. } => continue,
         };
         let cut: Vec<String> = d.cut.iter().map(|c| ints(c)).collect();
         let clip = d.clip.map_or("null".to_owned(), |c| ints(&c));

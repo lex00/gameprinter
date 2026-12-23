@@ -92,6 +92,21 @@ impl Font {
         }
     }
 
+    /// How far a line's letters may reach over its baseline and under it at
+    /// `size`, as the font says, in 64ths of a canvas pixel: the same for
+    /// every line, whatever its letters.
+    #[must_use]
+    pub fn tall(&self, size: u32) -> [i64; 2] {
+        let part = |v: f32| (v * PEN as f32).round() as i64;
+        let em = px(size);
+        // A font that doesn't say takes an em, a fifth of it under.
+        self.0
+            .horizontal_line_metrics(em)
+            .map_or([part(em * 0.8), part(em * 0.2)], |m| {
+                [part(m.ascent), part(-m.descent)]
+            })
+    }
+
     /// A line of words set at `size`: how wide it is, in 64ths of a canvas
     /// pixel, and a pen's way to each letter with something to draw. The
     /// letters stand on whole pixels when the line's start does, `from`

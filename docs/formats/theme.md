@@ -379,6 +379,7 @@ A `pic` line's offset `DX DY` is not turned with a body the game draws flipped l
 | `#+ emitter NAME COUNT LIFE LIFE SPEED SPEED ANGLE ANGLE PULL FADE SEED W H color=RRGGBB\|art=FILE` | What a burst of particles looks like that the model's `present.effects` starts by this name ("Bursts", below; GitHub issue 337) | No burst of that name is drawn |
 | `#+ far_layer SCREEN NAME ART W H X Y ALONG ACROSS none\|along\|across\|both STAND` | A picture that slides with the level's camera at a rate of its own ([Far layers](#far-layers)); screen `-` is every screen | Not drawn |
 | `#+ font NAME FILE`, `#+ font_licence NAME WORDS...`, `#+ type WHAT NAME SIZE RRGGBB [left\|center\|right]` | A font file of the theme's, its licence, and what of the game's words is written in it, how large, in what colour and how lined up ([Fonts](#fonts)) | The game's words drawn in its own letters; a `present.text` not drawn |
+| `#+ panel NAME ART W H LEFT RIGHT TOP BOTTOM [stretch\|repeat]`, `#+ panel_on WHAT NAME [pad=LEFT,RIGHT,TOP,BOTTOM] [least=W]` | A box of any size from one small picture, its corners kept, and the words it is drawn under, as large as they need ([Panels](#panels)) | The words drawn on nothing |
 | `#+ under ENTITY DX DY PIECE:FRAMES...` | A stage piece drawn under every body of that entity, whatever its pose: a board's body whose picture is named `sprite-ENTITY-CODE` (`gp_present::art::of_entity`). The piece's middle is `DX` screen pixels right of the middle of the body's picture box, and its top `DY` screen pixels below the box's bottom row (either may be negative); it keeps its own size (`stage_piece`'s `W H`, in stage pixels at the `stage` line's scale) and is not turned when the body is. Its picture is chosen as a `room_react`'s is: each `PIECE` in turn, held `FRAMES` game frames (1 or more), over and over, on the game's own frame number, so a clip replays the same. One draw for each body, after the room and its `room_react` pieces and before the board's picture and the bodies (`gp_present::art::Art::under_draws`); on a screen the theme leaves the board's, after the board's picture, so under the bodies the theme draws. Needs the `stage` line before it. `gp theme look check` names a piece no `stage_piece` line gives and an entity the game draws no body of | Nothing under the bodies |
 | `#+ on SCREEN... under ENTITY DX DY PIECE:FRAMES...` | An `under` line that holds only on those screens; a plain `under` line holds on every screen, and each line that holds draws its piece | |
 | `#+ show_through LOWER... under UPPER...` | A board game's pictures, by name (`sprite-ENTITY-CODE`, or `@BANK`): where the board draws a sprite of an `UPPER` picture in a later sprite entry than one of a `LOWER` picture (so over it), both drawn by the theme, and the upper sprite's colour number is 0 (see-through) where the lower one draws, the theme's `LOWER` picture is drawn again right after the `UPPER` one, cut to those screen pixels: what the board shows through the upper sprite, the theme shows too. A mask pixel (colour 8) of the upper sprite hides the lower one, as on the board | |
@@ -387,7 +388,7 @@ A `pic` line's offset `DX DY` is not turned with a body the game draws flipped l
 | `#+ room_cells CLASS TEST...` | A class of the screen's cells: those for which every test holds | |
 | `#+ room_fill CLASS PIECE` | The piece repeated over the class's cells at its own size, cut to them | |
 | `#+ room_run CLASS LEFT MID RIGHT` | On each group of the class's cells, the two end pieces at its ends and the middle one repeated between, as tall as the group | |
-| `#+ room_box CLASS PIECE` | The piece over each group of the class's cells | |
+| `#+ room_box CLASS PIECE` | The piece over each group of the class's cells. It and `room_run` are laid out by a panel's rule ([Panels](#panels)): a run is one with a left and a right edge and a middle repeated, each a piece of its own, and a box is one with no edges | |
 | `#+ room_at CLASS PIECE DX DY` | The piece at its own size at each of the class's cells, moved `DX DY` screen pixels | |
 | `#+ room_mask CLASS PIECE TEST... [edge=art]` | The piece on the class's cells, only on each cell's own pixels whose colour passes every test (as `room_cells` takes them); a piece larger than a cell repeats from the screen's top left as a fill's does. The cut is at the game's pixels, so at a large scale its edge steps a game pixel at a time. With `edge=art` the piece is laid on those pixels and on every pixel of the screen one game pixel round them, and its picture's own clear pixels cut it there, as finely as the art is drawn: for a picture clear outside its shape (an opaque one would cover a game pixel more than the original draws) | |
 | `#+ room_react CLASS DX DY PIECE:FRAMES...` | A piece placed as `room_at` places it (mirrored with its cell), its picture chosen on each frame: each `PIECE` in turn, held `FRAMES` game frames (1 or more), over and over, on the game's own frame number, so a clip replays the same. It is not in the room's stage, which is painted once: the frame draws it after the room and before the board's picture (`gp_present::art::Art::live_draws`), and again in each `room_front` box, cut to the box. `pick=` is refused | |
@@ -542,6 +543,23 @@ Words from the screen's corner are drawn over everything, the HUD's sprites too.
 The letters are drawn in Rust (`gp_present::font`, the crate fontdue), one picture for each letter at each size, made for the scale the page draws at. So a letter is put down one pixel to one, and both painters put down the same picture ([The two painters](format-v1.md#the-two-painters)). Letters are set by the font's `kern` table; pairs only a GPOS table gives aren't kerned, and there are no ligatures.
 
 An arcade game's words are its board's cells, and its page draws none of these lines.
+
+### Panels
+
+GitHub issue 339. A panel is a box of any size drawn from one small picture: a speech bubble, a sign, a score plate. Its corners keep their size, and its edges and its middle are stretched or repeated between them:
+
+```
+#+ panel plate art/plate.png 24 24 8 8 8 8
+#+ panel_on text plate pad=8,8,4,2
+#+ panel_on hud:0 plate least=80
+```
+
+- `#+ panel NAME ART W H LEFT RIGHT TOP BOTTOM [stretch|repeat]` names the picture, the size the whole of it has in game pixels, and how wide each of its edges is. A middle is left between them: 1 pixel at least each way, or 4 for one that repeats. `repeat` keeps the edges and the middle at their own size, laid again and again from the left and the top, the last cut where the far edge begins. `stretch`, when neither is said, draws each once.
+- `#+ panel_on WHAT NAME` draws the panel under words written in a font of the theme's ([Fonts](#fonts)), as large as they are. WHAT names the words as a `#+ type` line does, and the line that names the thing wins over the one for all of its kind. The box is as wide as the line of words and as tall as the font says its letters may be, whatever the letters, and `pad` more on each side: its edges' widths when not said, so the words lie on its middle, and below 0 it stops short of them. `least` is the least width, for a plate that shouldn't change with its number: what is over goes where the words would grow. A panel is never smaller than its corners. Words that say nothing have none.
+
+A longer line makes the panel wider and leaves its corners and its height. It is drawn right under its words, so over what they are over. Under a view that places, it has the place and the scale of its words, its corners too.
+
+`gp_present::art::panel` lays it out, and each part is a draw of the frame's list on whole canvas pixels: nine for one that stretches. `gp theme build` makes the lines from a `[[build.panel]]` record ([theme-build.md](theme-build.md)). `gp theme look check` names a panel under nothing, words the game hasn't got or no font writes, and a picture that isn't a whole number of times its `W H`.
 
 ### Sprites
 

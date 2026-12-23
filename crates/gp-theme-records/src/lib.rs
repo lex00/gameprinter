@@ -33,6 +33,8 @@
 //!   poses, and what could not be (GitHub issue 305).
 //! - [`data`]: a game's data layer, the board's names for its bodies and
 //!   rooms, which no version 2 actor or room holds (GitHub issue 296).
+//! - [`panel_lines`]: a box of any size from one small picture, and the
+//!   words it is drawn under (GitHub issue 339).
 //! - [`sound`]: a sound's record, of the picture record's shape (GitHub
 //!   issue 179); the format alone.
 //! - [`verdict`]: the one verdict type, every approval-like fact of a
@@ -45,6 +47,7 @@ pub mod build;
 pub mod data;
 pub mod element;
 pub mod line_layer;
+pub mod panel_lines;
 pub mod picture;
 pub mod place;
 pub mod pose;

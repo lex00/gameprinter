@@ -114,6 +114,28 @@ export function paintLetter(ctx, img, d, k) {
   ctx.drawImage(img, Math.floor((d[1] * k) / 16), Math.floor((d[2] * k) / 16));
 }
 
+// Paints a part of a picture (`["part", file, [x, y, w, h], [W, H]]`, a
+// panel's; gp_present::art::panel) in the draw's box, which is on whole
+// canvas pixels. The part and the whole picture's size are in one unit, so
+// `img` may be the picture at any size. One way it is drawn larger than it
+// is, it starts and ends at the middle of its edge pixels where the picture
+// goes on past them: a canvas may smooth in what lies beside the box it is
+// given. The tools' painter (gp_look::paint, `part`) takes the same.
+export function paintPart(ctx, img, d, k) {
+  const [src, ...rest] = d;
+  const [x, y, w, h] = rest.slice(0, 4).map((v) => Math.floor((v * k) / 16));
+  if (w < 1 || h < 1) return;
+  const taken = (i, own, to) => {
+    const [at, len] = [src[2][i], src[2][i + 2]].map((v) => (v * own) / src[3][i]);
+    if (to <= len) return [at, len];
+    const [a, b] = [at > 0 ? 0.5 : 0, at + len < own ? 0.5 : 0];
+    return [at + a, Math.max(len - a - b, 1 / 1024)];
+  };
+  const [[sx, sw], [sy, sh]] = [taken(0, img.width, w), taken(1, img.height, h)];
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+}
+
 export function paintPicture(ctx, img, d, k, sized = (i) => i) {
   const [, x, y, w, h, fx, fy, , cut, clip, tf, lines, slants] = d;
   const u = k / 16;

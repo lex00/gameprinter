@@ -32,7 +32,8 @@
 //!   each as tall as the box and as wide as its art's shape gives; `-` for
 //!   none. A counter, a bar, a shelf.
 //! - `#+ room_box CLASS PIECE`: the piece over each group's box. A door, a
-//!   tap, a sign.
+//!   tap, a sign. It and `room_run` are laid by a panel's rule
+//!   ([`super::panel::cuts`]).
 //! - `#+ room_at CLASS PIECE DX DY`: the piece at its own size at each of
 //!   the class's cells, its top left `DX DY` screen pixels from the cell's
 //!   (either may be negative). A class of one tile that each door or cask
@@ -119,6 +120,7 @@
 //! The pieces are drawn in the order of their lines, the last on top, over
 //! the stage's backdrop.
 
+use super::panel::{cuts, fit};
 use super::stage::{Stage, StageDraw, StageRules, Test};
 
 /// A screen's cells as the runtime gives them: `cols` by `rows`, each
@@ -1258,10 +1260,13 @@ pub fn build_seeded(st: &StageRules, r: &RoomRules, cells: &Cells, seed: u64) ->
             }
             Lay::Box(p) => {
                 let Some((p, _)) = piece(p) else { continue };
+                // A panel with no edges: its middle over the whole box.
                 for b in groups(grid, cols, rows) {
                     let [x0, y0, x1, y1] = px(b);
-                    out.draws
-                        .push(StageDraw::piece(p, x0, y0, x1 - x0, y1 - y0));
+                    for c in cuts([x0, y0, x1 - x0, y1 - y0], [0; 4], [None; 2]) {
+                        let ([x, y], [w, h]) = (c.at, c.size);
+                        out.draws.push(StageDraw::piece(p, x, y, w, h));
+                    }
                 }
             }
             Lay::At(p, d) => {
@@ -1301,35 +1306,19 @@ pub fn build_seeded(st: &StageRules, r: &RoomRules, cells: &Cells, seed: u64) ->
                     let wide = |p: Option<(u32, [i64; 2])>| {
                         p.map_or(0, |(_, [pw, ph])| ((pw * h + ph / 2) / ph).max(1))
                     };
-                    let (mut lw, mut rw) = (wide(l), wide(rr));
+                    // A panel with a left and a right edge and a middle
+                    // repeated, each a piece of its own.
                     let width = x1 - x0;
-                    if lw + rw > width {
-                        // Ends that don't fit share the box by their widths.
-                        let all = lw + rw;
-                        lw = lw * width / all;
-                        rw = width - lw;
-                    }
-                    if let Some((p, _)) = m {
-                        let (a, z) = (x0 + lw, x1 - rw);
-                        let mw = wide(m);
-                        let clip = [a, y0, z - a, h];
-                        let mut x = a;
-                        while x < z {
-                            let mut d = StageDraw::piece(p, x, y0, mw, h);
-                            d.clip = Some(clip);
-                            out.draws.push(d);
-                            x += mw;
-                        }
-                    }
-                    if let Some((p, _)) = l
-                        && lw > 0
-                    {
-                        out.draws.push(StageDraw::piece(p, x0, y0, lw, h));
-                    }
-                    if let Some((p, _)) = rr
-                        && rw > 0
-                    {
-                        out.draws.push(StageDraw::piece(p, x1 - rw, y0, rw, h));
+                    let [lw, rw] = fit([wide(l), wide(rr)], width);
+                    let middle = [x0 + lw, y0, width - lw - rw, h];
+                    let tile = m.map(|_| wide(m));
+                    for c in cuts([x0, y0, width, h], [lw, rw, 0, 0], [tile, None]) {
+                        let Some((p, _)) = [l, m, rr][c.part[0]] else {
+                            continue;
+                        };
+                        let mut d = StageDraw::piece(p, c.at[0], y0, c.size[0], h);
+                        d.clip = (c.part[0] == 1).then_some(middle);
+                        out.draws.push(d);
                     }
                 }
             }

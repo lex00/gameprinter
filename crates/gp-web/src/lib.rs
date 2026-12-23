@@ -858,6 +858,9 @@ impl Preview {
                         size,
                         color,
                     } => serde_json::json!(["letter", font, ch as u32, size, color]),
+                    Src::Part { art, part, whole } => {
+                        serde_json::json!(["part", art, part, whole])
+                    }
                 };
                 let mut v = serde_json::json!([
                     src, d.x, d.y, d.w, d.h, d.flip_x, d.flip_y, d.alpha, d.cut, d.clip

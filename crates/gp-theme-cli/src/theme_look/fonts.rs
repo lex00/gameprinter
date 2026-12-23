@@ -18,10 +18,11 @@ use serde_json::json;
 use super::{ART_FILE_DEFAULT, Folder};
 use crate::Outcome;
 
-/// What is wrong with a theme's fonts.
+/// What is wrong with a theme's fonts, or its panels.
 pub(super) struct Found {
     pub problem: bool,
-    /// A word of the line of art.txt it is about.
+    /// A word of the line of art.txt it is about, or the words it starts
+    /// with after `#+`.
     pub word: String,
     pub text: String,
 }
@@ -68,6 +69,20 @@ fn letters(p: &Present, n: usize) -> impl Iterator<Item = char> {
         .chars()
         .collect::<Vec<_>>()
     })
+}
+
+/// Why the game says nothing a line for `what` is about, if it doesn't: it
+/// has no text or no field of that name.
+pub(super) fn absent(what: &What, p: &Present) -> Option<String> {
+    match what {
+        What::Text(n) if !p.texts.iter().any(|x| x.name == *n) => Some(format!(
+            "the game has no text named {n} (`present.text` in its model)"
+        )),
+        What::Field(n) if p.hud.as_ref().is_none_or(|h| h.fields.len() <= *n) => Some(format!(
+            "the game's HUD has no field {n} (from 0, in its model's order)"
+        )),
+        _ => None,
+    }
 }
 
 /// What is wrong with the fonts of the theme in `theme`: a file that isn't
@@ -119,26 +134,13 @@ pub(super) fn found(theme: &Path, rules: &ArtRules, p: Option<&Present>) -> Vec<
         return out;
     };
     for r in &t.types {
-        match &r.what {
-            What::Text(n) if !p.texts.iter().any(|x| x.name == *n) => {
-                say(
-                    true,
-                    &format!("text:{n}"),
-                    format!(
-                        "the game has no text named {n} (`present.text` in its model), so `#+ type text:{n}` writes nothing"
-                    ),
-                );
-            }
-            What::Field(n) if p.hud.as_ref().is_none_or(|h| h.fields.len() <= *n) => {
-                say(
-                    true,
-                    &format!("hud:{n}"),
-                    format!(
-                        "the game's HUD has no field {n} (from 0, in its model's order), so `#+ type hud:{n}` writes nothing"
-                    ),
-                );
-            }
-            _ => {}
+        if let Some(why) = absent(&r.what, p) {
+            let word = r.what.word();
+            say(
+                true,
+                &word,
+                format!("{why}, so `#+ type {word}` writes nothing"),
+            );
         }
     }
     for (n, x) in p.texts.iter().enumerate() {
@@ -172,13 +174,7 @@ pub(super) fn found(theme: &Path, rules: &ArtRules, p: Option<&Present>) -> Vec<
 }
 
 fn what(r: &TypeRule) -> String {
-    let what = match &r.what {
-        What::Fields => "hud".to_owned(),
-        What::Field(n) => format!("hud:{n}"),
-        What::Screens => "screen".to_owned(),
-        What::Texts => "text".to_owned(),
-        What::Text(n) => format!("text:{n}"),
-    };
+    let what = r.what.word();
     let size = r.size as f64 / gp_present::art::ART_SUB as f64;
     let [a, b, c] = r.color;
     format!("{what} at {size} px in {a:02x}{b:02x}{c:02x}")

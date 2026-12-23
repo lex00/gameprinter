@@ -157,6 +157,8 @@
 //!   ([`sprite`]).
 //! - `#+ font`, `#+ font_licence` and `#+ type`: a font file of the theme's
 //!   and what of the model's words is written in it ([`typeface`]).
+//! - `#+ panel` and `#+ panel_on`: a box of any size from one small picture,
+//!   its corners kept, and the words it is drawn under ([`panel`]).
 //!
 //! - `#+ play ENTITY NAME FROM TO ART W H DX DY [over]
 //!   [transform=a,b,c,d,e,f]`: a picture of a pose sequence the game's hook
@@ -186,6 +188,7 @@ pub mod depth;
 pub mod far;
 pub mod faults;
 pub mod ground;
+pub mod panel;
 pub mod plays;
 pub mod room;
 pub mod sprite;
@@ -400,6 +403,8 @@ pub struct ArtRules {
     pub emitters: Vec<crate::particles::Emitter>,
     /// `#+ font` and `#+ type`: the theme's fonts ([`typeface`]).
     pub typeface: typeface::TypeRules,
+    /// `#+ panel` and `#+ panel_on`: the theme's panels ([`panel`]).
+    pub panels: panel::PanelRules,
 }
 
 impl Default for ArtRules {
@@ -442,6 +447,7 @@ impl Default for ArtRules {
             plays: Vec::new(),
             emitters: Vec::new(),
             typeface: typeface::TypeRules::default(),
+            panels: panel::PanelRules::default(),
         }
     }
 }
@@ -749,6 +755,7 @@ impl ArtRules {
             || sprite::line(&mut self.sprites, w, line)?
             || self.depth.line(w)?
             || self.typeface.line(w)?
+            || self.panels.line(w)?
         {
             return Ok(());
         }
@@ -1401,6 +1408,8 @@ impl ArtRules {
         self.plays.iter().for_each(|r| add(&r.art.art));
         // Last again: the emitters' pictures.
         self.emitter_files().for_each(&mut add);
+        // Last again: the panels' pictures.
+        self.panels.files().for_each(&mut add);
         out
     }
 
@@ -1568,6 +1577,8 @@ pub struct Art {
     /// By the presentation's effects: the emitter of the burst it starts,
     /// by its number in the rules, and what each particle is drawn as.
     emitters: Vec<Option<(usize, Src)>>,
+    /// The panels' pictures, by their `#+ panel` lines.
+    panel_files: Vec<u32>,
     /// The fonts a runtime gave ([`Art::set_font`]), by their `#+ font`
     /// lines.
     fonts: Vec<Option<crate::font::Font>>,
@@ -1841,6 +1852,7 @@ impl Art {
         let depth = depth::Depth::new(&rules.depth, p, &pic, &file);
         let plays = plays::resolve(&rules, p, &placed);
         let emitters = bursts::resolve(&rules, p, &file);
+        let panel_files = rules.panels.files().map(&file).collect();
         Ok(Art {
             sprites,
             room_seed: 0,
@@ -1874,6 +1886,7 @@ impl Art {
             depth,
             plays,
             emitters,
+            panel_files,
             fonts: Vec::new(),
             canvas: None,
             rules,
@@ -2517,6 +2530,16 @@ pub enum Src {
         ch: char,
         size: u32,
         color: [u8; 3],
+    },
+    /// A part of the look's art file `art` over the draw's box, a panel's
+    /// ([`panel`]): `part` is its `[x, y, w, h]` and `whole` the picture's
+    /// size, in [`panel::PART`] parts of a game pixel. The box is on whole
+    /// canvas pixels, each side rounded down as a letter's is, and nothing
+    /// of the picture past the part is mixed into it.
+    Part {
+        art: u32,
+        part: [i64; 4],
+        whole: [i64; 2],
     },
 }
 

@@ -23,6 +23,7 @@
 //! never stretched. Words are over everything of the game but the HUD.
 
 use super::depth::Seen;
+use super::panel::{Line, sixteenths};
 use super::{ART_SUB, Art, ArtDraw, ArtFrame, Src};
 use crate::font::{Font, LARGEST, QUARTER};
 use crate::place::{ONE, Point};
@@ -48,6 +49,34 @@ pub enum What {
     Text(String),
 }
 
+impl What {
+    /// What a line's word names: `hud`, `hud:N`, `screen`, `text` or
+    /// `text:NAME`.
+    #[must_use]
+    pub fn read(w: &str) -> Option<What> {
+        Some(match (w, w.split_once(':')) {
+            ("hud", _) => What::Fields,
+            ("screen", _) => What::Screens,
+            ("text", _) => What::Texts,
+            (_, Some(("hud", n))) => What::Field(n.parse().ok()?),
+            (_, Some(("text", n))) if word(n) => What::Text(n.to_owned()),
+            _ => return None,
+        })
+    }
+
+    /// The word [`What::read`] reads.
+    #[must_use]
+    pub fn word(&self) -> String {
+        match self {
+            What::Fields => "hud".to_owned(),
+            What::Field(n) => format!("hud:{n}"),
+            What::Screens => "screen".to_owned(),
+            What::Texts => "text".to_owned(),
+            What::Text(n) => format!("text:{n}"),
+        }
+    }
+}
+
 /// `#+ type`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeRule {
@@ -66,7 +95,7 @@ pub struct TypeRules {
     pub types: Vec<TypeRule>,
 }
 
-fn word(n: &str) -> bool {
+pub(super) fn word(n: &str) -> bool {
     !n.is_empty()
         && n.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -110,14 +139,7 @@ impl TypeRules {
                 f.licence = Some(words.join(" "));
             }
             ["type", what, font, s, c, rest @ ..] => {
-                let what = match (*what, what.split_once(':')) {
-                    ("hud", _) => What::Fields,
-                    ("screen", _) => What::Screens,
-                    ("text", _) => What::Texts,
-                    (_, Some(("hud", n))) => What::Field(n.parse().map_err(|_| ())?),
-                    (_, Some(("text", n))) if word(n) => What::Text(n.to_owned()),
-                    _ => return Err(()),
-                };
+                let what = What::read(what).ok_or(())?;
                 let align = match rest {
                     [] => None,
                     [a] => Some(Align::of(a).ok_or(())?),
@@ -146,8 +168,20 @@ impl TypeRules {
     /// The line that says how words of the model are written.
     #[must_use]
     pub fn rule(&self, p: &Present, of: Of) -> Option<&TypeRule> {
+        Self::pick(&self.types, |t| &t.what, p, of)
+    }
+
+    /// Of lines that each name words by a [`What`], the one for words of
+    /// the model: the last that names them, else the last for all of their
+    /// kind.
+    pub(super) fn pick<'a, T>(
+        lines: &'a [T],
+        what: impl Fn(&T) -> &What,
+        p: &Present,
+        of: Of,
+    ) -> Option<&'a T> {
         let name = |n: usize| p.texts.get(n).map_or("", |t| t.name.as_str());
-        let last = |by: &dyn Fn(&What) -> bool| self.types.iter().rev().find(|t| by(&t.what));
+        let last = |by: &dyn Fn(&What) -> bool| lines.iter().rev().find(|t| by(what(t)));
         match of {
             Of::Field(n, _) => {
                 last(&|w| *w == What::Field(n)).or_else(|| last(&|w| *w == What::Fields))
@@ -323,39 +357,37 @@ impl Art {
             let ink = Ink {
                 font: n,
                 color: r.color,
+            };
+            let k = self.canvas_scale();
+            let Some(size) = quarters(crate::place::round(r.size * scale, ONE), k) else {
+                continue;
+            };
+            let line = Line {
+                font,
+                words: &t.words,
+                at,
+                size,
+                align,
+                k,
+                scale,
                 by,
             };
-            self.line(
-                font,
-                &t.words,
-                at,
-                crate::place::round(r.size * scale, ONE),
-                align,
-                ink,
-                out,
-            );
+            self.panel_under(p, t.of, &line, out);
+            self.line(&line, ink, out);
         }
     }
 
-    /// One line of words on the frame, lined up on `at` of its baseline,
-    /// `size` to an em, both in sixteenths of a game pixel.
-    #[allow(clippy::too_many_arguments)]
-    fn line(
-        &self,
-        font: &Font,
-        words: &str,
-        at: [i64; 2],
-        size: i64,
-        align: Align,
-        ink: Ink,
-        out: &mut ArtFrame,
-    ) {
-        let k = self.canvas_scale();
-        let quarters = crate::place::round(size * k * QUARTER, ART_SUB);
-        if quarters < 1 {
-            return;
-        }
-        let size = u32::try_from(quarters).unwrap_or(LARGEST).min(LARGEST);
+    /// One line of words on the frame.
+    fn line(&self, line: &Line, ink: Ink, out: &mut ArtFrame) {
+        let &Line {
+            font,
+            words,
+            at,
+            size,
+            align,
+            k,
+            ..
+        } = line;
         // From sixteenths of a game pixel to 64ths of a canvas pixel.
         let x = at[0] * k * 4;
         let y = crate::place::round(at[1] * k, ART_SUB);
@@ -366,9 +398,7 @@ impl Art {
                 Align::Right => wide,
             }
         });
-        // A whole canvas pixel as the least sixteenth in it: a painter that
-        // rounds down has the pixel again.
-        let sub = |c: i64| -(-c * ART_SUB).div_euclid(k);
+        let sub = |c: i64| sixteenths(c, k);
         let window = out.size.map(|v| i64::from(v) * k);
         for g in set {
             let top = y + g.y;
@@ -382,7 +412,7 @@ impl Art {
                 color: ink.color,
             };
             let mut d = ArtDraw::new(src, sub(g.x), sub(top), sub(g.w), sub(g.h));
-            d.by = ink.by;
+            d.by = line.by;
             out.draws.push(d);
         }
     }
@@ -393,7 +423,13 @@ impl Art {
 struct Ink {
     font: u32,
     color: [u8; 3],
-    by: Option<usize>,
+}
+
+/// `size`, an em in sixteenths of a game pixel, in quarters of a canvas
+/// pixel at `k` to a game pixel; none for one too small to draw.
+fn quarters(size: i64, k: i64) -> Option<u32> {
+    let q = crate::place::round(size * k * QUARTER, ART_SUB);
+    (q >= 1).then(|| u32::try_from(q).unwrap_or(LARGEST).min(LARGEST))
 }
 
 /// A point at its own size.

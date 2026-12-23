@@ -105,7 +105,7 @@ import { ModuleHost } from "./module-host.js";
 import { artFiles, readArt, readPieces, roomAgainAfter } from "./theme-files.js";
 import { alignTurn, firstSends } from "./board-boot.js";
 import { seekDraw } from "./seek-draw.js";
-import { letterPixels, paintFill, paintLetter, paintPicture } from "./art-depth.js";
+import { letterPixels, paintFill, paintLetter, paintPart, paintPicture } from "./art-depth.js";
 
 const t = (window.__gp = { marks: {}, hashes: [], results: null, error: null });
 // In control mode each step of the load is told to the page around the
@@ -2356,6 +2356,14 @@ async function main() {
         paintLetter(ctx, letter(src), d, k);
         continue;
       }
+      if (src[0] === "part") {
+        // A panel's part, of the picture made smaller whole when the look
+        // is drawn smaller, so its corners stay one pixel to one.
+        const img = artPics[src[1]];
+        if (img) paintPart(ctx, less ? small(img, ...src[3].map((v) => Math.round((v * k) / 1024))) : img, d, k);
+        else needArt(src[1]);
+        continue;
+      }
       if (src[0] === "board") {
         if (board) {
           if (boardCanvas.width !== board.width || boardCanvas.height !== board.height) {
@@ -3039,7 +3047,7 @@ function artUnder(a, [fx, fy, fw, fh]) {
   const [bx, by, bw, bh] = [fx * W * 16, fy * H * 16, fw * W * 16, fh * H * 16];
   const out = [];
   for (const [src, x, y, w, h] of a.draws) {
-    if (src[0] !== "art") continue;
+    if (src[0] !== "art" && src[0] !== "part") continue;
     if (x < bx + bw && x + w > bx && y < by + bh && y + h > by) out.push({ file: src[1], box: [x / 16 / W, y / 16 / H, w / 16 / W, h / 16 / H] });
   }
   return out.reverse();
