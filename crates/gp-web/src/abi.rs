@@ -491,6 +491,43 @@ pub extern "C" fn gp_load_art(ptr: *mut u8, len: usize) -> i32 {
     )
 }
 
+/// Gives the look one of its font files (`Preview::set_font`): the name
+/// its `#+ font` line has, UTF-8, and the file's bytes, each from
+/// `gp_alloc`.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_font(name: *mut u8, name_len: usize, ptr: *mut u8, len: usize) -> i32 {
+    let (n, b) = (input(name, name_len), input(ptr, len));
+    result((|| {
+        let n = std::str::from_utf8(&n).map_err(|e| e.to_string())?;
+        with_preview(|p| p.set_font(n, &b)).map(|()| String::new())
+    })())
+}
+
+/// The canvas pixels to a game pixel the page draws the look at
+/// (`Preview::set_canvas`); 0 for the look's own.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_canvas(scale: u32) -> i32 {
+    result(with_preview(|p| {
+        p.set_canvas(scale);
+        Ok(String::new())
+    }))
+}
+
+/// A letter's picture (`Preview::letter`) in the output buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_letter(font: u32, ch: u32, size: u32) -> i32 {
+    match with_preview(|p| p.letter(font, ch, size)) {
+        Ok(b) => {
+            set_out(&b);
+            0
+        }
+        Err(e) => {
+            set_out(e.as_bytes());
+            1
+        }
+    }
+}
+
 /// Gives the start rules of the look's scenes (`Preview::set_scene_rules`:
 /// the look's `#+ scene` and `#+ scene_when` lines under the `gp-art 1`
 /// line, UTF-8 from `gp_alloc`; empty takes them away). The output buffer

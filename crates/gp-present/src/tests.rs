@@ -308,6 +308,7 @@ fn present() -> Present {
         sprites_off: Vec::new(),
         hidden: Vec::new(),
         plays: Vec::new(),
+        texts: Vec::new(),
     }
 }
 
@@ -536,6 +537,7 @@ fn present_text_round_trips() {
             step: [0, 16],
         }],
         from_line: Some(34),
+        words: Vec::new(),
     });
     let t = text::write(&p);
     assert!(t.starts_with("gp-present 23\n"));
@@ -1564,4 +1566,93 @@ fn the_text_says_sequences_only_for_a_game_with_some() {
     let text = crate::text::write(&p);
     assert!(text.starts_with(&plain), "added at the end");
     assert_eq!(crate::text::read(&text).unwrap(), p);
+}
+
+/// The words of a frame (GitHub issue 335): the HUD's fields with the
+/// letters each has in the HUD, then the model's texts, each body's at the
+/// body, which is not drawn when it is words alone; and what hides a thing
+/// hides its words.
+#[test]
+fn a_frame_says_its_fields_and_its_texts() {
+    use crate::words::{Align, From, Of, On, Part, Text};
+    let (mut p, spec) = (present(), spec());
+    let text = |name: &str, from, alone| Text {
+        name: name.into(),
+        at: [8, -4],
+        from,
+        alone,
+        lines: vec![vec![Part::Words(name.into())]],
+        ..Text::default()
+    };
+    p.texts = vec![
+        text("shout", From::Body(0), false),
+        text("banner", From::Screen, false),
+    ];
+    let w = world(0);
+    let a = Animator::new();
+    let s = a.scene(&p, &spec, &w);
+    let first = &s.said[0];
+    assert_eq!(first.of, Of::Field(0, [1, 7]));
+    assert_eq!(
+        (first.words.as_str(), first.at, first.wide),
+        ("000042", [16, 24], 48)
+    );
+    assert_eq!(first.align, Align::Right);
+    let texts = |s: &crate::Scene| -> Vec<(String, On, [i64; 2])> {
+        s.said
+            .iter()
+            .filter(|t| matches!(t.of, Of::Text(_)))
+            .map(|t| (t.words.clone(), t.on, t.at))
+            .collect()
+    };
+    let shout = ("shout".to_owned(), On::Body(0, [40, 100]), [48, 96]);
+    let banner = ("banner".to_owned(), On::Screen, [8, -4]);
+    assert_eq!(texts(&s), [shout.clone(), banner.clone()]);
+    assert!(s.bodies[0].is_some());
+    p.texts[0].alone = true;
+    let s = a.scene(&p, &spec, &w);
+    assert_eq!(texts(&s), [shout.clone(), banner.clone()]);
+    assert!(s.bodies[0].is_none());
+    // The body's kind hidden, and then the HUD.
+    let hide = |kinds: Vec<usize>, hud| crate::HiddenLook {
+        states: vec![(0, 0)],
+        kinds,
+        hud,
+        ..Default::default()
+    };
+    p.hidden = vec![hide(vec![0], false)];
+    assert_eq!(texts(&a.scene(&p, &spec, &w)), [banner]);
+    p.hidden = vec![hide(vec![], true)];
+    assert_eq!(texts(&a.scene(&p, &spec, &w)), [shout]);
+    // A body out of play says nothing.
+    p.hidden.clear();
+    let mut gone = world(0);
+    gone.bodies[0].alive = false;
+    assert_eq!(texts(&a.scene(&p, &spec, &gone)).len(), 1);
+}
+
+/// The words a screen's picture holds are said over it, and nothing else.
+#[test]
+fn a_screen_says_its_own_words() {
+    use crate::words::{Of, ScreenWords};
+    let (mut p, spec) = (present(), spec());
+    p.screens.push(crate::ScreenLook {
+        states: vec![(0, 0)],
+        counters: Vec::new(),
+        picture: 2,
+        clear: [0; 3],
+        sprites: Vec::new(),
+        from_line: None,
+        words: vec![ScreenWords {
+            at: [4, 9],
+            text: "PRESS START".into(),
+        }],
+    });
+    let s = Animator::new().scene(&p, &spec, &world(0));
+    assert_eq!(s.said.len(), 1);
+    assert_eq!((s.said[0].of, s.said[0].at), (Of::Screen(0), [32, 72]));
+    assert_eq!(
+        (s.said[0].words.as_str(), s.said[0].wide),
+        ("PRESS START", 88)
+    );
 }

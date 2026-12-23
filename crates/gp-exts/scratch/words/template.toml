@@ -1,0 +1,27 @@
+# Template manifest for Words, a game started from nothing (gp game
+# new --empty). An original (docs/originals.md): its assets are written in
+# authored.toml, and `gp template build --write` keeps the pins below.
+[template]
+format = "0.1.1"
+id = "words"
+title = "Words"
+tier = "open"
+model = "model.toml"
+contract = "fidelity.toml"
+
+[source]
+id = "words"
+platform = "nes"
+how = "authored"
+accepts = ["fa2abbbb75a522e157451ddf085f60afe95c26a17cce159ed0c4cfdb7dd2f940"]
+
+[recipe]
+asset_map = "asset-map.toml"
+asset_map_sha256 = "a067cbe6997392604a7459eab57abe31f6b1b663d3904ed3b345b38c22f3a462"
+lifted_sha256 = "b92d7a8cfb0ec91d2aff84f1544dd44f34bd05f7117c64c5471df81196ea85d2"
+
+[slots]
+level = "layout"
+metatiles = "tileset"
+palettes = "palettes"
+tiles = "graphics"

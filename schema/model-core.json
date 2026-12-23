@@ -5054,6 +5054,13 @@
               "type": "null"
             }
           ]
+        },
+        "text": {
+          "description": "Feature `present.text`: words put on the picture, at a place of the\nscreen, of the level or of a body (a score, a shout where a thing\nhappened, a banner). A theme with a font of its own writes them in\nit (`#+ type`); one with none draws none of them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PresentText"
+          }
         }
       },
       "additionalProperties": false
@@ -5096,6 +5103,75 @@
         }
       },
       "additionalProperties": false
+    },
+    "PresentText": {
+      "description": "Words put on the picture (feature `present.text`). Presentation only.",
+      "type": "object",
+      "properties": {
+        "align": {
+          "description": "How the line is lined up on the point. Default left: it starts\nthere.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextAlign"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "at": {
+          "description": "The point its line is lined up on, on the line the letters stand\non, in game pixels: from the screen's top left, the level's (with\n`level`) or the body's place (with `on`).",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "level": {
+          "description": "`at` is a place of the level, so the words move with the camera.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "The name a theme gives it a font, a size and a color by. No other\ntext of the model has it.",
+          "type": "string"
+        },
+        "on": {
+          "description": "An entity type: the words stand at each body of it in play, where\nthe theme's view puts the body and at the size it has there. One\nwith no `sprite` is the words alone: it has no picture.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pick": {
+          "description": "The number of the line shown, from 0: a counter by name or, on a\nbody, `word.0` to `word.3`. A number past the lines, or below 0,\nshows none. Default the first line.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "when": {
+          "description": "Shown only while every one of these counter tests holds.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Guard"
+          }
+        },
+        "words": {
+          "description": "What it says: one line, or more of which `pick` shows one. `{NAME}`\nin a line is the counter's number now, `{NAME:3}` the number padded\nwith 0 to 3 digits, and on a body `{word.0}` to `{word.3}` its\nmechanic words, which its hook writes.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "words",
+        "at"
+      ]
     },
     "Ratio": {
       "description": "A positive ratio of whole numbers: \"N\" or \"N/D\".",
@@ -7102,6 +7178,15 @@
         }
       },
       "additionalProperties": false
+    },
+    "TextAlign": {
+      "description": "How a line of words is lined up on its point.",
+      "type": "string",
+      "enum": [
+        "left",
+        "center",
+        "right"
+      ]
     },
     "TileKind": {
       "description": "What kind of tile a cell is. The simulation collides by kind: `solid`\nstops from every side, `top` only an entity moving down onto its top\nrow, `ladder` is climbed (and its top stands, for a climber that says\nso), `hazard` touches the player as the level's `hazard` says, `water`\nand `ice` change falling and running as the level's `water` and `ice`\nsay. Since core 0.4.6, `coin_block`, `item_block` and `brick` are\nsolid like `solid`, and a head hit (platformer `jump.head`) tells them\napart: a block with a coin in it, one with an item, a brick. Since core\n0.4.16, `coin` stops nothing and a pickup (platformer `jump.pickup`)\ntakes it.",

@@ -15,7 +15,9 @@
 //! and a draw's `cut` (the console's sprite limit) is not left out. A
 //! draw with a transform is sampled as the page's canvas samples it
 //! ([`Turned`]), so the two are held together there (GitHub issue 321;
-//! docs/formats/format-v1.md, "The two painters").
+//! docs/formats/format-v1.md, "The two painters"). A letter of a theme's
+//! font is put down one pixel to one, as the page puts it (GitHub issue
+//! 335); [`Art::canvas`] is the scale painted at when it isn't the look's.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -23,6 +25,7 @@ use std::path::{Path, PathBuf};
 use gp_present::art::room::Cells;
 use gp_present::art::stage::{Stage, StageSrc};
 use gp_present::art::{ART_SUB, Art, ArtDraw, Of, Src};
+use gp_present::font::Letter;
 use gp_theme::pix::Rgba;
 
 use crate::board::{BoardArt, BoardTheme, BuiltRoom};
@@ -35,6 +38,8 @@ pub struct Pictures {
     dir: PathBuf,
     files: BTreeMap<u32, Option<Rgba>>,
     stages: BTreeMap<u32, Option<Rgba>>,
+    /// Each letter drawn, by its font, itself and its size.
+    letters: BTreeMap<(u32, char, u32), Letter>,
 }
 
 impl Pictures {
@@ -46,6 +51,7 @@ impl Pictures {
             dir: dir.to_owned(),
             files: BTreeMap::new(),
             stages: BTreeMap::new(),
+            letters: BTreeMap::new(),
         }
     }
 
@@ -174,6 +180,35 @@ pub fn draws(
     let px = |v: i64| v * scale / ART_SUB;
     let (iw, ih) = (i64::from(img.width), i64::from(img.height));
     for d in list {
+        if let Src::Letter {
+            font,
+            ch,
+            size,
+            color,
+        } = d.src
+        {
+            let Some(f) = art.font(font) else {
+                continue;
+            };
+            let l = pics
+                .letters
+                .entry((font, ch, size))
+                .or_insert_with(|| f.letter(ch, size));
+            // Rounded down left of the window's edge too.
+            let at = [d.x, d.y].map(|v| (v * scale).div_euclid(ART_SUB));
+            for (i, &c) in l.cover.iter().enumerate() {
+                let (x, y) = (i as i64 % i64::from(l.w), i as i64 / i64::from(l.w));
+                let alpha = u32::from(c) * u32::from(d.alpha) / 255;
+                blend(
+                    img,
+                    origin[0] + at[0] + x,
+                    origin[1] + at[1] + y,
+                    color,
+                    alpha,
+                );
+            }
+            continue;
+        }
         let b = [origin[0] + px(d.x), origin[1] + px(d.y), px(d.w), px(d.h)];
         if b[2] <= 0 || b[3] <= 0 {
             continue;

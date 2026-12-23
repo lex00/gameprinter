@@ -980,6 +980,12 @@ pub const HINTS: &[Hint] = &[
         "its pic line in theme/art.txt, then gp theme look check THEME --game GAME",
     ),
     h(
+        "theme look fonts",
+        &ROM_THEME,
+        "in_game",
+        "each problem's line in theme/art.txt, then gp theme look check THEME --game GAME",
+    ),
+    h(
         "theme look check",
         &ROM_THEME,
         "in_game",

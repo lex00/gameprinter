@@ -3,3 +3,5 @@
 # directory of your own art, never a broad pattern like *.bin.
 # Example: site/public/brand/*.png
 
+# An open font (SIL OFL 1.1, its licence beside it) for the scratch game words.
+crates/gp-exts/scratch/words/themes/plate/fonts/LeagueSpartan-Bold.otf

@@ -6,7 +6,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 
 ## Core
 
-213 features.
+214 features.
 
 | Feature | Since | What | Paths |
 |---|---|---|---|
@@ -121,6 +121,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `present.effect_order` |  | Each effect's place in the console's sprite table in a level, by the event that starts it, which decides what it is painted over and under | `levels.*.present.effect_order` |
 | `present.sprites_off` |  | Rule states in which the console's sprite layer is off: no sprite shows | `present.screen.sprites_off` |
 | `present.hidden` |  | Bodies not drawn while a rule state holds and counters are in ranges: given entity types, the whole sprite layer, or the HUD | `present.hidden` |
+| `present.text` |  | Words put on the picture at a place of the screen, the level or a body, with numbers in them, which a theme writes in a font of its own | `present.text` |
 | `assets.screen_tiles` |  | A screen-text slot drawn with a tiles slot of its own where a screen shows it, in place of the level's: another pattern table or CHR bank | `assets.*.tiles` |
 | `assets.layout_tiles` |  | A level-objects slot filled from update strings drawn with a tiles slot of its own where a level's layout names it, in place of the level's: a stage the game draws with another CHR bank | `assets.*.tiles` |
 | `present.screens_blank` |  | A screen with no layout: the backdrop color alone, as a console with its picture off | `present.screens.blank` |

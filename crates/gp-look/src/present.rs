@@ -781,6 +781,7 @@ pub fn art_named(
                     look.order = sprite_orders(spec, &level.core);
                 }
             }
+            a.present.texts = texts(model, spec)?;
             return Ok(a);
         }
         (None, Some(slot)) => Some(files.sprite_set(model, &slot)?),
@@ -1728,6 +1729,7 @@ pub fn art_named(
                 name: n.clone(),
             }));
     }
+    art.present.texts = texts(model, spec)?;
     // The states with the sprite layer off (core `present.sprites_off`).
     for st in present.screen.iter().flat_map(|s| &s.sprites_off) {
         let found = st.split_once('.').and_then(|(m, s)| {
@@ -1908,6 +1910,14 @@ fn screen_art(
     }
     let img = ix.role_image(&|e| pal.color(rgb, e));
     let picture = art.add_themed(theme, format!("screen-{i}.png"), &img);
+    let words = sc
+        .text
+        .iter()
+        .map(|t| gp_present::words::ScreenWords {
+            at: t.at,
+            text: t.text.clone(),
+        })
+        .collect();
     let mut sprites = Vec::new();
     for (k, sp) in sc.sprite.iter().enumerate() {
         let st = files
@@ -1949,6 +1959,84 @@ fn screen_art(
         clear: pal.background_rgb(rgb),
         sprites,
         from_line: sc.from_line,
+        words,
+    })
+}
+
+/// The model's texts (feature `present.text`), by the spec's numbers.
+fn texts(model: &Model, spec: &Spec) -> Result<Vec<gp_present::words::Text>, String> {
+    use gp_model::model::TextAlign;
+    use gp_model::text::{self, Name};
+    use gp_present::words::{Align, From, Part, Text, Value};
+    let list = model.present.iter().flat_map(|p| &p.text).enumerate();
+    list.map(|(i, t)| {
+        let at = format!("present.text[{i}]");
+        let counter = |c: &str| {
+            let k = spec.counters.iter().position(|x| x.name == c);
+            k.ok_or(format!("{at}: no counter `{c}`"))
+        };
+        let value = |n: &Name| match n {
+            Name::Counter(c) => counter(c).map(Value::Counter),
+            Name::Word(k) => Ok(Value::Word(*k)),
+        };
+        let line = |l: &String| {
+            text::parts(l)?
+                .into_iter()
+                .map(|p| match p {
+                    text::Part::Words(w) => Ok(Part::Words(w)),
+                    text::Part::Value(n, digits) => Ok(Part::Value(value(&n)?, digits)),
+                })
+                .collect::<Result<_, String>>()
+        };
+        Ok(Text {
+            name: t.name.clone(),
+            at: t.at,
+            from: match &t.on {
+                Some(e) => {
+                    let k = spec.kinds.iter().position(|k| k.name == *e);
+                    From::Body(k.ok_or(format!("{at}.on: no entity type `{e}`"))?)
+                }
+                None if t.level => From::Level,
+                None => From::Screen,
+            },
+            alone: (t.on.as_ref())
+                .and_then(|e| model.entities.get(e))
+                .is_some_and(|e| e.core.sprite.is_none() && e.core.machine.is_none()),
+            align: match t.align {
+                None | Some(TextAlign::Left) => Align::Left,
+                Some(TextAlign::Center) => Align::Center,
+                Some(TextAlign::Right) => Align::Right,
+            },
+            lines: t.words.iter().map(line).collect::<Result<_, String>>()?,
+            pick: match &t.pick {
+                Some(p) => Some(value(&text::name(p)?)?),
+                None => None,
+            },
+            when: t
+                .when
+                .iter()
+                .map(|g| guard(spec, g).ok_or(format!("{at}.when: no counter `{}`", g.counter)))
+                .collect::<Result<_, String>>()?,
+        })
+    })
+    .collect()
+}
+
+/// A counter test by the spec's numbers; None for a counter it hasn't got.
+fn guard(spec: &Spec, g: &gp_model::model::Guard) -> Option<gp_sim::spec::Guard> {
+    use gp_model::model::Cmp as C;
+    use gp_sim::spec::Cmp;
+    Some(gp_sim::spec::Guard {
+        counter: spec.counters.iter().position(|c| c.name == g.counter)?,
+        cmp: match g.cmp {
+            C::Lt => Cmp::Lt,
+            C::Le => Cmp::Le,
+            C::Eq => Cmp::Eq,
+            C::Ne => Cmp::Ne,
+            C::Ge => Cmp::Ge,
+            C::Gt => Cmp::Gt,
+        },
+        value: g.value,
     })
 }
 
@@ -2139,27 +2227,10 @@ fn hud_art(
         };
         let mut when = Vec::new();
         for g in &f.when {
-            use gp_model::model::Cmp as C;
-            use gp_sim::spec::Cmp;
-            when.push(gp_sim::spec::Guard {
-                counter: spec
-                    .counters
-                    .iter()
-                    .position(|c| c.name == g.counter)
-                    .ok_or(format!(
-                        "present.hud.field when: no counter `{}`",
-                        g.counter
-                    ))?,
-                cmp: match g.cmp {
-                    C::Lt => Cmp::Lt,
-                    C::Le => Cmp::Le,
-                    C::Eq => Cmp::Eq,
-                    C::Ne => Cmp::Ne,
-                    C::Ge => Cmp::Ge,
-                    C::Gt => Cmp::Gt,
-                },
-                value: g.value,
-            });
+            when.push(guard(spec, g).ok_or(format!(
+                "present.hud.field when: no counter `{}`",
+                g.counter
+            ))?);
         }
         fields.push(gp_present::Field {
             at: f.at,

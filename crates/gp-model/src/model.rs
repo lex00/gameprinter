@@ -2556,6 +2556,12 @@ pub struct Present {
     /// again ($CC34).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<Hidden>,
+    /// Feature `present.text`: words put on the picture, at a place of the
+    /// screen, of the level or of a body (a score, a shout where a thing
+    /// happened, a banner). A theme with a font of its own writes them in
+    /// it (`#+ type`); one with none draws none of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text: Vec<PresentText>,
     /// Feature `present.board.sprites_lag`: how an arcade board's picture
     /// stands to the model's state, for the levels drawn by the board
     /// (`levels.*.present.board`). Without it, the board's defaults.
@@ -2788,6 +2794,53 @@ pub struct StateScreen {
     /// PLAYER II on a cleared name table ($CBCA, $C6AA).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub text: Vec<ScreenText>,
+}
+
+/// Words put on the picture (feature `present.text`). Presentation only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PresentText {
+    /// The name a theme gives it a font, a size and a color by. No other
+    /// text of the model has it.
+    pub name: String,
+    /// What it says: one line, or more of which `pick` shows one. `{NAME}`
+    /// in a line is the counter's number now, `{NAME:3}` the number padded
+    /// with 0 to 3 digits, and on a body `{word.0}` to `{word.3}` its
+    /// mechanic words, which its hook writes.
+    pub words: Vec<String>,
+    /// The number of the line shown, from 0: a counter by name or, on a
+    /// body, `word.0` to `word.3`. A number past the lines, or below 0,
+    /// shows none. Default the first line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick: Option<String>,
+    /// The point its line is lined up on, on the line the letters stand
+    /// on, in game pixels: from the screen's top left, the level's (with
+    /// `level`) or the body's place (with `on`).
+    pub at: [i32; 2],
+    /// An entity type: the words stand at each body of it in play, where
+    /// the theme's view puts the body and at the size it has there. One
+    /// with no `sprite` is the words alone: it has no picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+    /// `at` is a place of the level, so the words move with the camera.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub level: bool,
+    /// How the line is lined up on the point. Default left: it starts
+    /// there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<TextAlign>,
+    /// Shown only while every one of these counter tests holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<Guard>,
+}
+
+/// How a line of words is lined up on its point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
 }
 
 /// A line of text on a [`StateScreen`], written into its name table.

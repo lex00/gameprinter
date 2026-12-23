@@ -2447,6 +2447,7 @@ pub fn validate(model: &Model) -> Vec<Problem> {
                 }
             }
         }
+        crate::text::validate(model, &pr.text, &mut |at, why| c.add(at, why));
         // Feature `present.board.sprites_lag`.
         if let Some(b) = &pr.board
             && b.sprites_lag > 1

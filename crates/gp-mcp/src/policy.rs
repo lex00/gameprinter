@@ -598,6 +598,7 @@ pub const TABLE: &[Row] = &[
     r("theme generate", J, Rule::Ask(Ask::Spend, DRY_RUN)),
     r("theme kit", J, Write),
     r("theme look check", J, Read),
+    r("theme look fonts", J, Read),
     r("theme look cells", J, Read),
     // With --look it writes the board's frames beside the theme's, outside
     // any repo.

@@ -17,6 +17,7 @@
 use gp_sim::{Spec, World};
 
 pub mod art;
+pub mod font;
 pub mod looks;
 pub mod pad;
 pub mod palette;
@@ -29,6 +30,7 @@ pub mod shell;
 pub mod sound;
 pub mod text;
 pub mod view;
+pub mod words;
 
 /// The screen a game draws to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -662,6 +664,8 @@ pub struct Present {
     /// The pose sequences hooks start by name (feature `entity.plays`), for
     /// a look that draws them its own way.
     pub plays: Vec<plays::Named>,
+    /// The words the model puts on the picture (feature `present.text`).
+    pub texts: Vec<words::Text>,
 }
 
 /// Bodies not drawn while one of its rule states holds and its counters
@@ -710,6 +714,9 @@ pub struct ScreenLook {
     /// With a blank screen: the screen line its blank starts at (core
     /// `present.screens_from_line`), the frame drawn as without it above.
     pub from_line: Option<u32>,
+    /// The words its picture holds (core `present.screens_text`), for a
+    /// theme that writes them in a font of its own.
+    pub words: Vec<words::ScreenWords>,
 }
 
 /// A sprite on a screen: its picture and top left in screen pixels, moved
@@ -827,6 +834,10 @@ pub struct Scene {
     /// By body: the sequence it plays, whether or not a clip shows it now;
     /// a body past the end plays none. Empty in a game with none.
     pub plays: Vec<Option<plays::Playing>>,
+    /// What the model says in words this frame: its HUD's fields, the
+    /// screen's own text and its `present.text`. A theme with a font writes
+    /// them in it ([`art::typeface`]); nothing else draws the last.
+    pub said: Vec<words::Said>,
 }
 
 impl Scene {
@@ -1717,6 +1728,16 @@ impl Animator {
                 });
                 s.hud_sprites += 1;
             }
+            for (n, t) in sc.words.iter().enumerate() {
+                s.said.push(words::Said {
+                    of: words::Of::Screen(n),
+                    words: t.text.trim().to_owned(),
+                    on: words::On::Level,
+                    at: t.at.map(|v| i64::from(v) * 8),
+                    wide: t.text.chars().count() as i64 * 8,
+                    align: words::Align::Left,
+                });
+            }
             return s;
         }
         let level = p.levels.get(w.level);
@@ -1849,7 +1870,8 @@ impl Animator {
                 .map(|f| (false, f))
                 .chain(as_sprites.map(|f| (true, f)))
             {
-                for (k, ch) in f.text(w, l).chars().enumerate() {
+                let (text, from) = (f.text(w, l), s.hud.len());
+                for (k, ch) in text.chars().enumerate() {
                     let g = hud
                         .glyphs
                         .iter()
@@ -1867,6 +1889,18 @@ impl Animator {
                         }
                     }
                 }
+                let n = hud.fields.iter().position(|x| std::ptr::eq(x, f));
+                s.said.push(words::Said {
+                    of: words::Of::Field(n.unwrap_or(0), [from, s.hud.len()]),
+                    words: text.trim().to_owned(),
+                    on: words::On::Screen,
+                    at: f.at.map(|v| i64::from(v) * 8),
+                    wide: text.chars().count() as i64 * 8,
+                    align: match f.source {
+                        Source::Counter(_) => words::Align::Right,
+                        _ => words::Align::Left,
+                    },
+                });
             }
             for sp in &hud.sprites {
                 let Some(&pic) = sp.pics.get(w.level).or_else(|| sp.pics.first()) else {
@@ -1882,6 +1916,16 @@ impl Animator {
                 s.hud_sprites += 1;
             }
         }
+        // Kinds and layers hidden below take their words with them.
+        let mut said = words::said(&p.texts, w);
+        // A body that is words alone has no picture.
+        for t in p.texts.iter().filter(|t| t.alone) {
+            for (d, b) in s.bodies.iter_mut().zip(&w.bodies) {
+                if t.from == words::From::Body(b.kind) {
+                    *d = None;
+                }
+            }
+        }
         // The console's sprite layer off (core `present.sprites_off`).
         if p.sprites_off
             .iter()
@@ -1894,6 +1938,7 @@ impl Animator {
             }
             s.hud.truncate(s.hud.len() - s.hud_sprites);
             s.hud_sprites = 0;
+            said.retain(|t| !matches!(t.on, words::On::Body(..)));
         }
         // Bodies the game doesn't draw now (core `present.hidden`).
         for h in p.hidden.iter().filter(|h| h.holds(w)) {
@@ -1908,7 +1953,15 @@ impl Animator {
                     *d = None;
                 }
             }
+            said.retain(|t| match t.on {
+                words::On::Body(b, _) => {
+                    !(layer || w.bodies.get(b).is_some_and(|x| h.kinds.contains(&x.kind)))
+                }
+                words::On::Screen => !h.hud,
+                words::On::Level => true,
+            });
             if h.hud {
+                s.said.clear();
                 s.hud.clear();
                 s.hud_tints.clear();
                 s.hud_sprites = 0;
@@ -1917,6 +1970,11 @@ impl Animator {
                 s.hud_sprites = 0;
             }
         }
+        // A field whose letters are gone with the sprite layer says nothing.
+        let left = s.hud.len();
+        s.said
+            .retain(|t| !matches!(t.of, words::Of::Field(_, [_, to]) if to > left));
+        s.said.extend(said);
         s
     }
 }

@@ -37,6 +37,11 @@ pub struct Preview {
     /// resolved against the presentation; None draws the scene as it is.
     art_text: Option<String>,
     art: Option<gp_present::art::Art>,
+    /// The look's font files as given ([`Preview::set_font`]), by name, and
+    /// the scale the page draws at ([`Preview::set_canvas`]): kept for the
+    /// look resolved again.
+    fonts: Vec<(String, gp_present::font::Font)>,
+    canvas: Option<u32>,
     /// The level pictures' pixels the look's stages were built from
     /// (picture, width, height, RGBA), kept to build them again when the
     /// presentation is loaded afresh.
@@ -323,6 +328,8 @@ impl Preview {
             autosave_due: false,
             art_text: None,
             art: None,
+            fonts: Vec::new(),
+            canvas: None,
             stage_px: Vec::new(),
             painter: gp_present::art::Painter::new(),
             regions: Vec::new(),
@@ -534,6 +541,10 @@ impl Preview {
             None => None,
         };
         if let Some(a) = &mut art {
+            a.canvas = self.canvas;
+            for (name, font) in &self.fonts {
+                a.set_font(name, font.clone())?;
+            }
             a.set_regions(&p, &self.regions);
             for (pic, w, h, px) in &self.stage_px {
                 a.build_stage(&p, *pic, *w, *h, px)?;
@@ -552,6 +563,7 @@ impl Preview {
     /// [`Preview::art_frame`] names them by, as JSON.
     pub fn load_art(&mut self, text: &str) -> Result<String, String> {
         self.stage_px.clear();
+        self.fonts.clear();
         if text.trim().is_empty() {
             self.art_text = None;
             self.art = None;
@@ -560,19 +572,67 @@ impl Preview {
         let p = self.present.as_ref().ok_or("no presentation loaded")?;
         let mut art = gp_present::art::Art::new(gp_present::art::ArtRules::read(text)?, p)?;
         art.set_regions(p, &self.regions);
+        art.canvas = self.canvas;
         let scenes: Vec<serde_json::Value> = art
             .rules
             .scenes
             .iter()
             .map(|s| serde_json::json!([s.name, s.file, s.settings]))
             .collect();
-        let out = serde_json::json!({
+        let mut out = serde_json::json!({
             "files": art.files, "stages": art.stage_levels(p), "scenes": scenes
-        })
-        .to_string();
+        });
+        // The font files, only of a look that has some.
+        let fonts = &art.rules.typeface.fonts;
+        if !fonts.is_empty() {
+            // What a page picks the scale it draws at from, which the
+            // letters are made for (`set_canvas`).
+            out["scales"] = serde_json::json!([art.rules.scale, art.rules.drawn_scale()]);
+            out["fonts"] = fonts
+                .iter()
+                .map(|f| serde_json::json!([f.name, f.file]))
+                .collect();
+        }
+        let out = out.to_string();
         self.art_text = Some(text.to_owned());
         self.art = Some(art);
         self.painter = gp_present::art::Painter::new();
+        Ok(out)
+    }
+
+    /// Gives the look the bytes of the font file its rules name `name`
+    /// (`#+ font`), from its folder. A look given none draws as one with no
+    /// font.
+    pub fn set_font(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let font = gp_present::font::Font::read(bytes)?;
+        let art = self.art.as_mut().ok_or("no large-art look loaded")?;
+        art.set_font(name, font.clone())?;
+        self.fonts.retain(|f| f.0 != name);
+        self.fonts.push((name.to_owned(), font));
+        Ok(())
+    }
+
+    /// The canvas pixels to a game pixel the page draws at: the letters of
+    /// a frame are made for it. 0: the look's own scale.
+    pub fn set_canvas(&mut self, scale: u32) {
+        self.canvas = (scale > 0).then_some(scale);
+        if let Some(a) = &mut self.art {
+            a.canvas = self.canvas;
+        }
+    }
+
+    /// The picture of a letter a frame's draw names (`["letter", font,
+    /// letter, size, color]`): its width and height, two little-endian
+    /// u32s, then how much of each pixel it covers, a byte each, row by row.
+    pub fn letter(&self, font: u32, ch: u32, size: u32) -> Result<Vec<u8>, String> {
+        let f = self.art.as_ref().and_then(|a| a.font(font));
+        let f = f.ok_or_else(|| format!("the look has no font {font}"))?;
+        let ch = char::from_u32(ch).ok_or_else(|| format!("{ch} is no letter"))?;
+        let l = f.letter(ch, size);
+        let mut out = Vec::with_capacity(8 + l.cover.len());
+        out.extend(l.w.to_le_bytes());
+        out.extend(l.h.to_le_bytes());
+        out.extend(l.cover);
         Ok(out)
     }
 
@@ -753,7 +813,9 @@ impl Preview {
     /// game pixel), `clear`, and `draws`, each `[src, x, y, w, h, flip_x,
     /// flip_y, alpha, cut, clip]` in the order painted, where `src` is
     /// `["own", picture]`, `["art", file]`, `["tint", picture, [r, g, b]]`
-    /// or `["fill", [r, g, b]]`, places and sizes in sixteenths of a game
+    /// or `["fill", [r, g, b]]`, or `["letter", font, letter, size, [r, g,
+    /// b]]` ([`Preview::letter`]'s picture in a color, put down one pixel to
+    /// one at the place rounded down to a canvas pixel), places and sizes in sixteenths of a game
     /// pixel from the window's corner, `cut` the parts not painted (game
     /// pixels from the picture's corner, before any flip) and `clip` null
     /// or the only box painted (`[x, y, w, h]` like the place). Null when
@@ -790,6 +852,12 @@ impl Preview {
                     Src::Fill(c) => serde_json::json!(["fill", c]),
                     Src::Stage(l) => serde_json::json!(["stage", l]),
                     Src::Backdrop => serde_json::json!(["backdrop"]),
+                    Src::Letter {
+                        font,
+                        ch,
+                        size,
+                        color,
+                    } => serde_json::json!(["letter", font, ch as u32, size, color]),
                 };
                 let mut v = serde_json::json!([
                     src, d.x, d.y, d.w, d.h, d.flip_x, d.flip_y, d.alpha, d.cut, d.clip

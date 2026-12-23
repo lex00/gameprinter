@@ -1,0 +1,4 @@
+gp-look 1
+id plate
+title Plate
+art art.txt

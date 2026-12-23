@@ -220,6 +220,8 @@ Measured on 2026-12-22 in Chrome Headless Shell 156.0.8078.4 on a Mac. The art i
 
 The four scales about the foot give the same numbers as about the middle. The camera's frame is six bodies on two lanes of a perspective view, at scales from about 1/5 to 4 and standing between pixels.
 
+A letter of a theme's font ([theme](theme.md#fonts), GitHub issue 335) is one picture both painters put down one pixel to one, at a whole canvas pixel, so none is sampled: `scripts/web/page/letters.test.mjs` holds the page to the tools' painter on three lines of words, two of them placed by a camera at two sizes, at scales 1 and 3. A pixel a letter covers whole is the same in both. One it covers in part is at most 1 of 255 apart, since the canvas keeps a colour multiplied by its alpha in 8 bits.
+
 Two other ways were measured and not taken:
 
 - The page with smoothing off, against the old nearest pixel. At scale 6 the four scales differed on 56, 130, 508 and 1762 pixels by up to 230: the two break a tie between two pixels different ways. With the tie broken as the canvas breaks it, the scales are equal and the turns differ on 55 and 62 pixels by up to 190. It would make the page's art jagged for the sake of the tools.

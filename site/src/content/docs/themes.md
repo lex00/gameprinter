@@ -33,6 +33,8 @@ Pictures are named by the build's own file names (`frame-82-0.png`, `hud-0.png`)
 |---|---|
 | `scale 6` | Canvas pixels to a game pixel, so the art keeps its detail |
 | `#+ draw_scale 4` | The scale the page draws the theme at when no scale is picked, no larger than its `scale`: a theme made at 8 that is drawn at 4, with 8 as a pick on the settings screen. Without the line a theme is drawn at its own scale |
+| `#+ font plate fonts/plate.otf` | A font file in the theme folder, by a name of your own. It needs a line `#+ font_licence plate` with its licence, whose it is and where it is from: carry only a font whose licence lets you pass it on |
+| `#+ type hud plate 8 ffffff` | The game's words written in that font: `hud` (the HUD's fields), `hud:0` (one of them), `screen` (a title screen's text), `text` or `text:NAME` (words the game puts on the picture), then the font, its size in game pixels, its colour, and if you like `left`, `center` or `right`. `gp theme look fonts THEME` lists a theme's fonts |
 | `limit off` | Draws without the console's sprite limit |
 | `pic BUILD ART W H DX DY` | Draws `ART` in place of the build's picture, `W` by `H`, moved by `DX`, `DY` |
 | `timed BUILD FROM TO ART W H DX DY` | Another picture while a body has shown `BUILD` for `FROM` to `TO` frames. Add `every=N` for a repeat, `after=PIC`, `wait=N` or `hide` |

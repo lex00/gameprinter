@@ -155,6 +155,8 @@
 //!   sprites, their parts turned on and their frames picked by the bodies
 //!   the game draws, the bodies they claim drawn by them alone
 //!   ([`sprite`]).
+//! - `#+ font`, `#+ font_licence` and `#+ type`: a font file of the theme's
+//!   and what of the model's words is written in it ([`typeface`]).
 //!
 //! - `#+ play ENTITY NAME FROM TO ART W H DX DY [over]
 //!   [transform=a,b,c,d,e,f]`: a picture of a pose sequence the game's hook
@@ -179,6 +181,7 @@ pub mod plays;
 pub mod room;
 pub mod sprite;
 pub mod stage;
+pub mod typeface;
 use room::RoomRules;
 use stage::{Stage, StageRules, StageSrc};
 
@@ -384,6 +387,8 @@ pub struct ArtRules {
     pub depth: depth::DepthRules,
     /// `#+ play ENTITY NAME ...`: pictures of a sequence a hook starts.
     pub plays: Vec<plays::PlayRule>,
+    /// `#+ font` and `#+ type`: the theme's fonts ([`typeface`]).
+    pub typeface: typeface::TypeRules,
 }
 
 impl Default for ArtRules {
@@ -424,6 +429,7 @@ impl Default for ArtRules {
             skipped: Vec::new(),
             depth: depth::DepthRules::default(),
             plays: Vec::new(),
+            typeface: typeface::TypeRules::default(),
         }
     }
 }
@@ -730,6 +736,7 @@ impl ArtRules {
         if RoomRules::line(&mut self.rooms, self.stage.as_ref(), w, line)?
             || sprite::line(&mut self.sprites, w, line)?
             || self.depth.line(w)?
+            || self.typeface.line(w)?
         {
             return Ok(());
         }
@@ -1542,6 +1549,14 @@ pub struct Art {
     sprites: sprite::SpritesAt,
     /// The `#+ play` lines, in the order given.
     plays: Vec<plays::PlayAt>,
+    /// The fonts a runtime gave ([`Art::set_font`]), by their `#+ font`
+    /// lines.
+    fonts: Vec<Option<crate::font::Font>>,
+    /// The canvas pixels to a game pixel the painter draws at, 1 to 16,
+    /// when it isn't the look's own `scale` (a page drawing a look
+    /// smaller): letters are made for it, so they are still put down one
+    /// pixel to one.
+    pub canvas: Option<u32>,
 }
 
 /// A `#+ under` rule resolved: the build's pictures that are its entity's
@@ -1838,6 +1853,8 @@ impl Art {
             under,
             depth,
             plays,
+            fonts: Vec::new(),
+            canvas: None,
             rules,
         })
     }
@@ -2469,6 +2486,17 @@ pub enum Src {
     Stage(u32),
     /// The stage's backdrop over the box ([`ArtFrame::backdrop`]).
     Backdrop,
+    /// A letter of one of the look's fonts ([`Art::font`]) in a color, at a
+    /// size in quarters of a canvas pixel. Its picture is
+    /// [`crate::font::Font::letter`]'s, and the draw's box is as large and
+    /// on whole canvas pixels: each side, in canvas pixels and rounded
+    /// down, is where the picture goes, one pixel to one.
+    Letter {
+        font: u32,
+        ch: char,
+        size: u32,
+        color: [u8; 3],
+    },
 }
 
 /// One picture painted. Place and size are in [`ART_SUB`] parts of a game
@@ -3123,6 +3151,15 @@ impl Painter {
             out.draws.last_mut().expect("just drawn").of = Of::Cell(k);
         }
         let hud_bg = s.hud.len() - s.hud_sprites.min(s.hud.len());
+        // A field written in a font of the look's isn't drawn as the HUD's.
+        let lettered = art.lettered(p, s);
+        let seen = depth::Seen {
+            scene: s,
+            size: &own,
+            room: [ox, oy],
+            counters,
+            fields,
+        };
         // The HUD's layer and background text: under the bodies, or (`#+
         // hud_over`) after them, whole or in rows. A layer and its tints
         // are cut into bands of rows by clips; text goes by its row.
@@ -3143,7 +3180,7 @@ impl Painter {
                         plain(out, d, d.x + hx, d.y + hy, 255);
                         out.draws.last_mut().expect("just drawn").clip = band(b);
                     }
-                } else if on_top(d) == over {
+                } else if on_top(d) == over && !lettered[j] {
                     plain(out, d, d.x + hx, d.y + hy, 255);
                 }
                 if j == 0 {
@@ -3162,7 +3199,9 @@ impl Painter {
         // tints follow the first, as they always have.
         let hud = |out: &mut ArtFrame, from: usize, to: usize| {
             for (j, d) in s.hud[from..to].iter().enumerate() {
-                plain(out, d, d.x + hx, d.y + hy, 255);
+                if !lettered[from + j] {
+                    plain(out, d, d.x + hx, d.y + hy, 255);
+                }
                 if from + j == 0 {
                     for &(m, c) in &s.hud_tints {
                         let [w, h] = own(m);
@@ -3208,13 +3247,7 @@ impl Painter {
         }
         art.depth.apply(
             &art.rules.depth,
-            &depth::Seen {
-                scene: s,
-                size: &own,
-                room: [ox, oy],
-                counters,
-                fields,
-            },
+            &seen,
             mark,
             art.room_set.as_deref(),
             stands,
@@ -3236,6 +3269,7 @@ impl Painter {
                 out.draws.push(d);
             }
         }
+        art.write(p, f, &seen, false, &mut out);
         hud_bg_part(&mut out, true);
         if win.wall > 0 {
             let mut d = ArtDraw::new(
@@ -3250,6 +3284,7 @@ impl Painter {
         }
         self.props(art, s, ox, oy, &mut out);
         hud(&mut out, hud_bg, s.hud.len());
+        art.write(p, f, &seen, true, &mut out);
         out
     }
 

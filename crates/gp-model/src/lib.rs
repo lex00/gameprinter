@@ -37,6 +37,7 @@ pub mod platformer;
 pub mod profile;
 pub mod scene;
 pub mod schema;
+pub mod text;
 pub mod topdown;
 pub mod validate;
 pub mod work;

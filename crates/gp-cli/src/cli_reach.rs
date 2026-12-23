@@ -317,6 +317,11 @@ pub(crate) const REACH: &[Reach] = &[
     r("theme look where", Ladder, "crates/gp-cli/src/journeys.rs"),
     r("theme look check", Ladder, "crates/gp-cli/src/journeys.rs"),
     r(
+        "theme look fonts",
+        Gp,
+        "crates/gp-theme-cli/src/theme_look.rs",
+    ),
+    r(
         "theme look cells",
         Gp,
         "crates/gp-theme-cli/src/theme_look/cells.rs",

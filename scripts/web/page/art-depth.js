@@ -52,6 +52,29 @@ export function lineStrips(lines, x, w, k, pw, ph) {
 // gives it (a module from before the new format gives no transform and no
 // lines). `k` canvas pixels to a game pixel; `sized(img)` gives the image
 // to draw into the box (a smaller copy at a smaller scale).
+// A letter of a theme's font (gp_present::font): the module's picture of
+// it, `[w, h]` as two little-endian u32s and then how much of each pixel it
+// covers, as RGBA in `color`.
+export function letterPixels(bytes, color) {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const [w, h] = [v.getUint32(0, true), v.getUint32(4, true)];
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    rgba.set(color, 4 * i);
+    rgba[4 * i + 3] = bytes[8 + i];
+  }
+  return { w, h, rgba };
+}
+
+// Puts a letter's picture `img` on the canvas where draw `d` has it, one
+// pixel to one: its place is a whole canvas pixel at `k` pixels to a game
+// pixel, rounded down (gp_present::art::Src::Letter; the tools' painter,
+// gp_look::paint, puts the same picture there).
+export function paintLetter(ctx, img, d, k) {
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(img, Math.floor((d[1] * k) / 16), Math.floor((d[2] * k) / 16));
+}
+
 export function paintPicture(ctx, img, d, k, sized = (i) => i) {
   const [, x, y, w, h, fx, fy, , cut, clip, tf, lines] = d;
   const u = k / 16;

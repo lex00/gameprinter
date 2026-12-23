@@ -26,4 +26,5 @@ workspace = true
 
 [dev-dependencies]
 gp-contract = { version = "0.1.0", path = "../gp-contract" }
+serde_json = "1.0.154"
 tempfile = "3.27.0"

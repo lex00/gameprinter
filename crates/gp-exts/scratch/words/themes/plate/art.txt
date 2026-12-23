@@ -1,0 +1,10 @@
+gp-art 1
+# The scratch game's words in a typeface (GitHub issue 335). The font is
+# League Spartan Bold, whose licence is fonts/OFL.txt.
+scale 4
+limit off
+#+ font plate fonts/LeagueSpartan-Bold.otf
+#+ font_licence plate SIL Open Font License 1.1, Copyright 2020 The League Spartan Project Authors (https://github.com/theleagueof/league-spartan)
+#+ type text:score plate 12 ffffff
+#+ type text:shout plate 14 ffd23c
+#+ type text:banner plate 20 ff5a3c

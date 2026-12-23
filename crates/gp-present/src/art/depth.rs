@@ -35,6 +35,8 @@
 //!   of the model holds; GitHub issue 305) or `band:FROM:START:STEP:N,N...`
 //!   (the lane of the band, STEP wide and the first from START, that `x`,
 //!   `y` or `field:NAME` falls in; GitHub issue 310).
+//!   BUILD `text:NAME` is a text of the model that stands in the level
+//!   ([`super::typeface`]): at its body's place, or its own `at`.
 //! - `#+ piece SCREEN NAME ART W H X Y LANE DISTANCE over|under [a b c d
 //!   e f]`: a room's piece on the screen picture SCREEN (`-`: every
 //!   screen), drawn at X Y of the room, standing on LANE (`-`: behind
@@ -809,6 +811,45 @@ impl Depth {
                 })
             })
             .collect()
+    }
+
+    /// Where a `#+ place text:NAME` line puts a text of the model that
+    /// stands in the level: the point of the window its own place is at.
+    /// None for a text with no such line, or one whose place it can't read;
+    /// `Some(None)` for one not in front of the view.
+    pub(super) fn text_point(
+        &self,
+        rules: &DepthRules,
+        f: &Seen,
+        name: &str,
+        said: &crate::words::Said,
+    ) -> Option<Option<Point>> {
+        use crate::words::On;
+        let view = rules
+            .placing
+            .as_ref()
+            .filter(|_| self.places(f.scene.level))?;
+        let name = super::typeface::place_name(name);
+        let r = rules.places.iter().rev().find(|r| r.build == name)?;
+        let (i, own) = match said.on {
+            On::Body(i, own) => (i, own),
+            _ => (usize::MAX, said.at),
+        };
+        let lanes = view.lanes();
+        let v = |from: &From| from.value(i, own, &lanes, f.counters, f.fields);
+        let at = At {
+            lane: v(&r.lane)?,
+            distance: v(&r.distance)?,
+            height: v(&r.height)?,
+        };
+        let corner = if view.on_window() { [0, 0] } else { f.room };
+        view.point(at).ok().map(|p| {
+            p.map(|p| Point {
+                x: p.x + corner[0] * ART_SUB,
+                y: p.y + corner[1] * ART_SUB,
+                ..p
+            })
+        })
     }
 
     /// The art files of the pieces on the screen `level`, when it is drawn

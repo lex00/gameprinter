@@ -1,0 +1,31 @@
+# Two hits and a miss: one close to the mark, one a little early, and one
+# crossing with no press, with the score, the run of hits and the shout's
+# words at each.
+format = "0.1.0"
+model = "words"
+level = "main"
+description = "The note is hit twice, close and then early, and missed once: 400 points, and the run of hits is over"
+recorded = "hand"
+frames = 380
+holds = ["a@70-74", "a@184-188"]
+digest = "2e9acc2b30f3bf321c4073e2c03b38e3fef7c5fb409bbc424009d65cf0e69210"
+
+[[expect]]
+frame = 100
+path = "counters.score"
+equals = "300"
+
+[[expect]]
+frame = 200
+path = "counters.score"
+equals = "400"
+
+[[expect]]
+frame = 200
+path = "counters.combo"
+equals = "2"
+
+[[expect]]
+frame = 380
+path = "counters.combo"
+equals = "0"

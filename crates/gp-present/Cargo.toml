@@ -11,8 +11,11 @@ license.workspace = true
 # the level's palettes), color cycles and the HUD. Every runtime that draws
 # a model uses it: the interpreter preview (gp-web). It reads the world
 # and never writes it, and it depends on gp-sim and gp-package (blake3
-# alone) only.
+# alone), and fontdue for the letters of a theme's font file, only.
 [dependencies]
+# Without its `simd` feature: with it an x86-64 build draws some pixels of a
+# letter otherwise than wasm and arm do (GitHub issue 335, measured).
+fontdue = { version = "0.9.5", default-features = false, features = ["std"] }
 gp-package = { version = "0.1.0", path = "../gp-package" }
 gp-sim = { version = "0.1.0", path = "../gp-sim" }
 

@@ -900,6 +900,12 @@ pub const FEATURES: &[Feature] = &[
         &["present.hidden"],
     ),
     core(
+        "present.text",
+        "",
+        "Words put on the picture at a place of the screen, the level or a body, with numbers in them, which a theme writes in a font of its own",
+        &["present.text"],
+    ),
+    core(
         "assets.screen_tiles",
         "",
         "A screen-text slot drawn with a tiles slot of its own where a screen shows it, in place of the level's: another pattern table or CHR bank",

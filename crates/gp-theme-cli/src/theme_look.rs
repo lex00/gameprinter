@@ -31,6 +31,7 @@ use crate::theme_kit::{ArtSlot, Kit};
 pub mod ship;
 
 mod cells;
+mod fonts;
 mod scene;
 mod sound;
 pub mod starts;
@@ -82,6 +83,19 @@ pub enum LookCmd {
         /// named in its README, and its pictures and sound in Git LFS.
         #[arg(long)]
         ship: bool,
+    },
+    /// The font files a theme writes the game's words in (`#+ font` in its
+    /// art.txt): each with its file, its size, its licence line, what is
+    /// written in it (`#+ type`) and the keyboard's letters it lacks. A
+    /// font with no licence line, or a file that is no font, is a problem,
+    /// and exits 1; `gp theme look check` holds a theme to the same, and to
+    /// the game's own texts.
+    ///
+    /// Example: gp theme look fonts rooftop/themes/neon
+    Fonts {
+        /// The theme's folder (holding package.toml and theme/), or its
+        /// theme/ folder.
+        dir: PathBuf,
     },
     /// An arcade room's cells as its `#+ room` rules see them: a grid of the
     /// screen's 32 by 30 cells from your own romset, each with its tile code
@@ -426,6 +440,7 @@ pub(crate) fn run(cmd: &LookCmd, paths: &Paths) -> Result<Outcome> {
             rom,
             ship,
         } => check_with(dir, game, rom.as_deref(), paths, *ship),
+        LookCmd::Fonts { dir } => fonts::run(dir),
         LookCmd::Coverage(a) => crate::theme_coverage::run(a, paths),
         LookCmd::Scene(a) => scene::run(a, paths),
         LookCmd::Starts(a) => starts::run(a, paths),
@@ -682,6 +697,7 @@ pub(crate) fn drawn_files(theme: &Path) -> BTreeSet<String> {
         return BTreeSet::new();
     };
     let mut used: BTreeSet<String> = rules.files().into_iter().collect();
+    used.extend(rules.typeface.fonts.iter().map(|f| f.file.clone()));
     for s in &rules.scenes {
         used.insert(s.file.clone());
         if let Some(scene) = fs::read_to_string(theme.join(&s.file))
@@ -1668,6 +1684,17 @@ fn report_with(
     // The lines added since gp-art 1 began (`#+`).
     if let (Some(rules), Some(text)) = (&rules, &art_text) {
         added_checks(rules, text, &art_rel, game, built.as_ref().ok(), &mut r);
+        // Its fonts, and the game's words written in them.
+        let present = built.as_ref().ok().map(Built::present);
+        for f in fonts::found(&folder.theme, rules, present) {
+            let level = if f.problem {
+                Level::Problem
+            } else {
+                Level::Warning
+            };
+            let line = line_of(text, &f.word);
+            r.add(Group::Files, level, Some(&art_rel), line, f.text);
+        }
     }
 
     // Whether the page would offer it, by the page's own rules.
@@ -2093,8 +2120,11 @@ fn added_checks(
             "sprite_depth" => "`#+ sprite_depth` comes after its sprite's inputs and takes the sprite's name, a depth N, then `on` and its inputs (`drinking` or `a|b`)".to_owned(),
             "sprite_frame" => "`#+ sprite_frame` comes after its sprite's `#+ sprite` line and takes the sprite's name, a frame number from 1 not given before (with `left` after it, one not given a left picture before), the art, its size W H and its offset DX DY".to_owned(),
             "sprite_slot" => "`#+ sprite_slot` takes a sprite or a slot of one given before (`guest` or `guest/mug`), a new slot's name, a sprite given before, then any of `under`, `at DX DY`, `on INPUT|INPUT...` and `frame INPUT`, `frame K`, `frame board`, `frame every N` or `frame age [N]`, each once".to_owned(),
+            "font" => "`#+ font` takes a new font's name (letters, digits, - and _) and its file in the theme folder".to_owned(),
+            "font_licence" => "`#+ font_licence` comes after its font's `#+ font` line and takes the font's name and the licence in words (`gp theme look fonts THEME` lists each)".to_owned(),
+            "type" => "`#+ type` comes after its font's `#+ font` line and takes what is written (`hud`, `hud:N`, `screen`, `text` or `text:NAME`), the font's name, its size in game pixels (to a sixteenth, up to 512), its color as RRGGBB, then nothing or one of `left`, `center`, `right`".to_owned(),
             "" => "it says nothing after `#+`".to_owned(),
-            w => format!("no page knows `#+ {w}`; the lines are `#+ draw_scale`, `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under`, the sprite lines (`#+ sprite`, `sprite_depth`, `sprite_anchor`, `sprite_input`, `sprite_frame`, `sprite_slot`) and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_place`, `room_mask`), and `#+ recolor`"),
+            w => format!("no page knows `#+ {w}`; the lines are `#+ draw_scale`, `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under`, the sprite lines (`#+ sprite`, `sprite_depth`, `sprite_anchor`, `sprite_input`, `sprite_frame`, `sprite_slot`) and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_place`, `room_mask`), `#+ recolor`, and a font's (`#+ font`, `font_licence`, `type`)"),
         };
         r.add(
             Group::Files,

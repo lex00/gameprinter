@@ -4,7 +4,9 @@
 //! The text is the line `gp-present 1` and then whitespace-separated
 //! tokens in a fixed order: numbers in decimal, booleans as `0` or `1`, an
 //! absent value as `-` before a present one's `+`, a list as its length
-//! then its items, and a string as `x` and its UTF-8 bytes in hex.
+//! then its items, and a string as `x` and its UTF-8 bytes in hex. What the
+//! model says in words (`present.text`, a screen's own text) comes last, and
+//! only for a model that has some, so any other's text is as it was.
 
 use crate::plays::{Named, Play};
 use crate::{
@@ -389,6 +391,9 @@ pub fn write(p: &Present) -> String {
         });
         w.nl();
     }
+    if !p.texts.is_empty() || p.screens.iter().any(|s| !s.words.is_empty()) {
+        said::write(&mut w, p);
+    }
     w.0
 }
 
@@ -401,6 +406,8 @@ fn clips_of(p: &Present) -> impl Iterator<Item = ([usize; 3], &Clip)> {
         })
     })
 }
+
+mod said;
 
 struct R<'a> {
     toks: std::str::SplitWhitespace<'a>,
@@ -707,6 +714,7 @@ pub fn read(text: &str) -> Result<Present, String> {
                 })
             })?,
             from_line: r.opt(|r| r.n())?,
+            words: Vec::new(),
         })
     })?;
     let sprites_off = r.list(|r| Ok((r.n()?, r.n()?)))?;
@@ -720,7 +728,7 @@ pub fn read(text: &str) -> Result<Present, String> {
     })?;
     // Nothing more, for a game with no sequence a hook starts.
     let mut plays = Vec::new();
-    if r.toks.clone().next().is_some() {
+    if r.toks.clone().next().is_some_and(|t| t != said::SAID) {
         plays = r.list(|r| {
             Ok(Named {
                 entity: r.s()?,
@@ -744,6 +752,11 @@ pub fn read(text: &str) -> Result<Present, String> {
                 .play = Some(play);
         }
     }
+    let (texts, of_screens) = said::read(&mut r)?;
+    let mut screens = screens;
+    for (s, words) in screens.iter_mut().zip(of_screens) {
+        s.words = words;
+    }
     if let Some(t) = r.toks.next() {
         return Err(format!("present text: `{t}` after the end"));
     }
@@ -761,5 +774,6 @@ pub fn read(text: &str) -> Result<Present, String> {
         sprites_off,
         hidden,
         plays,
+        texts,
     })
 }

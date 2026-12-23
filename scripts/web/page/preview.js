@@ -105,7 +105,7 @@ import { ModuleHost } from "./module-host.js";
 import { artFiles, readArt, readPieces, roomAgainAfter } from "./theme-files.js";
 import { alignTurn, firstSends } from "./board-boot.js";
 import { seekDraw } from "./seek-draw.js";
-import { paintPicture } from "./art-depth.js";
+import { letterPixels, paintLetter, paintPicture } from "./art-depth.js";
 
 const t = (window.__gp = { marks: {}, hashes: [], results: null, error: null });
 // In control mode each step of the load is told to the page around the
@@ -155,6 +155,7 @@ class Preview {
   // Returns the hooks' label (crate, version, code hash), empty for a model
   // without hooks. Throws when the model names a hook the module lacks.
   load(bundle) {
+    this.canvas = null;
     return this.check(this.run("gp_load", bundle));
   }
   // The bundle in a profile (any set of switches), from the text of
@@ -303,6 +304,26 @@ class Preview {
     new DataView(b.buffer).setUint32(8, h, true);
     b.set(rgba, 12);
     return JSON.parse(this.check(this.run("gp_art_stage", b)));
+  }
+  // One of the look's font files (its `#+ font` lines, which loadArt
+  // names), given after the rules: the module writes the game's words in it
+  // (gp_present::art::typeface). False from a module built before fonts.
+  setFont(name, bytes) {
+    if (!this.has("gp_font")) return false;
+    this.check(this.run("gp_font", enc.encode(name), bytes));
+    return true;
+  }
+  // The canvas pixels to a game pixel the page draws the look at, which
+  // the letters of its frames are made for.
+  setCanvas(k) {
+    if (this.canvas === k || !this.has("gp_canvas")) return;
+    this.check(this.run("gp_canvas", k));
+    this.canvas = k;
+  }
+  // The picture of a letter a frame's draw names, for letterPixels.
+  letter(font, ch, size) {
+    if (this.run("gp_letter", font, ch, size) !== 0) throw new Error(this.out());
+    return this.last;
   }
   // A frame of the large-art look (gp_present::art::frame), or null.
   artFrame() {
@@ -1952,7 +1973,29 @@ async function main() {
   // The look's scenes given to the module again, after it loaded the
   // look's rules again (a restart, a look put back): the same texts in
   // the same order, so their pictures keep their numbers.
+  // The look's font files, [{ name, bytes }], and the scales its page may
+  // pick from, [the look's own, the one its rules name]; none for a look
+  // with no `#+ font` line. The module forgets them with its rules, so they
+  // are given again with the scenes.
+  let lookFonts = { files: [], scales: null };
+  const giveFonts = ({ files } = lookFonts) => {
+    const host = artHost(p);
+    for (const f of files) {
+      try {
+        host.setFont?.(f.name, f.bytes);
+      } catch (e) {
+        console.warn(`font ${f.name} not read: ${e.message}`);
+      }
+    }
+  };
+  // A frame of the look, its letters made for the scale it is drawn at.
+  const artFrameOf = (pl) => {
+    const s = lookFonts.scales;
+    if (s) pl.setCanvas(scaler ? scaler.pickScale(s[0], artAsked, s[1]) : s[0]);
+    return pl.artFrame();
+  };
   const giveScenes = () => {
+    giveFonts();
     for (const s of lookScenes) {
       try {
         artHost(p).artScene(s.name, s.body);
@@ -2097,7 +2140,19 @@ async function main() {
       const body = await load(look.src(w[3])).then((r) => (r.ok === false ? null : r.text()), () => null);
       if (body?.startsWith("gp-scene")) sceneBodies.set(w[2], body);
     }
+    // The font files the rules name (`#+ font NAME FILE`), read as the
+    // scenes are. One that can't be read is said in the console, and what
+    // it would write is drawn as in a look with no font.
+    const fontBytes = [];
+    for (const l of artText?.split("\n") ?? []) {
+      const w = l.trim().split(/\s+/);
+      if (w[0] !== "#+" || w[1] !== "font" || w.length !== 4) continue;
+      const got = await load(look.src(w[3])).then((r) => (r.ok === false ? null : r.arrayBuffer()), () => null);
+      if (got) fontBytes.push({ name: w[2], bytes: new Uint8Array(got) });
+      else console.warn(`font ${w[2]} not read: ${w[3]}`);
+    }
     if (ask !== lookAsked) return false;
+    let nextFonts = { files: [], scales: null };
     let nextArt = [];
     let nextLazy = [];
     let nextScenes = [];
@@ -2109,7 +2164,9 @@ async function main() {
       // so the module's own reader never gets the board's rules.
       if (artText && boardDraw && !boardDraw.on) loadBoard(bundle);
       if (artText) {
-        const { files, stages, rooms, scenes } = artHost(p).loadArt(artText);
+        const { files, stages, rooms, scenes, scales } = artHost(p).loadArt(artText);
+        nextFonts = { files: fontBytes, scales: scales ?? null };
+        giveFonts(nextFonts);
         const missing = files.find((f) => !art.has(f) && !pieces.has(f));
         if (missing) throw new Error(`${missing}: not in the look`);
         nextArt = files.map((f) => art.get(f));
@@ -2173,6 +2230,7 @@ async function main() {
     artPics = nextArt;
     artLazy = nextLazy;
     lookScenes = nextScenes;
+    lookFonts = nextFonts;
     scenePlay = null;
     tuneStop();
     t.scene = null;
@@ -2270,6 +2328,26 @@ async function main() {
     ctx.restore();
   };
 
+  // A letter of the look's fonts at a size in a color, made once and kept:
+  // thrown away together when there are LETTERS, since a line on a body
+  // that comes nearer is a new size on every frame.
+  const LETTERS = 2048;
+  const letters = new Map();
+  const letter = ([, font, ch, size, color]) => {
+    const key = `${artGen}:${font}:${ch}:${size}:${color}`;
+    let c = letters.get(key);
+    if (!c) {
+      if (letters.size >= LETTERS) letters.clear();
+      const { w, h, rgba } = letterPixels(p.letter(font, ch, size), color);
+      c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      c.getContext("2d").putImageData(new ImageData(rgba, w, h), 0, 0);
+      letters.set(key, c);
+    }
+    return c;
+  };
+
   // A large-art look's frame: every picture in order, placed by the module
   // in sixteenths of a game pixel, on a canvas `scale` pixels to each.
   // `board` is an arcade game's board picture (ImageData), painted where
@@ -2311,6 +2389,10 @@ async function main() {
       if (src[0] === "fill" || src[0] === "backdrop") {
         ctx.fillStyle = src[0] === "fill" ? `rgb(${src[1].join(",")})` : gradient(ctx, a.backdrop.slice(0, 2), a.backdrop[2] * u, a.backdrop[3] * u);
         ctx.fillRect(x * u, y * u, w * u, h * u);
+        continue;
+      }
+      if (src[0] === "letter") {
+        paintLetter(ctx, letter(src), d, k);
         continue;
       }
       if (src[0] === "board") {
@@ -2358,7 +2440,7 @@ async function main() {
 
   const draw = (pl = p) => {
     drawnLast = pl;
-    const a = lookArt && pl === p ? pl.artFrame() : null;
+    const a = lookArt && pl === p ? artFrameOf(pl) : null;
     if (a) {
       drawArt(a);
       return;
@@ -2526,7 +2608,7 @@ async function main() {
     const ww = s.window?.w ?? cfg.visible[2];
     const slop = Math.hypot(fw * ww, fh * cfg.visible[3]) / 2 / (cfg.board_unit ?? 1);
     const spot = spotAt(p, pics, cfg, fx + fw / 2, fy + fh / 2, slop);
-    const art = lookArt ? artUnder(p.artFrame(), [fx, fy, fw, fh]) : [];
+    const art = lookArt ? artUnder(artFrameOf(p), [fx, fy, fw, fh]) : [];
     const hits = spot.hits.map((h) => ({ ...h, picture: cfg.pictures[s.bodies[h.body]?.[0]] ?? null, art: mostOver(art, h.box) }));
     return { ...spot, hits, art };
   };

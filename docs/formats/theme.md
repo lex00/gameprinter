@@ -331,6 +331,7 @@ A `pic` line's offset `DX DY` is not turned with a body the game draws flipped l
 | `#+ timed ...` | The `timed` rule on a line an older page passes over | |
 | `transform=a,b,c,d,e,f` on `#+ timed` and `#+ also` | The picture squashed, turned or leaned: a point `(x, y)` from its foot, the middle of its bottom edge, goes to `(a x + c y + e, b x + d y + f)`, `a` to `d` in 1024ths and `e` and `f` in sixteenths of a game pixel. So `1280,0,0,768,0,0` is a squash with its foot on the ground. It is turned round with a body drawn flipped left to right, and takes the place of the picture's `#+ transform` line, which is about the middle | Drawn as it is |
 | `#+ play ENTITY NAME FROM TO ART W H DX DY [over] [transform=...]` | A picture of a pose sequence the game's own code starts by name (the model's `plays`, [the model format](../model.md)), for the frames `FROM` up to `TO` counted from the frame it started on: in the body's place, or with `over` over it, turned with it. A look with a line for a sequence draws all of it. The game's clip of it is not shown, and on frames no line covers the body shows what it would if it played nothing. So the lengths are the look's, longer or shorter than the game's, and the game's run is the same. The count is in the game's state, so a load in the middle shows the same picture. The count of a `timed` line is kept beside the game: a page opened on a save starts it over, and a rewind leaves it where it was. `gp theme look check` refuses a sequence the game hasn't got | The game's own clip |
+| `#+ font NAME FILE`, `#+ font_licence NAME WORDS...`, `#+ type WHAT NAME SIZE RRGGBB [left\|center\|right]` | A font file of the theme's, its licence, and what of the game's words is written in it, how large, in what colour and how lined up ([Fonts](#fonts)) | The game's words drawn in its own letters; a `present.text` not drawn |
 | `#+ under ENTITY DX DY PIECE:FRAMES...` | A stage piece drawn under every body of that entity, whatever its pose: a board's body whose picture is named `sprite-ENTITY-CODE` (`gp_present::art::of_entity`). The piece's middle is `DX` screen pixels right of the middle of the body's picture box, and its top `DY` screen pixels below the box's bottom row (either may be negative); it keeps its own size (`stage_piece`'s `W H`, in stage pixels at the `stage` line's scale) and is not turned when the body is. Its picture is chosen as a `room_react`'s is: each `PIECE` in turn, held `FRAMES` game frames (1 or more), over and over, on the game's own frame number, so a clip replays the same. One draw for each body, after the room and its `room_react` pieces and before the board's picture and the bodies (`gp_present::art::Art::under_draws`); on a screen the theme leaves the board's, after the board's picture, so under the bodies the theme draws. Needs the `stage` line before it. `gp theme look check` names a piece no `stage_piece` line gives and an entity the game draws no body of | Nothing under the bodies |
 | `#+ on SCREEN... under ENTITY DX DY PIECE:FRAMES...` | An `under` line that holds only on those screens; a plain `under` line holds on every screen, and each line that holds draws its piece | |
 | `#+ show_through LOWER... under UPPER...` | A board game's pictures, by name (`sprite-ENTITY-CODE`, or `@BANK`): where the board draws a sprite of an `UPPER` picture in a later sprite entry than one of a `LOWER` picture (so over it), both drawn by the theme, and the upper sprite's colour number is 0 (see-through) where the lower one draws, the theme's `LOWER` picture is drawn again right after the `UPPER` one, cut to those screen pixels: what the board shows through the upper sprite, the theme shows too. A mask pixel (colour 8) of the upper sprite hides the lower one, as on the board | |
@@ -466,6 +467,34 @@ text A FRIEND
 It exits 1 on a problem or a rule that never fired, else 0. It reads the theme and the game and writes to neither. Each clip's counters on every frame are kept under `$GP_HOME/work/theme-starts`, keyed by this gp, the model and its hooks, the mapping, the ROM and the clip, not by the theme's rules: the first run plays every clip (for Tapper's 113 clips, 86 seconds on 2026-12-08 the first time, 56 once the clips' start snapshots and draws were kept, most of it the emulator, as no Tapper clip had a tape on that machine; the longest clip, 27,706 frames, is 40 of them), and a run after it with other rules reads the kept counters (about 2 seconds, most of it the attract) until the model, its mapping or gp changes.
 
 The page plays a scene from its line on the settings screen, for keyboard and gamepad play: the game holds where it is, the scene's frames are painted in its place, and the game goes on from the same frame after (docs/mechanic-page.md, "A theme's scene"). A `#+ scene_when` line starts it by itself there too: the rule is tested after each game frame on the model's counters, outside the simulation, and never in test, `run=` or control mode. It is an edge, so the frame after power-on, a reset, a load or a rewind starts nothing, and `once` is once for each time the page is opened.
+
+### Fonts
+
+A theme can carry font files (TrueType or OpenType) and write the game's words in them (GitHub issue 335):
+
+```
+#+ font plate fonts/LeagueSpartan-Bold.otf
+#+ font_licence plate SIL Open Font License 1.1, Copyright 2020 The League Spartan Project Authors
+#+ type hud plate 8 ffffff
+#+ type text:shout plate 14 ffd23c center
+```
+
+- `#+ font NAME FILE` names a file in the theme folder. `#+ font_licence NAME WORDS...` says what lets the theme carry it: the licence, whose the font is and where it is from. `gp theme look check` refuses a font with no licence line or a file that isn't a font. `gp theme look fonts THEME` lists each font with its file, size, licence, what is written in it and the keyboard's letters it lacks.
+- `#+ type WHAT NAME SIZE RRGGBB [left|center|right]` says what is written in the font. SIZE is an em in game pixels, to a sixteenth. WHAT is one of these, and the line that names the thing wins over the one for all of its kind:
+
+| WHAT | Words | Lined up, unless the line says |
+|---|---|---|
+| `hud`, `hud:N` | The model's `present.hud.field`s, or the Nth from 0. Its letters in the HUD aren't drawn | In the field's own box of tiles: a counter right, other text left |
+| `screen` | The `text` of the model's `present.screens`, over its place in the screen's picture, whose tiles there are filled with the screen's clear color first. A screen the theme draws itself is only written on | Left |
+| `text`, `text:NAME` | The model's `present.text` ([model](../model.md)) | As the model says |
+
+What no line covers is drawn as in a theme with no font. A font whose file can't be read counts as not there, and the page says so in its console. A `present.text` is drawn only by a theme with a line for it: the game's own look, which has no typeface, draws none.
+
+Words from the screen's corner are drawn over everything, the HUD's sprites too. Those in the level are drawn over the bodies and under the HUD. Under a view that places ([format v1](format-v1.md)), words on a body stand where the view puts the body's picture and are set at the size it has there. `#+ place text:NAME LANE DISTANCE HEIGHT` gives a text a place of its own, for a body that has no picture. A place behind the camera draws no words.
+
+The letters are drawn in Rust (`gp_present::font`, the crate fontdue), one picture for each letter at each size, made for the scale the page draws at. So a letter is put down one pixel to one, and both painters put down the same picture ([The two painters](format-v1.md#the-two-painters)). Letters are set by the font's `kern` table; pairs only a GPOS table gives aren't kerned, and there are no ligatures.
+
+An arcade game's words are its board's cells, and its page draws none of these lines.
 
 ### Sprites
 
