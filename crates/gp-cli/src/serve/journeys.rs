@@ -685,7 +685,13 @@ fn call_of(home: &Path, c: &j::Copy, which: &str) -> Result<(&'static str, Value
             ),
             true,
         ),
-        (Kind::New, "build") => ("build_publish", json!({"copy": c.name}), false),
+        // The quick module for a game with its own code (GitHub issue 332):
+        // this build is played here, and never scored or published.
+        (Kind::New, "build") => (
+            "build_publish",
+            json!({"copy": c.name, "tuning": true}),
+            false,
+        ),
         (Kind::New, "render") => (
             "gp_run",
             run(
@@ -998,6 +1004,20 @@ mod tests {
     fn play_builds_a_change_once_and_lists_what_is_not_kept() {
         assert!(FILES.contains(&"journeys/tune.js"));
         assert!(actions(Kind::New).contains(&"keep") && actions(Kind::New).contains(&"drop"));
+        // The page's build asks for the quick module: without this a line
+        // of hook code takes the published module's 25 s, and nothing says so.
+        let c = j::Copy {
+            kind: Kind::New,
+            name: "g".into(),
+            dir: "g".into(),
+            record: Value::Null,
+            from: None,
+            touched_ms: 0,
+        };
+        let Ok((tool, args, _)) = call_of(std::path::Path::new("home"), &c, "build") else {
+            panic!("no call for BUILD IT TO PLAY");
+        };
+        assert_eq!((tool, &args["tuning"]), ("build_publish", &json!(true)));
         let test = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../mechanic/journeys/tune.test.mjs");
         match std::process::Command::new("node")

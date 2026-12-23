@@ -208,6 +208,7 @@ impl LocalHost {
                         out: Some(out.clone()),
                         dry_run: false,
                         fetch_tools: *fetch_tools,
+                        tuning: false,
                         share: false,
                         namespace: None,
                         registry: None,

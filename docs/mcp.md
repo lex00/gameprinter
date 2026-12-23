@@ -345,7 +345,7 @@ By default `sound_edit` proposes rather than writes, as a picture for the person
 
 | | |
 |---|---|
-| Input | `copy`; `target`: `web-preview` (default and the only one, the interpreter preview; any other is refused with the list of targets); `out`, a directory outside any git work tree (default `<work>/.publish/<copy>/<target>`, with `share` `<work>/.publish/<copy>/share`); `dry_run`; `fetch_tools`; `share`, with `namespace`, `registry`, `address` and `worker` |
+| Input | `copy`; `target`: `web-preview` (default and the only one, the interpreter preview; any other is refused with the list of targets); `out`, a directory outside any git work tree (default `<work>/.publish/<copy>/<target>`, with `share` `<work>/.publish/<copy>/share`); `dry_run`; `tuning` (a game's own code built the quick way, as PLAY on its page does: [how long a change takes](originals.md#how-long-a-change-takes); not with `share`); `fetch_tools`; `share`, with `namespace`, `registry`, `address` and `worker` |
 | Output | `ok`, `written`, `out`, `index`, `manifest`, `serve` (a command that serves `out` on localhost). With `dry_run`, the same checks and the manifest without a build. With `share`: `name`, `version`, `registry`, `link`, `check` (the page check's lines) and `publish` (the gp_run call that uploads, which asks first); with `dry_run`, `steps` |
 | Refused | `ok` false, `written` false, `stage` (`model check`, `slots`, `share` or `publish check`) and `problems`: the model check fails; a slot's files don't match the digest in `slots.toml`; a slot has no recorded provenance; any slot still holds an original asset of a commercial source; with `share`, gp game share refuses the package (anything of a ROM in it, say) or the page check fails |
 

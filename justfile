@@ -411,7 +411,9 @@ originals: build
 # replayed twice, by the hooks gp links (--native) and through the module
 # gp game build makes of the same crate. One digest holds both, so the
 # module's run is the native run. No ROM. A module is built once for a
-# kit and its hook code (about a minute) and reused after.
+# kit and its hook code (about a minute) and reused after. Then the quick
+# module PLAY uses while a game is tuned: the same digest, and a changed line
+# of hook code built within the time docs/originals.md states.
 scratch: build
     #!/usr/bin/env bash
     set -euo pipefail
@@ -425,6 +427,7 @@ scratch: build
         {{gp}} interp baselines "$dir" > /dev/null
         echo "scratch: $name ok, natively and through its module"
     done
+    scripts/check-tuning.sh {{gp}} crates/gp-exts/scratch/own_rule
 
 # Writes the generated files: CLI.md from gp's commands and schema/ from
 # the Rust types that read each format (schema/README.md).

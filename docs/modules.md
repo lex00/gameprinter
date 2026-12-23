@@ -13,6 +13,8 @@ The kit holds the tool's source for those crates and the crates they need. `gp g
 
 `gp game test GAME_DIR --kit KIT` runs the hook crate's own tests the same way: the kit and the package copied into `$GP_HOME/work/module-build/NAME-test`, cargo in the sandbox, offline, with the package's `Cargo.lock`, built for this machine instead of the browser. Nothing is written in the package folder, so no `ext/Cargo.lock` or `ext/target` is left behind as a `cargo test` in `ext/` would. It exits 1 when a test fails, with cargo's last lines. The game gate runs the same thing for a patch that changes hook code. On Tapper's package (games branch tapper-2): "ext: 3 tests pass" in under 5 seconds.
 
+`gp game build GAME_DIR --tuning` builds the module PLAY uses while a game is tuned: the same game, built in seconds after a change to its code, larger, and kept apart from the module that is scored and published ([how long a change takes](originals.md#how-long-a-change-takes)).
+
 The package ships a `Cargo.lock` at its top, made once with `--update-lock`. A hook crate may depend only on gp-sim and gp-cycles and may have no build script, proc macro, or target-specific dependency. gp-sim gives it the maths for things that slide, curve and bounce ([maths for a game's code](game-maths.md)).
 
 The same kit, package and lock give the same bytes on any machine. `games`' CI builds the module on this Mac and on a Linux machine and fails when the hashes differ. To get there, a small wrapper in front of rustc names each crate by its name and version and remaps build paths, because cargo otherwise mixes the host and the path into each crate's identity.

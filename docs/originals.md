@@ -186,7 +186,7 @@ The game's folder is the working copy. An agent changes its files freely: a numb
 
 | What | How |
 |---|---|
-| A change is built | The page asks every second and a half; when the game's files are newer than the build it plays, it builds them (`build_publish`), once a change. A game with hook code gets its module beside the build (`gp game build`, reused until the code changes) |
+| A change is built | The page asks every second and a half; when the game's files are newer than the build it plays, it builds them (`build_publish`), once a change. A game with hook code gets its module beside the build, made the quick way (`gp game build DIR --tuning`, reused until the code changes; [below](#how-long-a-change-takes)) |
 | The new build is played | PLAY says "A new build is ready" with PLAY THE NEW BUILD, or loads it at once when "Play each new build at once" is ticked (kept in the browser). The game being played is not touched until then |
 | Where the person was | The new build starts at the level being played (`?level=`), from its start. A value does not change in a game under way: a run holds one set of values ([settings](settings.md)) |
 | What isn't kept | PLAY lists each file that differs from the game as it was last kept, and for a TOML file each value that moved (`entities.player.run.walk_speed: 1 -> 2`), with KEEP and DROP |
@@ -199,7 +199,23 @@ The game's folder is the working copy. An agent changes its files freely: a numb
 
 "Last kept" is the HEAD of the git repo the folder is in, and keep commits the folder's own files and no others. A folder in no repo (a copy under `$GP_HOME/work/mcp`) has a repo gp keeps for it outside the folder, `$GP_HOME/work/kept/NAME.git`, made the first time one of the three is asked, with the folder as it then was as its first commit. Nothing is pushed anywhere.
 
-How long a change takes to reach the person's eyes is in GitHub issue 332, measured. A number or a rule of the model is built in about two seconds; a line of hook code takes its module's build, about a minute.
+#### How long a change takes
+
+From the change on disk to the page's build done, on the scratch game below (GitHub issue 332, an 18-core Mac, 2026-12-22):
+
+| Change | Time |
+|---|---|
+| A number or a rule of the model | About 2.5 s |
+| A line of hook code | About 4 s; the limit is 10 s for its module |
+| The first build after gp itself changed | About 30 s: every crate of the module is compiled again |
+
+A line of hook code took 26 s until 2026-12-22, 24.5 of them spent optimizing the interpreter, the presentation and the hook crate as one program, which any changed line does again. PLAY's builds leave that out: `gp game build DIR --tuning` compiles each crate on its own, so a changed line compiles the hook crate and the two that name it, and links. The module is larger (8.0 MB against 6.0) and is the same game: the same code, optimization level and limits.
+
+| | |
+|---|---|
+| Kept apart | It has its own cargo output (`target-tuning`) and its own name (`$GP_HOME/work/modules/KEY.tuning.wasm`). Scoring, `gp game share`, `gp game build` without the flag and every other tool take the published kind |
+| Said | The build's `manifest.json` has `module`: `make` (`tuning` or `release`) and the `seconds` it took. `build_publish` refuses a module of the other kind than it asked for, and `tuning` with `share` |
+| Held | `scripts/check-tuning.sh`, in `just scratch`: the baseline's digest is the same through both modules, and a changed line of hook code is built within 10 s, so a tuning build that fell back to the slow way fails |
 
 ### The scratch game
 

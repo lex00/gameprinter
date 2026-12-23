@@ -346,6 +346,61 @@ fn work_dir(name: &str) -> Result<PathBuf> {
     Ok(work.canonicalize()?)
 }
 
+/// How a module is compiled. Both make the same game of the same code: what
+/// differs is how the compiler spends its time, so only [`Make::Release`]
+/// is scored, attested, shared and published.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Make {
+    /// Sized for download: the interpreter, the presentation and the hook
+    /// crate optimized as one program, so a line of hook code compiles all
+    /// of it again (25 s, GitHub issue 332).
+    Release,
+    /// For the person's PLAY tab while a game is tuned: each crate on its
+    /// own, so a line of hook code compiles the hook crate and the two
+    /// that name it, and links. A larger file.
+    Tuning,
+}
+
+impl Make {
+    /// Its name in an answer, a key and a manifest.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Make::Release => "release",
+            Make::Tuning => "tuning",
+        }
+    }
+
+    /// Cargo's output for it, in the game's work folder: one each, so
+    /// neither build throws away what the other made.
+    fn target(self) -> &'static str {
+        match self {
+            Make::Release => "target",
+            Make::Tuning => "target-tuning",
+        }
+    }
+
+    /// The settings of cargo's release profile it changes.
+    fn profile(self) -> [&'static str; 5] {
+        let [lto, units] = match self {
+            Make::Release => [
+                "profile.release.lto=true",
+                "profile.release.codegen-units=1",
+            ],
+            Make::Tuning => [
+                "profile.release.lto=\"off\"",
+                "profile.release.codegen-units=16",
+            ],
+        };
+        [
+            lto,
+            "profile.release.opt-level=\"s\"",
+            units,
+            "profile.release.strip=true",
+            "profile.release.debug=false",
+        ]
+    }
+}
+
 /// Where a build's Cargo.lock comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LockFrom {
@@ -369,6 +424,7 @@ pub fn build(dir: &Path, kit_dir: &Path, out: &Path, update_lock: bool) -> Resul
         } else {
             LockFrom::Package
         },
+        Make::Release,
     )
 }
 
@@ -377,6 +433,7 @@ pub(crate) fn build_with(
     kit_dir: &Path,
     out: &Path,
     from: LockFrom,
+    make: Make,
 ) -> Result<Outcome> {
     let update_lock = from == LockFrom::Update;
     let kit_lock_only = from == LockFrom::Kit;
@@ -466,7 +523,7 @@ pub(crate) fn build_with(
         }
     }
 
-    let bytes = compile(&work, &toolchain, &src, &models.join(","))?;
+    let bytes = compile(&work, &toolchain, &src, &models.join(","), make)?;
     if let Some(p) = out.parent() {
         fs::create_dir_all(p)?;
     }
@@ -491,13 +548,13 @@ pub(crate) fn build_kit_alone(kit_dir: &Path) -> Result<(usize, String)> {
     let work = work_dir("self-check-kit")?;
     let src = work.join("src");
     write_tree(&read_all(&kit_dir)?, &src)?;
-    let bytes = compile(&work, &toolchain, &src, "")?;
+    let bytes = compile(&work, &toolchain, &src, "", Make::Release)?;
     Ok((bytes.len(), blake3::hash(&bytes).to_hex().to_string()))
 }
 
 /// The browser module of the tree in `src`, built in the sandbox, with
 /// `models` (comma-separated) as the hook crate's models.
-fn compile(work: &Path, toolchain: &Path, src: &Path, models: &str) -> Result<Vec<u8>> {
+fn compile(work: &Path, toolchain: &Path, src: &Path, models: &str, make: Make) -> Result<Vec<u8>> {
     let flags = format!("-Clink-arg=--max-memory={MAX_MEMORY}");
     let wrapper = work.join("rustc-wrapper.sh");
     fs::write(&wrapper, WRAPPER)?;
@@ -506,8 +563,8 @@ fn compile(work: &Path, toolchain: &Path, src: &Path, models: &str) -> Result<Ve
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))?;
     }
-    let target_dir = work.join("target");
-    let args = [
+    let target_dir = work.join(make.target());
+    let mut args = vec![
         "rustc",
         "-q",
         "--locked",
@@ -520,17 +577,10 @@ fn compile(work: &Path, toolchain: &Path, src: &Path, models: &str) -> Result<Ve
         TARGET,
         "--crate-type",
         "cdylib",
-        "--config",
-        "profile.release.lto=true",
-        "--config",
-        "profile.release.opt-level=\"s\"",
-        "--config",
-        "profile.release.codegen-units=1",
-        "--config",
-        "profile.release.strip=true",
-        "--config",
-        "profile.release.debug=false",
     ];
+    for setting in make.profile() {
+        args.extend(["--config", setting]);
+    }
     let mut c = sandboxed(work, toolchain, &args)?;
     c.current_dir(src)
         .env("RUSTFLAGS", flags)
@@ -673,7 +723,7 @@ pub(crate) fn own_kit(home: &Path) -> Result<PathBuf> {
 /// hook code it was for: a folder whose hook code has changed since is
 /// built again (until 2026-11-24 it was kept by the folder alone, so a
 /// long-running gp never saw a game's new hook code).
-static DONE: std::sync::Mutex<BTreeMap<PathBuf, (String, Found)>> =
+static DONE: std::sync::Mutex<BTreeMap<(PathBuf, Make), (String, Found)>> =
     std::sync::Mutex::new(BTreeMap::new());
 
 /// A built module and what was done to have it.
@@ -685,6 +735,13 @@ type Found = (PathBuf, String);
 /// fits the kit is built with the kit's lock, and says so. `None` for a
 /// package without hook code. Returns the module and what was done.
 pub(crate) fn built_for(home: &Path, dir: &Path) -> Result<Option<(PathBuf, String)>> {
+    made_for(home, dir, Make::Release)
+}
+
+/// [`built_for`], compiled as `make` says. A tuning module is kept under a
+/// key and a name of its own (`<key>.tuning.wasm`), so no caller of
+/// [`built_for`] is ever given one.
+pub(crate) fn made_for(home: &Path, dir: &Path, make: Make) -> Result<Option<Found>> {
     let dir = dir
         .canonicalize()
         .with_context(|| dir.display().to_string())?;
@@ -700,7 +757,7 @@ pub(crate) fn built_for(home: &Path, dir: &Path) -> Result<Option<(PathBuf, Stri
     if let Some((_, d)) = DONE
         .lock()
         .map_err(|_| anyhow!("poisoned"))?
-        .get(&dir)
+        .get(&(dir.clone(), make))
         .filter(|(c, _)| *c == code)
     {
         return Ok(Some(d.clone()));
@@ -717,17 +774,21 @@ pub(crate) fn built_for(home: &Path, dir: &Path) -> Result<Option<(PathBuf, Stri
     )
     .to_hex()[..24]
         .to_owned();
-    let out = home
-        .join("work")
-        .join("modules")
-        .join(format!("{key}.wasm"));
+    let out = home.join("work").join("modules").join(match make {
+        Make::Release => format!("{key}.wasm"),
+        Make::Tuning => format!("{key}.tuning.wasm"),
+    });
+    let of = match make {
+        Make::Release => "module",
+        Make::Tuning => "tuning module",
+    };
     let note_file = out.with_extension("txt");
     let found = if out.is_file() {
         let said = fs::read_to_string(&note_file).unwrap_or_default();
-        (out, format!("module {key} reused{said}"))
+        (out, format!("{of} {key} reused{said}"))
     } else {
         let tmp = out.with_extension(format!("tmp{}", std::process::id()));
-        let built = build_with(&dir, &kit_dir, &tmp, LockFrom::Package);
+        let built = build_with(&dir, &kit_dir, &tmp, LockFrom::Package, make);
         let said = match built {
             Ok(o) if o.exit == 0 => String::new(),
             Ok(o) => bail!("{}", o.text),
@@ -736,7 +797,7 @@ pub(crate) fn built_for(home: &Path, dir: &Path) -> Result<Option<(PathBuf, Stri
                 if !first.contains("lock") {
                     return Err(e);
                 }
-                let o = build_with(&dir, &kit_dir, &tmp, LockFrom::Kit)
+                let o = build_with(&dir, &kit_dir, &tmp, LockFrom::Kit, make)
                     .with_context(|| format!("with the package's lock: {first}"))?;
                 if o.exit != 0 {
                     bail!("{}", o.text);
@@ -750,11 +811,11 @@ pub(crate) fn built_for(home: &Path, dir: &Path) -> Result<Option<(PathBuf, Stri
         };
         fs::rename(&tmp, &out)?;
         fs::write(&note_file, &said)?;
-        (out, format!("module {key} built from this gp's kit{said}"))
+        (out, format!("{of} {key} built from this gp's kit{said}"))
     };
     DONE.lock()
         .map_err(|_| anyhow!("poisoned"))?
-        .insert(dir, (code, found.clone()));
+        .insert((dir, make), (code, found.clone()));
     Ok(Some(found))
 }
 
@@ -804,7 +865,7 @@ pub(crate) fn built_already(dir: &Path) -> Option<PathBuf> {
     let code = crate::package::hook_code(&dir).ok()??;
     DONE.lock()
         .ok()?
-        .get(&dir)
+        .get(&(dir, Make::Release))
         .filter(|(c, _)| *c == code)
         .map(|(_, d)| d.0.clone())
 }
@@ -930,6 +991,23 @@ mod tests {
             .to_owned();
         let ws = toml::to_string(&root_toml).unwrap();
         assert_eq!(hashing::package_version(&ext, &ws), version);
+    }
+
+    /// The tuning build is fast because no crate is optimized with another
+    /// and its output is kept apart; the module that is scored and shipped
+    /// keeps its own settings (GitHub issue 332).
+    #[test]
+    fn a_tuning_build_never_optimizes_the_crates_as_one_program() {
+        let of = |m: Make| m.profile().join(" ");
+        assert!(of(Make::Tuning).contains("lto=\"off\""));
+        assert!(of(Make::Release).contains("lto=true"));
+        assert!(of(Make::Release).contains("codegen-units=1 "));
+        // What could change play is the same in both.
+        assert!(
+            Make::Tuning.profile()[1] == Make::Release.profile()[1]
+                && Make::Tuning.profile()[3..] == Make::Release.profile()[3..]
+        );
+        assert_ne!(Make::Tuning.target(), Make::Release.target());
     }
 
     fn wasm_with(data: &[u8]) -> Vec<u8> {

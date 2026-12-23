@@ -1353,6 +1353,12 @@ enum GameCmd {
         /// Write the package's Cargo.lock from the kit's, first.
         #[arg(long)]
         update_lock: bool,
+        /// The module PLAY uses while a game is tuned: the same game,
+        /// compiled in about a second after a change to its code instead
+        /// of about 25, into a larger file kept apart. Nothing scores or
+        /// publishes it.
+        #[arg(long, conflicts_with_all = ["kit", "out", "update_lock"])]
+        tuning: bool,
     },
     /// Give a game its own code: a hook crate in DIR/ext (one hook that
     /// counts frames, to write the game's rule in), and the [hooks] of
@@ -1975,13 +1981,19 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
                     kit,
                     out,
                     update_lock,
+                    tuning,
                 },
         } => {
             let home = gp_evidence::Paths::from_env()?.home;
+            let make = if *tuning {
+                module::Make::Tuning
+            } else {
+                module::Make::Release
+            };
             match (kit, out) {
-                (None, None) if !*update_lock => match module::built_for(&home, dir)? {
+                (None, None) if !*update_lock => match module::made_for(&home, dir, make)? {
                     Some((m, said)) => Ok(Outcome::ok(
-                        serde_json::json!({ "module": m, "said": said }),
+                        serde_json::json!({ "module": m, "said": said, "make": make.word() }),
                         format!("{}: {said}", m.display()),
                     )),
                     None => anyhow::bail!("{}", module::why_no_module(dir)),

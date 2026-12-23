@@ -79,6 +79,13 @@ pub struct PublishArgs {
     /// minutes the first time.
     #[serde(default)]
     pub fetch_tools: bool,
+    /// Build a game's own code (its hook crate) the quick way, for tuning by
+    /// playing (`gp game build --tuning`): the same game, its module made in
+    /// seconds after a change and larger. The manifest's `module.make` says
+    /// `tuning`. PLAY on the game's page builds this way; leave it out for
+    /// a build to host. Not with `share`.
+    #[serde(default)]
+    pub tuning: bool,
     /// Make a page others can open instead of the preview: the copy
     /// published into a registry folder (gp game share) and put beside
     /// the page in `out` (gp page build --registry), checked (gp page
@@ -609,6 +616,9 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
             out.display()
         ));
     }
+    if a.share && a.tuning {
+        return Err("tuning is for playing here; a page others open is built whole".to_owned());
+    }
     if a.share {
         let share_dir = config.home.join("work").join("share");
         if let Some(e) = share_clash(&out, &share_dir, a.registry.as_deref()) {
@@ -650,8 +660,9 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
     // A game with its own code plays through its module, beside the page
     // (GitHub issue 332: until then a copy with a hook crate was built to
     // play without it, and the page's own interpreter refused its model).
-    if let Some(said) = module_beside(&dir, &out)? {
-        steps.push(json!({"step": "module", "output": [said]}));
+    if let Some(m) = module_beside(&dir, &out, a.tuning)? {
+        steps.push(json!({"step": "module", "output": [m["said"]]}));
+        manifest["module"] = json!({"make": m["make"], "seconds": m["seconds"]});
     }
 
     let mut names = Vec::new();
@@ -701,8 +712,10 @@ fn has_hooks(dir: &Path) -> bool {
 
 /// The module of a game with hook code as `out/module.wasm`, built by this
 /// gp (`gp game build DIR`: from its kit, once for the hook code as it is,
-/// and reused after), and what was done; a game with none has none there.
-fn module_beside(dir: &Path, out: &Path) -> Result<Option<String>, String> {
+/// and reused after), or with `tuning` the quick one (`--tuning`): what gp
+/// said of it, how it was made (`make`) and the seconds it took. A game with
+/// none has none there.
+fn module_beside(dir: &Path, out: &Path, tuning: bool) -> Result<Option<Value>, String> {
     let module = out.join("module.wasm");
     if !has_hooks(dir) {
         if module.exists() {
@@ -711,8 +724,11 @@ fn module_beside(dir: &Path, out: &Path) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let exe = std::env::current_exe().map_err(|e| format!("finding gp: {e}"))?;
+    let started = std::time::Instant::now();
+    let make = if tuning { "tuning" } else { "release" };
     let o = Command::new(exe)
         .args(["--json", "game", "build"])
+        .args(tuning.then_some("--tuning"))
         .arg(dir)
         .env("GP_NO_HINTS", "1")
         .stdin(Stdio::null())
@@ -729,11 +745,23 @@ fn module_beside(dir: &Path, out: &Path) -> Result<Option<String>, String> {
     }
     let v: Value =
         serde_json::from_slice(&o.stdout).map_err(|e| format!("gp game build's answer: {e}"))?;
+    // Never the slow build in the quick one's place, or the other way,
+    // without a word.
+    if v["make"] != json!(make) {
+        return Err(format!(
+            "gp game build was asked for the {make} module and answered {}",
+            v["make"]
+        ));
+    }
     let built = v["module"]
         .as_str()
         .ok_or("gp game build named no module")?;
     fs::copy(built, &module).map_err(|e| format!("copying {built}: {e}"))?;
-    Ok(Some(v["said"].as_str().unwrap_or("built").to_owned()))
+    Ok(Some(json!({
+        "said": v["said"].as_str().unwrap_or("built"),
+        "make": make,
+        "seconds": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+    })))
 }
 
 #[cfg(test)]
