@@ -864,11 +864,16 @@ impl Preview {
                 ]);
                 // A transform and a per-line layer's lines, only on a draw
                 // that has one (GitHub issue 297).
-                if (d.transform.is_some() || !d.lines.is_empty())
+                let turned = !d.slants.is_empty();
+                if (d.transform.is_some() || !d.lines.is_empty() || turned)
                     && let Some(a) = v.as_array_mut()
                 {
                     a.push(serde_json::json!(d.transform));
                     a.push(serde_json::json!(d.lines));
+                    // A turned layer's (GitHub issue 341).
+                    if turned {
+                        a.push(serde_json::json!(d.slants));
+                    }
                 }
                 v
             })

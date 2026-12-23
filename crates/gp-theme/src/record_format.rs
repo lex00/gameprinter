@@ -120,16 +120,12 @@ impl Kind {
     /// at version 1 until it holds something only version 2 has. So are
     /// a view's and a data layer's, whose version 2 places what is drawn
     /// (GitHub issue 310), and a per-line layer's, whose version 2 is a
-    /// plane (GitHub issue 329).
+    /// plane (GitHub issue 329) and version 3 one that turns (GitHub issue
+    /// 341).
     pub fn current(self) -> u32 {
         match self {
-            Kind::Pose
-            | Kind::Element
-            | Kind::Actor
-            | Kind::Room
-            | Kind::View
-            | Kind::Data
-            | Kind::LineLayer => 2,
+            Kind::LineLayer => 3,
+            Kind::Pose | Kind::Element | Kind::Actor | Kind::Room | Kind::View | Kind::Data => 2,
             _ => 1,
         }
     }

@@ -52,7 +52,11 @@
 //!   camera of a perspective view sees (GitHub issue 329;
 //!   [`crate::place::Plane`]): its picture, `W` by `H` of its own pixels,
 //!   how high it is over the ground, and how many steps along and across
-//!   the picture covers before it repeats. Behind every lane.
+//!   the picture covers before it repeats. Behind every lane. With `turn
+//!   FROM CIRCLE` after them it is drawn as the camera sees it turned to
+//!   the right on the spot (GitHub issue 341): FROM is a number or
+//!   `field:NAME`, that field of the first body that has it, and CIRCLE is
+//!   how much of it is a whole turn.
 //! - `#+ line_layer SCREEN NAME ART LANE DISTANCE` and `#+ line_key NAME
 //!   ROW SRC SCALE SHIFT`: a picture drawn line by line between its keys
 //!   ([`crate::place::lines`]).
@@ -217,6 +221,41 @@ pub struct PlaneRule {
     pub name: String,
     pub art: String,
     pub plane: Plane,
+    /// `turn FROM CIRCLE`. None: it does not turn.
+    pub turn: Option<Turn>,
+}
+
+/// How far a plane is turned: a number, and how much of it is a whole turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Turn {
+    pub from: From,
+    pub circle: i64,
+}
+
+impl Turn {
+    fn read(w: &[&str]) -> Result<Option<Turn>, ()> {
+        let [word, from, circle] = w else {
+            return if w.is_empty() { Ok(None) } else { Err(()) };
+        };
+        let (from, circle) = (From::read(from)?, num(circle)?);
+        if *word != "turn" || circle <= 0 || !matches!(from, From::Fixed(_) | From::Field(_)) {
+            return Err(());
+        }
+        Ok(Some(Turn { from, circle }))
+    }
+
+    /// The turn this frame, in turns. None when no body has the field.
+    fn value(&self, bodies: usize, fields: Fields) -> Option<gp_sim::Fx> {
+        let v = match &self.from {
+            From::Fixed(n) => *n,
+            From::Field(f) => (0..bodies).find_map(|i| fields(i, f))?,
+            _ => return None,
+        };
+        let part = i128::from(v.rem_euclid(self.circle)) * i128::from(gp_sim::Fx::ONE.raw());
+        Some(gp_sim::Fx::from_raw(
+            (part / i128::from(self.circle)) as i64,
+        ))
+    }
 }
 
 /// The rules of a theme on the new format.
@@ -475,7 +514,18 @@ impl DepthRules {
                 distance: int(distance)?,
                 keys: Vec::new(),
             }),
-            ["plane", screen, name, art, w, h, height, along, across] => {
+            [
+                "plane",
+                screen,
+                name,
+                art,
+                w,
+                h,
+                height,
+                along,
+                across,
+                turn @ ..,
+            ] => {
                 let plane = Plane {
                     height: num(height)?,
                     along: num(along)?,
@@ -490,6 +540,7 @@ impl DepthRules {
                     name: (*name).to_owned(),
                     art: (*art).to_owned(),
                     plane,
+                    turn: Turn::read(turn)?,
                 });
             }
             ["far_layer", rest @ ..] => self.far.push(FarRule::read(rest)?),
@@ -1040,18 +1091,34 @@ impl Depth {
             if !on.shows(s.level) {
                 continue;
             }
-            let lines = c.plane(&r.plane, out.size.map(i64::from));
-            let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+            let size = out.size.map(i64::from);
+            let (mut lines, mut slants) = (Vec::new(), Vec::new());
+            match &r.turn {
+                None => lines = c.plane(&r.plane, size),
+                // One it can't read this frame is not turned.
+                Some(t) => {
+                    let turn = t.value(s.bodies.len(), fields).unwrap_or(gp_sim::Fx::ZERO);
+                    slants = c.turned(&r.plane, turn, size);
+                }
+            }
+            let rows = || {
+                lines
+                    .iter()
+                    .map(|l| l[0])
+                    .chain(slants.iter().map(|l| l[0]))
+            };
+            let (Some(first), Some(last)) = (rows().next(), rows().next_back()) else {
                 continue;
             };
             let mut d = ArtDraw::new(
                 Src::Art(file),
                 0,
-                first[0] * u,
-                i64::from(out.size[0]) * u,
-                (last[0] - first[0] + 1) * u,
+                first * u,
+                size[0] * u,
+                (last - first + 1) * u,
             );
             d.lines = lines;
+            d.slants = slants;
             things.push(Thing {
                 piece: true,
                 lane: None,

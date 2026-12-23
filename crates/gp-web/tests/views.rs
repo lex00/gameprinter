@@ -122,10 +122,13 @@ fn json_of(d: &ArtDraw) -> serde_json::Value {
     let mut v = serde_json::json!([
         src, d.x, d.y, d.w, d.h, d.flip_x, d.flip_y, d.alpha, d.cut, d.clip
     ]);
-    if d.transform.is_some() || !d.lines.is_empty() {
+    if d.transform.is_some() || !d.lines.is_empty() || !d.slants.is_empty() {
         let a = v.as_array_mut().unwrap();
         a.push(serde_json::json!(d.transform));
         a.push(serde_json::json!(d.lines));
+        if !d.slants.is_empty() {
+            a.push(serde_json::json!(d.slants));
+        }
     }
     v
 }
@@ -440,6 +443,46 @@ fn a_body_s_foot_stays_on_the_floor_s_line() {
     let src = |l: &[[i64; 4]], row| l.iter().find(|l| l[0] == row).unwrap()[1];
     // (Down to where the lower one's distances are under 0.)
     assert!((90..135).all(|r| src(&high.1, r) < src(&low.1, r)));
+}
+
+/// GitHub issue 341: the ground turned by a body's own field, as the page's
+/// module and a native runtime both have it: round and round while the
+/// player walks, the same lines for the same place, and nothing else of the
+/// frame turned.
+#[test]
+fn a_ground_turns_with_a_body_s_field_in_both_painters() {
+    let rules = "gp-art 1\nscale 6\nlimit off\n\
+        pic drifter.png a/d.png 16 16 0 0\n\
+        #+ view perspective 128 80 100 60 -60 less\n\
+        #+ track 0 0\n\
+        #+ place drifter.png 0 x 0\n\
+        #+ plane - ground a/ground.png 256 512 0 256 128 turn field:x 60\n\
+        #+ plane - sky a/sky.png 64 64 110 64 64\n";
+    let mut turns = std::collections::BTreeMap::new();
+    both(
+        &scratch(&SIX),
+        rules,
+        200,
+        &right,
+        &mut |n, _, w, art, f| {
+            let a = arts(art, f);
+            assert_eq!([a[0].0, a[1].0], ["a/ground.png", "a/sky.png"]);
+            let (ground, sky) = (a[0].1, a[1].1);
+            assert!(ground.lines.is_empty() && sky.slants.is_empty() && !sky.lines.is_empty());
+            let bottom = i64::from(f.size[1]) - 1;
+            assert_eq!(
+                (ground.slants[0][0], ground.slants.last().unwrap()[0]),
+                (80, bottom)
+            );
+            let at = w.bodies[0].x.floor().rem_euclid(60);
+            let seen = turns.entry(at).or_insert_with(|| ground.slants.clone());
+            assert_eq!(*seen, ground.slants, "frame {n}, {at} of 60");
+        },
+    );
+    assert!(turns.len() > 50, "{} of 60 turns", turns.len());
+    // Each turn has lines of its own.
+    let lines: std::collections::BTreeSet<_> = turns.values().collect();
+    assert_eq!(lines.len(), turns.len());
 }
 
 /// A body behind the camera is not drawn, nor what is drawn with it, in

@@ -390,6 +390,7 @@ mod tests {
             clip: Some([0, 0, 8, 8]),
             transform: None,
             lines: Vec::new(),
+            slants: Vec::new(),
             of: gp_present::art::Of::Level,
             by: None,
         });

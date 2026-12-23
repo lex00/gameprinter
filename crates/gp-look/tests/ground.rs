@@ -1,0 +1,233 @@
+//! A ground turned under a camera (GitHub issue 341) painted by the tools'
+//! painter (gp_look::paint) and kept in `scripts/web/page/ground.json` with
+//! its draws, which the page's painter is held to in a real browser
+//! (`scripts/web/page/ground.test.mjs`). The picture is made up here. After
+//! a change of the painter write the file again:
+//! `GP_WRITE_PAINTERS=1 cargo test -p gp-look --test ground`.
+
+use std::path::Path;
+
+use gp_look::paint::{Pictures, draws, line_span};
+use gp_present::art::{ART_SUB, Art, ArtDraw, ArtRules, Painter};
+use gp_present::place::level;
+use gp_present::view::{Framed, Window};
+use gp_present::{Picture, Present, Scene};
+use gp_theme::pix::Rgba;
+use serde_json::json;
+
+/// The window, in game pixels.
+const SIZE: [u32; 2] = [48, 40];
+/// The first row under the horizon.
+const TOP: u32 = 10;
+const GREY: [u8; 4] = [90, 90, 90, 255];
+/// The picture's size: its sides differ, so a swap of them shows.
+const PICTURE: [u32; 2] = [40, 24];
+
+/// A made-up ground: a dark edge all round, fields of flat colour, a corner
+/// of single-pixel checks and a pond, see-through when `holes` says so.
+fn picture(holes: bool) -> Rgba {
+    let [w, h] = PICTURE;
+    let mut p = Rgba::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let pond = (i64::from(x) - 28).pow(2) + (i64::from(y) - 15).pow(2) < 30;
+            let colour = if pond && holes {
+                [40, 90, 210, 60]
+            } else if pond {
+                [40, 90, 210, 255]
+            } else if x == 0 || y == 0 {
+                [20, 16, 40, 255]
+            } else if x < 12 && y < 10 && (x + y) % 2 == 0 {
+                [250, 240, 200, 255]
+            } else if x < 20 {
+                [200, 50, 60, 255]
+            } else if y < 8 {
+                [240, 220, 60, 255]
+            } else {
+                [60, 150, 70, 255]
+            };
+            p.set(x, y, colour);
+        }
+    }
+    p
+}
+
+/// The look whose view has the plane `turn` of a whole turn of 360.
+fn look(turn: &str) -> (Art, Vec<ArtDraw>) {
+    let present = Present {
+        pictures: vec![Picture {
+            file: "room".into(),
+            size: SIZE,
+        }],
+        ..Present::default()
+    };
+    let [w, h] = PICTURE;
+    let rules = ArtRules::read(&format!(
+        "gp-art 1\nscale 1\nlimit off\n#+ view perspective 20 {TOP} 30 24 5 less\n#+ track 0 0\n\
+         #+ plane - ground g.png {w} {h} 0 48 80{turn}\n"
+    ))
+    .unwrap();
+    assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+    let art = Art::new(rules, &present).unwrap();
+    let framed = Framed {
+        scene: Scene {
+            level: Some(0),
+            ..Scene::default()
+        },
+        window: Window {
+            w: SIZE[0],
+            h: SIZE[1],
+            ..Window::default()
+        },
+        ..Framed::default()
+    };
+    let list = Painter::new().frame(&art, &present, &framed, SIZE[1]).draws;
+    assert_eq!(list.len(), 1);
+    (art, list)
+}
+
+fn painted(art: &Art, dir: &Path, scale: i64, list: &[ArtDraw]) -> Rgba {
+    let mut img = Rgba::new(SIZE[0] * scale as u32, SIZE[1] * scale as u32);
+    img.pixels.fill(GREY);
+    let mut pics = Pictures::new(dir);
+    draws(&mut img, [0, 0], scale, list, art, None, &mut pics);
+    img
+}
+
+/// The ground at several turns, one tilted by hand, one see-through and
+/// half as strong, and a layer of today's lines said as turned ones.
+fn cases() -> Vec<(&'static str, bool, ArtDraw)> {
+    let ground = |deg: i64| look(&format!(" turn {deg} 360")).1.remove(0);
+    let mut out = vec![
+        ("turn 0", false, ground(0)),
+        ("turn 30", false, ground(30)),
+        ("turn 90", false, ground(90)),
+        ("turn 215", false, ground(215)),
+    ];
+    // Any line of a picture, as a camera that tilts would have them: each
+    // step across is a slant and no row is level.
+    let mut tilted = ground(0);
+    for (n, l) in tilted.slants.iter_mut().enumerate() {
+        *l = [
+            l[0],
+            n as i64 * 40000,
+            n as i64 * 30000,
+            50000,
+            -21000,
+            21000,
+            50000,
+        ];
+    }
+    out.push(("tilted", false, tilted));
+    let mut faint = ground(30);
+    faint.alpha = 128;
+    out.push(("see-through", true, faint));
+    let mut today = ground(0);
+    let wide = i64::from(SIZE[0]);
+    today.slants = (10..40)
+        .map(|r| [r, (r - 10) * 12, 400 + r * 40, r - 20])
+        .map(|l| level(l, PICTURE[0].into(), wide))
+        .collect();
+    out.push(("level", false, today));
+    out
+}
+
+#[test]
+fn a_turned_ground_is_painted_as_kept_for_the_page() {
+    let d = tempfile::tempdir().unwrap();
+    let art = look("").0;
+    let mut kept = Vec::new();
+    for (name, holes, draw) in cases() {
+        std::fs::write(d.path().join("g.png"), picture(holes).png()).unwrap();
+        // The larger scale for one of each kind: the file is a page's test,
+        // and a turn is a turn.
+        let scales: &[i64] = if ["turn 0", "turn 90", "turn 215"].contains(&name) {
+            &[1]
+        } else {
+            &[1, 3]
+        };
+        for &scale in scales {
+            let img = painted(&art, d.path(), scale, std::slice::from_ref(&draw));
+            let mut hex = String::new();
+            for c in &img.pixels[(TOP * img.width * scale as u32) as usize..] {
+                hex += &format!("{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+            }
+            kept.push(json!({
+                "name": name, "scale": scale, "holes": holes,
+                "draw": [["art", 0], draw.x, draw.y, draw.w, draw.h, false, false, draw.alpha, [], null, null, [], draw.slants],
+                "pixels": hex,
+            }));
+        }
+    }
+    let bytes = |p: Rgba| p.pixels.concat();
+    let text = json!({
+        "note": "Written by crates/gp-look/tests/ground.rs",
+        "size": SIZE, "top": TOP, "ground": GREY, "picture": PICTURE,
+        "art": [bytes(picture(false)), bytes(picture(true))], "cases": kept,
+    })
+    .to_string()
+    .replace("},{\"draw\"", "},\n{\"draw\"")
+        + "\n";
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/web/page/ground.json");
+    if std::env::var_os("GP_WRITE_PAINTERS").is_some() {
+        std::fs::write(&file, &text).unwrap();
+    }
+    assert!(
+        std::fs::read_to_string(&file).is_ok_and(|t| t == text),
+        "the tools' painter paints a turned ground another way than {} has it: write it again with GP_WRITE_PAINTERS=1, then run scripts/web/page/ground.test.mjs",
+        file.display()
+    );
+}
+
+/// A layer's line said as a turned one shows the same pixel of the picture
+/// at every column it reaches, and past its edges the picture again.
+#[test]
+fn a_line_of_today_is_a_turned_line_with_a_level_step() {
+    let [pw, ph] = PICTURE.map(i64::from);
+    let wide = i64::from(SIZE[0]);
+    for line in [
+        [3, 40, 1024, 0],
+        [9, 200, 300, -37],
+        [30, 383, 2500, 90],
+        [31, 0, 1777, 5],
+    ] {
+        let [row, x, y, dx, dy, _, ey] = level(line, pw, wide);
+        assert_eq!((row, dy), (line[0], 0));
+        assert!(ey > 0 && ey / 2 < 65536 / 16, "it stays on its row");
+        let span = line_span(line, [0, 0], wide, 1, [pw, ph]);
+        assert_eq!(y >> 16, span.row);
+        for col in span.x0.max(0)..span.x1.min(wide) {
+            let at = (2 * x + dx * (2 * col + 1)) as f64 / 131_072.0;
+            let want = span.column(col) as f64;
+            // On its pixel, or a hair over an edge of it.
+            assert!(
+                at > want - 0.01 && at < want + 1.01,
+                "{line:?} at {col}: {at}, not {want}"
+            );
+        }
+    }
+}
+
+/// A turned draw is cut to its clip and to the draw's box, and a line with
+/// both steps along one line is not drawn.
+#[test]
+fn a_turned_line_keeps_to_its_box_and_clip() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("g.png"), picture(false).png()).unwrap();
+    let (art, list) = look(" turn 75 360");
+    let mut one = list[0].clone();
+    let whole = painted(&art, d.path(), 2, &[one.clone()]);
+    one.clip = Some([10 * ART_SUB, 0, 20 * ART_SUB, 25 * ART_SUB]);
+    one.slants[2][5] = one.slants[2][3] * 3;
+    one.slants[2][6] = one.slants[2][4] * 3;
+    let cut = painted(&art, d.path(), 2, &[one]);
+    for y in 0..80 {
+        for x in 0..96 {
+            // The ground is from row 10; its third row is the flat one.
+            let on = (20..60).contains(&x) && (20..50).contains(&y) && y / 2 != 12;
+            let want = if on { whole.get(x, y) } else { GREY };
+            assert_eq!(cut.get(x, y), want, "{x},{y}");
+        }
+    }
+    assert!((20..80).all(|y| whole.get(0, y) != GREY && whole.get(95, y) != GREY));
+}

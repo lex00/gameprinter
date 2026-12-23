@@ -47,6 +47,32 @@ export function lineStrips(lines, x, w, k, pw, ph) {
   });
 }
 
+// A turned layer's lines (gp_present::place::Slant; GitHub issue 341): for
+// each `[row, x, y, dx, dy, ex, ey]` the canvas's box `box` of the line and
+// the matrix `m` that puts the picture there, so that the middle of the
+// line's left end shows the picture's point `x, y`, a game pixel to the right
+// `dx, dy` on, and one down `ex, ey` on, in 65536ths of a picture's pixel. A
+// line whose two steps are along one line has no matrix, and is left out.
+// The layer's box starts at `x0` and is `w` wide (sixteenths of a game pixel),
+// `k` canvas pixels to a game pixel.
+export function slantStrips(slants, x0, w, k) {
+  const one = 65536 * k;
+  const left = (x0 * k) / 16;
+  const out = [];
+  for (const [row, x, y, dx, dy, ex, ey] of slants) {
+    // From the canvas to the picture: a and b across, c and d down.
+    const [a, b, c, d] = [dx / one, dy / one, ex / one, ey / one];
+    const det = a * d - b * c;
+    if (det === 0) continue;
+    const m = { a: d / det, b: -b / det, c: -c / det, d: a / det, e: 0, f: 0 };
+    const [px, py] = [x / 65536, y / 65536];
+    m.e = left - (m.a * px + m.c * py);
+    m.f = (row + 0.5) * k - (m.b * px + m.d * py);
+    out.push({ box: [left, row * k, (w * k) / 16, k], m });
+  }
+  return out;
+}
+
 // A box of a colour (`["fill", [r, g, b]]`) of the frame's list: the draw
 // `d` over whole canvas pixels, as the Rust painter has it, one each way at
 // least, so a small one that lies between pixels is as strong as it says and
@@ -61,9 +87,9 @@ export function paintFill(ctx, d, k) {
 }
 
 // One picture of the frame: `img` over the draw `d`, `[src, x, y, w, h,
-// flipX, flipY, alpha, cut, clip, transform, lines]` as the module's frame
-// gives it (a module from before the new format gives no transform and no
-// lines). `k` canvas pixels to a game pixel; `sized(img)` gives the image
+// flipX, flipY, alpha, cut, clip, transform, lines, slants]` as the module's
+// frame gives it (a module from before the new format gives no transform and
+// no lines, and only a turned layer has slants). `k` canvas pixels to a game pixel; `sized(img)` gives the image
 // to draw into the box (a smaller copy at a smaller scale).
 // A letter of a theme's font (gp_present::font): the module's picture of
 // it, `[w, h]` as two little-endian u32s and then how much of each pixel it
@@ -89,7 +115,7 @@ export function paintLetter(ctx, img, d, k) {
 }
 
 export function paintPicture(ctx, img, d, k, sized = (i) => i) {
-  const [, x, y, w, h, fx, fy, , cut, clip, tf, lines] = d;
+  const [, x, y, w, h, fx, fy, , cut, clip, tf, lines, slants] = d;
   const u = k / 16;
   ctx.save();
   if (clip) {
@@ -100,6 +126,18 @@ export function paintPicture(ctx, img, d, k, sized = (i) => i) {
   if (lines?.length) {
     // Each line is a strip of an image, never a pixel read back.
     for (const s of lineStrips(lines, x, w, k, img.width, img.height)) ctx.drawImage(img, 0, s.sy, img.width, 1, s.dx, s.dy, s.dw, s.dh);
+    ctx.restore();
+    return;
+  }
+  if (slants?.length) {
+    // The picture repeated without end, a strip of it under its own matrix
+    // for each line.
+    const all = ctx.createPattern(img, "repeat");
+    ctx.fillStyle = all;
+    for (const s of slantStrips(slants, x, w, k)) {
+      all.setTransform(s.m);
+      ctx.fillRect(...s.box);
+    }
     ctx.restore();
     return;
   }

@@ -13,7 +13,7 @@ The code is in `crates/gp-theme-records/src`: `place.rs`, `data.rs`, `line_layer
 | `gp-actor 2` | `THEME-src/actors/NAME.toml` | The body it is, its place and its poses ([actor.md](actor.md)) |
 | `gp-room 2` | `THEME-src/rooms/NAME.toml` | Its pieces, each with a place ([room.md](room.md)) |
 | `gp-view 1`, `gp-view 2` | `THEME-src/views/NAME.toml` | How a place becomes a place on the screen. A flat view is version 1; one that places what it draws is version 2 |
-| `gp-line-layer 1` | `THEME-src/line-layers/NAME.toml` | A picture drawn line by line; version 2 is a plane a camera sees |
+| `gp-line-layer 1` | `THEME-src/line-layers/NAME.toml` | A picture drawn line by line; version 2 is a plane a camera sees, version 3 one that turns |
 | `gp-data 1`, `gp-data 2` | `GAME/data/SET.toml` | The board's pictures of each pose of each body, for one set of the game's ROMs. Version 2 also says places |
 
 ## A place
@@ -454,7 +454,58 @@ Each line is the plane at the middle of its row, so a foot on the plane is withi
 
 A plane is behind every lane and takes no `lane`, `distance` or keys. Planes are painted over the room's pieces that have no lane, and under the layers with keys. The build refuses a plane under a view that is not a perspective one, or at the camera's own height.
 
-The two painters give a layer's line the same rows and place, but not the same pixels: the page's canvas smooths a row's pixels and the tools take the nearest. On a made-up floor of the measured sprite they are up to 115 of 255 apart and 18 on average at scale 1, and 165 and 19 at scale 6. The tolerance of "The two painters" is not held for layers, with keys or planes.
+The two painters give a layer's line the same rows and place, but not the same pixels: the page's canvas smooths a row's pixels and the tools take the nearest. On a made-up floor of the measured sprite they are up to 115 of 255 apart and 18 on average at scale 1, and 165 and 19 at scale 6. The tolerance of "The two painters" is not held for these layers, with keys or planes. A plane that turns is held to it (below).
+
+### A plane that turns
+
+GitHub issue 341. A plane with a `[plane.turn]` is seen as if the camera had turned to the right on the spot. The ground then runs along any slant of the picture and not along its rows.
+
+```toml
+format = "gp-line-layer 3"
+name = "ground"
+art = "pieces/ground.png"
+
+[plane]
+size = [1024, 1024]
+along = 512
+across = 512
+
+[plane.turn]
+by = "x"
+circle = 400
+```
+
+`by` is a whole number, or the name of a field, read of the first body on the stage that has it. A plane whose field no body has is not turned. `circle` is how much of it is a whole turn: 360 for degrees. Only the plane turns: the view still puts every body where it did, so a body that must stay on its spot of a turned ground needs a camera that turns (GitHub issue 326). `scripts/web/aim.sh` builds a scratch theme, `spin`, whose ground turns as the ball is rolled.
+
+A line of it is a point of the picture and two steps, `gp_present::place::Slant`: `[row, x, y, dx, dy, ex, ey]`, in 65536ths of a picture's pixel. `x, y` is what the left end of the row's middle shows, `dx, dy` the step for a game pixel to the right, and `ex, ey` the step for one down inside the row, which a large-art scale draws. A step across along the picture's row, with a scale and a shift, is a keyed layer's line (`gp_present::place::level`). `Perspective::turned` makes a plane's lines in whole numbers, and any other lines of this form are drawn too: a horizon that tilts is lines whose steps differ.
+
+The picture repeats both ways without end, with no seam and no copies. The step down is the plane's own at the middle of the window, so at a large-art scale a line that runs away from the camera has stairs one game pixel high toward the window's sides. Near the horizon a pixel steps over many of the picture's, and fine detail there shimmers: draw a ground with large shapes.
+
+The tools sample the four nearest pixels, wrapped round. The page fills each row with the picture as a repeated pattern under that row's matrix. The two are the same to the tolerance of "The two painters", which `scripts/web/page/ground.test.mjs` holds on the tools' pictures that `crates/gp-look/tests/ground.rs` keeps. Measured in Chrome Headless Shell 156.0.8078.4 on a Mac on 2026-12-22, on a made-up picture of 40 by 24 pixels:
+
+| Case | Scale | Pixels | Differ | Most | Mean |
+|---|---|---|---|---|---|
+| turn 0 | 1 | 1440 | 302 | 11 | 0.29 |
+| turn 30 | 1 | 1440 | 360 | 1 | 0.25 |
+| turn 30 | 3 | 12960 | 3234 | 14 | 0.26 |
+| turn 90 | 1 | 1440 | 315 | 11 | 0.35 |
+| turn 215 | 1 | 1440 | 425 | 1 | 0.30 |
+| tilted | 1 | 1440 | 328 | 10 | 0.23 |
+| tilted | 3 | 12960 | 2930 | 10 | 0.23 |
+| see-through, half as strong | 1 | 1440 | 477 | 1 | 0.33 |
+| see-through, half as strong | 3 | 12960 | 4145 | 8 | 0.32 |
+| a keyed layer's lines in this form | 1 | 1440 | 295 | 15 | 0.91 |
+| a keyed layer's lines in this form | 3 | 12960 | 2901 | 15 | 0.40 |
+
+A whole screen of 240 turned lines, a 1024 by 1024 picture, the ground turning on every frame. The page's time is a whole frame of the scratch game, its step and its paint, with the canvas made to finish by reading a pixel back; the game held 60 frames a second at each scale. The tools' is `cargo test --release -p gp-look --lib -- --ignored --nocapture --test-threads=1 frame_time`, beside the same screen of level lines.
+
+| Scale | Canvas | The page | The tools | The tools, level lines |
+|---|---|---|---|---|
+| 1 | 256 by 240 | 1.0 ms | 0.5 ms | 0.1 ms |
+| 4 | 1024 by 960 | 3.2 ms | 6.3 ms | 2.1 ms |
+| 6 | 1536 by 1440 | 6.1 ms | 13.7 ms | 4.6 ms |
+
+A ground is one picture, up to 4096 a side. The games repo's limit of 1 MiB a file does not bind it: a theme's `.png` is in Git LFS, and what is committed is a pointer of about 130 bytes. A page's file may be 25 MiB at most, and the person who plays downloads it. Pictures side by side are not one ground: a plane has one picture, and repeats it.
 
 ## The data layer
 
@@ -517,7 +568,7 @@ This gp reads both versions. A version 1 record stays version 1 when it is writt
 | `#+ piece SCREEN NAME ART W H X Y LANE DISTANCE over\|under [a b c d e f] [sets=A,B]` | A room's piece on each screen the data layer gives its room. Lane `-` is behind every lane. With `sets=`, on those ROM sets only |
 | `#+ view_cuts SCREEN...` | The screens of version 1 rooms: they keep their cut rules and are not drawn by place |
 | `#+ room_place CLASS LANE DISTANCE over\|under [unplaced]` | In a `#+ room` block: the class's cells stand at a place. The room is drawn again over them in depth order (GitHub issue 307) |
-| `#+ plane SCREEN NAME ART W H HEIGHT ALONG ACROSS` | A plane the camera sees: its picture and that picture's size, how high it is, and how many steps the picture covers along and across |
+| `#+ plane SCREEN NAME ART W H HEIGHT ALONG ACROSS [turn FROM CIRCLE]` | A plane the camera sees: its picture and that picture's size, how high it is, and how many steps the picture covers along and across. With `turn`, how far it is turned: a number or `field:NAME`, and how much of it is a whole turn |
 | `#+ line_layer SCREEN NAME ART LANE DISTANCE` | A per-line layer; screen `-` is every screen |
 | `#+ line_key NAME ROW SRC SCALE SHIFT` | One key of it |
 | `#+ far_layer SCREEN NAME ART W H X Y ALONG ACROSS REPEAT STAND` | A picture that slides with the level's camera at a rate of its own ([theme.md](theme.md#far-layers)). Its record is `[[build.far_layer]]`; with a `lane` it is sorted on that lane as a per-line layer is, and with none it needs no view |
@@ -563,6 +614,6 @@ On a screen not drawn by place, a `#+ room_place` line draws nothing. A theme wi
 
 A transform. A draw with one is turned about the middle of its box, and the two painters agree on it to the tolerance under "The two painters". With the identity, or none, a draw is painted by the same steps as before, so its pixels are the same.
 
-A per-line layer. "The same" in the two painters means this: each line draws the same row of the picture over the same rows and columns of the screen, to within one image pixel. The page smooths a strip as it smooths every picture. The tools' painter takes the nearest pixel. Their pixels inside a strip are not held equal.
+A per-line layer. "The same" in the two painters means this: each line draws the same row of the picture over the same rows and columns of the screen, to within one image pixel. The page smooths a strip as it smooths every picture. The tools' painter takes the nearest pixel. Their pixels inside a strip are not held equal. A turned plane's are held to the tolerance ("A plane that turns").
 
 An older gp passes over each of these lines and draws the theme's `pic` lines in the game's order.

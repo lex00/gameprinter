@@ -2041,6 +2041,51 @@ fn a_per_line_layer_is_a_draw_with_its_lines_on_its_lane() {
     assert_eq!(r.skipped.len(), 2);
 }
 
+/// GitHub issue 341: a plane that turns is one draw with turned lines, by
+/// a number or a field of the first body that has it, one a body can't say
+/// is not turned, and one that doesn't turn has the lines it had.
+#[test]
+fn a_plane_turns_by_a_number_or_a_body_s_field() {
+    let look = |turn: &str| {
+        let a = art(&format!(
+            "scale 6\n#+ view perspective 128 80 100 60 -60 less\n#+ track 0 0\n\
+             #+ plane - floor a/floor.png 64 32 0 64 128{turn}\n"
+        ));
+        assert!(a.rules.skipped.is_empty(), "{:?}", a.rules.skipped);
+        a
+    };
+    let f = framed(Scene {
+        level: Some(0),
+        bodies: vec![None, draw(1, 60, 100)],
+        ..Scene::default()
+    });
+    // The second body is the first with a heading, a body not drawn too.
+    let fields = |i: usize, f: &str| (f == "heading" && i == 1).then_some(405);
+    let floor = |turn: &str| {
+        let a = look(turn);
+        let mut out = Painter::new().frame_by(&a, &present(), &f, 224, &|_, _, _| false, &fields);
+        assert!(matches!(out.draws[0].src, Src::Art(_)));
+        out.draws.remove(0)
+    };
+    let (still, zero, fixed) = (floor(""), floor(" turn 0 360"), floor(" turn 45 360"));
+    assert!(still.slants.is_empty() && !still.lines.is_empty());
+    assert!(zero.lines.is_empty() && zero.slants.len() == 144);
+    assert_eq!(
+        [zero.x, zero.y, zero.w, zero.h],
+        [still.x, still.y, still.w, still.h]
+    );
+    assert_ne!(fixed.slants, zero.slants);
+    assert_eq!(floor(" turn field:heading 360"), fixed);
+    assert_eq!(floor(" turn field:nothing 360"), zero);
+    let json = zero.more_json();
+    assert!(json.starts_with(",null,[],[[80,") && json.ends_with("]]"));
+    // Words it can't read make no plane.
+    for bad in ["turn", "turn 1", "turn 1 0", "turn counter:c 8", "spin 1 8"] {
+        let r = ArtRules::read(&format!("gp-art 1\n#+ plane - f f.png 8 8 0 8 8 {bad}\n")).unwrap();
+        assert!(r.depth.planes.is_empty() && r.skipped.len() == 1, "{bad}");
+    }
+}
+
 /// GitHub issue 310: a view that places what it draws. The hero and the
 /// foe stand on two lanes read from the band their height is in; the hero
 /// carries an `also` picture, and the ball has no place.

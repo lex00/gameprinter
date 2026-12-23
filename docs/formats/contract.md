@@ -79,7 +79,7 @@ longest_stretch = "10s"
 | `painters.mean` | The most the painted pixels may be apart on average, a whole number from 0 to 255 and no more than `most` | 2 |
 | `painters.note` | Optional, for people | |
 
-The measure: a pixel is as far apart as the largest of its red, green and blue, and the average is over the pixels either painter paints. It is held on a draw with a transform (scaled or turned); a draw with none and a per-line layer are not held. The defaults are what GitHub issue 321 measured, and a contract with no `[painters]` has them.
+The measure: a pixel is as far apart as the largest of its red, green and blue, and the average is over the pixels either painter paints. It is held on a draw with a transform (scaled or turned); a draw with none and a per-line layer are not held, but for a plane that turns, which is. The defaults are what GitHub issue 321 measured, and a contract with no `[painters]` has them.
 
 ```toml
 [painters]
@@ -87,7 +87,7 @@ most = 8
 mean = 1
 ```
 
-One check reads it. `crates/gp-look/tests/painters.rs` writes each game's two numbers into `scripts/web/page/painters.json` as `held`, for every game of the checkout with a contract (`templates/`, `crates/gp-exts/scratch/`), and fails when a contract says others. `scripts/web/page/painters.test.mjs` (`just page-tests`) paints the measured sprite in a real browser and holds it to every game's. The sprite is one made-up picture, not each game's own art, and a game outside the checkout isn't in the list.
+Two checks read it. `crates/gp-look/tests/painters.rs` writes each game's two numbers into `scripts/web/page/painters.json` as `held`, for every game of the checkout with a contract (`templates/`, `crates/gp-exts/scratch/`), and fails when a contract says others. `scripts/web/page/painters.test.mjs` (`just page-tests`) paints the measured sprite in a real browser and holds it to every game's. `scripts/web/page/ground.test.mjs` holds a turned ground to the same list. The sprite is one made-up picture, not each game's own art, and a game outside the checkout isn't in the list.
 
 ## Resolution
 

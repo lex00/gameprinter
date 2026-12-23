@@ -15,7 +15,8 @@
 //! and a draw's `cut` (the console's sprite limit) is not left out. A
 //! draw with a transform is sampled as the page's canvas samples it
 //! ([`Turned`]), so the two are held together there (GitHub issue 321;
-//! docs/formats/format-v1.md, "The two painters"). A letter of a theme's
+//! docs/formats/format-v1.md, "The two painters"), and so is a layer that
+//! is turned ([`slant`]; GitHub issue 341). A letter of a theme's
 //! font is put down one pixel to one, as the page puts it (GitHub issue
 //! 335); [`Art::canvas`] is the scale painted at when it isn't the look's.
 
@@ -283,6 +284,17 @@ pub fn draws(
             }
             continue;
         }
+        // A turned layer: each screen line samples the picture along its
+        // own line, pixel by pixel.
+        if !d.slants.is_empty() {
+            let left = origin[0] as f64 + d.x as f64 * scale as f64 / ART_SUB as f64;
+            for l in &d.slants {
+                let top = origin[1] + l[0] * scale;
+                let rows = [top.max(y0), (top + scale).min(y1)];
+                slant(img, p, l, scale, [left, top as f64], [x0, x1], rows, alpha);
+            }
+            continue;
+        }
         // A transform: every pixel of the turned box's bounds is taken
         // back through the matrix to the picture ([`Turned`]).
         // The identity is no transform: painted as a draw with none, but in
@@ -391,6 +403,75 @@ pub fn line_span(
         left,
         wide,
         pw,
+    }
+}
+
+/// The pixels of one screen line of a turned layer ([`gp_present::place::Slant`];
+/// GitHub issue 341), of the columns `x0..x1` and the rows `y0..y1`: the
+/// line's top left is at `from` and `scale` of the image's pixels are a game
+/// pixel. Each takes the picture's four nearest pixels as [`smooth`] weighs
+/// them, the picture repeated past its edges, as the page's pattern does.
+#[allow(clippy::too_many_arguments)]
+fn slant(
+    img: &mut Rgba,
+    p: &Rgba,
+    &[_, x, y, dx, dy, ex, ey]: &gp_present::place::Slant,
+    scale: i64,
+    from: [f64; 2],
+    [x0, x1]: [i64; 2],
+    [y0, y1]: [i64; 2],
+    alpha: u32,
+) {
+    // The two steps along one line: the page's matrix has no way back.
+    if i128::from(dx) * i128::from(ey) == i128::from(dy) * i128::from(ex) || x0 >= x1 {
+        return;
+    }
+    let (pw, ph) = (i64::from(p.width), i64::from(p.height));
+    // In sixteenths of a picture's pixel, for each of the image's.
+    let part = 16.0 / gp_present::place::FINE as f64;
+    let k = scale as f64;
+    let step = [dx, dy].map(|v| v as f64 * part / k);
+    for row in y0..y1 {
+        let down = (row as f64 + 0.5 - from[1]) / k - 0.5;
+        let right = (x0 as f64 + 0.5 - from[0]) / k;
+        let start = [(x, dx, ex), (y, dy, ey)]
+            .map(|(at, across, e)| (at as f64 + across as f64 * right + e as f64 * down) * part);
+        let first = (row * i64::from(img.width) + x0) as usize;
+        let line = &mut img.pixels[first..first + (x1 - x0) as usize];
+        for (i, under) in line.iter_mut().enumerate() {
+            let [u, v] =
+                [0, 1].map(|n| (start[n] + step[n] * i as f64 - 8.0 + 1e-6).floor() as i64);
+            let (fx, fy) = ((u & 15) as u32, (v & 15) as u32);
+            let (sx, sy) = ((u >> 4).rem_euclid(pw), (v >> 4).rem_euclid(ph));
+            let right = if sx + 1 == pw { 0 } else { sx + 1 };
+            let below = if sy + 1 == ph { 0 } else { sy + 1 };
+            let get = |x: i64, y: i64| p.pixels[(y * pw + x) as usize];
+            let four = [
+                (get(sx, sy), (16 - fx) * (16 - fy)),
+                (get(right, sy), fx * (16 - fy)),
+                (get(sx, below), (16 - fx) * fy),
+                (get(right, below), fx * fy),
+            ];
+            // In 256ths; a colour is weighed by its opacity.
+            let a: u32 = four.iter().map(|(c, w)| u32::from(c[3]) * w).sum();
+            if a == 255 * 256 && alpha == 255 {
+                for n in 0..3 {
+                    let c: u32 = four.iter().map(|(c, w)| u32::from(c[n]) * w).sum();
+                    under[n] = ((c + 128) >> 8) as u8;
+                }
+            } else if a > 0 {
+                let left = 1.0 - f64::from(a * alpha) / (255.0 * 255.0 * 256.0);
+                for n in 0..3 {
+                    let c: u32 = four
+                        .iter()
+                        .map(|(c, w)| u32::from(c[n]) * u32::from(c[3]) * w)
+                        .sum();
+                    let c = f64::from(c) * f64::from(alpha) / (255.0 * 255.0 * 256.0);
+                    under[n] = (c + f64::from(under[n]) * left).round() as u8;
+                }
+            }
+            under[3] = 255;
+        }
     }
 }
 
@@ -570,6 +651,7 @@ pub fn room(
         clip: None,
         transform: None,
         lines: Vec::new(),
+        slants: Vec::new(),
         of: Of::Level,
         by: None,
     }];
@@ -911,6 +993,7 @@ mod tests {
             clip: None,
             transform: None,
             lines: Vec::new(),
+            slants: Vec::new(),
             of: Of::Other,
             by: None,
         }
@@ -1135,6 +1218,84 @@ mod tests {
             if list.len() == 61 && list[1].transform.is_none() {
                 assert_eq!(img.get(40, 90), RED, "the sprites are painted");
             }
+        }
+    }
+
+    /// The painter's time for a full screen of turned lines (GitHub issue
+    /// 341), beside the same screen of level ones, at one, four and six image
+    /// pixels to a game pixel: printed, run as the test above is. The window
+    /// is 256 by 240 and the picture 1024 a side, of two colours in checks.
+    #[test]
+    #[ignore = "a measurement, run by name"]
+    fn frame_time_of_a_turned_ground() {
+        let d = tempfile::tempdir().unwrap();
+        let mut ground = Rgba::new(1024, 1024);
+        for y in 0..1024 {
+            for x in 0..1024 {
+                ground.set(
+                    x,
+                    y,
+                    if (x / 32 + y / 32) % 2 == 0 {
+                        RED
+                    } else {
+                        BLUE
+                    },
+                );
+            }
+        }
+        let (art, _) = look(
+            d.path(),
+            "scale 1\npic hero.png ground.png 256 240 0 0\n",
+            &[("ground.png", ground)],
+        );
+        let mut level = art_draw(0, 0, 0, 256, 240);
+        level.lines = (0..240)
+            .map(|r| [r, r * 16, 512 + r * 8, (r - 120) * 4])
+            .collect();
+        let view = gp_present::place::Perspective {
+            vanish: [128, 0],
+            focal: 100,
+            height: 60,
+            eye: 0,
+            less: true,
+            tracks: Vec::new(),
+        };
+        let plane = gp_present::place::Plane {
+            height: 0,
+            along: 512,
+            across: 512,
+            size: [1024, 1024],
+        };
+        let mut pictures = Pictures::new(d.path());
+        for scale in [1i64, 4, 6] {
+            let (w, h) = (256 * scale as u32, 240 * scale as u32);
+            let mut img = Rgba::new(w, h);
+            let mut time = |name: &str, frame: &dyn Fn(i64) -> ArtDraw| {
+                draws(
+                    &mut img,
+                    [0, 0],
+                    scale,
+                    &[frame(0)],
+                    &art,
+                    None,
+                    &mut pictures,
+                );
+                let n = 72;
+                let t = std::time::Instant::now();
+                for i in 0..n {
+                    let list = [frame(i)];
+                    draws(&mut img, [0, 0], scale, &list, &art, None, &mut pictures);
+                }
+                let ms = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+                println!("{ms:8.2} ms a frame at {w} by {h}: {name}");
+                assert_ne!(img.get(w / 2, h - 1), [0; 4]);
+            };
+            time("a floor of level lines", &|_| level.clone());
+            time("a ground turned 5 degrees a frame", &|i| {
+                let mut g = art_draw(0, 0, 0, 256, 240);
+                g.slants = view.turned(&plane, gp_sim::Fx::from_raw(65536 * i / 72), [256, 240]);
+                g
+            });
         }
     }
 }

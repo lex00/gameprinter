@@ -890,9 +890,17 @@ pub fn layer_lines(
         };
         lines.extend(crate::shown::note_lines(&l.note));
         if let Some(p) = &l.plane {
+            let turn = p.turn.as_ref().and_then(crate::line_layer::Turn::words);
             lines.push(format!(
-                "#+ plane {screen} {} {} {} {} {} {} {}",
-                l.name, l.art, p.size[0], p.size[1], p.height, p.along, p.across
+                "#+ plane {screen} {} {} {} {} {} {} {}{}",
+                l.name,
+                l.art,
+                p.size[0],
+                p.size[1],
+                p.height,
+                p.along,
+                p.across,
+                turn.map_or_else(String::new, |t| format!(" {t}"))
             ));
             continue;
         }
@@ -1379,6 +1387,19 @@ mod tests {
              [plane]\nsize = [256, 128]\nheight = 110\nalong = 64\nacross = 128\n",
         )
         .unwrap();
+        // One that turns says so on it (GitHub issue 341).
+        let mut turned = sky.clone();
+        turned.plane.as_mut().unwrap().turn = Some(crate::line_layer::Turn {
+            by: crate::place::Source::Field("heading".into()),
+            circle: 360,
+        });
+        let (lines, _) = layer_lines(&[turned], Some(&d));
+        assert_eq!(
+            lines,
+            ["#+ plane level-0 sky pieces/sky.png 256 128 110 64 128 turn field:heading 360"]
+        );
+        let rules = gp_present::art::ArtRules::read(&format!("gp-art 1\n{}\n", lines[0])).unwrap();
+        assert!(rules.depth.planes[0].turn.is_some());
         let (lines, _) = layer_lines(&[sky], Some(&d));
         assert_eq!(
             lines,

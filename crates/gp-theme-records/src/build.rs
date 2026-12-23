@@ -667,7 +667,11 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
         }
         // A plane's lines are made by a camera (GitHub issue 329).
         if let Some(v) = r.view {
-            for (l, p) in r.layers.iter().filter_map(|l| l.plane.map(|p| (l, p))) {
+            for (l, p) in r
+                .layers
+                .iter()
+                .filter_map(|l| l.plane.as_ref().map(|p| (l, p)))
+            {
                 match v.placing() {
                     Some(gp_present::place::Placing::Perspective(c)) if c.height != p.height => {}
                     Some(gp_present::place::Placing::Perspective(_)) => problems.push(format!(

@@ -94,7 +94,7 @@ A stick in a hand is never still, and that is what a clip grows by. Measured on 
 
 `inputRows` in `controls.js` makes the key hint's words, ALL KEYS' rows and the public page's How to play lines from the model's own (`hint`, and the pointer's `pad`): "left stick or the arrows: rolls the ball", "a press on the picture: sends the ball there (with a pad: roll it with the left stick)". A pointer with no `pad` says "needs a mouse or a finger". A game that declares nothing has the hint it had.
 
-`crates/gp-exts/scratch/aim` is a game with a stick and a pointer and no button at all, kept for the tests (`just scratch`); `scripts/web/aim.sh` builds it for the page check's section `pointer`, with a made-up theme for each kind of view.
+`crates/gp-exts/scratch/aim` is a game with a stick and a pointer and no button at all, kept for the tests (`just scratch`); `scripts/web/aim.sh` builds it for the page check's section `pointer`, with a made-up theme for each kind of view and one whose ground turns.
 
 ## What a page does
 

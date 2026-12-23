@@ -2548,6 +2548,10 @@ pub struct ArtDraw {
     /// top): the picture is drawn line by line, not into the box. Empty
     /// for every other draw.
     pub lines: Vec<[i64; 4]>,
+    /// The lines of a layer that is turned ([`crate::place::Slant`]; GitHub
+    /// issue 341), each painted across the draw's box, the picture repeated
+    /// both ways. Empty for every other draw.
+    pub slants: Vec<crate::place::Slant>,
     /// What of the scene the draw stands for: a runtime that draws the
     /// game's own pictures itself (the board's, gp_look::board) leaves out
     /// those the look draws as art, or not at all.
@@ -2588,6 +2592,7 @@ impl ArtDraw {
             clip: None,
             transform: None,
             lines: Vec::new(),
+            slants: Vec::new(),
             of: Of::Other,
             by: None,
         }
@@ -2596,10 +2601,11 @@ impl ArtDraw {
     /// What a frame's JSON adds to a draw after its clip: nothing for a
     /// draw with no transform and no lines, so a look from before them
     /// has the frame it had; else `,TRANSFORM,LINES`, the transform's six
-    /// numbers or null, and the lines as rows of four.
+    /// numbers or null, and the lines as rows of four; and `,SLANTS`, rows
+    /// of seven, for a turned layer.
     #[must_use]
     pub fn more_json(&self) -> String {
-        if self.transform.is_none() && self.lines.is_empty() {
+        if self.transform.is_none() && self.lines.is_empty() && self.slants.is_empty() {
             return String::new();
         }
         let ints = |v: &[i64]| {
@@ -2607,11 +2613,17 @@ impl ArtDraw {
             format!("[{}]", s.join(","))
         };
         let lines: Vec<String> = self.lines.iter().map(|l| ints(l)).collect();
+        let slants: Vec<String> = self.slants.iter().map(|l| ints(l)).collect();
         format!(
-            ",{},[{}]",
+            ",{},[{}]{}",
             self.transform
                 .map_or_else(|| "null".to_owned(), |t| ints(&t)),
-            lines.join(",")
+            lines.join(","),
+            if slants.is_empty() {
+                String::new()
+            } else {
+                format!(",[{}]", slants.join(","))
+            }
         )
     }
 }

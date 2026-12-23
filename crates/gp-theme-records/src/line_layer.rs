@@ -12,7 +12,9 @@
 //!
 //! A layer with a `[plane]` in place of its keys is a level plane under or
 //! over the camera of a perspective view, whose lines the view makes
-//! (GitHub issue 329; [`gp_present::place::Plane`]).
+//! (GitHub issue 329; [`gp_present::place::Plane`]). One with a `turn` is
+//! seen from the camera turned on the spot, and is version 3 (GitHub issue
+//! 341).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -54,7 +56,7 @@ pub struct LineLayer {
 }
 
 /// A level plane covered with the layer's picture.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plane {
     /// The picture's size, in its own pixels.
@@ -67,6 +69,36 @@ pub struct Plane {
     /// repeats, and how many steps across its width does.
     pub along: i64,
     pub across: i64,
+    /// How far the camera has turned to the right on the spot. Left out,
+    /// it looks along the lanes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Turn>,
+}
+
+/// How far a plane is turned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Turn {
+    /// A whole number, or the name of a field, read of the first body on
+    /// the stage that has it.
+    pub by: crate::place::Source,
+    /// How much of it is a whole turn: 360 for degrees.
+    pub circle: i64,
+}
+
+impl Turn {
+    /// Its words on a `#+ plane` line. None for one that can't be read.
+    pub fn words(&self) -> Option<String> {
+        use crate::place::Source;
+        let by = match &self.by {
+            Source::Fixed(n) => n.to_string(),
+            Source::Field(f) => format!("field:{f}"),
+            Source::Counter { .. } | Source::Band { .. } => return None,
+        };
+        (1..=gp_present::place::MOST)
+            .contains(&self.circle)
+            .then(|| format!("turn {by} {}", self.circle))
+    }
 }
 
 impl Plane {
@@ -129,6 +161,12 @@ pub fn from_text(text: &str) -> Result<LineLayer, String> {
                 "its plane's `size` is not 1 to {} a side, or its `along`, `across` or `height` can't be drawn",
                 gp_present::place::PLANE_SIDE
             ));
+        }
+        if p.turn.as_ref().is_some_and(|t| t.words().is_none()) {
+            return Err(
+                "its plane's `turn` is `by` a number or a field's name, with a `circle` of 1 or more"
+                    .into(),
+            );
         }
         return Ok(l);
     }
@@ -204,9 +242,14 @@ pub fn write(src: &Path, l: &LineLayer) -> Result<PathBuf, String> {
 }
 
 impl LineLayer {
-    /// The version its record is written at: 1 until it is a plane.
+    /// The version its record is written at: 1 until it is a plane, and 2
+    /// until the plane turns.
     pub fn version(&self) -> u32 {
-        if self.plane.is_some() { 2 } else { 1 }
+        match &self.plane {
+            None => 1,
+            Some(p) if p.turn.is_none() => 2,
+            Some(_) => 3,
+        }
     }
 
     /// Every screen line of the layer, from its first key's row to its
@@ -300,6 +343,27 @@ mod tests {
         ] {
             let e = from_text(&text.replace(from, to)).unwrap_err();
             assert!(e.contains(want), "{want}: {e}");
+        }
+    }
+
+    /// GitHub issue 341.
+    #[test]
+    fn a_plane_that_turns_reads_and_writes_whole() {
+        let text = "format = \"gp-line-layer 3\"\nname = \"sea\"\nart = \"pieces/sea.png\"\n\n\
+            [plane]\nsize = [256, 128]\nalong = 64\nacross = 128\n\n\
+            [plane.turn]\nby = \"heading\"\ncircle = 360\n";
+        let l = from_text(text).unwrap();
+        assert_eq!(to_text(&l).unwrap(), text);
+        let words = |l: &LineLayer| l.plane.as_ref()?.turn.as_ref()?.words();
+        assert_eq!(words(&l).unwrap(), "turn field:heading 360");
+        let fixed = from_text(&text.replace("\"heading\"", "45")).unwrap();
+        assert_eq!(words(&fixed).unwrap(), "turn 45 360");
+        for (from, to) in [
+            ("circle = 360", "circle = 0"),
+            ("\"heading\"", "{ counter = \"heading\" }"),
+        ] {
+            let e = from_text(&text.replace(from, to)).unwrap_err();
+            assert!(e.contains("`turn` is `by`"), "{e}");
         }
     }
 
