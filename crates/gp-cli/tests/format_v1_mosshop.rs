@@ -493,7 +493,7 @@ fn moss_hop_is_built_on_a_camera_s_view_with_a_floor() {
             String::from_utf8_lossy(&o.stderr).into_owned() + &String::from_utf8_lossy(&o.stdout);
         assert!(!o.status.success() && e.contains(want), "{want}: {e}");
     };
-    refused("needs a perspective view");
+    refused("a plane needs a view of the kind perspective or camera");
     std::fs::write(&settings, hall).unwrap();
     std::fs::write(&record, format!("{floor}height = 60\n")).unwrap();
     refused("edge on");
