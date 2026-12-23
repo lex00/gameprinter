@@ -1,7 +1,7 @@
 //! The standard in-game settings screen (docs/settings.md): the modes
-//! (`retro`, `normal` and the template's other presets) and every switch of
-//! the model's `profiles.toml`, by group, each with its description and an
-//! on/off toggle. The interpreter preview draws it with this code (gp-web's
+//! (`retro`, `normal` and the template's other presets) and every switch and
+//! value of the model's `profiles.toml`, by group, each with its description
+//! and an on/off toggle or the number it stands at. The interpreter preview draws it with this code (gp-web's
 //! `gp_settings_*` exports).
 //!
 //! The screen is presentation. It never reads or writes the simulation:
@@ -43,19 +43,48 @@ pub struct Switch {
     pub description: String,
 }
 
-/// A group of switches, under its heading.
+/// A value in a range as the screen lists it (docs/settings.md, "A value
+/// in a range").
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Value {
+    pub name: String,
+    pub description: String,
+    /// The numbers it takes, as a profile's name writes them, least first.
+    pub choices: Vec<String>,
+    /// The one it starts at, an index of `choices`.
+    pub start: usize,
+}
+
+impl Value {
+    /// The value at a number, as a part of a profile's name (`lives=5`).
+    fn part(&self, at: usize) -> String {
+        format!("{}={}", self.name, self.choices[at])
+    }
+
+    /// The number a part of a profile's name puts it at, if it is this
+    /// value's.
+    fn at(&self, part: &str) -> Option<usize> {
+        let n = part.strip_prefix(self.name.as_str())?.strip_prefix('=')?;
+        self.choices.iter().position(|c| c == n)
+    }
+}
+
+/// A group of switches and values, under its heading.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Group {
     pub title: String,
     pub description: String,
     pub switches: Vec<Switch>,
+    /// The values, listed under the switches.
+    pub values: Vec<Value>,
 }
 
-/// A preset: a mode by name, with its switches.
+/// A preset: a mode by name, with what it turns on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preset {
     pub name: String,
     pub description: String,
+    /// Its switches, and its values off their starts as `lives=5`.
     pub switches: Vec<String>,
 }
 
@@ -96,9 +125,15 @@ impl Catalog {
             .any(|g| g.switches.iter().any(|s| s.name == name))
     }
 
-    /// The switches a profile's name turns on: none for retro, a preset's,
-    /// a switch, or names joined by `+`. A name the game hasn't is left
-    /// out, so a kept setting from an older build plays what it can.
+    fn values(&self) -> impl Iterator<Item = &Value> {
+        self.groups.iter().flat_map(|g| &g.values)
+    }
+
+    /// What a profile's name turns on: none for retro, a preset's
+    /// switches and values, a switch, a value off its start (`lives=5`),
+    /// or names joined by `+`. A value's number given by name wins over a
+    /// preset's. A name the game hasn't is left out, so a kept setting
+    /// from an older build plays what it can.
     pub fn switches_of(&self, profile: &str) -> BTreeSet<String> {
         let mut on = BTreeSet::new();
         if profile == RETRO || profile.is_empty() {
@@ -109,6 +144,11 @@ impl Catalog {
                 on.extend(p.switches.iter().cloned());
             } else if self.has_switch(part) {
                 on.insert(part.to_owned());
+            }
+        }
+        for part in profile.split('+') {
+            if let Some((v, at)) = self.values().find_map(|v| Some((v, v.at(part)?))) {
+                put(&mut on, v, at);
             }
         }
         on
@@ -132,6 +172,14 @@ impl Catalog {
             .into_iter()
             .find(|m| fits(m))
             .map(str::to_owned)
+    }
+}
+
+/// The set with `v` at a number: named in it unless that is its start.
+fn put(on: &mut BTreeSet<String>, v: &Value, at: usize) {
+    on.retain(|p| v.at(p).is_none());
+    if at != v.start {
+        on.insert(v.part(at));
     }
 }
 
@@ -231,6 +279,8 @@ pub enum Row {
     Heading(usize),
     /// A switch, by group and place.
     Switch(usize, usize),
+    /// A value in a range, by group and place.
+    Value(usize, usize),
     /// Close and play: in the new settings when they changed.
     Done,
     /// Close and keep the settings the game runs in.
@@ -271,12 +321,13 @@ impl Saves {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Screen {
     pub catalog: Catalog,
-    /// The switches the game runs in, as the screen opened.
+    /// What the game runs in, as the screen opened: the switches on and
+    /// the values off their starts, as a profile's name writes them.
     pub running: BTreeSet<String>,
     /// The mode the game runs in, as the screen opened (None for a custom
     /// set).
     pub running_mode: Option<String>,
-    /// The switches chosen.
+    /// The switches and values chosen, the same way.
     pub on: BTreeSet<String>,
     /// The mode chosen, None for a custom set.
     pub mode: Option<String>,
@@ -535,6 +586,7 @@ impl Screen {
         for (g, group) in self.catalog.groups.iter().enumerate() {
             out.push(Row::Heading(g));
             out.extend((0..group.switches.len()).map(|i| Row::Switch(g, i)));
+            out.extend((0..group.values.len()).map(|i| Row::Value(g, i)));
         }
         out.push(Row::Done);
         if self.changed() {
@@ -600,6 +652,14 @@ impl Screen {
                     s.name.replace('_', " ")
                 )
             }
+            Row::Value(g, i) => {
+                let v = &self.catalog.groups[g].values[i];
+                format!(
+                    "{}  < {} >",
+                    title_case(&v.name.replace('_', " ")),
+                    v.choices[self.value_at(v)]
+                )
+            }
             Row::Done if self.on != self.running => "Done: restart in these settings".to_owned(),
             Row::Done => "Done".to_owned(),
             Row::Cancel => "Cancel the changes".to_owned(),
@@ -621,10 +681,10 @@ impl Screen {
                     _ if m == NORMAL => {
                         "Normal: no lag and none of the console's quirks".to_owned()
                     }
-                    _ => format!("{}: {} switches on", title_case(m), self.on.len()),
+                    _ => format!("{}: {} settings on", title_case(m), self.on.len()),
                 },
                 None => format!(
-                    "Your own set: {} switches on. Left and right pick a mode",
+                    "Your own set: {} settings on. Left and right pick a mode",
                     self.on.len()
                 ),
             },
@@ -663,6 +723,16 @@ impl Screen {
             ),
             Row::Heading(g) => self.catalog.groups[g].description.clone(),
             Row::Switch(g, i) => self.catalog.groups[g].switches[i].description.clone(),
+            Row::Value(g, i) => {
+                let v = &self.catalog.groups[g].values[i];
+                format!(
+                    "{}: {} to {}, {} at first",
+                    v.description,
+                    v.choices[0],
+                    v.choices[v.choices.len() - 1],
+                    v.choices[v.start]
+                )
+            }
             Row::Done if self.on != self.running => {
                 "The game starts again from power-on in the new settings".to_owned()
             }
@@ -686,6 +756,9 @@ impl Screen {
         let rest = match (&line.save, line.damaged) {
             (_, true) => "can't be read".to_owned(),
             (None, false) => "empty".to_owned(),
+            (Some(s), _) if s.refused == Some(gp_sim::save::OTHER_VALUES) => {
+                format!("{}  other values", self.time(s.frame))
+            }
             (Some(s), _) if s.refused.is_some() => {
                 format!("{}  another version", self.time(s.frame))
             }
@@ -738,6 +811,17 @@ impl Screen {
                     &name
                 };
                 match s.refused {
+                    Some(why) if why == gp_sim::save::OTHER_VALUES => {
+                        let at = gp_sim::save::values(&s.profile);
+                        let at: Vec<String> =
+                            at.iter().map(|v| v.replace(['_', '='], " ")).collect();
+                        let at = if at.is_empty() {
+                            "each value at its start".to_owned()
+                        } else {
+                            at.join(", ")
+                        };
+                        format!("{what}: {}. {why}: it has {at}", parts.join(", "))
+                    }
                     Some(why) => format!("{what}: {}. {why}", parts.join(", ")),
                     None if resume => format!("{what}: {}. Choose it to load it", parts.join(", ")),
                     None => format!(
@@ -805,6 +889,25 @@ impl Screen {
         self.mode = self.catalog.mode_of(&self.on, None);
     }
 
+    /// Where a value stands in the settings chosen.
+    fn value_at(&self, v: &Value) -> usize {
+        self.on.iter().find_map(|p| v.at(p)).unwrap_or(v.start)
+    }
+
+    /// Steps a value: left and right stop at its ends, and choosing it goes
+    /// round.
+    fn step_value(&mut self, g: usize, i: usize, k: Key) {
+        let v = &self.catalog.groups[g].values[i];
+        let (at, last) = (self.value_at(v), v.choices.len() - 1);
+        let to = match k {
+            Key::Left => at.saturating_sub(1),
+            Key::Choose if at == last => 0,
+            _ => (at + 1).min(last),
+        };
+        put(&mut self.on, v, to);
+        self.mode = self.catalog.mode_of(&self.on, None);
+    }
+
     /// Reads a key.
     pub fn key(&mut self, k: Key) -> Outcome {
         let rows = self.rows();
@@ -847,6 +950,7 @@ impl Screen {
                         self.scale = (self.scale as isize + d).rem_euclid(n.max(1)) as usize;
                     }
                     Row::Switch(g, i) => self.toggle(g, i),
+                    Row::Value(g, i) => self.step_value(g, i, k),
                     Row::ConsoleOnly => {
                         if let Some(s) = &mut self.shell {
                             s.console_only = !s.console_only;
@@ -1216,11 +1320,13 @@ mod tests {
                     title: "Timing".into(),
                     description: "Frame timing".into(),
                     switches: vec![sw("no_lag")],
+                    values: Vec::new(),
                 },
                 Group {
                     title: "Fixes".into(),
                     description: String::new(),
                     switches: vec![sw("smooth_walk"), sw("more_lives")],
+                    values: Vec::new(),
                 },
             ],
             presets: vec![
@@ -1309,6 +1415,69 @@ mod tests {
             s.key(Key::Choose),
             Outcome::Closed {
                 profile: NORMAL.into(),
+                restart: false,
+                theme: None
+            }
+        );
+    }
+
+    /// A value steps between its ends with left and right, is in the
+    /// profile's name when off its start, and restarts the game.
+    #[test]
+    fn a_value_steps_in_its_range_and_names_its_number() {
+        let mut c = catalog();
+        c.groups[1].values = vec![Value {
+            name: "ghost_speed".into(),
+            description: "How fast a ghost walks".into(),
+            choices: ["0.5", "1", "1.5"].map(str::to_owned).to_vec(),
+            start: 1,
+        }];
+        c.presets[0].switches.push("ghost_speed=0.5".into());
+        let row = Row::Value(1, 0);
+        let mut s = Screen::open(c.clone(), RETRO);
+        let after = s.rows().iter().position(|r| *r == Row::Switch(1, 1));
+        s.cursor_to(row);
+        assert_eq!(Some(s.cursor), after.map(|i| i + 1), "under the switches");
+        assert_eq!(s.text(row), "Ghost speed  < 1 >");
+        assert_eq!(
+            s.detail(row),
+            "How fast a ghost walks: 0.5 to 1.5, 1 at first"
+        );
+        assert_eq!(s.key(Key::Right), Outcome::Redraw);
+        assert_eq!(s.key(Key::Right), Outcome::Redraw);
+        assert_eq!(s.text(row), "Ghost speed  < 1.5 >", "it stops at its most");
+        assert_eq!(
+            (s.mode.as_deref(), s.profile()),
+            (None, "ghost_speed=1.5".into())
+        );
+        assert_eq!(s.text(Row::Done), "Done: restart in these settings");
+        // Back at its start: retro again, with nothing to restart.
+        s.key(Key::Left);
+        assert_eq!(s.mode.as_deref(), Some(RETRO));
+        assert!(!s.changed());
+        // Choosing goes round.
+        s.key(Key::Choose);
+        s.key(Key::Choose);
+        assert_eq!(s.text(row), "Ghost speed  < 0.5 >");
+        assert_eq!(
+            s.key(Key::Open),
+            Outcome::Closed {
+                profile: "ghost_speed=0.5".into(),
+                restart: true,
+                theme: None
+            }
+        );
+        // A mode gives it a number, and one given by name wins.
+        let s = Screen::open(c.clone(), "assist");
+        assert_eq!(s.text(row), "Ghost speed  < 0.5 >");
+        let s = Screen::open(c.clone(), "assist+ghost_speed=1");
+        assert_eq!(s.profile(), "more_lives");
+        // Opened in a kept number, closed as it was: no restart.
+        let mut s = Screen::open(c, "ghost_speed=1.5");
+        assert_eq!(
+            s.key(Key::Back),
+            Outcome::Closed {
+                profile: "ghost_speed=1.5".into(),
                 restart: false,
                 theme: None
             }

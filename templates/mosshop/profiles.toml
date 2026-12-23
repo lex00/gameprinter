@@ -25,6 +25,17 @@ description = "Landing on a slug stomps it with your feet up to 12 pixels into i
 [groups.switches.set]
 "entities.slug.contact.stomp_depth" = 12
 
+# A value in a range: the settings screen steps it. It starts at the
+# model's own number, so "retro" is the game as written.
+[[groups.values]]
+name = "lives"
+description = "Lives a game starts with"
+path = "counters.lives.start"
+least = 1
+most = 9
+step = 1
+start = 2
+
 [presets.assist]
 description = "Slow slugs and easy stomps"
 switches = ["slow_slugs", "easy_stomp"]

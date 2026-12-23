@@ -50,9 +50,9 @@ pub struct RunArgs {
     #[arg(long)]
     pub allow_missing_ext: bool,
     /// Run the model in this profile from the profiles.toml beside it: a
-    /// preset such as `normal`, a switch, or switches and presets joined by
-    /// `+`. The default, `retro`, is the model as written. The state hashes
-    /// include the switches on.
+    /// preset such as `normal`, a switch, a value of a range at a number such
+    /// as `lives=5`, or any of them joined by `+`. The default, `retro`, is
+    /// the model as written. The state hashes include the profile's name.
     #[arg(long, value_name = "NAME")]
     pub profile: Option<String>,
     /// Write the state hash at power-on and after every frame to this file,

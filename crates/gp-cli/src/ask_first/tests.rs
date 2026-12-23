@@ -72,7 +72,7 @@ fn one_search_answers_whether_gp_has_a_thing_and_how_to_reach_it() {
     answers(
         "a value in a range on the settings screen",
         "doc:docs/settings.md#a-value-in-a-range",
-        "no value in a range",
+        "steps one of the model's numbers",
         "tool",
         "model_edit",
     );

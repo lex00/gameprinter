@@ -11,7 +11,7 @@
 //! state.
 
 use gp_sim::Spec;
-use gp_sim::save::{OTHER_BUILD, OTHER_GAME, Record, VERSION};
+use gp_sim::save::{OTHER_BUILD, OTHER_GAME, OTHER_VALUES, Record, VERSION, values};
 
 use super::keys::{Binding, Needs};
 use super::{AUTOSAVE_SLOT, QUICK_SLOTS, SAVES, Storage, slot_name};
@@ -117,6 +117,8 @@ impl SlotLine {
         } else if r.version != VERSION || own.is_some_and(|(p, d)| p == r.profile && d != r.digest)
         {
             Some(OTHER_BUILD)
+        } else if own.is_some_and(|(p, _)| values(p) != values(&r.profile)) {
+            Some(OTHER_VALUES)
         } else {
             None
         };
@@ -206,8 +208,8 @@ pub fn ago(now: u64, then: u64) -> String {
     }
 }
 
-/// A mode's name as a player reads it: `normal` is "Normal", and a set of
-/// switches joined by `+` is "Custom".
+/// A mode's name as a player reads it: `normal` is "Normal", a value alone
+/// is its number ("Lives 5"), and a set joined by `+` is "Custom".
 pub fn mode_title(profile: &str) -> String {
     if profile.is_empty() {
         return "Retro".to_owned();
@@ -215,7 +217,7 @@ pub fn mode_title(profile: &str) -> String {
     if profile.contains('+') {
         return "Custom".to_owned();
     }
-    let p = profile.replace('_', " ");
+    let p = profile.replace(['_', '='], " ");
     let mut c = p.chars();
     match c.next() {
         Some(f) => f.to_uppercase().chain(c).collect(),

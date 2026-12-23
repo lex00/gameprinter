@@ -17,9 +17,11 @@ const NAME = /^[a-z0-9][a-z0-9.-]{0,63}\/[a-z0-9][a-z0-9.-]{0,63}$/;
 const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 // A mode, a switch or a look's id.
 const WORD = /^[A-Za-z0-9_-]{1,64}$/;
+// A value of a range and its number: `lives:5`, `pull:0.25` (`set`).
+const VALUE = /^([A-Za-z0-9_-]{1,64}):(-?\d{1,9}(?:\.\d{1,16})?)$/;
 // The keys a link may have; any other is left out. `r` is a registry by its
 // address and `rk` that registry's root key (docs/host-your-own.md).
-export const LINK_KEYS = ["g", "c", "look", "mode", "on", "r", "rk"];
+export const LINK_KEYS = ["g", "c", "look", "mode", "on", "set", "r", "rk"];
 const MAX_SWITCHES = 64;
 // An ssh-ed25519 public key's base64 body: the 51 bytes of its wire form are
 // always 68 characters, the first 25 of them the same for every key.
@@ -85,12 +87,13 @@ export function packageRef(v) {
 }
 
 /** A link's choices from `search` (location.search), each checked for its
- * shape only: { game, content, look, mode, on, ignored }. `ignored` names
+ * shape only: { game, content, look, mode, on, set, ignored }. `set` is the
+ * values asked for, [name, number] each. `ignored` names
  * the keys left out (unknown, given twice, or not of their shape), never
  * their values. */
 export function readLink(search) {
   const q = new URLSearchParams(search);
-  const out = { game: null, content: null, look: null, mode: null, on: null, registry: null, ignored: [] };
+  const out = { game: null, content: null, look: null, mode: null, on: null, set: null, registry: null, ignored: [] };
   let root = null;
   const seen = new Set();
   for (const key of q.keys()) {
@@ -112,6 +115,11 @@ export function readLink(search) {
       const parts = v.split(",").filter((s) => s !== "");
       if (parts.length <= MAX_SWITCHES && parts.every((s) => WORD.test(s))) out.on = [...new Set(parts)];
       else out.ignored.push(key);
+    } else if (key === "set") {
+      const parts = v.split(",").filter((s) => s !== "").map((s) => VALUE.exec(s));
+      const names = new Set(parts.map((m) => m?.[1]));
+      if (parts.length <= MAX_SWITCHES && parts.every(Boolean) && names.size === parts.length) out.set = parts.map((m) => [m[1], Number(m[2])]);
+      else out.ignored.push(key);
     } else if (key === "r") {
       const url = registryAddress(v);
       if (url) out.registry = { url, root: null };
@@ -128,34 +136,79 @@ export function readLink(search) {
   return out;
 }
 
-/** The modes and switches a profiles.toml offers: { presets, switches },
- * each a Set of names. `retro` is always a mode and isn't listed. Reads
- * only the table headers and the switches' `name` lines, which is all the
- * format (docs/settings.md) puts names in. */
+/** The modes, switches and values a profiles.toml offers: { presets,
+ * switches, values }, the first two each a Set of names, the values a Map
+ * of name to its range, { least, most, step, start }. `retro` is always a
+ * mode and isn't listed. Reads only the table headers, the `name` lines and
+ * a value's four numbers, which is all the format (docs/settings.md) puts
+ * them in. A value short of a number isn't one. */
 export function profileNames(text) {
   const presets = new Set();
   const switches = new Set();
+  const read = [];
   let table = "";
   for (const raw of String(text ?? "").split("\n")) {
     const line = raw.trim();
     if (!line || line.startsWith("#")) continue;
     let m;
-    if ((m = /^\[\[\s*([A-Za-z0-9_.-]+)\s*\]\]$/.exec(line))) table = m[1];
-    else if ((m = /^\[\s*([A-Za-z0-9_.-]+)\s*\]$/.exec(line))) {
+    if ((m = /^\[\[\s*([A-Za-z0-9_.-]+)\s*\]\]$/.exec(line))) {
+      table = m[1];
+      if (table === "groups.values") read.push({});
+    } else if ((m = /^\[\s*([A-Za-z0-9_.-]+)\s*\]$/.exec(line))) {
       table = m[1];
       const p = /^presets\.([A-Za-z0-9_-]+)$/.exec(table);
       if (p) presets.add(p[1]);
     } else if (table === "groups.switches" && (m = /^name\s*=\s*"([A-Za-z0-9_-]+)"/.exec(line))) switches.add(m[1]);
+    else if (table === "groups.values" && (m = /^name\s*=\s*"([A-Za-z0-9_-]+)"/.exec(line))) read.at(-1).name = m[1];
+    else if (table === "groups.values" && (m = /^(least|most|step|start)\s*=\s*"?(-?[0-9.]+)"?/.exec(line))) read.at(-1)[m[1]] = Number(m[2]);
   }
-  return { presets, switches };
+  const whole = read.filter((v) => v.name && [v.least, v.most, v.step, v.start].every(Number.isFinite) && v.step > 0 && v.least < v.most);
+  return { presets, switches, values: new Map(whole.map(({ name, ...range }) => [name, range])) };
 }
 
-/** The settings a link asks for, held to the game's own names: { profile,
- * dropped }. `profile` is what the player takes as `profile=` (a mode, or
- * switches joined by `+`), null for none; `dropped` names each mode or
- * switch the game doesn't have, which are left out. `on` wins over
- * `mode`. */
+/** The number of a value's range nearest `n`, the lower of two as near, as
+ * `Ranged::hold` in crates/gp-model/src/profile.rs has it. Every number a
+ * model holds is a whole count of 1/65536ths, so these are exact. */
+function hold({ least, most, step }, n) {
+  const up = (Math.min(Math.max(n, least), most) - least) / step;
+  return least + Math.ceil(up - 0.5) * step;
+}
+
+/** The settings a link asks for, held to the game's own names and ranges:
+ * { profile, dropped, held }. `profile` is what the player takes as
+ * `profile=` (a mode, or switches and values joined by `+`, such as
+ * `normal+lives=5`), null for none; `dropped` names each mode, switch or
+ * value the game doesn't have, which are left out; `held` says each number
+ * its value doesn't take, { name, asked, least, most, used }, moved to the
+ * nearest it does. `on` wins over `mode`, and `set` goes with either. */
 export function linkSettings(link, names) {
+  const { profile, dropped } = linkSwitches(link, names);
+  const held = [];
+  const at = [];
+  let known = false;
+  for (const [name, asked] of link.set ?? []) {
+    const v = names.values.get(name);
+    if (!v) {
+      dropped.push(name);
+      continue;
+    }
+    known = true;
+    const used = hold(v, asked);
+    if (used !== asked) held.push({ name, asked, least: v.least, most: v.most, used });
+    // One at its start is said only over a mode, which may have moved it.
+    if (used !== v.start || names.presets.has(profile)) at.push(`${name}=${used}`);
+  }
+  if (!at.length) return { profile: profile ?? (known ? "retro" : null), dropped, held };
+  return { profile: [...(profile && profile !== "retro" ? [profile] : []), ...at].join("+"), dropped, held };
+}
+
+/** What `linkSettings` held, in words for the page's notice; "" for
+ * nothing. */
+export function heldText(held) {
+  return held.map((h) => `The link asks for ${h.name.replace(/_/g, " ")} at ${h.asked}, and this game takes ${h.least} to ${h.most}: it is at ${h.used}.`).join(" ");
+}
+
+function linkSwitches(link, names) {
   const dropped = [];
   if (link.on) {
     const on = link.on.filter((s) => {
@@ -175,8 +228,8 @@ export function linkSettings(link, names) {
 
 /** A link to `base` (the page's /p) for what is playing: the game, the
  * theme package (`content`, NS/NAME) or another look's id (`look`, such as
- * `original`), the profile the player runs (a mode, or switches joined
- * by `+`), and the registry by address it came from (`registry`, { url,
+ * `original`), the profile the player runs (a mode, or switches and
+ * values joined by `+`), and the registry by address it came from (`registry`, { url,
  * root }, null for the page's own), each held to its shape and to the
  * game's names first. Nothing else goes in it: no ROM, no save, nothing of
  * the player. */
@@ -196,8 +249,12 @@ export function shareLink(base, { game, content = null, look = null, profile = n
     if (parts.length === 1 && (parts[0] === "retro" || names.presets.has(parts[0]))) q.set("mode", parts[0]);
     else {
       const on = parts.filter((s) => WORD.test(s) && names.switches.has(s));
+      const mode = parts.find((s) => names.presets.has(s));
+      const at = parts.map((s) => VALUE.exec(s.replace("=", ":"))).filter((m) => m && names.values.has(m[1]));
       if (on.length) q.set("on", on.join(","));
-      else q.set("mode", "retro");
+      else if (mode) q.set("mode", mode);
+      else if (!at.length) q.set("mode", "retro");
+      if (at.length) q.set("set", at.map((m) => m[0]).join(","));
     }
   }
   const r = registry ? registryAddress(registry.url) : null;

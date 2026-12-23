@@ -23,7 +23,7 @@
 // before this file runs, so a lift.js that fails to load is reported as
 // the ROM's message rather than stopping the page with no word.
 
-import { gamePageOf, linkSettings, profileNames, readLink, shareLink, themesSource, versionsText } from "./share.js";
+import { gamePageOf, heldText, linkSettings, profileNames, readLink, shareLink, themesSource, versionsText } from "./share.js";
 import { whatIsThis } from "./what-is-this.js";
 import { TOUCH_NOTICE, capOf, capsOf, legendOf, padDirs, playGroup, touchOnly, touchPadOf } from "./keys.js";
 
@@ -331,15 +331,17 @@ async function installGame(resolved) {
   if (ignored.length) notices.push(`The link's ${ignored.join(", ")} ${ignored.length === 1 ? "wasn't" : "weren't"} understood and ${ignored.length === 1 ? "was" : "were"} left out.`);
   // The settings the link asks for, held to the modes and switches the
   // game's own profiles.toml files offer (each template's in its lift).
-  const names = { presets: new Set(), switches: new Set() };
+  const names = { presets: new Set(), switches: new Set(), values: new Map() };
   for (const [k, v] of files) {
     if (!/^lift\/[^/]+\/profiles\.toml$/.test(k) && k !== "profiles.toml") continue;
     const n = profileNames(new TextDecoder().decode(v));
     n.presets.forEach((s) => names.presets.add(s));
     n.switches.forEach((s) => names.switches.add(s));
+    n.values.forEach((v, s) => names.values.set(s, v));
   }
   const settings = linkSettings(link, names);
   if (settings.dropped.length) notices.push(`This game has no setting ${settings.dropped.join(", ")}, so the link's ${settings.dropped.length === 1 ? "is" : "are"} left out.`);
+  if (settings.held.length) notices.push(heldText(settings.held));
   // The themes: the link's (the page's own, say), which the game
   // opens in, and every other theme the source offers for the game, each
   // a choice in Settings, Theme. A theme that won't install is named and

@@ -3315,7 +3315,7 @@ function shell(p, cfg, canvas, profileNow, host) {
     const s = Math.floor(f / rate);
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
   };
-  const modeTitle = (m) => (m.includes("+") ? "Custom" : m.charAt(0).toUpperCase() + m.slice(1).replace(/_/g, " "));
+  const modeTitle = (m) => (m.includes("+") ? "Custom" : m.charAt(0).toUpperCase() + m.slice(1).replace(/[_=]/g, " "));
   const label = (n) => (n === AUTOSAVE_SLOT ? "Resume" : `slot ${n}`);
   // Scale: whole multiples of the window's size, then fit the page.
   const scales = [1, 2, 3, 4, "fit"];

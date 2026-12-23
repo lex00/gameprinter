@@ -99,6 +99,7 @@ pub fn check_in(
     let profile_file = gp_model::profile::PROFILES_FILE;
     let mut profile_names = Vec::new();
     let mut switch_names: Vec<String> = Vec::new();
+    let mut value_names: Vec<String> = Vec::new();
     match gp_model::profile::Profiles::read_dir(dir) {
         Err(e) => problems.push(problem(profile_file, "", &e)),
         Ok(p) => {
@@ -108,6 +109,7 @@ pub fn check_in(
             if !p.is_empty() {
                 profile_names = p.names();
                 switch_names = p.switches().map(|(_, s)| s.name.clone()).collect();
+                value_names = p.values().map(|v| v.name.clone()).collect();
             }
         }
     }
@@ -181,6 +183,7 @@ pub fn check_in(
     out.json["refs_skipped"] = json!(skipped);
     out.json["profiles"] = json!(profile_names);
     out.json["switches"] = json!(switch_names);
+    out.json["values"] = json!(value_names);
     if !profile_names.is_empty() {
         let _ = write!(out.text, "; profiles: {}", profile_names.join(", "));
     }

@@ -3,7 +3,7 @@
 // page facts from its package. No browser and no ROM.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { gamePageOf, linkSettings, packageRef, profileNames, readLink, registryAddress, rootKey, shareLink, sourcesOf, themesSource, versionsText } from "./share.js";
+import { gamePageOf, heldText, linkSettings, packageRef, profileNames, readLink, registryAddress, rootKey, shareLink, sourcesOf, themesSource, versionsText } from "./share.js";
 
 const PROFILES = `format = "0.2.0"
 # A comment with name = "not_a_switch"
@@ -21,6 +21,27 @@ name = "quick_restart"
 [groups.switches.set]
 name = "inside_a_set_table"
 
+[[groups.values]]
+name = "lives"
+description = "Lives a game starts with"
+path = "counters.lives.start"
+least = 1
+most = 9
+step = 1
+start = 3
+
+[[groups.values]]
+name = "pull"
+path = "entities.hero.jump.gravity"
+least = "0.125"
+most = 1
+step = "0.125"
+start = "0.25"
+
+[[groups.values]]
+name = "half_written"
+least = 1
+
 [presets.normal]
 description = "Every fix"
 switches = ["smooth_walk", "quick_restart"]
@@ -30,6 +51,10 @@ test("a profiles.toml's modes and switches, and nothing else", () => {
   const n = profileNames(PROFILES);
   assert.deepEqual([...n.presets], ["normal"]);
   assert.deepEqual([...n.switches].sort(), ["quick_restart", "smooth_walk"]);
+  assert.deepEqual([...n.values], [
+    ["lives", { least: 1, most: 9, step: 1, start: 3 }],
+    ["pull", { least: 0.125, most: 1, step: 0.125, start: 0.25 }],
+  ]);
 });
 
 test("names and versions are held to their shape", () => {
@@ -62,13 +87,13 @@ test("a link's keys are read, unknown or misshapen ones left out by name only", 
 
 test("the settings a link asks for are held to the game's own", () => {
   const n = profileNames(PROFILES);
-  assert.deepEqual(linkSettings(readLink("?mode=normal"), n), { profile: "normal", dropped: [] });
-  assert.deepEqual(linkSettings(readLink("?mode=retro"), n), { profile: "retro", dropped: [] });
-  assert.deepEqual(linkSettings(readLink("?mode=turbo"), n), { profile: null, dropped: ["turbo"] });
-  assert.deepEqual(linkSettings(readLink("?on=quick_restart,fly"), n), { profile: "quick_restart", dropped: ["fly"] });
-  assert.deepEqual(linkSettings(readLink("?on=fly"), n), { profile: null, dropped: ["fly"] });
-  assert.deepEqual(linkSettings(readLink("?on=&mode=normal"), n), { profile: "retro", dropped: ["normal"] });
-  assert.deepEqual(linkSettings(readLink(""), n), { profile: null, dropped: [] });
+  assert.deepEqual(linkSettings(readLink("?mode=normal"), n), { profile: "normal", dropped: [], held: [] });
+  assert.deepEqual(linkSettings(readLink("?mode=retro"), n), { profile: "retro", dropped: [], held: [] });
+  assert.deepEqual(linkSettings(readLink("?mode=turbo"), n), { profile: null, dropped: ["turbo"], held: [] });
+  assert.deepEqual(linkSettings(readLink("?on=quick_restart,fly"), n), { profile: "quick_restart", dropped: ["fly"], held: [] });
+  assert.deepEqual(linkSettings(readLink("?on=fly"), n), { profile: null, dropped: ["fly"], held: [] });
+  assert.deepEqual(linkSettings(readLink("?on=&mode=normal"), n), { profile: "retro", dropped: ["normal"], held: [] });
+  assert.deepEqual(linkSettings(readLink(""), n), { profile: null, dropped: [], held: [] });
 });
 
 test("a share link carries the game, the theme or look and the settings, and reads back the same", () => {
@@ -89,7 +114,40 @@ test("a share link carries the game, the theme or look and the settings, and rea
   }
   assert.throws(() => shareLink(base, { game: "not a name" }));
   // Only these keys: nothing of the player.
-  for (const url of [a, b, c]) assert.ok([...new URL(url).searchParams.keys()].every((k) => ["g", "c", "look", "mode", "on", "r", "rk"].includes(k)), url);
+  for (const url of [a, b, c]) assert.ok([...new URL(url).searchParams.keys()].every((k) => ["g", "c", "look", "mode", "on", "set", "r", "rk"].includes(k)), url);
+});
+
+test("a link's values are held to their ranges, and what was held is said", () => {
+  const n = profileNames(PROFILES);
+  const of = (q) => linkSettings(readLink(q), n);
+  assert.deepEqual(of("?set=lives:5"), { profile: "lives=5", dropped: [], held: [] });
+  assert.deepEqual(of("?on=smooth_walk&set=lives:5,pull:0.5"), { profile: "smooth_walk+lives=5+pull=0.5", dropped: [], held: [] });
+  assert.equal(of("?mode=normal&set=lives:5").profile, "normal+lives=5");
+  assert.equal(of("?mode=retro&set=lives:5").profile, "lives=5");
+  // At its start it changes nothing, but over a mode that may have moved it.
+  assert.equal(of("?set=lives:3").profile, "retro");
+  assert.equal(of("?mode=normal&set=lives:3").profile, "normal+lives=3");
+  // Past either end, or between two steps: held, and said.
+  const past = of("?set=lives:12");
+  assert.equal(past.profile, "lives=9");
+  assert.equal(heldText(past.held), "The link asks for lives at 12, and this game takes 1 to 9: it is at 9.");
+  assert.equal(of("?set=lives:-4").profile, "lives=1");
+  assert.equal(of("?set=pull:0.1875").profile, "pull=0.125", "the lower of two as near, as the module has it");
+  assert.equal(of("?set=pull:0.2").profile, "retro", "held to its start");
+  assert.equal(heldText([]), "");
+  assert.deepEqual(of("?set=speed:5").dropped, ["speed"]);
+  for (const bad of ["lives", "lives:", "lives:x", "lives:1e9", "lives:5,lives:6", "<b>:1"]) {
+    const l = readLink(`?set=${encodeURIComponent(bad)}`);
+    assert.deepEqual([l.set, l.ignored], [null, ["set"]], bad);
+  }
+  // A share link carries them and reads back the same.
+  const base = "https://play.example/p";
+  for (const [profile, keys] of [["lives=5", "set=lives:5"], ["quick_restart+pull=0.5", "on=quick_restart&set=pull:0.5"], ["normal+lives=5", "mode=normal&set=lives:5"]]) {
+    const a = shareLink(base, { game: "lex00/made-up-game", profile, names: n });
+    assert.equal(a, `${base}?g=lex00/made-up-game&${keys}`);
+    assert.equal(linkSettings(readLink(new URL(a).search), n).profile, profile);
+  }
+  assert.equal(shareLink(base, { game: "lex00/made-up-game", profile: "gone=5", names: n }), `${base}?g=lex00/made-up-game&mode=retro`);
 });
 
 // A made-up key body of the right shape (not anyone's key).

@@ -1250,7 +1250,9 @@ The mapping is a config file instead of per-file directives for that reason: `gp
 
 A profile is a set of switches, each a named set of overrides of a model's mechanic parameters and options, such as Donkey Kong's "smooth walk" or Moss Hop's "slow slugs". The user asked for profiles on 2026-10-30, as a toggle between the original's physics and updated ones: "we should have that toggle too probably but we can just call it retro vs normal". They are switches a player turns on one at a time, in groups such as "Engine fixes" and "Assist".
 
-The model as written is the profile `retro`, every switch off. It is always the default. Comparisons and scores run it, as do refinements and background jobs. A template may name switches and presets in `profiles.toml` beside `model.toml` ([its format](formats/profiles.md)). Donkey Kong's, shortened:
+Beside switches a group may have values, each a number of the model a player picks from a range, such as Moss Hop's lives ([a value in a range](settings.md#a-value-in-a-range)); a profile names one off its start as `lives=5`.
+
+The model as written is the profile `retro`, every switch off and every value at its start. It is always the default. Comparisons and scores run it, as do refinements and background jobs. A template may name switches and presets in `profiles.toml` beside `model.toml` ([its format](formats/profiles.md)). Donkey Kong's, shortened:
 
 ```toml
 format = "0.2.0"

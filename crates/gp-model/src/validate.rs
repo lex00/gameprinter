@@ -736,9 +736,18 @@ pub fn validate(model: &Model) -> Vec<Problem> {
     }
     c.name("model.name", &header.name);
     if let Some(p) = &header.profile {
-        // The switches on, joined by `+` (profiles 0.2.0).
+        // The switches on and the values off their starts (`lives=5`),
+        // joined by `+` (profiles 0.2.0).
         for part in p.split(crate::profile::JOIN) {
-            c.name("model.profile", part);
+            match crate::profile::value_part(part) {
+                None => c.name("model.profile", part),
+                Some((name, n)) => {
+                    c.name("model.profile", name);
+                    if let Err(e) = n {
+                        c.add("model.profile", e);
+                    }
+                }
+            }
         }
         if p == crate::profile::BASE {
             c.add(

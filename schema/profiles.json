@@ -28,6 +28,18 @@
     "format"
   ],
   "$defs": {
+    "Fixed": {
+      "description": "A fixed-point number with 16 fraction bits: an integer, or an exact decimal string such as \"0.25\". Floats are refused.",
+      "oneOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "string",
+          "pattern": "^-?[0-9]+(\\.[0-9]{1,16})?$"
+        }
+      ]
+    },
     "Group": {
       "description": "A group of switches, such as \"physics fixes\" or \"assist\".",
       "type": "object",
@@ -54,6 +66,13 @@
             "string",
             "null"
           ]
+        },
+        "values": {
+          "description": "The group's numbers in a range, shown under its switches.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ranged"
+          }
         }
       },
       "additionalProperties": false,
@@ -73,14 +92,60 @@
         },
         "switches": {
           "type": "array",
+          "default": [],
           "items": {
             "type": "string"
           }
+        },
+        "values": {
+          "description": "The number it gives each value it names; the rest are at their\nstarts.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Fixed"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Ranged": {
+      "description": "A number of the model a player picks from a range (`value.range`).",
+      "type": "object",
+      "properties": {
+        "description": {
+          "description": "What the number is, in plain words, for the options screen.",
+          "type": "string"
+        },
+        "least": {
+          "$ref": "#/$defs/Fixed"
+        },
+        "most": {
+          "$ref": "#/$defs/Fixed"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "description": "The model path it sets.",
+          "type": "string"
+        },
+        "start": {
+          "description": "The number it starts at: the model's own at `path`.",
+          "$ref": "#/$defs/Fixed"
+        },
+        "step": {
+          "description": "How far one press moves it. `least` and whole steps up from it are\nthe numbers it takes, `most` the last of them.",
+          "$ref": "#/$defs/Fixed"
         }
       },
       "additionalProperties": false,
       "required": [
-        "switches"
+        "name",
+        "description",
+        "path",
+        "least",
+        "most",
+        "step",
+        "start"
       ]
     },
     "Switch": {

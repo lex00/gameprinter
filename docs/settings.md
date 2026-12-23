@@ -1,6 +1,6 @@
 # The settings screen
 
-Every game Game Printer builds has the same settings screen, inside the game. It lists the modes and every switch of the game's `profiles.toml` ([the format](formats/profiles.md), [profiles](model.md#profiles)), and the game draws it itself, in the interpreter preview that the public page and the mechanic page's PLAY tab play ([the web build](web.md)). The user asked for it on 2026-11-03: "we need a settings screen that should be standardized somewhat as all our games will have them, with all the toggles. there need to be modes for the toggles, at the very least "retro" and "normal". retro is the frame accurate version. the normal version would not model any lag or the like into the game", and "the settings panel has to be in game". This page came from game-printer; the generated Bevy game, the screen's second host there, was dropped, so the web preview is the one host.
+Every game Game Printer builds has the same settings screen, inside the game. It lists the modes and every switch and value of the game's `profiles.toml` ([the format](formats/profiles.md), [profiles](model.md#profiles)), and the game draws it itself, in the interpreter preview that the public page and the mechanic page's PLAY tab play ([the web build](web.md)). The user asked for it on 2026-11-03: "we need a settings screen that should be standardized somewhat as all our games will have them, with all the toggles. there need to be modes for the toggles, at the very least "retro" and "normal". retro is the frame accurate version. the normal version would not model any lag or the like into the game", and "the settings panel has to be in game". This page came from game-printer; the generated Bevy game, the screen's second host there, was dropped, so the web preview is the one host.
 
 One piece of code draws it and reads its keys: `gp_present::settings` (`crates/gp-present/src/settings.rs`). gp-web's exports call it (`gp_settings_open`, `gp_settings_key`, `gp_settings_draw`, and `gp_settings_saves`, `gp_settings_shell`, `gp_settings_themes`, `gp_settings_scales`, `gp_settings_scenes` and the others in `crates/gp-web/src/abi.rs`), so the screen is the same picture, with the same keys, wherever the preview runs.
 
@@ -18,6 +18,7 @@ On 2026-11-03 the user wrote "F1 triggers my system F1 so the browser seems to n
 |---|---|---|
 | Move | Up and Down (W, S) | D-pad up and down |
 | Change the mode, or turn a switch on or off | Left and Right (A, D), or Enter, Space, X | D-pad left and right, or A |
+| Step a value in a range | Left and Right (A, D), which stop at its ends, or Enter, Space, X, which goes round | D-pad left and right, or A |
 | Choose a save slot, or what to do with it | Enter, Space, X | A |
 | Close | Esc, F1, Backspace or Z, or Done. With a slot chosen, Esc, Backspace or Z go back to the list | The right stick's press, or B (back to the list with a slot chosen) |
 
@@ -43,22 +44,27 @@ The screen is drawn at the game's own resolution (256 by 224 on Donkey Kong), in
 | Saves | A heading, then Resume (once the autosave is kept), Slot 1 to Slot 4 and Load from a file |
 | A heading for each group | The group's `title`, in the file's order. The cursor passes over it |
 | `[X]` or `[ ]` and a switch's name | Each switch of the group, on or off |
-| Done | "Done: restart in these settings" once the switches differ from the ones the game runs in |
+| `Lives  < 3 >` | Each value of the group, under its switches, at the number it stands at ("A value in a range", below) |
+| Done | "Done: restart in these settings" once the switches or values differ from the ones the game runs in |
 | Cancel the changes | Once anything changed: back to the game in the settings it runs in |
 | The cursor's line explained | Under the list: the mode's description, a group's or a switch's `description` from `profiles.toml` |
 | The keys | At the bottom |
 
-The list scrolls to keep the cursor in view. Turning a switch on or off makes the set custom unless it is exactly a mode's. Choosing a mode turns on exactly its switches.
+The list scrolls to keep the cursor in view. Turning a switch on or off, or stepping a value, makes the set custom unless it is exactly a mode's. Choosing a mode turns on exactly its switches and puts each value where the mode has it, or at its start.
 
 ## A value in a range
 
-The settings screen has no value in a range, such as a difficulty from 1 to 5: a line is a switch, on or off, or a mode. What a game can do today is give a number its values as switches of `profiles.toml`, each with the model value it sets (`set`, [the format](formats/profiles.md)), or as modes that turn such switches on; `gp model check` holds them to the model. To try a number while making a game, change it in the model with `model_edit` and play it.
+A value in a range is a line of the settings screen that steps one of the model's numbers between a least and a most, such as the lives a game starts with or a difficulty from 1 to 5. A game offers one with `[[groups.values]]` in its `profiles.toml`: a name, a description, the model path it sets, `least`, `most`, `step` and `start` ([the format](formats/profiles.md)); `gp model check` holds it to the model. Moss Hop's is `lives`, 1 to 9. To try a number while making a game with no line for it, change it in the model with `model_edit` and play it.
+
+Left and right move it a step and stop at its ends. The line under the list gives its description, its range and where it starts. It is applied as a switch is: Done starts the game again from power-on with the new number, and nothing changes in a game under way. A mode may give a value a number. `retro` has every value at its start, which `gp model check` holds to the model's own number.
+
+A number out of the range, which a link or a setting kept from before the range changed may have, is held to the nearest number the value takes. The page says so when a link asked for it. The command line refuses it (`gp interp run --profile lives=12`).
 
 ## Modes
 
 | Mode | What it is |
 |---|---|
-| `retro` | The model as written, every switch off: frame for frame what the console does. It is always there and `profiles.toml` can't define it. Every comparison, score and refinement runs it |
+| `retro` | The model as written, every switch off and every value at its start: frame for frame what the console does. It is always there and `profiles.toml` can't define it. Every comparison, score and refinement runs it |
 | `normal` | The game with no lag and none of the console's quirks. Every game has it. It turns on every switch of the `timing` group and the game's fixes. It may turn nothing on (feature `preset.empty_normal`) when the model has nothing to turn off, as for Moss Hop, and then plays as `retro` does |
 | Any other preset | Such as Moss Hop's `assist`, after `normal`, by name |
 
@@ -76,11 +82,11 @@ On 2026-11-03 no model had a lag frame, slowdown or skipped logic frame to turn 
 
 ## Changing a setting
 
-Switches change the model before it runs (`gp_model::profile::Profiles::apply`, called by gp-web's `profile_bundle`), never a game under way. So when the screen closes with switches other than the ones the game runs in, the game starts again from power-on in the new set. Closing with the same switches, or picking a mode that has the same ones (Moss Hop's empty `normal` from `retro`), keeps the game where it is and only keeps the new name. Switches never change mid-game. A run, a replay and a save each hold one set, and the state hash covers it. A restart empties the rewind ring, and a save slot of another set starts the game again in that set first ("Saves on the screen", below).
+Switches and values change the model before it runs (`gp_model::profile::Profiles::apply`, called by gp-web's `profile_bundle`), never a game under way. So when the screen closes with switches or values other than the ones the game runs in, the game starts again from power-on in the new set. Closing with the same switches, or picking a mode that has the same ones (Moss Hop's empty `normal` from `retro`), keeps the game where it is and only keeps the new name. They never change mid-game. A run, a replay and a save each hold one set of switches and values, and the state hash covers it. A restart empties the rewind ring, and a save slot of another set starts the game again in that set first ("Saves on the screen", below).
 
 ## Where it is kept
 
-The setting is kept per game, by the mode's name (`normal`) or the switches on joined by `+`. It is never read by the simulation: it is a name the runtime applies to the model before power-on.
+The setting is kept per game, by the mode's name (`normal`) or the switches on and the values off their starts joined by `+` (`easy_stomp+lives=5`). It is never read by the simulation: it is a name the runtime applies to the model before power-on.
 
 | Host | Where |
 |---|---|
@@ -101,7 +107,7 @@ The preview's save slots hold one record, `gp_sim::save` (`crates/gp-sim/src/sav
 
 Each string is a u16 length and UTF-8, and numbers are little-endian. A theme is never in a save, so a save loads in every look.
 
-A build loads only its own saves. The canonical state's version follows its layout, not the model, so a save from before a model change could read as a state of the new model and be wrong. The digest names the build exactly, and any other is refused with "Can't load a save from another version". A version 1 save is refused the same way. A save of another game gets "Can't load a save of another game", and bytes that aren't a save "Can't load this save: it is damaged". Each fits a message line on a 256-pixel screen.
+A build loads only its own saves. The canonical state's version follows its layout, not the model, so a save from before a model change could read as a state of the new model and be wrong. The digest names the build exactly, and any other is refused with "Can't load a save from another version". A version 1 save is refused the same way. A save made with a value at another number than the game runs with is refused with "Can't load a save made at other values" (`gp_web::save_profile`), and nothing is loaded: set the value on this screen, then load it. The comparison is of the numbers in the two profiles' names, so a save in a mode that gives a value a number is another mode's save, which starts the game again in that mode, as below. A save of another game gets "Can't load a save of another game", and bytes that aren't a save "Can't load this save: it is damaged". Each fits a message line on a 256-pixel screen.
 
 A slot is kept in the runtime shell's storage ([the runtime shell](shell.md#storage)): IndexedDB, `<model>/saves/slot-N.gpsave` (`preview.json`'s `model`). From 2026-11-04 to 2026-11-05 it was the `localStorage` key `gp-save:<model>:slotN`, and before that the build's digest (`gp-shell:<digest>:slotN`, the state and profile as JSON), so every page update hid the slots made before it. A slot under either old key is moved into the storage on the first visit ([saves kept before the standard](shell.md#saves-kept-before-the-standard)).
 
@@ -116,7 +122,7 @@ The user approved the save features on 2026-11-04 and 2026-11-05 ([the runtime s
 | `[ ] Console only` | No saves, loads or rewind, as on the console. A switch of the shell, never of the model, so it never restarts the game; kept beside the theme. While it is on the Saves line says "Off: console only is on" |
 | `[ ] Quick save buttons` | On a controller, the right bumper saves and the left bumper loads, to the last slot used (slot 1 at first). Off at first, so a stray press can't replace a save |
 | Resume | The autosave, written as each level starts. Listed once it is kept. It can be loaded, downloaded and deleted, not saved to |
-| `Slot 2  3:41  Normal  5 min ago` | A slot: its play time (the state's frame at the game's frame rate), its mode, and how long ago it was saved (a stamp the host keeps beside it, from its clock). An empty slot says `empty`, a save of another version `another version`, and bytes that are no save `can't be read`. The line under the list adds its level, when the game has more than one ("Slot 2: level 2, 3:41 played, in Normal, saved 5 min ago") |
+| `Slot 2  3:41  Normal  5 min ago` | A slot: its play time (the state's frame at the game's frame rate), its mode, and how long ago it was saved (a stamp the host keeps beside it, from its clock). An empty slot says `empty`, a save of another version `another version`, one made at other values `other values` (the line under the list says which), and bytes that are no save `can't be read`. The line under the list adds its level, when the game has more than one ("Slot 2: level 2, 3:41 played, in Normal, saved 5 min ago") |
 | Load from a file | A save downloaded before, picked with the browser's file chooser |
 
 Choosing a slot shows what can be done with it, under its name. An empty slot offers only Save here and Back.
@@ -129,7 +135,7 @@ Choosing a slot shows what can be done with it, under its name. An empty slot of
 | Delete | Deletes the slot and its stamp |
 | Back | Back to the list |
 
-The screen hands the choice to the host, which does it through its storage and says how it went under the list: "Saved to slot 2", "Slot 2 deleted", "Slot 1 downloaded as mosshop-slot1.gpsave", or the sentence a refused save gets. A load closes the screen onto the save; the switches the game runs in stay, since a restart would undo the load. A save in another mode starts the game again in that mode for this play first, and the mode kept stays. A mode chosen on the screen before the load is dropped; a theme chosen is drawn.
+The screen hands the choice to the host, which does it through its storage and says how it went under the list: "Saved to slot 2", "Slot 2 deleted", "Slot 1 downloaded as mosshop-slot1.gpsave", or the sentence a refused save gets. A load closes the screen onto the save; the switches the game runs in stay, since a restart would undo the load. A save in another mode or other switches, with the same values, starts the game again in that mode for this play first, and the mode kept stays. A mode chosen on the screen before the load is dropped; a theme chosen is drawn.
 
 ## Messages in control mode
 
@@ -146,7 +152,8 @@ The mechanic page runs the preview in control mode, in a hidden frame, and copie
 
 | Test | What it checks |
 |---|---|
-| `gp_present::settings::tests` | The Saves line, the slot chosen and what can be done with it, a load's close, and Console only (listed in [the runtime shell](shell.md#the-standards-checks)). The Theme line: listed with two looks or more, stepped, and closing with the look chosen and no restart; a published theme's author and state under it, and its removal from the cache. The Scale line: none with one scale or no scales, under the Theme line at the scale drawn, stepped round, gone while the Theme line stands at another look, closing with no restart, opening at the theme's own for a scale the list hasn't got, and put back by Cancel. The modes' order, a mode setting its switches, a toggle making a custom set, Cancel, an empty `normal`, a kept name the game lacks, the picture at 256 by 224 and every line in reach on a short screen. A scene's line: listed under the Scale line by its title, gone while another theme stands at the Theme line, and closing the screen with the scene named (`a_scenes_line_closes_the_screen_and_names_the_scene`) |
+| `gp_present::settings::tests` | The Saves line, the slot chosen and what can be done with it, a load's close, and Console only (listed in [the runtime shell](shell.md#the-standards-checks)). The Theme line: listed with two looks or more, stepped, and closing with the look chosen and no restart; a published theme's author and state under it, and its removal from the cache. The Scale line: none with one scale or no scales, under the Theme line at the scale drawn, stepped round, gone while the Theme line stands at another look, closing with no restart, opening at the theme's own for a scale the list hasn't got, and put back by Cancel. The modes' order, a mode setting its switches, a toggle making a custom set, Cancel, an empty `normal`, a kept name the game lacks, the picture at 256 by 224 and every line in reach on a short screen. A value stepped between its ends, named when off its start, given a number by a mode, and restarting the game (`a_value_steps_in_its_range_and_names_its_number`). A scene's line: listed under the Scale line by its title, gone while another theme stands at the Theme line, and closing the screen with the scene named (`a_scenes_line_closes_the_screen_and_names_the_scene`) |
+| gp-web `a_value_from_the_screen_is_in_force_and_its_saves_are_its_own` | Moss Hop's lives chosen on the screen are the lives of the game started again, and a save made at 5 is refused in words by a game at any other number |
 | gp-web `settings_tests` | Donkey Kong's file on the preview's screen (`the_preview_screen_reads_a_templates_profiles`: the timing group first, 12 switches, retro then normal, and normal restarting; ignored unless the games checkout is beside the repo); every template's file gives retro and normal (`every_templates_screen_has_retro_and_normal`) |
 
 Not here yet: game-printer's `headless --settings-picture FILE`, which wrote a PNG of the screen from the generated game, went with the Bevy generator.

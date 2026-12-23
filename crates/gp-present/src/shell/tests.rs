@@ -332,6 +332,7 @@ fn a_slot_line_reads_the_record_and_its_stamp() {
     assert_eq!(ago(1000 + 3 * 86400, 1000), "3 days ago");
     assert_eq!(mode_title("normal"), "Normal");
     assert_eq!(mode_title("no_lag+fix"), "Custom");
+    assert_eq!(mode_title("lives=5"), "Lives 5");
 }
 
 #[test]

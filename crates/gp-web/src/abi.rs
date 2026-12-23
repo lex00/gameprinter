@@ -369,25 +369,16 @@ pub extern "C" fn gp_save_record(ptr: *mut u8, len: usize) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn gp_load_record(ptr: *mut u8, len: usize, name: *mut u8, name_len: usize) -> i32 {
     let (bytes, name) = (input(ptr, len), input(name, name_len));
-    // Another game or an older record is refused before the profile is
-    // looked at: switching profile wouldn't make it load.
-    use gp_sim::save::{OTHER_BUILD, OTHER_GAME, Record, VERSION};
-    let record = Record::read(&bytes).and_then(|r| {
-        if r.model != with_preview(|p| Ok(p.model().to_owned()))? {
-            Err(OTHER_GAME.to_owned())
-        } else if r.version != VERSION {
-            Err(OTHER_BUILD.to_owned())
-        } else {
-            Ok(r)
-        }
-    });
-    let record = match record {
-        Ok(r) => r,
+    let judged = std::str::from_utf8(&name)
+        .map_err(|e| e.to_string())
+        .and_then(|n| with_preview(|p| crate::save_profile(&bytes, p.model(), n)));
+    match judged {
         Err(e) => return result(Err(e)),
-    };
-    if record.profile.as_bytes() != &name[..] {
-        set_out(record.profile.as_bytes());
-        return 2;
+        Ok(Some(other)) => {
+            set_out(other.as_bytes());
+            return 2;
+        }
+        Ok(None) => {}
     }
     result(with_preview(|p| p.load_record(&bytes)).map(|()| String::new()))
 }
@@ -687,7 +678,7 @@ pub extern "C" fn gp_settings_open(
     result((|| {
         let p = std::str::from_utf8(&p).map_err(|e| e.to_string())?;
         let n = std::str::from_utf8(&n).map_err(|e| e.to_string())?;
-        let screen = gp_present::settings::Screen::open(crate::settings_catalog(p)?, n);
+        let screen = crate::settings_screen(p, n)?;
         SETTINGS.with(|s| *s.borrow_mut() = Some(screen));
         Ok(String::new())
     })())

@@ -31,6 +31,16 @@ pub const OTHER_GAME: &str = "Can't load a save of another game";
 /// What a player is told when the bytes aren't a save, or are cut short.
 pub const NOT_A_SAVE: &str = "Can't load this save: it is damaged";
 
+/// What a player is told when a save was made with a value of a range at
+/// another number than the game runs with (docs/settings.md, "Saves").
+pub const OTHER_VALUES: &str = "Can't load a save made at other values";
+
+/// The values a profile's name sets, such as `lives=5`: its parts with a
+/// number. A mode's name says none, even when the mode gives some.
+pub fn values(profile: &str) -> std::collections::BTreeSet<&str> {
+    profile.split('+').filter(|p| p.contains('=')).collect()
+}
+
 /// BLAKE3 of a spec's debug form, in hex: the digest a generated game
 /// carries (`headless --spec-digest`) and the preview reports
 /// (`gp_spec_digest`).
@@ -192,8 +202,17 @@ mod tests {
         let mut v3 = bytes.clone();
         v3[4] = 3;
         assert_eq!(Record::read(&v3).unwrap_err(), OTHER_BUILD);
-        for m in [OTHER_BUILD, OTHER_GAME, NOT_A_SAVE] {
+        for m in [OTHER_BUILD, OTHER_GAME, NOT_A_SAVE, OTHER_VALUES] {
             assert!(m.len() <= 41, "{m}");
+        }
+    }
+
+    #[test]
+    fn a_profiles_values_are_its_parts_with_a_number() {
+        assert_eq!(values("easy_stomp+lives=5"), values("lives=5"));
+        assert_ne!(values("lives=5"), values("lives=6"));
+        for none in ["retro", "normal+easy_stomp", ""] {
+            assert!(values(none).is_empty(), "{none}");
         }
     }
 

@@ -425,8 +425,9 @@ pub(crate) fn build(
 /// The switches and presets of the preview being played, for FREE PLAY's
 /// settings: from the build's own profiles.toml (the one the preview
 /// applies), else the game's, else none. Each group with its switches and
-/// their descriptions, in the file's order, and each preset with its
-/// switches; `base` is the model as written.
+/// their descriptions and its values with their ranges, in the file's
+/// order, and each preset with its switches and values; `base` is the model
+/// as written.
 pub(crate) fn profiles(paths: &Paths, game: &str, rb: &Rebuild) -> Result<Value> {
     let built = current(paths, game);
     let dir = if built.join(gp_model::profile::PROFILES_FILE).is_file() {
@@ -448,6 +449,7 @@ pub(crate) fn profiles(paths: &Paths, game: &str, rb: &Rebuild) -> Result<Value>
                     .iter()
                     .map(|s| json!({"name": s.name, "description": s.description}))
                     .collect::<Vec<_>>(),
+                "values": g.values,
             })
         })
         .collect();
@@ -459,6 +461,7 @@ pub(crate) fn profiles(paths: &Paths, game: &str, rb: &Rebuild) -> Result<Value>
                 "name": name,
                 "description": pr.description,
                 "switches": pr.switches,
+                "values": pr.values,
             })
         })
         .collect();

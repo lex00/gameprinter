@@ -174,12 +174,50 @@ impl Sound {
 /// bundle's model with the switches `name` turns on, from the text of the
 /// model's `profiles.toml`, and the same assets. `retro` is the bundle as
 /// it is. Any set of switches works, such as `more_lives+no_timer`, so the
-/// page needs no bundle for each.
+/// page needs no bundle for each. A value's number out of its range, as a
+/// setting kept before the range changed has, is held to it.
 pub fn profile_bundle(bundle: &[u8], profiles: &str, name: &str) -> Result<Vec<u8>, String> {
     let b = Bundle::from_bytes(bundle)?;
     let p = gp_model::profile::Profiles::parse(profiles)?;
-    let m = p.apply(&b.parse_model()?, name)?;
+    let m = p.apply(&b.parse_model()?, &p.hold(name))?;
     Ok(Bundle::new(&m, b.assets).to_bytes())
+}
+
+/// What a save record is to a game played in `profile`, before it is
+/// loaded: Ok(None) when it is of the same profile, Ok(Some) with the
+/// save's own profile when that is another mode or set of switches, which
+/// the page starts the game again in, and the sentence for the player when
+/// it doesn't load: another game's, an older record, or one made with a
+/// value at another number ([`gp_sim::save::OTHER_VALUES`]).
+pub fn save_profile(bytes: &[u8], model: &str, profile: &str) -> Result<Option<String>, String> {
+    use gp_sim::save::{OTHER_BUILD, OTHER_GAME, OTHER_VALUES, Record, VERSION, values};
+    let r = Record::read(bytes)?;
+    // Another game or an older record is refused before the profile is
+    // looked at: switching profile wouldn't make it load.
+    if r.model != model {
+        return Err(OTHER_GAME.to_owned());
+    }
+    if r.version != VERSION {
+        return Err(OTHER_BUILD.to_owned());
+    }
+    if values(&r.profile) != values(profile) {
+        return Err(OTHER_VALUES.to_owned());
+    }
+    Ok((r.profile != profile).then_some(r.profile))
+}
+
+/// The settings screen over a game running in `profile`, from the text of
+/// the model's `profiles.toml`. A number out of its value's range opens at
+/// the one it is held to ([`profile_bundle`]).
+pub fn settings_screen(
+    profiles: &str,
+    profile: &str,
+) -> Result<gp_present::settings::Screen, String> {
+    let held = gp_model::profile::Profiles::parse(profiles)?.hold(profile);
+    Ok(gp_present::settings::Screen::open(
+        settings_catalog(profiles)?,
+        &held,
+    ))
 }
 
 /// The standard settings screen's catalog (docs/settings.md) from the text
@@ -204,6 +242,16 @@ pub fn settings_catalog(profiles: &str) -> Result<gp_present::settings::Catalog,
                         description: s.description.clone(),
                     })
                     .collect(),
+                values: g
+                    .values
+                    .iter()
+                    .map(|v| standard::Value {
+                        name: v.name.clone(),
+                        description: v.description.clone(),
+                        choices: v.choices().map(|n| n.to_string()).collect(),
+                        start: v.choices().position(|n| n == v.start).unwrap_or(0),
+                    })
+                    .collect(),
             })
             .collect(),
         presets: p
@@ -212,7 +260,7 @@ pub fn settings_catalog(profiles: &str) -> Result<gp_present::settings::Catalog,
             .map(|(name, pr)| standard::Preset {
                 name: name.clone(),
                 description: pr.description.clone().unwrap_or_default(),
-                switches: pr.switches.clone(),
+                switches: p.resolve(name).unwrap_or_else(|_| pr.switches.clone()),
             })
             .collect(),
     })
@@ -1396,6 +1444,96 @@ mod tests {
         assert_ne!(hash(&base), hash(&one));
         assert_ne!(hash(&one), hash(&both));
         assert!(profile_bundle(&base, text, "fast").is_err());
+    }
+
+    /// Moss Hop's lives, a value in a range: chosen on the settings screen
+    /// they are in force in the game started again, and a save made at one
+    /// number is refused, in words, by a game at another.
+    #[test]
+    fn a_value_from_the_screen_is_in_force_and_its_saves_are_its_own() {
+        use gp_present::settings::{Key, Outcome, Row};
+        use gp_sim::save::{OTHER_VALUES, Record};
+        let base = mosshop_bundle();
+        let text = include_str!("../../../templates/mosshop/profiles.toml");
+        let mut s = settings_screen(text, "retro").unwrap();
+        while !matches!(s.rows()[s.cursor], Row::Value(..)) {
+            s.key(Key::Down);
+        }
+        assert_eq!(s.text(s.rows()[s.cursor]), "Lives  < 2 >");
+        for _ in 0..3 {
+            s.key(Key::Right);
+        }
+        let Outcome::Closed {
+            profile, restart, ..
+        } = s.key(Key::Open)
+        else {
+            panic!("the screen closes");
+        };
+        assert_eq!((profile.as_str(), restart), ("lives=5", true));
+        let play = |name: &str| {
+            let b = profile_bundle(&base, text, name).unwrap();
+            Preview::load(&b).unwrap()
+        };
+        let lives = |p: &Preview| {
+            let at = p
+                .interp
+                .spec()
+                .counters
+                .iter()
+                .position(|c| c.name == "lives");
+            p.interp.world().counters[at.unwrap()]
+        };
+        let (mut five, mut two) = (play(&profile), play("retro"));
+        assert_eq!((lives(&five), lives(&two)), (5, 2));
+        assert_eq!(five.interp.spec().profile.as_deref(), Some("lives=5"));
+        assert_ne!(five.hash(), two.hash());
+        // A number past the range plays, and shows, at the range's end.
+        assert_eq!(lives(&play("lives=40")), 9);
+        assert_eq!(
+            settings_screen(text, "lives=40").unwrap().profile(),
+            "lives=9"
+        );
+
+        five.step(0x80, false).unwrap();
+        let record = five.save_record("lives=5");
+        for other in ["retro", "normal", "lives=6", "easy_stomp"] {
+            assert_eq!(
+                save_profile(&record, "mosshop", other).unwrap_err(),
+                OTHER_VALUES,
+                "{other}"
+            );
+        }
+        let before = two.hash();
+        assert!(two.load_record(&record).is_err());
+        assert_eq!(two.hash(), before, "nothing was loaded");
+        // The slot's line says so, with the number it has.
+        let line = two.slot_line(1, Some(&record), None, "retro");
+        assert_eq!(line.save.as_ref().unwrap().refused, Some(OTHER_VALUES));
+        let s = settings_screen(text, "retro")
+            .unwrap()
+            .with_saves(gp_present::settings::Saves {
+                lines: vec![line],
+                now: None,
+                rate: 60.0,
+                files: false,
+            });
+        assert_eq!(s.text(Row::Slot(1)), "Slot 1  0:00  other values");
+        assert!(
+            s.detail(Row::Slot(1))
+                .ends_with(&format!("{OTHER_VALUES}: it has lives 5"))
+        );
+        // At its own number it loads; in other switches it names its set.
+        assert_eq!(save_profile(&record, "mosshop", "lives=5"), Ok(None));
+        five.load_record(&record).unwrap();
+        assert_eq!(
+            save_profile(&record, "mosshop", "easy_stomp+lives=5"),
+            Ok(Some("lives=5".into()))
+        );
+        let normal = Record::new("mosshop", "d", "normal", Vec::new()).to_bytes();
+        assert_eq!(
+            save_profile(&normal, "mosshop", "retro"),
+            Ok(Some("normal".into()))
+        );
     }
 
     #[test]
