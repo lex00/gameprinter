@@ -256,7 +256,7 @@ const OPENED_BY = {
   "mechanic/screen.js": { mode: "control", person: true, how: "the screen page: MODEL ONLY asks for scenes (screenScenes.asks)" },
   "scripts/web/public/page.js": { mode: "play", person: true, how: "the public page's game frame (game/index.html), keys from the page around" },
   "crates/gp-cli/src/serve/journeys.rs": { mode: "play", person: true, how: "a game's own play/ page, linked from the first screen" },
-  "scripts/web/public/check-page.mjs": { mode: "run", person: false, how: "the public page's check replays a script with run=" },
+  "scripts/web/public/check-page.mjs": { mode: ["run", "play", "test"], person: false, how: "the public page's check replays a script with run=, runs the recorded ones with test, and plays with a pointer and a pad of its own (its section pointer)" },
 };
 
 test("each page a person plays the model on plays its scenes", () => {
@@ -267,7 +267,7 @@ test("each page a person plays the model on plays its scenes", () => {
     assert.ok(page, `${file} opens the model's page (index.html?${words}): say in OPENED_BY whether a person plays there and in which way`);
     const q = new URLSearchParams(words.replace(/\$\{[^}]*\}/g, ""));
     const mode = /^control=/.test(words) ? "control" : pageMode(q);
-    assert.equal(mode, page.mode, `${file}: index.html?${words}`);
+    assert.ok([page.mode].flat().includes(mode), `${file}: index.html?${words} is ${mode}`);
     if (!page.person) continue;
     assert.ok(scenesPlayIn(mode), `a person plays the model on ${file} in ${mode}, where no scene plays`);
     if (PAGE_MODES[mode].scenes === "on") assert.equal(scenesStart(mode), true);
