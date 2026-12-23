@@ -126,7 +126,7 @@ fn own_game() -> Option<String> {
             return None;
         }
         let dir = root.join(&a).canonicalize().ok()?;
-        (dir.parent() == Some(root.as_path()) && dir.join("model.toml").is_file())
+        (dir.parent() == Some(root.as_path()) && gp_model::parts::exists(&dir))
             .then(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))?
     })
 }

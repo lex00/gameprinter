@@ -60,7 +60,7 @@ impl Kept {
         let dir = dir
             .canonicalize()
             .with_context(|| dir.display().to_string())?;
-        if !dir.join("model.toml").is_file() && !dir.join("model").is_dir() {
+        if !gp_model::parts::exists(&dir) {
             bail!("{} holds no game (no model.toml)", dir.display());
         }
         let name = dir
