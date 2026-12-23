@@ -1687,10 +1687,11 @@ fn report_with(
         added_checks(rules, text, &art_rel, game, built.as_ref().ok(), &mut r);
         // Its fonts, and the game's words written in them.
         let present = built.as_ref().ok().map(Built::present);
+        let counters = built.as_ref().ok().map(|b| b.counters.as_slice());
         let fonts = fonts::found(&folder.theme, rules, present);
         for f in fonts
             .into_iter()
-            .chain(panels::found(rules, &images, present))
+            .chain(panels::found(rules, &images, present, counters))
         {
             let level = if f.problem {
                 Level::Problem
@@ -2145,8 +2146,9 @@ fn added_checks(
             "angle" => "`#+ angle` takes the game's picture, how far round its body it is seen from (0 to 359 degrees, 90 its right side), the art, its size W H and its place DX DY from the body's top left, then nothing or `flip`".to_owned(),
             "panel" => "`#+ panel` takes a new panel's name (letters, digits, - and _), its picture, the whole picture's size W H in game pixels, how wide its edges are, LEFT RIGHT TOP BOTTOM, with a middle left between them, then nothing or one of `stretch` and `repeat` (a middle that repeats is 4 pixels at least each way)".to_owned(),
             "panel_on" => "`#+ panel_on` comes after its panel's `#+ panel` line and takes the words it is under (`hud`, `hud:N`, `screen`, `text` or `text:NAME`), the panel's name, then any of pad=LEFT,RIGHT,TOP,BOTTOM (-1024 to 1024) and least=W (1 to 1024), in game pixels".to_owned(),
+            "panel_at" => "`#+ panel_at` comes after its panel's `#+ panel` line and takes the panel's name, its place X Y from the screen's corner (-1024 to 1024) and its size W H (to 1024, no smaller than its corners) in game pixels, then nothing or `when` and one or more tests of the model's counters, COUNTER CMP VALUE, CMP one of < <= == != >= >".to_owned(),
             "" => "it says nothing after `#+`".to_owned(),
-            w => format!("no page knows `#+ {w}`; the lines are `#+ draw_scale`, `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under`, the sprite lines (`#+ sprite`, `sprite_depth`, `sprite_anchor`, `sprite_input`, `sprite_frame`, `sprite_slot`) and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_place`, `room_mask`), `#+ recolor`, `#+ far_layer`, a font's (`#+ font`, `font_licence`, `type`) and a panel's (`#+ panel`, `panel_on`)"),
+            w => format!("no page knows `#+ {w}`; the lines are `#+ draw_scale`, `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under`, the sprite lines (`#+ sprite`, `sprite_depth`, `sprite_anchor`, `sprite_input`, `sprite_frame`, `sprite_slot`) and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_place`, `room_mask`), `#+ recolor`, `#+ far_layer`, a font's (`#+ font`, `font_licence`, `type`) and a panel's (`#+ panel`, `panel_on`, `panel_at`)"),
         };
         r.add(
             Group::Files,

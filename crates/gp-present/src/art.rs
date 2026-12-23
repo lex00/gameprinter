@@ -157,8 +157,9 @@
 //!   ([`sprite`]).
 //! - `#+ font`, `#+ font_licence` and `#+ type`: a font file of the theme's
 //!   and what of the model's words is written in it ([`typeface`]).
-//! - `#+ panel` and `#+ panel_on`: a box of any size from one small picture,
-//!   its corners kept, and the words it is drawn under ([`panel`]).
+//! - `#+ panel`, `#+ panel_on` and `#+ panel_at`: a box of any size from one
+//!   small picture, its corners kept, and the words it is drawn under or the
+//!   place it has with none ([`panel`]).
 //!
 //! - `#+ play ENTITY NAME FROM TO ART W H DX DY [over]
 //!   [transform=a,b,c,d,e,f]`: a picture of a pose sequence the game's hook
@@ -405,7 +406,8 @@ pub struct ArtRules {
     pub emitters: Vec<crate::particles::Emitter>,
     /// `#+ font` and `#+ type`: the theme's fonts ([`typeface`]).
     pub typeface: typeface::TypeRules,
-    /// `#+ panel` and `#+ panel_on`: the theme's panels ([`panel`]).
+    /// `#+ panel`, `#+ panel_on` and `#+ panel_at`: the theme's panels
+    /// ([`panel`]).
     pub panels: panel::PanelRules,
 }
 
@@ -3405,6 +3407,7 @@ impl Painter {
         }
         out.draws.extend(far(far::Stand::Front));
         art.write(p, f, &seen, false, &mut out);
+        art.panels_at([hx, hy], counters, &mut out);
         hud_bg_part(&mut out, true);
         if win.wall > 0 {
             let mut d = ArtDraw::new(

@@ -363,3 +363,74 @@ fn panel_lines_read_and_refuse_what_they_cant() {
         );
     }
 }
+
+/// A panel with no words stands at its place from the screen's corner, at
+/// its size, over the bodies and under words of the screen.
+#[test]
+fn a_panel_with_no_words_stands_at_its_place() {
+    let a = art(&format!("{PLATE}#+ panel_at plate 30 40 64 50\n"));
+    let mut f = framed("GOOD", On::Screen, Align::Left, [100, 100]);
+    let got = parts(&a, &f, 4);
+    assert_eq!(got.len(), 9);
+    tiled(&got, [120, 160, 256, 200]);
+    let corner = got.iter().find(|g| g.0 == [0, 0, 5 * PART, 3 * PART]);
+    assert_eq!(corner.unwrap().1, [120, 160, 20, 12]);
+    let draws = Painter::new().frame(&a, &present(), &f, 256).draws;
+    let part = |d: &ArtDraw| matches!(d.src, Src::Part { .. });
+    let (first, last) = (
+        draws.iter().position(part).unwrap(),
+        draws.iter().rposition(part).unwrap(),
+    );
+    let body = draws.iter().position(|d| d.src == Src::Own(0)).unwrap();
+    let letter = |d: &ArtDraw| matches!(d.src, Src::Letter { .. });
+    assert!(body < first && last < draws.iter().position(letter).unwrap());
+    // It keeps to the screen: the level moves under it, and a wider window
+    // has the screen in its middle.
+    (f.window.x, f.window.hud) = (50, [70, 0]);
+    tiled(&parts(&a, &f, 4), [200, 160, 256, 200]);
+}
+
+/// One with `when` is drawn on the frames all its tests hold, and on none
+/// where nothing answers them.
+#[test]
+fn a_panel_with_no_words_is_drawn_while_its_tests_hold() {
+    let a = art(&format!(
+        "{PLATE}#+ panel_at plate 30 40 64 50 when combo >= 2 lives != 0\n"
+    ));
+    let f = framed("", On::Screen, Align::Left, [0, 0]);
+    let at = |combo: i64, lives: i64| {
+        let holds = |c: &str, cmp: &str, v: i64| {
+            let n = if c == "combo" { combo } else { lives };
+            crate::art::cmp_holds(cmp, n, v)
+        };
+        let draws = Painter::new().frame_when(&a, &present(), &f, 256, &holds);
+        let part = |d: &&ArtDraw| matches!(d.src, Src::Part { .. });
+        draws.draws.iter().filter(part).count()
+    };
+    assert_eq!([at(2, 1), at(1, 1), at(2, 0)], [9, 0, 0]);
+    assert_eq!(parts(&a, &f, 4), []);
+}
+
+#[test]
+fn a_panel_at_line_reads_and_refuses_what_it_cant() {
+    let read = |l: &str| ArtRules::read(&format!("{HEAD}{PLATE}#+ panel_at {l}\n")).unwrap();
+    let r = read("plate -3 4 11 7 when combo >= 2");
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    assert_eq!(r.panels.at[0].bounds, [-3, 4, 11, 7]);
+    assert_eq!(r.panels.at[0].when, [("combo".into(), ">=".into(), 2)]);
+    for bad in [
+        // No such panel, smaller than its corners each way, too few or too
+        // large numbers, and tests that aren't.
+        "none 0 0 40 40",
+        "plate 0 0 10 40",
+        "plate 0 0 40 6",
+        "plate 0 0 40",
+        "plate 0 0 40 1025",
+        "plate 0 0 40 40 when",
+        "plate 0 0 40 40 when combo = 2",
+        "plate 0 0 40 40 combo == 2",
+    ] {
+        let r = read(bad);
+        assert!(r.skipped.len() == 1 && r.panels.at.is_empty(), "{bad}");
+    }
+}

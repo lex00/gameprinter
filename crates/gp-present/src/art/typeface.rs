@@ -226,7 +226,7 @@ impl Art {
 
     /// The scale letters are drawn for: the one the painter draws at
     /// ([`Art::canvas`]), else the look's own.
-    fn canvas_scale(&self) -> i64 {
+    pub(super) fn canvas_scale(&self) -> i64 {
         i64::from(self.canvas.unwrap_or(self.rules.scale).clamp(1, 16))
     }
 

@@ -1,5 +1,5 @@
 //! What `gp theme look check` says of a theme's panels (`#+ panel`, `#+
-//! panel_on`; docs/formats/theme.md, "Panels").
+//! panel_on`, `#+ panel_at`; docs/formats/theme.md, "Panels").
 
 use std::collections::BTreeMap;
 
@@ -11,13 +11,14 @@ use gp_theme::pix::Rgba;
 use super::fonts::{Found, absent};
 
 /// What is wrong with a theme's panels: a picture whose edges fall between
-/// its pixels, one drawn under nothing, words that are in no font, and, with
-/// the game's presentation, words the game hasn't got. `images` holds the
-/// theme's pictures that were read.
+/// its pixels, one never drawn, words that are in no font, and, with the
+/// game's presentation and its model's counters, words and counters the game
+/// hasn't got. `images` holds the theme's pictures that were read.
 pub(super) fn found(
     rules: &ArtRules,
     images: &BTreeMap<String, Rgba>,
     p: Option<&Present>,
+    counters: Option<&[String]>,
 ) -> Vec<Found> {
     let mut out = Vec::new();
     let mut say = |problem, word: &str, text: String| {
@@ -42,15 +43,31 @@ pub(super) fn found(
                 );
             }
         }
-        if !rules.panels.on.iter().any(|o| o.panel == x.name) {
+        if !rules.panels.on.iter().any(|o| o.panel == x.name)
+            && !rules.panels.at.iter().any(|a| a.panel == x.name)
+        {
             say(
                 false,
                 &x.name,
                 format!(
-                    "nothing is drawn on the panel {}: a `#+ panel_on WHAT {}` line says what is",
-                    x.name, x.name
+                    "nothing is drawn on the panel {0}: a `#+ panel_on WHAT {0}` line says what is, and a `#+ panel_at {0} X Y W H` line draws it with no words",
+                    x.name
                 ),
             );
+        }
+    }
+    for a in &rules.panels.at {
+        for (c, ..) in &a.when {
+            if counters.is_some_and(|all| !all.contains(c)) {
+                let [x, y, w, h] = a.bounds;
+                say(
+                    true,
+                    &format!("panel_at {} {x} {y} {w} {h}", a.panel),
+                    format!(
+                        "it tests the counter `{c}`, which the game's model hasn't got, so the panel is never drawn"
+                    ),
+                );
+            }
         }
     }
     for o in &rules.panels.on {
@@ -104,7 +121,7 @@ mod tests {
             }],
             ..Present::default()
         };
-        found(&rules, &images, Some(&p))
+        found(&rules, &images, Some(&p), Some(&["combo".to_owned()]))
             .into_iter()
             .map(|f| (f.problem, f.text))
             .collect()
@@ -114,6 +131,8 @@ mod tests {
     fn a_panels_picture_and_its_words_are_held() {
         assert_eq!(said("#+ panel_on text:shout plate\n", 48), []);
         assert_eq!(said("#+ panel_on text plate\n", 48), []);
+        let at = "#+ panel_at plate 0 0 30 20 when combo > 1\n";
+        assert_eq!(said(at, 48), []);
         for (lines, side, problem, words) in [
             ("#+ panel_on text plate\n", 40, false, "fall between two"),
             ("", 48, false, "nothing is drawn on the panel plate"),
@@ -124,6 +143,12 @@ mod tests {
                 "no text named shot",
             ),
             ("#+ panel_on hud:2 plate\n", 48, true, "no field 2"),
+            (
+                "#+ panel_at plate 0 0 30 20 when comb > 1\n",
+                48,
+                true,
+                "the counter `comb`",
+            ),
             (
                 "#+ panel_on screen plate\n",
                 48,

@@ -150,8 +150,10 @@ fn art_json(t: &gp_look::board::Themed) -> String {
             Src::Backdrop => "[\"backdrop\"]".to_owned(),
             // The board's words are its cells: none is in a font.
             Src::Letter { .. } => continue,
-            // A panel is drawn under words in a font alone.
-            Src::Part { .. } => continue,
+            // A panel at a place of its own (`#+ panel_at`).
+            Src::Part { art, part, whole } => {
+                format!("[\"part\",{art},{},{}]", ints(&part), ints(&whole))
+            }
         };
         let cut: Vec<String> = d.cut.iter().map(|c| ints(c)).collect();
         let clip = d.clip.map_or("null".to_owned(), |c| ints(&c));
@@ -317,6 +319,38 @@ mod tests {
         );
         let pal = 4 + WIDTH * HEIGHT + 256;
         assert_eq!(&b[pal..], &[1, 2, 3, 255, 4, 5, 6, 255]);
+    }
+
+    /// A panel at a place of its own (`#+ panel_at`) is given to the page as
+    /// the game module gives it (GitHub issue 362).
+    #[test]
+    fn a_panels_part_is_given_to_the_page() {
+        use gp_present::art::{ArtFrame, panel::Panel};
+        // With no edges a panel is its middle, one part.
+        let panel = Panel {
+            size: [8, 9],
+            ..Panel::default()
+        };
+        let json = art_json(&Themed {
+            picture: Picture {
+                pens: vec![0; WIDTH * HEIGHT],
+                palette: [0; 64],
+                drawn: Vec::new(),
+                screen: None,
+                stage: None,
+                cells: Vec::new(),
+                recolor: Vec::new(),
+            },
+            frame: ArtFrame {
+                draws: panel.draws([1, 2, 30, 40], 1, 1024, 2),
+                ..ArtFrame::default()
+            },
+            board_at: 0,
+            kept: Vec::new(),
+            kept_cells: Vec::new(),
+        });
+        let want = r#",[["part",2,[0,0,8192,9216],[8192,9216]],16,32,480,640,"#;
+        assert!(json.contains(want), "{json}");
     }
 
     /// A themed frame's picture is the plain one's bytes but for the pens

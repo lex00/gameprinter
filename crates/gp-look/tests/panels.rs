@@ -2,8 +2,8 @@
 //! painter (gp_look::paint) and kept in `scripts/web/page/panels.json` with
 //! the draws, which the page's painter is held to in a real browser
 //! (`scripts/web/page/panels.test.mjs`): the scratch game `words`' own theme,
-//! its one picture at three sizes, and a panel that repeats, near and far
-//! off under a camera. After a change write the file again:
+//! its one picture at three sizes, a panel that repeats, near and far off
+//! under a camera, and panels with no words (GitHub issue 362). After a change write the file again:
 //! `GP_WRITE_PAINTERS=1 cargo test -p gp-look --test panels`.
 
 use std::path::Path;
@@ -99,6 +99,11 @@ fn panels_are_painted_as_kept_for_the_page() {
         #+ font_licence plate OFL\n#+ type text plate 10 ffffff\n\
         #+ panel rope art/rope.png 12 12 4 4 4 4 repeat\n#+ panel_on text rope\n\
         #+ view perspective 48 4 60 40 0 less\n#+ track 0 0\n#+ place text:shout 0 y 0\n";
+    // One of each fill with no words; the second is cut by the window.
+    let plate_alone = "gp-art 1\nscale 4\nlimit off\n\
+        #+ panel plate art/plate.png 24 24 8 8 8 8\n#+ panel_at plate 6 5 50 34\n";
+    let rope_alone = "gp-art 1\nscale 2\nlimit off\n\
+        #+ panel rope art/rope.png 12 12 4 4 4 4 repeat\n#+ panel_at rope 50 9 60 51\n";
     // The score's panel begins left of the window, so a corner is cut by it.
     let three = framed(
         vec![
@@ -115,13 +120,18 @@ fn panels_are_painted_as_kept_for_the_page() {
         ],
         [96, 72],
     );
+    let none = framed(Vec::new(), [96, 72]);
     let mut cases = Vec::new();
     for (name, rules, f, scales, count) in [
         ("plate", own.as_str(), &three, [1u32, 3, 4], 27),
         ("rope", rope_rules, &two, [1, 2, 3], 40),
+        ("plate-alone", plate_alone, &none, [1, 3, 4], 9),
+        ("rope-alone", rope_alone, &none, [1, 2, 4], 40),
     ] {
         let (mut art, present) = look(rules);
-        art.set_font("plate", font.clone()).unwrap();
+        if !art.rules.typeface.fonts.is_empty() {
+            art.set_font("plate", font.clone()).unwrap();
+        }
         for scale in scales {
             art.canvas = Some(scale);
             let [w, h] = [f.window.w, f.window.h];

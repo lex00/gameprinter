@@ -11,6 +11,11 @@
 //!   last. `pad` is how far the panel goes past the words on each side, in
 //!   game pixels (its edges' widths when not said, so the words lie on its
 //!   middle; below 0 it stops short of them), `least` the least width.
+//! - `#+ panel_at NAME X Y W H [when COUNTER CMP VALUE...]`: the panel with
+//!   no words, at a place and a size of its own (GitHub issue 362): its top
+//!   left from the screen's corner and its size, in game pixels, no smaller
+//!   than its corners. With `when`, only on the frames every test of the
+//!   model's counters holds, as a `#+ when` line tests them.
 //!
 //! [`cuts`] is the one rule a box is laid out by. An arcade room's `#+
 //! room_run` is it with a left and a right edge and a middle repeated, each
@@ -23,7 +28,7 @@
 //! places, it and its corners have the scale the words have.
 
 use super::typeface::{TypeRules, What};
-use super::{ART_SUB, Art, ArtDraw, ArtFrame, Src};
+use super::{ART_SUB, Art, ArtDraw, ArtFrame, Holds, Src, Test, tests_of};
 use crate::Present;
 use crate::font::Font;
 use crate::place::{ONE, round};
@@ -106,7 +111,8 @@ pub struct Panel {
 
 /// The least a repeated middle is each way, in game pixels.
 const LEAST_REPEAT: i64 = 4;
-/// The most a panel's picture is each way, and a `pad` or a `least`.
+/// The most a panel's picture is each way, and a `pad`, a `least` or a box
+/// at a place of its own.
 const MOST: i64 = 1024;
 
 impl Panel {
@@ -246,11 +252,49 @@ impl PanelOn {
     }
 }
 
-/// A theme's panels and what each is drawn under.
+/// `#+ panel_at`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelAt {
+    pub panel: String,
+    /// `[x, y, w, h]` from the screen's corner, in game pixels.
+    pub bounds: [i64; 4],
+    /// The tests that all hold on a frame it is drawn on; none, every frame.
+    pub when: Vec<Test>,
+}
+
+impl PanelAt {
+    /// Reads the line's words after `panel_at`.
+    #[must_use]
+    pub fn read(w: &[&str]) -> Option<PanelAt> {
+        let [panel, x, y, w, h, rest @ ..] = w else {
+            return None;
+        };
+        let n = |s: &str, least: i64| s.parse().ok().filter(|n| (least..=MOST).contains(n));
+        Some(PanelAt {
+            panel: (*panel).to_owned(),
+            bounds: [n(x, -MOST)?, n(y, -MOST)?, n(w, 1)?, n(h, 1)?],
+            when: match rest {
+                [] => Vec::new(),
+                ["when", t @ ..] => tests_of(t).ok()?,
+                _ => return None,
+            },
+        })
+    }
+
+    /// Whether the box has room for the panel's corners.
+    #[must_use]
+    pub fn fits(&self, p: &Panel) -> bool {
+        let ([_, _, w, h], [l, r, t, b]) = (self.bounds, p.edges);
+        w >= l + r && h >= t + b
+    }
+}
+
+/// A theme's panels, what each is drawn under and where one stands alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PanelRules {
     pub panels: Vec<Panel>,
     pub on: Vec<PanelOn>,
+    pub at: Vec<PanelAt>,
 }
 
 impl PanelRules {
@@ -284,6 +328,14 @@ impl PanelRules {
                 // A panel is named before it is drawn.
                 self.panel(&on.panel).ok_or(())?;
                 self.on.push(on);
+            }
+            ["panel_at", rest @ ..] => {
+                let at = PanelAt::read(rest).ok_or(())?;
+                let n = self.panel(&at.panel).ok_or(())?;
+                if !at.fits(&self.panels[n]) {
+                    return Err(());
+                }
+                self.at.push(at);
             }
             ["panel", ..] => return Err(()),
             _ => return Ok(false),
@@ -362,13 +414,38 @@ impl Art {
         let window = out.size.map(|v| i64::from(v) * ART_SUB);
         for mut d in panel.draws(b, k, line.scale, self.panel_files[n]) {
             // What is past the window's edge is left out, as letters are.
-            if d.x + d.w <= 0 || d.y + d.h <= 0 || d.x >= window[0] || d.y >= window[1] {
+            if !within(&d, window) {
                 continue;
             }
             d.by = line.by;
             out.draws.push(d);
         }
     }
+
+    /// Draws the panels at places of their own, in the order of their
+    /// lines. `corner` is the screen's in the window, in game pixels.
+    pub(super) fn panels_at(&self, corner: [i64; 2], holds: Holds, out: &mut ArtFrame) {
+        let k = self.canvas_scale();
+        let window = out.size.map(|v| i64::from(v) * ART_SUB);
+        for at in &self.rules.panels.at {
+            let Some(n) = self.rules.panels.panel(&at.panel) else {
+                continue;
+            };
+            if !at.when.iter().all(|(c, cmp, v)| holds(c, cmp, *v)) {
+                continue;
+            }
+            let [x, y, w, h] = at.bounds;
+            let b = [x + corner[0], y + corner[1], w, h].map(|v| v * k);
+            let draws = self.rules.panels.panels[n].draws(b, k, ONE, self.panel_files[n]);
+            out.draws
+                .extend(draws.into_iter().filter(|d| within(d, window)));
+        }
+    }
+}
+
+/// Whether any of a draw is in the window, `[w, h]` in its units.
+fn within(d: &ArtDraw, window: [i64; 2]) -> bool {
+    d.x + d.w > 0 && d.y + d.h > 0 && d.x < window[0] && d.y < window[1]
 }
 
 #[cfg(test)]

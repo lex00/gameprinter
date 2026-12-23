@@ -37,6 +37,7 @@ Pictures are named by the build's own file names (`frame-82-0.png`, `hud-0.png`)
 | `#+ type hud plate 8 ffffff` | The game's words written in that font: `hud` (the HUD's fields), `hud:0` (one of them), `screen` (a title screen's text), `text` or `text:NAME` (words the game puts on the picture), then the font, its size in game pixels, its colour, and if you like `left`, `center` or `right`. `gp theme look fonts THEME` lists a theme's fonts |
 | `#+ panel sign art/sign.png 24 24 8 8 8 8` | A box of any size from one small picture: its size in game pixels, then how wide its left, right, top and bottom edges are. The corners keep their size and the rest is stretched between them, or repeated with `repeat` at the end |
 | `#+ panel_on text sign` | That box drawn under the words, as large as they are: a speech bubble, a score plate. The words are named as in a `#+ type` line, which they need too. `pad=8,8,4,2` says how far the box goes past them, and `least=80` how wide it is at least |
+| `#+ panel_at sign 184 12 56 24` | That box with no words, at a place on the screen: its left and top, then its width and height, in game pixels. `when score >= 100` at the end draws it only while that holds |
 | `limit off` | Draws without the console's sprite limit |
 | `pic BUILD ART W H DX DY` | Draws `ART` in place of the build's picture, `W` by `H`, moved by `DX`, `DY` |
 | `timed BUILD FROM TO ART W H DX DY` | Another picture while a body has shown `BUILD` for `FROM` to `TO` frames. Add `every=N` for a repeat, `after=PIC`, `wait=N` or `hide` |

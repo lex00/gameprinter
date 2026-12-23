@@ -3,11 +3,12 @@
 // Panels (GitHub issue 339), painted by the page's painter (art-depth.js,
 // `paintPart`) on the canvas of a real browser and held to the tools'
 // painter's (panels.json, which crates/gp-look/tests/panels.rs writes and
-// holds): the scratch game words' one picture at three sizes, and a panel
-// that repeats, near and far off under a camera, at three scales each. The
-// same pixels are covered. At the scale a picture is made for, a corner is
-// the picture's own pixels in both, at most 1 apart where it is clear in
-// part. Where it is smoothed they are held as painters.test.mjs holds a scaled
+// holds): the scratch game words' one picture at three sizes, a panel that
+// repeats, near and far off under a camera, and one of each with no words at
+// a place of its own (GitHub issue 362), at three scales each. The same
+// pixels are covered. At the scale a picture is made for, a corner is the
+// picture's own pixels in both, at most 1 apart where it is clear in part.
+// Where it is smoothed they are held as painters.test.mjs holds a scaled
 // picture: no pixel more than MOST apart, nor AVERAGE on average.
 //
 // Needs what painters.test.mjs needs, and is skipped without it.
@@ -59,7 +60,7 @@ async function measure({ ground, cases, pictures }) {
     const ctx = new OffscreenCanvas(W, H).getContext("2d");
     ctx.fillStyle = `rgb(${ground.slice(0, 3)})`;
     ctx.fillRect(0, 0, W, H);
-    for (const d of draws) window.paintPart(ctx, images[name], d, scale);
+    for (const d of draws) window.paintPart(ctx, images[name.split("-")[0]], d, scale);
     const got = ctx.getImageData(0, 0, W, H).data;
     const want = new Uint8Array(W * H * 3);
     rows.forEach((row, y) => {
@@ -99,13 +100,13 @@ test("a panel is the same in both painters", { skip }, async () => {
   } finally {
     await browser.close();
   }
-  assert.equal(found.length, 6);
+  assert.equal(found.length, 12);
   for (const m of found) {
     const mean = m.sum / m.painted;
     if (process.env.GP_SHOW) console.log(`${m.name} at scale ${m.scale}: ${m.painted} painted, ${m.differ} differ, ${m.most} at most, ${mean.toFixed(2)} on average`);
     const at = `${m.name} at scale ${m.scale}`;
     assert.ok(m.painted > 1000, `${at}: ${m.painted} pixels painted`);
-    const most = m.name === "plate" && m.scale === 4 ? 1 : MOST;
+    const most = m.name.startsWith("plate") && m.scale === 4 ? 1 : MOST;
     assert.ok(mean <= AVERAGE, `${at}: the pixels are ${mean} apart on average`);
     assert.ok(m.most <= most, `${at}: a pixel is ${m.most} of 255 apart`);
   }

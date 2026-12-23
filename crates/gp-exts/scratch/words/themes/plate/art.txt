@@ -1,6 +1,7 @@
 gp-art 1
 # The scratch game's words in a typeface (GitHub issue 335), each on a panel
-# as large as they are (GitHub issue 339). The font is League Spartan Bold,
+# as large as they are (GitHub issue 339), and two panels with no words
+# (GitHub issue 362): one always there, one while hits are in a row. The font is League Spartan Bold,
 # whose licence is fonts/OFL.txt. The panel's picture is made up, drawn by a
 # script.
 scale 4
@@ -12,3 +13,5 @@ limit off
 #+ type text:banner plate 20 ff5a3c
 #+ panel plate art/plate.png 24 24 8 8 8 8
 #+ panel_on text plate pad=8,8,4,2
+#+ panel_at plate 184 12 56 24
+#+ panel_at plate 200 40 24 32 when combo >= 2

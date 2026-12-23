@@ -1,7 +1,8 @@
 //! Panels from one small picture (GitHub issue 339), on the scratch game
 //! `words`: its theme `plate` draws the score, a run of hits and the shout
-//! of a hit each on the same panel, as large as the words. The page's
-//! module (this crate) gives the draws. No ROM.
+//! of a hit each on the same panel, as large as the words, and two with no
+//! words at places of their own (GitHub issue 362). The page's module (this
+//! crate) gives the draws. No ROM.
 
 use std::path::{Path, PathBuf};
 
@@ -50,7 +51,7 @@ fn game() -> Preview {
 /// pixels.
 type Part = ([i64; 4], [i64; 4]);
 
-/// The frame's panels, each with the letters drawn over it.
+/// The frame's panels, nine parts each, with the letters drawn over it.
 fn panels(p: &Preview) -> Vec<(Vec<Part>, String)> {
     let f: Value = serde_json::from_str(&p.art_frame().unwrap()).unwrap();
     let mut out: Vec<(Vec<Part>, String)> = Vec::new();
@@ -59,7 +60,7 @@ fn panels(p: &Preview) -> Vec<(Vec<Part>, String)> {
         match d[0][0].as_str().unwrap() {
             "part" => {
                 assert_eq!(d[0][3], serde_json::json!([24 * 1024, 24 * 1024]));
-                if out.last().is_none_or(|(_, words)| !words.is_empty()) {
+                if out.last().is_none_or(|(parts, _)| parts.len() == 9) {
                     out.push((Vec::new(), String::new()));
                 }
                 let part = [0, 1, 2, 3].map(|i| n(&d[0][2][i]) / 1024);
@@ -74,6 +75,11 @@ fn panels(p: &Preview) -> Vec<(Vec<Part>, String)> {
         }
     }
     out
+}
+
+/// The panels with words over them.
+fn worded(all: &[(Vec<Part>, String)]) -> Vec<&(Vec<Part>, String)> {
+    all.iter().filter(|x| !x.1.is_empty()).collect()
 }
 
 fn size(parts: &[Part]) -> [i64; 2] {
@@ -95,7 +101,12 @@ fn one_picture_is_a_panel_at_three_sizes_and_grows_with_its_words() {
             seen.push(panels(&p));
         }
     }
-    let words = |f: usize| seen[f].iter().map(|x| x.1.as_str()).collect::<Vec<_>>();
+    let words = |f: usize| {
+        worded(&seen[f])
+            .into_iter()
+            .map(|x| x.1.as_str())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(words(0), ["PERFECT+300", "SCORE000300"]);
     assert_eq!(words(1), ["GOOD+100", "SCORE000400", "2INAROW"]);
     for (parts, words) in seen.iter().flatten() {
@@ -109,9 +120,37 @@ fn one_picture_is_a_panel_at_three_sizes_and_grows_with_its_words() {
         }
     }
     // Three sizes on one frame, and the shout's as wide as what it says.
-    let [good, score, row] = [0, 1, 2].map(|i| size(&seen[1][i].0));
+    let [good, score, row] = [0, 1, 2].map(|i| size(&worded(&seen[1])[i].0));
     assert!(score != good && good != row && score != row);
-    let perfect = size(&seen[0][0].0);
+    let perfect = size(&worded(&seen[0])[0].0);
     assert!(perfect[0] > good[0] + 60, "{perfect:?} {good:?}");
     assert_eq!(perfect[1], good[1]);
+}
+
+/// The theme's panels with no words are where their lines say: one on every
+/// frame, one from the second hit in a row on.
+#[test]
+fn a_panel_with_no_words_is_at_its_place_while_its_test_holds() {
+    let mut p = game();
+    let kept = ModelBaseline::load(&dir().join("baselines/main.toml")).unwrap();
+    let boxes = |p: &Preview| -> Vec<[i64; 4]> {
+        let alone = panels(p).into_iter().filter(|x| x.1.is_empty());
+        alone
+            .map(|(parts, _)| {
+                assert_eq!(parts.len(), 9);
+                let [w, h] = size(&parts);
+                let min = |i: usize| parts.iter().map(|p| p.1[i]).min().unwrap();
+                [min(0) / K, min(1) / K, w / K, h / K]
+            })
+            .collect()
+    };
+    let mut seen = Vec::new();
+    for (n, f) in kept.input().unwrap().frames.iter().enumerate() {
+        p.step(f.pads[0], false).unwrap();
+        if [100, 199].contains(&n) {
+            seen.push(boxes(&p));
+        }
+    }
+    let always = [184, 12, 56, 24];
+    assert_eq!(seen, [vec![always], vec![always, [200, 40, 24, 32]]]);
 }
