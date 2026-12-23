@@ -433,14 +433,25 @@ impl Preview {
         profile: &str,
     ) -> gp_present::shell::SlotLine {
         let digest = self.spec_digest();
-        gp_present::shell::SlotLine::read(
+        let mut line = gp_present::shell::SlotLine::read(
             slot,
             bytes,
             saved_at,
             self.model(),
             Some((profile, &digest)),
             Some(self.interp.spec()),
-        )
+        );
+        // The digest is the model's: a save whose block another version of
+        // the game's own code wrote is told by the block.
+        if let Some(s) = &mut line.save
+            && s.refused.is_none()
+            && let Some(r) = bytes.and_then(|b| gp_sim::save::Record::read(b).ok())
+            && let Ok(w) = gp_sim::World::from_canonical(self.interp.spec(), &r.state)
+            && gp_sim::block::check(&w, self.interp.exts()).is_err()
+        {
+            s.refused = Some(gp_sim::save::OTHER_CODE);
+        }
+        line
     }
 
     /// The hooks' label, as `gp` records it: the crate's path, version and

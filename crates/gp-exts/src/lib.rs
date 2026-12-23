@@ -1,6 +1,7 @@
 //! The hook crates the tool's own builds run, by model. It holds only the
-//! tests' own hooks: the demo hook, and the scratch games' (scratch/own_rule
-//! and scratch/aim, which is played with a stick and a pointer: whole game
+//! tests' own hooks: the demo hook, and the scratch games' (scratch/own_rule;
+//! scratch/aim, which is played with a stick and a pointer; and
+//! scratch/trail, whose hook keeps a list in the game's own block: whole game
 //! packages whose hook crates are also built into modules, so the same
 //! code runs both ways and the two are compared). A game's hook crate lives with the game, and the page's build
 //! is given one as a build input in phase 2.1.
@@ -12,6 +13,8 @@ mod demo;
 mod hashing;
 #[path = "../scratch/own_rule/ext/src/lib.rs"]
 mod own_rule;
+#[path = "../scratch/trail/ext/src/lib.rs"]
+mod trail;
 
 use gp_sim::Exts;
 
@@ -42,6 +45,11 @@ pub const ENTRIES: &[Entry] = &[
         model: "aim",
         key: "aim",
         exts: aim::exts,
+    },
+    Entry {
+        model: "trail",
+        key: "trail",
+        exts: trail::exts,
     },
 ];
 
@@ -111,7 +119,7 @@ mod tests {
     /// model's name is its row's.
     #[test]
     fn the_scratch_games_name_their_own_hooks() {
-        for name in ["own_rule", "aim"] {
+        for name in ["own_rule", "aim", "trail"] {
             let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("scratch")
                 .join(name);
@@ -152,7 +160,7 @@ mod tests {
         };
         for e in ENTRIES
             .iter()
-            .filter(|e| !["demo", "own_rule", "aim"].contains(&e.key))
+            .filter(|e| !["demo", "own_rule", "aim", "trail"].contains(&e.key))
         {
             let own = name_of(&templates.join(e.key));
             let derived = std::fs::read_dir(&templates).unwrap().flatten().any(|d| {

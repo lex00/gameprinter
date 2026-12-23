@@ -3632,6 +3632,9 @@ fn run_hook(spec: &Spec, w: &mut World, f: &mut Frame, i: usize, exts: &Exts, ph
     crate::reads::note_hook(name);
     let (mut me, mut rng) = (b, w.rng);
     let mut draws = f.draws.take();
+    let version = hook.block_version();
+    let mut block = std::mem::take(&mut w.block);
+    block.open(name, version);
     let requests = {
         let mut cx = ExtCx {
             spec,
@@ -3648,6 +3651,8 @@ fn run_hook(spec: &Spec, w: &mut World, f: &mut Frame, i: usize, exts: &Exts, ph
             }),
             draws: draws.as_mut(),
             requests: Vec::new(),
+            block: &mut block,
+            hook: (name, version),
             cycles: f.cycles,
             start_counters: &f.start_counters,
             start_states: &f.start_states,
@@ -3663,6 +3668,7 @@ fn run_hook(spec: &Spec, w: &mut World, f: &mut Frame, i: usize, exts: &Exts, ph
     };
     w.bodies[i] = me;
     w.rng = rng;
+    w.block = block;
     f.draws = draws;
     for r in requests {
         match r {

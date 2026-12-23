@@ -332,6 +332,27 @@ pub struct Lockstep {
     /// the mapping doesn't know). The model's is empty on a frame its
     /// state has nothing there.
     pub watched: Vec<Vec<Option<Watched>>>,
+    /// The game's own block as the model's state shows it after the last
+    /// frame ([`crate::state`]'s `block.` paths), which no measure reads;
+    /// empty for a game with none.
+    pub block: Vec<gp_runtime::Entry>,
+}
+
+impl Lockstep {
+    /// [`Lockstep::block`] in words, for a report: its size and hash, so
+    /// two runs that differ only there are told apart.
+    pub fn block_says(&self) -> Option<String> {
+        let of = |k: &str| {
+            let e = self.block.iter().find(|e| e.path == k)?;
+            Some(crate::mapping::show(&e.value))
+        };
+        Some(format!(
+            "the game's own block after the last frame: {} bytes, hash {}, version {} (gp can't read it, so no measure compares it)",
+            of("block.bytes")?,
+            of("block.hash")?,
+            of("block.version")?
+        ))
+    }
 }
 
 /// One watched path on one frame: the original's values and the model's.
@@ -897,6 +918,7 @@ fn run<O: Runtime, M: QueryValues>(
         sound: Vec::new(),
         requests: Vec::new(),
         watched: Vec::new(),
+        block: Vec::new(),
     };
     let scene = Scene::of(full)?;
     let scope = ScopeCheck::of(full)?;
@@ -1269,6 +1291,8 @@ fn run<O: Runtime, M: QueryValues>(
         hear(&mut out, &mut heard, &mut said, &mut asked, &mut made);
     }
     out.screen = measure.finish();
+    // A world with no block has no such path.
+    out.block = model.query("block").unwrap_or_default();
     if pause == Some(inputs.len()) && out.start.is_none() {
         let p = Prefix::of(&out, inputs.len(), started);
         return Ok((out, Some(p)));
@@ -2175,6 +2199,7 @@ mod track_tests {
             sound: Vec::new(),
             requests: Vec::new(),
             watched: Vec::new(),
+            block: Vec::new(),
         }
     }
 

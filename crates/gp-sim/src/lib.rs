@@ -16,6 +16,7 @@
 //! - [`draws`]: a random draws script, the original's draws a lockstep
 //!   rebuild takes in place of its generator's.
 //! - [`ext`]: the `ext` boundary, hand-written hooks as an [`ext::Ext`] trait.
+//! - [`block`]: a game's own block of state, bytes only its hooks read.
 //! - [`input`]: the analog axes and the pointer a frame may hold.
 //! - [`mechanic`]: mechanic records, what each component and hook is, as data.
 //! - [`save`]: the save record a player's save slot holds.
@@ -33,9 +34,13 @@
 /// builds and runs as before; a changed or removed one is a major change.
 /// 1.1 added [`Ext::sound_requests`]; 1.2 added [`trig`], [`motion`] and
 /// [`Fx`]'s divide, root and product toward zero; 1.3 added
-/// [`ExtCx::axis`], [`ExtCx::pointer`] and [`ExtCx::pointer_pressed`].
-pub const SIM_API: &str = "1.3";
+/// [`ExtCx::axis`], [`ExtCx::pointer`] and [`ExtCx::pointer_pressed`]; 1.4
+/// added the game's own block ([`block`]): [`Ext::block_version`],
+/// [`ExtCx::block`], [`ExtCx::block_mut`], [`ExtCx::set_block`] and
+/// [`ExtCx::resize_block`].
+pub const SIM_API: &str = "1.4";
 
+pub mod block;
 pub mod board;
 pub mod draws;
 pub mod ext;

@@ -49,6 +49,39 @@ A frame is 16.7 ms. Phones haven't been measured (P4).
 
 `gp interp reach`, `gp level measure` and `gp level difficulty` run a game's hooks through its module with the world held on the host: `load-state`, `step` and `canonical-state` each frame, and each spec variant loaded as edited model text. The measure's flat floor is the one spec change model text can't say, so it is `run.flat-level`, a call that puts one session's level on the flat floor after `load`. See [docs/inventory.md](inventory.md).
 
+## A game's own block
+
+A hook keeps its state in the model's counters, a body's four words, slot words and the tiles. For more than a few numbers (a list that grows, a physics engine's bodies, a path being followed) a world has one block of bytes, which the game's hooks read and write and gp does not read (`gp_sim::block`, GitHub issue 323):
+
+| In `ExtCx` | What it does |
+|---|---|
+| `block()` | The bytes as they stand; none in a new world |
+| `block_mut()` | The same bytes, to change in place |
+| `resize_block(len)` | Makes the block `len` bytes, new ones 0 and the rest as they were, and gives them to change |
+| `set_block(bytes)` | Puts `bytes` in place of the whole block |
+
+Every hook of the game shares it, and gp never clears it: a new level and a life lost keep it, and a game started over has none. While a hook runs the block is the hook's, so `cx.world.block` is empty.
+
+The block is part of the world and of its canonical state, so saves, rewinds, the searches, baselines and the state hash carry it with nothing more. A world with no block has the state and the hashes it had before there were blocks.
+
+The hook gives the block's version, `Ext::block_version`, 1 or more, the same in every hook that has one; a hook that gives none and writes the block is stopped in words. Raise it when what the bytes mean changes. The digest that gates a save covers the model and not hook code, so a state whose block has another version is refused when it is loaded: "Can't load a save made by other game code (its block is version 1; this code's is 2)". A save made before the game had a block, or before a hook ran, has no version to refuse it by and loads with an empty one.
+
+A block holds 64 KiB at most (`gp_sim::block::LIMIT`). A hook that asks for more is stopped with its name, the size it asked for and the limit, and a state with a larger one is refused. The cost of carrying it, measured on 2026-12-22 on an Apple M5 Pro in release builds, in microseconds, the median of 9 rounds, with one small level of two bodies:
+
+| Block | A search's frame, straight on | A search's frame from a kept place | A state noted in the rewind ring | Hashing a state | Rewind the ring holds |
+|---|---|---|---|---|---|
+| None | 2.9 | 4.8 | 0.11 | 0.58 | 20 s |
+| 1 KiB | 3.0 | 5.1 | 0.17 | 1.4 | 20 s |
+| 16 KiB | 5.4 | 7.7 | 0.37 | 7.4 | 20 s |
+| 64 KiB | 15 | 17 | 0.84 | 28 | 16.9 s |
+| 256 KiB (past the limit) | 39 | 43 | 3.2 | 109 | 4.2 s |
+
+A search's frame is `canonical-state`, `step` and the state decoded, and from a kept place `load-state` too. The ring is timed natively; in the page it runs in the module, where writing the state out took 0.8 us with no block, 1.6 at 16 KiB, 6.9 at 64 and 28 at 256. At 64 KiB a search is five times slower and the ring's 32 MB hold 16.9 s of the 20. A search also keeps a state for each place it finds, so 4,000 places with 64 KiB each are 256 MB on the host. Keep a block as small as the game allows.
+
+gp shows a block it can't read by its size and a hash. The state has them as `block.bytes`, `block.hash` and `block.version`, which `gp interp run` prints and a baseline records at its last frame, so a run that differs only in the block fails with `block.hash` named. `gp clip score`, `gp interp compare` and the mechanic page's clip review say them once, after the last frame, and no measure compares them: the original has no such block.
+
+`crates/gp-exts/scratch/trail` is a game with one: its hook keeps a list of the places the player has been and walks a shadow along it.
+
 ## When a module stops
 
 A call that traps stops with its cause first: the deadline, else the module's panic in its own words, else the trap (a wasm `unreachable`, an out-of-bounds read), then the wasm backtrace. A panic in the module aborts, which the host sees only as an `unreachable` trap; the module's panic hook keeps the panic's words (`panicked at FILE:LINE:COL: MESSAGE`) and its export `gp_panic` hands them to the host, which asks after a trap. A module built before 2026-11-23 has no `gp_panic` and gives the trap alone. Until then the message started with the backtrace, a stripped module's unnamed functions, and the screen page, which shows a message's first 160 characters, showed nothing of the cause.

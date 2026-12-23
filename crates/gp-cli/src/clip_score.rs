@@ -1361,6 +1361,9 @@ pub(crate) fn score_one(
             )
         }));
     }
+    if let Some(b) = free.block_says() {
+        lines.push(format!("  {b}"));
+    }
     lines.push(format!("  wrote {}", out.display()));
     let j = json!({
         "clip": name,
@@ -1381,6 +1384,7 @@ pub(crate) fn score_one(
         "splits_by_measure": st["splits_by_measure"],
         "draws": rs_j["draws"],
         "own_draws": own_draws,
+        "block": crate::lockstep::block_json(&free),
         "sound": sound.map(|s| s.0),
         "out": out,
     });
@@ -1554,6 +1558,7 @@ mod tests {
             sound: Vec::new(),
             requests: Vec::new(),
             watched: Vec::new(),
+            block: Vec::new(),
         }
     }
 

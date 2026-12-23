@@ -298,6 +298,9 @@ pub(crate) fn review(paths: &Paths, r: &Rebuild, session: &Path, n: u64) -> Resu
             "it draws no sprites on these frames; outline its entities to see them".to_owned(),
         );
     }
+    if let Some(b) = ls.block_says() {
+        note.push(b);
+    }
     let desync = &report["draws"]["desync"];
     if let Some(f) = desync["original_frame"].as_u64() {
         note.push(format!(

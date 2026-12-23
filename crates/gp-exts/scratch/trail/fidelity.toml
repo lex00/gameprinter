@@ -1,0 +1,21 @@
+[contract]
+schema = "0.2.0"
+model = "trail"
+default = "metric"
+description = "Trail as written: held to its own model, the look free"
+
+[[rule]]
+path = "levels"
+level = "structural"
+
+[[rule]]
+path = "rules"
+level = "exact"
+
+[[rule]]
+path = "assets"
+level = "style"
+
+[[rule]]
+path = "entities[*].sprite"
+level = "style"

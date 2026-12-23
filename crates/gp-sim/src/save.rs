@@ -8,6 +8,8 @@
 //! with its layout, not with the model, so a save of an older model can
 //! read as a state of the new one and be wrong; the digest names the build
 //! exactly, and a save of any other build is refused with [`OTHER_BUILD`].
+//! The digest is the model's and not the game's own code's, so a block that
+//! code keeps names its own version (`crate::block`, [`OTHER_CODE`]).
 //!
 //! Layout, all numbers little-endian: `GPSV`, the version (u32), then the
 //! model's name, the digest and the profile, each a u16 length and UTF-8,
@@ -34,6 +36,11 @@ pub const NOT_A_SAVE: &str = "Can't load this save: it is damaged";
 /// What a player is told when a save was made with a value of a range at
 /// another number than the game runs with (docs/settings.md, "Saves").
 pub const OTHER_VALUES: &str = "Can't load a save made at other values";
+
+/// What a player is told when a save holds a block (`crate::block`) that
+/// another version of the game's own code wrote. What the versions are
+/// follows it, in brackets.
+pub const OTHER_CODE: &str = "Can't load a save made by other game code";
 
 /// The values a profile's name sets, such as `lives=5`: its parts with a
 /// number. A mode's name says none, even when the mode gives some.
@@ -202,7 +209,13 @@ mod tests {
         let mut v3 = bytes.clone();
         v3[4] = 3;
         assert_eq!(Record::read(&v3).unwrap_err(), OTHER_BUILD);
-        for m in [OTHER_BUILD, OTHER_GAME, NOT_A_SAVE, OTHER_VALUES] {
+        for m in [
+            OTHER_BUILD,
+            OTHER_GAME,
+            NOT_A_SAVE,
+            OTHER_VALUES,
+            OTHER_CODE,
+        ] {
             assert!(m.len() <= 41, "{m}");
         }
     }

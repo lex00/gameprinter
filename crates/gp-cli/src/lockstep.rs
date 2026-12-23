@@ -698,6 +698,22 @@ pub(crate) fn stretches_report(
     (j, lines)
 }
 
+/// The game's own block after a run's last frame, by its state's paths
+/// (`bytes`, `hash`, `version`), or null for a game with none.
+pub(crate) fn block_json(ls: &Lockstep) -> Json {
+    if ls.block.is_empty() {
+        return Json::Null;
+    }
+    ls.block
+        .iter()
+        .map(|e| {
+            let k = e.path.trim_start_matches("block.").to_owned();
+            (k, json!(show(&e.value)))
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
 fn report(
     ls: &Lockstep,
     levels: &[&'static str],
@@ -810,6 +826,9 @@ fn report(
             missing.len()
         ));
     }
+    if let Some(b) = ls.block_says() {
+        lines.push(b);
+    }
     let j = json!({
         "mode": ls.mode.name(),
         "measured": n,
@@ -822,6 +841,7 @@ fn report(
         "resync_notes": notes_json(&ls.resync_notes),
         "pairing": pairing,
         "scope": ls.scope_end.map(|f| json!({"original_frame": f, "frames": ls.out_of_scope})),
+        "block": block_json(ls),
     });
     (j, lines)
 }

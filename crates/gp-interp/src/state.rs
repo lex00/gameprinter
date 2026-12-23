@@ -49,6 +49,10 @@
 //! input.<action>                 the action held this frame (true) or not
 //! ticks.<counter>[i]             frames counted toward the counter's i-th
 //!                                `every` change, 0 just after it changes
+//! block.bytes, .hash, .version   the game's own block, which gp can't
+//!                                read: its size, its hash and the version
+//!                                of the code that wrote it; not there in a
+//!                                world with no block
 //! ```
 //!
 //! An entity type's instances are a list in spawn order, so
@@ -284,7 +288,8 @@ fn body_leaves(
     }
 }
 
-/// The leaves after the entities: cameras, rules, counters and ticks.
+/// The leaves after the entities: cameras, rules, counters, ticks and what
+/// can be said of the game's own block.
 fn tail_leaves(spec: &Spec, w: &World, out: &mut Vec<(Vec<Step>, Value)>) {
     let key = |k: &str| Step::Key(k.to_owned());
     let fixed = |f: Fx| Value::Fixed(f.raw());
@@ -358,6 +363,13 @@ fn tail_leaves(spec: &Spec, w: &World, out: &mut Vec<(Vec<Step>, Value)>) {
             out.push((at, Value::Int(i64::from(w.ticks[tick]))));
             tick += 1;
         }
+    }
+    let b = &w.block;
+    if b.is_there() {
+        let at = |k: &str| vec![key("block"), key(k)];
+        out.push((at("bytes"), Value::Int(b.bytes().len() as i64)));
+        out.push((at("hash"), Value::Text(b.hash())));
+        out.push((at("version"), Value::Int(i64::from(b.version()))));
     }
 }
 

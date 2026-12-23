@@ -12,7 +12,8 @@
 //! event, spawning or removing an entity) through requests, applied in
 //! order when it returns. Hooks follow the simulation's rules: fixed-point
 //! only, no clock, no state outside the world (a body's `ext` words hold a
-//! hook's own counters), no iteration over a hash map.
+//! hook's own counters, and the game's block whatever else it keeps,
+//! [`crate::block`]), no iteration over a hash map.
 //!
 //! For sines, a slide, a spring or a bounce, a hook calls [`crate::trig`]
 //! and [`crate::motion`] (docs/game-maths.md).
@@ -51,6 +52,15 @@ pub trait Ext: Send + Sync {
     /// the same world. `cx.frame` is the loaded frame. The default does
     /// nothing.
     fn loaded(&self, _cx: &mut ExtCx<'_>) {}
+
+    /// The version of the game's own block this hook reads and writes
+    /// ([`crate::block`]), 1 or more; 0, the default, is a hook with none.
+    /// Every hook of a game that has one gives the same number. Raise it
+    /// when what the bytes mean changes: a save holding a block of another
+    /// version is then refused in words.
+    fn block_version(&self) -> u32 {
+        0
+    }
 
     /// The mechanics this hook is, as records (crate::mechanic), so the
     /// hook isn't opaque to `gp model mechanics`, composition and the
@@ -216,6 +226,10 @@ pub struct ExtCx<'a> {
     /// The run's random draws script, if it has one: [`Self::draw`].
     pub(crate) draws: Option<&'a mut crate::draws::DrawScript>,
     pub(crate) requests: Vec<Request>,
+    /// The game's own block, the world's while the hook runs, with the
+    /// hook's name and the version it gives.
+    pub(crate) block: &'a mut crate::block::Block,
+    pub(crate) hook: (&'a str, u32),
     /// Core `cost.frame`: the frame's CPU cycles so far.
     pub(crate) cycles: i64,
     /// Core `cost.frame`: the counters and the machines' states as the
@@ -226,6 +240,33 @@ pub struct ExtCx<'a> {
 }
 
 impl ExtCx<'_> {
+    /// The game's own block as it stands ([`crate::block`]): empty in a new
+    /// world. It is one block for every hook of the game, and gp never
+    /// clears it: a new level and a life lost keep it.
+    pub fn block(&self) -> &[u8] {
+        self.block.bytes()
+    }
+
+    /// The block's bytes, to change in place.
+    pub fn block_mut(&mut self) -> &mut [u8] {
+        let len = self.block.bytes().len();
+        self.resize_block(len)
+    }
+
+    /// Makes the block `len` bytes, new ones 0 and the rest as they were,
+    /// and gives them to change. Panics, naming the hook, past
+    /// [`crate::block::LIMIT`] and for a hook that gives no
+    /// [`Ext::block_version`].
+    pub fn resize_block(&mut self, len: usize) -> &mut [u8] {
+        self.block.sized(self.hook.0, self.hook.1, len)
+    }
+
+    /// Puts `bytes` in place of the whole block, with
+    /// [`Self::resize_block`]'s limit.
+    pub fn set_block(&mut self, bytes: &[u8]) {
+        self.resize_block(bytes.len()).copy_from_slice(bytes);
+    }
+
     /// Core `cost.frame`: adds `n` cycles to the frame's cost, for a hook
     /// that runs a routine of the original's and knows the branches it
     /// took.

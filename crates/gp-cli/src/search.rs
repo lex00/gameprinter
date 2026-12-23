@@ -270,8 +270,8 @@ fn write_recorded(
     Ok(path)
 }
 
-/// The level, the game's states and its counters after the last frame:
-/// what a recorded run expects.
+/// The level, the game's states, its counters and its own block's size,
+/// hash and version after the last frame: what a recorded run expects.
 fn end_expects(frames: usize, run: &baseline::Run) -> Vec<Expect> {
     run.last
         .iter()
@@ -279,6 +279,7 @@ fn end_expects(frames: usize, run: &baseline::Run) -> Vec<Expect> {
             k == "level"
                 || (k.starts_with("rules.") && k.ends_with(".state"))
                 || k.starts_with("counters.")
+                || k.starts_with("block.")
         })
         .map(|(k, v)| Expect {
             frame: frames,

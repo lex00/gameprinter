@@ -468,7 +468,9 @@ impl Runtime for Interp {
 
     fn restore(&mut self, snap: &[u8]) -> Result<(), String> {
         self.view.take();
-        self.world = World::from_canonical(&self.spec, snap)?;
+        let world = World::from_canonical(&self.spec, snap)?;
+        gp_sim::block::check(&world, &self.exts)?;
+        self.world = world;
         Ok(())
     }
 

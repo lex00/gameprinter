@@ -253,6 +253,10 @@ pub struct World {
     /// The frame's analog axes and pointer ([`crate::input`]), at rest in
     /// a game of buttons.
     pub analog: crate::input::Held,
+    /// The game's own block, which gp does not read ([`crate::block`]).
+    /// While a hook runs it is the hook's ([`crate::ExtCx::block`]), and
+    /// the world the hook sees has none.
+    pub block: crate::block::Block,
     /// The spec's profile, from [`Spec::profile`]: not in the canonical
     /// state, which is the same in every profile, but in the hash.
     pub profile: Option<String>,
@@ -710,6 +714,7 @@ impl World {
             out.push(*b);
         }
         // optional part: begin
+        crate::block::write_part(&self.block, &mut out);
         crate::input::write_part(&self.analog, &mut out);
         // optional part: end
         out
@@ -1054,6 +1059,9 @@ impl World {
             w.work.sent.push((r.u8()?, r.u8()?));
         }
         // optional part: begin
+        let (block, took) = crate::block::read_part(&bytes[r.at..])?;
+        w.block = block;
+        r.at += took;
         w.analog = crate::input::read_part(&bytes[r.at..])?;
         r.at = bytes.len();
         // optional part: end

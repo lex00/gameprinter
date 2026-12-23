@@ -1,0 +1,41 @@
+# The shadow walks where the player walked, over a jump and back, from the
+# list its hook keeps in the game's own block: the block's size and hash at
+# the end are held with the rest.
+format = "0.1.0"
+model = "trail"
+level = "main"
+description = "The player walks right, jumps, and walks back, and the shadow goes the same way after"
+recorded = "hand"
+frames = 240
+holds = ["right@10-90", "a@40-60", "left@110-170"]
+digest = "0ce67df35372113dd54ad688fb1b07a92bbbc3f6894604f0088de7e8f26e8839"
+
+[[expect]]
+frame = 240
+path = "level"
+equals = "main"
+
+[[expect]]
+frame = 240
+path = "rules.game.state"
+equals = "playing"
+
+[[expect]]
+frame = 240
+path = "counters.places"
+equals = "143"
+
+[[expect]]
+frame = 240
+path = "block.bytes"
+equals = "1144"
+
+[[expect]]
+frame = 240
+path = "block.hash"
+equals = "0ea482987b8cb76e"
+
+[[expect]]
+frame = 240
+path = "block.version"
+equals = "1"

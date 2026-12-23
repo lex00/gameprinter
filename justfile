@@ -402,8 +402,9 @@ originals: build
     done
 
 # The scratch games with their own hook code (crates/gp-exts/scratch:
-# own_rule, docs/originals.md, "A game with its own code", and aim, played
-# with a stick and a pointer, docs/controls.md): each built from its
+# own_rule, docs/originals.md, "A game with its own code"; aim, played with
+# a stick and a pointer, docs/controls.md; and trail, whose hook keeps a
+# block of state, docs/modules.md): each built from its
 # authored.toml, held to its pins, its model checked, and its baseline
 # replayed twice, by the hooks gp links (--native) and through the module
 # gp game build makes of the same crate. One digest holds both, so the
@@ -412,7 +413,7 @@ originals: build
 scratch: build
     #!/usr/bin/env bash
     set -euo pipefail
-    for name in own_rule aim; do
+    for name in own_rule aim trail; do
         dir="crates/gp-exts/scratch/$name"
         {{gp}} template build "$dir" > /dev/null
         {{gp}} template check "$dir" --rom {{quote(gp_home / "work" / "images")}}/"$name.nes" > /dev/null
