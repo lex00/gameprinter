@@ -59,7 +59,8 @@
 // of its own origin): the picture as large as the screen takes, in the
 // middle, on black; Esc leaves it by the browser's rule. F2 pauses, F3 plays one
 // frame while paused and F4 steps slow motion (1/2, 1/4), pacing only.
-// `level=NAME` starts at that level (preview.json lists them). A slot is a
+// `level=NAME` starts at that level (preview.json lists them), and `place=1`
+// where the page around played the build before (level.js, startPlace). A slot is a
 // save record naming the build that made it (gp_sim::save, the generated
 // game's format), kept per game in IndexedDB (storage.js); a save of
 // another build is refused. The options are kept per game in localStorage.
@@ -96,7 +97,7 @@
 //
 // Timings and results go to window.__gp for scripts/web/measure.mjs.
 
-import { withLevel } from "./level.js";
+import { startPlace, withLevel } from "./level.js";
 import { AUTOSAVE_SLOT, BINDINGS, NES, SCREEN, QUICK_SLOTS, SHELL_SETTINGS, exportName, slotName, whenName } from "./shell-keys.js";
 import { LAYOUTS, inputLine, inputRows, openControls } from "./controls.js";
 import { framesText, parseFrames } from "./frames.js";
@@ -1208,6 +1209,18 @@ async function main() {
   t.module = moduleSource;
   t.timing = host.timing;
   const p = new Preview(host);
+  // `place`: the page around this frame played a build before this one and
+  // hands over where it was (mechanic/journeys/tabs.js), as `placeNow`
+  // below gave it. The bytes are of that page's realm: copied into this one.
+  const given = q.has("place") && parent !== window ? parent.__gpPlace ?? null : null;
+  const place = given?.record ? { start: given.start ?? null, record: new Uint8Array(given.record) } : null;
+  const began = await startPlace(p, place, startLevel, profile, (level) => {
+    startLevel = level;
+    return fetchBundle(profile, p);
+  });
+  startLevel = began.level;
+  // For the page around: whether the place was kept, and why not.
+  t.place = began;
   let bundle;
   try {
     bundle = await fetchBundle(profile, p);
@@ -1255,6 +1268,9 @@ async function main() {
   t.regions = cfg.regions?.length ? p.setRegions(cfg.regions) : null;
   // The frame, the level and the bodies being played, for the checks.
   t.state = () => p.state();
+  // Where the game is, for a new build to start in (`place` above): the
+  // level this one was started at and the game as a save.
+  t.placeNow = () => ({ start: startLevel, level: p.state().level, record: p.saveRecord(profile)?.slice() ?? null });
   // What the frame draws (the module's scene, gp_web::Preview::scene), for
   // the page check's layer order: the bodies against the HUD.
   t.scene = () => p.scene();
@@ -2691,6 +2707,8 @@ async function main() {
   // Fixed timestep at the model's frame rate; the clock decides when a
   // frame runs, never what it does.
   const tick = (1000 * cfg.frame_rate[1]) / cfg.frame_rate[0];
+  // The place handed over, put back now that the look and sound are read.
+  if (began.kept) p.loadRecord(place.record, profile);
   t.hashes.push(p.hash());
   let last = performance.now();
   let acc = 0;

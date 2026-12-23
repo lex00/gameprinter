@@ -93,6 +93,7 @@ export const PAGE_WORDS = {
   files: "where the game's files are read from",
   profile: "the settings played",
   level: "the level to start on",
+  place: "start where the page around says the build before it was",
   theme: "the look drawn",
   "own-look": "the game's own pictures, whatever look was kept",
   scale: "the large art's fit",

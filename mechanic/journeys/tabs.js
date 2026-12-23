@@ -13,7 +13,7 @@
 // draws PLAY. Nothing here publishes or deletes.
 
 import { mountJourney, when } from "./journey.js";
-import { tuneStep, workingLines, playSrc } from "./tune.js";
+import { tuneStep, workingLines, playSrc, placeSays } from "./tune.js";
 
 /** Each copy's tabs, in the order the bar shows them. */
 export const TABS = { theme: ["play", "themes"], new: ["play", "steps"] };
@@ -238,7 +238,8 @@ const AT_ONCE = "gp-play-new-builds-at-once";
 /**
  * PLAY for a new game (GitHub issue 332): the game in a frame, built again
  * by itself when its files change, with the new build played on a click or
- * at once, from the level being played. Beside it, what of the game isn't
+ * at once, from where the person was: the same place when the build takes
+ * it, else the level being played, from its start. Beside it, what of the game isn't
  * kept yet, with KEEP (one commit) and DROP (the files put back). The
  * frame stays through every redraw: only a new build loads it again.
  */
@@ -254,6 +255,7 @@ function tunePane(box, name, nav) {
   let head = null;
   let stage = null;
   let levels = null;
+  let place = null;
   const atOnce = () => { try { return localStorage.getItem(AT_ONCE) === "1"; } catch { return false; } };
 
   async function load() {
@@ -302,11 +304,25 @@ function tunePane(box, name, nav) {
     return null;
   }
 
-  /** Loads the newest build into the frame, at the level being played. */
-  function swap() {
+  /** Where the game in the frame is (preview.js `placeNow`), or what was
+   * last known when it can't say: a build that broke doesn't lose it. */
+  function placeNow() {
+    try {
+      place = frame?.contentWindow?.__gp?.placeNow?.() ?? place;
+    } catch { /* a frame still loading, or a game that stopped */ }
+    return place;
+  }
+
+  /** What the frame says of the place it was handed. */
+  function placeKept() {
+    try { return placeSays(frame?.contentWindow?.__gp?.place); } catch { return ""; }
+  }
+
+  /** Loads the newest build into the frame, where the person is, or with
+   * `again` at the start of the level being played. */
+  function swap(again = false) {
     const link = v?.files?.play;
     if (!link) return;
-    const level = levelNow();
     at.shown = v.files.play_built_ms ?? 0;
     const shown = at.shown;
     if (!frame) {
@@ -322,7 +338,15 @@ function tunePane(box, name, nav) {
     fetch(link.replace(/index\.html.*$/, "themes/index.json"), { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null)
-      .then((looks) => { if (at.shown === shown) f.src = playSrc(link, shown, level, looks); });
+      .then((looks) => {
+        if (at.shown !== shown || frame !== f) return;
+        // Asked now, not before the wait: the game played on meanwhile.
+        const was = placeNow();
+        window.__gpPlace = again ? null : was;
+        // A load of the same build again has the same address but for this.
+        f.src = playSrc(link, shown, was?.level || levelNow(), looks, !again && !!was?.record)
+          + (again ? `&again=${Date.now()}` : "");
+      });
     // The levels' names, for the next swap: the state gives a level's place.
     fetch(link.replace(/index\.html.*$/, "preview.json"), { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
@@ -348,7 +372,7 @@ function tunePane(box, name, nav) {
     const files = v?.files ?? {};
     const jobs = v?.jobs ?? {};
     const key = JSON.stringify([err, files.play ?? null, files.play_built_ms ?? 0, at.shown, files.working ?? null,
-      ["build", "keep", "drop"].map((w) => [jobs[w]?.state, jobs[w]?.ended_ms, jobs[w]?.error]), atOnce()]);
+      ["build", "keep", "drop"].map((w) => [jobs[w]?.state, jobs[w]?.ended_ms, jobs[w]?.error]), atOnce(), placeKept()]);
     if (key === drawn) return;
     drawn = key;
     head.textContent = "";
@@ -375,11 +399,22 @@ function tunePane(box, name, nav) {
       const b = el("button", "btn primary jr-btn go", "PLAY THE NEW BUILD");
       b.type = "button";
       b.id = "cp-swap";
-      b.title = "Loads the new build here, at the level you are playing.";
+      b.title = "Loads the new build here, where you are in the game.";
       b.addEventListener("click", () => { swap(); draw(); });
       said.append(b);
     } else if (files.play) said.textContent = `The game here is the newest build, made ${when(files.play_built_ms)}. A change to its files is built by itself while this tab is open.`;
     if (said.textContent) head.append(said);
+    if (files.play && placeKept()) {
+      const where = el("p", "muted cp-place", `${placeKept()} `);
+      where.id = "cp-place";
+      const b = el("button", "btn jr-btn", "START THIS LEVEL AGAIN");
+      b.type = "button";
+      b.id = "cp-again";
+      b.title = "Starts the level you are in from its beginning, in this build.";
+      b.addEventListener("click", () => { swap(true); draw(); });
+      where.append(b);
+      head.append(where);
+    }
     if (files.play) {
       const lab = el("label", "muted cp-once");
       const box2 = el("input");
@@ -391,7 +426,7 @@ function tunePane(box, name, nav) {
         drawn = "";
         void load();
       });
-      lab.append(box2, " Play each new build at once, from the level being played");
+      lab.append(box2, " Play each new build at once, from where you are");
       head.append(lab);
     }
     // The working copy: what isn't kept yet.
@@ -438,6 +473,7 @@ function tunePane(box, name, nav) {
       box.append(head, stage);
       frame = null;
       drawn = "";
+      place = null;
       at.shown = 0;
       void load().then(again);
     },
@@ -448,6 +484,7 @@ function tunePane(box, name, nav) {
       // The game stops: no sound from a tab that isn't showing.
       box.textContent = "";
       head = stage = frame = null;
+      window.__gpPlace = null;
       drawn = "";
     },
   };

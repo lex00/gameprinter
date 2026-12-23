@@ -3,7 +3,7 @@
 // runs it too.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { tuneStep, workingLines, playSrc } from "./tune.js";
+import { tuneStep, workingLines, playSrc, placeSays } from "./tune.js";
 
 test("a change made since the build is built once, and a failed build isn't tried again", () => {
   const at = { shown: 100, tried: 0 };
@@ -55,4 +55,15 @@ test("the frame plays the build at the level, in the game's own look", () => {
     playSrc(link, 7, "main", { themes: [{ id: "plain", title: "Plain" }, { id: "other" }] }),
     `${link}&b=7&level=main&theme=plain`,
   );
+});
+
+test("a new build is handed the person's place, and the page says whether it was kept", () => {
+  const link = "/play/index.html?files=here";
+  assert.equal(playSrc(link, 7, "two", null, true), `${link}&b=7&level=two&place=1`);
+  assert.equal(placeSays({ kept: true, level: null }), "It went on from where you were.");
+  assert.match(placeSays({ kept: false, level: "two", why: "Can't load a save from another version" }), /^It started two again: /);
+  assert.match(placeSays({ kept: false, level: "two", why: "Can't load a save made by other game code (1, 2)" }), /the game's code changed what it keeps/);
+  // Nothing was handed over, or the frame is still loading: nothing said.
+  assert.equal(placeSays({ kept: false, level: null, why: null }), "");
+  assert.equal(placeSays(undefined), "");
 });

@@ -39,14 +39,33 @@ export function tuneStep(files, job, at) {
 /** The address the frame plays a build at: the build's stamp (so a new one
  * is fetched), the level being played, and the game's own look when the
  * build lists one (`themes/index.json`: the first, a new game's own).
+ * `place` when the person's place in the build before is handed over with it
+ * (preview.js reads it from this page, and takes it or starts the level).
  * Exported for the tests.
  * @param {string} link the build's page, with its query
  * @param {number} built when the build was made
  * @param {string|null} level
- * @param {{themes?: {id: string}[]}|null} looks */
-export function playSrc(link, built, level, looks) {
+ * @param {{themes?: {id: string}[]}|null} looks
+ * @param {boolean} place */
+export function playSrc(link, built, level, looks, place = false) {
   const look = looks?.themes?.[0]?.id;
   return `${link}&b=${built}`
     + (level ? `&level=${encodeURIComponent(level)}` : "")
-    + (typeof look === "string" && look ? `&theme=${encodeURIComponent(look)}` : "");
+    + (typeof look === "string" && look ? `&theme=${encodeURIComponent(look)}` : "")
+    + (place ? "&place=1" : "");
+}
+
+/** Where the build in the frame began, in a line, or "" when it was handed
+ * no place (the first build, or a level started again on a press).
+ * Exported for the tests.
+ * @param {{kept?: boolean, level?: string|null, why?: string|null}|null} place
+ *   the frame's own answer (preview.js `__gp.place`) */
+export function placeSays(place) {
+  if (place?.kept) return "It went on from where you were.";
+  if (!place?.why) return "";
+  const again = `It started ${place.level ? `${place.level} again` : "again"}`;
+  // The game's code says what it keeps of its own isn't as it was
+  // (gp_sim::save::OTHER_CODE).
+  if (place.why.includes("other game code")) return `${again}: the game's code changed what it keeps, so your place doesn't fit it.`;
+  return `${again}: a place is kept through a change to the game's code, pictures or sound, not one to its numbers, rules or stages.`;
 }
