@@ -471,7 +471,11 @@ fn detail(ctx: &Ctx, _req: &Request, params: &Params) -> Result<Response, Fail> 
             // What of the game isn't kept yet (`gp game changed`): PLAY
             // says so beside the game, with KEEP and DROP.
             files["working"] = match crate::game_keep::status(&c.dir, &ctx.paths) {
-                Ok(v) => v,
+                Ok(mut v) => {
+                    // The command that says the same to an agent.
+                    v["command"] = json!("game changed");
+                    v
+                }
                 Err(e) => json!({"error": format!("{e:#}")}),
             };
             files["verify"] = j::read(home, c.kind, &c.name, "verify.json");
