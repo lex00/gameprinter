@@ -3,8 +3,8 @@
 //! no GPU (themed videos of the interpreter, the editor's theme preview);
 //! the web preview draws the same layers in its own renderer.
 
-use crate::particles::Dot;
 use crate::pix::Rgba;
+use gp_present::art::{ART_SUB, ArtDraw, Src};
 
 /// A sprite at its top left corner, in level pixels.
 #[derive(Debug, Clone, Copy)]
@@ -24,8 +24,9 @@ pub struct Scene<'a> {
     /// The view's top left corner, in level pixels.
     pub camera: [i64; 2],
     pub sprites: Vec<Placed<'a>>,
-    /// Particles, in view pixels.
-    pub dots: Vec<Dot>,
+    /// Particles: boxes of a colour, placed in the view in sixteenths of a
+    /// pixel ([`gp_present::particles`]).
+    pub dots: Vec<ArtDraw>,
     pub overlay: Option<&'a Rgba>,
 }
 
@@ -75,13 +76,16 @@ pub fn frame(s: &Scene<'_>) -> Rgba {
         draw(sp.image, sp.x - cx, sp.y - cy, sp.flip, &mut out);
     }
     for d in &s.dots {
-        let [r, g, b] = d.color;
-        for yy in 0..d.h.max(1.0) as i64 {
-            for xx in 0..d.w.max(1.0) as i64 {
-                let (x, y) = (d.x.floor() as i64 + xx, d.y.floor() as i64 + yy);
+        let Src::Fill([r, g, b]) = d.src else {
+            continue;
+        };
+        let alpha = f32::from(d.alpha) / 255.0;
+        for yy in 0..(d.h / ART_SUB).max(1) {
+            for xx in 0..(d.w / ART_SUB).max(1) {
+                let (x, y) = (d.x.div_euclid(ART_SUB) + xx, d.y.div_euclid(ART_SUB) + yy);
                 if x >= 0 && y >= 0 && x < i64::from(w) && y < i64::from(h) {
                     let i = (y as u32 * w + x as u32) as usize;
-                    blend(&mut out.pixels[i], [r, g, b, 255], d.alpha);
+                    blend(&mut out.pixels[i], [r, g, b, 255], alpha);
                 }
             }
         }

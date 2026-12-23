@@ -1443,6 +1443,12 @@ pub const FEATURES: &[Feature] = &[
         "An effect phase that ends the frame its event's entity is gone",
         &["present.effects.*.phases.*.until_gone"],
     ),
+    core(
+        "present.effects.emitter",
+        "",
+        "A burst of particles an event starts, by the name of the theme's emitter that says what they look like",
+        &["present.effects.*.emitter"],
+    ),
     // An object table worked in slot order (crate::objects).
     core(
         "bodies.slot_order",

@@ -203,18 +203,18 @@ fn check_build(
         anim.fired(present, spec, w, &events);
         let scene = anim.scene(present, spec, w);
         viewer.step(present, w, &scene);
-        painter.step(art, &scene);
-        if i < r.start || !art.places(scene.level) {
-            continue;
-        }
-        by_place += 1;
-        let framed = viewer.frame(present, spec, w, &scene, gp_present::view::SUB);
         let holds = |c: &str, cmp: &str, v: i64| {
             let at = spec.counters.names().position(|n| n == c);
             at.and_then(|i| w.counters.get(i))
                 .is_some_and(|x| cmp_holds(cmp, *x, v))
         };
         let fields = |i: usize, name: &str| gp_interp::state::body_field(spec, w, i, name);
+        painter.step_by(art, present, &scene, &holds, &fields);
+        if i < r.start || !art.places(scene.level) {
+            continue;
+        }
+        by_place += 1;
+        let framed = viewer.frame(present, spec, w, &scene, gp_present::view::SUB);
         placed += painter
             .puts(art, present, &framed, &holds, &fields)
             .iter()

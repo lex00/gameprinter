@@ -8,6 +8,7 @@
 //! model says in words (`present.text`, a screen's own text) comes last, and
 //! only for a model that has some, so any other's text is as it was.
 
+use crate::particles::{Follow, Style, Styled};
 use crate::plays::{Named, Play};
 use crate::{
     Bump, CellLook, Clip, Cycle, Effect, Field, Frame, Glyph, HiddenLook, Hud, HudSprite,
@@ -373,7 +374,14 @@ pub fn write(p: &Present) -> String {
     w.nl();
     // Last, and only for a game with some: the text of every other game is
     // what it was before a hook could start a sequence.
-    if !p.plays.is_empty() {
+    let named: Vec<(usize, &String)> = p
+        .effects
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| Some((i, e.emitter.as_ref()?)))
+        .collect();
+    let particles = !p.emitters.is_empty() || !named.is_empty();
+    if !p.plays.is_empty() || particles {
         w.list(&p.plays, |w, n| {
             w.s(&n.entity);
             w.s(&n.name);
@@ -388,6 +396,23 @@ pub fn write(p: &Present) -> String {
             w.tok(play.word);
             w.tok(play.n);
             w.b(play.once);
+        });
+        w.nl();
+    }
+    // After them, likewise: the look's particles, and the effects that
+    // start a burst with the emitter each names.
+    if particles {
+        w.list(&p.emitters, |w, e| {
+            let s = &e.styled;
+            w.tok(s.style as u8);
+            w.list(&s.color, |w, c| w.tok(c));
+            w.tok(s.count);
+            w.tok(s.seed);
+            w.opt(&e.kinds, |w, k| w.list(k, |w, k| w.tok(k)));
+        });
+        w.list(&named, |w, (i, n)| {
+            w.tok(i);
+            w.s(n);
         });
         w.nl();
     }
@@ -670,7 +695,7 @@ pub fn read(text: &str) -> Result<Present, String> {
             offset: [r.n()?, r.n()?],
         })
     })?;
-    let effects = r.list(|r| {
+    let mut effects = r.list(|r| {
         Ok(Effect {
             event: r.n()?,
             at_hit: r.b()?,
@@ -690,6 +715,7 @@ pub fn read(text: &str) -> Result<Present, String> {
                     until_gone: r.b()?,
                 })
             })?,
+            emitter: None,
         })
     })?;
     let screens = r.list(|r| {
@@ -752,6 +778,33 @@ pub fn read(text: &str) -> Result<Present, String> {
                 .play = Some(play);
         }
     }
+    // Nothing more, for a game with no particles.
+    let mut emitters = Vec::new();
+    if r.toks.clone().next().is_some_and(|t| t != said::SAID) {
+        emitters = r.list(|r| {
+            let style: usize = r.n()?;
+            Ok(Follow {
+                styled: Styled {
+                    style: *Style::ALL
+                        .get(style)
+                        .ok_or("present text: particles of no style there is")?,
+                    color: r
+                        .list(|r| r.n())?
+                        .try_into()
+                        .map_err(|_| "present text: a colour of particles is three numbers")?,
+                    count: r.n()?,
+                    seed: r.n()?,
+                },
+                kinds: r.opt(|r| r.list(|r| r.n()))?,
+            })
+        })?;
+        for (i, name) in r.list(|r| Ok((r.n::<usize>()?, r.s()?)))? {
+            effects
+                .get_mut(i)
+                .ok_or("present text: an emitter of an effect that isn't there")?
+                .emitter = Some(name);
+        }
+    }
     let (texts, of_screens) = said::read(&mut r)?;
     let mut screens = screens;
     for (s, words) in screens.iter_mut().zip(of_screens) {
@@ -774,6 +827,7 @@ pub fn read(text: &str) -> Result<Present, String> {
         sprites_off,
         hidden,
         plays,
+        emitters,
         texts,
     })
 }

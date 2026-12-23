@@ -1740,8 +1740,8 @@ pub(crate) struct Renderer {
     levels: BTreeMap<String, (Rgba, [u8; 3])>,
     kinds: Vec<(Pic, Vec<Pic>)>,
     overlay: Option<Rgba>,
-    emitters: Vec<(Option<String>, gp_theme::particles::Emitter)>,
-    roles: BTreeMap<String, String>,
+    /// The presentation the theme's particles are in.
+    present: gp_present::Present,
     clear: [u8; 3],
     pub view: [u32; 2],
 }
@@ -1769,8 +1769,7 @@ impl Renderer {
             levels,
             kinds,
             overlay: art.theme.overlay.as_ref().map(decode).transpose()?,
-            emitters: art.theme.emitters.clone(),
-            roles: art.roles.clone(),
+            present: art.present.clone(),
             clear: art.clear,
             view: m
                 .cameras
@@ -1814,7 +1813,12 @@ impl Renderer {
                 flip: b.facing_left && *flip,
             });
         }
-        let dots = self.dots(spec, w);
+        let win = gp_present::view::Window {
+            x: camera[0],
+            y: camera[1],
+            ..Default::default()
+        };
+        let dots = gp_present::particles::drawn(&self.present, spec, w, camera, &win);
         gp_theme::compose::frame(&Scene {
             view,
             clear,
@@ -1824,43 +1828,6 @@ impl Renderer {
             dots,
             overlay: self.overlay.as_ref(),
         })
-    }
-
-    /// The theme's particles this frame.
-    fn dots(&self, spec: &gp_sim::Spec, w: &gp_sim::World) -> Vec<gp_theme::particles::Dot> {
-        let px = |raw: i64| raw >> 16;
-        let view = self.view;
-        let [cx, cy] = w.cameras.first().copied().unwrap_or_default();
-        let camera = [px(cx.raw()), px(cy.raw())];
-        let mut dots = Vec::new();
-        for (role, e) in &self.emitters {
-            let boxes: Vec<[f32; 4]> = w
-                .bodies
-                .iter()
-                .filter(|b| {
-                    b.active()
-                        && role
-                            .as_ref()
-                            .is_some_and(|r| self.roles.get(&spec.kinds[b.kind].name) == Some(r))
-                })
-                .map(|b| {
-                    let k = &spec.kinds[b.kind];
-                    [
-                        (px(b.x.raw()) - camera[0]) as f32,
-                        (px(b.y.raw()) - camera[1]) as f32,
-                        px(k.size[0].raw()) as f32,
-                        px(k.size[1].raw()) as f32,
-                    ]
-                })
-                .collect();
-            dots.extend(gp_theme::particles::dots(
-                e,
-                w.frame,
-                [view[0] as f32, view[1] as f32],
-                &boxes,
-            ));
-        }
-        dots
     }
 }
 
@@ -1933,8 +1900,10 @@ impl Shown {
             }
         }
         // Particles and the overlay, as the theme draws them.
-        if r.overlay.is_some() || !r.emitters.is_empty() {
-            let dots = r.dots(spec, w);
+        if r.overlay.is_some() || !self.present.emitters.is_empty() {
+            let win =
+                gp_present::view::window(&self.present.screen, scene.camera, None, None, false);
+            let dots = gp_present::particles::drawn(&self.present, spec, w, scene.camera, &win);
             gp_theme::compose::frame(&Scene {
                 view: [vw, vh],
                 clear: [0, 0, 0],

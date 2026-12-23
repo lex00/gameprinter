@@ -164,6 +164,10 @@
 //! - `#+ timed ...`, and `transform=a,b,c,d,e,f` on it and on `#+ also`:
 //!   the `timed` rule on a line an older reader passes over, and a
 //!   transform on its picture, about its foot ([`plays`]).
+//! - `#+ emitter NAME COUNT LIFE LIFE SPEED SPEED ANGLE ANGLE PULL FADE
+//!   SEED W H color=RRGGBB|art=FILE`: the particles of a burst the game's
+//!   model starts by this name ([`crate::particles::Emitter`],
+//!   [`bursts`]).
 //!
 //! A [`Painter`] steps once after each game frame, keeping what the rules
 //! need from frame to frame. [`Painter::frame`] turns a framed scene into
@@ -174,6 +178,7 @@
 use crate::view::Framed;
 use crate::{Draw, Present, Scene};
 
+pub mod bursts;
 pub mod depth;
 pub mod faults;
 pub mod ground;
@@ -387,6 +392,8 @@ pub struct ArtRules {
     pub depth: depth::DepthRules,
     /// `#+ play ENTITY NAME ...`: pictures of a sequence a hook starts.
     pub plays: Vec<plays::PlayRule>,
+    /// `#+ emitter NAME ...`: what the bursts of that name look like.
+    pub emitters: Vec<crate::particles::Emitter>,
     /// `#+ font` and `#+ type`: the theme's fonts ([`typeface`]).
     pub typeface: typeface::TypeRules,
 }
@@ -429,6 +436,7 @@ impl Default for ArtRules {
             skipped: Vec::new(),
             depth: depth::DepthRules::default(),
             plays: Vec::new(),
+            emitters: Vec::new(),
             typeface: typeface::TypeRules::default(),
         }
     }
@@ -893,6 +901,7 @@ impl ArtRules {
                 self.timed.push(one.timed.pop().ok_or(())?);
             }
             ["play", rest @ ..] => self.play_line(rest)?,
+            ["emitter", rest @ ..] => self.emitter_line(rest)?,
             ["on", rest @ ..] => {
                 let k = rest
                     .iter()
@@ -1385,6 +1394,8 @@ impl ArtRules {
         self.depth.files().for_each(&mut add);
         // Last again: the pictures of the sequences a hook starts.
         self.plays.iter().for_each(|r| add(&r.art.art));
+        // Last again: the emitters' pictures.
+        self.emitter_files().for_each(&mut add);
         out
     }
 
@@ -1549,6 +1560,9 @@ pub struct Art {
     sprites: sprite::SpritesAt,
     /// The `#+ play` lines, in the order given.
     plays: Vec<plays::PlayAt>,
+    /// By the presentation's effects: the emitter of the burst it starts,
+    /// by its number in the rules, and what each particle is drawn as.
+    emitters: Vec<Option<(usize, Src)>>,
     /// The fonts a runtime gave ([`Art::set_font`]), by their `#+ font`
     /// lines.
     fonts: Vec<Option<crate::font::Font>>,
@@ -1821,6 +1835,7 @@ impl Art {
         let sprites = sprite::SpritesAt::new(&rules.sprites, p, &file);
         let depth = depth::Depth::new(&rules.depth, p, &pic, &file);
         let plays = plays::resolve(&rules, p, &placed);
+        let emitters = bursts::resolve(&rules, p, &file);
         Ok(Art {
             sprites,
             room_seed: 0,
@@ -1853,6 +1868,7 @@ impl Art {
             under,
             depth,
             plays,
+            emitters,
             fonts: Vec::new(),
             canvas: None,
             rules,
@@ -2663,6 +2679,9 @@ pub struct Painter {
     /// By prop, by body: on it last frame.
     on_prop: Vec<Vec<bool>>,
     bursts: Vec<Burst>,
+    /// Where the bodies stand and the events' bursts started, in the terms
+    /// of the look's view.
+    stood: bursts::Stood,
 }
 
 /// Bodies' boxes for the props and the near rule: the build's 16 by 16.
@@ -2684,6 +2703,7 @@ impl Painter {
         for on in &mut self.on_prop {
             gp_sim::systems::drop_at(on, gone);
         }
+        self.stood.drop_bodies(gone);
     }
 
     /// Steps after a game frame, with that frame's scene.
@@ -3245,12 +3265,16 @@ impl Painter {
                 plain(&mut out, d, d.x + ox, d.y + oy, *a);
             }
         }
+        // The bursts of particles over the bodies: by the place of the
+        // body that started each, where the look is drawn by place.
+        let thrown = self.thrown(art, s, [ox, oy], &mut out);
         art.depth.apply(
             &art.rules.depth,
             &seen,
             mark,
             art.room_set.as_deref(),
             stands,
+            thrown,
             &mut out,
         );
         // A ghost is a body gone, so a view that places has no place for it.

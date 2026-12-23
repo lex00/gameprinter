@@ -2970,7 +2970,15 @@ pub struct EffectPresent {
     /// entity's position.
     #[serde(default, skip_serializing_if = "is_zero2")]
     pub offset: [i32; 2],
+    /// Shown in turn. None for an effect that is an `emitter`'s burst alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub phases: Vec<EffectPhase>,
+    /// A burst of particles it starts too, by the name of a theme's emitter:
+    /// what they look like and how they fly is the theme's to say, and a
+    /// theme with none of the name draws none (feature
+    /// `present.effects.emitter`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emitter: Option<String>,
 }
 
 /// One phase of an effect: its pictures, how it moves and when it ends.

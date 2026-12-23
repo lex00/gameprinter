@@ -77,9 +77,9 @@ pub struct ThemeArt {
     /// `overlay-<width>.png`: what the Bevy build draws.
     pub overlays: Vec<(u32, Picture)>,
     pub overlay_scale: u32,
-    /// Particle emitters, with the entity role each follows (None: the
+    /// The `particles` effects, with the entity role each follows (None: the
     /// screen).
-    pub emitters: Vec<(Option<String>, gp_theme::particles::Emitter)>,
+    pub emitters: Vec<(Option<String>, gp_present::particles::Styled)>,
     /// Every themed picture's pixels by role, for the readability check.
     pub samples: Samples,
     /// Every themed sprite, for the Style checks.
@@ -1447,6 +1447,7 @@ pub fn art_named(
             at_hit: e.at == gp_model::model::EffectAt::Hit,
             offset: e.offset,
             phases,
+            emitter: e.emitter.clone(),
         });
     }
     let mut tiles_cache: BTreeMap<String, Tiles> = BTreeMap::new();
@@ -1689,6 +1690,20 @@ pub fn art_named(
         }
     }
     art.theme.emitters = theme.emitters();
+    art.present.emitters = art
+        .theme
+        .emitters
+        .iter()
+        .map(|(role, e)| gp_present::particles::Follow {
+            styled: *e,
+            kinds: role.as_ref().map(|r| {
+                let of = |k: &gp_sim::spec::Kind| art.roles.get(&k.name) == Some(r);
+                (0..spec.kinds.len())
+                    .filter(|&k| of(&spec.kinds[k]))
+                    .collect()
+            }),
+        })
+        .collect();
 
     if let Some(hud) = &present.hud {
         art.present.hud = Some(hud_art(

@@ -25,13 +25,14 @@ A chunk a record has past its entries goes after its last one, a figure no entry
 
 ## The theme's own records
 
-The theme's own lines are made from records in `[build]` (GitHub issue 309; `crates/gp-theme-records/src/theme_lines.rs`). Three entries of an order place them: `head`, `limit` and `scenes`. A record no entry places is named, and so is an entry with no record. Each record takes a `note`, written as note lines above its line.
+The theme's own lines are made from records in `[build]` (GitHub issue 309; `crates/gp-theme-records/src/theme_lines.rs`). Four entries of an order place them: `head`, `limit`, `scenes` and `emitters`. A record no entry places is named, and so is an entry with no record. Each record takes a `note`, written as note lines above its line.
 
 | Record | Fields | Lines | Entry |
 |---|---|---|---|
 | `[build.head]` | `note`, `scale`, `draw_scale`, `draw_scale_note` | `gp-art 1`, the note, `scale N`, `#+ draw_scale N` | `head` in `art_order` |
 | `[build.limit]` | `on`, `note` | `limit on` or `limit off` | `limit` in `art_order` |
 | `[[build.scene]]` | `name`, `file`, `settings`, `note`, and `[[build.scene.when]]` with `once`, `after`, `then`, `note` | `#+ scene NAME FILE settings TITLE`, then a `#+ scene_when` line for each `when` | `scenes` in `art_order` (every scene, in the records' order) |
+| `[[build.emitter]]` | `name`, `color` or `art`, `size`, `count`, `life`, `speed`, `angle`, `pull`, `fade`, `seed`, `note` | `#+ emitter NAME ...`, what a burst of particles looks like ([theme.md](theme.md#bursts)). `life`, `speed` and `angle` are ranges, `[least, most]`; left out, `size` is `[1, 1]`, `angle` all round and the rest 0 | `emitters` in `art_order` |
 | `[build.made]` | `note`, `sheets`, `made_with` | `gp-made-from 1`, the note, `sheets PATH`, `made-with TOOL...` | `head` in `made_from_order` |
 
 `head` in `frame_checks_order` makes `gp-frame-checks 1`. With no `[build.head]`, `head` makes the first line alone. `after` and `then` are lists of tests of the model's counters, each `{ counter = "NAME", cmp = "==", value = 0 }`.
@@ -43,6 +44,7 @@ head
 poses hopper
 limit
 scenes
+emitters
 """
 
 [build.head]
@@ -60,6 +62,18 @@ settings = "Credits"
 [[build.scene.when]]
 after = [{ counter = "pond", cmp = "==", value = 3 }]
 then = [{ counter = "pond", cmp = "==", value = 0 }]
+
+[[build.emitter]]
+name = "confetti"
+color = "#ffd040"
+size = [2, 2]
+count = 48
+life = [20, 40]
+speed = [128, 768]
+angle = [200, 340]
+pull = 28
+fade = 10
+seed = 9
 ```
 
 `gp theme build --take` cuts lines onto chunks and knows none of these records. On a theme that has them it is refused, since its cut does not make the files again.

@@ -780,6 +780,10 @@ fn kit_named(
         });
     }
     for (i, fx) in present.effects.iter().enumerate() {
+        // A burst alone has no picture of the game's.
+        if fx.phases.is_empty() {
+            continue;
+        }
         let frames: usize = fx.phases.iter().map(|p| p.frames.len()).sum();
         let w = fx.phases.iter().map(|p| p.width.max(1)).max().unwrap_or(1);
         let h = fx
@@ -1221,6 +1225,10 @@ pub fn local_of(m: &Model, kit: &Kit, dir: &Path, map: &gp_assets::AssetMap) -> 
             .insert(entity_id(name, &e.core.role, &names), cuts);
     }
     for (i, fx) in present.effects.iter().enumerate() {
+        // A burst alone has no picture of the game's.
+        if fx.phases.is_empty() {
+            continue;
+        }
         let mut cuts = Vec::new();
         for ph in &fx.phases {
             let s = Sprite {

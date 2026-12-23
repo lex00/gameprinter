@@ -668,7 +668,7 @@ pub fn prep_model(
         .next()
         .map(|c| c.size)
         .unwrap_or([256, 240]);
-    // Each entity type's role and size, for particles that follow a role.
+    // Each entity type's role and size.
     let kinds: serde_json::Map<String, serde_json::Value> = model
         .entities
         .iter()
@@ -731,13 +731,6 @@ pub fn prep_model(
         "theme": {
             "layers": theme.layers.iter().map(|l| &l.theme.id).collect::<Vec<_>>(),
             "overlay": art.theme.overlay.as_ref().map(|p| &p.file),
-            "particles": art.theme.emitters.iter().map(|(role, e)| serde_json::json!({
-                "motion": format!("{:?}", e.motion).to_lowercase(),
-                "color": e.color,
-                "count": e.count,
-                "seed": e.seed,
-                "role": role,
-            })).collect::<Vec<_>>(),
         },
     });
     let mut preview = preview;

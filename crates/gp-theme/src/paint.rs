@@ -8,7 +8,6 @@
 //! edge and a one-pixel drop shadow, and a faint grain on large areas.
 
 use crate::color::Rgb;
-use crate::particles::unit;
 use crate::pix::Rgba;
 
 /// A role's three colors: base, light and dark.
@@ -49,6 +48,11 @@ impl Scheme {
         }
         v
     }
+}
+
+/// A hash of three numbers to 0..1.
+fn unit(seed: u32, i: u32, salt: u32) -> f32 {
+    gp_present::particles::hash24(seed, i, salt) as f32 / 16_777_216.0
 }
 
 fn px(c: Rgb) -> [u8; 4] {

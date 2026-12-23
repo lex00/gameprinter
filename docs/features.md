@@ -6,7 +6,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 
 ## Core
 
-214 features.
+215 features.
 
 | Feature | Since | What | Paths |
 |---|---|---|---|
@@ -208,6 +208,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `present.sound_silent_while` |  | Counter tests while which the game makes no sound though it asks for some, so a theme's sound per role is silent then too | `present.sound.silent_while` |
 | `present.sound_roles` |  | Sound requests named as sound roles, each cued by a counter, which a theme can replace with a file | `present.sound.roles` |
 | `present.effects.until_gone` |  | An effect phase that ends the frame its event's entity is gone | `present.effects.*.phases.*.until_gone` |
+| `present.effects.emitter` |  | A burst of particles an event starts, by the name of the theme's emitter that says what they look like | `present.effects.*.emitter` |
 | `bodies.slot_order` |  | An entity's bodies taken in the order of a slot number a field holds, an empty slot last, by the entity machines, their moves and their reaches | `entities.*.slot_order` |
 | `contact.reach` |  | An entity machine's transition taken when another entity's body is within a distance (both axes, or a one-sided byte distance), filtered by its state and a shared field, the first by slot, removing it or setting its state | `**.states.*.transition.reach` |
 | `spawn.first_free_slot` |  | A body made, from a transition or a scene, in the first of N numbered slots no live body holds, its number in a field, placed from the maker by its facing | `**.states.*.transition.spawn`, `scenes.*.steps.spawn` |

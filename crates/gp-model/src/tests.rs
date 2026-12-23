@@ -2710,3 +2710,23 @@ fn a_map_format_lifts_into_its_kinds_of_slot_by_its_name() {
     // A name the format doesn't have lifts into no slot.
     assert!(!AssetKind::LevelObjects.takes("rooftop-area-objects"));
 }
+
+/// GitHub issue 337: an effect that names an emitter needs no pictures of
+/// the game's, and one with neither says nothing to draw.
+#[test]
+fn an_effect_is_a_burst_or_pictures() {
+    let text = include_str!("../../gp-exts/scratch/cheer/model.toml");
+    assert_eq!(problems(text).len(), 0);
+    let m = Model::parse(text).unwrap();
+    assert!(m.features_used().contains("present.effects.emitter"));
+    assert_eq!(Model::parse(&m.to_toml()).unwrap(), m);
+    let line = "emitter = \"confetti\"\n";
+    for (new, says) in [
+        ("", "present.effects[0].phases"),
+        ("emitter = \"Two words\"\n", "present.effects[0].emitter"),
+    ] {
+        let found = problems(&text.replace(line, new));
+        assert_eq!(found.len(), 1, "{new}: {found:?}");
+        assert!(found[0].to_string().contains(says), "{:?}", found[0]);
+    }
+}

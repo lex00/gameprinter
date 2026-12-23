@@ -2329,6 +2329,23 @@ fn names_check(rules: &ArtRules, text: &str, art_rel: &str, b: &Built, r: &mut R
             ),
         );
     }
+    // The bursts its `#+ emitter` lines name (GitHub issue 337).
+    for n in rules.emitters_passed_over(b.present()) {
+        let line = text.lines().position(|l| {
+            let mut w = l.split_whitespace();
+            [w.next(), w.next(), w.next()]
+                == [Some(gp_present::art::ADDED), Some("emitter"), Some(n)]
+        });
+        r.add(
+            Group::Kit,
+            Level::Problem,
+            Some(art_rel),
+            line.map(|i| i + 1),
+            format!(
+                "is an emitter (`{n}`) no effect of this game starts, so nothing draws it. Use the `emitter` of one of model.toml's `present.effects`"
+            ),
+        );
+    }
     let known: Vec<String> = have.iter().map(|s| (*s).to_owned()).collect();
     for (line, names) in &unknown {
         // Each name with the game's nearest, the likely typo's fix.

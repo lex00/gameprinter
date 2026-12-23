@@ -47,6 +47,19 @@ export function lineStrips(lines, x, w, k, pw, ph) {
   });
 }
 
+// A box of a colour (`["fill", [r, g, b]]`) of the frame's list: the draw
+// `d` over whole canvas pixels, as the Rust painter has it, one each way at
+// least, so a small one that lies between pixels is as strong as it says and
+// no edge of it is smoothed. `k` canvas pixels to a game pixel. The canvas is
+// left at the draw's strength.
+export function paintFill(ctx, d, k) {
+  const [src, x, y, w, h, , , alpha] = d;
+  const px = (v) => Math.trunc((v * k) / 16);
+  ctx.globalAlpha = alpha / 255;
+  ctx.fillStyle = `rgb(${src[1].join(",")})`;
+  ctx.fillRect(px(x), px(y), Math.max(1, px(w)), Math.max(1, px(h)));
+}
+
 // One picture of the frame: `img` over the draw `d`, `[src, x, y, w, h,
 // flipX, flipY, alpha, cut, clip, transform, lines]` as the module's frame
 // gives it (a module from before the new format gives no transform and no

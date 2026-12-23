@@ -120,7 +120,7 @@ fn spec() -> Spec {
     }
 }
 
-fn world(vx: i64) -> World {
+pub(crate) fn world(vx: i64) -> World {
     World {
         bodies: vec![Body {
             kind: 0,
@@ -308,6 +308,7 @@ fn present() -> Present {
         sprites_off: Vec::new(),
         hidden: Vec::new(),
         plays: Vec::new(),
+        emitters: Vec::new(),
         texts: Vec::new(),
     }
 }
@@ -1110,7 +1111,7 @@ fn a_body_in_front_is_drawn_over_the_others() {
 
 /// A level of 4 by 2 cells of 16 pixels: a coin block at cell 1, a brick
 /// at cell 3 and a coin at cell 6.
-fn cell_spec() -> Spec {
+pub(crate) fn cell_spec() -> Spec {
     use gp_sim::spec::{Level, Tile};
     let mut s = spec();
     s.events = vec!["block.coin".into()];
@@ -1211,6 +1212,7 @@ fn cell_present() -> Present {
                 ..Phase::default()
             },
         ],
+        ..Effect::default()
     }];
     p
 }

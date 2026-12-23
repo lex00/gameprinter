@@ -2748,8 +2748,13 @@ pub fn validate(model: &Model) -> Vec<Problem> {
             }
         }
         for (i, e) in p.effects.iter().enumerate() {
-            if e.phases.is_empty() {
-                c.add(format!("present.effects[{i}].phases"), "is empty");
+            // Feature `present.effects.emitter`: a burst needs no picture.
+            match &e.emitter {
+                Some(n) => c.name(&format!("present.effects[{i}].emitter"), n),
+                None if e.phases.is_empty() => {
+                    c.add(format!("present.effects[{i}].phases"), "is empty");
+                }
+                None => {}
             }
             for (j, ph) in e.phases.iter().enumerate() {
                 let at = format!("present.effects[{i}].phases[{j}]");

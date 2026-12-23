@@ -17,7 +17,6 @@ pub mod format;
 pub mod grade;
 pub mod guide;
 pub mod paint;
-pub mod particles;
 pub mod pix;
 pub mod readability;
 pub mod record_format;

@@ -3499,6 +3499,13 @@
             "null"
           ]
         },
+        "emitter": {
+          "description": "A burst of particles it starts too, by the name of a theme's emitter:\nwhat they look like and how they fly is the theme's to say, and a\ntheme with none of the name draws none (feature\n`present.effects.emitter`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "event": {
           "description": "An event of the model.",
           "type": "string"
@@ -3514,6 +3521,7 @@
           "type": "array"
         },
         "phases": {
+          "description": "Shown in turn. None for an effect that is an `emitter`'s burst alone.",
           "items": {
             "$ref": "#/$defs/EffectPhase"
           },
@@ -3522,8 +3530,7 @@
       },
       "required": [
         "event",
-        "at",
-        "phases"
+        "at"
       ],
       "type": "object"
     },

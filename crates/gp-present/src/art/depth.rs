@@ -583,6 +583,16 @@ impl Put {
     }
 }
 
+/// A burst of particles with a place (GitHub issue 337): the place of the
+/// body that started it, on the frame it did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Thrown {
+    pub at: At,
+    /// The body's foot as the game had it, in the window, in sixteenths.
+    pub from: [i64; 2],
+    pub draws: Vec<ArtDraw>,
+}
+
 /// Moves a draw from where the game has it to where the view does: what
 /// stands at `from` stands at `to`, and a view that scales scales the draw
 /// about that point, over its own transform.
@@ -601,6 +611,15 @@ fn moved(d: &mut ArtDraw, from: [i64; 2], to: Point) {
     }
     let s = to.scale;
     let by = |v: i64| place::round(v * s, place::ONE);
+    // A box of a colour is drawn as the box it scales to.
+    if matches!(d.src, Src::Fill(_)) {
+        let (x1, y1) = (to.x + by(d.x + d.w - to.x), to.y + by(d.y + d.h - to.y));
+        d.x = to.x + by(d.x - to.x);
+        d.y = to.y + by(d.y - to.y);
+        d.w = (x1 - d.x).max(1);
+        d.h = (y1 - d.y).max(1);
+        return;
+    }
     // From the box's middle to the point, in halves of a sixteenth.
     let arm = [2 * (to.x - d.x) - d.w, 2 * (to.y - d.y) - d.h];
     let t = d.transform.unwrap_or(IDENTITY);
@@ -613,6 +632,32 @@ fn moved(d: &mut ArtDraw, from: [i64; 2], to: Point) {
         c[1] = to.y + by(c[1] - to.y);
         c[2] = x1 - c[0];
         c[3] = y1 - c[1];
+    }
+}
+
+/// What stands at a place and is no piece, as it is sorted.
+fn actor(at: At) -> Thing {
+    Thing {
+        piece: false,
+        lane: Some(at.lane),
+        distance: at.distance,
+        height: at.height,
+        over_actors: false,
+    }
+}
+
+/// Where `view` puts what stands at `at`, in the window, with the room's
+/// top left at `room` of it.
+fn lands(view: &Placing, at: At, room: [i64; 2]) -> Where {
+    let corner = if view.on_window() { [0, 0] } else { room };
+    match view.point(at) {
+        Err(_) => Where::NoLane,
+        Ok(None) => Where::Hidden,
+        Ok(Some(p)) => Where::At(Point {
+            x: p.x + corner[0] * ART_SUB,
+            y: p.y + corner[1] * ART_SUB,
+            ..p
+        }),
     }
 }
 
@@ -761,39 +806,13 @@ impl Depth {
         let Some(view) = rules.placing.as_ref().filter(|_| self.places(s.level)) else {
             return vec![None; n];
         };
-        let lanes = view.lanes();
         let own = |i: usize| -> Option<Put> {
-            let b = s.bodies.get(i).copied().flatten()?;
-            let [lane, distance, height] = self.places.get(b.pic as usize)?.as_ref()?;
-            let v = |from: &From| from.value(i, [b.x, b.y], &lanes, f.counters, f.fields);
-            let at = At {
-                lane: v(lane)?,
-                distance: v(distance)?,
-                height: v(height)?,
-            };
-            let [w, h] = (f.size)(b.pic);
-            let [ox, oy] = f.room;
-            let corner = if view.on_window() { [0, 0] } else { f.room };
-            // An oblique view's points are whole pixels, so the foot is too:
-            // of an odd width, the pixel left of the middle.
-            let half = if view.on_window() {
-                w * ART_SUB / 2
-            } else {
-                w / 2 * ART_SUB
-            };
+            let (at, foot) = self.stands(rules, f, i)?;
             Some(Put {
                 owner: i,
                 at,
-                from: [(b.x + ox) * ART_SUB + half, (b.y + oy + h) * ART_SUB],
-                to: match view.point(at) {
-                    Err(_) => Where::NoLane,
-                    Ok(None) => Where::Hidden,
-                    Ok(Some(p)) => Where::At(Point {
-                        x: p.x + corner[0] * ART_SUB,
-                        y: p.y + corner[1] * ART_SUB,
-                        ..p
-                    }),
-                },
+                from: [0, 1].map(|k| foot[k] + f.room[k] * ART_SUB),
+                to: lands(view, at, f.room),
             })
         };
         let first: Vec<Option<Put>> = (0..n)
@@ -811,6 +830,35 @@ impl Depth {
                 })
             })
             .collect()
+    }
+
+    /// Body `i`'s own place this frame, by its picture's rule, and its foot
+    /// as the game has it, in sixteenths of a pixel of the room: the middle
+    /// of the bottom of the game's picture. None with no place it can read.
+    /// A flat view reads no height, so one it can't read is 0 there.
+    pub(super) fn stands(&self, rules: &DepthRules, f: &Seen, i: usize) -> Option<(At, [i64; 2])> {
+        let b = f.scene.bodies.get(i).copied().flatten()?;
+        let [lane, distance, height] = self.places.get(b.pic as usize)?.as_ref()?;
+        let view = rules.placing.as_ref();
+        let lanes = view.map_or_else(|| rules.lane_numbers(), Placing::lanes);
+        let v = |from: &From| from.value(i, [b.x, b.y], &lanes, f.counters, f.fields);
+        let at = At {
+            lane: v(lane)?,
+            distance: v(distance)?,
+            height: match (v(height), view) {
+                (None, None) => 0,
+                (h, _) => h?,
+            },
+        };
+        let [w, h] = (f.size)(b.pic);
+        // An oblique view's points are whole pixels, so the foot is too:
+        // of an odd width, the pixel left of the middle.
+        let half = if view.is_some_and(Placing::on_window) {
+            w * ART_SUB / 2
+        } else {
+            w / 2 * ART_SUB
+        };
+        Some((at, [b.x * ART_SUB + half, (b.y + h) * ART_SUB]))
     }
 
     /// Where a `#+ place text:NAME` line puts a text of the model that
@@ -882,6 +930,11 @@ impl Depth {
     /// A view that places moves the draws of each body with a place
     /// ([`Depth::puts`]), those behind the level too, and its pieces; the
     /// room's cells are not drawn.
+    ///
+    /// The bursts with a place (`thrown`) are sorted with the bodies, each
+    /// in front of what stands at its very place, and a view that places
+    /// moves and scales them as it does the body that started each.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn apply(
         &self,
         rules: &DepthRules,
@@ -889,6 +942,7 @@ impl Depth {
         mark: usize,
         set: Option<&str>,
         stands: Option<Stands>,
+        thrown: Vec<Thrown>,
         out: &mut ArtFrame,
     ) {
         let Seen {
@@ -1081,6 +1135,18 @@ impl Depth {
                 });
                 groups.push(vec![d]);
             }
+            for mut t in thrown {
+                match lands(v, t.at, f.room) {
+                    Where::At(to) => t.draws.iter_mut().for_each(|d| moved(d, t.from, to)),
+                    Where::Hidden => continue,
+                    Where::NoLane => {
+                        out.draws.append(&mut t.draws);
+                        continue;
+                    }
+                }
+                things.push(actor(t.at));
+                groups.push(t.draws);
+            }
             let rest = std::mem::replace(&mut out.draws, keep);
             let by = v
                 .order(&things)
@@ -1122,6 +1188,10 @@ impl Depth {
                 over_actors: false,
             });
             groups.push(vec![d]);
+        }
+        for t in thrown {
+            things.push(actor(t.at));
+            groups.push(t.draws);
         }
         // A place on a lane the view has not got sorts nothing: the frame
         // is drawn in the order it came, and `gp theme look check` names

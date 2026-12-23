@@ -1769,6 +1769,7 @@ name = "gp-theme"
 version = "0.1.0"
 dependencies = [
  "gp-model",
+ "gp-present",
  "gp-sound",
  "png",
  "schemars",

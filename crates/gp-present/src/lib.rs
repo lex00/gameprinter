@@ -21,6 +21,7 @@ pub mod font;
 pub mod looks;
 pub mod pad;
 pub mod palette;
+pub mod particles;
 pub mod place;
 pub mod plays;
 pub mod raster;
@@ -481,7 +482,11 @@ pub struct Effect {
     pub at_hit: bool,
     /// The picture's top left from the cell's or the entity's.
     pub offset: [i32; 2],
+    /// Empty for one that is a burst alone.
     pub phases: Vec<Phase>,
+    /// A burst of particles it starts too, by the name of an emitter: what
+    /// they look like is the look's ([`particles`]).
+    pub emitter: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -664,6 +669,8 @@ pub struct Present {
     /// The pose sequences hooks start by name (feature `entity.plays`), for
     /// a look that draws them its own way.
     pub plays: Vec<plays::Named>,
+    /// The look's `particles` effects ([`particles::drawn`]).
+    pub emitters: Vec<particles::Follow>,
     /// The words the model puts on the picture (feature `present.text`).
     pub texts: Vec<words::Text>,
 }
@@ -834,6 +841,9 @@ pub struct Scene {
     /// By body: the sequence it plays, whether or not a clip shows it now;
     /// a body past the end plays none. Empty in a game with none.
     pub plays: Vec<Option<plays::Playing>>,
+    /// The bursts of particles events started, the oldest first: a look
+    /// with an emitter of the name draws one ([`particles`]).
+    pub bursts: Vec<particles::Burst>,
     /// What the model says in words this frame: its HUD's fields, the
     /// screen's own text and its `present.text`. A theme with a font writes
     /// them in it ([`art::typeface`]); nothing else draws the last.
@@ -951,6 +961,7 @@ pub struct Animator {
     /// Cells a head hit took on the last step, for an effect at a hit.
     hits: Vec<u32>,
     live: Vec<Live>,
+    bursts: Vec<particles::Burst>,
     /// The first camera's x in whole pixels on the last step.
     cam: Option<i64>,
     /// Core `level.drop_removed`: the frame last stepped and the bodies the
@@ -1038,6 +1049,7 @@ impl Animator {
         if self.level != Some(w.level) {
             self.bumps.clear();
             self.live.clear();
+            self.bursts.clear();
             self.cam = None;
         }
         if self.level != Some(w.level) || had > w.bodies.len() {
@@ -1154,6 +1166,11 @@ impl Animator {
             for b in &mut self.bumps {
                 b.1 += 1;
             }
+            for b in &mut self.bursts {
+                b.age += 1;
+            }
+            self.bursts
+                .retain(|b| i64::from(b.age) < particles::MOST_LIFE);
         }
         for &(c, _, _) in &w.held_cells {
             if !self.bumps.iter().any(|b| b.0 == c) {
@@ -1294,6 +1311,9 @@ impl Animator {
                         .map(|b| (b.x.floor(), b.y.floor()))
                 };
                 let Some((x, y)) = at else { continue };
+                if e.emitter.is_some() {
+                    self.burst(k, w.frame, [x, y], e, entity);
+                }
                 let mut l = Live {
                     effect: k,
                     x: (x + i64::from(e.offset[0])) << gp_sim::fx::FRAC_BITS,
@@ -1312,6 +1332,26 @@ impl Animator {
                 }
             }
         }
+    }
+
+    /// Starts effect `e`, number `k`'s, burst of particles on `frame`.
+    fn burst(&mut self, k: usize, frame: u64, at: [i64; 2], e: &Effect, entity: Option<usize>) {
+        let nth = self
+            .bursts
+            .last()
+            .filter(|b| b.frame == frame)
+            .map_or(0, |b| b.nth + 1);
+        if self.bursts.len() >= particles::MOST_BURSTS {
+            self.bursts.remove(0);
+        }
+        self.bursts.push(particles::Burst {
+            effect: k,
+            frame,
+            nth,
+            age: 0,
+            at: [0, 1].map(|i| at[i] + i64::from(e.offset[i])),
+            entity: entity.filter(|_| !e.at_hit),
+        });
     }
 
     /// The cells the game changed, drawn over the level, and each held
@@ -1842,6 +1882,7 @@ impl Animator {
         // bumps and the effects.
         let (cells, sprites, ranks) = self.cell_draws(p, spec, w, set);
         s.cells = cells;
+        s.bursts.clone_from(&self.bursts);
         // The copies have no place of their own in the table.
         s.rank.resize(s.bodies.len() + copies.len(), u32::MAX);
         s.rank.extend(ranks);
@@ -1938,11 +1979,15 @@ impl Animator {
             }
             s.hud.truncate(s.hud.len() - s.hud_sprites);
             s.hud_sprites = 0;
+            s.bursts.clear();
             said.retain(|t| !matches!(t.on, words::On::Body(..)));
         }
         // Bodies the game doesn't draw now (core `present.hidden`).
         for h in p.hidden.iter().filter(|h| h.holds(w)) {
             let layer = h.kinds.is_empty() && !h.hud;
+            if layer {
+                s.bursts.clear();
+            }
             for (b, d) in s.bodies.iter_mut().enumerate() {
                 let hide = if layer {
                     !s.name_table.get(b).copied().unwrap_or(false)

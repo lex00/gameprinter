@@ -209,7 +209,14 @@ pub fn draws(
             }
             continue;
         }
-        let b = [origin[0] + px(d.x), origin[1] + px(d.y), px(d.w), px(d.h)];
+        let mut b = [origin[0] + px(d.x), origin[1] + px(d.y), px(d.w), px(d.h)];
+        // A box of a colour covers one of the image's pixels at least: a far
+        // particle is a speck, not gone. The page's `paintFill` draws the
+        // same boxes.
+        if matches!(d.src, Src::Fill(_)) && d.w > 0 && d.h > 0 {
+            b[2] = b[2].max(1);
+            b[3] = b[3].max(1);
+        }
         if b[2] <= 0 || b[3] <= 0 {
             continue;
         }

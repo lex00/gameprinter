@@ -117,6 +117,10 @@ pub struct Plan {
     pub limit: Option<crate::theme_lines::Limit>,
     #[serde(default, rename = "scene", skip_serializing_if = "Vec::is_empty")]
     pub scenes: Vec<crate::theme_lines::Scene>,
+    /// The bursts of particles the theme draws (GitHub issue 337), placed
+    /// by the entry `emitters`.
+    #[serde(default, rename = "emitter", skip_serializing_if = "Vec::is_empty")]
+    pub emitters: Vec<crate::theme_lines::Emitter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made: Option<crate::theme_lines::Made>,
 }
@@ -357,7 +361,14 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
     let mut placed_own: BTreeSet<&str> = BTreeSet::new();
     for (i, e) in order.iter().enumerate() {
         let e = e.trim();
-        if [theme_lines::HEAD, theme_lines::LIMIT, theme_lines::SCENES].contains(&e) {
+        if [
+            theme_lines::HEAD,
+            theme_lines::LIMIT,
+            theme_lines::SCENES,
+            theme_lines::EMITTERS,
+        ]
+        .contains(&e)
+        {
             let p = r.plan;
             let lines = match e {
                 theme_lines::HEAD => {
@@ -370,6 +381,11 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
                 }
                 theme_lines::SCENES if s == Stream::Art && !p.scenes.is_empty() => {
                     let (l, bad) = theme_lines::scene_lines(&p.scenes);
+                    problems.extend(bad);
+                    Some(l)
+                }
+                theme_lines::EMITTERS if s == Stream::Art && !p.emitters.is_empty() => {
+                    let (l, bad) = theme_lines::emitter_lines(&p.emitters);
                     problems.extend(bad);
                     Some(l)
                 }
@@ -493,6 +509,11 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
             theme_lines::SCENES,
             s == Stream::Art && !r.plan.scenes.is_empty(),
             "[[build.scene]]",
+        ),
+        (
+            theme_lines::EMITTERS,
+            s == Stream::Art && !r.plan.emitters.is_empty(),
+            "[[build.emitter]]",
         ),
     ];
     for (entry, set, what) in own {
@@ -1250,7 +1271,7 @@ mod tests {
     fn the_theme_s_own_lines_are_made_from_its_settings() {
         let settings: crate::theme::Settings = toml::from_str(
             r#"[build]
-art_order = "head\nlimit\nscenes\n"
+art_order = "head\nlimit\nscenes\nemitters\n"
 made_from_order = "head\n"
 frame_checks_order = "head\n"
 
@@ -1268,6 +1289,12 @@ file = "scenes/credits.txt"
 
 [[build.scene.when]]
 then = [{ counter = "pond", cmp = "==", value = 3 }]
+
+[[build.emitter]]
+name = "puff"
+color = "ffcc00"
+count = 8
+life = [10, 20]
 
 [build.made]
 sheets = "sheets.json"
@@ -1293,7 +1320,8 @@ made_with = ["Runway"]
         assert_eq!(
             made(Stream::Art, &plan).unwrap().unwrap(),
             "gp-art 1\n# Moss Hop in clay.\nscale 8\n#+ draw_scale 4\nlimit off\n\
-             #+ scene credits scenes/credits.txt\n#+ scene_when credits pond == 3\n"
+             #+ scene credits scenes/credits.txt\n#+ scene_when credits pond == 3\n\
+             #+ emitter puff 8 10 20 0 0 0 360 0 0 0 1 1 color=ffcc00\n"
         );
         assert_eq!(
             made(Stream::MadeFrom, &plan).unwrap().unwrap(),
@@ -1318,6 +1346,7 @@ made_with = ["Runway"]
             e[0].contains("[build.limit] is placed by no `limit` entry"),
             "{e:?}"
         );
+        assert!(e[1].contains("[[build.emitter]] is placed by no"), "{e:?}");
         plan.limit = None;
         plan.scenes.clear();
         let e = made(Stream::Art, &plan).unwrap_err();

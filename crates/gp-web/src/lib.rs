@@ -972,7 +972,15 @@ impl Preview {
             }
             self.viewer.step(p, self.interp.world(), &scene);
             if let Some(a) = &self.art {
-                self.painter.step(a, &scene);
+                let (spec, world) = (self.interp.spec(), self.interp.world());
+                let holds = |c: &str, cmp: &str, v: i64| {
+                    let at = spec.counters.names().position(|n| n == c);
+                    at.and_then(|i| world.counters.get(i))
+                        .is_some_and(|x| gp_present::art::cmp_holds(cmp, *x, v))
+                };
+                let fields =
+                    |i: usize, name: &str| gp_interp::state::body_field(spec, world, i, name);
+                self.painter.step_by(a, p, &scene, &holds, &fields);
             }
         }
     }
@@ -1129,7 +1137,11 @@ impl Preview {
     /// ([`Preview::set_view`]): `window` (`x`, `y`, `w`, `h` in world
     /// pixels, `view_x`, `wall`, and `hud`, the HUD's screen corner in
     /// world pixels), `alpha` (each body's opacity, 0 to 255) and
-    /// `ghosts` (`[picture, x, y, flip_x, flip_y, alpha]`).
+    /// `ghosts` (`[picture, x, y, flip_x, flip_y, alpha]`). A look with
+    /// `particles` effects has `particles`, each a draw as
+    /// [`Preview::art_frame`] gives one (`[["fill", [r, g, b]], x, y, w, h,
+    /// ...]`, in sixteenths of a game pixel from the window's corner),
+    /// painted over everything but the theme's overlay.
     pub fn scene(&self) -> Result<String, String> {
         let p = self.present.as_ref().ok_or("no presentation loaded")?;
         let (spec, world) = (self.interp.spec(), self.interp.world());
@@ -1140,7 +1152,25 @@ impl Preview {
         let s = &f.scene;
         let w = f.window;
         let draw = |d: &gp_present::Draw| serde_json::json!([d.pic, d.x, d.y, d.flip_x, d.flip_y]);
-        Ok(serde_json::json!({
+        let particles: Vec<_> = gp_present::particles::drawn(p, spec, world, s.camera, &w)
+            .into_iter()
+            .filter_map(|d| match d.src {
+                gp_present::art::Src::Fill(c) => Some(serde_json::json!([
+                    ["fill", c],
+                    d.x,
+                    d.y,
+                    d.w,
+                    d.h,
+                    false,
+                    false,
+                    d.alpha,
+                    [],
+                    null
+                ])),
+                _ => None,
+            })
+            .collect();
+        let mut out = serde_json::json!({
             "window": {"x": w.x, "y": w.y, "w": w.w, "h": w.h, "view_x": w.view_x, "wall": w.wall, "hud": w.hud},
             "alpha": f.alpha,
             "ghosts": f.ghosts.iter().map(|(d, a)| serde_json::json!([d.pic, d.x, d.y, d.flip_x, d.flip_y, a])).collect::<Vec<_>>(),
@@ -1158,8 +1188,11 @@ impl Preview {
             "hud": s.hud.iter().map(draw).collect::<Vec<_>>(),
             "hud_sprites": s.hud_sprites,
             "hud_tints": s.hud_tints.iter().map(|(p, c)| serde_json::json!([p, c])).collect::<Vec<_>>(),
-        })
-        .to_string())
+        });
+        if !particles.is_empty() {
+            out["particles"] = serde_json::Value::Array(particles);
+        }
+        Ok(out.to_string())
     }
 
     /// BLAKE3 of the compiled spec's debug form, in hex: the digest

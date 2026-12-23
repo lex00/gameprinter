@@ -605,7 +605,7 @@ fn theme_picture(
     rgb: &mut [u8],
     frame: u64,
     overlay: Option<&gp_theme::pix::Rgba>,
-    emitters: &[(Option<String>, gp_theme::particles::Emitter)],
+    emitters: &[(Option<String>, gp_present::particles::Styled)],
 ) {
     use gp_theme::color::Rgb;
     let mut img = gp_theme::pix::Rgba::new(WIDTH as u32, HEIGHT as u32);
@@ -616,7 +616,7 @@ fn theme_picture(
     let dots = emitters
         .iter()
         .filter(|(role, _)| role.is_none())
-        .flat_map(|(_, e)| gp_theme::particles::dots(e, frame, [WIDTH as f32, HEIGHT as f32], &[]))
+        .flat_map(|(_, e)| e.draws(frame, &[[0, 0, WIDTH as i64, HEIGHT as i64]], false))
         .collect();
     let out = gp_theme::compose::frame(&gp_theme::compose::Scene {
         view: [WIDTH as u32, HEIGHT as u32],

@@ -8,6 +8,7 @@ view = "side"
 frame_rate = "60"
 systems = ["rules", "entity_states", "counters", "spawn", "platformer.player", "platformer.enemies", "platformer.contact", "exits", "camera"]
 start_level = "main"
+events = ["player.cheered"]
 
 [model.extensions]
 platformer = "0.4.0"
@@ -171,6 +172,12 @@ freeze = true
 [counters.cheers]
 description = "How often the cheer was started, counted by the player's hook"
 
+[[present.effects]]
+event = "player.cheered"
+at = "entity"
+offset = [8, 8]
+emitter = "confetti"
+
 [evidence.assets]
 source = "stated"
 confidence = 100
@@ -209,6 +216,14 @@ confidence = 100
 note = "Written by gp game new --empty, for the person to change"
 
 [[evidence.levels.refs]]
+at = "template:cheer"
+
+[evidence.present]
+source = "stated"
+confidence = 100
+note = "Written by hand: the burst the cheer throws (GitHub issue 337)"
+
+[[evidence.present.refs]]
 at = "template:cheer"
 
 [evidence.rules]

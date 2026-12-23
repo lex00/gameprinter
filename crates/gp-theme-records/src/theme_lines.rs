@@ -5,10 +5,12 @@
 //!   draw_scale`;
 //! - `[build.limit]`: the `limit` line;
 //! - `[[build.scene]]`: a `#+ scene` line and its `#+ scene_when` lines;
+//! - `[[build.emitter]]`: a `#+ emitter` line, what a burst of particles
+//!   looks like (GitHub issue 337);
 //! - `[build.made]`: the made-from facts' head, `gp-made-from 1`, `sheets`
 //!   and `made-with`.
 //!
-//! The plan's entries `head`, `limit` and `scenes` place them. Each takes
+//! The plan's entries `head`, `limit`, `scenes` and `emitters` place them. Each takes
 //! a `note`, written as note lines above its line
 //! ([`crate::shown::note_lines`]).
 
@@ -26,6 +28,7 @@ pub const FRAME_CHECKS_FORMAT: &str = "gp-frame-checks 1";
 pub const HEAD: &str = "head";
 pub const LIMIT: &str = "limit";
 pub const SCENES: &str = "scenes";
+pub const EMITTERS: &str = "emitters";
 
 /// `[build.head]`: art.txt's head after its first line.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +84,44 @@ pub struct SceneWhen {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<Test>,
     pub then: Vec<Test>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Note,
+}
+
+/// `[[build.emitter]]`: what the bursts of particles the model's effects
+/// start by this name look like, and how they fly
+/// ([`gp_present::particles::Emitter`]). A pair is a range each particle
+/// takes its own from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Emitter {
+    pub name: String,
+    /// `"#rrggbb"`, or `art`: one of the two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// A picture of the theme's, its file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub art: Option<String>,
+    /// Each one's width and height in game pixels; 1 by 1 when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[i64; 2]>,
+    pub count: u32,
+    /// Frames each lives.
+    pub life: [i64; 2],
+    /// In 256ths of a game pixel a frame.
+    #[serde(default)]
+    pub speed: [i64; 2],
+    /// In degrees: 0 right, 90 down, 270 up. All round when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle: Option<[i64; 2]>,
+    /// What each frame adds to the speed down, in 256ths of a game pixel.
+    #[serde(default)]
+    pub pull: i64,
+    /// The frames at the end of its life over which each fades out.
+    #[serde(default)]
+    pub fade: i64,
+    #[serde(default)]
+    pub seed: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Note,
 }
@@ -201,9 +242,96 @@ pub fn scene_lines(scenes: &[Scene]) -> (Vec<String>, Vec<String>) {
     (out, problems)
 }
 
+/// Each emitter's `#+ emitter` line.
+pub fn emitter_lines(emitters: &[Emitter]) -> (Vec<String>, Vec<String>) {
+    use gp_present::particles::{Emitter as Rule, Shows};
+    let (mut out, mut problems) = (Vec::new(), Vec::new());
+    for (i, x) in emitters.iter().enumerate() {
+        let what = format!("[[build.emitter]] {}", x.name);
+        word("[[build.emitter]]: name", &x.name, &mut problems);
+        if emitters[..i].iter().any(|y| y.name == x.name) {
+            problems.push(format!("{what}: the name is another emitter's"));
+        }
+        let shows = match (&x.color, &x.art) {
+            (Some(c), None) => match gp_theme::color::Rgb::parse(c) {
+                Ok(c) => Shows::Color(c.0),
+                Err(e) => {
+                    problems.push(format!("{what}: color: {e}"));
+                    continue;
+                }
+            },
+            (None, Some(a)) => {
+                word(&format!("{what}: art"), a, &mut problems);
+                Shows::Art(a.clone())
+            }
+            _ => {
+                problems.push(format!("{what}: has one of `color` and `art`"));
+                continue;
+            }
+        };
+        let rule = Rule {
+            name: x.name.clone(),
+            count: x.count,
+            life: x.life,
+            speed: x.speed,
+            angle: x.angle.unwrap_or([0, 360]),
+            pull: x.pull,
+            fade: x.fade,
+            seed: x.seed,
+            size: x.size.unwrap_or([1, 1]),
+            shows,
+        };
+        problems.extend(rule.problems().iter().map(|p| format!("{what}: {p}")));
+        out.extend(note_lines(&x.note));
+        out.push(format!("#+ emitter {}", rule.words()));
+    }
+    (out, problems)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub issue 337: an emitter's record makes the line the art rules
+    /// read, and what is wrong with one is named.
+    #[test]
+    fn an_emitter_is_made_from_its_record() {
+        let e: Emitter = toml::from_str(
+            "name = \"puff\"\ncolor = \"#ffcc00\"\ncount = 24\nlife = [12, 30]\n\
+             speed = [128, 512]\nangle = [180, 360]\npull = 24\nfade = 8\nseed = 5\nsize = [2, 2]\n",
+        )
+        .unwrap();
+        let (l, bad) = emitter_lines(std::slice::from_ref(&e));
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(
+            l,
+            ["#+ emitter puff 24 12 30 128 512 180 360 24 8 5 2 2 color=ffcc00"]
+        );
+        let rules = gp_present::art::ArtRules::read(&format!("gp-art 1\n{}\n", l[0])).unwrap();
+        assert!(rules.skipped.is_empty() && rules.emitters.len() == 1);
+        let leaf = Emitter {
+            color: None,
+            art: Some("art/leaf.png".into()),
+            angle: None,
+            size: None,
+            ..e.clone()
+        };
+        assert_eq!(
+            emitter_lines(&[leaf]).0,
+            ["#+ emitter puff 24 12 30 128 512 0 360 24 8 5 1 1 art=art/leaf.png"]
+        );
+        let both = Emitter {
+            art: Some("art/leaf.png".into()),
+            ..e.clone()
+        };
+        let long = Emitter {
+            life: [1, 601],
+            ..e.clone()
+        };
+        assert!(emitter_lines(&[both]).1[0].contains("one of `color` and `art`"));
+        assert!(emitter_lines(&[long]).1[0].contains("life is 1 to 601"));
+        assert!(emitter_lines(&[e.clone(), e]).1[0].contains("another emitter's"));
+    }
 
     fn test(counter: &str, value: i64) -> Test {
         Test {

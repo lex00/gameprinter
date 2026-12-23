@@ -124,7 +124,29 @@ In one theme, only the most specific rule for a pixel's role applies: one naming
 | `crt` (0.1.2) | `strength` (0 to 1), `mask` (default true) | A television's picture: a dark gap under each line, the corners darkened, and with `mask` the columns tinted red, green and blue in turn (an aperture grille) |
 | `grid` (0.1.2) | `strength` (0 to 1) | A handheld's pixel grid: a dark line between pixels |
 
-Gradients and glows are drawn into the pictures. The overlay is one picture made from tint, vignette, scanlines, `crt` and `grid`, drawn over everything. Tint is drawn first and the CRT and the grid last, with the vignette and then the scanlines between them. A CRT or a grid needs more than one overlay pixel to a game pixel, so `gp_theme::Resolved::overlay_fine` draws the overlay at three to one each way and the Bevy build draws it over the view's size; at the view's size (`overlay`, which the web preview and the CPU composer use) a CRT is its gaps on every other line and its corners, and a grid isn't drawn. Particles are a pure function of the frame number, the view and the boxes of the bodies they follow: `crates/gp-theme/src/particles.rs`, which depends only on `core`, so the generator copies it into a generated game's render crate as it is, and `scripts/web/page/preview.js` has the same formulas in JavaScript. Each particle's position comes from a 32-bit integer hash of `(seed, index, salt)`, so every runtime draws the same particles, to within float rounding.
+Gradients and glows are drawn into the pictures. The overlay is one picture made from tint, vignette, scanlines, `crt` and `grid`, drawn over everything. Tint is drawn first and the CRT and the grid last, with the vignette and then the scanlines between them. A CRT or a grid needs more than one overlay pixel to a game pixel, so `gp_theme::Resolved::overlay_fine` draws the overlay at three to one each way and the Bevy build draws it over the view's size; at the view's size (`overlay`, which the web preview and the CPU composer use) a CRT is its gaps on every other line and its corners, and a grid isn't drawn. Particles are a pure function of the frame number, the view and the boxes of the bodies they follow, worked out in whole numbers by `gp_present::particles`: each one's place comes from a 32-bit integer hash of `(seed, index, salt)`. They are draws of the frame's list, a box of a colour each, which the page and the tools only paint. Before GitHub issue 337 the page had the formulas in JavaScript and the tools in floats; a particle now stands where they had it, or, where its place fell on a pixel's edge, on the next pixel.
+
+### Bursts
+
+GitHub issue 337. An effect of the model with an `emitter` ([model](../model.md)) throws a burst of particles where its event happened. What they look like is the large-art theme's: a `[[build.emitter]]` record of the same name ([theme-build.md](theme-build.md)), which makes art.txt's `#+ emitter` line. A theme with none of the name draws no burst, and `gp theme look check` names an emitter no effect of the game starts.
+
+| Field | Meaning |
+|---|---|
+| `COUNT` | Particles, 1 to 256 |
+| `LIFE LIFE` | Frames each lives, the least and the most, 1 to 600. Each particle takes its own from each range, by the seed |
+| `SPEED SPEED` | In 256ths of a game pixel a frame, up to 64 pixels |
+| `ANGLE ANGLE` | The way it starts out, in degrees: 0 right, 90 down, 180 left, 270 up. `180 360` is the half circle over the place |
+| `PULL` | What each frame adds to its speed down, in 256ths of a game pixel; below 0 it rises |
+| `FADE` | The frames at the end of its life over which it fades out; 0 none |
+| `SEED` | Another seed is another burst |
+| `W H` | Each particle's size in game pixels, 1 to 256 |
+| `color=` or `art=` | A box of a colour, or a picture of the theme's |
+
+Each particle is worked out in whole numbers from the frame and the place of the event, the emitter and its seed (`gp_present::particles`), so a replay and both painters have the same ones on every frame, and no run's state or digest knows of them. Two events on one frame throw two different bursts. A burst waits while a state freezes the world, ends when the level changes, and is drawn over the bodies and under the HUD's sprites. As with an effect's pictures, one under way isn't in a saved state: after a load or a rewind it is gone. At most 64 bursts run and 4,096 of their particles are drawn, the newest first.
+
+Under a view that places ([format-v1.md](format-v1.md)), a burst is drawn at the place its body had when the event fired: at its depth, in front of what stands at that very place, and moved and scaled about the body's foot as the body is. A burst whose body has no place, and one at a head's hit (`at = "hit"`), is drawn where the game has it.
+
+A theme with no art.txt has the `particles` effect alone, and an arcade board's own picture shows no bursts.
 
 ### Restyled assets
 
@@ -281,7 +303,7 @@ The takes are in a folder of their own because of what a page from before them d
 
 The public page also lists the themes its registry offers for the game and installs the one chosen ([theme publishing](../theme-publishing.md)).
 
-The build's own look is the one its stack drew (its top layer's id, or `original` with none). The settings list it first, then each look found, `original` only where the assets were lifted. Pictures are swapped by number, so a runtime refuses a look that draws other pictures than the build's (by name and number) when it is drawn. The overlay and particles of a look aren't swapped yet. What a look changes is the pictures, the presentation and the sound.
+The build's own look is the one its stack drew (its top layer's id, or `original` with none). The settings list it first, then each look found, `original` only where the assets were lifted. Pictures are swapped by number, so a runtime refuses a look that draws other pictures than the build's (by name and number) when it is drawn. The overlay of a look isn't swapped yet; its particles are in its presentation. What a look changes is the pictures, the presentation and the sound.
 
 ### One theme for two templates
 
@@ -331,6 +353,7 @@ A `pic` line's offset `DX DY` is not turned with a body the game draws flipped l
 | `#+ timed ...` | The `timed` rule on a line an older page passes over | |
 | `transform=a,b,c,d,e,f` on `#+ timed` and `#+ also` | The picture squashed, turned or leaned: a point `(x, y)` from its foot, the middle of its bottom edge, goes to `(a x + c y + e, b x + d y + f)`, `a` to `d` in 1024ths and `e` and `f` in sixteenths of a game pixel. So `1280,0,0,768,0,0` is a squash with its foot on the ground. It is turned round with a body drawn flipped left to right, and takes the place of the picture's `#+ transform` line, which is about the middle | Drawn as it is |
 | `#+ play ENTITY NAME FROM TO ART W H DX DY [over] [transform=...]` | A picture of a pose sequence the game's own code starts by name (the model's `plays`, [the model format](../model.md)), for the frames `FROM` up to `TO` counted from the frame it started on: in the body's place, or with `over` over it, turned with it. A look with a line for a sequence draws all of it. The game's clip of it is not shown, and on frames no line covers the body shows what it would if it played nothing. So the lengths are the look's, longer or shorter than the game's, and the game's run is the same. The count is in the game's state, so a load in the middle shows the same picture. The count of a `timed` line is kept beside the game: a page opened on a save starts it over, and a rewind leaves it where it was. `gp theme look check` refuses a sequence the game hasn't got | The game's own clip |
+| `#+ emitter NAME COUNT LIFE LIFE SPEED SPEED ANGLE ANGLE PULL FADE SEED W H color=RRGGBB\|art=FILE` | What a burst of particles looks like that the model's `present.effects` starts by this name ("Bursts", below; GitHub issue 337) | No burst of that name is drawn |
 | `#+ font NAME FILE`, `#+ font_licence NAME WORDS...`, `#+ type WHAT NAME SIZE RRGGBB [left\|center\|right]` | A font file of the theme's, its licence, and what of the game's words is written in it, how large, in what colour and how lined up ([Fonts](#fonts)) | The game's words drawn in its own letters; a `present.text` not drawn |
 | `#+ under ENTITY DX DY PIECE:FRAMES...` | A stage piece drawn under every body of that entity, whatever its pose: a board's body whose picture is named `sprite-ENTITY-CODE` (`gp_present::art::of_entity`). The piece's middle is `DX` screen pixels right of the middle of the body's picture box, and its top `DY` screen pixels below the box's bottom row (either may be negative); it keeps its own size (`stage_piece`'s `W H`, in stage pixels at the `stage` line's scale) and is not turned when the body is. Its picture is chosen as a `room_react`'s is: each `PIECE` in turn, held `FRAMES` game frames (1 or more), over and over, on the game's own frame number, so a clip replays the same. One draw for each body, after the room and its `room_react` pieces and before the board's picture and the bodies (`gp_present::art::Art::under_draws`); on a screen the theme leaves the board's, after the board's picture, so under the bodies the theme draws. Needs the `stage` line before it. `gp theme look check` names a piece no `stage_piece` line gives and an entity the game draws no body of | Nothing under the bodies |
 | `#+ on SCREEN... under ENTITY DX DY PIECE:FRAMES...` | An `under` line that holds only on those screens; a plain `under` line holds on every screen, and each line that holds draws its piece | |
@@ -621,9 +644,9 @@ The thresholds are first guesses, set so Moss Hop's two themes pass and a theme 
 
 | Runtime | How |
 |---|---|
-| Generator pictures (`gp_look::present::art_themed`) | Restyles, then palette rules, gradients and glows, into each level picture, each sprite frame in each palette set and the HUD's pictures; a cycling color's tint by the `sky` role's palette rules; the overlay as `overlay.png`; the emitters and each entity's role for particles |
-| Bevy build | The themed pictures; the overlay on the camera at z 50, at three overlay pixels to a game pixel with a CRT or a grid, one for each window width the widescreen option draws (`overlay.png`, `overlay-<width>.png`), and hidden while the player turns screen effects off ([the generator](../generator.md#picture-options)); particles as small sprites on the camera, from the copied `particles.rs`, made again each frame drawn. The sim crate is byte for byte the same with any theme |
-| Web preview | The themed pictures; `preview.json`'s `theme` names the overlay and the emitters, and `preview.js` draws them after the sprites |
+| Generator pictures (`gp_look::present::art_themed`) | Restyles, then palette rules, gradients and glows, into each level picture, each sprite frame in each palette set and the HUD's pictures; a cycling color's tint by the `sky` role's palette rules; the overlay as `overlay.png`; the `particles` effects, each with the kinds of body it follows, in the presentation |
+| Bevy build | The themed pictures; the overlay on the camera at z 50, at three overlay pixels to a game pixel with a CRT or a grid, one for each window width the widescreen option draws (`overlay.png`, `overlay-<width>.png`), and hidden while the player turns screen effects off ([the generator](../generator.md#picture-options)); particles as small sprites on the camera, made again each frame drawn. The sim crate is byte for byte the same with any theme |
+| Web preview | The themed pictures; `preview.json`'s `theme` names the overlay. The module gives the particles with each frame's scene (`particles`), and `preview.js` paints them and then the overlay after the sprites |
 | `gp theme video` and the editor's preview | The same pictures, composed on the CPU (`gp_theme::compose`) from the interpreter's world each frame |
 | `gp video` | A recording's picture through `*` rules, screen particles and the overlay, after the frame is checked against the recording |
 

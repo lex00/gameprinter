@@ -26,8 +26,8 @@ use gp_model::validate::role_group;
 
 use crate::color::{Rgb, byte};
 use crate::format::{Effect, Layer, PaletteRule, ParticleStyle, Restyle, Scope, Stack, Theme};
-use crate::particles::{Emitter, Motion};
 use crate::pix::Rgba;
+use gp_present::particles::{Style, Styled};
 
 /// Where themes are found.
 #[derive(Debug, Clone, Default)]
@@ -289,13 +289,13 @@ pub fn resolve(stack: &Stack, places: &Places, model: &str) -> Result<Resolved, 
     Ok(Resolved { layers })
 }
 
-/// The particle motion for a style.
-fn motion(s: ParticleStyle) -> Motion {
+/// How a style's particles are worked out.
+fn style_of(s: ParticleStyle) -> Style {
     match s {
-        ParticleStyle::Fireflies => Motion::Fireflies,
-        ParticleStyle::Snow => Motion::Snow,
-        ParticleStyle::Rain => Motion::Rain,
-        ParticleStyle::Sparks => Motion::Sparks,
+        ParticleStyle::Fireflies => Style::Fireflies,
+        ParticleStyle::Snow => Style::Snow,
+        ParticleStyle::Rain => Style::Rain,
+        ParticleStyle::Sparks => Style::Sparks,
     }
 }
 
@@ -608,7 +608,7 @@ impl Resolved {
 
     /// The particle emitters in force, with the entity role each follows
     /// (None: the screen).
-    pub fn emitters(&self) -> Vec<(Option<String>, Emitter)> {
+    pub fn emitters(&self) -> Vec<(Option<String>, Styled)> {
         self.effects()
             .into_iter()
             .filter_map(|e| match e {
@@ -620,15 +620,13 @@ impl Resolved {
                     seed,
                 } => {
                     let Rgb(c) = Rgb::parse(color).ok()?;
-                    let follows = target != "screen";
                     Some((
-                        follows.then(|| target.clone()),
-                        Emitter {
-                            motion: motion(*style),
+                        (target != "screen").then(|| target.clone()),
+                        Styled {
+                            style: style_of(*style),
                             color: c,
                             count: *count,
                             seed: *seed,
-                            follows,
                         },
                     ))
                 }

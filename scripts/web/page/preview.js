@@ -105,7 +105,7 @@ import { ModuleHost } from "./module-host.js";
 import { artFiles, readArt, readPieces, roomAgainAfter } from "./theme-files.js";
 import { alignTurn, firstSends } from "./board-boot.js";
 import { seekDraw } from "./seek-draw.js";
-import { letterPixels, paintLetter, paintPicture } from "./art-depth.js";
+import { letterPixels, paintFill, paintLetter, paintPicture } from "./art-depth.js";
 
 const t = (window.__gp = { marks: {}, hashes: [], results: null, error: null });
 // In control mode each step of the load is told to the page around the
@@ -1055,49 +1055,6 @@ const settingsStore = (model, kind = "settings") => {
 // The buttons as they are now, read by no frame, and a gamepad's alone.
 const buttons = () => controls?.now() ?? 0;
 const padBits = () => controls?.padBits() ?? 0;
-
-// A theme's particles (docs/formats/theme.md): a pure function of the
-// frame, the same formulas as crates/gp-theme/src/particles.rs.
-function unit(seed, i, salt) {
-  let x = (Math.imul(seed, 0x9e3779b9) + Math.imul(i, 0x85ebca6b) + Math.imul(salt, 0xc2b2ae35)) >>> 0;
-  x = (x ^ (x >>> 16)) >>> 0;
-  x = Math.imul(x, 0x7feb352d) >>> 0;
-  x = (x ^ (x >>> 15)) >>> 0;
-  x = Math.imul(x, 0x846ca68b) >>> 0;
-  x = (x ^ (x >>> 16)) >>> 0;
-  return (x >>> 8) / 16777216;
-}
-
-const rem = (a, b) => ((a % b) + b) % b;
-const TURN = Math.PI * 2;
-
-function dots(e, frame, view, bodies) {
-  const t = frame % 1000000;
-  const out = [];
-  const boxes = e.role ? bodies : [[0, 0, view[0], view[1]]];
-  boxes.forEach(([bx, by, bw, bh], b) => {
-    for (let i = 0; i < e.count; i++) {
-      const k = i + b * 1000;
-      const [u, v, w] = [unit(e.seed, k, 1), unit(e.seed, k, 2), unit(e.seed, k, 3)];
-      if (e.motion === "fireflies") {
-        const r = e.role ? 12 : 0;
-        out.push({
-          x: bx - r + rem(u * (bw + 2 * r) + 6 * Math.sin(t * 0.02 + w * TURN), bw + 2 * r),
-          y: by - r + rem(v * (bh + 2 * r) + 4 * Math.cos(t * 0.017 + u * TURN), bh + 2 * r),
-          w: 1, h: 1, a: 0.5 + 0.5 * Math.sin(t * 0.05 + w * TURN),
-        });
-      } else if (e.motion === "snow") {
-        out.push({ x: bx + rem(u * bw + 3 * Math.sin(t * 0.03 + w * TURN), bw), y: by + rem(v * bh + t * (0.3 + 0.4 * w), bh), w: 1, h: 1, a: 0.9 });
-      } else if (e.motion === "rain") {
-        out.push({ x: bx + rem(u * bw - t, bw), y: by + rem(v * bh + t * (3 + 2 * w), bh), w: 1, h: 4, a: 0.6 });
-      } else {
-        const age = rem(t + w * 30, 30);
-        out.push({ x: bx + u * bw + (v - 0.5) * age * 0.6, y: by + bh - age * (0.8 + v) + 0.02 * age * age, w: 1, h: 1, a: 1 - age / 30 });
-      }
-    }
-  });
-  return out;
-}
 
 // The bundle in a profile: the model as written for `retro`; otherwise
 // the module applies the switches to it from profiles.toml, or, from an
@@ -2280,7 +2237,7 @@ async function main() {
     mark("theme");
   }
   t.theme = looks.current;
-  const theme = cfg.theme ?? { particles: [] };
+  const theme = cfg.theme ?? {};
   const overlay = theme.overlay ? await image(`assets/${theme.overlay}`) : null;
   mark("assets-loaded");
 
@@ -2386,8 +2343,12 @@ async function main() {
     for (const d of a.draws) {
       const [src, x, y, w, h, , , alpha, , clip] = d;
       ctx.globalAlpha = alpha / 255;
-      if (src[0] === "fill" || src[0] === "backdrop") {
-        ctx.fillStyle = src[0] === "fill" ? `rgb(${src[1].join(",")})` : gradient(ctx, a.backdrop.slice(0, 2), a.backdrop[2] * u, a.backdrop[3] * u);
+      if (src[0] === "fill") {
+        paintFill(ctx, d, k);
+        continue;
+      }
+      if (src[0] === "backdrop") {
+        ctx.fillStyle = gradient(ctx, a.backdrop.slice(0, 2), a.backdrop[2] * u, a.backdrop[3] * u);
         ctx.fillRect(x * u, y * u, w * u, h * u);
         continue;
       }
@@ -2468,10 +2429,10 @@ async function main() {
         }
         ctx.putImageData(bi, 0, 0);
       }
-      if (theme.particles.length || overlay) {
+      if (bs.particles || overlay) {
         const [cx, cy] = bs.camera;
         ctx.setTransform(canvas.width / cfg.view[0], 0, 0, canvas.height / cfg.view[1], 0, 0);
-        extras(pl, cx, cy, 0, 0, 0, [0, 0, cfg.view[0], cfg.view[1]]);
+        extras(bs, bs.window ? [bs.window.x - cx, bs.window.y - cy] : [0, 0], [0, 0, cfg.view[0], cfg.view[1]]);
         ctx.setTransform(1, 0, 0, 1, 0, 0);
       }
       return;
@@ -2573,24 +2534,18 @@ async function main() {
     // The HUD's sprites over the bodies.
     hud(hudBg, s.hud.length);
     // Stretched across the window: the overlay is the view's size.
-    if (theme.particles.length || overlay) extras(pl, cx, cy, vl, vt, win.view_x, [-vl, -vt, win.w + cfg.view[0] - vw, cfg.view[1]]);
+    if (s.particles || overlay) extras(s, [0, 0], [-vl, -vt, win.w + cfg.view[0] - vw, cfg.view[1]]);
   };
-  // The theme's particles and overlay, over the camera's view: drawn from
-  // the state, never written to it. The view's left and top (`l`, `t`) and
-  // where it is in the window (`vx`) place the dots; `box` the overlay.
-  const extras = (pl, cx, cy, l, t, vx, box) => {
-    const st = pl.state();
-    for (const e of theme.particles) {
-      const bodies = st.bodies
-        .filter(([kind, , , , alive]) => alive && cfg.kinds[kind]?.role === e.role)
-        .map(([kind, x, y]) => [x - cx, y - cy, ...cfg.kinds[kind].size]);
-      ctx.fillStyle = `rgb(${e.color.join(",")})`;
-      // Over the game's view, where it is in the window.
-      for (const d of dots(e, st.frame, cfg.view, bodies)) {
-        ctx.globalAlpha = Math.max(0, Math.min(1, d.a));
-        ctx.fillRect(Math.floor(d.x) - l + vx, Math.floor(d.y) - t, d.w, d.h);
-      }
-      ctx.globalAlpha = 1;
+  // The theme's particles and overlay, over the picture. The particles are
+  // draws of the scene's list, placed in the window by the module
+  // (gp_present::particles), whose corner is at `at` of the canvas's units;
+  // `box` is the overlay's.
+  const extras = (s, at, box) => {
+    if (s.particles) {
+      ctx.save();
+      ctx.translate(...at);
+      for (const d of s.particles) paintFill(ctx, d, 1);
+      ctx.restore();
     }
     if (overlay) ctx.drawImage(overlay, ...box);
   };
