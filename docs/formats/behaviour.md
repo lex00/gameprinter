@@ -8,7 +8,8 @@ A behaviour is what an actor shows when something happens in the game that the o
 | `actor` | The [actor](actor.md) it is of |
 | `what` | What it shows, in plain words |
 | `sprite` | The trigger: the board's sprite (`NAME` or `NAME@BANK`) whose body shows it. Its actor draws it |
-| `[[frame]]` | Its pictures in order: `art`, `size`, `at` (placed as a `pic` line places its art), and `from` and `to`, the frames of the body showing `sprite` it shows for (or of a repeat of `every` frames on the look's clock) |
+| `entity`, `play` | The trigger in place of `sprite`: a pose sequence the game's own code starts by name on a body of `entity` (the model's `plays`, [the model format](../model.md)). Its frames count from the start, each needs a `to`, and it takes no `every`, `after`, `wait` or `hide`. How long the sequence is, is the theme's to say |
+| `[[frame]]` | Its pictures in order: `art`, `size`, `at` (placed as a `pic` line places its art), and `from` and `to`, the frames of the body showing `sprite` it shows for (or of a repeat of `every` frames on the look's clock). Optional `transform = [a, b, c, d, e, f]`: a squash or a lean about the picture's foot, as `transform=` in [theme.md](theme.md) |
 | `over` | Drawn over the body (a `#+ also` line), not in its place (a `timed` line) |
 | `every` | A repeat of this many frames on the look's clock |
 | `after`, `wait`, `hide` | As a `timed` line has them ([theme.md](theme.md)): only after that picture, only once shown that long, the pose holds something |
@@ -17,7 +18,7 @@ A behaviour is what an actor shows when something happens in the game that the o
 
 ## Its lines
 
-`gp theme build` makes a behaviour's lines (`behaviour::lines`): one `timed` line a frame, or with `over` one `#+ also` line a frame. The build plan places them with an entry `behaviour NAME` ([theme-build.md](theme-build.md)); one no entry names goes after the last behaviour, else after the last figure. A note above them is its actor's, as a figure's is. Its depth is a `#+ sprite_depth` line made with the figure's own, after them (`actor::figure_lines_with`). `gp theme build --take` finds a behaviour's lines in art.txt by their text and refuses a cut where they are apart or not the ones it makes.
+`gp theme build` makes a behaviour's lines (`behaviour::lines`): one `timed` line a frame, or with `over` one `#+ also` line a frame. With `play` it is one `#+ play` line a frame. The build plan places them with an entry `behaviour NAME` ([theme-build.md](theme-build.md)); one no entry names goes after the last behaviour, else after the last figure. A note above them is its actor's, as a figure's is. Its depth is a `#+ sprite_depth` line made with the figure's own, after them (`actor::figure_lines_with`). `gp theme build --take` finds a behaviour's lines in art.txt by their text and refuses a cut where they are apart or not the ones it makes.
 
 ## Its approval
 

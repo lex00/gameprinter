@@ -8,6 +8,8 @@
 
 #[path = "../scratch/aim/ext/src/lib.rs"]
 mod aim;
+#[path = "../scratch/cheer/ext/src/lib.rs"]
+mod cheer;
 mod demo;
 #[cfg(test)]
 mod hashing;
@@ -50,6 +52,11 @@ pub const ENTRIES: &[Entry] = &[
         model: "trail",
         key: "trail",
         exts: trail::exts,
+    },
+    Entry {
+        model: "cheer",
+        key: "cheer",
+        exts: cheer::exts,
     },
 ];
 
@@ -119,7 +126,7 @@ mod tests {
     /// model's name is its row's.
     #[test]
     fn the_scratch_games_name_their_own_hooks() {
-        for name in ["own_rule", "aim", "trail"] {
+        for name in ["own_rule", "aim", "trail", "cheer"] {
             let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("scratch")
                 .join(name);
@@ -160,7 +167,7 @@ mod tests {
         };
         for e in ENTRIES
             .iter()
-            .filter(|e| !["demo", "own_rule", "aim", "trail"].contains(&e.key))
+            .filter(|e| !["demo", "own_rule", "aim", "trail", "cheer"].contains(&e.key))
         {
             let own = name_of(&templates.join(e.key));
             let derived = std::fs::read_dir(&templates).unwrap().flatten().any(|d| {

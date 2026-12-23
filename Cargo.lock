@@ -1849,6 +1849,7 @@ name = "gp-web"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "gp-assets",
  "gp-evidence",
  "gp-exts",
  "gp-interp",
@@ -1862,6 +1863,7 @@ dependencies = [
  "gp-theme",
  "gp-web-lift",
  "serde_json",
+ "tempfile",
  "toml",
 ]
 

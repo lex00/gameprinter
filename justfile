@@ -413,7 +413,7 @@ originals: build
 scratch: build
     #!/usr/bin/env bash
     set -euo pipefail
-    for name in own_rule aim trail; do
+    for name in own_rule aim trail cheer; do
         dir="crates/gp-exts/scratch/$name"
         {{gp}} template build "$dir" > /dev/null
         {{gp}} template check "$dir" --rom {{quote(gp_home / "work" / "images")}}/"$name.nes" > /dev/null

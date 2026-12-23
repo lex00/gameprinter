@@ -1094,6 +1094,31 @@ pub fn validate(model: &Model) -> Vec<Problem> {
                 "only an entity with an `ext` hook has ext_params",
             );
         }
+        // Feature `entity.plays`.
+        if let Some(p) = &e.core.plays {
+            let here = format!("{at}.plays");
+            if e.core.ext.is_none() {
+                c.add(
+                    &here,
+                    "only an entity with an `ext` hook has plays: the hook starts them",
+                );
+            }
+            if p.word > 3 {
+                c.add(format!("{here}.word"), "a body has words 0 to 3");
+            }
+            if p.names.is_empty() || p.names.len() > 255 {
+                c.add(format!("{here}.names"), "from 1 to 255 names");
+            }
+            for (i, n) in p.names.iter().enumerate() {
+                c.name(&format!("{here}.names[{i}]"), n);
+                if p.names[..i].contains(n) {
+                    c.add(
+                        format!("{here}.names[{i}]"),
+                        format!("`{n}` is there twice"),
+                    );
+                }
+            }
+        }
         for k in e.core.ext_params.keys() {
             c.name(&format!("{at}.ext_params.{k}"), k);
         }
@@ -1349,6 +1374,42 @@ pub fn validate(model: &Model) -> Vec<Problem> {
                 if clip.frames.is_empty() {
                     c.add(format!("{here}.frames"), "a clip needs at least one frame");
                 }
+                // Feature `entity.plays`: a clip counted from a start in
+                // the body, and from nothing else.
+                if let Some(name) = &clip.play {
+                    if !e
+                        .core
+                        .plays
+                        .as_ref()
+                        .is_some_and(|p| p.names.contains(name))
+                    {
+                        c.add(
+                            format!("{here}.play"),
+                            format!("the entity's plays.names has no `{name}`"),
+                        );
+                    }
+                    if clip.hold
+                        || clip.while_frozen
+                        || !clip.by_speed.is_empty()
+                        || clip.clock != crate::model::Clock::Own
+                    {
+                        c.add(
+                            &here,
+                            "a clip with `play` counts every frame from the sequence's start: no `hold`, `while_frozen`, `by_speed` or `clock`",
+                        );
+                    }
+                    if clip.once
+                        && clip.every.is_none()
+                        && clip.frames.iter().any(|f| f.every.is_none())
+                    {
+                        c.add(&here, "a clip shown once needs every: when it is over");
+                    }
+                } else if clip.once {
+                    c.add(
+                        format!("{here}.once"),
+                        "`once` is for a clip with `play`, whose start is known",
+                    );
+                }
                 if clip.every == Some(0) || clip.by_speed.iter().any(|b| b.every == 0) {
                     c.add(&here, "a picture shows for at least one frame");
                 }
@@ -1393,7 +1454,10 @@ pub fn validate(model: &Model) -> Vec<Problem> {
             for (sname, st) in &m.states {
                 let sat = format!("{at}.machine.states.{sname}.set");
                 for key in st.set.keys() {
-                    if matches!(key.as_str(), "machine" | "role" | "ext" | "description") {
+                    if matches!(
+                        key.as_str(),
+                        "machine" | "role" | "ext" | "plays" | "description"
+                    ) {
                         c.add(&sat, format!("a state can't set `{key}`"));
                     }
                 }

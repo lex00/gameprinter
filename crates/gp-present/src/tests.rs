@@ -114,6 +114,7 @@ fn spec() -> Spec {
         board: gp_sim::board::Board::default(),
         work: gp_sim::work::Work::default(),
         analog: None,
+        plays: Vec::new(),
         four_way: None,
         from_counter: Vec::new(),
     }
@@ -306,6 +307,7 @@ fn present() -> Present {
         screens: Vec::new(),
         sprites_off: Vec::new(),
         hidden: Vec::new(),
+        plays: Vec::new(),
     }
 }
 
@@ -1540,5 +1542,26 @@ fn no_sprite_shows_while_the_sprite_layer_is_off() {
     p.kinds[0][0].as_mut().unwrap().name_table = true;
     assert!(a.scene(&p, &spec, &w).bodies[0].is_some());
     let text = crate::text::write(&p);
+    assert_eq!(crate::text::read(&text).unwrap(), p);
+}
+
+/// GitHub issue 336: the text of a game with no sequence a hook starts
+/// ends where it did, and one with some reads back.
+#[test]
+fn the_text_says_sequences_only_for_a_game_with_some() {
+    let mut p = present();
+    let plain = crate::text::write(&p);
+    assert_eq!(crate::text::read(&plain).unwrap(), p);
+    p.plays.push(crate::plays::Named {
+        entity: "hero".into(),
+        name: "cheer".into(),
+    });
+    p.kinds[0][0].as_mut().unwrap().clips[1].play = Some(crate::plays::Play {
+        word: 3,
+        n: 0,
+        once: true,
+    });
+    let text = crate::text::write(&p);
+    assert!(text.starts_with(&plain), "added at the end");
     assert_eq!(crate::text::read(&text).unwrap(), p);
 }

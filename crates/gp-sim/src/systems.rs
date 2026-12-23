@@ -7019,6 +7019,7 @@ mod tests {
             board: crate::board::Board::default(),
             work: crate::work::Work::default(),
             analog: None,
+            plays: Vec::new(),
             four_way: None,
             from_counter: Vec::new(),
         }
@@ -8507,7 +8508,7 @@ mod tests {
         use crate::input::{Analog, Declared, Plane, Pointer};
         let mut s = quiet(spec());
         let plain = crate::save::spec_digest(&s);
-        let old = format!("{s:?}").replace(", analog: None }", " }");
+        let old = format!("{s:?}").replace(", analog: None, plays: [] }", " }");
         assert_eq!(plain, blake3::hash(old.as_bytes()).to_hex().to_string());
         s.kinds[1].ext = Some("steered".into());
         s.analog = Some(Declared {

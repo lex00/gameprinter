@@ -208,6 +208,7 @@ fn spec() -> Spec {
         board: gp_sim::board::Board::default(),
         work: gp_sim::work::Work::default(),
         analog: None,
+        plays: Vec::new(),
         four_way: None,
         from_counter: Vec::new(),
     };

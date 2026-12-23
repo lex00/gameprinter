@@ -1279,6 +1279,15 @@ pub fn art_named(
                     hold: c.hold,
                     speed_before: c.speed_before,
                     lengths: c.frames.iter().filter_map(|f| f.every).collect(),
+                    play: c.play.as_ref().and_then(|name| {
+                        let p = e.core.plays.as_ref()?;
+                        let n = p.names.iter().position(|n| n == name)?;
+                        Some(gp_present::plays::Play {
+                            word: p.word,
+                            n: u8::try_from(n).ok()?,
+                            once: c.once,
+                        })
+                    }),
                 });
             }
             // The picture a successor with `replaced` draws: its own
@@ -1708,6 +1717,16 @@ pub fn art_named(
             theme,
         )?;
         art.present.screens.push(look);
+    }
+    // Feature `entity.plays`: the names a look's `#+ play` lines give.
+    for x in &spec.plays {
+        let entity = &spec.kinds[x.kind].name;
+        art.present
+            .plays
+            .extend(x.names.iter().map(|n| gp_present::plays::Named {
+                entity: entity.clone(),
+                name: n.clone(),
+            }));
     }
     // The states with the sprite layer off (core `present.sprites_off`).
     for st in present.screen.iter().flat_map(|s| &s.sprites_off) {

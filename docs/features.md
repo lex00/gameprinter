@@ -6,7 +6,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 
 ## Core
 
-212 features.
+213 features.
 
 | Feature | Since | What | Paths |
 |---|---|---|---|
@@ -196,6 +196,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `sprite.behind_when` |  | A sprite drawn behind the level's picture on the frames a condition holds | `entities.**.sprite.behind_when` |
 | `sprite.split` |  | A part of a sprite's picture held at the body's place while the rest is drawn moved by counters | `entities.**.sprite.split` |
 | `clip.frame_every` |  | A clip frame that shows for its own number of frames | `entities.**.sprite.clips.frames.every` |
+| `entity.plays` |  | Pose sequences an entity's ext hook starts by name, kept as the frame each started on in a word of the body; a clip with `play` draws one, round and round or `once`, and a theme may draw it its own way and for its own time | `entities.*.plays`, `entities.**.sprite.clips.play` |
 | `clip.frame_slot` |  | A clip frame read from a rows slot of its own | `entities.**.sprite.clips.frames.slot` |
 | `present.sprite_x_wraps` |  | Sprites left of the screen drawn at the right edge, as a console whose sprite x is a byte | `present.screen.sprite_x_wraps` |
 | `clip.frame_colors` |  | A clip frame drawn in colors of its own, from a palettes slot | `entities.**.sprite.clips.frames.colors` |

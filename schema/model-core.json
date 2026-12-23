@@ -2488,6 +2488,17 @@
           "description": "Never changes picture: it keeps the picture the entity showed when\nthe clip started, when that is one of its frames, and else shows\nits first. A walk cycle that stops in the air is a held clip of the\nwalk's frames. Since core 0.4.2.",
           "type": "boolean"
         },
+        "once": {
+          "description": "With `play`: its pictures are shown once and then the clip is over,\nso the next clip that holds is drawn. Without it they go round until\nthe hook stops the sequence or starts another.",
+          "type": "boolean"
+        },
+        "play": {
+          "description": "Shown while this pose sequence plays: one of the entity's `plays`,\nwhich its `ext` hook starts by name. Its picture is worked out from\nthe frame the sequence started on, which is in the body, so a loaded\ngame shows the same one; it counts every frame, frozen or not.\nFeature `entity.plays`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "speed_before": {
           "description": "`by_speed` reads the speed the entity had on the frame before, as\na game that picks its animation's time before it moves. A scrolling\ngame's GetPlayerAnimSpeed runs before ImposeFriction. Since core\n0.4.18.",
           "type": "boolean"
@@ -3438,6 +3449,17 @@
         "no_slot": {
           "description": "Takes none of a level's `spawn_slots`: a scrolling game's hammers\nand a firebar's fireballs, which the game keeps outside its enemy\nslots. Since core 0.4.10.",
           "type": "boolean"
+        },
+        "plays": {
+          "description": "Feature `entity.plays`: the pose sequences the `ext` hook starts on\nthis entity by name (`ExtCx::play`), and the word of the body that\nkeeps the one started. Only an entity with `ext` has them.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Plays"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "role": {
           "description": "What the entity is for (docs/model.md lists the roles).",
@@ -4879,6 +4901,31 @@
       "additionalProperties": false,
       "required": [
         "row"
+      ]
+    },
+    "Plays": {
+      "description": "The pose sequences a hook starts on an entity by name.",
+      "type": "object",
+      "properties": {
+        "names": {
+          "description": "Their names. A clip draws one with `play`, and a theme may draw one\nits own way, or one no clip draws.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "word": {
+          "description": "The word of the body (0 to 3) that holds the sequence started and\nthe frame it started on. The hook keeps nothing else in it.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "word",
+        "names"
       ]
     },
     "PointerPlane": {

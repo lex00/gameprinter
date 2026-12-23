@@ -241,7 +241,7 @@ impl Painter {
         fields: Fields,
     ) -> Under {
         let rules = &art.rules.depth;
-        let s = &f.scene;
+        let s = &*art.rested(&f.scene);
         let Some(view) = rules.placing.as_ref().filter(|_| art.places(s.level)) else {
             return Under::Flat;
         };

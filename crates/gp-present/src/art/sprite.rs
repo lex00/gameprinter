@@ -193,7 +193,7 @@ fn span(s: &str) -> Result<[i64; 2], ()> {
     Ok([a, b])
 }
 
-fn sized(a: &str, w: &str, h: &str, dx: &str, dy: &str) -> Result<Sized, ()> {
+pub(super) fn sized(a: &str, w: &str, h: &str, dx: &str, dy: &str) -> Result<Sized, ()> {
     let size = [int(w)?, int(h)?];
     if size[0] <= 0 || size[1] <= 0 || !inside(a) {
         return Err(());
@@ -202,6 +202,7 @@ fn sized(a: &str, w: &str, h: &str, dx: &str, dy: &str) -> Result<Sized, ()> {
         art: a.to_owned(),
         size,
         offset: [int(dx)?, int(dy)?],
+        transform: None,
     })
 }
 
@@ -720,6 +721,7 @@ impl SpritesAt {
                         file: file(&a.art),
                         size: a.size,
                         offset: a.offset,
+                        transform: None,
                     };
                     (*k, p)
                 })

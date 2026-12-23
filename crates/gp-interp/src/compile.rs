@@ -856,6 +856,20 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
         board: board::compile(model, assets)?,
         work,
         analog: model.input.as_ref().and_then(analog),
+        // Feature `entity.plays`; the kinds are the entities, in order.
+        plays: model
+            .entities
+            .values()
+            .enumerate()
+            .filter_map(|(kind, e)| {
+                let p = e.core.plays.as_ref()?;
+                Some(gp_sim::plays::Plays {
+                    kind,
+                    word: usize::from(p.word),
+                    names: p.names.clone(),
+                })
+            })
+            .collect(),
     })
 }
 

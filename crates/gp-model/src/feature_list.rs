@@ -1372,6 +1372,12 @@ pub const FEATURES: &[Feature] = &[
         &["entities.**.sprite.clips.frames.every"],
     ),
     core(
+        "entity.plays",
+        "",
+        "Pose sequences an entity's ext hook starts by name, kept as the frame each started on in a word of the body; a clip with `play` draws one, round and round or `once`, and a theme may draw it its own way and for its own time",
+        &["entities.*.plays", "entities.**.sprite.clips.play"],
+    ),
+    core(
         "clip.frame_slot",
         "",
         "A clip frame read from a rows slot of its own",

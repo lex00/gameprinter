@@ -21,6 +21,7 @@ pub mod looks;
 pub mod pad;
 pub mod palette;
 pub mod place;
+pub mod plays;
 pub mod raster;
 pub mod scene;
 pub mod settings;
@@ -213,9 +214,36 @@ pub struct Clip {
     /// Frames each picture shows for, by picture, in place of `timing`;
     /// empty when every picture takes the clip's time.
     pub lengths: Vec<u32>,
+    /// Shown while the body plays this sequence (feature `entity.plays`),
+    /// counted from the frame it started on.
+    pub play: Option<plays::Play>,
 }
 
 impl Clip {
+    /// Whether it is a clip for body `b` now, by its condition; one of a
+    /// sequence a hook starts is asked by [`Clip::playing`].
+    fn holds(&self, b: &gp_sim::world::Body, counters: &[i64], slot: Option<usize>) -> bool {
+        self.play.is_none() && self.when.holds(b, counters, slot)
+    }
+
+    /// The picture of a clip that shows a sequence, on `frame`: None when
+    /// the body plays another or none, when a `once` clip is over, and
+    /// when its condition doesn't hold.
+    fn playing(&self, w: &World, b: &gp_sim::world::Body, slot: Option<usize>) -> Option<usize> {
+        let since = self.play?.since(b, w.frame)?;
+        let over = self.play?.once && since >= self.length();
+        (!over && self.when.holds(b, &w.counters, slot)).then(|| self.at_clock(since))
+    }
+
+    /// The frames all its pictures show for, once through.
+    fn length(&self) -> u64 {
+        if self.lengths.is_empty() {
+            let every = self.timing.first().map_or(1, |t| u64::from(t.1.max(1)));
+            return every * self.frames.len() as u64;
+        }
+        self.lengths.iter().map(|&l| u64::from(l.max(1))).sum()
+    }
+
     /// The time picture `k` shows for: its own length, else the clip's.
     fn every_at(&self, k: usize, b: &gp_sim::world::Body, before: i64) -> u32 {
         match self.lengths.get(k) {
@@ -631,6 +659,9 @@ pub struct Present {
     /// Bodies not drawn while a rule state and counters hold (core
     /// `present.hidden`).
     pub hidden: Vec<HiddenLook>,
+    /// The pose sequences hooks start by name (feature `entity.plays`), for
+    /// a look that draws them its own way.
+    pub plays: Vec<plays::Named>,
 }
 
 /// Bodies not drawn while one of its rule states holds and its counters
@@ -793,6 +824,9 @@ pub struct Scene {
     /// counters and texts), not cells of the level the game changed: a view
     /// that places draws the first and not the second.
     pub words: bool,
+    /// By body: the sequence it plays, whether or not a clip shows it now;
+    /// a body past the end plays none. Empty in a game with none.
+    pub plays: Vec<Option<plays::Playing>>,
 }
 
 impl Scene {
@@ -872,6 +906,9 @@ struct BodyAnim {
     last: Option<Shown>,
     /// For a look with `replaced`: the picture of the body it replaced.
     like: Option<Shown>,
+    /// A clip of a sequence its hook started showed (feature
+    /// `entity.plays`); `clip` is the one under it.
+    playing: bool,
 }
 
 /// A picture as a body showed it: the frame with its flips, the axis a
@@ -1030,11 +1067,16 @@ impl Animator {
             if !frozen {
                 a.body_timer = a.body_timer.saturating_sub(1);
             }
+            // The clip under any sequence it plays, which a sequence's end
+            // starts over, so a state put back in the middle of one goes on
+            // as the run it was taken from.
             let clip = look
                 .clips
                 .iter()
-                .position(|c| c.when.holds(b, &w.counters, slot));
-            if (a.kind, a.state, a.clip) != (b.kind, b.state, clip) {
+                .position(|c| c.holds(b, &w.counters, slot));
+            let playing = look.clips.iter().any(|c| c.playing(w, b, slot).is_some());
+            let ended = std::mem::replace(&mut a.playing, playing) && !playing;
+            if ended || (a.kind, a.state, a.clip) != (b.kind, b.state, clip) {
                 let shown = a.shown;
                 // A held clip, and a body-clock clip (whose place is the
                 // body's), go on from the picture shown when it is theirs.
@@ -1058,6 +1100,7 @@ impl Animator {
                     speed: Some(now),
                     last: None,
                     like: a.like,
+                    playing,
                 };
                 Self::body_step(look, a, b, frozen, before);
                 a.shown = Self::shown(look, a);
@@ -1082,7 +1125,7 @@ impl Animator {
             a.shown = Self::shown(look, a);
         }
         for i in 0..self.bodies.len() {
-            let last = self.placed(p, spec, w, i);
+            let last = self.placed(p, spec, w, i, true);
             self.bodies[i].last = last;
         }
         let gone = gp_sim::systems::removed_to_drop(spec, w);
@@ -1495,6 +1538,12 @@ impl Animator {
 
     /// The frame body `i` shows, if it's drawn.
     pub fn frame(&self, p: &Present, w: &World, i: usize) -> Option<Frame> {
+        self.frame_of(p, w, i, true)
+    }
+
+    /// [`Self::frame`], or without `play` what the body would show if it
+    /// played no sequence.
+    fn frame_of(&self, p: &Present, w: &World, i: usize, play: bool) -> Option<Frame> {
         let b = w.bodies.get(i)?;
         if !b.active() {
             return None;
@@ -1515,10 +1564,16 @@ impl Animator {
             None => look
                 .clips
                 .iter()
-                .position(|c| c.when.holds(b, &w.counters, slot)),
+                .position(|c| c.holds(b, &w.counters, slot)),
         };
-        let mut f = match clip.map(|c| &look.clips[c]) {
-            Some(c) if !c.frames.is_empty() => {
+        // The clip of a sequence its hook started comes before the others.
+        let played = look
+            .clips
+            .iter()
+            .find_map(|c| c.frames.get(c.playing(w, b, slot).filter(|_| play)?));
+        let mut f = match (played, clip.map(|c| &look.clips[c])) {
+            (Some(f), _) => *f,
+            (None, Some(c)) if !c.frames.is_empty() => {
                 let n = c.frames.len();
                 let i = if c.game_clock {
                     let clock = if c.while_frozen { w.frame } else { self.clock };
@@ -1549,9 +1604,9 @@ impl Animator {
     /// The frame body `i` shows, with the axis it mirrors about and the
     /// height it stands on: its own, or for a body drawing the one it
     /// replaced, that body's.
-    fn placed(&self, p: &Present, spec: &Spec, w: &World, i: usize) -> Option<Shown> {
+    fn placed(&self, p: &Present, spec: &Spec, w: &World, i: usize, play: bool) -> Option<Shown> {
         let b = w.bodies.get(i)?;
-        let frame = self.frame(p, w, i)?;
+        let frame = self.frame_of(p, w, i, play)?;
         let like = p
             .look(b)
             .and_then(|l| l.replaced)
@@ -1564,6 +1619,51 @@ impl Animator {
                 in_place: p.look(b).is_some_and(|l| l.in_place),
                 height: spec.kind(b).size[1].floor(),
             },
+        })
+    }
+
+    /// Body `i`'s picture placed in the level, in palette set `set`; without
+    /// `play`, the one it would show if it played no sequence.
+    fn drawn(
+        &self,
+        p: &Present,
+        spec: &Spec,
+        w: &World,
+        i: usize,
+        set: usize,
+        play: bool,
+    ) -> Option<Draw> {
+        let b = w.bodies.get(i)?;
+        let sh = self.placed(p, spec, w, i, play)?;
+        let f = sh.frame;
+        let pics = p.frames.get(f.id as usize)?;
+        let pic = *pics.get(set).or_else(|| pics.first())?;
+        let size = p.pictures.get(pic as usize)?.size;
+        if let Some(Some([ox, oy])) = p.origins.get(f.id as usize) {
+            // Laid out from the position: a mirrored picture turns
+            // about the look's axis, or where it stands.
+            let mirror = sh.mirror;
+            let ox = i64::from(*ox);
+            let x = if f.flip_x && !sh.in_place {
+                mirror - ox - i64::from(size[0])
+            } else {
+                ox
+            };
+            return Some(Draw {
+                pic,
+                x: b.x.floor() + x,
+                y: b.y.floor() + i64::from(*oy),
+                flip_x: f.flip_x,
+                flip_y: f.flip_y,
+            });
+        }
+        Some(Draw {
+            pic,
+            x: b.x.floor(),
+            // A sprite stands on the body's bottom edge.
+            y: b.y.floor() + sh.height - i64::from(size[1]),
+            flip_x: f.flip_x,
+            flip_y: f.flip_y,
         })
     }
 
@@ -1644,39 +1744,20 @@ impl Animator {
         // Drawn bodies of each kind so far, for the sprite table's order.
         let mut of_kind = vec![0u32; spec.kinds.len()];
         for (i, b) in w.bodies.iter().enumerate() {
-            let draw = self.placed(p, spec, w, i).and_then(|sh| {
-                let f = sh.frame;
-                let pics = p.frames.get(f.id as usize)?;
-                let pic = *pics.get(set).or_else(|| pics.first())?;
-                let size = p.pictures.get(pic as usize)?.size;
-                if let Some(Some([ox, oy])) = p.origins.get(f.id as usize) {
-                    // Laid out from the position: a mirrored picture turns
-                    // about the look's axis, or where it stands.
-                    let mirror = sh.mirror;
-                    let ox = i64::from(*ox);
-                    let x = if f.flip_x && !sh.in_place {
-                        mirror - ox - i64::from(size[0])
-                    } else {
-                        ox
-                    };
-                    return Some(Draw {
-                        pic,
-                        x: b.x.floor() + x,
-                        y: b.y.floor() + i64::from(*oy),
-                        flip_x: f.flip_x,
-                        flip_y: f.flip_y,
-                    });
-                }
-                let h = sh.height;
-                Some(Draw {
-                    pic,
-                    x: b.x.floor(),
-                    // A sprite stands on the body's bottom edge.
-                    y: b.y.floor() + h - i64::from(size[1]),
-                    flip_x: f.flip_x,
-                    flip_y: f.flip_y,
-                })
-            });
+            let draw = self.drawn(p, spec, w, i, set, true);
+            if !p.plays.is_empty() {
+                s.plays.push(plays::of(p, spec, b, w.frame).map(|x| {
+                    let rest = self.drawn(p, spec, w, i, set, false).zip(draw);
+                    plays::Playing {
+                        rest: rest.map(|(r, d)| Draw {
+                            x: r.x - d.x,
+                            y: r.y - d.y,
+                            ..r
+                        }),
+                        ..x
+                    }
+                }));
+            }
             s.behind.push(
                 draw.is_some()
                     && p.look(b).is_some_and(|l| {

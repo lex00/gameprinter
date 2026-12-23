@@ -7,7 +7,7 @@ A theme's art.txt is built from its records, and the built file is committed, so
 | Lines | Record |
 |---|---|
 | A figure's `#+ sprite`, `#+ sprite_anchor`, `#+ sprite_input`, `#+ sprite_depth`, `#+ sprite_frame` and `#+ sprite_slot` lines | Made from the figure on its [actor](actor.md), with the depths its behaviours add (`actor::figure_lines_with`) |
-| A behaviour's `timed` or `#+ also` lines | Made from the [behaviour](behaviour.md) (`behaviour::lines`), found in art.txt by their text |
+| A behaviour's `timed`, `#+ also` or `#+ play` lines | Made from the [behaviour](behaviour.md) (`behaviour::lines`), found in art.txt by their text |
 | A screen's `#+ room` line and every `#+ room_*`, `stage_piece` and `#+ on` line after it; `stage` and `stage_piece` lines before any room; the letters' and digits' `pic letter-*` and `pic counter-*` lines and the `#+ text_*` and `#+ counter_*` lines | Held by a [room](room.md): the screen's, `stage`, `text` (the letters and digits) |
 | A sprite's `pic`, `timed`, `also`, `#+ with`, `#+ recolor`, `#+ also`, `#+ on`, `#+ when` and `#+ mask_sprite` lines | Held by the actor that draws the sprite: by name, by the name less its bank, by the board's sprite code and bank (`1f@0`, the same picture under another entity), else by the actor whose lines draw the same sprite or picture file |
 | The file's head (`gp-art 1`, `scale`, `#+ draw_scale`), the `limit` line, and each `#+ scene` with its `#+ scene_when` lines | Made from the theme's settings: `[build.head]`, `[build.limit]` and `[[build.scene]]` (below) |

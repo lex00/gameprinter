@@ -1462,6 +1462,59 @@ fn refs_in_a_pinned_download_are_read_from_its_root() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Feature `entity.plays` (GitHub issue 336): the sequences are the hook's,
+/// a clip shows one by its name and counts from its start alone.
+#[test]
+fn a_clip_shows_a_sequence_the_hook_starts() {
+    let entity = "[entities.blob]";
+    let with = |plays: &str, clip: &str| {
+        let sprite =
+            "[entities.blob.sprite]\nslot = \"tiles\"\ntiles = [1]\nwidth = 1\npalette = 0";
+        let clip = format!("frames = [{{ tiles = [2] }}, {{ tiles = [3] }}]\n{clip}");
+        let text = edit(entity, &format!("{entity}\n{plays}"));
+        format!("{text}\n{sprite}\n\n[[entities.blob.sprite.clips]]\n{clip}\n")
+    };
+    let about = |text: &str| -> Vec<String> {
+        problems(text)
+            .into_iter()
+            .map(|p| p.to_string())
+            .filter(|p| p.contains("play") || p.contains("once"))
+            .collect()
+    };
+    let hook = "ext = \"hook\"\nplays = { word = 3, names = [\"cheer\"] }";
+    let good = with(hook, "every = 4\nplay = \"cheer\"\nonce = true");
+    assert_eq!(about(&good), Vec::<String>::new());
+    let m = Model::parse(&good).unwrap();
+    assert!(m.features_used().contains("entity.plays"));
+    assert_eq!(Model::parse(&m.to_toml()).unwrap(), m);
+    for (plays, clip, says) in [
+        (hook, "every = 4\nplay = \"shrug\"", "has no `shrug`"),
+        (
+            hook,
+            "every = 4\nonce = true",
+            "`once` is for a clip with `play`",
+        ),
+        (
+            hook,
+            "every = 4\nplay = \"cheer\"\nclock = \"game\"",
+            "counts every frame",
+        ),
+        (
+            "plays = { word = 3, names = [\"cheer\"] }",
+            "every = 4\nplay = \"cheer\"",
+            "only an entity with an `ext` hook has plays",
+        ),
+        (
+            "ext = \"hook\"\nplays = { word = 4, names = [\"cheer\", \"cheer\"] }",
+            "every = 4\nplay = \"cheer\"",
+            "is there twice",
+        ),
+    ] {
+        let text = with(plays, clip);
+        assert!(has(&problems(&text), says), "{says}: {:?}", problems(&text));
+    }
+}
+
 /// An entity's `ext_params` are facts of the entity: they need its `ext`,
 /// evidence covers them as any other part, and a state's `set` changes them.
 #[test]

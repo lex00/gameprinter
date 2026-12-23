@@ -163,7 +163,7 @@ fn classify_in(model: Option<&Model>, path: &Concrete, sim: &BTreeSet<String>) -
                 "tile_collision" => mk(Mechanic, m("core.tile_collision"), None),
                 "hitbox" => mk(Parameter, m("platformer.contact"), None),
                 "ext" => mk(Mechanic, ext, None),
-                "ext_params" => mk(Parameter, ext, None),
+                "ext_params" | "plays" => mk(Parameter, ext, None),
                 "ext_tables" | "ext_rows" => mk(Parameter, ext, Some("ext table")),
                 "despawn_behind" | "despawn_ahead" => mk(Parameter, m("core.spawn_by_view"), None),
                 "no_slot" | "extra_slots" => mk(Mechanic, m("core.spawn_by_view"), None),

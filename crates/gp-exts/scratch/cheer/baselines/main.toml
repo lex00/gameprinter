@@ -1,0 +1,25 @@
+# A cheer from standing, one started again before it is over, a wave let go,
+# and a cheer on the way through a jump.
+format = "0.1.0"
+model = "cheer"
+level = "main"
+description = "The player cheers three times and waves once, walking and jumping between"
+recorded = "hand"
+frames = 200
+holds = ["up@20-22", "up@30-31", "right@60-80", "down@90-111", "right@120-150", "a@125-130", "up@128-129"]
+digest = "44b352b5ec050fcb11895b7a0950163ec36024107c31d8c8907cf8c21f2b62ce"
+
+[[expect]]
+frame = 200
+path = "level"
+equals = "main"
+
+[[expect]]
+frame = 200
+path = "rules.game.state"
+equals = "playing"
+
+[[expect]]
+frame = 200
+path = "counters.cheers"
+equals = "3"

@@ -2283,6 +2283,22 @@ fn names_check(rules: &ArtRules, text: &str, art_rel: &str, b: &Built, r: &mut R
             .or_default()
             .push(n);
     }
+    // The pose sequences its `#+ play` lines name (GitHub issue 336).
+    for n in rules.plays_passed_over(b.present()) {
+        let line = text.lines().position(|l| {
+            let w: Vec<&str> = l.split_whitespace().take(4).collect();
+            w.join(" ") == format!("{} play {n}", gp_present::art::ADDED)
+        });
+        r.add(
+            Group::Kit,
+            Level::Problem,
+            Some(art_rel),
+            line.map(|i| i + 1),
+            format!(
+                "names a sequence this game doesn't have (`{n}`), and the page passes over it. Use an entity of model.toml and a name of its `plays`"
+            ),
+        );
+    }
     let known: Vec<String> = have.iter().map(|s| (*s).to_owned()).collect();
     for (line, names) in &unknown {
         // Each name with the game's nearest, the likely typo's fix.
@@ -3678,6 +3694,7 @@ fn fit(
                 art: String::new(),
                 size: [i64::from(own_img.width), i64::from(own_img.height)],
                 offset: [0, 0],
+                transform: None,
             };
             let own_place = Place {
                 img: &own_img,

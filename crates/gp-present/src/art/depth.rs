@@ -862,6 +862,8 @@ impl Depth {
             if let (Of::Body(i), Src::Art(_)) = (d.of, d.src)
                 && let Some(b) = pic_of(i)
                 && let Some(Some(t)) = self.transforms.get(b.pic as usize)
+                // One of its own (a behaviour's frame) stays.
+                && d.transform.is_none()
             {
                 d.transform = Some(*t);
             }

@@ -315,9 +315,13 @@ pub struct Spec {
     pub work: crate::work::Work,
     /// The analog axes and the pointer the game reads (features
     /// `input.axes`, `input.pointer`), none for a game of buttons alone.
-    /// Kept last: [`crate::save::spec_digest`] leaves it out when it is
-    /// none, so such a game's digest is what it was before analog input.
+    /// Kept last but one: [`crate::save::spec_digest`] leaves it out when it
+    /// is none, so such a game's digest is what it was before analog input.
     pub analog: Option<crate::input::Declared>,
+    /// Feature `entity.plays`: the pose sequences a hook starts by name
+    /// ([`crate::plays`]), by the kinds that have any. Kept last, and left
+    /// out of the digest when there are none, as `analog` is.
+    pub plays: Vec<crate::plays::Plays>,
 }
 
 /// Core `input.from_counter`: while every test holds, the controller bits

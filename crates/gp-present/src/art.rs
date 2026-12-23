@@ -156,6 +156,13 @@
 //!   the game draws, the bodies they claim drawn by them alone
 //!   ([`sprite`]).
 //!
+//! - `#+ play ENTITY NAME FROM TO ART W H DX DY [over]
+//!   [transform=a,b,c,d,e,f]`: a picture of a pose sequence the game's hook
+//!   starts by name, for the frames FROM up to TO of it ([`plays`]).
+//! - `#+ timed ...`, and `transform=a,b,c,d,e,f` on it and on `#+ also`:
+//!   the `timed` rule on a line an older reader passes over, and a
+//!   transform on its picture, about its foot ([`plays`]).
+//!
 //! A [`Painter`] steps once after each game frame, keeping what the rules
 //! need from frame to frame. [`Painter::frame`] turns a framed scene into
 //! an [`ArtFrame`]: every picture to paint, in order, placed in the window.
@@ -168,6 +175,7 @@ use crate::{Draw, Present, Scene};
 pub mod depth;
 pub mod faults;
 pub mod ground;
+pub mod plays;
 pub mod room;
 pub mod sprite;
 pub mod stage;
@@ -191,6 +199,10 @@ pub struct Sized {
     pub art: String,
     pub size: [i64; 2],
     pub offset: [i64; 2],
+    /// A transform about the picture's foot, the middle of its bottom edge
+    /// (`transform=`; [`plays`]), its numbers as [`crate::place::IDENTITY`]
+    /// has them.
+    pub transform: Option<[i64; 6]>,
 }
 
 /// One picture a large-art look draws in place of one of the build's.
@@ -370,6 +382,8 @@ pub struct ArtRules {
     /// The rules of a theme on the new format: its view, places, pieces,
     /// per-line layers and transforms ([`depth`]; GitHub issue 297).
     pub depth: depth::DepthRules,
+    /// `#+ play ENTITY NAME ...`: pictures of a sequence a hook starts.
+    pub plays: Vec<plays::PlayRule>,
 }
 
 impl Default for ArtRules {
@@ -409,6 +423,7 @@ impl Default for ArtRules {
             sprites: Vec::new(),
             skipped: Vec::new(),
             depth: depth::DepthRules::default(),
+            plays: Vec::new(),
         }
     }
 }
@@ -864,6 +879,13 @@ impl ArtRules {
                 one.rule(w)?;
                 self.also.push(one.also.pop().ok_or(())?);
             }
+            // Likewise: with a `transform`, or without.
+            ["timed", ..] => {
+                let mut one = ArtRules::default();
+                one.rule(w)?;
+                self.timed.push(one.timed.pop().ok_or(())?);
+            }
+            ["play", rest @ ..] => self.play_line(rest)?,
             ["on", rest @ ..] => {
                 let k = rest
                     .iter()
@@ -1092,6 +1114,7 @@ impl ArtRules {
                 art: a.to_owned(),
                 size,
                 offset: [int(dx)?, int(dy)?],
+                transform: None,
             })
         };
         match w {
@@ -1119,6 +1142,7 @@ impl ArtRules {
                         Some(("from", v)) => o.from = count(v)?,
                         Some(("to", v)) => o.to = count(v)?,
                         Some(("every", v)) => o.every = count(v)?,
+                        Some(("transform", v)) => o.art.transform = Some(plays::six(v)?),
                         _ => return Err(()),
                     }
                 }
@@ -1140,6 +1164,7 @@ impl ArtRules {
                         Some(("every", v)) => t.every = count(v)?,
                         Some(("after", v)) => t.after = Some(v.to_owned()),
                         Some(("wait", v)) => t.wait = count(v)?,
+                        Some(("transform", v)) => t.art.transform = Some(plays::six(v)?),
                         None if *x == "hide" => t.hide = true,
                         _ => return Err(()),
                     }
@@ -1351,6 +1376,8 @@ impl ArtRules {
         // Last again, so a look from before the new format numbers its
         // files as it did.
         self.depth.files().for_each(&mut add);
+        // Last again: the pictures of the sequences a hook starts.
+        self.plays.iter().for_each(|r| add(&r.art.art));
         out
     }
 
@@ -1384,6 +1411,7 @@ struct Placed {
     file: u32,
     size: [i64; 2],
     offset: [i64; 2],
+    transform: Option<[i64; 6]>,
 }
 
 /// An `also` picture and the frames of its body's picture it is drawn on.
@@ -1512,6 +1540,8 @@ pub struct Art {
     under: Vec<UnderAt>,
     /// The sprites (`#+ sprite`), resolved.
     sprites: sprite::SpritesAt,
+    /// The `#+ play` lines, in the order given.
+    plays: Vec<plays::PlayAt>,
 }
 
 /// A `#+ under` rule resolved: the build's pictures that are its entity's
@@ -1557,6 +1587,7 @@ impl Art {
             file: file(&s.art),
             size: s.size,
             offset: s.offset,
+            transform: s.transform,
         };
         let set = |list: &[String]| -> Result<Vec<bool>, String> {
             let mut v = vec![false; n];
@@ -1774,6 +1805,7 @@ impl Art {
             .collect();
         let sprites = sprite::SpritesAt::new(&rules.sprites, p, &file);
         let depth = depth::Depth::new(&rules.depth, p, &pic, &file);
+        let plays = plays::resolve(&rules, p, &placed);
         Ok(Art {
             sprites,
             room_seed: 0,
@@ -1805,6 +1837,7 @@ impl Art {
             scenes: Vec::new(),
             under,
             depth,
+            plays,
             rules,
         })
     }
@@ -2627,6 +2660,7 @@ impl Painter {
 
     /// Steps after a game frame, with that frame's scene.
     pub fn step(&mut self, art: &Art, s: &Scene) {
+        let s = &*art.rested(s);
         self.clock += 1;
         let now = self.clock;
         let n = s.bodies.len();
@@ -2818,7 +2852,7 @@ impl Painter {
         counters: Holds,
         fields: depth::Fields,
     ) -> ArtFrame {
-        let s: &Scene = &f.scene;
+        let s: &Scene = &art.rested(&f.scene);
         let win = f.window;
         let (ox, oy) = (-win.x, -win.y);
         let (hx, hy) = (win.hud[0] - win.x, win.hud[1] - win.y);
@@ -2919,6 +2953,9 @@ impl Painter {
             {
                 flip_x = fc.right;
             }
+            // The look's own pictures of a sequence the body plays.
+            let (own_way, over) = art.played(s, i);
+            src = own_way.or(src);
             let mut a = placed(src, d.pic, d.x + ox, d.y + oy);
             for (level, off, builds) in &art.elsewhere {
                 if s.level != *level && Art::is(builds, d.pic) {
@@ -2927,6 +2964,7 @@ impl Painter {
                 }
             }
             a.flip_x = flip_x;
+            a.transform = src.and_then(|x| x.turned(flip_x));
             a.flip_y = d.flip_y;
             a.alpha = f.alpha.get(i).copied().unwrap_or(255);
             if a.src == Src::Own(d.pic) {
@@ -3000,6 +3038,13 @@ impl Painter {
                     e.x = (ax + bw - p.offset[0] - p.size[0]) * u;
                 }
                 e.flip_x = flip_x;
+                e.transform = p.turned(flip_x);
+                e.flip_y = d.flip_y;
+                e.alpha = alpha;
+                out.draws.push(e);
+            }
+            for r in &over {
+                let mut e = plays::over(r, ax, ay, own(d.pic)[0], flip_x);
                 e.flip_y = d.flip_y;
                 e.alpha = alpha;
                 out.draws.push(e);
@@ -3227,7 +3272,7 @@ impl Painter {
         art.depth.puts(
             &art.rules.depth,
             &depth::Seen {
-                scene: &f.scene,
+                scene: &art.rested(&f.scene),
                 size: &size,
                 room: [-f.window.x, -f.window.y],
                 counters,
@@ -3255,9 +3300,10 @@ impl Painter {
             return;
         }
         let room = [-f.window.x, -f.window.y];
+        let s = art.rested(&f.scene);
         let puts = self.puts(art, p, f, counters, fields);
-        for (i, b) in f.scene.bodies.iter().enumerate() {
-            let mut own = art.under_draws(&[*b], f.scene.level, frame, room);
+        for (i, b) in s.bodies.iter().enumerate() {
+            let mut own = art.under_draws(&[*b], s.level, frame, room);
             let Some(at) = draws.iter().position(|d| d.by == Some(i)) else {
                 continue;
             };

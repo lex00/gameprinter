@@ -50,6 +50,7 @@ pub mod layout;
 pub mod mechanic;
 pub mod motion;
 pub mod objects;
+pub mod plays;
 pub mod reads;
 pub mod rng;
 pub mod save;

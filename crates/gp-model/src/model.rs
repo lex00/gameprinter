@@ -783,6 +783,11 @@ pub struct EntityCore {
     /// can change them. Only an entity with `ext` has them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ext_params: BTreeMap<String, Fixed>,
+    /// Feature `entity.plays`: the pose sequences the `ext` hook starts on
+    /// this entity by name (`ExtCx::play`), and the word of the body that
+    /// keeps the one started. Only an entity with `ext` has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plays: Option<Plays>,
     /// The tables the `ext` hook reads, by name: each a column of one of
     /// the model's `table` asset slots, as `<slot>.<column>`, so indexed
     /// data the hook needs is lifted from the original like any asset.
@@ -953,6 +958,7 @@ pub const ENTITY_CORE_FIELDS: &[&str] = &[
     "machine",
     "ext",
     "ext_params",
+    "plays",
     "ext_tables",
     "ext_rows",
     "no_slot",
@@ -2201,6 +2207,30 @@ pub struct Clip {
     /// walk's frames. Since core 0.4.2.
     #[serde(default, skip_serializing_if = "is_false")]
     pub hold: bool,
+    /// Shown while this pose sequence plays: one of the entity's `plays`,
+    /// which its `ext` hook starts by name. Its picture is worked out from
+    /// the frame the sequence started on, which is in the body, so a loaded
+    /// game shows the same one; it counts every frame, frozen or not.
+    /// Feature `entity.plays`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play: Option<String>,
+    /// With `play`: its pictures are shown once and then the clip is over,
+    /// so the next clip that holds is drawn. Without it they go round until
+    /// the hook stops the sequence or starts another.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub once: bool,
+}
+
+/// The pose sequences a hook starts on an entity by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Plays {
+    /// The word of the body (0 to 3) that holds the sequence started and
+    /// the frame it started on. The hook keeps nothing else in it.
+    pub word: u8,
+    /// Their names. A clip draws one with `play`, and a theme may draw one
+    /// its own way, or one no clip draws.
+    pub names: Vec<String>,
 }
 
 /// Conditions on an entity's state for a clip. Each one given must hold.

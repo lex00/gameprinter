@@ -94,6 +94,7 @@ A hook runs once a frame for each active instance of an entity that names it (as
 | `event(name)`, `kind(name)`, `held(action)`, `pressed(action)`, `solid_at(x, y)`, `tile_at(x, y)` | Lookups by the model's names, the input, and the level's tiles as they stand (a tile's kind, changes included) |
 | `block()`, `block_mut()`, `resize_block(len)`, `set_block(bytes)` | The game's own block of state: bytes gp carries and does not read, for a list or a world of the game's own ([modules](modules.md#a-games-own-block)). The hook gives its version (`Ext::block_version`) |
 | `param(name)`, `table(name)`, `counter(name)`, `set_counter(name, value)` | The model's `ext_params` and tables, and its counters |
+| `play(name)`, `stop_play()`, `played()` | Starts one of the entity's `plays` on this instance, a pose sequence by name ([the model format](model.md)); stops it; and says which was last started and how many frames ago. For another body, `gp_sim::plays::start` on a copy of it given to `set_body` |
 | `draw(site)` | A random byte at a named draw site, which a draws script can replace with the original's ([draws](formats/draws.md)) |
 | `fire(event, entity)`, `fire_own(name)`, `spawn(kind, x, y, facing_left)`, `remove(id)`, `set_tile(x, y, tile)` | Requests, applied in order when the hook returns. `fire_own` fires one of the model's own events for this instance only; `set_tile` changes a cell until the level is placed again |
 

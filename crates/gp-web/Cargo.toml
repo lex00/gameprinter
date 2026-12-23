@@ -33,6 +33,11 @@ gp-theme = { version = "0.1.0", path = "../gp-theme" }
 gp-web-lift = { version = "0.1.0", path = "../gp-web-lift" }
 toml = "1.1.8"
 
+[dev-dependencies]
+# A scratch game's pictures, lifted from its authored assets (tests/plays.rs).
+gp-assets = { version = "0.1.0", path = "../gp-assets" }
+tempfile = "3.27.0"
+
 [[bin]]
 name = "gp-web-prep"
 path = "src/bin/prep.rs"

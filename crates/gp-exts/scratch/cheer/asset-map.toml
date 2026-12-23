@@ -1,0 +1,44 @@
+# Asset map for Cheer, an original template (docs/originals.md). Written by
+# gp template build from the template's authored.toml; don't edit it by hand.
+# The offsets are into the data image the build makes, which holds the
+# authored assets one after another and no code.
+schema = 1
+source = "cheer"
+title = "Cheer"
+sha256 = "fa2abbbb75a522e157451ddf085f60afe95c26a17cce159ed0c4cfdb7dd2f940"
+
+[[asset]]
+name = "tiles"
+format = "chr-2bpp"
+region = "chr"
+offset = 0x0000
+tiles = 32
+tiles_per_row = 16
+
+[[asset]]
+name = "palettes"
+format = "palette"
+region = "prg"
+offset = 0x0000
+count = 8
+
+[[asset]]
+name = "metatiles"
+format = "metatiles"
+region = "prg"
+offset = 0x0020
+count = 4
+names = ["air", "ground", "goal", "earth"]
+property = [
+  { name = "solid", region = "prg", offset = 0x0030 },
+]
+
+[[asset]]
+name = "level"
+format = "level-grid"
+region = "prg"
+offset = 0x0034
+width = 16
+height = 15
+legend = ".#G="
+metatiles = "metatiles"

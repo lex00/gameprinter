@@ -213,6 +213,8 @@ It builds the game's assets, checks its model, and replays `baselines/main.toml`
 
 `crates/gp-exts/scratch/aim`, beside it, is played with a stick and a pointer and has no button: a ball that rolls as the left stick says and goes to the spot pressed. `crates/gp-exts/scratch/trail` keeps a growing list in the game's own block, the places the player has been, and walks a shadow along it; `crates/gp-web/tests/block.rs` saves, loads and rewinds it. `just scratch` holds both the same way.
 
+`crates/gp-exts/scratch/cheer` is held for a pose sequence: the player's hook starts `cheer`, three pictures shown once, when a button is pressed, and `wave`, shown round until its button is let go. `crates/gp-web/tests/plays.rs` plays it in the page's module and natively, loads it in the middle, and draws it in two looks with lengths of their own.
+
 ### Its pictures
 
 The theme road takes a game from `--empty` with no paid call as far as a dry run goes: `gp theme kit` lists a slot for each kind of body, `gp theme look new` starts the theme with each slot to draw, `gp theme sheet` writes the grids and prompts with the calls' cost, and `gp theme look check` names what is still to draw. What the road assumes of such a game:

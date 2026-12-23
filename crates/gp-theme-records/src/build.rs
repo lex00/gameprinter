@@ -1671,6 +1671,7 @@ fit model nothing-known
                 at: [0, 0],
                 from: Some(0),
                 to: Some(8),
+                transform: None,
             }],
             figure: "hero-whole".into(),
             on: vec!["waving".into()],

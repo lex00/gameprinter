@@ -789,6 +789,8 @@ pub fn build(
                     },
                     while_frozen: false,
                     hold: g.hold,
+                    play: None,
+                    once: false,
                 });
             }
             // Clips that only repeat the base with no condition say nothing.
@@ -879,6 +881,8 @@ pub fn build(
                             clock: Clock::Own,
                             while_frozen: false,
                             hold: false,
+                            play: None,
+                            once: false,
                         }]
                     } else {
                         Vec::new()

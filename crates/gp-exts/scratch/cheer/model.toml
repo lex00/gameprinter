@@ -1,0 +1,220 @@
+[model]
+schema = "0.4.0"
+name = "cheer"
+title = "Cheer"
+description = "The scratch game gp's tests hold a pose sequence to: a player who walks and jumps, and whose hook in ext/ starts a cheer, shown once, or a wave, shown until it is let go"
+source = "cheer"
+view = "side"
+frame_rate = "60"
+systems = ["rules", "entity_states", "counters", "spawn", "platformer.player", "platformer.enemies", "platformer.contact", "exits", "camera"]
+start_level = "main"
+
+[model.extensions]
+platformer = "0.4.0"
+
+[input]
+device = "nes-pad"
+
+[input.actions]
+cheer = "up"
+jump = "a"
+left = "left"
+right = "right"
+run = "b"
+wave = "down"
+
+[assets.level]
+kind = "level-grid"
+role = "layout"
+description = "The stage: one character a cell, from the metatiles' legend"
+
+[assets.level.from]
+source = "cheer"
+asset = "level"
+
+[assets.metatiles]
+kind = "metatiles"
+role = "tileset"
+description = "Air, ground with grass on top, the goal's flag, and earth"
+item_roles = ["background", "terrain", "goal", "terrain"]
+
+[assets.metatiles.from]
+source = "cheer"
+asset = "metatiles"
+
+[assets.palettes]
+kind = "palettes"
+role = "palettes"
+item_roles = ["terrain", "terrain", "goal", "background", "player", "enemy", "hazard", "collectible"]
+
+[assets.palettes.from]
+source = "cheer"
+asset = "palettes"
+
+[assets.tiles]
+kind = "tiles"
+role = "graphics"
+description = "Plain shapes drawn in tiles.pix"
+
+[assets.tiles.from]
+source = "cheer"
+asset = "tiles"
+
+[entities.player]
+description = "The player: a plain square that walks, runs and jumps, cheers once when the cheer button is pressed and waves while the wave button is held"
+ext = "cheer_starts"
+role = "player"
+size = [16, 16]
+tile_collision = true
+
+[entities.player.hitbox]
+h = 16
+w = 12
+x = 2
+y = 0
+
+[entities.player.jump]
+action = "jump"
+gravity = "0.25"
+max_fall = 4
+speed = -5
+
+[entities.player.plays]
+names = ["cheer", "wave"]
+word = 3
+
+[entities.player.run]
+air_control = true
+run_action = "run"
+run_speed = 2
+walk_speed = 1
+
+[entities.player.sprite]
+flip_when_facing_left = true
+palette = 4
+slot = "tiles"
+tiles = [2, 3, 18, 19]
+width = 2
+
+[[entities.player.sprite.clips]]
+every = 8
+once = true
+play = "cheer"
+
+[[entities.player.sprite.clips.frames]]
+tiles = [4, 5, 20, 21]
+
+[[entities.player.sprite.clips.frames]]
+tiles = [1, 1, 1, 1]
+
+[[entities.player.sprite.clips.frames]]
+tiles = [6, 6, 6, 6]
+
+[[entities.player.sprite.clips]]
+every = 5
+play = "wave"
+
+[[entities.player.sprite.clips.frames]]
+tiles = [1, 1, 1, 1]
+
+[[entities.player.sprite.clips.frames]]
+tiles = [2, 3, 18, 19]
+
+[levels.main]
+description = "One screen of open floor, the start at the left and the goal at the right"
+grid = "level"
+kill_below = 208
+size = [16, 15]
+solid_property = "solid"
+tile_size = 16
+tileset = "metatiles"
+
+[levels.main.goal]
+x = 208
+
+[[levels.main.spawn]]
+entity = "player"
+x = 24
+y = 176
+
+[cameras.main]
+follow = "player"
+axis = "x"
+size = [256, 240]
+lead = [112, 0]
+clamp_to_level = true
+
+[rules.game]
+initial = "playing"
+
+[rules.game.states.dying]
+description = "The stage waits a moment, then starts again"
+freeze = true
+
+[[rules.game.states.dying.transition]]
+to = "playing"
+after = 60
+do = ["restart-level"]
+
+[[rules.game.states.playing.transition]]
+to = "won"
+on = "goal.reached"
+
+[[rules.game.states.playing.transition]]
+to = "dying"
+on = "player.died"
+
+[rules.game.states.won]
+description = "The goal is reached: the game is won"
+freeze = true
+
+[counters.cheers]
+description = "How often the cheer was started, counted by the player's hook"
+
+[evidence.assets]
+source = "stated"
+confidence = 100
+note = "Written by gp game new --empty, for the person to change"
+
+[[evidence.assets.refs]]
+at = "template:cheer"
+
+[evidence.cameras]
+source = "stated"
+confidence = 100
+note = "Written by gp game new --empty, for the person to change"
+
+[[evidence.cameras.refs]]
+at = "template:cheer"
+
+[evidence.entities]
+source = "stated"
+confidence = 100
+note = "Written by gp game new --empty, for the person to change"
+
+[[evidence.entities.refs]]
+at = "template:cheer"
+
+[evidence.input]
+source = "stated"
+confidence = 100
+note = "Written by gp game new --empty, for the person to change"
+
+[[evidence.input.refs]]
+at = "template:cheer"
+
+[evidence.levels]
+source = "stated"
+confidence = 100
+note = "Written by gp game new --empty, for the person to change"
+
+[[evidence.levels.refs]]
+at = "template:cheer"
+
+[evidence.rules]
+source = "stated"
+confidence = 100
+note = "Written by gp game new --empty, for the person to change"
+
+[[evidence.rules.refs]]
+at = "template:cheer"

@@ -113,7 +113,7 @@ impl Check {
         counters: Holds,
         fields: Fields,
     ) -> Vec<Fault> {
-        let s = &f.scene;
+        let s = &*art.rested(&f.scene);
         let mut out = Vec::new();
         if !art.places(s.level) {
             return out;

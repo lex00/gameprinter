@@ -349,6 +349,34 @@ impl ExtCx<'_> {
         })
     }
 
+    /// Starts the pose sequence `name` on this instance at its first
+    /// picture, on this frame ([`crate::plays`]): one of the names its
+    /// entity's `plays` gives, whose word then holds it. One already
+    /// playing starts again. Panics on a name the model doesn't give, as
+    /// [`ExtCx::param`] does.
+    pub fn play(&mut self, name: &str) {
+        crate::plays::start(self.spec, self.me, name, self.frame);
+    }
+
+    /// Ends the pose sequence this instance plays: its next picture is what
+    /// it would show with none.
+    pub fn stop_play(&mut self) {
+        if let Some(p) = crate::plays::of(self.spec, self.me) {
+            self.me.ext[p.word] = 0;
+        }
+    }
+
+    /// The pose sequence last started on this instance and the frames since,
+    /// 0 on the frame it started; None once stopped. It is still given when
+    /// its pictures have run out: how long they show is the presentation's
+    /// (a theme may take longer), so a rule that needs a time counts these
+    /// frames against a number of its own.
+    pub fn played(&self) -> Option<(&str, u64)> {
+        let p = crate::plays::of(self.spec, self.me)?;
+        let (n, since) = crate::plays::read(self.me.ext[p.word], self.frame)?;
+        Some((p.names.get(n)?, since))
+    }
+
     /// Whether the model gives this instance's hook the number `name`.
     pub fn has_param(&self, name: &str) -> bool {
         self.spec.kind(self.me).ext_params.contains_key(name)

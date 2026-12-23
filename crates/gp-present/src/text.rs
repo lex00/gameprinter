@@ -6,6 +6,7 @@
 //! absent value as `-` before a present one's `+`, a list as its length
 //! then its items, and a string as `x` and its UTF-8 bytes in hex.
 
+use crate::plays::{Named, Play};
 use crate::{
     Bump, CellLook, Clip, Cycle, Effect, Field, Frame, Glyph, HiddenLook, Hud, HudSprite,
     LevelLook, Look, Motion, Phase, Picture, Present, Screen, ScreenLook, ScreenSprite, Source,
@@ -368,7 +369,37 @@ pub fn write(p: &Present) -> String {
         w.b(h.hud);
     });
     w.nl();
+    // Last, and only for a game with some: the text of every other game is
+    // what it was before a hook could start a sequence.
+    if !p.plays.is_empty() {
+        w.list(&p.plays, |w, n| {
+            w.s(&n.entity);
+            w.s(&n.name);
+        });
+        let clips: Vec<_> = clips_of(p)
+            .filter_map(|(at, c)| Some((at, c.play?)))
+            .collect();
+        w.list(&clips, |w, ([kind, state, clip], play)| {
+            w.tok(kind);
+            w.tok(state);
+            w.tok(clip);
+            w.tok(play.word);
+            w.tok(play.n);
+            w.b(play.once);
+        });
+        w.nl();
+    }
     w.0
+}
+
+/// Every clip, with the numbers of its kind, its state and itself.
+fn clips_of(p: &Present) -> impl Iterator<Item = ([usize; 3], &Clip)> {
+    p.kinds.iter().enumerate().flat_map(|(k, states)| {
+        states.iter().enumerate().flat_map(move |(s, look)| {
+            let clips = look.iter().flat_map(|l| &l.clips);
+            clips.enumerate().map(move |(c, clip)| ([k, s, c], clip))
+        })
+    })
 }
 
 struct R<'a> {
@@ -506,7 +537,7 @@ pub fn read(text: &str) -> Result<Present, String> {
     })?;
     let frames = r.list(|r| r.list(|r| r.n()))?;
     let origins = r.list(|r| r.opt(|r| Ok([r.n()?, r.n()?])))?;
-    let kinds = r.list(|r| {
+    let mut kinds: Vec<Vec<Option<Look>>> = r.list(|r| {
         r.list(|r| {
             r.opt(|r| {
                 Ok(Look {
@@ -525,6 +556,7 @@ pub fn read(text: &str) -> Result<Present, String> {
                             hold: r.b()?,
                             speed_before: r.b()?,
                             lengths: r.list(|r| r.n())?,
+                            play: None,
                         })
                     })?,
                     blink: r.opt(|r| Ok((r.when()?, r.n()?)))?,
@@ -686,6 +718,32 @@ pub fn read(text: &str) -> Result<Present, String> {
             hud: r.b()?,
         })
     })?;
+    // Nothing more, for a game with no sequence a hook starts.
+    let mut plays = Vec::new();
+    if r.toks.clone().next().is_some() {
+        plays = r.list(|r| {
+            Ok(Named {
+                entity: r.s()?,
+                name: r.s()?,
+            })
+        })?;
+        let clips = r.list(|r| {
+            let at: [usize; 3] = [r.n()?, r.n()?, r.n()?];
+            let play = Play {
+                word: r.n()?,
+                n: r.n()?,
+                once: r.b()?,
+            };
+            Ok((at, play))
+        })?;
+        for ([kind, state, clip], play) in clips {
+            kinds
+                .get_mut(kind)
+                .and_then(|k| k.get_mut(state)?.as_mut()?.clips.get_mut(clip))
+                .ok_or("present text: a sequence of a clip that isn't there")?
+                .play = Some(play);
+        }
+    }
     if let Some(t) = r.toks.next() {
         return Err(format!("present text: `{t}` after the end"));
     }
@@ -702,5 +760,6 @@ pub fn read(text: &str) -> Result<Present, String> {
         screens,
         sprites_off,
         hidden,
+        plays,
     })
 }

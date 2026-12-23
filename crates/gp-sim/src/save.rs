@@ -53,6 +53,11 @@ pub fn values(profile: &str) -> std::collections::BTreeSet<&str> {
 /// (`gp_spec_digest`).
 pub fn spec_digest(spec: &Spec) -> String {
     let text = format!("{spec:?}");
+    // One with no pose sequence a hook starts likewise.
+    let text = match text.strip_suffix(", plays: [] }") {
+        Some(t) => format!("{t} }}"),
+        None => text,
+    };
     // A game that reads no axis and no pointer keeps the digest it had
     // before a spec could say so, and with it its saves and its module.
     let text = match text.strip_suffix(", analog: None }") {

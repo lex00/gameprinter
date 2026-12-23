@@ -15,6 +15,11 @@
 //!   of a repeat of `every` frames on the look's clock). Without `over`,
 //!   each is a `timed` line (drawn in the body's place); with `over`, a
 //!   `#+ also` line (drawn over the body).
+//! - `entity` and `play`, in place of `sprite`: a pose sequence the game's
+//!   hook starts by name on a body of that entity (GitHub issue 336). Its
+//!   frames count from the start, which the game keeps in the body, and
+//!   each is a `#+ play` line: how long the sequence is, is the theme's.
+//! - A frame's `transform` squashes or leans its picture about its foot.
 //! - `figure`, `on`, `depth`: while one of the figure's inputs `on` holds,
 //!   the figure is drawn at its actor's depth plus `depth` (a
 //!   `#+ sprite_depth` line in the figure's block).
@@ -49,6 +54,12 @@ pub struct Behaviour {
     /// The board's sprite whose body shows it (`NAME` or `NAME@BANK`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sprite: String,
+    /// The entity and its pose sequence that shows it, by the names the
+    /// model's `plays` gives (`#+ play`), in place of `sprite`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub entity: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub play: String,
     /// Drawn over the body (`#+ also`), not in its place (`timed`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub over: bool,
@@ -96,6 +107,10 @@ pub struct Frame {
     /// shows to the end; a `timed` one must have it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<u64>,
+    /// A transform about the picture's foot, the middle of its bottom edge
+    /// (a squash, a lean), turned round with a body that faces left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<crate::place::Transform>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -214,13 +229,30 @@ pub fn approval(b: &Behaviour, verdict_hash: &dyn Fn(&str) -> Option<String>) ->
 }
 
 /// The behaviour's own lines of art.txt: a `timed` line (or with `over`,
-/// a `#+ also` line) a frame. A note above them is its actor's, as a
-/// figure's is.
+/// a `#+ also` line) a frame, or for a sequence a hook starts a `#+ play`
+/// line. A note above them is its actor's, as a figure's is.
 pub fn lines(b: &Behaviour) -> Vec<String> {
     let mut out = Vec::new();
     for f in &b.frames {
         let [w, h] = f.size;
         let [dx, dy] = f.at;
+        let turn = f.transform.filter(|t| !t.is_identity()).map(|t| {
+            let n = t.0.map(|n| n.to_string());
+            format!(" transform={}", n.join(","))
+        });
+        let turn = turn.unwrap_or_default();
+        if !b.play.is_empty() {
+            out.push(format!(
+                "#+ play {} {} {} {} {} {w} {h} {dx} {dy}{}{turn}",
+                b.entity,
+                b.play,
+                f.from.unwrap_or(0),
+                f.to.unwrap_or(0),
+                f.art,
+                if b.over { " over" } else { "" },
+            ));
+            continue;
+        }
         let mut l = if b.over {
             let mut l = format!("#+ also {} {} {w} {h} {dx} {dy}", b.sprite, f.art);
             if let Some(n) = f.from {
@@ -231,8 +263,11 @@ pub fn lines(b: &Behaviour) -> Vec<String> {
             }
             l
         } else {
+            // On a line an older page passes over, when it has a word one
+            // can't read.
             format!(
-                "timed {} {} {} {} {w} {h} {dx} {dy}",
+                "{}timed {} {} {} {} {w} {h} {dx} {dy}",
+                if turn.is_empty() { "" } else { "#+ " },
                 b.sprite,
                 f.from.unwrap_or(0),
                 f.to.unwrap_or(0),
@@ -253,6 +288,7 @@ pub fn lines(b: &Behaviour) -> Vec<String> {
                 l.push_str(" hide");
             }
         }
+        l.push_str(&turn);
         out.push(l);
     }
     out
@@ -303,7 +339,26 @@ pub fn problems(behaviours: &[Behaviour], actors: &[Actor]) -> Vec<String> {
                 "behaviour {n} has no frame and no depth: it does nothing"
             ));
         }
-        if !b.frames.is_empty() {
+        if b.play.is_empty() != b.entity.is_empty() {
+            out.push(format!(
+                "behaviour {n}: a sequence the game starts is named by both `entity` and `play`"
+            ));
+        }
+        if !b.play.is_empty() {
+            if !b.sprite.is_empty() || b.every > 0 || !b.after.is_empty() || b.wait > 0 || b.hide {
+                out.push(format!(
+                    "behaviour {n}: with `play` its frames count from the sequence's start: no `sprite`, `every`, `after`, `wait` or `hide`"
+                ));
+            }
+            for (k, f) in b.frames.iter().enumerate() {
+                if f.to.is_none_or(|to| to <= f.from.unwrap_or(0)) {
+                    out.push(format!(
+                        "behaviour {n}: frame {k} of a sequence needs a `to` past its `from`"
+                    ));
+                }
+            }
+        }
+        if !b.frames.is_empty() && b.play.is_empty() {
             if b.sprite.is_empty() {
                 out.push(format!(
                     "behaviour {n} has frames and no sprite to show them on"
@@ -321,7 +376,7 @@ pub fn problems(behaviours: &[Behaviour], actors: &[Actor]) -> Vec<String> {
                 ));
             }
         }
-        if !b.over && b.frames.iter().any(|f| f.to.is_none()) {
+        if !b.over && b.play.is_empty() && b.frames.iter().any(|f| f.to.is_none()) {
             out.push(format!(
                 "behaviour {n}: a frame drawn in the body's place needs a `to`"
             ));
@@ -395,6 +450,7 @@ mod tests {
                     at: [0, 0],
                     from: Some(0),
                     to: Some(4),
+                    transform: None,
                 },
                 Frame {
                     art: "art/cup-1.png".into(),
@@ -402,6 +458,7 @@ mod tests {
                     at: [0, 0],
                     from: Some(4),
                     to: None,
+                    transform: None,
                 },
             ],
             ..Behaviour::default()
@@ -436,6 +493,49 @@ mod tests {
         assert_eq!(problems(&[b.clone(), t], &frog()), Vec::<String>::new());
         // The record reads and writes the same.
         assert_eq!(from_text(&to_text(&b).unwrap()).unwrap(), b);
+    }
+
+    /// GitHub issue 336: a sequence the game's hook starts, and a frame
+    /// squashed.
+    #[test]
+    fn a_sequence_a_hook_starts_is_play_lines() {
+        let squash = Some(crate::place::Transform([1280, 0, 0, 768, 0, 0]));
+        let mut b = Behaviour {
+            sprite: String::new(),
+            entity: "frog".into(),
+            play: "cheer".into(),
+            over: false,
+            ..drain()
+        };
+        b.frames[0].transform = squash;
+        b.frames[1].to = Some(30);
+        assert_eq!(
+            lines(&b),
+            [
+                "#+ play frog cheer 0 4 art/cup-2.png 16 16 0 0 transform=1280,0,0,768,0,0",
+                "#+ play frog cheer 4 30 art/cup-1.png 16 16 0 0",
+            ]
+        );
+        assert_eq!(problems(&[b.clone()], &frog()), Vec::<String>::new());
+        assert_eq!(from_text(&to_text(&b).unwrap()).unwrap(), b);
+        // The painter reads each line it makes.
+        let text = |b: &Behaviour| format!("gp-art 1\n{}\n", lines(b).join("\n"));
+        let rules = gp_present::art::ArtRules::read(&text(&b)).unwrap();
+        assert_eq!((rules.plays.len(), rules.skipped.len()), (2, 0));
+        // A frame on a board's sprite takes one too.
+        let mut t = drain();
+        t.over = false;
+        t.frames.truncate(1);
+        t.frames[0].transform = squash;
+        let rules = gp_present::art::ArtRules::read(&text(&t)).unwrap();
+        assert_eq!(rules.timed[0].art.transform, squash.map(|t| t.0));
+        t.over = true;
+        let rules = gp_present::art::ArtRules::read(&text(&t)).unwrap();
+        assert_eq!(rules.also[0].art.transform, squash.map(|t| t.0));
+        b.every = 9;
+        b.frames[1].to = None;
+        b.entity.clear();
+        assert_eq!(problems(&[b], &frog()).len(), 3);
     }
 
     #[test]

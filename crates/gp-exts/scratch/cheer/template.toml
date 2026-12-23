@@ -1,0 +1,27 @@
+# Template manifest for Cheer, a game started from nothing (gp game
+# new --empty). An original (docs/originals.md): its assets are written in
+# authored.toml, and `gp template build --write` keeps the pins below.
+[template]
+format = "0.1.1"
+id = "cheer"
+title = "Cheer"
+tier = "open"
+model = "model.toml"
+contract = "fidelity.toml"
+
+[source]
+id = "cheer"
+platform = "nes"
+how = "authored"
+accepts = ["fa2abbbb75a522e157451ddf085f60afe95c26a17cce159ed0c4cfdb7dd2f940"]
+
+[recipe]
+asset_map = "asset-map.toml"
+asset_map_sha256 = "f4ecd999b0c8b21bddbc2bbc735bf6ef72d4f99c2f13147c27a22ed9230eb0eb"
+lifted_sha256 = "580949f8c9924e7ee71fc0407903f0022ce781e05cf14a07b462012176564c26"
+
+[slots]
+level = "layout"
+metatiles = "tileset"
+palettes = "palettes"
+tiles = "graphics"
