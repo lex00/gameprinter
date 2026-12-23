@@ -188,6 +188,13 @@ pub fn profile_bundle(bundle: &[u8], profiles: &str, name: &str) -> Result<Vec<u
     Ok(Bundle::new(&m, b.assets).to_bytes())
 }
 
+/// A profile's name as it is played: each value's number moved to the
+/// nearest its range takes ([`profile_bundle`]). The page compares it with
+/// the name a link asked for, to say when a number was held.
+pub fn profile_held(profiles: &str, name: &str) -> Result<String, String> {
+    Ok(gp_model::profile::Profiles::parse(profiles)?.hold(name))
+}
+
 /// What a save record is to a game played in `profile`, before it is
 /// loaded: Ok(None) when it is of the same profile, Ok(Some) with the
 /// save's own profile when that is another mode or set of switches, which
@@ -1583,6 +1590,18 @@ mod tests {
         assert_ne!(hash(&base), hash(&one));
         assert_ne!(hash(&one), hash(&both));
         assert!(profile_bundle(&base, text, "fast").is_err());
+    }
+
+    /// A link's number out of its range is held to the nearest the value
+    /// takes, and the held name differs from the one asked for, which is
+    /// how the page knows to say so.
+    #[test]
+    fn a_number_out_of_range_is_held_and_named() {
+        let text = include_str!("../../../templates/mosshop/profiles.toml");
+        assert_eq!(profile_held(text, "lives=12").unwrap(), "lives=9");
+        assert_eq!(profile_held(text, "lives=0").unwrap(), "lives=1");
+        assert_eq!(profile_held(text, "lives=5").unwrap(), "lives=5");
+        assert_eq!(profile_held(text, "retro").unwrap(), "retro");
     }
 
     /// Moss Hop's lives, a value in a range: chosen on the settings screen

@@ -167,6 +167,12 @@ class Preview {
     if (code !== 0) throw new Error(this.out());
     return this.last;
   }
+  // A profile's name as it is played: a value's number out of its range
+  // moved to the nearest it takes. Null from a gp_web.wasm built before it.
+  profileHeld(profiles, name) {
+    if (!this.has("gp_profile_held")) return null;
+    return this.check(this.run("gp_profile_held", enc.encode(profiles), enc.encode(name)));
+  }
   // One frame: the buttons, and `analog` (frames.js) for a game that reads
   // an axis or the pointer.
   step(buttons, reset, analog = null) {
@@ -1156,6 +1162,16 @@ const openHost = (bytes) =>
     showError(message);
   });
 
+// A sentence for the player that is no error, above the game.
+function showNote(message) {
+  const p = document.createElement("p");
+  p.id = "note";
+  p.setAttribute("role", "status");
+  p.textContent = message;
+  p.style.cssText = "color: #ffd; background: #432; font: 16px/1.4 system-ui, sans-serif; max-width: 720px; margin: 16px auto; padding: 12px 16px;";
+  document.body.prepend(p);
+}
+
 async function main() {
   const q = new URLSearchParams(location.search);
   const [gameModule, cfg, presentText, profilesText] = await Promise.all([
@@ -1200,6 +1216,15 @@ async function main() {
     if (kept === null) throw e;
     profile = "retro";
     bundle = await fetchBundle(profile, p);
+  }
+  // A link whose value is out of its range plays at the nearest number
+  // the range takes, and the page says so (docs/settings.md).
+  if (q.has("profile")) {
+    const held = p.profileHeld(profilesText, profile);
+    if (held !== null && held !== profile) {
+      showNote(`This link asked for ${profile}, which is out of range. It plays as ${held}.`);
+      profile = held;
+    }
   }
   mark("bundle");
 

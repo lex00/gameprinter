@@ -139,6 +139,35 @@ pub extern "C" fn gp_rt(op: u32, ptr: *mut u8, len: usize) -> i32 {
     }
 }
 
+/// A profile's name as it is played ([`crate::profile_held`]): the text of
+/// `profiles.toml` and the name, each from `gp_alloc`. The held name is in
+/// the output buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_profile_held(
+    profiles: *mut u8,
+    profiles_len: usize,
+    name: *mut u8,
+    name_len: usize,
+) -> i32 {
+    let (p, n) = (input(profiles, profiles_len), input(name, name_len));
+    let held = String::from_utf8(p.to_vec())
+        .map_err(|e| e.to_string())
+        .and_then(|p| {
+            let n = String::from_utf8(n.to_vec()).map_err(|e| e.to_string())?;
+            crate::profile_held(&p, &n)
+        });
+    match held {
+        Ok(name) => {
+            set_out(name.as_bytes());
+            0
+        }
+        Err(e) => {
+            set_out(e.as_bytes());
+            1
+        }
+    }
+}
+
 /// A model bundle in a profile ([`crate::profile_bundle`]): the bundle,
 /// the text of `profiles.toml` and the profile's name, each from
 /// `gp_alloc`. The new bundle's bytes are in the output buffer.
