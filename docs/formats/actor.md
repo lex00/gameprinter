@@ -32,8 +32,9 @@ A version 2 actor says what it is in the game, and names nothing of the board's 
 | Field | What it holds |
 |---|---|
 | `body` | The game's body it is, by the name the game's data layer gives it |
-| `[place]` | How its place is read: `lane`, `distance` and `height`, each a whole number or the name of a field of the body (`x`). Its screen place stays the body's own |
+| `[place]` | How its place is read: `lane` (or `across`, under a view with a camera), `distance` and `height`, each a whole number or the name of a field of the body (`x`), and `faces`, which way it faces. Its screen place stays the body's own |
 | `[[pose]]` | Its poses: `name` (the data layer's name for the pose), `art` (the theme's picture), `size`, `at` and an optional `transform` |
+| `[[pose.angle]]` | Its picture from each side a camera sees it from: `degrees`, `art`, `size`, `at`, `flip` ([format-v1.md](format-v1.md#a-picture-for-each-side)) |
 | `[[pose]]` entries | `timed`, `also`, `with`, `when` and `recolor` lines, the facts of its picture (`picture`, `fit`, `placed`, `check`) and a `note` ([format-v1.md](format-v1.md), "What a pose says besides its picture") |
 | `on`, `mask`, `mask_edge` on a pose | The rooms it is on (`#+ on ... pic`), and whether its pictures mask (`#+ mask_sprite`; GitHub issue 306) |
 | `mask_note` | Words above its `#+ mask_sprite` lines |

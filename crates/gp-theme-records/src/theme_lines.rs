@@ -145,6 +145,11 @@ pub struct FarLayer {
     /// How fast it slides left to right and up and down, in 1024ths of the
     /// level's own: 1024 moves with the level, 0 never moves.
     pub rate: [i64; 2],
+    /// How fast it slides with the heading and the pitch of a `camera` view,
+    /// in 1024ths of the horizon's own (GitHub issue 326). Left out: it does
+    /// not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<[i64; 2]>,
     /// `along`, `across` or `both`: the ways it repeats. Left out: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<String>,
@@ -383,6 +388,11 @@ pub fn far_layer_lines(
                 Some(_) => {}
             }
         }
+        if x.turn.is_some() && view.is_none_or(|v| v.kind != crate::place::CAMERA) {
+            problems.push(format!(
+                "{what}: has a `turn`, which slides it with a view of the kind `camera`, and the build plan's view is not one"
+            ));
+        }
         let screens: Vec<Option<String>> = match (&x.room, data) {
             (None, _) => vec![None],
             (Some(room), Some(d)) => {
@@ -413,6 +423,7 @@ pub fn far_layer_lines(
                 rate: x.rate,
                 repeat,
                 stand,
+                turn: x.turn,
             };
             if n == 0 {
                 problems.extend(rule.problems().iter().map(|p| format!("{what}: {p}")));
@@ -445,6 +456,22 @@ mod tests {
         );
         let rules = gp_present::art::ArtRules::read(&format!("gp-art 1\n{}\n", l[0])).unwrap();
         assert!(rules.skipped.is_empty() && rules.depth.far.len() == 1);
+
+        // With the camera's heading and pitch (GitHub issue 326).
+        let turning = FarLayer {
+            turn: Some([1024, 512]),
+            ..hills.clone()
+        };
+        assert!(make(&turning).1[0].contains("kind `camera`"));
+        let camera = crate::place::from_text(
+            "name = \"c\"\nkind = \"camera\"\nvanish = [128, 90]\nfocal = 160\n[camera]\n",
+        )
+        .unwrap();
+        let (l, bad) = far_layer_lines(&[turning], None, Some(&camera));
+        assert!(
+            bad.is_empty() && l[0].ends_with(" along behind turn 1024 512"),
+            "{l:?} {bad:?}"
+        );
 
         let view = crate::place::from_text(
             "format = \"gp-view 1\"\nname = \"flat\"\nkind = \"flat\"\n\n\

@@ -628,6 +628,7 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
                 tail.extend(lines);
                 problems.extend(bad);
             }
+            problems.extend(camera_problems(r, v));
             // A view that places draws none of the board's layout, so no
             // piece laid on its cells (GitHub issue 310).
             if placing {
@@ -689,12 +690,17 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
             {
                 match v.placing() {
                     Some(gp_present::place::Placing::Perspective(c)) if c.height != p.height => {}
+                    Some(gp_present::place::Placing::Camera(_)) if p.turn.is_none() => {}
+                    Some(gp_present::place::Placing::Camera(_)) => problems.push(format!(
+                        "line layer {}: its plane has a `turn`, and the camera of the view {} turns what it sees itself: take the `turn` out",
+                        l.name, v.name
+                    )),
                     Some(gp_present::place::Placing::Perspective(_)) => problems.push(format!(
                         "line layer {}: its plane is as high as the camera of the view {}, which sees it edge on",
                         l.name, v.name
                     )),
                     _ => problems.push(format!(
-                        "line layer {}: a plane needs a perspective view, and the view {} is {}",
+                        "line layer {}: a plane needs a view of the kind perspective or camera, and the view {} is {}",
                         l.name, v.name, v.kind
                     )),
                 }
@@ -739,6 +745,42 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
     let mut text = out.join("\n");
     text.push('\n');
     Ok(Some(text))
+}
+
+/// What the theme's records ask of a camera that its view `v` hasn't one
+/// for: a place so far across, and a picture by the angle it is seen from
+/// (GitHub issues 326 and 351).
+fn camera_problems(r: &Records, v: &crate::place::View) -> Vec<String> {
+    use gp_present::place::Placing;
+    let placing = v.placing();
+    if placing.as_ref().is_some_and(Placing::on_window) {
+        return Vec::new();
+    }
+    let across = |p: &Option<crate::place::Place>| p.as_ref().is_some_and(|p| p.across.is_some());
+    let mut out = Vec::new();
+    let mut say = |what: String| {
+        out.push(format!(
+            "{what}, for a view of the kind perspective or camera, and the view {} is {}",
+            v.name, v.kind
+        ));
+    };
+    for a in r.actors {
+        if across(&a.place) {
+            say(format!("actor {}: its place has an `across`", a.name));
+        }
+        if let Some(p) = a.poses.iter().find(|p| !p.angles.is_empty()) {
+            say(format!(
+                "actor {}: pose {} has an `[[angle]]`",
+                a.name, p.name
+            ));
+        }
+    }
+    for b in r.data.iter().flat_map(|d| &d.bodies) {
+        if across(&b.place) {
+            say(format!("body {}: its place has an `across`", b.name));
+        }
+    }
+    out
 }
 
 /// Who a line of a built file is: a figure's (made), an actor's, a
@@ -1296,6 +1338,86 @@ mod tests {
             made(&plan, Some(&data)).unwrap().unwrap(),
             "scale 4\n# the end\npic frame-1-0.png art/hopper.png 16 16 0 0\n"
         );
+    }
+
+    /// GitHub issues 326 and 351: a body so far across a camera's world, its
+    /// picture for each side and a plane are lines a painter reads, and what
+    /// a view has no camera for is named.
+    #[test]
+    fn a_camera_s_view_builds_places_across_and_pictures_by_angle() {
+        let post = "format = \"gp-actor 2\"\nname = \"post\"\nbody = \"post\"\n\n[place]\n\
+            across = \"x\"\ndistance = \"y\"\nheight = { counter = \"high\" }\n\
+            faces = { by = \"way\", circle = 256 }\n\n[[pose]]\nname = \"stand\"\n\
+            art = \"art/front.png\"\nsize = [24, 48]\nat = [-8, -32]\n\n[[pose.angle]]\n\
+            degrees = 270\nart = \"art/side.png\"\nsize = [24, 48]\nat = [-8, -32]\nflip = true\n";
+        let data = crate::data::from_text(
+            "set = \"first\"\n[[body]]\nname = \"post\"\n[[body.pose]]\nname = \"stand\"\n\
+             builds = [\"frame-1-0.png\"]\n",
+        )
+        .unwrap();
+        let ground = "format = \"gp-line-layer 2\"\nname = \"field\"\nart = \"art/field.png\"\n\n\
+            [plane]\nsize = [64, 64]\nalong = 64\nacross = 64\n";
+        let flight = "name = \"flight\"\nkind = \"camera\"\nvanish = [128, 96]\nfocal = 160\n\
+            [camera]\nacross = \"x\"\nheight = 40\n";
+        let tilt = "format = \"gp-view 2\"\nname = \"tilt\"\nkind = \"oblique\"\norigin = [0, 0]\n\
+            along = [1024, 0]\nacross = [0, -1024]\nlanes = [0]\n";
+        let plan = Plan {
+            art_order: "theme\nposes post\n".into(),
+            art: vec![Chunk {
+                lines: "gp-art 1\nscale 4".into(),
+            }],
+            data: "first".into(),
+            ..Plan::default()
+        };
+        let made = |actor: &str, view: &str, layer: &str| {
+            assemble(
+                Stream::Art,
+                &Records {
+                    plan: &plan,
+                    actors: &[crate::actor::from_text(actor).unwrap()],
+                    rooms: &[],
+                    behaviours: &[],
+                    data: Some(&data),
+                    view: Some(&crate::place::from_text(view).unwrap()),
+                    layers: &[crate::line_layer::from_text(layer).unwrap()],
+                },
+            )
+        };
+        let text = made(post, flight, ground).unwrap().unwrap();
+        for line in [
+            "#+ view camera 128 96 160 360 field:x 0 40 0 0 0",
+            "#+ place frame-1-0.png across:x y counter:high",
+            "#+ faces frame-1-0.png field:way 256",
+            "#+ angle frame-1-0.png 270 art/side.png 24 48 -8 -32 flip",
+            "#+ plane - field art/field.png 64 64 0 64 64",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line}\n{text}");
+        }
+        let rules = gp_present::art::ArtRules::read(&text).unwrap();
+        assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+        // The camera turns the plane itself.
+        let turned = ground.replace("layer 2", "layer 3") + "[plane.turn]\nby = 4\ncircle = 8\n";
+        let e = made(post, flight, &turned).unwrap_err();
+        assert!(
+            e.len() == 1 && e[0].contains("take the `turn` out"),
+            "{e:?}"
+        );
+        // One side of everything is all an oblique view sees.
+        let e = made(post, tilt, ground).unwrap_err().join("\n");
+        for want in [
+            "has an `across`",
+            "pose stand has an `[[angle]]`",
+            "a plane needs a view",
+        ] {
+            assert!(e.contains(want), "{want}: {e}");
+        }
+        for (from, to, want) in [
+            ("degrees = 270", "degrees = 360", "0 to 359 degrees"),
+            ("circle = 256", "circle = 0", "a `circle` of 1 or more"),
+        ] {
+            let e = made(&post.replace(from, to), flight, ground).unwrap_err();
+            assert!(e.iter().any(|e| e.contains(want)), "{want}: {e:?}");
+        }
     }
 
     /// GitHub issue 309: the theme's own lines are made from its settings

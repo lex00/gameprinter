@@ -145,6 +145,10 @@ pub struct Shown {
     /// A transform on the draw. Left out: the identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<crate::place::Transform>,
+    /// Its pictures by the angle a camera sees it from (GitHub issue 326),
+    /// each in the place of `art` when it is the nearest.
+    #[serde(default, rename = "angle", skip_serializing_if = "Vec::is_empty")]
+    pub angles: Vec<Angle>,
     /// Its picture only in some rooms (GitHub issue 306). Left out: in
     /// every room.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -207,6 +211,25 @@ pub struct Shown {
     /// ([`fill_pictures`]); never written.
     #[serde(skip)]
     pub from: Option<PictureFrom>,
+}
+
+/// A pose's picture from one side of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Angle {
+    /// How far round it, 0 to 359: 0 its front, 90 its right side, 180 its
+    /// back.
+    pub degrees: i64,
+    /// The theme's picture file.
+    pub art: String,
+    /// Its size in game pixels.
+    pub size: [i64; 2],
+    /// Where its top left is from the body's, in game pixels.
+    #[serde(default, skip_serializing_if = "is_origin")]
+    pub at: [i64; 2],
+    /// Drawn mirrored, so one picture does for both sides.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip: bool,
 }
 
 /// A frame check's result: the picture file's sha256 when it was checked,

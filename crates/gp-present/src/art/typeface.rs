@@ -346,9 +346,7 @@ impl Art {
                     continue;
                 };
                 scale = to.scale;
-                for (k, to) in [to.x, to.y].into_iter().enumerate() {
-                    at[k] = to + crate::place::round((at[k] - from[k]) * scale, ONE);
-                }
+                at = to.carry([at[0] - from[0], at[1] - from[1]]);
             }
             let by = match t.on {
                 On::Body(i, _) => Some(i),
@@ -438,6 +436,7 @@ fn still(at: [i64; 2]) -> Point {
         x: at[0],
         y: at[1],
         scale: ONE,
+        turn: 0,
     }
 }
 

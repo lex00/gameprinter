@@ -673,6 +673,7 @@ fn a_press_under_a_view_that_places_is_the_place_it_shows() {
                     lane,
                     distance,
                     height,
+                    ..At::default()
                 })
                 .unwrap()
                 .unwrap();

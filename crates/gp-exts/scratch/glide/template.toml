@@ -1,0 +1,27 @@
+# Template manifest for Glide, a game started from nothing (gp game
+# new --empty). An original (docs/originals.md): its assets are written in
+# authored.toml, and `gp template build --write` keeps the pins below.
+[template]
+format = "0.1.1"
+id = "glide"
+title = "Glide"
+tier = "open"
+model = "model.toml"
+contract = "fidelity.toml"
+
+[source]
+id = "glide"
+platform = "nes"
+how = "authored"
+accepts = ["d89974d3f2c84c92d975b10f7859762c2ccf0a840c791fe8c3135fd8bda756bf"]
+
+[recipe]
+asset_map = "asset-map.toml"
+asset_map_sha256 = "92c0f3fbd8fecad530fd23b6f19b6eac5f973b8ac075e5ca64374d0f3372e74f"
+lifted_sha256 = "2555e5dcdd670c811dc121a671575df7921635707f6e218f746e8a308c8b5617"
+
+[slots]
+level = "layout"
+metatiles = "tileset"
+palettes = "palettes"
+tiles = "graphics"

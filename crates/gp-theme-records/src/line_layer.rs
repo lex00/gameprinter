@@ -70,12 +70,13 @@ pub struct Plane {
     pub along: i64,
     pub across: i64,
     /// How far the camera has turned to the right on the spot. Left out,
-    /// it looks along the lanes.
+    /// it looks along the lanes. For a `perspective` view: a `camera` one
+    /// turns what it sees itself (GitHub issue 326).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<Turn>,
 }
 
-/// How far a plane is turned.
+/// How far a plane is turned, or which way an actor faces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Turn {

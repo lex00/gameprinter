@@ -12,7 +12,7 @@ The code is in `crates/gp-theme-records/src`: `place.rs`, `data.rs`, `line_layer
 |---|---|---|
 | `gp-actor 2` | `THEME-src/actors/NAME.toml` | The body it is, its place and its poses ([actor.md](actor.md)) |
 | `gp-room 2` | `THEME-src/rooms/NAME.toml` | Its pieces, each with a place ([room.md](room.md)) |
-| `gp-view 1`, `gp-view 2` | `THEME-src/views/NAME.toml` | How a place becomes a place on the screen. A flat view is version 1; one that places what it draws is version 2 |
+| `gp-view 1` to `gp-view 3` | `THEME-src/views/NAME.toml` | How a place becomes a place on the screen. A flat view is version 1; one that places what it draws is version 2, and one whose camera moves and turns is version 3 |
 | `gp-line-layer 1` | `THEME-src/line-layers/NAME.toml` | A picture drawn line by line; version 2 is a plane a camera sees, version 3 one that turns |
 | `gp-data 1`, `gp-data 2` | `GAME/data/SET.toml` | The board's pictures of each pose of each body, for one set of the game's ROMs. Version 2 also says places |
 
@@ -27,7 +27,7 @@ distance = "x"
 height = "y"
 ```
 
-A lane may also come from a counter of the model: `lane = { counter = "bar" }`. The lane is the view's lane whose number the counter holds. A counter gives a lane only. A field other than `x` and `y` reads that field of the body (`lane = "row"`). Both are GitHub issue 305.
+A lane may also come from a counter of the model: `lane = { counter = "bar" }`. The lane is the view's lane whose number the counter holds. A counter gives a lane only, but on a place with an `across` ([a camera](#a-camera-that-moves-and-turns)). A field other than `x` and `y` reads that field of the body (`lane = "row"`). Both are GitHub issue 305.
 
 The body's screen place stays its own, as the game gives it, so a clip still checks it. Only a view that places what it draws (below) draws the body elsewhere.
 
@@ -154,7 +154,90 @@ The farthest is painted first, whatever its lane. Of two at one distance, the on
 
 `Placing::back` gives the place under a point of the window: the row gives the distance, for the height asked, and the column the nearest lane. A point at or over the horizon has none. Far off, one row is many steps deep: the distance is right to about `z * z / (32 * focal * camera height)` steps.
 
-The ground's shadow, a cut-away and a pose picked by the view are not in it.
+The ground's shadow and a cut-away are not in it.
+
+### A camera that moves and turns
+
+GitHub issue 326. A camera with a place over the ground, a height and three turns, each read from the game on every frame. The ground, a ceiling or a sky of clouds, the things on them and a band at the horizon all go through the one record, so they stay together.
+
+```toml
+format = "gp-view 3"
+name = "flight"
+kind = "camera"
+vanish = [128, 96]
+focal = 160
+
+[camera]
+across = "x"
+along = "y"
+height = { counter = "high" }
+heading = { counter = "heading" }
+pitch = { counter = "nose" }
+roll = { counter = "lean" }
+circle = 65536
+```
+
+`vanish` is the point of the window straight ahead of the camera, and `focal` how far off a thing is drawn at its own size. The six numbers of `[camera]` are each a whole number, a counter of the model, or the name of a field, read of the first body on the stage that has it. One left out, or one the frame can't read, is 0.
+
+| Field | What it says |
+|---|---|
+| `across`, `along` | Where it is over the ground, in the places' own steps |
+| `height` | How high it is over the ground |
+| `heading` | Which way it looks: 0 toward the larger distances, and it grows to the right |
+| `pitch` | How far up it looks; under 0 is down |
+| `roll` | How far it leans to its right, so that what it sees turns to the left |
+| `circle` | How much of the last three is a whole turn: 360, left out |
+
+A place in its world is `across`, `distance` and `height`. An actor's `[place]` says `across` where another view's has a `lane` (GitHub issue 351), and takes one of the two:
+
+```toml
+[place]
+across = "x"
+distance = "y"
+height = 0
+faces = { by = "way", circle = 360 }
+```
+
+On such a place a counter may be any of the three, and is its own number. A perspective view reads an `across` too. A flat or an oblique one has no such place, and the build says so. `[[track]]` still names lanes, for a room's pieces.
+
+The point is worked out in whole numbers with the core's sines (`gp_present::place::camera`, `gp_sim::trig`). A thing is scaled about its foot by how far ahead of the camera it is, leans as the picture does, and is painted farthest first. One behind the camera, or nearer than a 64th of `focal`, is not drawn, nor is anything drawn with it. Against floating-point sums the point was at most 0.05 of a game pixel off, over 4,773 places.
+
+A plane ([below](#a-plane)) under this view takes its lines from it, and no `turn`. Its horizon is the camera's: it rises and sinks with the pitch, and tilts with the roll. One rule serves a floor and a ceiling. A far layer with a `turn` ([theme-build.md](theme-build.md)) slides along the horizon and leans with it.
+
+Numbers of the model are whole, so a camera moves in whole steps. Near the ground one step is some pixels: let a game that flies slowly or low make its world's steps small.
+
+### A picture for each side
+
+A body the camera goes round is seen from each side. `[[pose.angle]]` gives a pose a picture for each of a few angles, and the nearest to the angle it is seen from takes the place of the pose's `art`:
+
+```toml
+[[pose]]
+name = "stand"
+art = "art/front.png"
+size = [24, 48]
+
+[[pose.angle]]
+degrees = 90
+art = "art/side.png"
+size = [24, 48]
+
+[[pose.angle]]
+degrees = 270
+art = "art/side.png"
+size = [24, 48]
+flip = true
+```
+
+`degrees` is how far round the body the camera is: 0 its front, 90 its right side, 180 its back. `at` is as a pose's, and `flip` draws the picture mirrored. The place's `faces` is which way the body faces, as a heading: a number, a field or a counter, with its `circle`. Left out, it faces 0. The angle is the view's to say (`gp_present::place::Placing::seen_from`): a perspective view and a camera say one. A picture of a pose sequence is not changed by it.
+
+`crates/gp-exts/scratch/glide` is a camera that flies a recorded path over a ground with three posts standing on it. `crates/gp-web/tests/camera.rs` measures each post's foot against the spot of the ground's own picture that is painted there, on all 600 frames, natively and through the page's module:
+
+| The foot and its spot, 845 feet seen | Most | Mean |
+|---|---|---|
+| Between the lines' middles | 0.15 pixels | 0.05 |
+| As painted, in lines a game pixel high | 4.1 | 0.53 |
+
+The second is the stairs of a line that runs away from the camera toward the window's sides ([below](#a-plane-that-turns)), and is most near the horizon. `scripts/web/glide.sh` makes the game's page: in Chrome Headless Shell 156.0.8078.4 on a Mac, at scale 4, it held 60 frames a second over the path, and a frame took 7.1 ms on average and 9.3 at most, with the canvas made to finish.
 
 ### Checking a view
 
@@ -436,7 +519,7 @@ scale = 1024
 
 ### A plane
 
-GitHub issue 329. A layer with a `[plane]` in place of its keys is a level plane covered with the picture. The perspective view makes its lines each frame, from the horizon to the window's edge.
+GitHub issue 329. A layer with a `[plane]` in place of its keys is a level plane covered with the picture. The perspective view, or the camera, makes its lines each frame, from the horizon to the window's edge.
 
 ```toml
 format = "gp-line-layer 2"
@@ -454,7 +537,7 @@ across = 128
 
 Each line is the plane at the middle of its row, so a foot on the plane is within half a game pixel of the line of its distance. A row holds one line for each time the picture is across it. Where that would be more than 64 times, near the horizon, the picture is drawn twice as wide until it is not. Copies overlap by up to a pixel of the picture and a sixteenth of a game pixel, so a see-through picture can show its seams.
 
-A plane is behind every lane and takes no `lane`, `distance` or keys. Planes are painted over the room's pieces that have no lane, and under the layers with keys. The build refuses a plane under a view that is not a perspective one, or at the camera's own height.
+A plane is behind every lane and takes no `lane`, `distance` or keys. Planes are painted over the room's pieces that have no lane, and under the layers with keys. The build refuses a plane under a view with no camera, or at a perspective view's own height.
 
 The two painters give a layer's line the same rows and place, but not the same pixels: the page's canvas smooths a row's pixels and the tools take the nearest. On a made-up floor of the measured sprite they are up to 115 of 255 apart and 18 on average at scale 1, and 165 and 19 at scale 6. The tolerance of "The two painters" is not held for these layers, with keys or planes. A plane that turns is held to it (below).
 
@@ -477,7 +560,7 @@ by = "x"
 circle = 400
 ```
 
-`by` is a whole number, or the name of a field, read of the first body on the stage that has it. A plane whose field no body has is not turned. `circle` is how much of it is a whole turn: 360 for degrees. Only the plane turns: the view still puts every body where it did, so a body that must stay on its spot of a turned ground needs a camera that turns (GitHub issue 326). `scripts/web/aim.sh` builds a scratch theme, `spin`, whose ground turns as the ball is rolled.
+`by` is a whole number, or the name of a field, read of the first body on the stage that has it. A plane whose field no body has is not turned. `circle` is how much of it is a whole turn: 360 for degrees. Only the plane turns: the view still puts every body where it did, so a body that must stay on its spot of a turned ground needs [a camera that turns](#a-camera-that-moves-and-turns). Under one the build refuses this `turn`: the camera turns the plane itself. `scripts/web/aim.sh` builds a scratch theme, `spin`, whose ground turns as the ball is rolled.
 
 A line of it is a point of the picture and two steps, `gp_present::place::Slant`: `[row, x, y, dx, dy, ex, ey]`, in 65536ths of a picture's pixel. `x, y` is what the left end of the row's middle shows, `dx, dy` the step for a game pixel to the right, and `ex, ey` the step for one down inside the row, which a large-art scale draws. A step across along the picture's row, with a scale and a shift, is a keyed layer's line (`gp_present::place::level`). `Perspective::turned` makes a plane's lines in whole numbers, and any other lines of this form are drawn too: a horizon that tilts is lines whose steps differ.
 
@@ -498,7 +581,14 @@ The tools sample the four nearest pixels, wrapped round. The page fills each row
 | see-through, half as strong | 3 | 12960 | 4145 | 8 | 0.32 |
 | a keyed layer's lines in this form | 1 | 1440 | 295 | 15 | 0.91 |
 | a keyed layer's lines in this form | 3 | 12960 | 2901 | 15 | 0.40 |
+| leaning 17 | 1 | 1710 | 936 | 14 | 0.69 |
+| leaning 17 | 3 | 15260 | 6443 | 7 | 0.51 |
+| leaning -35 | 1 | 1750 | 950 | 8 | 0.67 |
+| leaning down | 1 | 1920 | 626 | 11 | 0.50 |
+| leaning see-through | 1 | 1708 | 1050 | 7 | 0.65 |
+| leaning see-through | 3 | 15257 | 8100 | 4 | 0.54 |
 
+A plane seen by a camera that leans is painted level on a sheet of its own, as large as the window turned back, and the sheet is then turned as one picture, in both painters. A line turned by itself would have its own edges smoothed, each painter its own way.
 A whole screen of 240 turned lines, a 1024 by 1024 picture, the ground turning on every frame. The page's time is a whole frame of the scratch game, its step and its paint, with the canvas made to finish by reading a pixel back; the game held 60 frames a second at each scale. The tools' is `cargo test --release -p gp-look --lib -- --ignored --nocapture --test-threads=1 frame_time`, beside the same screen of level lines.
 
 | Scale | Canvas | The page | The tools | The tools, level lines |
@@ -562,21 +652,24 @@ This gp reads both versions. A version 1 record stays version 1 when it is writt
 | `#+ view flat` | The theme is drawn by place |
 | `#+ view oblique OX OY AX AY CX CY UX UY more\|less\|board LANE...` | An oblique view: the origin, the steps along, across and up, which end is nearer, and the lanes back to front |
 | `#+ view perspective VX VY FOCAL HEIGHT EYE more\|less` | A camera: the vanishing point, how far off a thing has its own size, how high and where it is, and which end is nearer |
-| `#+ track LANE ACROSS` | A lane of that view |
+| `#+ view camera VX VY FOCAL CIRCLE ACROSS ALONG HEIGHT HEADING PITCH ROLL` | A camera that moves and turns: the point straight ahead, how far off a thing has its own size, how much is a whole turn, and where it is and how it is turned. Each of the last six is a number, `counter:NAME` or `field:NAME` |
+| `#+ track LANE ACROSS` | A lane of either camera's |
 | `#+ drawn_over PICTURE...` | Bodies with no place on purpose, for the check |
 | `#+ board_lane N OX OY AX AY UX UY` | The game's own lane N, for the check |
 | `#+ lane N OX OY AX AY UX UY more\|less` | Lane N: its origin on the screen, a step along it, a step up, and which end is nearer |
-| `#+ place PICTURE LANE DISTANCE HEIGHT` | Where the body showing this picture of the game's is. Each is a number, `x` or `y` (the body's own place) or `field:NAME`. A lane may be `counter:NAME`, or `band:FROM:START:STEP:LANE,LANE...` with `x`, `y` or `field:NAME` as FROM |
+| `#+ place PICTURE LANE DISTANCE HEIGHT` | Where the body showing this picture of the game's is. Each is a number, `x` or `y` (the body's own place) or `field:NAME`. A lane may be `counter:NAME`, or `band:FROM:START:STEP:LANE,LANE...` with `x`, `y` or `field:NAME` as FROM. In place of a lane, `across:` with one of these is how far across a camera's world it is, and then each of the three may be `counter:NAME`, that counter's own number |
+| `#+ faces PICTURE FROM CIRCLE` | Which way the body showing this picture faces: a number, `x`, `y`, `field:NAME` or `counter:NAME`, and how much of it is a whole turn |
+| `#+ angle PICTURE DEGREES ART W H DX DY [flip]` | Its picture from `DEGREES` round it, drawn when it is the nearest |
 | `#+ piece SCREEN NAME ART W H X Y LANE DISTANCE over\|under [a b c d e f] [sets=A,B]` | A room's piece on each screen the data layer gives its room. Lane `-` is behind every lane. With `sets=`, on those ROM sets only |
 | `#+ view_cuts SCREEN...` | The screens of version 1 rooms: they keep their cut rules and are not drawn by place |
 | `#+ room_place CLASS LANE DISTANCE over\|under [unplaced]` | In a `#+ room` block: the class's cells stand at a place. The room is drawn again over them in depth order (GitHub issue 307) |
 | `#+ plane SCREEN NAME ART W H HEIGHT ALONG ACROSS [turn FROM CIRCLE]` | A plane the camera sees: its picture and that picture's size, how high it is, and how many steps the picture covers along and across. With `turn`, how far it is turned: a number or `field:NAME`, and how much of it is a whole turn |
 | `#+ line_layer SCREEN NAME ART LANE DISTANCE` | A per-line layer; screen `-` is every screen |
 | `#+ line_key NAME ROW SRC SCALE SHIFT` | One key of it |
-| `#+ far_layer SCREEN NAME ART W H X Y ALONG ACROSS REPEAT STAND` | A picture that slides with the level's camera at a rate of its own ([theme.md](theme.md#far-layers)). Its record is `[[build.far_layer]]`; with a `lane` it is sorted on that lane as a per-line layer is, and with none it needs no view |
+| `#+ far_layer SCREEN NAME ART W H X Y ALONG ACROSS REPEAT STAND [turn HEADING PITCH]` | A picture that slides with the level's camera at a rate of its own ([theme.md](theme.md#far-layers)). Its record is `[[build.far_layer]]`; with a `lane` it is sorted on that lane as a per-line layer is, and with none it needs no view |
 | `#+ transform PICTURE a b c d e f` | The transform of the pose showing this picture |
 
-A place reads the body's `x`, `y` or another field, and a lane may read a counter. A field or counter the frame can't read leaves the body drawn in its turn.
+A place reads the body's `x`, `y` or another field, and a lane may read a counter, as each number of a place with an `across` may. A field or counter the frame can't read leaves the body drawn in its turn.
 
 Depth. The frame holds the placed bodies, the pieces and the layers in paint order, farthest first. An actor is on its side of each piece by their places, whichever the game lists first. A body with no place is drawn after, as before. Cells of a room that stand at a place (`#+ room_place`) are sorted with them: each is the room drawn again, cut to the cells. One that says `unplaced` has the bodies with no place drawn just before it, so it hides them too.
 

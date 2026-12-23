@@ -24,7 +24,16 @@
 //!   is drawn at its own size, how high the camera is, where it is along
 //!   the lanes, and which end of them is nearer. Each body, and each piece
 //!   on a lane, is scaled about its foot by its distance.
-//! - `#+ track LANE ACROSS`: a lane of that view, how far across it is.
+//! - `#+ view camera VX VY FOCAL CIRCLE ACROSS ALONG HEIGHT HEADING PITCH
+//!   ROLL`: a camera that moves and turns (GitHub issue 326;
+//!   [`crate::place::Camera`]): the point of the window straight ahead, how
+//!   far off a thing is drawn at its own size, how much of a turn's number
+//!   is a whole turn, and then where it is and how it is turned, each a
+//!   number, `counter:NAME` (a counter of the model) or `field:NAME` (that
+//!   field of the first body that has it). One it can't read is 0. A thing
+//!   is scaled about its foot by how far ahead it is, and leans with what
+//!   the camera sees.
+//! - `#+ track LANE ACROSS`: a lane of either camera's, how far across it is.
 //! - `#+ board_lane N OX OY AX AY UX UY`: where the game itself puts a
 //!   place of lane N, for the view's check alone ([`super::faults`]).
 //! - `#+ drawn_over BUILD...`: bodies with no place, on purpose.
@@ -34,7 +43,10 @@
 //!   for the lane only, `counter:NAME` (the lane whose number a counter
 //!   of the model holds; GitHub issue 305) or `band:FROM:START:STEP:N,N...`
 //!   (the lane of the band, STEP wide and the first from START, that `x`,
-//!   `y` or `field:NAME` falls in; GitHub issue 310).
+//!   `y` or `field:NAME` falls in; GitHub issue 310). In place of a lane,
+//!   `across:N` is how far across a camera's world it is (GitHub issues 326
+//!   and 351): N, the distance and the height are then each a number, `x`,
+//!   `y`, `field:NAME` or `counter:NAME`, that counter's own number.
 //!   BUILD `text:NAME` is a text of the model that stands in the level
 //!   ([`super::typeface`]): at its body's place, or its own `at`.
 //! - `#+ piece SCREEN NAME ART W H X Y LANE DISTANCE over|under [a b c d
@@ -56,7 +68,11 @@
 //!   FROM CIRCLE` after them it is drawn as the camera sees it turned to
 //!   the right on the spot (GitHub issue 341): FROM is a number or
 //!   `field:NAME`, that field of the first body that has it, and CIRCLE is
-//!   how much of it is a whole turn.
+//!   how much of it is a whole turn. Under `view camera` a plane takes its
+//!   lines from the camera alone, and `turn` is not read.
+//! - `#+ faces BUILD FROM CIRCLE` and `#+ angle BUILD DEGREES ART W H DX DY
+//!   [flip]`: pictures of a body by the angle it is seen from
+//!   ([`super::angles`]).
 //! - `#+ line_layer SCREEN NAME ART LANE DISTANCE` and `#+ line_key NAME
 //!   ROW SRC SCALE SHIFT`: a picture drawn line by line between its keys
 //!   ([`crate::place::lines`]).
@@ -71,10 +87,14 @@
 //!
 //! `gp theme build` makes these lines from a theme's version 2 records.
 
+use std::borrow::Cow;
+
+use super::angles::AngleRules;
 use super::far::{FarRule, Stand};
 use super::{ART_SUB, ArtDraw, ArtFrame, Of, Src};
 use crate::place::{
-    self, At, IDENTITY, Lane, MOST, Nearer, Oblique, Perspective, Placing, Plane, Point, Thing,
+    self, At, Camera, IDENTITY, Lane, MOST, Nearer, Oblique, Perspective, Placing, Plane, Point,
+    Thing, World,
 };
 use crate::{Present, Scene};
 
@@ -101,6 +121,10 @@ pub enum From {
         step: i64,
         lanes: Vec<i64>,
     },
+    /// In place of a lane: so far across a camera's world (`across:...`).
+    Across(Box<From>),
+    /// A counter's own number, in a place with an `Across`.
+    Count(String),
 }
 
 /// A body's field this frame: the body's number in the scene and the
@@ -108,7 +132,7 @@ pub enum From {
 pub type Fields<'a> = &'a dyn Fn(usize, &str) -> Option<i64>;
 
 impl From {
-    fn read(w: &str) -> Result<From, ()> {
+    pub(super) fn read(w: &str) -> Result<From, ()> {
         let word = |n: &str| {
             !n.is_empty()
                 && n.bytes()
@@ -141,9 +165,45 @@ impl From {
         }
     }
 
+    /// Reads one number of a place on no lane: a counter there is its own
+    /// number, no lane's.
+    fn read_free(w: &str) -> Result<From, ()> {
+        match From::read(w)? {
+            From::Counter(c) => Ok(From::Count(c)),
+            From::Band { .. } => Err(()),
+            from => Ok(from),
+        }
+    }
+
     /// Whether it gives a lane and nothing else.
     fn lane_only(&self) -> bool {
         matches!(self, From::Counter(_) | From::Band { .. })
+    }
+
+    /// A number of the look's own that is no body's place: itself, or a
+    /// counter's or a field's of the first of `bodies` bodies that has it.
+    pub(super) fn number(
+        &self,
+        bodies: usize,
+        counters: super::Holds,
+        fields: Fields,
+    ) -> Option<i64> {
+        match self {
+            From::Fixed(n) => Some(*n),
+            From::Field(f) => (0..bodies).find_map(|i| fields(i, f)),
+            From::Counter(c) | From::Count(c) => counter(c, counters),
+            _ => None,
+        }
+    }
+
+    /// Reads one [`From::number`] takes: a number a view's sums can take, a
+    /// counter or a field.
+    pub(super) fn read_number(w: &str) -> Result<From, ()> {
+        match From::read(w)? {
+            From::Fixed(n) if n.abs() > MOST => Err(()),
+            f @ (From::Fixed(_) | From::Field(_) | From::Counter(_)) => Ok(f),
+            _ => Err(()),
+        }
     }
 
     /// Its value for body `i` at `x`, `y`: a counter's is the lane of
@@ -172,9 +232,41 @@ impl From {
                 let band = v.saturating_sub(*start).div_euclid(*step);
                 by.get(usize::try_from(band).ok()?).copied()
             }
+            From::Count(c) => counter(c, counters),
+            // It is no lane.
+            From::Across(_) => None,
+        }
+    }
+
+    /// Its value as the first number of a place: a lane, or how far across.
+    fn first(&self, value: impl Fn(&From) -> Option<i64>) -> Option<(i64, Option<i64>)> {
+        match self {
+            From::Across(of) => Some((0, Some(value(of)?))),
+            lane => Some((value(lane)?, None)),
         }
     }
 }
+
+/// A counter's number, from the tests a runtime answers. None for a counter
+/// the model has not got. One past [`COUNTS`] either way is held there.
+pub(super) fn counter(name: &str, holds: super::Holds) -> Option<i64> {
+    let (mut low, mut over) = (-COUNTS, COUNTS + 1);
+    if !holds(name, ">=", low) {
+        return holds(name, "<", low).then_some(low);
+    }
+    while over - low > 1 {
+        let mid = low + (over - low) / 2;
+        if holds(name, ">=", mid) {
+            low = mid;
+        } else {
+            over = mid;
+        }
+    }
+    Some(low)
+}
+
+/// The largest number of a counter a place in the world is read as.
+const COUNTS: i64 = 1 << 31;
 
 /// `#+ place`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,11 +343,43 @@ impl Turn {
             From::Field(f) => (0..bodies).find_map(|i| fields(i, f))?,
             _ => return None,
         };
-        let part = i128::from(v.rem_euclid(self.circle)) * i128::from(gp_sim::Fx::ONE.raw());
-        Some(gp_sim::Fx::from_raw(
-            (part / i128::from(self.circle)) as i64,
-        ))
+        Some(turns(v, self.circle))
     }
+}
+
+/// `#+ view camera`: where each number of the camera comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CameraRule {
+    /// How much of a heading, a pitch or a roll is a whole turn.
+    pub circle: i64,
+    /// Across, along, height, heading, pitch and roll.
+    pub from: [From; 6],
+}
+
+impl CameraRule {
+    /// The camera `c` as it is this frame.
+    fn now(&self, c: &Camera, bodies: usize, counters: super::Holds, fields: Fields) -> Camera {
+        let n = |k: usize| self.from[k].number(bodies, counters, fields).unwrap_or(0);
+        let turns = |k: usize| turns(n(k), self.circle);
+        Camera {
+            at: World {
+                across: n(0),
+                along: n(1),
+                up: n(2),
+            },
+            heading: turns(3),
+            pitch: turns(4),
+            roll: turns(5),
+            ..c.clone()
+        }
+    }
+}
+
+/// `v` as turns, `circle` of it a whole one.
+#[must_use]
+pub fn turns(v: i64, circle: i64) -> gp_sim::Fx {
+    let part = i128::from(v.rem_euclid(circle)) * i128::from(gp_sim::Fx::ONE.raw());
+    gp_sim::Fx::from_raw((part / i128::from(circle)) as i64)
 }
 
 /// The rules of a theme on the new format.
@@ -264,8 +388,13 @@ pub struct DepthRules {
     /// A `#+ view` was read: the theme is on the new format.
     pub view: bool,
     /// The view, when it places what it draws. None: a flat view, which
-    /// sorts and moves nothing.
+    /// sorts and moves nothing. A camera that moves has the numbers of a
+    /// frame only in [`DepthRules::now`].
     pub placing: Option<Placing>,
+    /// `#+ view camera`: what its numbers are read from.
+    pub camera: Option<CameraRule>,
+    /// `#+ faces` and `#+ angle` ([`super::angles`]).
+    pub angles: AngleRules,
     /// `#+ board_lane`: where the game itself puts a place.
     pub board: Vec<Lane>,
     /// `#+ drawn_over`: pictures of bodies with no place, on purpose.
@@ -323,6 +452,25 @@ impl DepthRules {
     pub(super) fn drop_view(&mut self) {
         self.view = false;
         self.placing = None;
+        self.camera = None;
+    }
+
+    /// The view that places what it draws, as it is this frame: a camera
+    /// that moves is where its counters and fields have it. `bodies` is how
+    /// many the scene has.
+    #[must_use]
+    pub fn now(
+        &self,
+        bodies: usize,
+        counters: super::Holds,
+        fields: Fields,
+    ) -> Option<Cow<'_, Placing>> {
+        Some(match (self.placing.as_ref()?, &self.camera) {
+            (Placing::Camera(c), Some(r)) => {
+                Cow::Owned(Placing::Camera(r.now(c, bodies, counters, fields)))
+            }
+            (v, _) => Cow::Borrowed(v),
+        })
     }
 
     /// The screens drawn by their pieces in place of the board's own, by
@@ -407,16 +555,42 @@ impl DepthRules {
                 }));
                 self.view = true;
             }
-            ["track", lane, across] => {
-                let Some(Placing::Perspective(p)) = &mut self.placing else {
-                    return Err(());
-                };
-                let lane = int(lane)?;
-                if p.tracks.iter().any(|t| t[0] == lane) {
+            ["view", "camera", vx, vy, focal, circle, from @ ..] => {
+                let (focal, circle) = (num(focal)?, num(circle)?);
+                let from: Vec<From> = from
+                    .iter()
+                    .map(|w| From::read_number(w))
+                    .collect::<Result<_, _>>()?;
+                let from: [From; 6] = from.try_into().map_err(|_| ())?;
+                if focal <= 0 || circle <= 0 {
                     return Err(());
                 }
-                p.tracks.push([lane, num(across)?]);
+                let rule = CameraRule { circle, from };
+                let c = Camera {
+                    vanish: [num(vx)?, num(vy)?],
+                    focal,
+                    ..Camera::default()
+                };
+                // The numbers that are the same on every frame.
+                let c = rule.now(&c, 0, &|_, _, _| false, &|_, _| None);
+                self.placing = Some(Placing::Camera(c));
+                self.camera = Some(rule);
+                self.view = true;
             }
+            ["track", lane, across] => {
+                let tracks = match &mut self.placing {
+                    Some(Placing::Perspective(p)) => &mut p.tracks,
+                    Some(Placing::Camera(c)) => &mut c.tracks,
+                    _ => return Err(()),
+                };
+                let lane = int(lane)?;
+                if tracks.iter().any(|t| t[0] == lane) {
+                    return Err(());
+                }
+                tracks.push([lane, num(across)?]);
+            }
+            ["faces", rest @ ..] => self.angles.faces(rest)?,
+            ["angle", rest @ ..] => self.angles.angle(rest)?,
             ["board_lane", n, ox, oy, ax, ay, ux, uy] => self.board.push(Lane {
                 lane: int(n)?,
                 origin: [num(ox)?, num(oy)?],
@@ -441,6 +615,14 @@ impl DepthRules {
                     along: [int(ax)?, int(ay)?],
                     up: [int(ux)?, int(uy)?],
                     nearer_less: nearer_less(nearer)?,
+                });
+            }
+            ["place", build, lane, distance, height] if lane.starts_with("across:") => {
+                self.places.push(PlaceRule {
+                    build: (*build).to_owned(),
+                    lane: From::Across(Box::new(From::read_free(&lane[7..])?)),
+                    distance: From::read_free(distance)?,
+                    height: From::read_free(height)?,
                 });
             }
             ["place", build, lane, distance, height] => {
@@ -568,6 +750,7 @@ impl DepthRules {
             .chain(self.layers.iter().map(|l| l.art.as_str()))
             .chain(self.planes.iter().map(|l| l.art.as_str()))
             .chain(self.far.iter().map(|l| l.art.as_str()))
+            .chain(self.angles.files())
     }
 }
 
@@ -665,12 +848,19 @@ fn moved(d: &mut ArtDraw, from: [i64; 2], to: Point) {
     }
     // Moved by whole pixels at its own size, it is painted as it was. By a
     // part of one it has a transform, which both painters smooth alike.
-    if to.scale == place::ONE && dx % ART_SUB == 0 && dy % ART_SUB == 0 {
+    if to.scale == place::ONE && to.turn == 0 && dx % ART_SUB == 0 && dy % ART_SUB == 0 {
         return;
     }
     let s = to.scale;
     let by = |v: i64| place::round(v * s, place::ONE);
-    // A box of a colour is drawn as the box it scales to.
+    // A box of a colour is drawn as the box it scales to, upright about its
+    // middle where the thing is turned.
+    if matches!(d.src, Src::Fill(_)) && to.turn != 0 {
+        let (w, h) = (by(d.w).max(1), by(d.h).max(1));
+        let mid = to.carry([d.x + d.w / 2 - to.x, d.y + d.h / 2 - to.y]);
+        [d.x, d.y, d.w, d.h] = [mid[0] - w / 2, mid[1] - h / 2, w, h];
+        return;
+    }
     if matches!(d.src, Src::Fill(_)) {
         let (x1, y1) = (to.x + by(d.x + d.w - to.x), to.y + by(d.y + d.h - to.y));
         d.x = to.x + by(d.x - to.x);
@@ -682,10 +872,24 @@ fn moved(d: &mut ArtDraw, from: [i64; 2], to: Point) {
     // From the box's middle to the point, in halves of a sixteenth.
     let arm = [2 * (to.x - d.x) - d.w, 2 * (to.y - d.y) - d.h];
     let t = d.transform.unwrap_or(IDENTITY);
-    let shift =
-        |k: usize| place::round(2 * s * t[4 + k] + (place::ONE - s) * arm[k], 2 * place::ONE);
-    d.transform = Some([by(t[0]), by(t[1]), by(t[2]), by(t[3]), shift(0), shift(1)]);
+    d.transform = Some(place::carried(t, arm, s, to.turn));
     if let Some(c) = &mut d.clip {
+        if to.turn != 0 {
+            // The box round the turned one: a clip is upright.
+            let (x0, y0) = (c[0] - to.x, c[1] - to.y);
+            let (x1, y1) = (x0 + c[2], y0 + c[3]);
+            let at = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(|p| to.carry(p));
+            let ends = |k: usize| {
+                let v = at.map(|p| p[k]);
+                (
+                    v.into_iter().min().unwrap_or(0),
+                    v.into_iter().max().unwrap_or(0),
+                )
+            };
+            let ((x0, x1), (y0, y1)) = (ends(0), ends(1));
+            *c = [x0, y0, x1 - x0, y1 - y0];
+            return;
+        }
         let (x1, y1) = (to.x + by(c[0] + c[2] - to.x), to.y + by(c[1] + c[3] - to.y));
         c[0] = to.x + by(c[0] - to.x);
         c[1] = to.y + by(c[1] - to.y);
@@ -699,6 +903,7 @@ fn actor(at: At) -> Thing {
     Thing {
         piece: false,
         lane: Some(at.lane),
+        across: at.across,
         distance: at.distance,
         height: at.height,
         over_actors: false,
@@ -732,6 +937,8 @@ pub struct Depth {
     layers: Vec<(u32, On)>,
     planes: Vec<(u32, On)>,
     pub(super) far: Vec<(u32, On)>,
+    /// By the build's picture: its pictures by angle.
+    pub(super) angles: Vec<Option<super::angles::AnglesAt>>,
     /// `#+ view_cuts`: the screens that keep their cut rules, by picture.
     cuts: Vec<u32>,
     /// A `#+ view` was read.
@@ -804,6 +1011,7 @@ impl Depth {
                 .iter()
                 .map(|x| (file(&x.art), on(&x.screen)))
                 .collect(),
+            angles: rules.angles.resolve(n, pic, file),
             cuts: rules.cuts.iter().filter_map(|s| pic(s)).collect(),
             view: rules.view,
             placing: rules.placing.is_some(),
@@ -868,9 +1076,13 @@ impl Depth {
     pub fn puts(&self, rules: &DepthRules, f: &Seen) -> Vec<Option<Put>> {
         let s = f.scene;
         let n = s.bodies.len();
-        let Some(view) = rules.placing.as_ref().filter(|_| self.places(s.level)) else {
+        let Some(view) = rules
+            .now(n, f.counters, f.fields)
+            .filter(|_| self.places(s.level))
+        else {
             return vec![None; n];
         };
+        let view = &*view;
         let own = |i: usize| -> Option<Put> {
             let (at, foot) = self.stands(rules, f, i)?;
             Some(Put {
@@ -907,8 +1119,14 @@ impl Depth {
         let view = rules.placing.as_ref();
         let lanes = view.map_or_else(|| rules.lane_numbers(), Placing::lanes);
         let v = |from: &From| from.value(i, [b.x, b.y], &lanes, f.counters, f.fields);
+        let (lane, across) = lane.first(v)?;
+        // A flat view has lanes alone.
+        if across.is_some() && view.is_none() {
+            return None;
+        }
         let at = At {
-            lane: v(lane)?,
+            lane,
+            across,
             distance: v(distance)?,
             height: match (v(height), view) {
                 (None, None) => 0,
@@ -939,8 +1157,7 @@ impl Depth {
     ) -> Option<Option<Point>> {
         use crate::words::On;
         let view = rules
-            .placing
-            .as_ref()
+            .now(f.scene.bodies.len(), f.counters, f.fields)
             .filter(|_| self.places(f.scene.level))?;
         let name = super::typeface::place_name(name);
         let r = rules.places.iter().rev().find(|r| r.build == name)?;
@@ -950,8 +1167,10 @@ impl Depth {
         };
         let lanes = view.lanes();
         let v = |from: &From| from.value(i, own, &lanes, f.counters, f.fields);
+        let (lane, across) = r.lane.first(v)?;
         let at = At {
-            lane: v(&r.lane)?,
+            lane,
+            across,
             distance: v(&r.distance)?,
             height: v(&r.height)?,
         };
@@ -1032,7 +1251,8 @@ impl Depth {
             return;
         }
         let u = ART_SUB;
-        let view = rules.placing.as_ref();
+        let now = rules.now(s.bodies.len(), counters, fields);
+        let view = now.as_deref();
         let mut things: Vec<Thing> = Vec::new();
         let mut groups: Vec<Vec<ArtDraw>> = Vec::new();
         for (r, &(file, on)) in rules.pieces.iter().zip(&self.pieces) {
@@ -1055,6 +1275,7 @@ impl Depth {
             if let (Some(v), Some(lane)) = (view, r.lane) {
                 let at = At {
                     lane,
+                    across: None,
                     distance: r.distance,
                     height: 0,
                 };
@@ -1075,6 +1296,7 @@ impl Depth {
             }
             things.push(Thing {
                 piece: true,
+                across: None,
                 lane: r.lane,
                 distance: r.distance,
                 height: 0,
@@ -1085,13 +1307,31 @@ impl Depth {
         // The planes a camera sees (GitHub issue 329), behind every lane:
         // their lines are the camera's, on its window.
         for (r, &(file, on)) in rules.planes.iter().zip(&self.planes) {
-            let Some(Placing::Perspective(c)) = view else {
-                break;
-            };
             if !on.shows(s.level) {
                 continue;
             }
             let size = out.size.map(i64::from);
+            let back = Thing {
+                piece: true,
+                ..Thing::default()
+            };
+            let c = match view {
+                Some(Placing::Perspective(c)) => c,
+                // One that turns gives a plane its lines whole (GitHub issue
+                // 326).
+                Some(Placing::Camera(c)) => {
+                    if let Some(seen) = c.plane(&r.plane, size) {
+                        let [x, y, w, h] = seen.cover.map(|v| v * u);
+                        let mut d = ArtDraw::new(Src::Art(file), x, y, w, h);
+                        d.slants = seen.lines;
+                        d.transform = seen.transform;
+                        things.push(back);
+                        groups.push(vec![d]);
+                    }
+                    continue;
+                }
+                _ => break,
+            };
             let (mut lines, mut slants) = (Vec::new(), Vec::new());
             match &r.turn {
                 None => lines = c.plane(&r.plane, size),
@@ -1119,13 +1359,7 @@ impl Depth {
             );
             d.lines = lines;
             d.slants = slants;
-            things.push(Thing {
-                piece: true,
-                lane: None,
-                distance: 0,
-                height: 0,
-                over_actors: false,
-            });
+            things.push(back);
             groups.push(vec![d]);
         }
         for (r, &(file, on)) in rules.layers.iter().zip(&self.layers) {
@@ -1147,6 +1381,7 @@ impl Depth {
             d.lines = rows.iter().map(|l| [l[0] + oy, l[1], l[2], l[3]]).collect();
             things.push(Thing {
                 piece: true,
+                across: None,
                 lane: r.lane,
                 distance: r.distance,
                 height: 0,
@@ -1154,14 +1389,23 @@ impl Depth {
             });
             groups.push(vec![d]);
         }
+        // The far layers at a camera's horizon, over its planes.
+        for (_, draws) in self.far_on_planes(rules, view, s.level, f.room, out.size) {
+            things.push(Thing {
+                piece: true,
+                ..Thing::default()
+            });
+            groups.push(draws);
+        }
         // The far layers on a lane (GitHub issue 338).
         let on_lane = |s: Stand| matches!(s, Stand::Lane { .. });
-        for (stand, draws) in self.far(rules, s.level, f.room, out.size, on_lane) {
+        for (stand, draws) in self.far(rules, view, s.level, f.room, out.size, on_lane) {
             let Stand::Lane { lane, distance } = stand else {
                 continue;
             };
             things.push(Thing {
                 piece: true,
+                across: None,
                 lane: Some(lane),
                 distance,
                 height: 0,
@@ -1187,6 +1431,7 @@ impl Depth {
                     .collect();
                 things.push(Thing {
                     piece: true,
+                    across: None,
                     lane: Some(t.lane),
                     distance: t.distance,
                     height: 0,
@@ -1222,13 +1467,7 @@ impl Depth {
                     continue;
                 }
                 of_owner.push((put.owner, groups.len()));
-                things.push(Thing {
-                    piece: false,
-                    lane: Some(put.at.lane),
-                    distance: put.at.distance,
-                    height: put.at.height,
-                    over_actors: false,
-                });
+                things.push(actor(put.at));
                 groups.push(vec![d]);
             }
             for mut t in thrown {
@@ -1278,6 +1517,7 @@ impl Depth {
             of_body.push((i, groups.len()));
             things.push(Thing {
                 piece: false,
+                across: None,
                 lane: Some(lane),
                 distance,
                 height: 0,

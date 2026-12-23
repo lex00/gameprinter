@@ -12,8 +12,12 @@
 //!   picture is;
 //! - every draw of a body moved as the body did;
 //! - where two bodies of one lane overlap on the board, the one the board
-//!   paints later is painted later. Not of a perspective view: there the
+//!   paints later is painted later. Not of a camera's view: there the
 //!   nearer is in front.
+//!
+//! A camera that moves passes things by (`#+ view camera`), so none has to
+//! stay inside its window, and a place so far across on no lane has no point
+//! of the board's.
 
 use super::depth::{Fields, Where};
 use super::{ART_SUB, Art, ArtDraw, Holds, Painter};
@@ -171,7 +175,7 @@ impl Check {
                 );
                 continue;
             }
-            if put.owner == i && !art.rules.depth.board.is_empty() {
+            if put.owner == i && put.at.across.is_none() && !art.rules.depth.board.is_empty() {
                 match place::screen(&art.rules.depth.board, put.at) {
                     Err(_) => fault(
                         Rule::BoardPoint,
@@ -190,6 +194,12 @@ impl Check {
             let now = of(&placed.draws, i);
             let mut want: Vec<ArtDraw> = was.iter().map(|(_, d)| d.clone()).collect();
             want.retain_mut(|d| put.carry(d));
+            // A picture by the angle it is seen from is no picture the board's
+            // side has.
+            if art.depth.has_angles(b.pic) {
+                want.clear();
+                want.extend(now.iter().map(|(_, d)| d.clone()));
+            }
             if let Some(k) =
                 (0..want.len().max(now.len())).find(|&k| want.get(k) != now.get(k).map(|(_, d)| d))
             {
@@ -201,7 +211,8 @@ impl Check {
                     ),
                 );
             }
-            if inside(own_box(p, b, f))
+            if !matches!(art.rules.depth.placing, Some(Placing::Camera(_)))
+                && inside(own_box(p, b, f))
                 && let Some((_, d)) = now.iter().find(|(_, d)| !inside(bounds(d)))
             {
                 fault(
@@ -223,7 +234,13 @@ impl Check {
         }
         // From a camera one lane's bodies are apart by their distance, and
         // the nearer is in front whatever the board does.
-        if matches!(art.rules.depth.placing, Some(Placing::Perspective(_))) {
+        if art
+            .rules
+            .depth
+            .placing
+            .as_ref()
+            .is_some_and(Placing::on_window)
+        {
             return out;
         }
         for (k, a) in stood.iter().enumerate() {

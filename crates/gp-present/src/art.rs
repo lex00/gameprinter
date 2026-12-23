@@ -183,6 +183,7 @@
 use crate::view::Framed;
 use crate::{Draw, Present, Scene};
 
+pub mod angles;
 pub mod bursts;
 pub mod depth;
 pub mod far;
@@ -3003,6 +3004,20 @@ impl Painter {
         // draws but the sprite.
         let live = art.sprites.live(s, counters);
         let sprites = &art.rules.sprites;
+        // The look's view as it is this frame, and the bodies' pictures by
+        // the angle it sees them at (GitHub issue 326).
+        let view = art.rules.depth.now(s.bodies.len(), counters, fields);
+        let by_angle = art.depth.by_angle(
+            &art.rules.depth,
+            view.as_deref(),
+            &depth::Seen {
+                scene: s,
+                size: &own,
+                room: [ox, oy],
+                counters,
+                fields,
+            },
+        );
         let on_a_prop = |i: usize| {
             self.on_prop
                 .iter()
@@ -3041,6 +3056,9 @@ impl Painter {
                 && let Some(fc) = self.facing.get(i).filter(|f| f.seen)
             {
                 flip_x = fc.right;
+            }
+            if let Some((a, flip)) = by_angle.get(i).copied().flatten() {
+                (src, flip_x) = (Some(a), flip_x != flip);
             }
             // The look's own pictures of a sequence the body plays.
             let (own_way, over) = art.played(s, i);
@@ -3162,9 +3180,14 @@ impl Painter {
         // The far layers with no lane (GitHub issue 338), in their turn.
         let far = |stand: far::Stand| -> Vec<ArtDraw> {
             art.depth
-                .far(&art.rules.depth, s.level, [ox, oy], out_size, |x| {
-                    x == stand
-                })
+                .far(
+                    &art.rules.depth,
+                    view.as_deref(),
+                    s.level,
+                    [ox, oy],
+                    out_size,
+                    |x| x == stand,
+                )
                 .into_iter()
                 .flat_map(|(_, d)| d)
                 .collect()

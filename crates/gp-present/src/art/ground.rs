@@ -99,7 +99,8 @@ impl Spot<'_> {
                     .into_iter()
                     .find(|l| (self.counters)(c, "==", *l))?,
             ),
-            From::Band { .. } => return None,
+            From::Count(c) => Term::Known(super::depth::counter(c, self.counters)?),
+            From::Band { .. } | From::Across(_) => return None,
         })
     }
 
@@ -150,6 +151,13 @@ impl Spot<'_> {
         of: Option<(usize, [i64; 2])>,
     ) -> Option<(i128, [i64; 2])> {
         let (distance, height) = (self.term(distance, of)?, self.term(height, of)?);
+        // So far across a camera's world, on no lane (GitHub issue 351).
+        if let From::Across(across) = lane {
+            let terms = [self.term(across, of)?, distance, height];
+            let (off, at) = self.view.meet_across(self.at, terms.map(Term::known))?;
+            let place = [0, 1, 2].map(|k| (terms[k], at[k]));
+            return Some((off, self.pixel(self.body(&place, None, [w, h])?, [w, h])));
+        }
         // Ground, and the spot beside every lane of it.
         if let (None, Some(h)) = (distance.known(), height.known())
             && !self.view.on_lanes(self.at, h)
@@ -168,18 +176,21 @@ impl Spot<'_> {
                 continue;
             }
             if let Some(body) = self.body(
-                [(distance, at.distance), (height, at.height)],
+                &[(distance, at.distance), (height, at.height)],
                 reach,
                 [w, h],
             ) {
-                let foot = [w / 2, h];
-                best = Some((
-                    off,
-                    [0, 1].map(|k| body[k].map_or(self.flat[k], |v| v + foot[k])),
-                ));
+                best = Some((off, self.pixel(body, [w, h])));
             }
         }
         best
+    }
+
+    /// The pixel under the foot of a body at `body` whose picture is `w` by
+    /// `h`; the flat view's where the place doesn't tell.
+    fn pixel(&self, body: [Option<i64>; 2], [w, h]: [i64; 2]) -> [i64; 2] {
+        let foot = [w / 2, h];
+        [0, 1].map(|k| body[k].map_or(self.flat[k], |v| v + foot[k]))
     }
 
     /// The `x` and `y` of a body at a place: None for one the place doesn't
@@ -187,12 +198,12 @@ impl Spot<'_> {
     /// when its picture would be outside the level.
     fn body(
         &self,
-        place: [(Term, i64); 2],
+        place: &[(Term, i64)],
         reach: Option<(usize, i64, i64)>,
         size: [i64; 2],
     ) -> Option<[Option<i64>; 2]> {
         let mut out = [None; 2];
-        for (term, v) in place {
+        for &(term, v) in place {
             if let Term::Axis(k, more) = term {
                 let v = v - more;
                 if out[k].is_some_and(|was| was != v) {
@@ -242,9 +253,13 @@ impl Painter {
     ) -> Under {
         let rules = &art.rules.depth;
         let s = &*art.rested(&f.scene);
-        let Some(view) = rules.placing.as_ref().filter(|_| art.places(s.level)) else {
+        let Some(view) = rules
+            .now(s.bodies.len(), counters, fields)
+            .filter(|_| art.places(s.level))
+        else {
             return Under::Flat;
         };
+        let view = &*view;
         let size = |pic: usize| {
             p.pictures
                 .get(pic)
@@ -296,6 +311,7 @@ impl Painter {
                 things.push(Thing {
                     piece: false,
                     lane: Some(put.at.lane),
+                    across: put.at.across,
                     distance: put.at.distance,
                     height: put.at.height,
                     over_actors: false,

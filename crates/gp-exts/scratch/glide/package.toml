@@ -1,0 +1,9 @@
+[package]
+name = "local/glide"
+version = "0.1.0"
+
+# The game's own code: the crate in ext/, built into the game's module
+# for these models (docs/modules.md).
+[hooks]
+crate = "ext"
+models = ["glide"]

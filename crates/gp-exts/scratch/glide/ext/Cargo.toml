@@ -1,0 +1,17 @@
+[package]
+name = "gp-ext-glide"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Glide's own code: the rules its model's components can't say. A hook
+# crate may depend on gp-sim and gp-cycles and nothing else, and has no
+# build script (docs/modules.md). `gp game build` gives it gp-sim from its
+# kit; this path is for an editor, and `gp game hooks` puts it right.
+[dependencies]
+gp-sim = { path = "../../../../gp-sim" }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[workspace]

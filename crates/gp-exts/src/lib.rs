@@ -11,6 +11,8 @@ mod aim;
 #[path = "../scratch/cheer/ext/src/lib.rs"]
 mod cheer;
 mod demo;
+#[path = "../scratch/glide/ext/src/lib.rs"]
+mod glide;
 #[cfg(test)]
 mod hashing;
 #[path = "../scratch/own_rule/ext/src/lib.rs"]
@@ -64,6 +66,11 @@ pub const ENTRIES: &[Entry] = &[
         model: "words",
         key: "words",
         exts: words::exts,
+    },
+    Entry {
+        model: "glide",
+        key: "glide",
+        exts: glide::exts,
     },
 ];
 
@@ -133,7 +140,7 @@ mod tests {
     /// model's name is its row's.
     #[test]
     fn the_scratch_games_name_their_own_hooks() {
-        for name in ["own_rule", "aim", "trail", "cheer", "words"] {
+        for name in ["own_rule", "aim", "trail", "cheer", "words", "glide"] {
             let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("scratch")
                 .join(name);
@@ -172,10 +179,12 @@ mod tests {
                 .map(|v| v.trim_matches('"').to_owned())
                 .unwrap()
         };
-        for e in ENTRIES
-            .iter()
-            .filter(|e| !["demo", "own_rule", "aim", "trail", "cheer", "words"].contains(&e.key))
-        {
+        for e in ENTRIES.iter().filter(|e| {
+            ![
+                "demo", "own_rule", "aim", "trail", "cheer", "words", "glide",
+            ]
+            .contains(&e.key)
+        }) {
             let own = name_of(&templates.join(e.key));
             let derived = std::fs::read_dir(&templates).unwrap().flatten().any(|d| {
                 let manifest =

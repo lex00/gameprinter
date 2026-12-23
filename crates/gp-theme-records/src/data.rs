@@ -448,7 +448,7 @@ fn pose_lines(
                 p.art, p.size[0], p.size[1], p.at[0], p.at[1]
             ));
             if let Some(place) = &a.place {
-                if matches!(place.lane, crate::place::Source::Band { .. }) {
+                if matches!(place.lane, Some(crate::place::Source::Band { .. })) {
                     return Err(
                         "its place reads a band of the board's; the data layer's body says that place"
                             .to_owned(),
@@ -456,6 +456,7 @@ fn pose_lines(
                 }
                 out.push(format!("#+ place {build} {}", place_words(place)?));
             }
+            out.extend(angle_lines(a, p, build)?);
             if let Some(t) = p.transform.filter(|t| !t.is_identity()) {
                 out.push(format!("#+ transform {build} {}", six(t)));
             }
@@ -685,16 +686,78 @@ fn six(t: crate::place::Transform) -> String {
     w.join(" ")
 }
 
+/// art.txt's lines for a pose's pictures by the angle it is seen from
+/// (GitHub issue 326): `#+ faces` for which way the actor faces, and an
+/// `#+ angle` for each.
+fn angle_lines(a: &Actor, p: &crate::actor::Shown, build: &str) -> Result<Vec<String>, String> {
+    if p.angles.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(place) = &a.place else {
+        return Err("it has an `[[angle]]`, and the actor has no `[place]`".to_owned());
+    };
+    let mut out = Vec::new();
+    if let Some(f) = &place.faces {
+        let by = source_word(&f.by).filter(|_| (1..=gp_present::place::MOST).contains(&f.circle));
+        let Some(by) = by else {
+            return Err(
+                "its place's `faces` is `by` a number, a field or a counter, with a `circle` of 1 or more"
+                    .to_owned(),
+            );
+        };
+        out.push(format!("#+ faces {build} {by} {}", f.circle));
+    }
+    for (i, x) in p.angles.iter().enumerate() {
+        if !(0..360).contains(&x.degrees) || x.size.iter().any(|n| *n <= 0) || x.art.is_empty() {
+            return Err(format!(
+                "its `[[angle]]` at {} takes 0 to 359 degrees, an `art` and its `size`",
+                x.degrees
+            ));
+        }
+        if p.angles[..i].iter().any(|y| y.degrees == x.degrees) {
+            return Err(format!("its `[[angle]]` at {} is there twice", x.degrees));
+        }
+        out.push(format!(
+            "#+ angle {build} {} {} {} {} {} {}{}",
+            x.degrees,
+            x.art,
+            x.size[0],
+            x.size[1],
+            x.at[0],
+            x.at[1],
+            if x.flip { " flip" } else { "" }
+        ));
+    }
+    Ok(out)
+}
+
+/// The word of a number, a field or a counter. None for a band.
+fn source_word(s: &crate::place::Source) -> Option<String> {
+    use crate::place::Source;
+    match s {
+        Source::Fixed(n) => Some(n.to_string()),
+        Source::Field(f) if f == "x" || f == "y" => Some(f.clone()),
+        Source::Field(f) => Some(format!("field:{f}")),
+        Source::Counter { counter } => Some(format!("counter:{counter}")),
+        Source::Band { .. } => None,
+    }
+}
+
 /// A place's three words on a `#+ place` line: a whole number, `x` or
 /// `y` (the body's own place), `field:NAME` (another field of the body)
-/// or `counter:NAME` (a counter of the model, for the lane only).
+/// or `counter:NAME` (a counter of the model, for the lane only). For a
+/// place so far across, the first is `across:` with one of these, and a
+/// counter is a number of any of the three.
 fn place_words(p: &crate::place::Place) -> Result<String, String> {
     use crate::place::Source;
+    // On no lane a counter is its own number.
+    let side = p.side()?;
+    let free = matches!(side, crate::place::Side::Across(_));
     let word = |s: &Source, lane: bool| match s {
         Source::Fixed(n) => Ok(n.to_string()),
         Source::Field(f) if f == "x" || f == "y" => Ok(f.clone()),
         Source::Field(f) => Ok(format!("field:{f}")),
-        Source::Counter { counter } if lane => Ok(format!("counter:{counter}")),
+        Source::Counter { counter } if lane || free => Ok(format!("counter:{counter}")),
         Source::Band {
             band,
             start,
@@ -721,9 +784,12 @@ fn place_words(p: &crate::place::Place) -> Result<String, String> {
             "its place reads the counter {counter:?} for a distance or height; a counter gives a lane only"
         )),
     };
+    let side = match side {
+        crate::place::Side::Lane(l) => word(l, true)?,
+        crate::place::Side::Across(a) => format!("across:{}", word(a, false)?),
+    };
     Ok(format!(
-        "{} {} {}",
-        word(&p.lane, true)?,
+        "{side} {} {}",
         word(&p.distance, false)?,
         match &p.height {
             Some(h) => word(h, false)?,
@@ -818,6 +884,23 @@ pub fn view_lines(v: &crate::place::View) -> Vec<String> {
             ));
             out.extend(
                 p.tracks
+                    .iter()
+                    .map(|[lane, across]| format!("#+ track {lane} {across}")),
+            );
+            return out;
+        }
+        Some(Placing::Camera(c)) => {
+            // A record is held to words a painter reads when it is read.
+            let words = v.camera.clone().unwrap_or_default().words();
+            out.push(format!(
+                "#+ view camera {} {} {} {}",
+                c.vanish[0],
+                c.vanish[1],
+                c.focal,
+                words.unwrap_or_default()
+            ));
+            out.extend(
+                c.tracks
                     .iter()
                     .map(|[lane, across]| format!("#+ track {lane} {across}")),
             );
@@ -1239,12 +1322,12 @@ mod tests {
         assert_eq!(lines.len(), 2);
         // A place reads another field of the body, or a counter for its
         // lane (GitHub issue 305); a counter for a distance is named.
-        actors[0].place.as_mut().unwrap().lane = crate::place::Source::Field("row".into());
+        actors[0].place.as_mut().unwrap().lane = Some(crate::place::Source::Field("row".into()));
         let (lines, _) = pic_lines(&actors, &d);
         assert_eq!(lines[1], "#+ place a field:row x y");
-        actors[0].place.as_mut().unwrap().lane = crate::place::Source::Counter {
+        actors[0].place.as_mut().unwrap().lane = Some(crate::place::Source::Counter {
             counter: "bar".into(),
-        };
+        });
         let (lines, _) = pic_lines(&actors, &d);
         assert_eq!(lines[1], "#+ place a counter:bar x y");
         actors[0].place.as_mut().unwrap().distance = crate::place::Source::Counter {
@@ -1461,7 +1544,7 @@ mod tests {
         );
         let mut bad = d;
         bad.bodies[0].place.as_mut().unwrap().distance =
-            bad.bodies[0].place.as_ref().unwrap().lane.clone();
+            bad.bodies[0].place.as_ref().unwrap().lane.clone().unwrap();
         let (_, problems) = place_lines(&[], &bad, true);
         assert!(problems[0].contains("a lane only"), "{problems:?}");
     }

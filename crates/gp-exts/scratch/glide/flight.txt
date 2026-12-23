@@ -1,0 +1,23 @@
+gp-art 1
+# Glide as a flight (scripts/web/glide.sh): the glider is the camera, over a
+# field and under a sky of clouds, with hills at the horizon. The posts have a
+# picture for each side.
+scale 4
+limit off
+#+ view camera 128 96 160 65536 field:x field:y counter:high counter:heading counter:nose counter:lean
+#+ place frame-0-0.png across:x y counter:high
+#+ place frame-1-0.png across:x y 0
+pic frame-0-0.png art/front.png 16 16 0 0
+pic frame-1-0.png art/front.png 24 48 -8 -32
+#+ faces frame-1-0.png 0 360
+#+ angle frame-1-0.png 0 art/front.png 24 48 -8 -32
+#+ angle frame-1-0.png 45 art/corner.png 24 48 -8 -32
+#+ angle frame-1-0.png 90 art/side.png 24 48 -8 -32
+#+ angle frame-1-0.png 135 art/far-corner.png 24 48 -8 -32
+#+ angle frame-1-0.png 180 art/back.png 24 48 -8 -32
+#+ angle frame-1-0.png 225 art/far-corner.png 24 48 -8 -32 flip
+#+ angle frame-1-0.png 270 art/side.png 24 48 -8 -32 flip
+#+ angle frame-1-0.png 315 art/corner.png 24 48 -8 -32 flip
+#+ plane - clouds art/clouds.png 256 256 400 1024 1024
+#+ plane - field art/field.png 1024 1024 0 1024 1024
+#+ far_layer - hills art/hills.png 256 40 0 57 0 0 along over turn 1024 1024

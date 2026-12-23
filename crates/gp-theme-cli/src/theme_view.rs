@@ -287,7 +287,7 @@ fn check(a: &CheckArgs, paths: &Paths) -> Result<Outcome> {
     let rules = ArtRules::read(&text).map_err(|e| anyhow!("{}: {e}", art_file.display()))?;
     if rules.depth.placing.is_none() {
         bail!(
-            "{} has no view that places what it draws (a gp-view 2 record: docs/formats/format-v1.md); a flat view moves nothing, so there is nothing to check",
+            "{} has no view that places what it draws (a gp-view 2 or 3 record: docs/formats/format-v1.md); a flat view moves nothing, so there is nothing to check",
             art_file.display()
         );
     }

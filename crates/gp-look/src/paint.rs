@@ -16,7 +16,8 @@
 //! draw with a transform is sampled as the page's canvas samples it
 //! ([`Turned`]), so the two are held together there (GitHub issue 321;
 //! docs/formats/format-v1.md, "The two painters"), and so is a layer that
-//! is turned ([`slant`]; GitHub issue 341). A letter of a theme's
+//! is turned ([`slant`]; GitHub issue 341), whole when it leans too
+//! ([`level_sheet`]). A letter of a theme's
 //! font is put down one pixel to one, as the page puts it (GitHub issue
 //! 335); [`Art::canvas`] is the scale painted at when it isn't the look's.
 //! A panel's part is smoothed as the page smooths it (GitHub issue 339).
@@ -319,6 +320,16 @@ pub fn draws(
         let Some(p) = pic else {
             continue;
         };
+        // A ground seen by a camera that leans (GitHub issue 326) is painted
+        // level on a sheet of its own, and the sheet is turned as a picture
+        // is.
+        let sheet;
+        let (p, slants) = if d.transform.is_some() && !d.slants.is_empty() {
+            sheet = level_sheet(p, d, scale);
+            (&sheet, &[][..])
+        } else {
+            (p, &d.slants[..])
+        };
         let (pw, ph) = (i64::from(p.width), i64::from(p.height));
         // A per-line layer: each screen line takes its own row of the
         // picture at its own width and shift ([`line_span`]).
@@ -342,12 +353,21 @@ pub fn draws(
         }
         // A turned layer: each screen line samples the picture along its
         // own line, pixel by pixel.
-        if !d.slants.is_empty() {
+        if !slants.is_empty() {
             let left = origin[0] as f64 + d.x as f64 * scale as f64 / ART_SUB as f64;
-            for l in &d.slants {
+            for l in slants {
                 let top = origin[1] + l[0] * scale;
                 let rows = [top.max(y0), (top + scale).min(y1)];
-                slant(img, p, l, scale, [left, top as f64], [x0, x1], rows, alpha);
+                slant(
+                    img,
+                    p,
+                    l,
+                    scale,
+                    [left, top as f64],
+                    [x0, x1],
+                    rows,
+                    Some(alpha),
+                );
             }
             continue;
         }
@@ -401,6 +421,21 @@ pub fn draws(
             }
         }
     }
+}
+
+/// A turned layer's lines painted level on a clear sheet as large as the
+/// draw's box, for its transform to turn.
+fn level_sheet(p: &Rgba, d: &ArtDraw, scale: i64) -> Rgba {
+    let px = |v: i64| (v * scale).div_euclid(ART_SUB);
+    let [w, h] = [d.w, d.h].map(|v| u32::try_from(px(v)).unwrap_or(0));
+    let mut sheet = Rgba::new(w, h);
+    for l in &d.slants {
+        let top = l[0] * scale - px(d.y);
+        let rows = [top.max(0), (top + scale).min(h.into())];
+        let from = [0.0, top as f64];
+        slant(&mut sheet, p, l, scale, from, [0, w.into()], rows, None);
+    }
+    sheet
 }
 
 /// One screen line of a per-line layer on an image: the rows of the image
@@ -467,6 +502,8 @@ pub fn line_span(
 /// line's top left is at `from` and `scale` of the image's pixels are a game
 /// pixel. Each takes the picture's four nearest pixels as [`smooth`] weighs
 /// them, the picture repeated past its edges, as the page's pattern does.
+/// Laid `alpha` strong over what is there; with none it is put on a clear
+/// sheet as it is.
 #[allow(clippy::too_many_arguments)]
 fn slant(
     img: &mut Rgba,
@@ -476,8 +513,9 @@ fn slant(
     from: [f64; 2],
     [x0, x1]: [i64; 2],
     [y0, y1]: [i64; 2],
-    alpha: u32,
+    over: Option<u32>,
 ) {
+    let alpha = over.unwrap_or(255);
     // The two steps along one line: the page's matrix has no way back.
     if i128::from(dx) * i128::from(ey) == i128::from(dy) * i128::from(ex) || x0 >= x1 {
         return;
@@ -515,6 +553,16 @@ fn slant(
                     let c: u32 = four.iter().map(|(c, w)| u32::from(c[n]) * w).sum();
                     under[n] = ((c + 128) >> 8) as u8;
                 }
+            } else if over.is_none() {
+                for n in 0..3 {
+                    let c: u32 = four
+                        .iter()
+                        .map(|(c, w)| u32::from(c[n]) * u32::from(c[3]) * w)
+                        .sum();
+                    under[n] = ((c + a / 2) / a.max(1)) as u8;
+                }
+                under[3] = ((a + 128) >> 8) as u8;
+                continue;
             } else if a > 0 {
                 let left = 1.0 - f64::from(a * alpha) / (255.0 * 255.0 * 256.0);
                 for n in 0..3 {

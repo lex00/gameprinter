@@ -13,13 +13,26 @@
 //! in `front` of the bodies, or `lane LANE DISTANCE`, sorted with what
 //! stands on the lanes of the theme's view ([`super::depth`]).
 //!
+//! With `turn HEADING PITCH` after `STAND` it slides with the theme's camera
+//! too (`#+ view camera`; GitHub issue 326): a band of hills at the horizon.
+//! The two are rates in 1024ths of the horizon's own, so with 1024 and 1024
+//! it stays on the ground's far edge: it goes left as the camera turns right,
+//! up and down as the horizon does, and it is turned about the point straight
+//! ahead when the camera leans. `X Y` is then its place with the camera level
+//! at heading 0. A layer that repeats along comes round with no seam: a whole
+//! turn is a whole number of its copies, the nearest to what the rate says.
+//! One that does not is once in a turn, as the sun is. Standing `over`, it is
+//! over the planes the camera sees too, a sky of clouds and the ground, and
+//! behind every thing; `behind`, it is behind them.
+//!
 //! Its place is a whole game pixel, rounded towards the level's top left,
 //! so both painters put its pixels, and the seams of its copies, on the
-//! same pixels of the canvas.
+//! same pixels of the canvas. Leaning, a copy that repeats is a game pixel
+//! wider, so nothing shows between two.
 
 use super::depth::{Depth, DepthRules};
 use super::{ART_SUB, ArtDraw, Src};
-use crate::place::ONE;
+use crate::place::{Camera, FINE, ONE, Placing, SUB, round};
 
 /// The most a rate is: four times the level's.
 pub const MOST_RATE: i64 = 4 * ONE;
@@ -60,6 +73,9 @@ pub struct FarRule {
     /// Whether copies of it go on left to right, and up and down.
     pub repeat: [bool; 2],
     pub stand: Stand,
+    /// Its rates against the camera's heading and pitch, in 1024ths of the
+    /// horizon's. None: it does not read them.
+    pub turn: Option<[i64; 2]>,
 }
 
 /// The ways a layer repeats, as its line and its record say them.
@@ -90,6 +106,10 @@ impl FarRule {
             return Err(());
         };
         let int = |w: &str| w.parse::<i64>().map_err(|_| ());
+        let (stand, turn) = match *stand {
+            [ref stand @ .., "turn", heading, pitch] => (stand, Some([int(heading)?, int(pitch)?])),
+            ref stand => (stand, None),
+        };
         let r = FarRule {
             screen: (*screen != "-").then(|| (*screen).to_owned()),
             name: (*name).to_owned(),
@@ -108,6 +128,7 @@ impl FarRule {
                 },
                 _ => return Err(()),
             },
+            turn,
         };
         if r.problems().is_empty() {
             Ok(r)
@@ -129,8 +150,11 @@ impl FarRule {
             Stand::Front => "front".to_owned(),
             Stand::Lane { lane, distance } => format!("lane {lane} {distance}"),
         };
+        let turn = self
+            .turn
+            .map_or_else(String::new, |[h, p]| format!(" turn {h} {p}"));
         format!(
-            "{} {} {} {} {} {} {} {} {} {repeat} {stand}",
+            "{} {} {} {} {} {} {} {} {} {repeat} {stand}{turn}",
             self.screen.as_deref().unwrap_or("-"),
             self.name,
             self.art,
@@ -167,25 +191,77 @@ impl FarRule {
                 self.rate[0], self.rate[1]
             ));
         }
+        if let Some([h, p]) = self.turn
+            && [h, p].iter().any(|n| !(0..=MOST_RATE).contains(n))
+        {
+            out.push(format!(
+                "turn is {h} and {p}; each is 0 (never moves) to {MOST_RATE}, and {ONE} moves with the horizon"
+            ));
+        }
         out
+    }
+
+    /// Whether it is drawn over a camera's planes: a sky of clouds is a plane,
+    /// and the hills at its far edge are over it.
+    fn on_planes(&self) -> bool {
+        self.turn.is_some() && self.stand == Stand::Over
+    }
+
+    /// How far the camera's heading and pitch slide it, left to right and
+    /// down, in whole game pixels. `wide` is the window's width.
+    fn turned(&self, c: &Camera, wide: i64) -> [i64; 2] {
+        let Some([heading, pitch]) = self.turn else {
+            return [0, 0];
+        };
+        // A whole turn at the horizon is 2 pi times the focal length.
+        const TAU: i128 = 411_775;
+        let (one, fine) = (i128::from(ONE), i128::from(FINE));
+        let (rate, side) = (i128::from(heading), i128::from(self.size[0]));
+        let mut round_all = i128::from(c.focal) * TAU * rate / (one * fine);
+        if self.repeat[0] && rate > 0 {
+            round_all = ((round_all + side / 2) / side).max(1) * side;
+        }
+        let gone = (i128::from(c.heading.raw().rem_euclid(FINE)) * round_all + fine / 2)
+            .div_euclid(fine) as i64;
+        let mut x = -gone;
+        if !self.repeat[0] && round_all > 0 {
+            // Of its places, one a turn, the one nearest the window's middle.
+            let all = round_all as i64;
+            let mid = self.at[0] + x + self.size[0] / 2 - wide / 2;
+            x -= (mid + all / 2).div_euclid(all) * all;
+        }
+        // Level with the ground's first row when it is on the horizon.
+        let level = c.horizon().map_or(0, |y| round(y, SUB)) - c.vanish[1];
+        [x, round(level * pitch, ONE)]
     }
 
     /// Its draws in a window `size` game pixels large whose top left is at
     /// `camera` in the level: the copies that show, a row at a time.
-    fn draws(&self, file: u32, camera: [i64; 2], size: [i64; 2]) -> Vec<ArtDraw> {
+    fn draws(
+        &self,
+        file: u32,
+        view: Option<&Camera>,
+        camera: [i64; 2],
+        size: [i64; 2],
+    ) -> Vec<ArtDraw> {
         let u = ART_SUB;
+        let view = view.filter(|_| self.turn.is_some());
+        let slid = view.map_or([0, 0], |c| self.turned(c, size[0]));
+        // What shows: the window, or what it covers turned back.
+        let [left, top, wide, high] = view.map_or([0, 0, size[0], size[1]], |c| c.cover(size));
+        let (start, end) = ([left, top], [left + wide, top + high]);
         // Each way: where its copies that show start.
         let [xs, ys] = [0, 1].map(|k| {
-            let from = self.at[k] - (camera[k] * self.rate[k]).div_euclid(ONE);
+            let from = self.at[k] + slid[k] - (camera[k] * self.rate[k]).div_euclid(ONE);
             let side = self.size[k];
             if self.repeat[k] {
                 // The one across the window's edge, or at it, is the first.
-                let first = from.rem_euclid(side);
-                let first = if first == 0 { 0 } else { first - side };
-                (first..size[k])
+                let first = (from - start[k]).rem_euclid(side);
+                let first = start[k] + if first == 0 { 0 } else { first - side };
+                (first..end[k])
                     .step_by(usize::try_from(side).unwrap_or(1).max(1))
                     .collect()
-            } else if from < size[k] && from + side > 0 {
+            } else if from < end[k] && from + side > start[k] {
                 vec![from]
             } else {
                 Vec::new()
@@ -194,7 +270,16 @@ impl FarRule {
         let [w, h] = self.size;
         ys.iter()
             .flat_map(|&y| xs.iter().map(move |&x| (x, y)))
-            .map(|(x, y)| ArtDraw::new(Src::Art(file), x * u, y * u, w * u, h * u))
+            .map(|(x, y)| {
+                let mut d = ArtDraw::new(Src::Art(file), x * u, y * u, w * u, h * u);
+                if let Some(c) = view.filter(|c| c.turn() != 0) {
+                    let more = self.repeat.map(|r| if r { u } else { 0 });
+                    (d.x, d.w) = (d.x - more[0] / 2, d.w + more[0]);
+                    (d.y, d.h) = (d.y - more[1] / 2, d.h + more[1]);
+                    d.transform = c.lean([d.x, d.y, d.w, d.h]);
+                }
+                d
+            })
             .collect()
     }
 }
@@ -203,23 +288,62 @@ impl Depth {
     /// The far layers on the screen `level` whose place in depth `stands`
     /// takes, in the order of their lines, each with its draws: the
     /// window's top left is at `(-ox, -oy)` of the level (`room`), and it
-    /// is `size` large.
+    /// is `size` large. `view` is the theme's view as it is this frame.
     pub(super) fn far(
         &self,
         rules: &DepthRules,
+        view: Option<&Placing>,
         level: Option<u32>,
         room: [i64; 2],
         size: [u32; 2],
         stands: impl Fn(Stand) -> bool,
     ) -> Vec<(Stand, Vec<ArtDraw>)> {
+        let turns = self.turning(view, level);
+        self.far_of(rules, turns, level, room, size, |r| {
+            stands(r.stand) && !(turns.is_some() && r.on_planes())
+        })
+    }
+
+    /// Those over the planes a camera that turns sees.
+    pub(super) fn far_on_planes(
+        &self,
+        rules: &DepthRules,
+        view: Option<&Placing>,
+        level: Option<u32>,
+        room: [i64; 2],
+        size: [u32; 2],
+    ) -> Vec<(Stand, Vec<ArtDraw>)> {
+        let turns = self.turning(view, level);
+        self.far_of(rules, turns, level, room, size, |r| {
+            turns.is_some() && r.on_planes()
+        })
+    }
+
+    /// The camera the far layers slide with, on a level the view places.
+    fn turning<'a>(&self, view: Option<&'a Placing>, level: Option<u32>) -> Option<&'a Camera> {
+        match view {
+            Some(Placing::Camera(c)) if self.places(level) => Some(c),
+            _ => None,
+        }
+    }
+
+    fn far_of(
+        &self,
+        rules: &DepthRules,
+        turns: Option<&Camera>,
+        level: Option<u32>,
+        room: [i64; 2],
+        size: [u32; 2],
+        keep: impl Fn(&FarRule) -> bool,
+    ) -> Vec<(Stand, Vec<ArtDraw>)> {
         rules
             .far
             .iter()
             .zip(&self.far)
-            .filter(|(r, (_, on))| on.shows(level) && stands(r.stand))
+            .filter(|(r, (_, on))| on.shows(level) && keep(r))
             .map(|(r, &(file, _))| {
                 let camera = room.map(|v| -v);
-                (r.stand, r.draws(file, camera, size.map(i64::from)))
+                (r.stand, r.draws(file, turns, camera, size.map(i64::from)))
             })
             .filter(|(_, d)| !d.is_empty())
             .collect()

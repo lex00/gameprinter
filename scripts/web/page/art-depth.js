@@ -136,6 +136,30 @@ export function paintPart(ctx, img, d, k) {
   ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
 }
 
+// A turned layer's strips: the picture repeated without end, a strip of it
+// under its own matrix for each line.
+function paintSlants(ctx, img, slants, x, w, k) {
+  const all = ctx.createPattern(img, "repeat");
+  ctx.fillStyle = all;
+  for (const s of slantStrips(slants, x, w, k)) {
+    all.setTransform(s.m);
+    ctx.fillRect(...s.box);
+  }
+}
+
+// The canvas a leaning layer is painted level on, clear over `w` by `h`: one
+// for the page, as large as the largest asked for.
+let sheet = null;
+function sheetOf(w, h) {
+  if (!sheet || sheet.canvas.width < w || sheet.canvas.height < h) {
+    const side = (n, had) => Math.max(Math.ceil(n), had ?? 0);
+    sheet = new OffscreenCanvas(side(w, sheet?.canvas.width), side(h, sheet?.canvas.height)).getContext("2d");
+  }
+  sheet.setTransform(1, 0, 0, 1, 0, 0);
+  sheet.clearRect(0, 0, w, h);
+  return sheet;
+}
+
 export function paintPicture(ctx, img, d, k, sized = (i) => i) {
   const [, x, y, w, h, fx, fy, , cut, clip, tf, lines, slants] = d;
   const u = k / 16;
@@ -152,14 +176,17 @@ export function paintPicture(ctx, img, d, k, sized = (i) => i) {
     return;
   }
   if (slants?.length) {
-    // The picture repeated without end, a strip of it under its own matrix
-    // for each line.
-    const all = ctx.createPattern(img, "repeat");
-    ctx.fillStyle = all;
-    for (const s of slantStrips(slants, x, w, k)) {
-      all.setTransform(s.m);
-      ctx.fillRect(...s.box);
-    }
+    if (tf) {
+      // One seen by a camera that leans (GitHub issue 326) is painted level
+      // on a sheet of its own, which is turned as a picture is: turned strip
+      // by strip, each strip's smoothed edges would let what is behind through.
+      const [W, H] = [w * u, h * u];
+      const on = sheetOf(W, H);
+      on.setTransform(1, 0, 0, 1, -x * u, -y * u);
+      paintSlants(on, img, slants, x, w, k);
+      turn(ctx, tf, x, y, w, h, u);
+      ctx.drawImage(on.canvas, 0, 0, W, H, 0, 0, W, H);
+    } else paintSlants(ctx, img, slants, x, w, k);
     ctx.restore();
     return;
   }

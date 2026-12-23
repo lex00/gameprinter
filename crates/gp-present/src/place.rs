@@ -11,11 +11,22 @@
 //! place on the ground under a point of the screen. [`Placing::meet`] does
 //! it for one lane, with either number of the place left to find: what a
 //! press is read by ([`crate::art::ground`], GitHub issue 330).
+//!
+//! A camera that moves and turns ([`Camera`], GitHub issue 326) places a
+//! thing by its place in the world, whose first number is how far across it
+//! is and no lane.
+
+mod camera;
+
+pub use camera::{Camera, Seen, World, bearing, nearest_angle};
 
 /// A place in the game's terms on one frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct At {
     pub lane: i64,
+    /// In place of the lane: how far across it is, a number of its own
+    /// (GitHub issue 351). A camera's view alone has such a place.
+    pub across: Option<i64>,
     pub distance: i64,
     pub height: i64,
 }
@@ -36,12 +47,14 @@ pub struct Lane {
 }
 
 /// One thing of a frame that [`order`] sorts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Thing {
     /// Whether it is a room's piece (else an actor).
     pub piece: bool,
     /// Its lane. None: behind every lane (a back wall).
     pub lane: Option<i64>,
+    /// In place of the lane: how far across it is ([`At::across`]).
+    pub across: Option<i64>,
     pub distance: i64,
     /// How high it stands: a perspective view alone reads it.
     pub height: i64,
@@ -126,11 +139,66 @@ pub const MOST: i64 = 1 << 20;
 /// Where a view puts the foot of a thing at a place: a point of the
 /// screen, in [`SUB`] parts of a game pixel, and the scale it is drawn at
 /// about that point, in [`ONE`]ths.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Point {
     pub x: i64,
     pub y: i64,
     pub scale: i64,
+    /// How far it is turned to the right about that point, in [`FINE`]ths of
+    /// a turn.
+    pub turn: i64,
+}
+
+impl Point {
+    /// Where a point of the thing goes, given from its foot at its own size,
+    /// both in [`SUB`] parts of a game pixel.
+    #[must_use]
+    pub fn carry(&self, [x, y]: [i64; 2]) -> [i64; 2] {
+        if self.turn == 0 {
+            return [
+                self.x + round(x * self.scale, ONE),
+                self.y + round(y * self.scale, ONE),
+            ];
+        }
+        let [n, m] = turning(self.scale, self.turn);
+        let by = |v: i128| nearest(v, i128::from(ONE * FINE)) as i64;
+        let [x, y] = [x, y].map(i128::from);
+        [self.x + by(m * x - n * y), self.y + by(n * x + m * y)]
+    }
+}
+
+/// The sine and cosine of a turn (in [`FINE`]ths) times a scale (in
+/// [`ONE`]ths).
+fn turning(scale: i64, turn: i64) -> [i128; 2] {
+    let a = gp_sim::Fx::from_raw(turn);
+    [gp_sim::trig::sin(a), gp_sim::trig::cos(a)].map(|v| i128::from(v.raw()) * i128::from(scale))
+}
+
+/// The transform `t` of a draw whose thing is scaled and turned to the right
+/// about a point: `arm` is that point from the middle of the draw's box, in
+/// halves of a [`SUB`] part. The point stays where the box has it, but for
+/// `t`'s own move, which is scaled and turned with the thing.
+#[must_use]
+pub fn carried(t: [i64; 6], arm: [i64; 2], scale: i64, turn: i64) -> [i64; 6] {
+    if turn == 0 {
+        let by = |v: i64| round(v * scale, ONE);
+        let shift = |k: usize| round(2 * scale * t[4 + k] + (ONE - scale) * arm[k], 2 * ONE);
+        return [by(t[0]), by(t[1]), by(t[2]), by(t[3]), shift(0), shift(1)];
+    }
+    let [n, m] = turning(scale, turn);
+    let one = i128::from(ONE * FINE);
+    let [a, b, c, d, e, f] = t.map(i128::from);
+    let [px, py] = arm.map(i128::from);
+    let by = |v: i128| nearest(v, one) as i64;
+    let half = |v: i128| nearest(v, 2 * one) as i64;
+    [
+        by(m * a - n * b),
+        by(n * a + m * b),
+        by(m * c - n * d),
+        by(n * c + m * d),
+        half(2 * (m * e - n * f) + one * px - (m * px - n * py)),
+        half(2 * (n * e + m * f) + one * py - (n * px + m * py)),
+    ]
 }
 
 /// Which of two things on one lane of an oblique view is in front.
@@ -266,6 +334,8 @@ impl Plane {
 pub enum Placing {
     Oblique(Oblique),
     Perspective(Perspective),
+    /// A camera that moves and turns, as it is on one frame.
+    Camera(Camera),
 }
 
 /// A number of a perspective view's sums, held to what they can take.
@@ -428,12 +498,38 @@ impl Perspective {
     }
 
     fn across(&self, lane: i64) -> Result<i64, String> {
-        self.tracks
-            .iter()
-            .find(|t| t[0] == lane)
-            .map(|t| t[1])
-            .ok_or_else(|| format!("the view has no lane {lane}"))
+        track(&self.tracks, lane)
     }
+
+    /// The same camera as one that could turn, looking along `along`: a
+    /// distance's `along` is [`Perspective::along`].
+    fn camera(&self) -> Camera {
+        Camera {
+            vanish: self.vanish,
+            focal: self.focal,
+            at: World {
+                across: 0,
+                along: self.along(self.eye),
+                up: self.height,
+            },
+            tracks: self.tracks.clone(),
+            ..Camera::default()
+        }
+    }
+
+    /// A distance along the way the camera looks, and back.
+    fn along(&self, distance: i64) -> i64 {
+        if self.less { distance } else { -distance }
+    }
+}
+
+/// How far across lane `lane` of a camera's lanes is.
+fn track(tracks: &[[i64; 2]], lane: i64) -> Result<i64, String> {
+    tracks
+        .iter()
+        .find(|t| t[0] == lane)
+        .map(|t| t[1])
+        .ok_or_else(|| format!("the view has no lane {lane}"))
 }
 
 /// `n / d` to the nearest whole number, a half up. `d` is over 0.
@@ -501,6 +597,47 @@ impl Placing {
         match self {
             Placing::Oblique(o) => o.lanes.clone(),
             Placing::Perspective(p) => p.tracks.iter().map(|t| t[0]).collect(),
+            Placing::Camera(c) => c.tracks.iter().map(|t| t[0]).collect(),
+        }
+    }
+
+    /// Whether a place in it may be so far across and on no lane.
+    #[must_use]
+    pub fn takes_across(&self) -> bool {
+        !matches!(self, Placing::Oblique(_))
+    }
+
+    /// How far across a place is: its own number, or its lane's.
+    fn across(&self, lane: i64, across: Option<i64>) -> Result<i64, String> {
+        match (self, across) {
+            (Placing::Oblique(_), Some(n)) => Err(format!(
+                "{n} across is no lane, and an oblique view has lanes alone"
+            )),
+            (_, Some(n)) => Ok(n),
+            (Placing::Oblique(o), None) => o.deep(lane),
+            (Placing::Perspective(p), None) => p.across(lane),
+            (Placing::Camera(c), None) => track(&c.tracks, lane),
+        }
+    }
+
+    /// The angle a thing at `at` that faces `faces` is seen from, both in
+    /// turns ([`Camera::sees`]); 0 faces the way a fixed camera looks, and
+    /// along the world for one that turns. The one place it is worked out:
+    /// a picture for each of a few angles is picked by it
+    /// ([`nearest_angle`], [`crate::art::angles`]). None for a view that sees
+    /// every thing from one side.
+    #[must_use]
+    pub fn seen_from(&self, at: At, faces: gp_sim::Fx) -> Option<gp_sim::Fx> {
+        let across = self.across(at.lane, at.across).ok()?;
+        let w = |along| World {
+            across,
+            along,
+            up: at.height,
+        };
+        match self {
+            Placing::Oblique(_) => None,
+            Placing::Perspective(p) => Some(p.camera().sees(w(p.along(at.distance)), faces)),
+            Placing::Camera(c) => Some(c.sees(w(at.distance), faces)),
         }
     }
 
@@ -508,7 +645,7 @@ impl Placing {
     /// does not move: a camera's are.
     #[must_use]
     pub fn on_window(&self) -> bool {
-        matches!(self, Placing::Perspective(_))
+        matches!(self, Placing::Perspective(_) | Placing::Camera(_))
     }
 
     /// The point of the screen the foot of a thing at `at` stands on. An
@@ -516,20 +653,32 @@ impl Placing {
     /// never sampled again. None: it is not in front of the view, and is
     /// not drawn. An error names a lane the view has not got.
     pub fn point(&self, at: At) -> Result<Option<Point>, String> {
+        let across = self.across(at.lane, at.across)?;
         match self {
             Placing::Oblique(o) => {
                 let [x, y] = o
-                    .exact(o.deep(at.lane)?, at.distance, at.height)
+                    .exact(across, at.distance, at.height)
                     .map(|v| round(v, ONE) * SUB);
-                Ok(Some(Point { x, y, scale: ONE }))
+                Ok(Some(Point {
+                    x,
+                    y,
+                    scale: ONE,
+                    turn: 0,
+                }))
             }
+            Placing::Camera(c) => Ok(c.point(World {
+                across,
+                along: at.distance,
+                up: at.height,
+            })),
             Placing::Perspective(p) => {
-                let across = p.across(at.lane)?;
+                let across = held(across);
                 let depth = p.depth(at.distance);
                 Ok(p.scale(depth).map(|scale| Point {
                     x: p.vanish[0] * SUB + round(SUB * across * p.focal, depth),
                     y: p.row(at.height, depth),
                     scale,
+                    turn: 0,
                 }))
             }
         }
@@ -571,6 +720,7 @@ impl Placing {
                                 lane: *lane,
                                 distance,
                                 height,
+                                across: None,
                             },
                         ));
                     }
@@ -594,7 +744,38 @@ impl Placing {
                     lane,
                     distance: if p.less { p.eye + depth } else { p.eye - depth },
                     height,
+                    across: None,
                 })
+            }
+            Placing::Camera(c) => {
+                let (_, w) = c.meet([x, y], [None, None, Some(height)])?;
+                let near = c.tracks.iter().min_by_key(|t| (t[1] - w.across).abs());
+                Some(At {
+                    lane: near.map_or(0, |t| t[0]),
+                    distance: w.along,
+                    height,
+                    across: near.is_none().then_some(w.across),
+                })
+            }
+        }
+    }
+
+    /// [`Placing::meet`] for a place that is so far across and on no lane:
+    /// the place under a point of the screen, of those with the numbers of
+    /// `known` (across, distance and height) that are given. At least one
+    /// is. None for a view that has lanes alone.
+    #[must_use]
+    pub fn meet_across(&self, at: [i64; 2], known: [Option<i64>; 3]) -> Option<(i128, [i64; 3])> {
+        match self {
+            Placing::Oblique(_) => None,
+            Placing::Camera(c) => c
+                .meet(at, known)
+                .map(|(off, w)| (off, [w.across, w.along, w.up])),
+            Placing::Perspective(p) => {
+                let along = |v: Option<i64>| v.map(|v| p.along(held(v)));
+                p.camera()
+                    .meet(at, [known[0], along(known[1]), known[2]])
+                    .map(|(off, w)| (off, [w.across, p.along(w.along), w.up]))
             }
         }
     }
@@ -661,6 +842,20 @@ impl Placing {
                         lane,
                         distance: d,
                         height: h,
+                        across: None,
+                    },
+                ))
+            }
+            Placing::Camera(c) => {
+                let across = track(&c.tracks, lane).ok()?;
+                let (off, w) = c.meet([x, y], [Some(across), distance, height])?;
+                Some((
+                    off,
+                    At {
+                        lane,
+                        distance: w.along,
+                        height: w.up,
+                        across: None,
                     },
                 ))
             }
@@ -682,6 +877,7 @@ impl Placing {
                 p.scale(depth)?;
                 let at = At {
                     lane,
+                    across: None,
                     distance: distance.unwrap_or(if p.less {
                         p.eye + depth
                     } else {
@@ -745,6 +941,21 @@ impl Placing {
                 let at = 2 * right * up.abs();
                 (edges[0] * down.abs()..edges[1] * down.abs()).contains(&at)
             }
+            Placing::Camera(c) => {
+                let Some((_, w)) = c.meet([x, y], [None, None, Some(height)]) else {
+                    return false;
+                };
+                let mut t: Vec<i64> = c.tracks.iter().map(|t| t[1]).collect();
+                t.sort_unstable();
+                t.dedup();
+                match t[..] {
+                    [] => false,
+                    [_] => true,
+                    [first, .., last] => {
+                        (3 * first - t[1]..3 * last - t[t.len() - 2]).contains(&(2 * w.across))
+                    }
+                }
+            }
         }
     }
 
@@ -752,10 +963,14 @@ impl Placing {
     pub fn order(&self, things: &[Thing]) -> Result<Vec<usize>, String> {
         let mut keyed = Vec::with_capacity(things.len());
         for (i, t) in things.iter().enumerate() {
-            let key = match (self, t.lane) {
-                (_, None) => (i64::MIN, 0),
-                (Placing::Oblique(o), Some(n)) => (
-                    o.lanes.len() as i64 - o.deep(n)?,
+            if t.lane.is_none() && t.across.is_none() {
+                keyed.push(((i64::MIN, 0), tie(t), i));
+                continue;
+            }
+            let across = self.across(t.lane.unwrap_or(0), t.across)?;
+            let key = match self {
+                Placing::Oblique(o) => (
+                    o.lanes.len() as i64 - across,
                     match o.nearer {
                         Nearer::More => t.distance,
                         Nearer::Less => -t.distance,
@@ -764,10 +979,17 @@ impl Placing {
                 ),
                 // The farthest first; at one distance, the one whose foot
                 // is lower on the screen in front.
-                (Placing::Perspective(p), Some(n)) => {
-                    p.across(n)?;
+                Placing::Perspective(p) => {
                     let depth = p.depth(t.distance);
                     (-depth, if depth > 0 { p.row(t.height, depth) } else { 0 })
+                }
+                Placing::Camera(c) => {
+                    let [depth, row] = c.depth(World {
+                        across,
+                        along: t.distance,
+                        up: t.height,
+                    });
+                    (-depth, row)
                 }
             };
             keyed.push((key, tie(t), i));
@@ -869,6 +1091,7 @@ mod tests {
         let at = |lane, distance, height| {
             let p = v
                 .point(At {
+                    across: None,
                     lane,
                     distance,
                     height,
@@ -916,6 +1139,7 @@ mod tests {
                     for distance in (-40..200).step_by(7) {
                         for height in [0, 9, -3] {
                             let at = At {
+                                across: None,
                                 lane,
                                 distance,
                                 height,
@@ -946,17 +1170,21 @@ mod tests {
         let c = hall();
         let step = |v: &Placing, at: At| match v {
             Placing::Oblique(_) => 1,
-            Placing::Perspective(p) => {
+            _ => {
+                let p = &c;
                 let z = p.depth(at.distance);
                 let near = p.across(at.lane).unwrap().abs().min(p.height - at.height);
                 z * z / (2 * SUB * p.focal * near) + 1
             }
         };
-        for v in [tilt(), Placing::Perspective(c)] {
+        // The fixed camera, and the same one as a camera that could turn.
+        let same = Placing::Camera(c.camera());
+        for v in [tilt(), Placing::Perspective(c.clone()), same] {
             for lane in v.lanes() {
                 for distance in (-60..300).step_by(7) {
                     for height in [0, 9, 31] {
                         let at = At {
+                            across: None,
                             lane,
                             distance,
                             height,
@@ -1024,6 +1252,7 @@ mod tests {
         let v = Placing::Perspective(hall());
         let at = |lane, distance, height| {
             v.point(At {
+                across: None,
                 lane,
                 distance,
                 height,
@@ -1033,6 +1262,7 @@ mod tests {
         // 200 in front is drawn at its own size: 80 left of the vanishing
         // point and 60 under it.
         let own = Point {
+            turn: 0,
             x: (128 - 80) * SUB,
             y: (80 + 60) * SUB,
             scale: ONE,
@@ -1040,6 +1270,7 @@ mod tests {
         assert_eq!(at(0, 100, 0), Some(own));
         // Twice as far is half of all three, and 30 up is half the way.
         let half = Point {
+            turn: 0,
             x: (128 - 40) * SUB,
             y: (80 + 30) * SUB,
             scale: ONE / 2,
@@ -1099,6 +1330,7 @@ mod tests {
                     // On the ground, over it, and over the camera.
                     for height in [0, 25, 90] {
                         let at = At {
+                            across: None,
                             lane,
                             distance,
                             height,
@@ -1165,6 +1397,7 @@ mod tests {
                     if (row - 80).abs() * 1000 > (camera - height).abs() * 200 {
                         assert!(z > 0, "{row}: {z}");
                         let y = v.point(At {
+                            across: None,
                             height,
                             distance,
                             lane: 0,
@@ -1299,6 +1532,7 @@ mod tests {
     fn a_perspective_view_sorts_by_distance_and_then_by_the_foot() {
         let v = Placing::Perspective(hall());
         let body = |lane, distance, height| Thing {
+            across: None,
             piece: false,
             lane: Some(lane),
             distance,
@@ -1327,6 +1561,7 @@ mod tests {
             unreachable!()
         };
         let body = |lane, distance| Thing {
+            across: None,
             piece: false,
             lane: Some(lane),
             distance,
@@ -1376,6 +1611,7 @@ mod tests {
             nearer_less: false,
         }];
         let at = At {
+            across: None,
             lane: 0,
             distance: 30,
             height: 12,
@@ -1383,6 +1619,7 @@ mod tests {
         assert_eq!(screen(&lanes, at).unwrap(), [30, 88]);
         assert!(screen(&lanes, At { lane: 3, ..at }).is_err());
         let actor = |distance| Thing {
+            across: None,
             piece: false,
             lane: Some(0),
             distance,
@@ -1390,6 +1627,7 @@ mod tests {
             over_actors: false,
         };
         let door = Thing {
+            across: None,
             piece: true,
             lane: Some(0),
             distance: 50,

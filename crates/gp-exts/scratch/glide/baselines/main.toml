@@ -1,0 +1,41 @@
+# The glider flown down the field with its nose down and then up, past the
+# posts on both sides, round behind them and back: the path a theme's camera
+# is held to (GitHub issue 326).
+format = "0.2.0"
+model = "glide"
+level = "main"
+description = "A path over the field that turns, leans, climbs and dives round three posts"
+recorded = "hand"
+frames = 600
+holds = ["left_x=-40@33-34", "left_x=60@139-197", "left_x=40@229-306", "left_x=-110@317-379", "left_x=-127@409-516", "left_y=90@20-114", "left_y=-40@144-173", "left_y=60@187-272", "left_y=-90@334-363"]
+digest = "37bb83df31378dd5c1bc287b94a198892f60e46f26ddd3c4e2572ab55a6eeb74"
+
+[[expect]]
+frame = 600
+path = "level"
+equals = "main"
+
+[[expect]]
+frame = 600
+path = "rules.game.state"
+equals = "playing"
+
+[[expect]]
+frame = 600
+path = "counters.heading"
+equals = "35196"
+
+[[expect]]
+frame = 600
+path = "counters.high"
+equals = "33"
+
+[[expect]]
+frame = 600
+path = "counters.lean"
+equals = "-30"
+
+[[expect]]
+frame = 600
+path = "counters.nose"
+equals = "15"

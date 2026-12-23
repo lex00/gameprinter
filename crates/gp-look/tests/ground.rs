@@ -54,6 +54,14 @@ fn picture(holes: bool) -> Rgba {
 
 /// The look whose view has the plane `turn` of a whole turn of 360.
 fn look(turn: &str) -> (Art, Vec<ArtDraw>) {
+    seen(
+        &format!("perspective 20 {TOP} 30 24 5 less\n#+ track 0 0"),
+        turn,
+    )
+}
+
+/// The ground seen by the view `view`.
+fn seen(view: &str, turn: &str) -> (Art, Vec<ArtDraw>) {
     let present = Present {
         pictures: vec![Picture {
             file: "room".into(),
@@ -63,7 +71,7 @@ fn look(turn: &str) -> (Art, Vec<ArtDraw>) {
     };
     let [w, h] = PICTURE;
     let rules = ArtRules::read(&format!(
-        "gp-art 1\nscale 1\nlimit off\n#+ view perspective 20 {TOP} 30 24 5 less\n#+ track 0 0\n\
+        "gp-art 1\nscale 1\nlimit off\n#+ view {view}\n\
          #+ plane - ground g.png {w} {h} 0 48 80{turn}\n"
     ))
     .unwrap();
@@ -129,6 +137,19 @@ fn cases() -> Vec<(&'static str, bool, ArtDraw)> {
         .map(|l| level(l, PICTURE[0].into(), wide))
         .collect();
     out.push(("level", false, today));
+    // From a camera that leans too (GitHub issue 326): the ground, its far
+    // edge across the window, and straight down with the ground all round.
+    let leaning = |at: &str| {
+        let (_, mut list) = seen(&format!("camera 20 {TOP} 30 360 7 5 24 {at}"), "");
+        assert!(list[0].transform.is_some());
+        list.remove(0)
+    };
+    out.push(("leaning 17", false, leaning("40 -8 17")));
+    out.push(("leaning -35", false, leaning("200 -20 -35")));
+    out.push(("leaning down", false, leaning("0 -90 60")));
+    let mut faint = leaning("40 -8 17");
+    faint.alpha = 128;
+    out.push(("leaning see-through", true, faint));
     out
 }
 
@@ -141,22 +162,36 @@ fn a_turned_ground_is_painted_as_kept_for_the_page() {
         std::fs::write(d.path().join("g.png"), picture(holes).png()).unwrap();
         // The larger scale for one of each kind: the file is a page's test,
         // and a turn is a turn.
-        let scales: &[i64] = if ["turn 0", "turn 90", "turn 215"].contains(&name) {
+        let scales: &[i64] = if [
+            "turn 0",
+            "turn 90",
+            "turn 215",
+            "leaning -35",
+            "leaning down",
+        ]
+        .contains(&name)
+        {
             &[1]
         } else {
             &[1, 3]
         };
         for &scale in scales {
             let img = painted(&art, d.path(), scale, std::slice::from_ref(&draw));
+            // One that leans may be anywhere in the window.
+            let top = if draw.transform.is_some() { 0 } else { TOP };
             let mut hex = String::new();
-            for c in &img.pixels[(TOP * img.width * scale as u32) as usize..] {
+            for c in &img.pixels[(top * img.width * scale as u32) as usize..] {
                 hex += &format!("{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
             }
-            kept.push(json!({
+            let mut case = json!({
                 "name": name, "scale": scale, "holes": holes,
-                "draw": [["art", 0], draw.x, draw.y, draw.w, draw.h, false, false, draw.alpha, [], null, null, [], draw.slants],
+                "draw": [["art", 0], draw.x, draw.y, draw.w, draw.h, false, false, draw.alpha, [], null, draw.transform, [], draw.slants],
                 "pixels": hex,
-            }));
+            });
+            if top != TOP {
+                case["top"] = json!(top);
+            }
+            kept.push(case);
         }
     }
     let bytes = |p: Rgba| p.pixels.concat();
@@ -206,6 +241,25 @@ fn a_line_of_today_is_a_turned_line_with_a_level_step() {
             );
         }
     }
+}
+
+/// A layer turned whole by nothing is the layer as it is, and one that
+/// leans covers the window under its far edge with no gap between its lines.
+#[test]
+fn a_leaning_ground_is_whole() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("g.png"), picture(false).png()).unwrap();
+    let (art, list) = look(" turn 30 360");
+    let mut one = list[0].clone();
+    let level = painted(&art, d.path(), 2, &[one.clone()]);
+    one.transform = Some(gp_present::place::IDENTITY);
+    let leaned = painted(&art, d.path(), 2, &[one]);
+    for (i, (a, b)) in level.pixels.iter().zip(&leaned.pixels).enumerate() {
+        assert!((0..4).all(|k| a[k].abs_diff(b[k]) <= 1), "{i}: {a:?} {b:?}");
+    }
+    let (art, list) = seen("camera 20 10 30 360 7 5 24 0 -90 60", "");
+    let all = painted(&art, d.path(), 2, &list);
+    assert!(all.pixels.iter().all(|p| *p != GREY));
 }
 
 /// A turned draw is cut to its clip and to the draw's box, and a line with

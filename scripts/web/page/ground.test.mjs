@@ -4,7 +4,8 @@
 // painter (art-depth.js, `slantStrips`) on the canvas of a real browser and
 // held to the tools' painter's (ground.json, which
 // crates/gp-look/tests/ground.rs writes and holds): at several turns, tilted,
-// see-through, and today's lines said as turned ones. How far apart the two
+// see-through, today's lines said as turned ones, and from a camera that
+// leans (GitHub issue 326). How far apart the two
 // may be is each game's contract's to say, as for a turned sprite
 // (painters.test.mjs; painters.json lists them).
 //
@@ -45,7 +46,7 @@ function measure({ size, top, ground, picture, art, cases }) {
     c.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(bytes), ...picture), 0, 0);
     return c;
   });
-  return cases.map(({ name, scale, holes, draw, pixels }) => {
+  return cases.map(({ name, scale, holes, draw, pixels, top: from = top }) => {
     const [W, H] = size.map((v) => v * scale);
     const ctx = new OffscreenCanvas(W, H).getContext("2d");
     ctx.fillStyle = `rgb(${ground.slice(0, 3)})`;
@@ -54,8 +55,8 @@ function measure({ size, top, ground, picture, art, cases }) {
     ctx.globalAlpha = draw[7] / 255;
     window.paintPicture(ctx, pics[holes ? 1 : 0], draw, scale);
     const got = ctx.getImageData(0, 0, W, H).data;
-    const m = { name, scale, painted: 0, differ: 0, most: 0, sum: 0 };
-    const first = top * scale * W;
+    const m = { name, scale, leans: draw[10] !== null, painted: 0, differ: 0, most: 0, sum: 0 };
+    const first = from * scale * W;
     for (let i = 0; i < W * H; i++) {
       const at = 6 * (i - first);
       const want = [0, 1, 2].map((k) => (i < first ? ground[k] : parseInt(pixels.slice(at + 2 * k, at + 2 * k + 2), 16)));
@@ -89,13 +90,15 @@ test("a turned ground is the same in both painters, to the tolerance", { skip },
     await browser.close();
   }
   assert.ok(held.length > 0, "no game's contract is held");
-  assert.equal(found.length, 11);
+  assert.equal(found.length, 17);
   for (const m of found) {
     const mean = m.sum / m.painted;
     const at = `${m.name} at scale ${m.scale}`;
     if (process.env.GP_SHOW) console.log(`${at}: ${m.painted} painted, ${m.differ} differ, ${m.most} at most, ${mean.toFixed(2)} on average`);
-    // The thirty rows under the horizon, whole.
-    assert.equal(m.painted, 48 * 30 * m.scale ** 2, `${at}: pixels painted`);
+    // The thirty rows under the horizon, whole; one that leans has its far
+    // edge across them.
+    if (m.leans) assert.ok(m.painted > 1000 * m.scale ** 2, `${at}: ${m.painted} pixels painted`);
+    else assert.equal(m.painted, 48 * 30 * m.scale ** 2, `${at}: pixels painted`);
     for (const [game, most, average] of held) {
       assert.ok(m.most <= most, `${at}: a pixel is ${m.most} of 255 apart, more than ${most}, which ${game}'s contract allows`);
       assert.ok(mean <= average, `${at}: the pixels are ${mean.toFixed(2)} apart on average, more than ${average}, which ${game}'s contract allows`);

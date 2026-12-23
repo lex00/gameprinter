@@ -13,7 +13,8 @@
 //!   flat view sorts what is drawn and moves nothing. A view that places
 //!   it too (`gp-view 2`; GitHub issue 310) is one more kind here and no
 //!   change to any actor: `oblique`, parallel lanes from a fixed angle,
-//!   and `perspective`, a camera that does not move (issue 311).
+//!   and `perspective`, a camera that does not move (issue 311). `camera`
+//!   is one that moves and turns, and is version 3 (issue 326).
 //! - [`Transform`]: a 2x3 matrix a draw may carry, the identity when it
 //!   has none.
 //! - [`order`]: the things of a frame back to front, by their places. A
@@ -105,19 +106,33 @@ impl Source {
 #[serde(deny_unknown_fields)]
 pub struct Place {
     /// The lane it is on, by the view's number for it.
-    pub lane: Source,
-    /// How far along the lane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<Source>,
+    /// In place of a lane: how far across the world of a view with a camera
+    /// it is, to the right (GitHub issues 326 and 351).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub across: Option<Source>,
+    /// How far along the lane, or along the world.
     pub distance: Source,
     /// How far over the lane (a jump). Left out: on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<Source>,
+    /// Which way it faces, as a heading over the ground: 0 is along, and it
+    /// grows to the right. For its pictures by angle (`[[pose.angle]]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faces: Option<crate::line_layer::Turn>,
 }
 
 impl Place {
     /// The place this frame.
     pub fn at(&self, field: &dyn Fn(&str) -> Option<i64>) -> Result<At, String> {
+        let (lane, across) = match self.side()? {
+            Side::Lane(l) => (l.value(field)?, None),
+            Side::Across(a) => (0, Some(a.value(field)?)),
+        };
         Ok(At {
-            lane: self.lane.value(field)?,
+            lane,
+            across,
             distance: self.distance.value(field)?,
             height: match &self.height {
                 Some(h) => h.value(field)?,
@@ -125,6 +140,23 @@ impl Place {
             },
         })
     }
+
+    /// Its lane, or how far across it is. An error for one with both or
+    /// neither.
+    pub fn side(&self) -> Result<Side<'_>, String> {
+        match (&self.lane, &self.across) {
+            (Some(l), None) => Ok(Side::Lane(l)),
+            (None, Some(a)) => Ok(Side::Across(a)),
+            _ => Err("its place takes a `lane` or an `across`, one of the two".to_owned()),
+        }
+    }
+}
+
+/// The first number of a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side<'a> {
+    Lane(&'a Source),
+    Across(&'a Source),
 }
 
 pub use gp_present::place::At;
@@ -205,7 +237,7 @@ fn is_more(n: &Nearer) -> bool {
 pub struct View {
     /// Its name, the file's too.
     pub name: String,
-    /// `flat`, `oblique` or `perspective`.
+    /// `flat`, `oblique`, `perspective` or `camera`.
     pub kind: String,
     /// `oblique`: where distance 0 and height 0 of the front lane is, in
     /// game pixels.
@@ -229,10 +261,11 @@ pub struct View {
     #[serde(default, rename = "lanes", skip_serializing_if = "Vec::is_empty")]
     pub order: Vec<i64>,
     /// `perspective`: the vanishing point, in game pixels of the window.
+    /// `camera`: the point straight ahead of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vanish: Option<[i64; 2]>,
-    /// `perspective`: how far off a thing is drawn at its own size, in
-    /// steps of distance.
+    /// `perspective` and `camera`: how far off a thing is drawn at its own
+    /// size, in steps of distance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focal: Option<i64>,
     /// `perspective`: how high the camera is over the ground.
@@ -241,7 +274,10 @@ pub struct View {
     /// `perspective`: where the camera is along the lanes. Left out: 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eye: Option<i64>,
-    /// `perspective`: its lanes.
+    /// `camera`: where it is and how it is turned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<Camera>,
+    /// `perspective` and `camera`: its lanes.
     #[serde(default, rename = "track", skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<Track>,
     /// `flat`: its lanes, back to front.
@@ -252,7 +288,119 @@ pub struct View {
     pub note: crate::shown::Note,
 }
 
-/// A lane of a perspective view.
+/// A camera that moves and turns (GitHub issue 326): each a number, a
+/// counter of the model, or a field, read of the first body on the stage
+/// that has it. Left out: 0.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Camera {
+    /// Where it is over the ground, as a place's `across` and `distance`.
+    #[serde(skip_serializing_if = "is_none")]
+    pub across: Source,
+    #[serde(skip_serializing_if = "is_none")]
+    pub along: Source,
+    /// How high it is over the ground.
+    #[serde(skip_serializing_if = "is_none")]
+    pub height: Source,
+    /// Which way it looks: 0 toward the larger distances, and it grows to
+    /// the right.
+    #[serde(skip_serializing_if = "is_none")]
+    pub heading: Source,
+    /// How far up it looks.
+    #[serde(skip_serializing_if = "is_none")]
+    pub pitch: Source,
+    /// How far it leans to its right.
+    #[serde(skip_serializing_if = "is_none")]
+    pub roll: Source,
+    /// How much of the last three is a whole turn: 360 for degrees, left
+    /// out.
+    #[serde(skip_serializing_if = "is_degrees")]
+    pub circle: i64,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        let none = Source::default;
+        Camera {
+            across: none(),
+            along: none(),
+            height: none(),
+            heading: none(),
+            pitch: none(),
+            roll: none(),
+            circle: DEGREES,
+        }
+    }
+}
+
+const DEGREES: i64 = 360;
+
+fn is_none(s: &Source) -> bool {
+    *s == Source::default()
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_degrees(n: &i64) -> bool {
+    *n == DEGREES
+}
+
+impl Camera {
+    /// Its words on a `#+ view camera` line, after the focal length. An
+    /// error names what a painter can't read.
+    pub fn words(&self) -> Result<String, String> {
+        let most = gp_present::place::MOST;
+        if !(1..=most).contains(&self.circle) {
+            return Err(format!("its camera's `circle` is not 1 to {most}"));
+        }
+        let mut out = self.circle.to_string();
+        for (n, s) in [
+            ("across", &self.across),
+            ("along", &self.along),
+            ("height", &self.height),
+            ("heading", &self.heading),
+            ("pitch", &self.pitch),
+            ("roll", &self.roll),
+        ] {
+            out.push(' ');
+            match s {
+                Source::Fixed(v) if v.abs() <= most => out.push_str(&v.to_string()),
+                Source::Field(f) => out.push_str(&format!("field:{f}")),
+                Source::Counter { counter } => out.push_str(&format!("counter:{counter}")),
+                Source::Fixed(v) => {
+                    return Err(format!(
+                        "{v} is out of range; a number of it is {most} at most"
+                    ));
+                }
+                Source::Band { .. } => {
+                    return Err(format!(
+                        "its camera's `{n}` reads a band; it is a number, a field or a counter"
+                    ));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The numbers of it that are the same on every frame, the others 0.
+    fn fixed(&self) -> gp_present::place::Camera {
+        use gp_present::place::World;
+        let n = |s: &Source| if let Source::Fixed(n) = s { *n } else { 0 };
+        let turns = |s| gp_present::art::depth::turns(n(s), self.circle.max(1));
+        gp_present::place::Camera {
+            at: World {
+                across: n(&self.across),
+                along: n(&self.along),
+                up: n(&self.height),
+            },
+            heading: turns(&self.heading),
+            pitch: turns(&self.pitch),
+            roll: turns(&self.roll),
+            ..gp_present::place::Camera::default()
+        }
+    }
+}
+
+/// A lane of a view with a camera.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Track {
@@ -267,8 +415,10 @@ pub const FLAT: &str = "flat";
 pub const OBLIQUE: &str = "oblique";
 /// A camera that does not move (GitHub issue 311).
 pub const PERSPECTIVE: &str = "perspective";
+/// A camera that moves and turns (GitHub issue 326).
+pub const CAMERA: &str = "camera";
 /// The kinds of view this gp reads.
-pub const KINDS: [&str; 3] = [FLAT, OBLIQUE, PERSPECTIVE];
+pub const KINDS: [&str; 4] = [FLAT, OBLIQUE, PERSPECTIVE, CAMERA];
 
 /// The views folder of a theme's source folder.
 pub fn dir(src: &Path) -> PathBuf {
@@ -331,7 +481,11 @@ impl View {
     /// The version its record is written as: 1 for a flat view, so a
     /// record from before the others reads and writes as it did.
     pub fn version(&self) -> u32 {
-        if self.kind == FLAT { 1 } else { 2 }
+        match self.kind.as_str() {
+            FLAT => 1,
+            CAMERA => 3,
+            _ => 2,
+        }
     }
 
     /// Holds the record to the fields its kind takes, in range.
@@ -347,6 +501,7 @@ impl View {
             ("focal", self.focal.is_some()),
             ("height", self.height.is_some()),
             ("eye", self.eye.is_some()),
+            ("[camera]", self.camera.is_some()),
             ("[[track]]", !self.tracks.is_empty()),
             ("[[lane]]", !self.lanes.is_empty()),
         ];
@@ -358,6 +513,10 @@ impl View {
             PERSPECTIVE => (
                 &["nearer", "vanish", "focal", "height", "eye", "[[track]]"],
                 &["vanish", "focal", "height", "[[track]]"],
+            ),
+            CAMERA => (
+                &["vanish", "focal", "[camera]", "[[track]]"],
+                &["vanish", "focal", "[camera]"],
             ),
             _ => (&["[[lane]]"], &[]),
         };
@@ -372,6 +531,9 @@ impl View {
         let camera_board = self.kind == PERSPECTIVE && self.nearer == Nearer::Board;
         if camera_board || self.lanes.iter().any(|l| l.nearer == Nearer::Board) {
             return Err("`nearer = \"board\"` is for an oblique view".to_owned());
+        }
+        if let Some(c) = &self.camera {
+            c.words()?;
         }
         if self.focal.is_some_and(|f| f <= 0) {
             return Err("its `focal` is not over 0".to_owned());
@@ -430,6 +592,12 @@ impl View {
                 less: self.nearer == Nearer::Less,
                 tracks: self.tracks.iter().map(|t| [t.lane, t.across]).collect(),
             })),
+            CAMERA => Some(Placing::Camera(p::Camera {
+                vanish: self.vanish.unwrap_or_default(),
+                focal: self.focal.unwrap_or(1),
+                tracks: self.tracks.iter().map(|t| [t.lane, t.across]).collect(),
+                ..self.camera.clone().unwrap_or_default().fixed()
+            })),
             _ => None,
         }
     }
@@ -479,8 +647,8 @@ pub fn order(view: &View, things: &[Thing]) -> Result<Vec<String>, String> {
             piece: t.piece,
             lane: t.lane,
             distance: t.distance,
-            height: 0,
             over_actors: t.over_actors,
+            ..gp_present::place::Thing::default()
         })
         .collect();
     let by = gp_present::place::order(&view.lanes(), &plain)
@@ -594,6 +762,57 @@ mod tests {
         }
     }
 
+    /// GitHub issue 326.
+    #[test]
+    fn a_camera_s_view_reads_its_numbers_from_the_model() {
+        let text = "format = \"gp-view 3\"\nname = \"flight\"\nkind = \"camera\"\n\
+            vanish = [128, 90]\nfocal = 160\n\n[camera]\nacross = \"x\"\nalong = \"y\"\n\
+            height = 48\npitch = -10\n\n[camera.heading]\ncounter = \"heading\"\n\n\
+            [[track]]\nlane = 0\nacross = -80\n";
+        let v = from_text(text).unwrap();
+        assert_eq!(from_text(&to_text(&v).unwrap()).unwrap(), v);
+        assert!(to_text(&v).unwrap().starts_with("format = \"gp-view 3\"\n"));
+        let lines = crate::data::view_lines(&v);
+        assert_eq!(
+            lines,
+            [
+                "#+ view camera 128 90 160 360 field:x field:y 48 counter:heading -10 0",
+                "#+ track 0 -80",
+            ]
+        );
+        let rules =
+            gp_present::art::ArtRules::read(&format!("gp-art 1\n{}\n", lines.join("\n"))).unwrap();
+        assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+        assert_eq!(rules.depth.placing, v.placing());
+        for (from, to, want) in [
+            ("focal = 160\n", "", "needs `focal`"),
+            ("height = 48", "circle = 0", "`circle` is not 1"),
+            ("height = 48", "height = 9999999", "out of range"),
+            ("focal = 160\n", "focal = 160\neye = 4\n", "takes no `eye`"),
+            (
+                "height = 48",
+                "height = { band = \"y\", step = 8, lanes = [0] }",
+                "reads a band",
+            ),
+            ("\"camera\"", "\"perspective\"", "needs `height`"),
+        ] {
+            let e = from_text(&text.replace(from, to)).unwrap_err();
+            assert!(e.contains(want), "{want}: {e}");
+        }
+    }
+
+    /// GitHub issue 351.
+    #[test]
+    fn a_place_is_on_a_lane_or_so_far_across() {
+        let p: Place = toml::from_str("across = \"x\"\ndistance = \"y\"\n").unwrap();
+        let at = p.at(&|f| Some(if f == "x" { 7 } else { 9 })).unwrap();
+        assert_eq!((at.across, at.distance), (Some(7), 9));
+        for bad in ["distance = 0\n", "lane = 0\nacross = 0\ndistance = 0\n"] {
+            let p: Place = toml::from_str(bad).unwrap();
+            assert!(p.at(&|_| None).unwrap_err().contains("one of the two"));
+        }
+    }
+
     #[test]
     fn a_band_s_lane_is_read_from_a_coordinate() {
         let p: Place = toml::from_str(
@@ -620,6 +839,7 @@ mod tests {
             lane,
             distance,
             height,
+            ..At::default()
         };
         assert_eq!(v.screen(at(0, 30, 0)).unwrap(), [30, 100]);
         assert_eq!(v.screen(at(0, 30, 12)).unwrap(), [30, 88]);
@@ -640,7 +860,8 @@ mod tests {
             At {
                 lane: 1,
                 distance: 40,
-                height: 6
+                height: 6,
+                ..At::default()
             }
         );
         let q: Place = toml::from_str("lane = \"row\"\ndistance = 0\n").unwrap();
