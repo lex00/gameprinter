@@ -133,9 +133,14 @@ fn an_issue_is_shown_what_there_is_before_it_is_filed() {
         cache_issues(home, gp_mcp::asks::now_ms());
         Ok(2)
     };
-    for title in [
-        "Research: a draw that is scaled and turned, the same in every painter",
-        "Turn/scale a sprite",
+    // The first title is now answered by what its own issue wrote down
+    // (the two painters); the second by the transform, as before.
+    for (title, has) in [
+        (
+            "Research: a draw that is scaled and turned, the same in every painter",
+            "The two painters",
+        ),
+        ("Turn/scale a sprite", "turns (rotates), scales, flips"),
     ] {
         let call = bash(&format!(
             "gh issue create -R lex00/gameprinter --title \"{title}\" --body x"
@@ -146,7 +151,7 @@ fn an_issue_is_shown_what_there_is_before_it_is_filed() {
         let why = v["hookSpecificOutput"]["permissionDecisionReason"]
             .as_str()
             .unwrap();
-        assert!(why.contains("turns (rotates), scales, flips"), "{why}");
+        assert!(why.contains(has), "{why}");
         assert!(why.contains("#297") && why.contains("(closed)"), "{why}");
         assert!(why.contains("run the same call again"), "{why}");
         // The same call again goes through.
