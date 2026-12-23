@@ -1282,13 +1282,21 @@ impl Preview {
                 ])
             })
             .collect();
-        serde_json::json!({
+        let mut out = serde_json::json!({
             "frame": w.frame,
             "level": spec.levels.get(w.level).map(|l| l.name.as_str()).unwrap_or(""),
             "camera": [cx.raw() >> 16, cy.raw() >> 16],
             "bodies": bodies,
-        })
-        .to_string()
+        });
+        let b = &w.block;
+        if b.is_there() {
+            out["block"] = serde_json::json!({
+                "bytes": b.bytes().len(),
+                "hash": b.hash(),
+                "version": b.version(),
+            });
+        }
+        out.to_string()
     }
 
     /// Runs a frames file ([`gp_runtime::frames`]) from this

@@ -7823,6 +7823,57 @@ pub(crate) mod tests {
         assert!(wasm_path(Path::new("/r"), Platform::Arcade).ends_with("gp_arcade_play.wasm"));
     }
 
+    /// A clip's review on a game whose hook keeps a block of state, which
+    /// gp can't read, says its size and hash on both of the review's routes
+    /// (crate::clip_score::block_game: no ROM).
+    #[test]
+    fn a_clips_review_says_the_size_and_hash_of_the_games_own_block() {
+        use crate::clip_score::block_game;
+        let d = tempfile::tempdir().unwrap();
+        let mut srv = server(d.path());
+        let (game, rom) = block_game::make(d.path());
+        fs::create_dir_all(&srv.paths.roms).unwrap();
+        fs::write(srv.paths.roms.join("made-up.nes"), rom).unwrap();
+        srv.rebuild = Some(super::super::review::Rebuild {
+            game,
+            module: None,
+            follows: false,
+            rom: None,
+            assets: None,
+        });
+        let frames = block_game::frames(40);
+        let (s, v) = post(&srv, "/api/paths", json!({"log": block_game::log(&frames)}));
+        assert_eq!(s, 200, "{v}");
+        let (s, v) = post(
+            &srv,
+            "/api/clips",
+            json!({"path": v["path"], "start": 10, "inputs": block_game::log(&frames[10..]), "mechanic": "walk"}),
+        );
+        assert_eq!(s, 200, "{v}");
+        let bytes: Vec<u8> = (0..=40i32)
+            .flat_map(|k| [(24 + k).to_le_bytes(), 176i32.to_le_bytes()].concat())
+            .collect();
+        let want = format!(
+            "{} bytes, hash {}, version 1",
+            bytes.len(),
+            &blake3::hash(&bytes).to_hex()[..16]
+        );
+        for route in ["/api/clips/1/review.json", "/api/clips/1.rebuild.json"] {
+            let (s, body) = get(&srv, route);
+            assert_eq!(s, 200, "{route}: {body}");
+            let v: Value = serde_json::from_str(&body).unwrap();
+            let said: Vec<&str> = v["note"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|n| n.contains("own block"))
+                .collect();
+            assert_eq!(said.len(), 1, "{route}: {}", v["note"]);
+            assert!(said[0].contains(&want), "{route}: {want}: {}", said[0]);
+        }
+    }
+
     /// The screen's routes: the agent's ask as the tool wrote it, the
     /// page's report kept and read back, and a clip's start and length.
     #[test]

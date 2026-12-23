@@ -4042,7 +4042,7 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
         tell({ gp: "snap", id: m.id, url });
         return;
       } else return;
-      tell({ gp: "at", frame: watched.at, of: steps.length, draws: draws ? watched.p.drawsReport() : null });
+      tell({ gp: "at", frame: watched.at, of: steps.length, draws: draws ? watched.p.drawsReport() : null, block: watched.p.state().block ?? null });
     } catch (err) {
       t.error = String(err?.stack ?? err);
       tell({ gp: "error", message: String(err) });

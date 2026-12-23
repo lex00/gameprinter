@@ -139,3 +139,14 @@ export function clipWords(c, runs = null, frames = 0) {
   const scanned = runs && frames ? `; ${differing(frames, runs)} frames differ now` : "";
   return `${c.name}: ${c.clip} (${measured}${scanned})`;
 }
+
+/** The block of state a game's own code keeps, on a clip's frame: gp can't
+ *  read it, so its size and hash are shown in `line`, which is put away
+ *  for a game with none. `block` is the model's (`{bytes, hash, version}`,
+ *  gp_draw_state's), or null. */
+export function showBlock(line, block) {
+  line.hidden = !block;
+  line.textContent = block
+    ? `THE GAME'S OWN BLOCK ON THE MODEL: ${block.bytes} BYTES, HASH ${block.hash}, VERSION ${block.version}`
+    : "";
+}

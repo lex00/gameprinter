@@ -78,7 +78,7 @@ A block holds 64 KiB at most (`gp_sim::block::LIMIT`). A hook that asks for more
 
 A search's frame is `canonical-state`, `step` and the state decoded, and from a kept place `load-state` too. The ring is timed natively; in the page it runs in the module, where writing the state out took 0.8 us with no block, 1.6 at 16 KiB, 6.9 at 64 and 28 at 256. At 64 KiB a search is five times slower and the ring's 32 MB hold 16.9 s of the 20. A search also keeps a state for each place it finds, so 4,000 places with 64 KiB each are 256 MB on the host. Keep a block as small as the game allows.
 
-gp shows a block it can't read by its size and a hash. The state has them as `block.bytes`, `block.hash` and `block.version`, which `gp interp run` prints and a baseline records at its last frame, so a run that differs only in the block fails with `block.hash` named. `gp clip score`, `gp interp compare` and the mechanic page's clip review say them once, after the last frame, and no measure compares them: the original has no such block.
+gp shows a block it can't read by its size and a hash. The state has them as `block.bytes`, `block.hash` and `block.version`, which `gp interp run` prints and a baseline records at its last frame, so a run that differs only in the block fails with `block.hash` named. `gp clip score`, `gp interp compare` and a clip's kept review (`api/clips/N/review.json`) say them once, after the last frame, and no measure compares them: the original has no such block. The screen page shows them under a clip's bar, for the model at the frame the clip stands at, so at its last frame they are the score's.
 
 `crates/gp-exts/scratch/trail` is a game with one: its hook keeps a list of the places the player has been and walks a shadow along it.
 

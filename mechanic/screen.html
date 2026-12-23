@@ -80,6 +80,10 @@
       <button type="button" id="clip-runs" class="btn" hidden title="The frames where the original and the model differ on sprites, each a click from its first frame">SPRITE RUNS</button>
       <button type="button" id="clip-live" class="btn" title="Esc: leave the clip and go back to playing the game">BACK TO PLAYING</button>
     </div>
+    <!-- The block of state a game's own code keeps, which gp can't read:
+         its size and hash on the model at the clip's frame
+         (clip-review.js, showBlock). -->
+    <p id="clip-block" hidden title="The game's own code keeps these bytes and gp can't read them: a hash that differs from another version of the model's at the same frame says the two differ there"></p>
     <!-- The strip under a corpus clip's frames: green where the original
          and the model agree on sprites, red where they differ (its sprite
          runs); a click stands the clip at that frame. -->

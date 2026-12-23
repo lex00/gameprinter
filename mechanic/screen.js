@@ -53,7 +53,7 @@ import { answerBody, answeredNote, argOf, boxHint, boxKey, canSend, cardAge, car
 import { watch as themeWatch, changed as themeChanged, reset as themeReset } from "./theme-change.js";
 // One level's clips side by side, and a corpus clip's strip of where the
 // original and the model differ (GitHub issues 199 and 156).
-import { reviewRoute, reviewAddress, levelsOf, levelPick, clipsOfLevel, stripOf, jumpTo, frameAt, stripWords, clipWords } from "./clip-review.js";
+import { reviewRoute, reviewAddress, levelsOf, levelPick, clipsOfLevel, stripOf, jumpTo, frameAt, stripWords, clipWords, showBlock } from "./clip-review.js";
 // The controls are read as the public page reads them: controls.js hands
 // the keys and gamepads to gp_controls.wasm (crates/gp-controls), which
 // decides the buttons each game frame reads (docs/controls.md). The server
@@ -643,6 +643,7 @@ window.addEventListener("message", (e) => {
     // reports (gp mechanic screen), not only on the person's screen.
     model.at = typeof m.frame === "number" ? m.frame : null;
     model.of = typeof m.of === "number" ? m.of : null;
+    showBlock($("clip-block"), mode === "clip" ? m.block : null);
   }
   else if (m?.gp === "error") {
     model.error = String(m.message ?? "");
@@ -1632,6 +1633,7 @@ function backToLive() {
   // Live play is main's model.
   toMainModel();
   $("clipbar").hidden = true;
+  showBlock($("clip-block"), null);
   $("record").disabled = false;
   model.say = "THE MODEL IS STARTING";
   void loadModel("Playing the game live. The model follows your presses.");
@@ -3372,7 +3374,7 @@ async function playFrom(m) {
   }
   const r = rows.find((q) => q.mechanic === m)?.triage?.request ?? null;
   if (show.view === "solo") setView("side");
-  if (mode === "clip") { clip = null; $("clipbar").hidden = true; drawClips(); }
+  if (mode === "clip") { clip = null; $("clipbar").hidden = true; showBlock($("clip-block"), null); drawClips(); }
   $("screens").scrollIntoView({ behavior: "smooth", block: "start" });
   starting = m;
   mode = "loading";

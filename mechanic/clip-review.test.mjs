@@ -7,7 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { reviewRoute, reviewAddress, levelsOf, levelOf, levelPick, clipsOfLevel, stripOf, differing, jumpTo, frameAt, stripWords, clipWords } from "./clip-review.js";
+import { reviewRoute, reviewAddress, levelsOf, levelOf, levelPick, clipsOfLevel, stripOf, differing, jumpTo, frameAt, stripWords, clipWords, showBlock } from "./clip-review.js";
 
 const read = (name) => readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
 
@@ -116,4 +116,19 @@ test("the screen page has the strip, the jumps and the review", () => {
   const js = read("screen.js");
   assert.match(js, /from "\.\/clip-review\.js"/);
   assert.match(js, /drawReview\(lines\)/);
+});
+
+// A game's own block of state (docs/modules.md): gp can't read it, so a
+// clip's page shows its size and hash, and nothing for a game with none.
+test("a clip shows the size and hash of the block a game's own code keeps", () => {
+  const line = { hidden: true, textContent: "" };
+  showBlock(line, { bytes: 328, hash: "96b293a074652374", version: 1 });
+  assert.equal(line.hidden, false);
+  assert.equal(line.textContent, "THE GAME'S OWN BLOCK ON THE MODEL: 328 BYTES, HASH 96b293a074652374, VERSION 1");
+  showBlock(line, undefined);
+  assert.deepEqual(line, { hidden: true, textContent: "" });
+  assert.match(read("screen.html"), /<p id="clip-block" hidden/);
+  assert.match(read("screen.js"), /showBlock\(\$\("clip-block"\), mode === "clip" \? m\.block : null\)/);
+  const preview = readFileSync(new URL("../scripts/web/page/preview.js", import.meta.url), "utf8");
+  assert.match(preview, /gp: "at",.*block: watched\.p\.state\(\)\.block \?\? null/);
 });

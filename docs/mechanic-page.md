@@ -833,7 +833,10 @@ scoreboard then scores it. A clip shows both games at a frame:
 the original replayed in the player's second console to the clip's start
 and stepped from there, the model started at the clip's start from the
 original's state (`api/rebuild/start`) with the clip's presses, seeked to
-the steps it had taken by the frame. Left and right step, Space plays,
+the steps it had taken by the frame. A game whose own code keeps a block
+of state (docs/modules.md) has a line under the clip's bar with the
+block's size and hash on the model at that frame, since gp can't read it.
+Left and right step, Space plays,
 Esc goes back to live play. Either way the model starts at the frame a
 lockstep from power-on would have it at, one step for each frame the
 original read the pad, kept in the start cache beside the original's

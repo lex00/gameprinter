@@ -1516,6 +1516,94 @@ fn score_cmd(
     Ok(o)
 }
 
+/// A game to score whose hook keeps a block of state: the scratch game
+/// trail (its hooks linked, no module), beside an original made up here, a
+/// few instructions put in trail's own data image that walk a byte right
+/// while the pad's right is held. No ROM.
+#[cfg(test)]
+pub(crate) mod block_game {
+    use std::path::{Path, PathBuf};
+
+    /// The original's program, at $E000: x starts at 24 in $10, and the NMI
+    /// handler at $E011 reads the pad and adds 1 to it while right is held.
+    #[rustfmt::skip]
+    const CODE: &[u8] = &[
+        0x78, 0xD8,                   // E000 SEI, CLD
+        0xA2, 0xFF, 0x9A,             // E002 LDX #$FF, TXS
+        0xEA, 0xEA,                   // E005 NOP, NOP
+        0xA9, 0x18, 0x85, 0x10,       // E007 LDA #24, STA $10
+        0xA9, 0x80, 0x8D, 0x00, 0x20, // E00B LDA #$80, STA $2000
+        0x4C, 0x10, 0xE0,             // E010 JMP $E010
+        0xA9, 0x01, 0x8D, 0x16, 0x40, // E013 LDA #1, STA $4016: the NMI
+        0xA9, 0x00, 0x8D, 0x16, 0x40, // E018 LDA #0, STA $4016
+        0xA2, 0x08,                   // E01D LDX #8
+        0xAD, 0x16, 0x40,             // E01F LDA $4016
+        0x4A, 0x26, 0x11,             // E022 LSR, ROL $11
+        0xCA, 0xD0, 0xF7,             // E025 DEX, BNE $E01F
+        0xA5, 0x11, 0x29, 0x01,       // E028 LDA $11, AND #1
+        0xF0, 0x02, 0xE6, 0x10,       // E02C BEQ $E030, INC $10
+        0x40,                         // E030 RTI
+    ];
+
+    /// The game's package folder made in `dir`, and the original.
+    pub(crate) fn make(dir: &Path) -> (PathBuf, Vec<u8>) {
+        // Opening a model asks the CLI for its module, as main sets it up.
+        crate::cli_host::install();
+        let trail = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gp-exts/scratch/trail");
+        let built = gp_assets::authored::Authored::load(&trail)
+            .unwrap()
+            .build()
+            .unwrap();
+        let mut rom = built.image;
+        let prg = &mut rom[16..16 + 0x4000];
+        prg[0x2000..0x2000 + CODE.len()].copy_from_slice(CODE);
+        prg[0x3FFA..].copy_from_slice(&[0x13, 0xE0, 0x00, 0xE0, 0x30, 0xE0]);
+        let sha = crate::roms::sha256_of(&rom).unwrap();
+        let game = dir.join("trail");
+        std::fs::create_dir_all(&game).unwrap();
+        let put = |name: &str, text: &str| std::fs::write(game.join(name), text).unwrap();
+        for f in ["model.toml", "fidelity.toml"] {
+            put(f, &std::fs::read_to_string(trail.join(f)).unwrap());
+        }
+        put(
+            "asset-map.toml",
+            &built.map_text.replace(&built.sha256, &sha),
+        );
+        put(
+            "package.toml",
+            &format!(
+                "[package]\nname = \"local/trail\"\nversion = \"0.1.0\"\nkind = \"game\"\n\n\
+                 [[rom.entry]]\nid = \"trail\"\nrole = \"scored\"\nplatform = \"nes\"\n\
+                 sha256 = \"{sha}\"\nasset_map = \"asset-map.toml\"\n"
+            ),
+        );
+        put(
+            "mapping.toml",
+            "schema = 22\nmodel = \"trail\"\nsource = \"trail\"\nalign = \"polled\"\n\n\
+             [[field]]\npath = \"entities.player[0].x\"\nram = [0x10]\n",
+        );
+        (game, rom)
+    }
+
+    /// 70 frames of input from power-on, as `gp-input-log` writes them:
+    /// right held for `right` frames from frame 15, nothing before or after.
+    pub(crate) fn frames(right: usize) -> Vec<&'static str> {
+        (0..70)
+            .map(|k| {
+                if (15..15 + right).contains(&k) {
+                    "P R......."
+                } else {
+                    "P ........"
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn log(frames: &[&str]) -> String {
+        format!("gp-input-log 0\ncontrollers 1\n{}\n", frames.join("\n"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1589,5 +1677,58 @@ mod tests {
         };
         let o = out_dir(&p);
         assert!(o.starts_with(d.path().join("work/clip-score")));
+    }
+    /// A clip's score on a game whose hook keeps a block says the block's
+    /// size and hash, in its lines and its JSON, live and from the clip's
+    /// tape; another play's hash is another. The size and hash are those
+    /// of the bytes the hook wrote, worked out here: a place of two
+    /// 4-byte numbers for the start and for each step to the right.
+    #[test]
+    fn a_clips_score_says_the_size_and_hash_of_the_games_own_block() {
+        let d = tempfile::tempdir().unwrap();
+        let (game, rom) = block_game::make(d.path());
+        let p = Paths {
+            home: d.path().join("home"),
+            store: d.path().join("store"),
+            roms: d.path().join("roms"),
+        };
+        let file = d.path().join("made-up.nes");
+        fs::write(&file, rom).unwrap();
+        let how = Open {
+            module: None,
+            model: None,
+            assets: None,
+            rom: Some(&file),
+        };
+        let ctx = Ctx::open(&p, &game, &how).unwrap();
+        let score = |right: usize, name: &str| {
+            let log = InputLog::parse(&block_game::log(&block_game::frames(right))).unwrap();
+            let out = d.path().join("out").join(name);
+            let s = score_one(&ctx, name, &log, 10, &out).unwrap();
+            assert_eq!(
+                fs::read_to_string(out.join("score.txt")).unwrap(),
+                s.text + "\n"
+            );
+            let kept: Value =
+                serde_json::from_str(&fs::read_to_string(out.join("score.json")).unwrap()).unwrap();
+            assert_eq!(kept["block"], s.json["block"]);
+            assert_eq!(kept["straight"]["together"], kept["straight"]["frames"]);
+            (fs::read_to_string(out.join("score.txt")).unwrap(), s.json)
+        };
+        for (right, name) in [(40, "live"), (40, "taped"), (30, "shorter")] {
+            let bytes: Vec<u8> = (0..=right as i32)
+                .flat_map(|k| [(24 + k).to_le_bytes(), 176i32.to_le_bytes()].concat())
+                .collect();
+            let hash = blake3::hash(&bytes).to_hex()[..16].to_owned();
+            let (text, j) = score(right, name);
+            let said: Vec<&str> = text.lines().filter(|l| l.contains("own block")).collect();
+            assert_eq!(said.len(), 1, "{text}");
+            let want = format!("{} bytes, hash {hash}, version 1", bytes.len());
+            assert!(said[0].contains(&want), "{want}: {text}");
+            assert_eq!(
+                j["block"],
+                json!({"bytes": bytes.len().to_string(), "hash": hash, "version": "1"})
+            );
+        }
     }
 }

@@ -158,3 +158,23 @@ fn two_runs_that_differ_only_in_the_block_have_different_digests() {
     same.block = a.world().block.clone();
     assert_eq!(&same, a.world());
 }
+
+/// What the page is told of the block, for a clip's line on the screen
+/// page: its size, its hash and its version, and nothing before a hook
+/// has made one.
+#[test]
+fn the_page_is_told_the_blocks_size_and_hash() {
+    let told = |p: &Preview| -> serde_json::Value {
+        serde_json::from_str::<serde_json::Value>(&p.draw_state()).unwrap()["block"].take()
+    };
+    let mut p = page();
+    assert!(told(&p).is_null());
+    play(&mut p, RIGHT, 30);
+    let bytes = list(&p);
+    assert!(!bytes.is_empty());
+    let hash = blake3::hash(&bytes).to_hex()[..16].to_owned();
+    assert_eq!(
+        told(&p),
+        serde_json::json!({"bytes": bytes.len(), "hash": hash, "version": 1})
+    );
+}
