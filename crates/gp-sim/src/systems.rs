@@ -8529,7 +8529,7 @@ mod tests {
                 pointer: p.map(|(x, y, down)| Pointer { x, y, down }),
             };
             step_input(&s, w, [0, 0], a, &exts, &mut None);
-            w.bodies[i].clone()
+            w.bodies[i]
         };
         let moved = |x: i8| {
             let mut w = World::power_on(&s);

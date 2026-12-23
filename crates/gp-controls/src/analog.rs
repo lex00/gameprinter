@@ -338,7 +338,7 @@ mod tests {
                 .unwrap();
                 ((u64::from(s.x) * 256) >> 24, (u64::from(s.y) * 240) >> 24)
             };
-            for scale in [1.0, 1.7, 2.0, 3.1415, 4.0, 5.33] {
+            for scale in [1.0, 1.7, 2.0, 3.25, 4.0, 5.33] {
                 assert_eq!(at(scale), (px.into(), 20), "{scale}");
             }
         }

@@ -174,7 +174,7 @@ impl Writer {
         } else {
             0
         };
-        self.0.push(u8::from(i.reset) * INPUT_RESET | pointer);
+        self.0.push((u8::from(i.reset) * INPUT_RESET) | pointer);
         self.count(i.axes.len());
         for a in &i.axes {
             self.0.extend(a.to_le_bytes());
