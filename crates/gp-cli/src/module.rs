@@ -766,7 +766,9 @@ pub(crate) fn named_out(home: &Path, dir: &Path) -> PathBuf {
         .ok()
         .and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "module".to_owned());
-    home.join("work").join("modules").join(format!("{name}.wasm"))
+    home.join("work")
+        .join("modules")
+        .join(format!("{name}.wasm"))
 }
 
 /// Why the game in `dir` has no module to build, with what gives it one:
@@ -775,7 +777,10 @@ pub(crate) fn why_no_module(dir: &Path) -> String {
     let has_hooks = read_table(&dir.join("package.toml"))
         .ok()
         .is_some_and(|m| m.get("hooks").is_some());
-    let has_crate = dir.join(crate::game_hooks::CRATE).join("Cargo.toml").is_file();
+    let has_crate = dir
+        .join(crate::game_hooks::CRATE)
+        .join("Cargo.toml")
+        .is_file();
     let d = dir.display();
     match (has_hooks, has_crate) {
         (false, true) => format!(

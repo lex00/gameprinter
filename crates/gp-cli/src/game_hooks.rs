@@ -211,7 +211,9 @@ pub fn run(a: &Given<'_>, paths: &Paths) -> Result<Outcome> {
         None => format!("{name}_rule"),
     };
     if !gp_model::path::is_name(&hook) {
-        bail!("a hook's name is letters, digits and _, starting with a letter (like {name}_rule): {hook}");
+        bail!(
+            "a hook's name is letters, digits and _, starting with a letter (like {name}_rule): {hook}"
+        );
     }
     let ext = dir.join(CRATE);
     let crates = gp_crates(paths)?;
@@ -240,7 +242,11 @@ pub fn run(a: &Given<'_>, paths: &Paths) -> Result<Outcome> {
         let ext_real = ext.canonicalize()?;
         fs::write(
             ext.join("Cargo.toml"),
-            cargo_toml(&name, &title, &dep_path(paths, &ext_real, &crates, "gp-sim")),
+            cargo_toml(
+                &name,
+                &title,
+                &dep_path(paths, &ext_real, &crates, "gp-sim"),
+            ),
         )?;
         fs::write(ext.join("src").join("lib.rs"), lib_rs(&title, &hook))?;
         wrote.push(format!("{CRATE}/Cargo.toml"));
@@ -335,15 +341,25 @@ mod tests {
     #[test]
     fn a_path_is_told_from_the_crate_and_put_right_in_place() {
         assert_eq!(
-            relative(Path::new("/a/games/hop/ext"), Path::new("/a/gp/crates/gp-sim")),
+            relative(
+                Path::new("/a/games/hop/ext"),
+                Path::new("/a/gp/crates/gp-sim")
+            ),
             Path::new("../../../gp/crates/gp-sim")
         );
         let old = cargo_toml("my_hop", "My hop", "/old/crates/gp-sim");
         let new = repathed(&old, |dep| format!("/new/crates/{dep}"))
             .unwrap()
             .unwrap();
-        assert!(new.contains("gp-sim = { path = \"/new/crates/gp-sim\" }"), "{new}");
+        assert!(
+            new.contains("gp-sim = { path = \"/new/crates/gp-sim\" }"),
+            "{new}"
+        );
         assert!(new.contains("# My hop's own code"), "its comments stay");
-        assert!(repathed(&new, |dep| format!("/new/crates/{dep}")).unwrap().is_none());
+        assert!(
+            repathed(&new, |dep| format!("/new/crates/{dep}"))
+                .unwrap()
+                .is_none()
+        );
     }
 }
