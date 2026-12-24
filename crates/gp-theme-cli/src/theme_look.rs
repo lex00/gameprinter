@@ -1010,6 +1010,15 @@ fn slot_pictures(kit: &Kit, slot: &ArtSlot, b: &Built) -> Option<Vec<Vec<u32>>> 
         for f in names {
             let id = if f == "base" {
                 Some(first.base.id)
+            } else if let Some((state, clip)) = crate::theme_kit::state_frame(f) {
+                let machine = m.entities.get(&name)?.core.machine.as_ref()?;
+                let i = machine.states.keys().position(|s| s == state)?;
+                states.get(i).and_then(Option::as_ref).and_then(|l| {
+                    Some(match clip {
+                        Some((c, j)) => l.clips.get(c)?.frames.get(j)?.id,
+                        None => l.base.id,
+                    })
+                })
             } else {
                 let (c, j) = f.strip_prefix("clip")?.split_once('.')?;
                 let (c, j): (usize, usize) = (c.parse().ok()?, j.parse().ok()?);
@@ -4716,6 +4725,50 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// GitHub issue 373: a pose a machine's state sets is the picture that
+    /// state is drawn as.
+    #[test]
+    fn a_state_s_pose_is_that_state_s_picture() {
+        let g = tempfile::tempdir().unwrap();
+        let mut kit = game(g.path()).kit.unwrap();
+        kit.art[0].frame_names = ["base", "state.flat", "state.flat.clip0.0"]
+            .map(str::to_owned)
+            .to_vec();
+        let mut b = built();
+        let sprite = "slot = \"tiles\"\ntiles = [0]\nwidth = 1\npalette = 0\n";
+        b.model = Model::parse(&format!(
+            "{}\n[assets.tiles]\nkind = \"tiles\"\nrole = \"graphics\"\n\n\
+             [entities.{ENTITY}.sprite]\n{sprite}\n\
+             [entities.{ENTITY}.machine]\ninitial = \"rolling\"\n\n\
+             [entities.{ENTITY}.machine.states.rolling]\n\n\
+             [entities.{ENTITY}.machine.states.flat.set.sprite]\ntiles = [1]\n",
+            toml::to_string(&model()).unwrap()
+        ))
+        .unwrap();
+        // By the states' names in order, as a spec keeps them: flat, which
+        // is drawn as picture 1, then rolling, picture 0.
+        let look = |base, clip| gp_present::Look {
+            base: gp_present::Frame {
+                id: base,
+                ..Default::default()
+            },
+            clips: vec![gp_present::Clip {
+                frames: vec![gp_present::Frame {
+                    id: clip,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        b.art.present.kinds = vec![vec![Some(look(1, 0)), Some(look(0, 1))]];
+        b.initial = vec![1];
+        assert_eq!(
+            slot_pictures(&kit, &kit.art[0], &b),
+            Some(vec![vec![0], vec![1], vec![0]])
+        );
     }
 
     #[test]

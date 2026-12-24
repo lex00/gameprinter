@@ -12,6 +12,7 @@ label = "hero"
 description = "the hero, the one the player moves: a small round creature that runs and hops, 16 by 16 pixels, drawn facing right"
 poses = [
     "standing, facing right",
+    "dying: the same creature upside down, facing right",
 ]
 
 [[art]]
@@ -20,4 +21,5 @@ label = "foe"
 description = "a small slow foe that crawls back and forth on the ground and harms the hero on touch; the hero can stomp it flat, 16 by 16 pixels, drawn facing right"
 poses = [
     "crawling, facing right",
+    "squashed flat on the ground, facing right",
 ]

@@ -16,8 +16,9 @@ use std::path::{Path, PathBuf};
 use crate::theme::RunRecorder;
 use anyhow::{Context, Result, bail};
 use gp_evidence::Paths;
+use gp_mcp::sprite_set::state_sprite;
 use gp_model::Model;
-use gp_model::model::{AssetKind, Sprite};
+use gp_model::model::{AssetKind, Clip, ClipFrame, Entity, Sprite};
 use gp_theme::color::Rgb;
 use gp_theme::pix::Rgba;
 use serde::{Deserialize, Serialize};
@@ -77,8 +78,9 @@ pub struct ArtSlot {
     /// Width and height in pixels of one frame.
     pub size: [u32; 2],
     pub frames: u32,
-    /// Each frame's name, in order: `base`, then `clip<i>.<j>`, or the
-    /// characters of a font.
+    /// Each frame's name, in order: `base`, then `clip<i>.<j>`, then the
+    /// pictures a machine state sets, `state.<name>` and
+    /// `state.<name>.clip<i>.<j>`, or the characters of a font.
     #[serde(default)]
     pub frame_names: Vec<String>,
     /// How the frames change, in plain words.
@@ -650,6 +652,107 @@ pub fn kit_with_local(
     Ok((kit, problems))
 }
 
+/// How long a clip is, in words.
+fn clip_frames(c: &Clip) -> String {
+    let every = c
+        .every
+        .map(|e| format!(", {e} frames each"))
+        .unwrap_or_default();
+    format!("{} frames{every}", c.frames.len())
+}
+
+/// When a clip plays, in words, each of its tests.
+fn clip_when(c: &Clip, names: &BTreeSet<String>) -> Vec<String> {
+    let mut when = Vec::new();
+    for t in &c.when.counters {
+        let mut w = redact(&t.name, names);
+        if let Some(a) = t.at_least {
+            w.push_str(&format!(" >= {a}"));
+        }
+        if let Some(b) = t.below {
+            w.push_str(&format!(" < {b}"));
+        }
+        when.push(w);
+    }
+    for (k, v) in [
+        ("on the ground", c.when.ground),
+        ("moving", c.when.moving),
+        ("rising", c.when.rising),
+        ("climbing", c.when.climbing),
+        ("jumped", c.when.jumped),
+    ] {
+        if let Some(v) = v {
+            when.push(if v { k.to_owned() } else { format!("not {k}") });
+        }
+    }
+    when
+}
+
+/// A picture a machine state's `set` gives an entity, which its own sprite
+/// and clips don't draw.
+struct StatePose {
+    /// `state.NAME`, or `state.NAME.clipI.J`.
+    id: String,
+    state: String,
+    /// The clip and the frame of it, in `sprite`.
+    clip: Option<(usize, usize)>,
+    /// The entity's sprite with the state's `set` in it.
+    sprite: Sprite,
+}
+
+/// The sprites an entity's machine states set, by state.
+fn state_sprites(e: &Entity) -> Vec<(&String, Sprite)> {
+    let (Some(s), Some(machine)) = (&e.core.sprite, &e.core.machine) else {
+        return Vec::new();
+    };
+    machine
+        .states
+        .iter()
+        .filter_map(|(n, st)| Some((n, state_sprite(s, st.set.get("sprite")?).ok()?)))
+        .collect()
+}
+
+/// The pictures an entity's machine states set (GitHub issue 373), each
+/// once, as gp's sprite tools list and name them
+/// ([`gp_mcp::sprite_set::frames`]), by state.
+fn state_poses(m: &Model, name: &str, e: &Entity) -> Vec<StatePose> {
+    let sprites = state_sprites(e);
+    let slots: BTreeSet<&str> = sprites.iter().map(|(_, s)| s.slot.as_str()).collect();
+    let mut out = Vec::new();
+    for slot in slots {
+        let (frames, _) = gp_mcp::sprite_set::frames(m, name, slot, None).unwrap_or_default();
+        for f in frames {
+            let Some((state, sprite)) = sprites.iter().find(|(n, _)| Some(*n) == f.state.as_ref())
+            else {
+                continue;
+            };
+            let clip = state_frame(&f.id).and_then(|(_, clip)| clip);
+            out.push(StatePose {
+                id: f.id,
+                state: (*state).clone(),
+                clip,
+                sprite: sprite.clone(),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.state.cmp(&b.state));
+    out
+}
+
+/// The state a frame name is of, and its clip and frame there, when it
+/// names one ([`StatePose::id`]).
+pub(crate) fn state_frame(id: &str) -> Option<(&str, Option<(usize, usize)>)> {
+    let rest = id.strip_prefix("state.")?;
+    let clip = rest.rsplit_once(".clip").and_then(|(state, at)| {
+        let (c, j) = at.split_once('.')?;
+        Some((state, (c.parse().ok()?, j.parse().ok()?)))
+    });
+    Some(match clip {
+        Some((state, at)) => (state, Some(at)),
+        None => (rest, None),
+    })
+}
+
 fn kit_named(
     m: &Model,
     game: &str,
@@ -684,41 +787,32 @@ fn kit_named(
             for j in 0..c.frames.len() {
                 frame_names.push(format!("clip{i}.{j}"));
             }
-            let mut when = Vec::new();
-            for t in &c.when.counters {
-                let mut w = redact(&t.name, &names);
-                if let Some(a) = t.at_least {
-                    w.push_str(&format!(" >= {a}"));
-                }
-                if let Some(b) = t.below {
-                    w.push_str(&format!(" < {b}"));
-                }
-                when.push(w);
-            }
-            for (k, v) in [
-                ("on the ground", c.when.ground),
-                ("moving", c.when.moving),
-                ("rising", c.when.rising),
-                ("climbing", c.when.climbing),
-                ("jumped", c.when.jumped),
-            ] {
-                if let Some(v) = v {
-                    when.push(if v { k.to_owned() } else { format!("not {k}") });
-                }
-            }
-            let every = c
-                .every
-                .map(|e| format!(", {e} frames each"))
-                .unwrap_or_default();
+            let when = clip_when(c, &names);
             timing.push(format!(
-                "clip{i}: {} frames{every}, while {}",
-                c.frames.len(),
+                "clip{i}: {}, while {}",
+                clip_frames(c),
                 if when.is_empty() {
                     "its own state says (a word of its hook)".into()
                 } else {
                     when.join(" and ")
                 }
             ));
+        }
+        for p in state_poses(m, name, e) {
+            let mut when = vec![format!("its state is `{}`", redact(&p.state, &names))];
+            let line = match p.clip {
+                None => format!("{}: while {}", p.id, when[0]),
+                Some((c, j)) => {
+                    let clip = &p.sprite.clips[c];
+                    when.extend(clip_when(clip, &names));
+                    let of = p.id.strip_suffix(&format!(".{j}")).unwrap_or(&p.id);
+                    format!("{of}: {}, while {}", clip_frames(clip), when.join(" and "))
+                }
+            };
+            if !timing.contains(&line) {
+                timing.push(line);
+            }
+            frame_names.push(p.id);
         }
         let mut anchor = match s.offset {
             Some([x, y]) => format!("top left at {x}, {y} px from the body's place"),
@@ -1143,6 +1237,62 @@ fn cut(
     }
 }
 
+/// A sprite's own picture cut into tiles, or with `f` that frame of one of
+/// its clips.
+fn sprite_cut(
+    m: &Model,
+    dir: &Path,
+    s: &Sprite,
+    f: Option<&ClipFrame>,
+    pals: &[[u8; 4]],
+    sprite_bank: bool,
+) -> Result<Cut> {
+    let row_of = |slot: &str, row: u32| -> Result<Vec<u32>> {
+        Ok(read_rows(dir, m, slot)?
+            .get(row as usize)
+            .cloned()
+            .unwrap_or_default())
+    };
+    let tiles = match f {
+        Some(f) if !f.tiles.is_empty() => f.tiles.clone(),
+        Some(ClipFrame {
+            row: Some(row),
+            slot,
+            ..
+        }) => {
+            let slot = slot
+                .clone()
+                .or_else(|| s.frame.as_ref().map(|x| x.slot.clone()))
+                .unwrap_or_default();
+            row_of(&slot, *row)?
+        }
+        _ if !s.tiles.is_empty() => s.tiles.clone(),
+        _ => match &s.frame {
+            Some(x) => row_of(&x.slot, x.row)?,
+            None => Vec::new(),
+        },
+    };
+    let cells = match f {
+        Some(f) if !f.cells.is_empty() => &f.cells,
+        _ => &s.cells,
+    };
+    let mut c = cut(s, &tiles, cells, &s.slot, pals, sprite_bank);
+    let (flip_x, flip_y) = f.map_or((false, false), |f| (f.flip_x, f.flip_y));
+    let w = c.places.iter().map(|p| p.col + 1).max().unwrap_or(1);
+    let h = c.places.iter().map(|p| p.row + 1).max().unwrap_or(1);
+    for p in &mut c.places {
+        if flip_x {
+            p.col = w - 1 - p.col;
+            p.flip_x = !p.flip_x;
+        }
+        if flip_y {
+            p.row = h - 1 - p.row;
+            p.flip_y = !p.flip_y;
+        }
+    }
+    Ok(c)
+}
+
 /// The local part of a kit, from the model and its lifted assets.
 pub fn local_of(m: &Model, kit: &Kit, dir: &Path, map: &gp_assets::AssetMap) -> Result<Local> {
     let pals = read_palettes(dir, m)?;
@@ -1158,67 +1308,30 @@ pub fn local_of(m: &Model, kit: &Kit, dir: &Path, map: &gp_assets::AssetMap) -> 
             local.banks.insert(name.clone(), sz);
         }
     }
-    let sprite_slots: BTreeSet<&str> = m
+    let sprite_slots: BTreeSet<String> = m
         .entities
         .values()
-        .filter_map(|e| e.core.sprite.as_ref())
+        .flat_map(|e| {
+            let states = state_sprites(e).into_iter().map(|(_, s)| s);
+            e.core.sprite.clone().into_iter().chain(states)
+        })
         .filter(|s| !s.name_table)
-        .map(|s| s.slot.as_str())
+        .map(|s| s.slot)
         .collect();
     let present = m.present.clone().unwrap_or_default();
     for (name, e) in &m.entities {
         let Some(s) = &e.core.sprite else { continue };
-        let sprite_bank = sprite_slots.contains(s.slot.as_str()) && !s.name_table;
-        let base_tiles = if !s.tiles.is_empty() {
-            s.tiles.clone()
-        } else if let Some(f) = &s.frame {
-            read_rows(dir, m, &f.slot)?
-                .get(f.row as usize)
-                .cloned()
-                .unwrap_or_default()
-        } else {
-            Vec::new()
+        let cut_of = |s: &Sprite, f: Option<&ClipFrame>| -> Result<Cut> {
+            let sprite_bank = sprite_slots.contains(&s.slot) && !s.name_table;
+            sprite_cut(m, dir, s, f, &pals, sprite_bank)
         };
-        let mut cuts = vec![cut(s, &base_tiles, &s.cells, &s.slot, &pals, sprite_bank)];
-        for c in &s.clips {
-            for f in &c.frames {
-                let tiles = if !f.tiles.is_empty() {
-                    f.tiles.clone()
-                } else if let Some(row) = f.row {
-                    let slot = f
-                        .slot
-                        .clone()
-                        .or_else(|| s.frame.as_ref().map(|x| x.slot.clone()))
-                        .unwrap_or_default();
-                    read_rows(dir, m, &slot)?
-                        .get(row as usize)
-                        .cloned()
-                        .unwrap_or_default()
-                } else {
-                    base_tiles.clone()
-                };
-                let cells = if f.cells.is_empty() {
-                    &s.cells
-                } else {
-                    &f.cells
-                };
-                let mut c = cut(s, &tiles, cells, &s.slot, &pals, sprite_bank);
-                if f.flip_x || f.flip_y {
-                    let w = c.places.iter().map(|p| p.col + 1).max().unwrap_or(1);
-                    let h = c.places.iter().map(|p| p.row + 1).max().unwrap_or(1);
-                    for p in &mut c.places {
-                        if f.flip_x {
-                            p.col = w - 1 - p.col;
-                            p.flip_x = !p.flip_x;
-                        }
-                        if f.flip_y {
-                            p.row = h - 1 - p.row;
-                            p.flip_y = !p.flip_y;
-                        }
-                    }
-                }
-                cuts.push(c);
-            }
+        let mut cuts = vec![cut_of(s, None)?];
+        for f in s.clips.iter().flat_map(|c| &c.frames) {
+            cuts.push(cut_of(s, Some(f))?);
+        }
+        for p in state_poses(m, name, e) {
+            let f = p.clip.map(|(c, j)| &p.sprite.clips[c].frames[j]);
+            cuts.push(cut_of(&p.sprite, f)?);
         }
         local
             .cuts
@@ -2292,5 +2405,121 @@ mod tests {
             by_model.insert(kit.model.clone(), kit.slots);
         }
         assert!(!by_model.is_empty(), "{by_model:?}");
+    }
+
+    /// A walker whose poses are all its states' own (GitHub issue 373).
+    const STATES: &str = r#"
+[model]
+schema = "0.4"
+name = "made_up"
+title = "Made Up"
+view = "side"
+frame_rate = "60"
+systems = ["rules"]
+
+[assets.tiles]
+kind = "tiles"
+role = "graphics"
+
+[assets.others]
+kind = "tiles"
+role = "graphics"
+
+[entities.walker]
+role = "enemy"
+size = [16, 16]
+hitbox = { x = 0, y = 0, w = 16, h = 16 }
+contact = { otherwise = "kill-player" }
+
+[entities.walker.sprite]
+slot = "tiles"
+tiles = [0, 1, 2, 3]
+width = 2
+palette = 0
+
+[entities.walker.machine]
+initial = "waiting"
+
+[entities.walker.machine.states.waiting]
+
+[entities.walker.machine.states.walking.set.sprite]
+clips = [{ every = 8, frames = [{ tiles = [4, 5, 6, 7] }, { tiles = [0, 1, 2, 3] }, { tiles = [8, 9, 10, 11], flip_x = true }] }]
+
+[entities.walker.machine.states.flat.set.contact]
+otherwise = "nothing"
+
+[entities.walker.machine.states.flat.set.sprite]
+tiles = [12, 13]
+
+[entities.walker.machine.states.gone.set.sprite]
+slot = "others"
+tiles = [4, 5, 6, 7]
+
+[levels.main]
+size = [1, 1]
+tile_size = 16
+
+[rules.game]
+initial = "playing"
+
+[rules.game.states.playing]
+"#;
+
+    #[test]
+    fn the_kit_lists_the_poses_a_machine_s_states_set() {
+        let m = Model::parse(STATES).unwrap();
+        let kit = kit_of(&m, "made-up");
+        let slot = &kit.art[0];
+        assert_eq!(
+            slot.frame_names,
+            [
+                "base",
+                "state.flat",
+                "state.gone",
+                "state.walking.clip0.0",
+                "state.walking.clip0.2",
+            ],
+            "each picture once"
+        );
+        assert_eq!(slot.frames, 5);
+        assert_eq!(
+            slot.timing,
+            "state.flat: while its state is `flat`; state.gone: while its state is `gone`; \
+             state.walking.clip0: 3 frames, 8 frames each, while its state is `walking`"
+        );
+        assert_eq!(
+            slot.geometry.as_ref().unwrap().danger,
+            [
+                "base",
+                "state.gone",
+                "state.walking.clip0.0",
+                "state.walking.clip0.2",
+            ],
+            "flat harms no one"
+        );
+        // The local part cuts each of them, in the same order.
+        let d = tempfile::tempdir().unwrap();
+        let map = gp_assets::AssetMap::parse(&format!(
+            "schema = 1\nsource = \"made-up\"\nsha256 = \"{}\"\nasset = []\n",
+            "0".repeat(64)
+        ))
+        .unwrap();
+        let local = local_of(&m, &kit, d.path(), &map).unwrap();
+        let cuts = &local.cuts[&slot.id];
+        let tiles: Vec<(&str, Vec<u32>)> = cuts
+            .iter()
+            .map(|c| (c.slot.as_str(), c.places.iter().map(|p| p.tile).collect()))
+            .collect();
+        assert_eq!(
+            tiles,
+            [
+                ("tiles", vec![0, 1, 2, 3]),
+                ("tiles", vec![12, 13]),
+                ("others", vec![4, 5, 6, 7]),
+                ("tiles", vec![4, 5, 6, 7]),
+                ("tiles", vec![8, 9, 10, 11]),
+            ]
+        );
+        assert!(cuts[4].places[0].flip_x && cuts[4].places[0].col == 1);
     }
 }

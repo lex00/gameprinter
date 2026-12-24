@@ -7,7 +7,7 @@ game = "mosshop"
 model = "mosshop"
 screen = [256, 240]
 pixel_aspect = "1"
-slots = "573245051bc656a4e7835ea8f3f4a2baa20a6c0676705e4913968427edc4902e"
+slots = "e562217c45b55f300bf75747177cbec690a314d931e83e87f5b30bf2dc740882"
 sound = []
 
 [[art]]
@@ -15,14 +15,14 @@ id = "entity.player"
 kind = "sprite"
 role = "player"
 size = [16, 16]
-frames = 1
-frame_names = ["base"]
-timing = "one picture"
+frames = 2
+frame_names = ["base", "state.dying"]
+timing = "state.dying: while its state is `dying`"
 colors = "3 colors and transparent in each 8 by 8 tile (a console palette); paint flat shapes in a dark, a middle and a light tone"
 anchor = "stands on the body's bottom edge; drawn facing right, mirrored to face left"
 description = "the hero, the one the player moves: a small round creature that runs and hops, 16 by 16 pixels, drawn facing right"
 label = "hero"
-poses = ["standing, facing right"]
+poses = ["standing, facing right", "dying: the same creature upside down, facing right"]
 
 [art.geometry]
 feet = 16
@@ -44,14 +44,14 @@ id = "entity.enemy_483"
 kind = "sprite"
 role = "enemy"
 size = [16, 16]
-frames = 1
-frame_names = ["base"]
-timing = "one picture"
+frames = 2
+frame_names = ["base", "state.flat"]
+timing = "state.flat: while its state is `flat`"
 colors = "3 colors and transparent in each 8 by 8 tile (a console palette); paint flat shapes in a dark, a middle and a light tone"
 anchor = "stands on the body's bottom edge; drawn facing right, mirrored to face left"
 description = "a small slow foe that crawls back and forth on the ground and harms the hero on touch; the hero can stomp it flat, 16 by 16 pixels, drawn facing right"
 label = "foe"
-poses = ["crawling, facing right"]
+poses = ["crawling, facing right", "squashed flat on the ground, facing right"]
 
 [art.geometry]
 danger = ["base"]

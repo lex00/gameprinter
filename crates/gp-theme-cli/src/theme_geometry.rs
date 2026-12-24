@@ -326,8 +326,18 @@ pub fn of_entity(
             frames: Vec::new(),
         });
     }
-    if matches!(contact, Some(Touch::KillPlayer | Touch::HurtPlayer)) {
-        g.danger = frame_names.to_vec();
+    // A state's `set` may change what touching it does: a foe stomped flat
+    // harms no one.
+    let base_harms = matches!(contact, Some(Touch::KillPlayer | Touch::HurtPlayer));
+    let harms = |frame: &&String| {
+        let set = crate::theme_kit::state_frame(frame)
+            .and_then(|(state, _)| e.core.machine.as_ref()?.states.get(state))
+            .and_then(|s| s.set.get("contact")?.get("otherwise")?.as_str());
+        set.map_or(base_harms, |t| matches!(t, "kill-player" | "hurt-player"))
+    };
+    let danger: Vec<String> = frame_names.iter().filter(harms).cloned().collect();
+    if !danger.is_empty() {
+        g.danger = danger;
         g.danger_what = "harms the hero on touch".into();
     }
     if let Some(f) = file {
