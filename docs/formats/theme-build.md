@@ -102,13 +102,17 @@ least = 80
 
 ## The commands
 
-`gp theme build GAME THEME` makes art.txt and look.txt (its id, the package's title and `art art.txt`) and says what would change; `--write` writes them. The art folders are not made: each file art.txt draws must be in the theme, and the build names one that is not.
+`gp theme build GAME THEME` makes art.txt and look.txt (its id, the package's title, `art art.txt` and a `file` line for each sound the theme has for a role, [below](#its-sounds)) and says what would change; `--write` writes them. The art folders are not made: each file art.txt draws must be in the theme, and the build names one that is not.
 
 `gp theme build GAME THEME --check` makes them and compares: it exits 1 when art.txt or look.txt is not what the records make (naming the first line that differs), a file art.txt draws is missing, or made-from.txt or frame-checks.txt is in the theme. A theme with no build plan passes. The games repo's commit hook runs it on each theme a commit touches, as staged, with the gp the package scan uses; a gp without the command skips it and says so.
 
 `gp theme build GAME THEME --take` cuts the theme's art.txt, made-from.txt and frame-checks.txt (the files, or the lines the records hold where a file is gone) onto the records, with a dry run first: without `--write` it says how many lines go in how many places, the actors that hold lines, the rooms and each exception. It is refused, writing nothing, unless the records it cut make every file again byte for byte, and when a figure's lines in art.txt are not the ones its actor makes or are not together. With `--write` it writes the theme's settings, each actor and room that changed, and takes the side files away.
 
 A tool that writes art.txt or a side file in a theme built from its records (a fit, a cut) writes the file as before; the check then fails until `--take --write` takes the change onto the records. An approval the pose editor brings into the games repo is taken in the same commit.
+
+## Its sounds
+
+No record names a sound (GitHub issue 378). The build lists the files that are there: each role's `theme/sound/roles/ROLE.wav`, by name, then the further takes `theme/sound/takes/ROLE.N.wav` ([theme.md](theme.md#a-sound-roles-takes)), each on a `file` line of look.txt. Any other file under `theme/sound/` is one no page plays and is not listed. So a sound added or taken away changes look.txt at the next `--write`, and `--check` names it until then.
 
 ## The side facts
 

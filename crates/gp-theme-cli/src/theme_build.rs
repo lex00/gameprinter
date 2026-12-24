@@ -2,8 +2,8 @@
 //! built files made from its records (gp-theme-records' `build`).
 //!
 //! - Without a flag it makes art.txt from the actors, the rooms and the
-//!   theme's own lines, and look.txt from the package, and says what
-//!   would change; `--write` writes them. The art folders are not made:
+//!   theme's own lines, and look.txt from the package and the sound
+//!   files there, and says what would change; `--write` writes them. The art folders are not made:
 //!   each file art.txt draws must be there, and the build names one that
 //!   is not.
 //! - `--check` makes them and compares them with the theme's, and exits 1
@@ -448,8 +448,30 @@ pub fn take_written(root: &Path) -> Result<()> {
     take(&f, true).map(|_| ())
 }
 
-/// The look.txt made for the theme: its id, the package's title and
-/// art.txt.
+/// The sounds the theme folder `dir` has for the game's roles, as look.txt
+/// lists them (GitHub issue 378): each role's file, then the further takes
+/// in turn. A file no page plays is not listed.
+fn sound_files(dir: &Path) -> Vec<String> {
+    use gp_present::looks::{ROLES_DIR, TAKES_DIR, role_take, take_file};
+    let mut takes: Vec<(bool, String, u32)> = Vec::new();
+    for folder in [ROLES_DIR, TAKES_DIR] {
+        for f in fs::read_dir(dir.join(folder))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let file = format!("{folder}{}", f.file_name().to_string_lossy());
+            if let Some((role, take)) = role_take(&file) {
+                takes.push((take > 1, role.to_owned(), take));
+            }
+        }
+    }
+    takes.sort();
+    takes.iter().map(|(_, r, n)| take_file(r, *n)).collect()
+}
+
+/// The look.txt made for the theme: its id, the package's title, art.txt
+/// and its sound files.
 fn built_look(f: &Folders, id: &str) -> String {
     let title = fs::read_to_string(f.root.join("package.toml"))
         .ok()
@@ -460,6 +482,7 @@ fn built_look(f: &Folders, id: &str) -> String {
         id: id.to_owned(),
         title,
         art: Some(Stream::Art.file().to_owned()),
+        files: sound_files(&f.dir),
         ..gp_present::looks::Look::default()
     }
     .write()
@@ -739,5 +762,46 @@ mod tests {
             side_text(&f.dir, "frame-checks.txt").unwrap(),
             "gp-frame-checks 1\nsprite-frog-01 F01 abc ok\n"
         );
+    }
+
+    /// GitHub issue 378: the look's sounds, its roles' files and their
+    /// further takes, are listed in the look.txt the build makes.
+    #[test]
+    fn a_built_look_lists_its_sound_files() {
+        let d = tempfile::tempdir().unwrap();
+        let f = theme(d.path());
+        let args = |check: bool, take: bool, write: bool| BuildArgs {
+            game: "mosshop".into(),
+            theme: "dusk".into(),
+            games: Some(d.path().to_path_buf()),
+            check,
+            take,
+            write,
+        };
+        let paths = gp_evidence::Paths::resolve(Some(d.path().join("home")), None, None).unwrap();
+        run(&args(false, true, true), &paths).unwrap();
+        for file in [
+            "roles/x.wav",
+            "roles/hop.wav",
+            "takes/hop.10.wav",
+            "takes/hop.2.wav",
+            // No page plays these.
+            "roles/hop.txt",
+            "notes.txt",
+        ] {
+            let at = f.dir.join("sound").join(file);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(at, b"wav").unwrap();
+        }
+        let bad = run(&args(true, false, false), &paths).unwrap();
+        assert_eq!(bad.exit, 1, "the look lists no sound yet: {}", bad.text);
+        run(&args(false, false, true), &paths).unwrap();
+        assert_eq!(
+            fs::read_to_string(f.dir.join("look.txt")).unwrap(),
+            "gp-look 1\nid dusk\ntitle Dusk\nart art.txt\nfile sound/roles/hop.wav\n\
+             file sound/roles/x.wav\nfile sound/takes/hop.2.wav\nfile sound/takes/hop.10.wav\n"
+        );
+        let ok = run(&args(true, false, false), &paths).unwrap();
+        assert_eq!(ok.exit, 0, "{}", ok.text);
     }
 }
