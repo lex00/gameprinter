@@ -825,6 +825,10 @@ pub(crate) struct Facts {
     /// The same calls started by a button on the page (serve/jobs.rs),
     /// which run in gp serve's own process.
     pub page_runs: Vec<String>,
+    /// The facts of a game made here, with no ROM (no roms.toml), and
+    /// whether its page has PLAY (crate::journeys::own_facts): it gets an
+    /// original's steps, not a port's (GitHub issue 372).
+    pub own: Option<(crate::journeys::NewFacts, bool)>,
     /// The game's open rows the runner starts no worker on, and why (a
     /// game with no ROM: crate::steps::runner_leaves).
     pub left: Option<(Vec<String>, String)>,
@@ -1210,7 +1214,12 @@ fn person_answers(f: &Facts) -> Vec<Step> {
 
 /// The answer, from the facts alone.
 pub(crate) fn answer(f: &Facts) -> Answer {
-    let n = stage(f);
+    // A game made here: its own ladder's rung, words and steps.
+    let own = f
+        .own
+        .as_ref()
+        .map(|(o, page)| (crate::journeys::new_answer(o), *page));
+    let n = own.as_ref().map_or_else(|| stage(f), |((n, _, _), _)| n);
     let g = f.game().to_owned();
     let t = &f.title;
     let mut running = Vec::new();
@@ -1244,7 +1253,7 @@ pub(crate) fn answer(f: &Facts) -> Answer {
     // Candidates, in the order of the rules; the first is next.
     let mut steps: Vec<Step> = Vec::new();
     // 1. Something stops all work.
-    if f.game.is_some() && !f.rom_found {
+    if f.game.is_some() && f.own.is_none() && !f.rom_found {
         steps.push(step(
             Who::Person,
             format!("Game Printer can't find your copy of {t} on this computer. Tell your agent where the file is: a .zip for an arcade game, a .nes file otherwise."),
@@ -1366,7 +1375,7 @@ pub(crate) fn answer(f: &Facts) -> Answer {
     // 3d. Rows the runner leaves, a game's with no ROM: how they are worked.
     steps.extend(f.left.as_ref().map(|l| left_step(&g, t, l)));
     // 4. Free work for the tools that isn't running.
-    if f.game.is_some() && f.player_mapped {
+    if f.game.is_some() && f.own.is_none() && f.player_mapped {
         // The items triage.toml has a test for that no triage has tried
         // yet: a row added after the first triage is tried on its own.
         let fresh: Vec<String> = f
@@ -1473,7 +1482,7 @@ pub(crate) fn answer(f: &Facts) -> Answer {
         _ => {}
     }
     // 6. Play only the person can give.
-    for r in &you {
+    for r in you.iter().filter(|_| f.own.is_none()) {
         steps.push(play_step(f, r));
     }
     // 7. The stage's own step.
@@ -1507,6 +1516,19 @@ pub(crate) fn answer(f: &Facts) -> Answer {
             "Share the link, or ask your agent for a new look on THEMES.",
         )),
         _ => {}
+    }
+    if let (Some(((_, _, its), page)), Some((o, _))) = (&own, &f.own) {
+        if *page {
+            steps.extend(its.iter().cloned());
+        } else {
+            steps.push(step(
+                Who::Agent,
+                format!(
+                    "Your agent can give {t} its page, where you play it and each change is built: link its folder {} at $GP_HOME/work/mcp/{g}, then open /start/?copy=new/{g}&tab=play.",
+                    o.dir.display()
+                ),
+            ));
+        }
     }
     if steps.is_empty() {
         steps.push(step(
@@ -1561,7 +1583,11 @@ pub(crate) fn answer(f: &Facts) -> Answer {
             })
             .collect();
     }
-    let open = crate::steps::settle("port", f.game.as_deref(), &facts, &mut steps);
+    if own.is_some() {
+        facts["no_rom"] = json!(true);
+    }
+    let journey = if own.is_some() { "new" } else { "port" };
+    let open = crate::steps::settle(journey, f.game.as_deref(), &facts, &mut steps);
     let next = steps.remove(0);
     // The others, the person's first when the next isn't theirs.
     let mut also: Vec<Step> = Vec::new();
@@ -1572,18 +1598,29 @@ pub(crate) fn answer(f: &Facts) -> Answer {
     also.extend(rest);
     also.truncate(ALSO);
 
-    let clue = clue(f, n, &next);
+    let ladder = if own.is_some() {
+        &gp_mcp::ladders::NEW
+    } else {
+        &ROAD
+    };
+    let clue = own.is_none().then(|| clue(f, n, &next)).flatten();
     Answer {
         version: VERSION,
-        journey: "port",
+        journey,
         subject: f.game.clone(),
         stage: StageId {
             id: n.to_owned(),
-            n: ROAD.place(n) as u8,
-            of: ROAD.rungs.len() as u8,
-            name: ROAD.rung(n).name,
+            n: ladder.place(n) as u8,
+            of: ladder.rungs.len() as u8,
+            name: ladder.rung(n).name,
         },
-        stands: stands(f, n),
+        stands: match &own {
+            Some(((_, says, _), true)) => says.clone(),
+            Some(_) => {
+                format!("{t} is a game made here, with no ROM. It has no page to play it on yet.")
+            }
+            None => stands(f, n),
+        },
         next,
         also,
         open,
@@ -2146,6 +2183,9 @@ pub(crate) fn gather(
         .filter(|r| !out_of_scope.contains(r))
         .collect();
     f.left = left_rows(home, &gd, &g);
+    if crate::steps::no_rom(Some(&gd), &g) {
+        f.own = Some(crate::journeys::own_facts(home, Some(&gd), &g, &gdir));
+    }
     for r in &queue {
         let Some(m) = r["mechanic"].as_str() else {
             continue;

@@ -170,8 +170,15 @@ fn copy_json(c: &j::Copy) -> Value {
 
 fn overview(ctx: &Ctx, _req: &Request, _params: &Params) -> Result<Response, Fail> {
     let home = &ctx.paths.home;
+    let all = j::list(home, Some(&ctx.games));
+    // A game that is one of the person's copies is listed as that copy.
+    let copies: Vec<String> = all
+        .iter()
+        .filter_map(|c| j::game_of(Some(&ctx.games), c))
+        .collect();
     let gs: Vec<Value> = j::games(Some(&ctx.games))
         .into_iter()
+        .filter(|(name, _)| !copies.contains(name))
         .map(|(name, dir)| {
             let port = crate::next::gather(&ctx.paths, Some(&ctx.games), Some(&name), None)
                 .ok()
@@ -181,6 +188,7 @@ fn overview(ctx: &Ctx, _req: &Request, _params: &Params) -> Result<Response, Fai
                 "title": j::title_of(&dir),
                 "kit": dir.join("themes/kit/kit.toml").is_file(),
                 "touched_ms": port_touched(home, &name),
+                "no_rom": crate::steps::no_rom(Some(&ctx.games), &name),
                 "port": port.map(|a| json!({"stage": a.stage, "who": a.next.who, "says": a.next.says})),
             })
         })
@@ -201,7 +209,6 @@ fn overview(ctx: &Ctx, _req: &Request, _params: &Params) -> Result<Response, Fai
             })
         })
         .collect();
-    let all = j::list(home, Some(&ctx.games));
     Ok(Response::json(&json!({
         "games": gs,
         "templates": templates,

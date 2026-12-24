@@ -71,12 +71,13 @@ function copyItem(c) {
   return li;
 }
 
-/** A game being ported: its page, and where the port stands. */
+/** A game being ported: its page, and where the port stands. A game made
+ * here (no_rom) has no original for that page to show, so no link to it. */
 function gameItem(g) {
   const li = el("li");
-  const a = el("a", "", g.name);
-  a.href = `/mechanic/${encodeURIComponent(g.name)}/`;
-  li.append(el("span", "cp-kind jr-who who-tools", "PORT"), a);
+  const a = el(g.no_rom ? "span" : "a", g.no_rom ? "cp-name" : "", g.name);
+  if (!g.no_rom) a.href = `/mechanic/${encodeURIComponent(g.name)}/`;
+  li.append(el("span", "cp-kind jr-who who-tools", g.no_rom ? "NEW GAME" : "PORT"), a);
   if (g.port) {
     const at = el("span", "cp-at");
     at.append(`Step ${g.port.stage.n} of ${g.port.stage.of}, ${g.port.stage.name}. Next: `, el("span", `jr-who who-${g.port.who}`, WHO[g.port.who] ?? g.port.who), ` ${g.port.says}`);
@@ -102,7 +103,7 @@ function drawPick(open) {
     }
     p.append(g);
   };
-  group("Games you are porting", all.games.filter((g) => g.port).map((g) => [`port:${g.name}`, `PORT ${g.name}`]));
+  group("Games you are porting", all.games.filter((g) => g.port && !g.no_rom).map((g) => [`port:${g.name}`, `PORT ${g.name}`]));
   group("Your copies", all.copies.map((c) => [`copy:${c.journey}/${c.name}`, `${c.journey === "theme" ? "THEME" : "NEW GAME"} ${c.name}`]));
   p.value = open ? `copy:${open}` : "";
   p.hidden = !open || !p.options.length;

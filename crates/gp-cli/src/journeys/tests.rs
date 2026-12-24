@@ -568,3 +568,51 @@ fn a_game_from_nothing_is_a_new_game_at_see_it_play() {
         a.next.says
     );
 }
+
+/// A game with no ROM in the games checkout (GitHub issue 372): health takes
+/// it for a game, and `next` and `gp loop steps` give it an original's
+/// steps, once when the person's copy is the same folder, and none of a
+/// port's.
+#[test]
+fn a_game_with_no_rom_in_the_checkout_gets_an_originals_steps() {
+    let t = tempfile::tempdir().unwrap();
+    let p = crate::test_paths(&t.path().join("home"));
+    let games = t.path().join("games");
+    put(&games.join("my_hop/model.toml"), "");
+    let of = || {
+        let f = crate::next::gather(&p, Some(&games), Some("my_hop"), None).unwrap();
+        crate::next::answer(&f)
+    };
+    let said = || -> Vec<String> {
+        crate::steps::open_of(&crate::steps::answers(&p, Some(&games)), &[])
+            .iter()
+            .map(|s| s["says"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let no_port = |said: &[String]| {
+        for w in ["your copy of", "keeps the player", "record", "clip"] {
+            assert!(!said.iter().any(|s| s.contains(w)), "{w}: {said:?}");
+        }
+    };
+    let a = of();
+    assert_eq!((a.journey, a.stage.of), ("new", 6));
+    assert!(a.stands.contains("no ROM"), "{}", a.stands);
+    assert!(a.next.says.contains("work/mcp/my_hop"), "{}", a.next.says);
+    assert_eq!(said().len(), 1);
+    no_port(&said());
+
+    #[cfg(unix)]
+    {
+        let mcp = p.home.join("work/mcp");
+        fs::create_dir_all(&mcp).unwrap();
+        std::os::unix::fs::symlink(games.join("my_hop"), mcp.join("my_hop")).unwrap();
+        let all = list(&p.home, Some(&games));
+        let copy = answer(
+            &gather(&p, &all, &all[0]),
+            &around(&p.home, Some(&games), &all[0]),
+        );
+        assert_eq!(of().next.says, copy.next.says);
+        assert_eq!(said(), [copy.next.says]);
+        no_port(&said());
+    }
+}

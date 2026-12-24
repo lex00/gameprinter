@@ -544,6 +544,46 @@ fn theme_facts(home: &Path, roms: Option<&Path>, c: &Copy) -> ThemeFacts {
     }
 }
 
+/// The game of the games checkout `games_dir` that copy `c` is the same
+/// folder as: a game made here, kept in a repo of its own and linked from
+/// `$GP_HOME/work/mcp`.
+pub(crate) fn game_of(games_dir: Option<&Path>, c: &Copy) -> Option<String> {
+    if c.kind != Kind::New {
+        return None;
+    }
+    let here = c.dir.canonicalize().ok()?;
+    games(games_dir)
+        .into_iter()
+        .find(|(_, p)| p.canonicalize().is_ok_and(|p| p == here))
+        .map(|(g, _)| g)
+}
+
+/// The facts of `game`, a game made here in `dir` of the games checkout,
+/// and whether a copy of the person's is that folder, so its page has PLAY.
+pub(crate) fn own_facts(
+    home: &Path,
+    games_dir: Option<&Path>,
+    game: &str,
+    dir: &Path,
+) -> (NewFacts, bool) {
+    let all = list(home, games_dir);
+    if let Some(c) = all
+        .iter()
+        .find(|c| game_of(games_dir, c).as_deref() == Some(game))
+    {
+        return (new_facts(home, &all, c), true);
+    }
+    let c = Copy {
+        kind: Kind::New,
+        name: game.to_owned(),
+        dir: dir.to_owned(),
+        from: None,
+        touched_ms: 0,
+        record: Value::Null,
+    };
+    (new_facts(home, &all, &c), false)
+}
+
 fn new_facts(home: &Path, all: &[Copy], c: &Copy) -> NewFacts {
     let source = gp_model::parts::read(&c.dir)
         .ok()
@@ -678,11 +718,10 @@ pub(crate) fn around(home: &Path, games_dir: Option<&Path>, c: &Copy) -> Around 
             .filter(|r| by_page(r))
             .filter_map(|r| r["what"].as_str().map(str::to_owned))
             .collect(),
-        left: games_dir.filter(|_| c.kind == Kind::New).and_then(|d| {
-            let g = games(Some(d))
-                .into_iter()
-                .find(|(_, p)| p.canonicalize().is_ok_and(|p| p == here))?;
-            Some((g.0.clone(), crate::next::left_rows(home, d, &g.0)?))
+        left: games_dir.and_then(|d| {
+            let g = game_of(Some(d), c)?;
+            let left = crate::next::left_rows(home, d, &g)?;
+            Some((g, left))
         }),
     }
 }
@@ -919,7 +958,7 @@ fn theme_answer(f: &ThemeFacts) -> (&'static str, String, Vec<Step>) {
     (n, stands, steps)
 }
 
-fn new_answer(f: &NewFacts) -> (&'static str, String, Vec<Step>) {
+pub(crate) fn new_answer(f: &NewFacts) -> (&'static str, String, Vec<Step>) {
     let n = new_stage(f);
     let name = &f.name;
     let from = f.from.as_ref().map_or("a template", |t| t.title.as_str());

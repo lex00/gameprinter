@@ -1924,13 +1924,11 @@ fn serve_games_problem(
         || "--games set to the games checkout (or GP_GAMES_DIR)".to_owned(),
         |e| format!("--games {}", e.display()),
     );
-    let holds_game = std::fs::read_dir(games).is_ok_and(|rd| {
-        rd.filter_map(Result::ok)
-            .any(|e| e.path().join("roms.toml").is_file())
-    });
-    if !holds_game {
+    // A game by the one test every reader of the checkout uses, a game made
+    // here with no roms.toml among them (GitHub issue 372).
+    if crate::next::games_in(games).is_empty() {
         return Some(format!(
-            "gp serve {pid} serves the games in {}, which holds no game (no GAME/roms.toml): its page has no games and no themes to pick. Restart it with {fix}.",
+            "gp serve {pid} serves the games in {}, which holds no game (no folder with a package.toml or a model): its page has no games and no themes to pick. Restart it with {fix}.",
             games.display()
         ));
     }
@@ -3312,7 +3310,7 @@ mod tests {
         let games = t.path().join("games");
         let game = |root: &std::path::Path| {
             std::fs::create_dir_all(root.join("rooftop")).unwrap();
-            std::fs::write(root.join("rooftop/roms.toml"), "").unwrap();
+            std::fs::write(root.join("rooftop/package.toml"), "").unwrap();
         };
         game(&games);
         assert_eq!(serve_games_problem(7, &games, Some(&games), &home), None);
@@ -3320,6 +3318,11 @@ mod tests {
 
         let empty = t.path().join("elsewhere");
         std::fs::create_dir_all(&empty).unwrap();
+        // A folder of games made here, with no roms.toml, holds games.
+        let own = t.path().join("own");
+        std::fs::create_dir_all(own.join("my_hop")).unwrap();
+        std::fs::write(own.join("my_hop/model.toml"), "").unwrap();
+        assert_eq!(serve_games_problem(7, &own, Some(&own), &home), None);
         let p = serve_games_problem(7, &empty, Some(&games), &home).unwrap();
         assert!(p.contains("holds no game"), "{p}");
         assert!(p.contains(&format!("--games {}", games.display())), "{p}");

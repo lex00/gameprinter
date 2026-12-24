@@ -99,6 +99,9 @@ impl Fx {
         let sha = self.rom(&format!("{g}.nes"), 7);
         let d = self.games().join(g);
         write(&d.join("package.toml"), "");
+        // A port: its ROM is named (a game with no roms.toml is one made
+        // here, journeys/tests.rs).
+        write(&d.join("roms.toml"), "");
         write(
             &d.join("template.toml"),
             &format!(

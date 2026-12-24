@@ -792,7 +792,11 @@ pub(crate) fn answers(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec<A
     // still answers for it when asked.
     use crate::journeys as j;
     let copies = j::list(&paths.home, games);
-    for c in copies.iter().filter(|c| c.kind != j::Kind::Theme) {
+    // One that is a game of the checkout has that game's answer, above.
+    let new = copies
+        .iter()
+        .filter(|c| c.kind != j::Kind::Theme && j::game_of(games, c).is_none());
+    for c in new {
         out.push(j::answer(
             &j::gather(paths, &copies, c),
             &j::around(&paths.home, games, c),
