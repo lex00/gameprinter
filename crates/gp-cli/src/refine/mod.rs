@@ -19,7 +19,11 @@
 //! `gp model propose` and the recording-driven `gp model refine`, which
 //! measure from sprite tracks of store recordings (gp-track, gp-extract's
 //! feel and propose), are in [`recording`].
+//!
+//! `--against-game DIR` takes another gp game, an earlier build, as the
+//! original in place of a ROM ([`against_game`], GitHub issue 385).
 
+mod against_game;
 pub(crate) mod lockstep;
 pub(crate) mod recording;
 
@@ -60,14 +64,33 @@ pub struct RefineArgs {
     /// a failing check backs and the answered questions, asks the rest and
     /// goes again, until the checks pass with nothing left to write or
     /// `--rounds` rounds have run.
-    #[arg(long, required_unless_present = "recordings")]
+    #[arg(long, required_unless_present_any = ["recordings", "against_game"])]
     pub lockstep: bool,
+    /// Fit GAME's numbers (or the copy's, `--model`) to another gp game,
+    /// an earlier build GAME is remade from: its folder. No ROM and no
+    /// corpus: both play the input given (`--hold` with `--frames N`,
+    /// `--input` or `--baseline`) as `gp game compare` plays them, and
+    /// each `--number` is tried so the values that part agree. A number is
+    /// kept when they first part later and nothing else gets worse.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["lockstep", "recordings"], requires = "numbers")]
+    pub against_game: Option<PathBuf>,
+    /// With `--against-game`, a number of GAME's model to fit
+    /// (`entities.player.run.walk_speed`); `PATH=PATH` when the earlier
+    /// build's model has it by another name. Repeatable.
+    #[arg(long = "number", value_name = "PATH[=PATH]", requires = "against_game")]
+    pub numbers: Vec<String>,
+    /// With `--against-game`, fit to these compared values alone; the
+    /// others may still not get worse. Repeatable. Default: all of them.
+    #[arg(long = "value", value_name = "PATH", requires = "against_game")]
+    pub values: Vec<String>,
+    #[command(flatten)]
+    pub play: crate::game_compare::PlayArgs,
     /// Without `--lockstep`, the recordings to measure (IDs with frame
     /// traces).
     #[arg(long = "recording", num_args = 1.., conflicts_with = "lockstep")]
     pub recordings: Vec<String>,
     /// Without `--lockstep`, which frames of the recordings: `N`, `A..B`,
-    /// `A..=B` or `A..`.
+    /// `A..=B` or `A..`. With `--against-game`, how many frames to play.
     #[arg(long, default_value = "1..", conflicts_with = "lockstep")]
     pub frames: String,
     /// The working copy whose model.toml and questions.toml are rewritten:
@@ -529,6 +552,9 @@ fn screen_work(paths: &Paths, game: &Path, v: &Value) {
 
 /// `gp model refine GAME --lockstep`.
 pub(crate) fn run(a: &RefineArgs, paths: &Paths) -> Result<Outcome> {
+    if let Some(original) = &a.against_game {
+        return against_game::run(a, original, paths);
+    }
     if !a.lockstep {
         return recording_driven(a, paths);
     }

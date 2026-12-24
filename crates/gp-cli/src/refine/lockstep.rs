@@ -510,18 +510,18 @@ fn together(ls: &Lockstep) -> usize {
 
 /// A number the loop may change: its model path, value and unit.
 #[derive(Debug, Clone)]
-struct Knob {
-    mechanic: String,
-    path: String,
-    value: Fx,
+pub(super) struct Knob {
+    pub(super) mechanic: String,
+    pub(super) path: String,
+    pub(super) value: Fx,
     /// `px/frame`, `px/frame^2`, `frames`, `px` or empty.
-    unit: String,
+    pub(super) unit: String,
     /// Frames and counts are whole numbers.
-    whole: bool,
-    range: String,
+    pub(super) whole: bool,
+    pub(super) range: String,
 }
 
-fn fx_of(v: &toml::Value) -> Option<Fx> {
+pub(super) fn fx_of(v: &toml::Value) -> Option<Fx> {
     match v {
         toml::Value::Integer(i) => Some(Fx::from_raw(i.checked_mul(1 << 16)?)),
         toml::Value::String(s) => gp_model::Fixed::parse(s)
@@ -531,7 +531,7 @@ fn fx_of(v: &toml::Value) -> Option<Fx> {
     }
 }
 
-fn get<'a>(tree: &'a toml::Value, path: &str) -> Option<&'a toml::Value> {
+pub(super) fn get<'a>(tree: &'a toml::Value, path: &str) -> Option<&'a toml::Value> {
     let p = gp_model::Path::parse(path).ok()?;
     let mut node = tree;
     for s in &p.segments {
@@ -559,7 +559,7 @@ fn part_of(path: &str) -> String {
 /// The numbers of `mechanics` the model sets for `part`: each parameter
 /// that is a fixed-point number, a frame count or a count, and each
 /// number in a list parameter's items (a jump's bands).
-fn knobs(
+pub(super) fn knobs(
     catalog: &gp_interp::mechanics::Catalog,
     tree: &toml::Value,
     mechanics: &[&str],
@@ -697,7 +697,7 @@ fn counter_hooks(model: &Model, catalog: &gp_interp::mechanics::Catalog, c: &str
 /// The numbers of `part`'s hook: each number in the entity's `ext_params`
 /// (a hook's own numbers, such as a walk's step), by the mechanic the hook
 /// describes for it, or `ext:HOOK` for a hook that describes none.
-fn hook_knobs(
+pub(super) fn hook_knobs(
     model: &Model,
     catalog: &gp_interp::mechanics::Catalog,
     tree: &toml::Value,
@@ -757,7 +757,7 @@ fn hook_knobs(
     out
 }
 
-fn in_range(range: &str, v: Fx) -> bool {
+pub(super) fn in_range(range: &str, v: Fx) -> bool {
     match range.trim() {
         "> 0" => v > Fx::ZERO,
         "< 0" => v < Fx::ZERO,
@@ -817,7 +817,7 @@ fn measured(k: &Knob, trial: &Lockstep, idx: &[usize]) -> Vec<Fx> {
 }
 
 /// The model with one number changed.
-fn with(text_tree: &toml::Value, path: &str, v: Fx) -> Result<Model> {
+pub(super) fn with(text_tree: &toml::Value, path: &str, v: Fx) -> Result<Model> {
     let mut tree = text_tree.clone();
     let p = gp_model::Path::parse(path).map_err(anyhow::Error::msg)?;
     let (last, parents) = p.segments.split_last().context("an empty path")?;
@@ -999,7 +999,7 @@ fn climb(k: &Knob, start: (Fx, Score), eval: &mut dyn FnMut(Fx) -> Option<Score>
 /// (from `b_old`), each relative to its old value: |a - a_old| / |a_old|
 /// against |b - b_old| / |b_old|, with an old value of zero counted as one
 /// raw step, in whole numbers so the order is the same everywhere.
-fn less_change(a: Fx, a_old: Fx, b: Fx, b_old: Fx) -> bool {
+pub(super) fn less_change(a: Fx, a_old: Fx, b: Fx, b_old: Fx) -> bool {
     let d = |v: Fx, o: Fx| (i128::from(v.raw()) - i128::from(o.raw())).abs();
     let base = |o: Fx| i128::from(o.raw()).abs().max(1);
     d(a, a_old) * base(b_old) < d(b, b_old) * base(a_old)
@@ -2342,7 +2342,7 @@ fn param_words(path: &str) -> String {
 /// half, twice and four times it, and zero, in its range and step (a
 /// whole number moves by one at least). A number at zero is tried at one
 /// and four, either way.
-fn drastic(k: &Knob) -> Vec<(&'static str, Fx)> {
+pub(super) fn drastic(k: &Knob) -> Vec<(&'static str, Fx)> {
     let v = k.value.raw();
     let step = if k.whole { 1i64 << 16 } else { 1 };
     let snap = |raw: i64| raw / step * step;

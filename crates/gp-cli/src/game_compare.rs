@@ -624,6 +624,15 @@ pub(crate) fn apart(a: &Track, b: &Track, pair: usize) -> Apart {
     out
 }
 
+/// The frames on which no pair is apart.
+pub(crate) fn together(a: &Track, b: &Track) -> usize {
+    a.values
+        .iter()
+        .zip(&b.values)
+        .filter(|(x, y)| x.iter().zip(*y).all(|(x, y)| same(x.as_ref(), y.as_ref())))
+        .count()
+}
+
 /// A value as printed; a dash for one not there on that frame.
 fn said(v: Option<&Value>) -> String {
     v.map_or_else(|| "-".to_owned(), show)
