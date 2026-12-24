@@ -247,6 +247,37 @@ The theme road takes a game from `--empty` with no paid call as far as a dry run
 - The stage's own tiles are no slot of the kit, for this game as for Moss Hop: a theme changes them by its palette and tile rules.
 - `gp theme look sheet` is for a game drawn from an arcade board's art, and says so.
 
+## A remake of an earlier build
+
+A game remade from an earlier gp build has an original to match: that build. `gp game compare A B` plays both, A the earlier build and B the remake, on the same input, with no ROM, and says for each named value the first frame they part, both values there and both at the end. The MCP tool is `game_compare`. Each game runs through its own module, built when it is missing. The pictures and stages of a game written by hand are built from its own files for the run, since two copies of one game name the same folder under `$GP_HOME/work/assets`.
+
+```sh
+gp game compare old_hop my_hop --baseline main
+gp game compare old_hop my_hop --frames 900 --hold right@10-200 --map counters.lives=counters.hearts --lead-a 90 --lead-a start@30-34 --seeds 20
+```
+
+It exits 0 when nothing parts and 1 when something does. Frame 0 is where the shared input starts, and frame N is after N frames of it; `--json` also gives each game's own frame.
+
+| What | How |
+|---|---|
+| Values | `level`, `rules.NAME.state` and `counters.NAME` when both games have them by the same name. What only one has is listed and fails nothing. A level or rule whose names the two games share none of is listed as not compared |
+| Names that differ | `--map A_PATH=B_PATH`, repeatable, or `--map-file FILE` with a `[map]` table (`"counters.lives" = "counters.hearts"`). Any path `gp interp run` prints can be mapped, such as `entities.player[0].x`. `entities.KIND` is how many of a kind are there, for arrivals. `rules.a.states.x=rules.b.states.y` holds two states with different names to each other |
+| Input | `--hold` with `--frames`, as `gp input-log generate` takes them; `--input` with an input log or a frames file; `--baseline` with a baseline of either game, by name or file, each game that has its level starting there |
+| A title screen | `--lead-a` and `--lead-b`: what one game plays alone before the shared input, a number of frames and the spans held in them |
+| Chance | Both games' generator is set to `--seed` (0) at power-on and again where the shared input starts. `--seeds N` plays N seeds and says for each value how many part, when, and the least, mean and most of each game's end. The output says which game drew. The same seed gives the same draws only while both draw in the same order, so compare the spreads of games whose rules draw differently. A game that keeps a generator in its own block is not reseeded |
+
+A person's own play is a frames file. The game's screen page writes one in MODEL ONLY, beside a video (`$GP_HOME/videos/GAME/NAME.frames`, [a video of your play](mechanic-page.md#a-video-of-your-play)) and with a report (`$GP_HOME/reports/GAME/ROW.frames`), and `--input` takes it. The PLAY tab keeps no presses, so a play there can't be given yet. Give the build the person played as it was: a play begun from a save does not start at power-on.
+
+`gp model refine` fits the remake's numbers to the earlier build:
+
+```sh
+gp model refine my_hop --against-game old_hop --baseline main --number entities.player.run.walk_speed
+```
+
+It takes the same input, map, lead and seed flags, and rewrites the remake's `model.toml`, or a copy's with `--model`. Each `--number` is tried alone: the earlier build's own value first (`--number PATH=PATH` when that model has it by another name), then a quarter, a half, twice, four times and zero, then the gaps beside the best halved. One value is kept a round, when the values compared first part later, none parts earlier on any seed and no fewer frames are together. A number whose evidence cites a line of code is not moved. `--value PATH` fits to some of the values only. It exits 0 when they no longer part.
+
+It is not the lockstep loop ([refining from the lockstep](interpreter.md#refining-from-the-lockstep)): it plays from the start and never resyncs, tries only the numbers named, changes one at a time, and asks no question when a rule is missing.
+
 ## Reachability
 
 `gp interp reach` puts `gp_interp::reach` (from the mechanics research (game-printer's docs/research/mechanics.md, not carried here)) behind a command. With the player alone in a level it lists the places it can stand, whether the goal is one of them and the jump's envelope:

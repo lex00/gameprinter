@@ -35,6 +35,7 @@ Many tools run `gp` as a child process; every command they need is in gameprinte
 | watch_detail | `gp watch detail`, over `gp reach` |
 | validate | `gp validate`, which picks the check that fits the copy |
 | model_refine, model_questions | `gp model refine` (its recording-driven loop), `gp model questions`, `gp input-log generate`, `gp record` |
+| game_compare | `gp game compare` |
 | moments | `gp interp moments` |
 | scene_find, scene_check | `gp scene find`, `gp scene check` |
 | search | `gp search` |
@@ -165,6 +166,7 @@ The server's instructions (`gp_mcp::server::INSTRUCTIONS`) are under 346 words (
 | `validate` | `validate` | Built | `gp model check`, `gp validate --runtime interp` | Yes, besides its result cache |
 | `build.publish` | `build_publish` | Built: the interpreter preview, and with `share` a page others can open, checked, with its link and the publish step | `scripts/web/` ([web.md](web.md)), `gp game share`, `gp page build` and `gp page deploy`. A playable link on localhost comes from `gp host` ([host.md](host.md)) | No |
 | `model.refine` | `model_refine` | Built: records the source's baselines, then `gp model refine` on the copy ([mechanics](mechanics.md)) | `gp record`, `gp model refine` | No |
+| | `game_compare` | Built: an earlier build and its remake played on one input, and the first frame each named value parts ([originals](originals.md#a-remake-of-an-earlier-build)). To fit a number: `gp_run` with `gp model refine --against-game` | `gp game compare` | Yes, besides a module it builds |
 | `model.questions` | `model_questions` | Built: lists the copy's questions and writes chosen answers | `gp model questions` | No |
 | | `moments` | Built: the game's own moments in a recording of a game (`run` is the game; no capture run needed: the copy the page keeps in `$GP_HOME/work/serve/GAME/moments/`, else found by gp serve's moments route when it runs, else `gp interp moments` with `gp mcp --rom`) with what the model does at each, and the one the person's words name (`said`, with `frame` for "this one") in `found` ([moments in words](point-and-tell.md#moments-in-words)) | `gp interp moments`, `gp_interp::moments::find` | Yes |
 | | `watch_start` | Built: a watch session on a ROM, run in the background ([watching stage 0](watch.md)) | `gp watch start` | No |
