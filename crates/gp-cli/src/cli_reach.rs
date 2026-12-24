@@ -582,6 +582,7 @@ pub(crate) const REACH: &[Reach] = &[
         "site/src/content/docs/registry.md",
     ),
     r("registry send", Person, "site/src/content/docs/improve.md"),
+    r("orient", Mcp, "crates/gp-mcp/src/server.rs"),
     r("search", Mcp, "crates/gp-mcp/src/search.rs"),
     r("index rebuild", Mcp, "crates/gp-mcp/src/search.rs"),
     r("index status", Person, "docs/search.md"),

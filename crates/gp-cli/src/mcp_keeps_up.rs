@@ -72,6 +72,8 @@ const PROSE: &[&str] = &[
     // "the page this gp carries", "how gp snapped it", "gp pastes the
     // result back" (#182).
     "carries", "snapped", "pastes",
+    // "what gp can do", "two gp games", "an earlier gp build" (#381, #385).
+    "can", "games", "build",
 ];
 
 /// A word as a command's: without the quotes and brackets around it, the

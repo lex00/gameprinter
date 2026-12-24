@@ -131,6 +131,7 @@ mod new_game_name;
 mod next;
 mod observe;
 mod open;
+mod orient;
 mod oracle;
 mod oracle_board;
 mod oracle_captures;
@@ -541,6 +542,16 @@ enum Cmd {
         #[command(subcommand)]
         cmd: registry::RegistryCmd,
     },
+    /// What gp can do and how to work on the game at hand, with the game
+    /// played: the jobs gp does, each with its tools and commands; the way
+    /// of working for this kind of game (a port, a game made here with no
+    /// ROM, a remake of an earlier build), with the guide to follow and
+    /// whether the runner is part of it; the game played on a short input,
+    /// with its counters and state read back; and what is known to be
+    /// broken, with what to use instead. Run it first, before planning.
+    ///
+    /// Example: gp orient $GP_HOME/work/mcp/my_hop
+    Orient(orient::OrientArgs),
     /// Whether gp has a thing and how to reach it: one query over gp's docs,
     /// guides, skills, commands, MCP tools, quest-log rows, cached GitHub
     /// issues and picture records (their prompts and verdicts). Gives each
@@ -2115,6 +2126,7 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
             PackageCmd::CheckSources { dir, write } => package::sources::check_cmd(dir, *write),
         },
         Cmd::Registry { cmd } => registry::run(cmd),
+        Cmd::Orient(a) => orient::orient_cmd(a, &gp_evidence::Paths::from_env()?),
         Cmd::Search(a) => index_cmd::search_cmd(a, &gp_evidence::Paths::from_env()?),
         Cmd::Index { cmd } => index_cmd::index_cmd(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Page { cmd } => page_cmd::run(cmd, &gp_evidence::Paths::from_env()?),
@@ -2241,6 +2253,9 @@ fn main() -> ExitCode {
     runrec::start(&name);
     // Which workflow and step the command is, on stderr (GP_NO_HINTS=1 hides it).
     hints::print(&name);
+    // What gp can do, ahead of the first command an agent's session runs
+    // from a shell (GitHub issue 381).
+    orient::first_use(&name);
     // No guard stands between an agent's shell and gp: every command runs
     // as it would for the person (the owner, 2026-12-03, "rip it all out").
     // A person running gp by hand while no agent connected this week is

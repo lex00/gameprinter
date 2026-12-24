@@ -40,6 +40,7 @@ pub mod layers;
 pub mod moments;
 pub mod next;
 pub mod next_step;
+pub mod orient;
 pub mod page_headers;
 pub mod picture_tools;
 pub mod place;

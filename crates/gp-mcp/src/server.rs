@@ -47,13 +47,15 @@ macro_rules! how_a_change_lands {
 /// [`how_a_change_lands`] as a constant.
 pub const HOW_A_CHANGE_LANDS: &str = how_a_change_lands!();
 
-/// How every agent starts, in one sentence of three numbered steps (GitHub
+/// How every agent starts, in one sentence of numbered steps (GitHub
 /// issue 183): the instructions, AGENTS.md, port.md and porter.md quote it
-/// word for word, and a test holds each to it.
+/// word for word, and a test holds each to it. Its first step is orient
+/// since issue 381: an agent told only to call next and read the guide
+/// planned a day's work without seeing what gp does.
 #[macro_export]
 macro_rules! agents_start {
     () => {
-        "Start every session: 1. call next for where the work stands and its next step; 2. run gp loop health through gp_run and fix each PROBLEM it names; 3. read the skill or guide for the work before you start it."
+        "Start every session, before you plan or write anything: 1. call orient (in a shell, gp orient) with the game at hand: it says what gp can do and how to work on this kind of game, and plays it; 2. call next for where the work stands and its next step; 3. run gp loop health through gp_run and fix each PROBLEM it names; 4. read the guide orient names, or the skill for the work, before you start it."
     };
 }
 
@@ -64,8 +66,9 @@ pub const START: &str = agents_start!();
 /// is, the start, the tools by name and the rules. The rest is in the
 /// tools' descriptions, the prompts and the skills. 330 since issue 253
 /// added [`PICTURE_ASK`]; 346 since issue 332 added the rule for tuning by
-/// playing (change the copy only, commit on the person's keep).
-pub const INSTRUCTIONS_WORDS: usize = 346;
+/// playing (change the copy only, commit on the person's keep); 520 since
+/// issue 381 put orient first and the ways of working in.
+pub const INSTRUCTIONS_WORDS: usize = 520;
 
 /// Where an ask about a picture goes (GitHub issue 253): the person asks
 /// in chat mid-session for a pose or sprite changed, and it goes on the
@@ -104,10 +107,55 @@ pub const INSTRUCTIONS: &str = concat!(
     agents_start!(),
     " ",
     picture_ask!(),
-    " Commands: gp_commands, gp_run. New original: gp_run game new with empty; registry_search, template_fork. Read a game: surface_describe. Tune a number: model_edit, contract_edit, run_preview, validate, model_refine, model_questions. See a frame: screen_show, moments, view_now. Pictures: actor_make, assets_generate, assets_place, assets_edit, assets_history, assets_export, picture_edit. Review them: actor_sheet, picture_show, pose_show, candidate_show, candidate_propose, candidate_review, picture_approve, pose_approve. Sound: sound_describe, sound_banks, sound_edit, sound_preview. Read a ROM's code: watch_start, watch_events, watch_watch, watch_hook, watch_detail, watch_explore, watch_point, scene_find, scene_check. Share: build_publish, host_your_own. Only a paid call and a publish ask first: wait with next (wait_s), then repeat with ask_id. Ask the person only what they judge by watching, with its clip. While they tune by playing, change the copy only; commit on their keep: gp_run game keep. ",
+    " What gp does, each job with its tools. Learn gp and see the game played: orient. Play a game on scripted input and read its state: run_preview. Compare two builds on one input: game_compare. Commands: gp_commands, gp_run. New original: gp_run game new with empty; registry_search, template_fork. Read a game: surface_describe. Tune a number: model_edit, contract_edit, run_preview, validate, model_refine, model_questions. See a frame: screen_show, moments, view_now. Pictures: actor_make, assets_generate, assets_place, assets_edit, assets_history, assets_export, picture_edit. Review them: actor_sheet, picture_show, pose_show, candidate_show, candidate_propose, candidate_review, picture_approve, pose_approve. Sound: sound_describe, sound_banks, sound_edit, sound_preview. Read a ROM's code: watch_start, watch_events, watch_watch, watch_hook, watch_detail, watch_explore, watch_point, scene_find, scene_check. Share: build_publish, host_your_own. How to work, by the kind of game. A game made here (no ROM) is judged by playing it: the person plays on its PLAY tab, you change the copy only, and commit on their keep: gp_run game keep; the runner is no part of it (docs/originals.md, Tuning it by playing). A remake of a game that already plays: play the earlier build before you plan, offer the small repair before a rewrite, and compare the two on the same input. A port: the port prompt and next. Only a paid call and a publish ask first: wait with next (wait_s), then repeat with ask_id. Ask the person only what they judge by watching, with its clip. ",
     how_a_change_lands!(),
     " Prompts: port, porter; skills element-extraction, level-design, theme-generation, character-poses (gp://skills/NAME)."
 );
+
+/// The file in a folder that gives any session opened there gp's server
+/// (GitHub issue 389): Claude Code and other agents read it from the
+/// project's folder, whatever account is signed in, with no plugin.
+pub const PROJECT_FILE: &str = ".mcp.json";
+
+/// How a project's file finds gp: agent apps don't read the shell's PATH,
+/// so it looks where gp is installed, in the order of plugin/bin/gp.
+pub const FIND_GP: &str = "for g in \"$GP_PLUGIN_GP\" \"$(command -v gp 2>/dev/null)\" \"$HOME/.gameprinter/bin/gp\" \"$HOME/.local/bin/gp\" /opt/homebrew/bin/gp /usr/local/bin/gp; do if [ -n \"$g\" ] && [ -x \"$g\" ]; then exec \"$g\" mcp; fi; done; echo \"no gp found: install it (https://github.com/lex00/gameprinter, the install page)\" >&2; exit 2";
+
+/// The server gp as a project's file names it.
+pub fn project_server() -> Value {
+    json!({ "command": "sh", "args": ["-c", FIND_GP] })
+}
+
+/// A new project file's text.
+pub fn project_file_text() -> String {
+    let v = json!({ "mcpServers": { "gp": project_server() } });
+    format!("{}\n", serde_json::to_string_pretty(&v).expect("JSON serializes"))
+}
+
+/// Gives the folder `dir` gp's server: writes its [`PROJECT_FILE`], or
+/// adds gp to the one it has, keeping its other servers. False when the
+/// file names a server gp already, which is left as it is.
+pub fn write_project(dir: &std::path::Path) -> Result<bool, String> {
+    let p = dir.join(PROJECT_FILE);
+    let mut v = match std::fs::read_to_string(&p) {
+        Ok(t) => serde_json::from_str::<Value>(&t)
+            .map_err(|e| format!("{} isn't JSON ({e}); gp is not added to it", p.display()))?,
+        Err(_) => json!({}),
+    };
+    if v["mcpServers"]["gp"].is_object() {
+        return Ok(false);
+    }
+    if !v.is_object() {
+        return Err(format!("{} isn't a JSON object; gp is not added to it", p.display()));
+    }
+    if !v["mcpServers"].is_object() {
+        v["mcpServers"] = json!({});
+    }
+    v["mcpServers"]["gp"] = project_server();
+    let text = format!("{}\n", serde_json::to_string_pretty(&v).expect("JSON serializes"));
+    std::fs::write(&p, text).map_err(|e| format!("writing {}: {e}", p.display()))?;
+    Ok(true)
+}
 
 /// The tools a loop worker may call, and so the only ones its server
 /// lists (issue 54): the runner allows it these three by name
@@ -160,8 +208,18 @@ pub fn tools_for(worker: bool) -> Vec<Tool> {
 /// text, for clients that read only text; when the reply has a next step
 /// (crate::next_step), a last text item gives it in one line.
 pub fn tool_result(reply: &Reply) -> CallToolResult {
+    tool_result_after(reply, None)
+}
+
+/// [`tool_result`] of a reply that carries what gp can do under its first
+/// key, ahead of the tool's own answer (crate::orient).
+pub fn tool_result_after(reply: &Reply, ahead: Option<&str>) -> CallToolResult {
     let text = serde_json::to_string_pretty(&reply.json).expect("JSON serializes");
-    let mut content = vec![json!({ "type": "text", "text": text })];
+    // The first text stays the reply's JSON, which clients parse; `ahead`
+    // is in it already, under its first key (crate::orient::KEY).
+    let _ = ahead;
+    let content = vec![json!({ "type": "text", "text": text })];
+    let mut content = content;
     // Each picture after a line that names it (GitHub issue 182), before
     // the next step, which stays the last item (docs/mcp.md).
     for i in &reply.images {
@@ -196,6 +254,10 @@ pub struct Server {
     /// When this session last recorded its client (crate::clients), 0
     /// before it has.
     recorded_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// What this session has been shown of what gp can do
+    /// (crate::orient): all of it ahead of its first call's answer, the
+    /// short form again later.
+    shown: Arc<std::sync::Mutex<crate::orient::Shown>>,
 }
 
 impl Server {
@@ -207,6 +269,7 @@ impl Server {
             config: Arc::new(config),
             version: version.into(),
             recorded_ms: Arc::default(),
+            shown: Arc::default(),
         }
     }
 
@@ -356,12 +419,24 @@ impl ServerHandler for Server {
         // Tools block (child processes, the interpreter), so they run off
         // the runtime's thread.
         let tool = name.clone();
+        // What gp can do comes ahead of the session's first answer, and a
+        // short form again later (crate::orient); a loop worker has its
+        // brief.
+        let carry = if serves_worker() {
+            crate::orient::Carry::Nothing
+        } else {
+            self.shown
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .carry(&name, crate::asks::now_ms())
+        };
         // Every reply ends with the next step (crate::next_step).
         let mut handle = tokio::task::spawn_blocking(move || {
             elicit::with(asker, || {
                 let mut r = tools::call(&config, &tool, args.clone())?;
                 crate::next_step::attach(&config, &tool, &args, &mut r);
-                Some(r)
+                let ahead = crate::orient::put_ahead(&config, carry, &mut r);
+                Some((r, ahead))
             })
         });
         // While a tool runs, a client that sent a progress token hears from
@@ -389,7 +464,7 @@ impl ServerHandler for Server {
         let reply = joined
             .map_err(|e| ErrorData::internal_error(format!("the tool panicked: {e}"), None))?;
         match reply {
-            Some(r) => Ok(tool_result(&r).into()),
+            Some((r, ahead)) => Ok(tool_result_after(&r, ahead.as_deref()).into()),
             None => Err(ErrorData::invalid_params(
                 format!("there's no tool named `{}`", request.name),
                 None,
@@ -621,7 +696,13 @@ mod form_tests {
             "the instructions are {n} words, at most {} under the limit: say the rest in a tool's description, a prompt or a skill",
             INSTRUCTIONS_WORDS - 1
         );
-        for step in ["1. call next", "2. run gp loop health", "3. read the skill"] {
+        for step in [
+            "before you plan or write anything",
+            "1. call orient",
+            "2. call next",
+            "3. run gp loop health",
+            "4. read the guide",
+        ] {
             assert!(START.contains(step), "the start lacks {step:?}");
         }
         assert!(INSTRUCTIONS.contains(START));
@@ -637,6 +718,8 @@ mod form_tests {
             assert!(ASK_GP_FIRST.contains(w), "{ASK_GP_FIRST}");
         }
         for (occasion, tool) in [
+            ("Learn gp and see the game played: ", "orient"),
+            ("Play a game on scripted input and read its state: ", "run_preview"),
             ("New original: ", "gp_run"),
             ("Tune a number: ", "model_edit"),
             ("See a frame: ", "screen_show"),
@@ -829,6 +912,29 @@ mod form_tests {
             }
         }
         assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// GitHub issue 389: a folder is given gp's server by its project
+    /// file, which keeps the servers it had and is written once.
+    #[test]
+    fn a_folder_is_given_gps_server_once_and_keeps_its_others() {
+        let t = std::env::temp_dir().join(format!("gp-project-{}", std::process::id()));
+        std::fs::create_dir_all(&t).unwrap();
+        assert!(write_project(&t).unwrap());
+        let read = || -> Value {
+            serde_json::from_str(&std::fs::read_to_string(t.join(PROJECT_FILE)).unwrap()).unwrap()
+        };
+        assert_eq!(read()["mcpServers"]["gp"]["command"], "sh");
+        assert!(read()["mcpServers"]["gp"]["args"][1].as_str().unwrap().contains("exec \"$g\" mcp"));
+        assert_eq!(std::fs::read_to_string(t.join(PROJECT_FILE)).unwrap(), project_file_text());
+        assert!(!write_project(&t).unwrap());
+        std::fs::write(t.join(PROJECT_FILE), r#"{"mcpServers": {"other": {"command": "x"}}}"#).unwrap();
+        assert!(write_project(&t).unwrap());
+        assert_eq!(read()["mcpServers"]["other"]["command"], "x");
+        assert!(read()["mcpServers"]["gp"].is_object());
+        std::fs::write(t.join(PROJECT_FILE), "not json").unwrap();
+        assert!(write_project(&t).is_err());
+        std::fs::remove_dir_all(&t).unwrap();
     }
 
     /// A client shows forms when it says so, in form mode or no mode, on a

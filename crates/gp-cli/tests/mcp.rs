@@ -314,6 +314,7 @@ fn an_agent_edits_previews_and_validates_moss_hop() {
     assert_eq!(
         listed,
         [
+            "orient",
             "next",
             "host_your_own",
             "registry_search",
@@ -632,6 +633,70 @@ fn an_agent_is_recorded_with_or_without_initialize() {
 }
 
 /// The tool `next` before any game (it asks for the game's file), then on
+/// A session is shown what gp can do without asking (GitHub issue 381):
+/// its first call, whichever tool, carries the jobs, the way of working
+/// for the game in its folder and that game played; a later call carries
+/// nothing, and `next` a short form. The game has no ROM.
+#[test]
+fn a_sessions_first_call_shows_what_gp_can_do_once() {
+    const KEY: &str = "0_read_this_first";
+    let d = tempfile::tempdir().unwrap();
+    let (home, work, here) = (
+        d.path().join("home"),
+        d.path().join("work"),
+        d.path().join("here"),
+    );
+    let game = here.join("desk");
+    fs::create_dir_all(&game).unwrap();
+    let from = repo().join("templates/badge-in");
+    for f in ["model.toml", "authored.toml", "template.toml", "profiles.toml"] {
+        fs::copy(from.join(f), game.join(f)).unwrap();
+    }
+    fs::create_dir_all(game.join("baselines")).unwrap();
+    for e in fs::read_dir(from.join("baselines")).unwrap().flatten() {
+        fs::copy(e.path(), game.join("baselines").join(e.file_name())).unwrap();
+    }
+    let mut cmd = gp(&home);
+    cmd.current_dir(&here);
+    let mut c = connect_cmd(cmd, &work);
+
+    let (v, err) = c.call("registry_search", json!({}));
+    assert!(!err, "{v}");
+    let first = v[KEY].as_str().unwrap_or_else(|| panic!("the first call carries it: {v}"));
+    for want in [
+        "What gp can do, by job",
+        "run_preview",
+        "game_compare",
+        "desk, made here",
+        "docs/originals.md",
+        "desk was played just now on its baseline",
+        "counters.",
+        "gp interp run",
+    ] {
+        assert!(first.contains(want), "the first call says {want:?}: {first}");
+    }
+    assert!(!first.contains("was not played"), "{first}");
+
+    let (v, err) = c.call("registry_search", json!({}));
+    assert!(!err, "{v}");
+    assert!(v.get(KEY).is_none(), "the second call carries nothing: {v}");
+    let (v, err) = c.call("gp_commands", json!({}));
+    assert!(!err, "{v}");
+    assert!(v.get(KEY).is_none(), "{v}");
+
+    let (v, _) = c.call("next", json!({}));
+    let short = v[KEY].as_str().unwrap_or_else(|| panic!("next carries the short form: {v}"));
+    assert!(short.len() < first.len() / 2, "{short}");
+    assert!(short.contains("orient") && short.contains("run_preview"), "{short}");
+
+    // Asked for, it answers itself and is not carried a second time.
+    let (v, err) = c.call("orient", json!({"play": false}));
+    assert!(!err, "{v}");
+    assert!(v.get(KEY).is_none(), "{v}");
+    assert!(v["text"].as_str().unwrap().contains("What gp can do, by job"), "{v}");
+    finish(c);
+}
+
 /// a game, where a hand-off the person makes while it waits wakes it.
 #[test]
 fn an_agent_asks_next_and_hears_a_hand_off() {

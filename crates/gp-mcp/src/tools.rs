@@ -61,6 +61,15 @@ fn schema<T: JsonSchema>() -> Value {
 pub fn list() -> Vec<ToolDef> {
     vec![
         ToolDef {
+            name: "orient",
+            title: "What gp can do, and the game played",
+            description: crate::orient::DESCRIPTION,
+            input_schema: schema::<crate::orient::OrientArgs>(),
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+        },
+        ToolDef {
             name: "next",
             title: "Where the port stands and what's next",
             description: "Where the port of a game stands (stands, one sentence for the person), the one next step and who does it (next.who: tools, agent or person; next.how says the page's button and the command), up to two other steps (also), what runs in the background and when to look again (running), anything that costs money or makes something public (waits_for_yes), and a clue when the person seems lost (clue). text is all of it as the terminal prints it. Read from files only, the same answer as `gp progress --next` and the status line on the page; it never starts work. Works before any game exists (it asks for the game's file) and on a finished port. The person's copies (a theme they are making, a new game from a template or from nothing) have their own steps: copies lists each with where it stands and whose turn it is, and copy (a copy's name) answers for one, with steps (each step, whose turn and which is now) and the same next, also and waits_for_yes. With wait_s (at most 30) it waits for the answer to change, so a hand-off or an answer the person gives on the page reaches you: changed says whether it did. ways_in gives the calls that start an original (a game with no ROM), tune a number of a game, and ask whether gp has a thing.",
@@ -541,7 +550,7 @@ pub fn call_by(config: &Config, name: &str, args: Value, started: Started) -> Op
 /// watch_events).
 fn what_of(name: &str, args: &Value) -> Option<String> {
     match name {
-        "next" | "gp_commands" | "watch_events" | "search" => None,
+        "orient" | "next" | "gp_commands" | "watch_events" | "search" => None,
         "gp_run" => Some(crate::run::clean_path(args["command"].as_str()?)),
         _ => list()
             .into_iter()
@@ -611,6 +620,7 @@ fn call_tool(config: &Config, name: &str, args: Value) -> Option<Reply> {
         .filter(|c| gp_model::path::is_name(c))
         .map(crate::CopyLock::take);
     Some(match name {
+        "orient" => with(args, |a| crate::orient::orient(config, a)),
         "next" => with(args, |a| crate::next::next(config, a)),
         "registry_search" => with(args, |a| crate::registry::search(config, a)),
         "host_your_own" => with(args, |a| crate::host::host(config, a)),

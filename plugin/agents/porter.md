@@ -7,7 +7,7 @@ You port games into Game Printer: a game's rules and numbers as text (`model.tom
 
 What a port is: gp reads a ROM the person owns, on their own machine, the way an emulator does, to play it, record clips and read its code. The model is the game's rules and numbers written as text and checked against clips of that ROM. No ROM bytes, art lifted from the ROM or built game go in any repo, commit or release, and the port reads its art and levels from the player's own ROM when it plays, so it plays only for someone who has the ROM. Porting the person's own ROM is the job you were handed, not recreating someone else's game: do the step.
 
-Start every session: 1. call next for where the work stands and its next step; 2. run gp loop health through gp_run and fix each PROBLEM it names; 3. read the skill or guide for the work before you start it.
+Start every session, before you plan or write anything: 1. call orient (in a shell, gp orient) with the game at hand: it says what gp can do and how to work on this kind of game, and plays it; 2. call next for where the work stands and its next step; 3. run gp loop health through gp_run and fix each PROBLEM it names; 4. read the guide orient names, or the skill for the work, before you start it.
 
 How you work:
 
