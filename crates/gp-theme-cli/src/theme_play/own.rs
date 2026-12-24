@@ -5,7 +5,8 @@
 //! it (scripts/web/build-preview.sh, the interpreter preview), from a
 //! scratch copy of its folder with each theme under `themes/`, where the
 //! preview finds a large-art look, and served on 127.0.0.1 with the theme
-//! chosen (`?theme=ID`).
+//! chosen (`?theme=ID`). A game with its own code gets its module beside
+//! the build, as `build_publish` gives it one.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -13,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use gp_evidence::Paths;
 use serde_json::Value;
 
@@ -168,6 +169,17 @@ pub(super) fn run(
     stage(game_dir, sides, &staged)?;
     let out = work.path().join("play");
     build(&repo, &staged, &assets, &out)?;
+    // The quick module, as PLAY builds it: this page is for looking at here.
+    let gp = std::env::current_exe().context("finding gp")?;
+    if let Some(m) =
+        gp_mcp::publish::module_beside(&gp, game_dir, &out, true).map_err(|e| anyhow!(e))?
+    {
+        let _ = writeln!(
+            text,
+            "Its own code: {}",
+            m["said"].as_str().unwrap_or("built")
+        );
+    }
     // The preview draws a finished large-art look as the public page's
     // lift puts it in (gp_web_lift::add_ready_looks); gp-web-prep offers
     // only the theme stacks beside the model.
@@ -180,7 +192,7 @@ pub(super) fn run(
         &mut skipped,
         &mut partial,
     )
-    .map_err(|e| anyhow::anyhow!("putting the themes in the game: {e}"))?;
+    .map_err(|e| anyhow!("putting the themes in the game: {e}"))?;
     // Served under the public page's own headers (its policy, and the
     // isolation a game's module needs for its shared buffer), which the
     // server reads from `_headers` as it does a built page's.

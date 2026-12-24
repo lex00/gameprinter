@@ -1706,6 +1706,15 @@ fn state_js(win: &str, frame: u32) -> String {
     )
 }
 
+/// Why the game in `win` will never reach a frame, in the page's own words
+/// (`__gp.error`), or null: it failed before it had a state to give, or it
+/// stopped. An error of a game that plays on is not one.
+fn failed_js(win: &str) -> String {
+    format!(
+        "(() => {{ const w = {win}; const g = w && !w.__checkOld ? w.__gp : null; return g?.error && (g.stopped || !g.state) ? String(g.error) : null; }})()"
+    )
+}
+
 /// The game's state, its canvas as a PNG data address and its theme, all
 /// from the window `win` once its frame has reached `frame`, or null.
 fn snap_js(win: &str, frame: u32) -> String {
@@ -1779,8 +1788,25 @@ fn shoot_in(
         let t0 = Instant::now();
         let mut got: Option<Value> = None;
         while got.is_none() && t0.elapsed() < Duration::from_secs(120) {
-            if p.wait_for(&state_js(win, s.frame), 120).is_none() {
-                break;
+            // A page that can't start says so at once, and no other moment
+            // of it would do better (GitHub issue 349: seven moments were
+            // each waited out, 14 minutes).
+            let up = p.wait_for(
+                &format!("{} ?? {}", state_js(win, s.frame), failed_js(win)),
+                120,
+            );
+            match up {
+                Some(Value::String(why)) => bail!("the game didn't start: {why}"),
+                Some(_) => {}
+                None => {
+                    let g = format!("{win}?.__gp");
+                    if let Ok(Value::String(why)) = p.eval(&format!(
+                        "!{g} ? 'its page never ran' : {g}.error ? String({g}.error) : {g}.state ? null : 'it was still loading'"
+                    )) {
+                        bail!("the game played nothing in two minutes: {why}");
+                    }
+                    break;
+                }
             }
             p.pause(250);
             got = p.eval(&snap_js(win, s.frame)).ok().filter(|v| !v.is_null());
@@ -2794,9 +2820,14 @@ impl Pictured<'_> {
                 ""
             }
         );
-        Ok(Outcome::ok(
-            json!({
-                "ok": true,
+        // No picture is no answer, whatever the reason (GitHub issue 349).
+        let ok = shot_count > 0;
+        if !ok {
+            text.push_str("\nFailed: no picture was taken.");
+        }
+        Ok(Outcome {
+            json: json!({
+                "ok": ok,
                 "out": out,
                 "moments": self.moments,
                 "runs": report,
@@ -2809,7 +2840,8 @@ impl Pictured<'_> {
                 "found": found,
             }),
             text,
-        ))
+            exit: if ok { 0 } else { 1 },
+        })
     }
 }
 

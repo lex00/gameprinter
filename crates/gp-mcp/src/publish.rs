@@ -660,7 +660,7 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
     // A game with its own code plays through its module, beside the page
     // (GitHub issue 332: until then a copy with a hook crate was built to
     // play without it, and the page's own interpreter refused its model).
-    if let Some(m) = module_beside(&dir, &out, a.tuning)? {
+    if let Some(m) = module_beside(&config.gp, &dir, &out, a.tuning)? {
         steps.push(json!({"step": "module", "output": [m["said"]]}));
         manifest["module"] = json!({"make": m["make"], "seconds": m["seconds"]});
     }
@@ -710,12 +710,17 @@ fn has_hooks(dir: &Path) -> bool {
         .is_some_and(|t| t.contains_key("hooks"))
 }
 
-/// The module of a game with hook code as `out/module.wasm`, built by this
-/// gp (`gp game build DIR`: from its kit, once for the hook code as it is,
+/// The module of a game with hook code as `out/module.wasm`, built by the gp
+/// at `gp` (`gp game build DIR`: from its kit, once for the hook code as it is,
 /// and reused after), or with `tuning` the quick one (`--tuning`): what gp
 /// said of it, how it was made (`make`) and the seconds it took. A game with
 /// none has none there.
-fn module_beside(dir: &Path, out: &Path, tuning: bool) -> Result<Option<Value>, String> {
+pub fn module_beside(
+    gp: &Path,
+    dir: &Path,
+    out: &Path,
+    tuning: bool,
+) -> Result<Option<Value>, String> {
     let module = out.join("module.wasm");
     if !has_hooks(dir) {
         if module.exists() {
@@ -723,10 +728,9 @@ fn module_beside(dir: &Path, out: &Path, tuning: bool) -> Result<Option<Value>, 
         }
         return Ok(None);
     }
-    let exe = std::env::current_exe().map_err(|e| format!("finding gp: {e}"))?;
     let started = std::time::Instant::now();
     let make = if tuning { "tuning" } else { "release" };
-    let o = Command::new(exe)
+    let o = Command::new(gp)
         .args(["--json", "game", "build"])
         .args(tuning.then_some("--tuning"))
         .arg(dir)

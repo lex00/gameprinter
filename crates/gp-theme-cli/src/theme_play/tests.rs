@@ -750,3 +750,93 @@ fn shots_inside_a_git_checkout_are_refused() {
     // A folder outside any repo is taken.
     pictures_outside_git(&args(&["--shots", outside])).unwrap();
 }
+
+/// GitHub issue 349: a run that took no picture failed, whatever the
+/// reason, and says so by its exit.
+#[test]
+fn no_picture_at_all_is_a_failure() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        home: d.path().join("home"),
+        store: d.path().join("store"),
+        roms: d.path().join("roms"),
+    };
+    let none = Pictured {
+        sides: &[Side::Original],
+        tags: &["original".to_owned()],
+        origins: &[],
+        work: d.path(),
+        moments: "made up",
+        strip: None,
+        find: None,
+    };
+    let o = none
+        .take(
+            &paths,
+            Some(Path::new("never-started")),
+            &d.path().join("shots"),
+            &[],
+            String::new(),
+        )
+        .unwrap();
+    assert_eq!((o.exit, &o.json["ok"]), (1, &json!(false)), "{}", o.text);
+    assert!(o.text.contains("no picture was taken"), "{}", o.text);
+}
+
+/// GitHub issue 349: a page that can't start is told of in its own words
+/// at once, with no moment waited out. Needs a browser: the one gp keeps,
+/// or $GP_BROWSER's.
+#[test]
+fn a_page_that_cant_start_ends_the_pictures_at_once() {
+    let home = Paths::from_env().map(|p| p.home).unwrap_or_default();
+    let Some(browser) = std::env::var_os("GP_BROWSER")
+        .map(PathBuf::from)
+        .or_else(|| crate::chrome::installed(&home))
+    else {
+        eprintln!("skipped: no Chrome Headless Shell here");
+        return;
+    };
+    let d = tempfile::tempdir().unwrap();
+    let page = d.path().join("page");
+    fs::create_dir_all(&page).unwrap();
+    fs::write(page.join("index.html"), "<script src=\"boot.js\"></script>").unwrap();
+    fs::write(
+        page.join("boot.js"),
+        "window.__gp = { error: 'its code is missing' };",
+    )
+    .unwrap();
+    let l = bind(0).unwrap();
+    let port = l.local_addr().unwrap().port();
+    let sv = Served {
+        label: "made up".into(),
+        registry: page.clone(),
+        overlay: page.clone(),
+        port,
+        link: "/index.html?files=here".into(),
+    };
+    serve_on(l, &page, &sv);
+    let shots: Vec<ShotDef> = ["a", "b", "c"]
+        .iter()
+        .map(|n| ShotDef {
+            name: (*n).into(),
+            run: "r".into(),
+            frame: 10,
+            shows: String::new(),
+        })
+        .collect();
+    let t0 = Instant::now();
+    let lines = shoot(
+        d.path(),
+        &format!("http://127.0.0.1:{port}"),
+        &sv.link,
+        None,
+        &browser,
+        d.path(),
+        "p",
+        &shots.iter().collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let failed: Vec<&str> = lines.iter().filter_map(|v| v["failed"].as_str()).collect();
+    assert_eq!(failed, ["the game didn't start: its code is missing"]);
+    assert!(t0.elapsed() < Duration::from_secs(60), "{:?}", t0.elapsed());
+}

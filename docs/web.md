@@ -256,7 +256,7 @@ A game played on this computer runs under the public page's own headers, read fr
 | Server | What it serves |
 |---|---|
 | `gp registry serve REG --page PAGE` | A built page and a registry; the page's own `_headers`, by path, and the public page's when it has none |
-| `gp theme look play` | The page with a registry, or a game's own files (its `_headers` is the public page's) |
+| `gp theme look play` | The page with a registry, or a game's own files (its `_headers` is the public page's). A game with its own code has its module beside the page. `--shots` ends at once, with the page's words, when the page can't start, and exits 1 when it took no picture |
 | gp serve and the mechanic page | The game's frame: the rebuild's preview, a new game built to play, `/share/` |
 | `gp host serve --play DIR` | A build `build_publish` wrote, as a playable link at `/play/ID/index.html?files=here` |
 
