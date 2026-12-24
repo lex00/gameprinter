@@ -40,6 +40,7 @@ pub mod schema;
 pub mod text;
 pub mod topdown;
 pub mod validate;
+pub mod words;
 pub mod work;
 
 pub use fixed::Fixed;

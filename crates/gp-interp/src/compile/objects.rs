@@ -51,7 +51,11 @@ pub(super) fn parts(at: &str, e: &Entity, counter_of: Resolve<'_, usize>) -> Res
             })
         }
     };
-    Ok(Parts { order, byte_move })
+    Ok(Parts {
+        order,
+        byte_move,
+        words: false,
+    })
 }
 
 /// A transition's object table parts, in an entity's machine (`entity`

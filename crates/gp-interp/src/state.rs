@@ -127,10 +127,12 @@ fn any_state(kind: &gp_sim::spec::Kind, has: impl Fn(&gp_sim::spec::Kind) -> boo
 }
 
 /// The entity keeps mechanic words (in any of its states): it has a hook,
-/// or a component that counts in them. Its state has `ext[0]` to `ext[3]`.
+/// a component that counts in them, or parts of the model that read or
+/// write them (`gp_model::words`). Its state has `ext[0]` to `ext[3]`.
 pub fn keeps_words(kind: &gp_sim::spec::Kind) -> bool {
     any_state(kind, |k| {
         k.ext.is_some()
+            || k.objects.words
             || k.hop.as_ref().is_some_and(|h| !h.pattern.is_empty())
             || k.leap.is_some()
             || k.launcher.is_some()

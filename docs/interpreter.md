@@ -174,7 +174,7 @@ The unit tests in `crates/gp-sim/src/systems.rs` run a small game through a deat
 | `entities.<kind>[i].alive` | False once stomped, collected, removed or gone behind the view |
 | `entities.<kind>[i].waiting` | True until it appears (`spawn_ahead`) |
 | `entities.<kind>[i].state`, `.time` | Its own machine's state and the frames since entering it, for an entity with a machine |
-| `entities.<kind>[i].ext[0]` to `[3]` | Its mechanic words, for an entity with a hook or a component that counts in them (`hop.pattern`, `leap`, `shuttle`, `orbit`, `orbit_part`) |
+| `entities.<kind>[i].ext[0]` to `[3]` | Its mechanic words, which the model's parts name `word0` to `word3`: for an entity with a hook, one with a component that counts in them (`hop.pattern`, `leap`, `shuttle`, `orbit`, `orbit_part`), or one whose words some part of the model reads or writes with no hook (`slot_order`, `byte_move`, a transition, a `set_where`, a scene, a `count_of`, a clip's `when`; `gp_model::words`) |
 | `entities.<kind>[i].home_x`, `.home_y`, `.path_back`, `.wait` | For an entity with a `path`: its spawn end, whether it is on its way back (or waiting at the far end to go back), and the frames it still waits |
 | `cameras.<name>.x`, `.y` | The view's top left corner (fixed-point) |
 | `cameras.<name>.seen_x`, `.seen_y` | For a camera `by_move`: the followed entity's whole-pixel place in the view when the camera last moved, which it reads on the next frame |

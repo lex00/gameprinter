@@ -365,3 +365,66 @@ fn a_table_only_a_transitions_write_reads_is_loaded() {
     );
     assert!(read(&counted).files.contains_key("prizes.toml"));
 }
+
+/// GitHub issue 376: a body with no hook lists its words in the state by
+/// model path when a part of the model uses them, so a baseline can expect
+/// one; a body whose words nothing uses doesn't, and the spec's digest is
+/// what it was before the state could.
+#[test]
+fn a_body_with_no_hook_lists_the_words_the_rules_use() {
+    let text = alley().replace(
+        "[rules.game.states.play]\n",
+        "[[rules.game.states.play.transition]]\nafter = 2\nto = \"play\"\nset_where = [{ entity = \"flower\", field = \"word1\", from = { value = 7 } }]\n",
+    ).replacen(
+        "[levels.one]\n",
+        "[entities.stone]\nrole = \"npc\"\nsize = [8, 8]\nhitbox = { x = 0, y = 0, w = 8, h = 8 }\n\n[levels.one]\n",
+        1,
+    );
+    assert_eq!(problems(&text), Vec::<String>::new());
+    let m = model(&text);
+    assert!(m.entities["flower"].core.ext.is_none());
+    let used = gp_model::words::used(&m);
+    // By their own parts, by another's machine, by a scene and by a rule.
+    for name in ["bee", "sweeper", "pin", "broom", "flower"] {
+        assert!(used.contains(name), "{name} not among {used:?}");
+    }
+    for name in ["stone", "visitor"] {
+        assert!(!used.contains(name), "{name} among {used:?}");
+    }
+
+    // Nothing but the rule uses the flower's words.
+    assert!(!gp_model::words::used(&model(&alley())).contains("flower"));
+
+    let mut spec = spec_of(&text);
+    let mut w = fresh(&spec);
+    for name in ["flower", "stone"] {
+        put(&spec, &mut w, name, 200, 200, [0; 4]);
+    }
+    let mut rt =
+        crate::Interp::from_bundle(&crate::Bundle::new(&m, super::object_table::lifted())).unwrap();
+    gp_runtime::Runtime::restore(&mut rt, &w.canonical()).unwrap();
+    let input = gp_evidence::input_log::generate(3, &[]).unwrap();
+    let expect = |path: &str| crate::baseline::Expect {
+        frame: 3,
+        path: path.into(),
+        equals: "7".into(),
+    };
+    let run = crate::baseline::run_on(
+        &mut rt,
+        &input,
+        &[
+            expect("entities.flower[0].ext[1]"),
+            expect("entities.stone[0].ext[1]"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(run.got, [Some("7".to_owned()), None]);
+
+    let digest = gp_sim::save::spec_digest(&spec);
+    let mut kinds = spec.kinds.to_vec();
+    for k in &mut kinds {
+        k.objects.words = false;
+    }
+    spec.kinds = kinds.into();
+    assert_eq!(gp_sim::save::spec_digest(&spec), digest);
+}

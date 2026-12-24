@@ -19,12 +19,28 @@ use crate::systems::Frame;
 use crate::world::{Body, World};
 
 /// What an entity kind has of the object table (on [`crate::spec::Kind`]).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct Parts {
     /// Feature `bodies.slot_order`.
     pub order: Option<Order>,
     /// Feature `move.byte_wrap`.
     pub byte_move: Option<ByteMove>,
+    /// Some part of the model reads or writes its bodies' words, with a
+    /// hook or without one (`gp_model::words`). Nothing in the simulation
+    /// reads this: it says only that the state by model path lists them.
+    pub words: bool,
+}
+
+/// Without `words`: a spec's digest is of its debug form
+/// ([`crate::save::spec_digest`]), and one that plays the same keeps its
+/// digest, and with it its saves and its built module.
+impl std::fmt::Debug for Parts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Parts")
+            .field("order", &self.order)
+            .field("byte_move", &self.byte_move)
+            .finish()
+    }
 }
 
 /// Feature `bodies.slot_order`: bodies taken by the slot number `field`

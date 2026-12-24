@@ -830,6 +830,12 @@ pub fn compile(model: &Model, assets: &Lifted) -> Result<Spec, String> {
     let scenes = scene::compile(&names, &mut kinds, &|at, name, e| {
         entity_kind(at, name, e, &refs)
     })?;
+    // The kinds whose words the model's parts use, a scene's actors of them
+    // too.
+    let words = gp_model::words::used(model);
+    for k in &mut kinds {
+        k.objects.words = words.contains(&k.name);
+    }
     // Features `frame.order`, `timer.list` and `sound.requests`.
     let work = work::compile(&names)?;
     Ok(Spec {
