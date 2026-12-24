@@ -97,17 +97,20 @@ pub enum IndexCmd {
 }
 
 const KINDS: &[&str] = &[
-    "doc", "guide", "skill", "command", "tool", "row", "issue", "picture", "verdict",
+    "way", "doc", "guide", "skill", "command", "tool", "row", "issue", "picture", "verdict",
 ];
 
 /// The kinds that say what gp does and has, not what was done or asked.
-pub(crate) const HAS: &[&str] = &["doc", "guide", "skill", "command", "tool"];
+pub(crate) const HAS: &[&str] = &["way", "doc", "guide", "skill", "command", "tool"];
 
 /// What a hit counts for beside another when no kind is asked for: a
 /// research report is not how gp works, and a row, an issue or a picture
 /// record that shares the words comes after what gp has for them.
 pub(crate) fn weigh(kind: &str, id: &str) -> f32 {
     match kind {
+        // A way of working answers the question whole (GitHub issue 383):
+        // it comes ahead of a page that only shares its words.
+        "way" => 1.6,
         "doc" if id.starts_with("doc:docs/research/") => 0.4,
         "doc" | "guide" | "skill" | "command" | "tool" => 1.0,
         "issue" => 0.6,
@@ -447,6 +450,23 @@ fn tools(out: &mut Vec<Entry>) {
     }
 }
 
+/// The ways of working (gp_mcp::orient::WAYS; GitHub issue 383): what gp
+/// can do, the way for a game with no ROM, recording and refining, and a
+/// remake, each with the tools to reach for.
+fn ways(out: &mut Vec<Entry>) {
+    for w in gp_mcp::orient::WAYS {
+        out.push(Entry {
+            id: w.id.to_owned(),
+            kind: "way".into(),
+            path: String::new(),
+            title: w.title.to_owned(),
+            text: w.text.to_owned(),
+            when: w.when.to_owned(),
+            uses: w.uses.iter().map(|u| (*u).to_owned()).collect(),
+        });
+    }
+}
+
 /// Every string in a JSON value, joined.
 fn strings(v: &Value, out: &mut String) {
     match v {
@@ -689,6 +709,7 @@ pub(crate) fn entries(s: &Sources) -> Vec<Entry> {
     commands(&mut out);
     tools(&mut out);
     name_uses(&mut out);
+    ways(&mut out);
     rows(&s.home, &mut out);
     issues(&s.home, &mut out);
     pictures(s.games.as_deref(), &s.home, &mut out);

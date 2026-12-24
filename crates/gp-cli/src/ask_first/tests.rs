@@ -219,3 +219,60 @@ fn each_agent_is_refused_in_its_own_form() {
     assert_eq!(Agent::Claude.pass(), None);
     assert_eq!(Agent::Cursor.pass().unwrap()["permission"], "ask");
 }
+
+/// GitHub issue 383: the four messages that opened a bad session, and
+/// others like them, are each answered first by the way of working they
+/// ask about, whole, with the tool to reach for.
+#[test]
+fn the_questions_that_matter_most_find_the_way_of_working() {
+    for (text, id, says, tool) in [
+        (
+            "study gp mcp and read the docs to understand the capabilities",
+            "way:what-gp-can-do",
+            "call orient",
+            "orient",
+        ),
+        ("what can gp do overview", "way:what-gp-can-do", "call orient", "orient"),
+        ("learn what gp is able to do", "way:what-gp-can-do", "call orient", "orient"),
+        (
+            "we use the runner because it follows the gp workflow",
+            "way:a-game-made-here",
+            "Tuning it by playing",
+            "model_edit",
+        ),
+        (
+            "should workers and quest-log rows build my original game",
+            "way:a-game-made-here",
+            "runner and its quest-log rows are not part of it",
+            "model_edit",
+        ),
+        (
+            "record some gameplay and use gp tools to refine it",
+            "way:record-and-refine",
+            "gp model refine",
+            "model_refine",
+        ),
+        (
+            "rebuild my old game as a new gp game",
+            "way:a-remake",
+            "play it through gp before you plan or write anything",
+            "orient",
+        ),
+        (
+            "rewrite this game properly in gp",
+            "way:a-remake",
+            "Offer the small repair first",
+            "orient",
+        ),
+    ] {
+        let hits = ask(text);
+        let h = &hits[0];
+        assert_eq!(h["id"], id, "{text}: {hits:#?}");
+        let passage = h["passage"].as_str().unwrap();
+        assert!(passage.contains(says), "{text}: {passage}");
+        let uses = h["use"].as_array().unwrap();
+        assert!(uses.iter().any(|u| u["tool"] == tool), "{text}: {uses:?}");
+    }
+    // A question about something else still finds its page.
+    assert_eq!(ask("turn a sprite")[0]["id"], TRANSFORM);
+}

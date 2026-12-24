@@ -783,7 +783,12 @@ pub fn search(dir: &Path, q: &Query) -> Result<Vec<Hit>, String> {
     for (score, at) in top {
         let s = read(at)?;
         let (id, kind, title, text) = (s(f.id), s(f.kind), s(f.title), s(f.text));
-        let (passage, near) = passage(&mut tok, &text, &asked);
+        let (mut passage, near) = passage(&mut tok, &text, &asked);
+        // A way of working is short and answers whole (GitHub issue 383):
+        // a cut of it would leave out what to do.
+        if WHOLE.contains(&kind.as_str()) {
+            passage = text.clone();
+        }
         let have = stems(&mut tok, &format!("{title}\n{passage}"));
         let have: Vec<&str> = have.iter().map(|(w, _, _)| w.as_str()).collect();
         let (held, sum) = holds(&have, &asked);
@@ -841,6 +846,9 @@ pub fn search(dir: &Path, q: &Query) -> Result<Vec<Hit>, String> {
     }
     Ok(hits)
 }
+
+/// The kinds whose hits give their whole text as the passage.
+pub const WHOLE: &[&str] = &["way"];
 
 /// The most commands and tools a hit gives.
 const USES: usize = 3;
