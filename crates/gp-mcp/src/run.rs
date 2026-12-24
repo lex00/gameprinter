@@ -25,6 +25,7 @@ use serde_json::{Map, Value, json};
 use crate::asks;
 use crate::elicit;
 use crate::policy::{self, Decision, Road};
+use crate::progress;
 use crate::steps;
 use crate::{Config, Reply, run_gp};
 
@@ -62,6 +63,14 @@ fn timed_out_words(path: &str, limit: Duration, asked: Option<u64>) -> String {
     };
     format!(
         "Timed out: gp {path} was stopped after {secs} s, {whose}, with everything it started, before it finished. It may have been working and only slow (a debug build is slower), so this is not a failure of the command; what it printed so far is here. {longer}"
+    )
+}
+/// What a reply says of a command ended for making no progress, by its own
+/// account: how far it had got, and what to do about it.
+fn stalled_words(path: &str, s: &progress::Stall) -> String {
+    format!(
+        "Stalled: gp {path} made no progress for {} s, by its own account, so gp_run ended it with everything it started. The last it said: {}. Running it again the same way will stall again. If it is a fault of gp's, report it so later workers are told: gp_run mechanic propose with fault \"{path}\" and instead \"WHAT TO USE INSTEAD\".",
+        s.seconds, s.says
     )
 }
 /// The most stdout a reply carries whole. Past it the reply keeps the
@@ -722,13 +731,30 @@ pub struct Ran {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub timed_out: bool,
+    /// It was ended for making no progress, by its own account.
+    pub stalled: Option<progress::Stall>,
     pub seconds: f64,
 }
 
-/// Runs `cmd` until it ends or `limit` passes; then stops it and every
+/// Runs `cmd` until it ends, `limit` passes or it makes no progress by the
+/// account it keeps in `account` (crate::progress); then stops it and every
 /// process it started (its own process group).
-pub fn run_limited(mut cmd: Command, limit: Duration) -> Result<Ran, String> {
+pub fn run_limited(
+    mut cmd: Command,
+    limit: Duration,
+    account: Option<&Path>,
+) -> Result<Ran, String> {
     crate::proc::own_group(&mut cmd);
+    let mut watch = match account {
+        Some(f) => {
+            cmd.env(progress::FILE_ENV, f);
+            Some(progress::Watch::new(f))
+        }
+        None => {
+            cmd.env_remove(progress::FILE_ENV);
+            None
+        }
+    };
     let started = Instant::now();
     let mut child = crate::proc::spawn_when_free(
         cmd.stdin(Stdio::null())
@@ -748,14 +774,19 @@ pub fn run_limited(mut cmd: Command, limit: Duration) -> Result<Ran, String> {
     let out = reader(Box::new(child.stdout.take().expect("piped")));
     let err = reader(Box::new(child.stderr.take().expect("piped")));
     let mut timed_out = false;
+    let mut stalled = None;
     let status = loop {
         match child
             .try_wait()
             .map_err(|e| format!("waiting for gp: {e}"))?
         {
             Some(s) => break Some(s),
-            None if started.elapsed() >= limit => {
-                timed_out = true;
+            None if started.elapsed() >= limit || {
+                stalled = watch.as_mut().and_then(progress::Watch::stalled);
+                stalled.is_some()
+            } =>
+            {
+                timed_out = stalled.is_none();
                 crate::proc::stop_group(child.id(), Duration::from_millis(200));
                 let _ = child.kill();
                 break child.wait().ok();
@@ -766,7 +797,7 @@ pub fn run_limited(mut cmd: Command, limit: Duration) -> Result<Ran, String> {
     // A grandchild that outlived it may hold the pipes; don't wait on it.
     let wait = Duration::from_secs(5);
     Ok(Ran {
-        code: if timed_out {
+        code: if timed_out || stalled.is_some() {
             None
         } else {
             status.and_then(|s| s.code())
@@ -774,6 +805,7 @@ pub fn run_limited(mut cmd: Command, limit: Duration) -> Result<Ran, String> {
         stdout: out.recv_timeout(wait).unwrap_or_default(),
         stderr: err.recv_timeout(wait).unwrap_or_default(),
         timed_out,
+        stalled,
         seconds: started.elapsed().as_secs_f64(),
     })
 }
@@ -1340,7 +1372,7 @@ fn run_quietly(config: &Config, c: &CommandDef, path: &str, words: &[String]) ->
             cmd.current_dir(&config.work);
         }
     }
-    let ran = run_limited(cmd, Duration::from_secs(120)).ok()?;
+    let ran = run_limited(cmd, Duration::from_secs(120), None).ok()?;
     serde_json::from_slice(&ran.stdout).ok()
 }
 
@@ -1543,7 +1575,12 @@ pub fn run_in(
         .chain(built.argv.iter().cloned())
         .collect::<Vec<_>>()
         .join(" ");
-    let ran = run_limited(cmd, limit)?;
+    // Where the command says how far it is (crate::progress).
+    let account = saved_dir(config).join(format!("{stem}.{}.progress", std::process::id()));
+    let _ = std::fs::create_dir_all(saved_dir(config));
+    let ran = run_limited(cmd, limit, Some(&account));
+    let _ = std::fs::remove_file(&account);
+    let ran = ran?;
     let mut reply = json!({
         "command": shown,
         "rule": row.rule.name(),
@@ -1585,6 +1622,14 @@ pub fn run_in(
     }
     if let Some(m) = row.road.mark() {
         o.insert("mark".into(), json!(m));
+    }
+    if let Some(s) = &ran.stalled {
+        o.insert("error".into(), json!(stalled_words(&path, s)));
+        o.insert(
+            "stalled".into(),
+            json!({"says": s.says, "seconds": s.seconds}),
+        );
+        return Ok(Reply::refused(reply));
     }
     if ran.timed_out {
         o.insert(
@@ -1994,6 +2039,42 @@ mod tests {
         }
     }
 
+    /// A command that says how far it is and then says nothing new is ended
+    /// long before its time limit, with an error that names the stall and
+    /// how to report it; one that keeps no account has only its limit
+    /// (GitHub issue 386).
+    #[test]
+    fn a_command_that_makes_no_progress_is_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let said = |n: u32| {
+            format!("printf '{{\"says\": \"{n} of 7\", \"within_ms\": 1500}}' > \"$GP_PROGRESS\"")
+        };
+        let gp = fake_gp(
+            dir.path(),
+            &format!("{}; sleep 1; {}; echo two; sleep 600", said(1), said(2)),
+        );
+        let c = config(dir.path(), &gp);
+        let started = Instant::now();
+        let r = call(&c, json!({"command": "env", "timeout_s": 300}));
+        assert!(started.elapsed() < Duration::from_secs(200));
+        assert!(r.is_error);
+        assert_eq!(r.json["stalled"]["says"], "2 of 7", "{}", r.json);
+        assert_eq!(
+            (&r.json["exit"], &r.json["timed_out"]),
+            (&Value::Null, &Value::Null)
+        );
+        assert_eq!(r.json["stdout"], "two\n");
+        let e = r.json["error"].as_str().unwrap();
+        assert!(
+            e.starts_with("Stalled: gp env made no progress") && e.contains("fault \"env\""),
+            "{e}"
+        );
+        // Silent for longer, with no account of its own: it ends by itself.
+        let gp = fake_gp(dir.path(), "sleep 3; echo done");
+        let r = call(&config(dir.path(), &gp), json!({"command": "env"}));
+        assert_eq!((r.is_error, &r.json["stdout"]), (false, &json!("done\n")));
+    }
+
     #[test]
     fn a_command_that_couldnt_run_names_gps_own_error() {
         let dir = tempfile::tempdir().unwrap();
@@ -2014,6 +2095,7 @@ mod tests {
             stdout: Vec::new(),
             stderr: stderr.as_bytes().to_vec(),
             timed_out: false,
+            stalled: None,
             seconds: 0.0,
         };
         // The JSON's own error first; a refusal before it ran; a bare line.

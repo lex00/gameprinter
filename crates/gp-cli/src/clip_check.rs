@@ -174,7 +174,9 @@ pub(crate) fn check(
 ) -> Vec<Checked> {
     let cache = scoreboard::read_cache(home, game);
     let mut out = Vec::new();
-    for clip in clips {
+    let account = gp_mcp::progress::Progress::start(2 * gp_mcp::progress::FEW_MINUTES);
+    for (n, clip) in clips.iter().enumerate() {
+        account.at(&format!("{n} of {} clips measured", clips.len()));
         let was = cache.lines.get(clip).and_then(|e| e.now);
         let now = measure(clip);
         let c = Checked {

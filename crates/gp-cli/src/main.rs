@@ -64,6 +64,7 @@ mod element_z80;
 mod explore;
 mod explore_z80;
 mod farm;
+mod faults;
 mod feasible;
 use gp_cli_kit::files;
 mod findings;

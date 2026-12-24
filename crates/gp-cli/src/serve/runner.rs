@@ -3947,6 +3947,12 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
         SHELL_FORMS.to_owned(),
         "Your last answer is a structured result (its schema is given to you): outcome (done, on a card, asking you, left or blocked), did, left, and target_met, measures and next_rows where you have them. The runner reads it, not your prose, to make the row's note for the next worker; it closes no row (a row closes by its measure or your --status done).".to_owned(),
     ];
+    // The commands known to fail on this game, so no worker finds one by
+    // hanging on it again (GitHub issue 386).
+    let on = step["game"].as_str().map(str::to_owned);
+    if let Some(game) = row_of(step).map(|(g, _)| g).or(on) {
+        b.extend(crate::faults::brief_lines(&setup.home, &game));
+    }
     if let Some((game, row)) = row_of(step) {
         b.push(String::new());
         b.extend([
@@ -3975,7 +3981,7 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
                 format!("A row with a target (the TARGET line of mechanic show, a measure on the scoreboard) closes itself when gp serve's scoreboard measures it there; you don't set it done, and --status done is refused before. Without one, give it one as you start: gp_run mechanic queue with game {game}, mechanic {row}, target \"LINE sprites at least N of M\" (a line of {game}/scoreboard.toml), or measure_needed \"WHAT WOULD MEASURE IT\" when no line can.")
             },
             format!("When an item with no target is done: {gp} mechanic queue {game} {row} --status done --note \"WHAT LANDED\". A row with a target whose change you committed: --status \"in line\"; the runner lands it as the step ends and the measure closes it. A row that can't go on until another row lands: --status \"in line\" --waits-on ROW (GAME/ROW for another game's), never a note alone; the runner moves it to next with the landing named once that row lands or is done. A row parked for any other reason names what it waits on: --parked WHY --blocker card (its card is on the person's page), iterating (it is marked iterating, for their LAND IT) or later (nothing now, no one); nothing else waits on the person, and the runner sends a row back to next once its card or mark is gone. Only a look asks the person: --status \"asking you\" with a clip and frames for them to watch (above), or a card for their YES. The person has handed you every other choice (the tools, the routing, how to do the work): pick, say why in the note, and go on; a question in your report doesn't reach them."),
-            format!("A problem you find that isn't this item's becomes a row of its own, with no card: gp_run mechanic propose with game {game}, mechanic NEW-ROW, what \"WHAT IS WRONG\", plain \"ONE SENTENCE A PERSON CAN READ\", from \"WHERE YOU SAW IT\", its measure (measure_needed \"THE TEST OR COMMAND THAT READS DONE WHEN IT IS DONE\", or target \"LINE sprites at least N of M\"; a new row with neither is refused) and its test in the same call (goal \"RAM TEST\", do, stop), which goes in triage.toml so the triage tries it first. A row about gp itself (its code, the loop, the checks) takes repo tools and one about the game repo games; left out, it is this step's repo. Don't fix it in this step."),
+            format!("A problem you find that isn't this item's becomes a row of its own, with no card: gp_run mechanic propose with game {game}, mechanic NEW-ROW, what \"WHAT IS WRONG\", plain \"ONE SENTENCE A PERSON CAN READ\", from \"WHERE YOU SAW IT\", its measure (measure_needed \"THE TEST OR COMMAND THAT READS DONE WHEN IT IS DONE\", or target \"LINE sprites at least N of M\"; a new row with neither is refused) and its test in the same call (goal \"RAM TEST\", do, stop), which goes in triage.toml so the triage tries it first. A command of gp's that hangs, stalls or fails where it should not is one too: add fault \"COMMAND\" and instead \"WHAT TO USE IN ITS PLACE\", and the next workers on {game} are told until it is fixed. A row about gp itself (its code, the loop, the checks) takes repo tools and one about the game repo games; left out, it is this step's repo. Don't fix it in this step."),
             format!("The person's page shows each row's plain sentence on its card in place of your note: when you set a row's status, give it plain \"ONE SENTENCE A PERSON CAN READ\" too (gp_run mechanic queue with game {game}, mechanic {row} and plain: what it is about or where it stands, with no addresses, row names or ids)."),
         ]);
     }
@@ -7167,6 +7173,35 @@ mod tests {
         // gate (GitHub issue 195).
         assert!(b.contains("gp clip check g --since main"), "{b}");
         assert!(!b.to_lowercase().contains("gate"), "{b}");
+    }
+
+    /// A fault reported for a game is in the brief of the next worker on it,
+    /// with what to use instead, and how to report one is too (GitHub issue
+    /// 386).
+    #[test]
+    fn a_worker_is_told_the_commands_known_to_fail_on_its_game() {
+        let t = tempfile::tempdir().unwrap();
+        let setup = rig(t.path(), "true\n");
+        let log = setup.home.join("mechanics/tools");
+        fs::create_dir_all(&log).unwrap();
+        let fault = json!({"command": "theme look play", "games": ["hilltop"], "instead": "gp theme look check"});
+        fs::write(
+            log.join("queue.json"),
+            json!([{"mechanic": "play-hangs", "status": "next", "fault": fault}]).to_string(),
+        )
+        .unwrap();
+        let of = |touch: &str| {
+            let step = s("s0000000000h5", "agent", &[touch]);
+            brief(&setup, &step, &t.path().join("wt"), "b", &Run::default())
+        };
+        let b = of("row:hilltop/r");
+        assert!(
+            b.contains("Don't run gp theme look play on hilltop")
+                && b.contains("Use this instead: gp theme look check")
+                && b.contains("add fault \"COMMAND\""),
+            "{b}"
+        );
+        assert!(!of("row:rooftop/r").contains("Don't run gp theme look play"));
     }
 
     /// A row of a game with no clips is told that game's own checks, and

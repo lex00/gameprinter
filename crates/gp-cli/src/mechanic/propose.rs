@@ -81,6 +81,11 @@ pub(crate) struct Proposal<'a> {
     /// One sentence a person can read (`--plain`): the new row's `plain`,
     /// which the loop's page shows on its card in place of the note.
     pub plain: Option<&'a str>,
+    /// The gp command the row is a fault of (`--fault`), and what to use
+    /// in its place (`--instead`): kept on the row as `fault`, which later
+    /// workers' briefs read (crate::faults).
+    pub fault: Option<&'a str>,
+    pub instead: Option<&'a str>,
 }
 
 /// Whether the row names the clip: in `seen_in`, or (rows from before
@@ -279,6 +284,12 @@ fn new_measure(p: &Proposal) -> Option<(&'static str, String)> {
     if let Some(w) = given_measure(p) {
         return Some(("measure_needed", w.to_owned()));
     }
+    if let Some(c) = crate::faults::command(p) {
+        return Some((
+            "measure_needed",
+            format!("gp {c} on {} ends as it should", p.game),
+        ));
+    }
     if p.clips.is_empty() {
         return None;
     }
@@ -343,6 +354,9 @@ pub(crate) fn repo_of(paths: &Paths, p: &Proposal) -> (&'static str, Option<Stri
         Some("tools") => return ("tools", None),
         Some(_) => return ("games", None),
         None => {}
+    }
+    if let Some(c) = crate::faults::command(p) {
+        return ("tools", Some(format!("a fault of gp {c}")));
     }
     let mut ids: Vec<&str> = p.step.into_iter().collect();
     ids.extend(steps_named(p.from));
@@ -686,6 +700,17 @@ fn settle<'a>(
                 }
             }
         }
+    }
+    // A row the log had takes the fault too: its workers' briefs read it
+    // from the row.
+    if let Some(c) = crate::faults::command(p)
+        && let Some(r) = match at {
+            Some(i) => q.get_mut(i),
+            None if archived => None,
+            None => q.last_mut(),
+        }
+    {
+        crate::faults::note(r, p.game, c, p.instead);
     }
     let note = match (&before, at) {
         (Some(_), Some(i)) => Some(q[i]["note"].as_str().unwrap_or("").to_owned()),

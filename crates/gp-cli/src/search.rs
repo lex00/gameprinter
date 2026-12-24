@@ -338,7 +338,11 @@ pub fn baselines_cmd(
     let mut text = String::new();
     let mut out = Vec::new();
     let mut ok = true;
-    for f in &files {
+    let progress = gp_mcp::progress::Progress::start(gp_mcp::progress::FEW_MINUTES);
+    for (n, f) in files.iter().enumerate() {
+        if n > 0 {
+            progress.at(&format!("{n} of {} baselines played", files.len()));
+        }
         let mut b = ModelBaseline::load(f).map_err(|e| anyhow!("{e}"))?;
         let mut problems = Vec::new();
         if b.model != m.model.name {

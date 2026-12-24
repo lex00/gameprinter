@@ -264,6 +264,15 @@ pub enum MechanicCmd {
         /// measure.
         #[arg(long, value_name = "WORDS")]
         measure_needed: Option<String>,
+        /// The row is a fault of gp's own command COMMAND ("theme look
+        /// play") on this game: a row of the tools, measured by the command
+        /// ending as it should. Until the row is done each later worker on
+        /// the game is told in its brief not to run it, and --instead.
+        #[arg(long, value_name = "COMMAND")]
+        fault: Option<String>,
+        /// What to use in place of the faulty command until it is fixed.
+        #[arg(long, value_name = "WORDS", requires = "fault")]
+        instead: Option<String>,
         /// The games checkout (default $GP_GAMES_DIR).
         #[arg(long)]
         games: Option<PathBuf>,
@@ -972,6 +981,8 @@ pub(crate) fn run(cmd: &MechanicCmd, paths: &Paths) -> Result<Outcome> {
             parked,
             target,
             measure_needed,
+            fault,
+            instead,
             games,
         } => {
             let dir = crate::roms_cmd::games_dir(games.as_deref())
@@ -999,6 +1010,8 @@ pub(crate) fn run(cmd: &MechanicCmd, paths: &Paths) -> Result<Outcome> {
                     plain: plain.as_deref(),
                     target: target.as_deref(),
                     measure_needed: measure_needed.as_deref(),
+                    fault: fault.as_deref(),
+                    instead: instead.as_deref(),
                     ..propose::Proposal::default()
                 },
             )?;

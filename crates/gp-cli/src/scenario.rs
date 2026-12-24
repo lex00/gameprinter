@@ -612,6 +612,9 @@ pub(crate) fn score_each(
     };
     let mut order: Vec<usize> = (0..list.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(cost(&list[i])));
+    // A clip from power-on can take minutes of its own.
+    let account = gp_mcp::progress::Progress::start(2 * gp_mcp::progress::FEW_MINUTES);
+    let mut done = 0;
     let ran = crate::pool::map(
         &order,
         Mine::default,
@@ -632,7 +635,11 @@ pub(crate) fn score_each(
             }
             r
         },
-        &mut |k| progress(order[k], list.len(), &list[order[k]]),
+        &mut |k| {
+            done += 1;
+            account.at(&format!("{done} of {} clips scored", list.len()));
+            progress(order[k], list.len(), &list[order[k]]);
+        },
     );
     // Back in the list's order.
     let mut out: Vec<Option<Result<Ran>>> = Vec::new();
