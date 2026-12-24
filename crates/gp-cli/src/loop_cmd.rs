@@ -692,6 +692,21 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
                 if let Some(l) = v["lines"].as_array_mut() {
                     l.push(json!(line));
                 }
+                // And every other account on the machine: a session signed
+                // in to one with no gp has no tools of its in a folder with
+                // no .mcp.json, and nothing there says so (issue 389).
+                let env = std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from);
+                for line in account_lines(&user, env.as_deref()) {
+                    let bad = line.is_err();
+                    let line = match line {
+                        Ok(l) => format!("OK       {l}"),
+                        Err(l) => format!("PROBLEM  {l}"),
+                    };
+                    v["problems"] = json!(v["problems"].as_u64().unwrap_or(0) + u64::from(bad));
+                    if let Some(l) = v["lines"].as_array_mut() {
+                        l.push(json!(line));
+                    }
+                }
             }
             let text = v["lines"]
                 .as_array()
@@ -2753,6 +2768,72 @@ fn queued_line(u: &Unheld) -> Option<String> {
     })
 }
 
+/// The Claude Code accounts on the machine, each its CLAUDE_CONFIG_DIR (None
+/// for the user's own, `~/.claude` with `~/.claude.json`): the user's own,
+/// this session's (`env`) and each folder of an account switcher
+/// (`~/.config/TOOL/accounts/NAME`), those with a config of Claude Code's.
+fn accounts(
+    user: &std::path::Path,
+    env: Option<&std::path::Path>,
+) -> Vec<Option<std::path::PathBuf>> {
+    let under = |d: std::path::PathBuf| {
+        let mut out: Vec<_> = std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        out.sort();
+        out
+    };
+    let mut dirs: Vec<std::path::PathBuf> = env
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(std::path::Path::to_path_buf)
+        .into_iter()
+        .chain(
+            under(user.join(".config"))
+                .into_iter()
+                .flat_map(|tool| under(tool.join("accounts"))),
+        )
+        .filter(|d| d.join(".claude.json").is_file())
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    dirs.retain(|d| seen.insert(std::fs::canonicalize(d).unwrap_or_else(|_| d.clone())));
+    user.join(".claude.json")
+        .is_file()
+        .then_some(None)
+        .into_iter()
+        .chain(dirs.into_iter().map(Some))
+        .collect()
+}
+
+/// gp loop health's line on each of the machine's Claude Code [`accounts`]:
+/// Ok for one with gp's server or its plugin, else the problem with the
+/// command that sets it up. No checkout counts here: a session elsewhere
+/// has only its account's.
+fn account_lines(
+    user: &std::path::Path,
+    env: Option<&std::path::Path>,
+) -> Vec<std::result::Result<String, String>> {
+    accounts(user, env)
+        .into_iter()
+        .map(|dir| {
+            let a = crate::mcp_setup::Account::of(user, dir.clone(), None);
+            let at = a.dir.display();
+            if crate::mcp_setup::session_line(user, &a, false).is_ok() {
+                return Ok(format!("The Claude Code account at {at} has gp"));
+            }
+            let with = match &dir {
+                Some(d) => format!("CLAUDE_CONFIG_DIR='{}'", d.display()),
+                None => "env -u CLAUDE_CONFIG_DIR".to_owned(),
+            };
+            Err(format!(
+                "The Claude Code account at {at} has no gp mcp: a session signed in to it has gp's tools only in a folder whose .mcp.json names gp. Run {with} gp mcp setup --harness claude --write"
+            ))
+        })
+        .collect()
+}
+
 /// gp loop health's lines for the open rows of games with no ROM
 /// ([`Unheld::left`]), one a game: why no worker takes them and what to do
 /// instead. No PROBLEM, so the trouble finder files no row for it.
@@ -3298,6 +3379,56 @@ mod tests {
             "{p}"
         );
         assert!(p.contains("Stop all but one"), "{p}");
+    }
+
+    /// Each Claude Code account on the machine is listed, and one with no gp
+    /// is a problem with the command that gives it gp (GitHub issue 389).
+    #[test]
+    fn every_claude_account_with_no_gp_is_a_problem() {
+        let t = tempfile::tempdir().unwrap();
+        let user = t.path();
+        assert!(account_lines(user, None).is_empty());
+        let put = |dir: &str, text: &str| {
+            std::fs::create_dir_all(user.join(dir)).unwrap();
+            std::fs::write(user.join(dir).join(".claude.json"), text).unwrap();
+        };
+        let gp = r#"{"mcpServers": {"gp": {"command": "gp", "args": ["mcp"]}}}"#;
+        put("", "{}");
+        put(".config/switcher/accounts/one", gp);
+        put(".config/switcher/accounts/two", "{}");
+        // Folders that are no account of Claude Code's.
+        std::fs::create_dir_all(user.join(".config/switcher/accounts/none")).unwrap();
+        std::fs::create_dir_all(user.join(".config/other")).unwrap();
+        let two = user.join(".config/switcher/accounts/two");
+        // The session's own is one of them, and is said once.
+        let lines = account_lines(user, Some(&two));
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        let own = lines[0].as_ref().unwrap_err();
+        assert!(
+            own.contains("env -u CLAUDE_CONFIG_DIR gp mcp setup --harness claude --write"),
+            "{own}"
+        );
+        let of = |name: &str| {
+            let has = |l: &&std::result::Result<String, String>| {
+                l.as_ref()
+                    .unwrap_or_else(|e| e)
+                    .contains(&format!("accounts/{name}"))
+            };
+            lines.iter().find(has).unwrap()
+        };
+        assert!(of("one").is_ok());
+        let e = of("two").as_ref().unwrap_err();
+        assert!(
+            e.contains(&format!(
+                "Run CLAUDE_CONFIG_DIR='{}' gp mcp setup",
+                two.display()
+            )),
+            "{e}"
+        );
+        // An account elsewhere is found by the session's environment.
+        put("away", gp);
+        let lines = account_lines(user, Some(&user.join("away")));
+        assert_eq!(lines.iter().filter(|l| l.is_ok()).count(), 2);
     }
 
     /// one-serve-per-home: a serve's games folder is a problem when it
