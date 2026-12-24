@@ -294,6 +294,12 @@ const CHART: f64 = 256.0;
 /// How many of its pixels a game pixel at the foot is, both ways.
 const FINER: f64 = 8.0;
 
+/// What a machine's math library makes of a sine or cosine: they agree only
+/// to the last bit or so, which is all that can differ here (the rest is
+/// plain arithmetic, the same everywhere, and the ground's lines are whole
+/// numbers).
+type Libm = fn(f64) -> f64;
+
 /// A camera as it is, in floating point.
 struct Eye {
     /// Across, along and up.
@@ -303,10 +309,13 @@ struct Eye {
 }
 
 impl Eye {
-    fn new(at: [i64; 3], turns: [i64; 3]) -> Self {
+    fn new(at: [i64; 3], turns: [i64; 3], libm: Libm) -> Self {
         Eye {
             at: at.map(|v| v as f64),
-            turns: turns.map(|t| (t as f64 / 65536.0 * std::f64::consts::TAU).sin_cos()),
+            turns: turns.map(|t| {
+                let (s, c) = (t as f64 / 65536.0 * std::f64::consts::TAU).sin_cos();
+                (libm(s), libm(c))
+            }),
         }
     }
 
@@ -424,15 +433,125 @@ fn foot(ground: &ArtDraw, eye: &Eye, at: [f64; 2], spot: [i64; 2]) -> Option<ser
     }))
 }
 
+/// How far a line's own numbers, in 65536ths of a pixel of the chart, may be
+/// from the kept ones on another machine: a 4096th of a pixel.
+const LINE_OFF: i64 = 16;
+/// How far a foot worked out from `to` may be from the kept one's, in game
+/// pixels. The painters are held to one whole pixel.
+const TO_OFF: f64 = 0.001;
+
+/// Where two lists of feet differ by more than another machine's math does
+/// (GitHub issue 370), or None: everything is the same but a line's numbers,
+/// to [`LINE_OFF`], and `to`, which has each corner of the chart on the
+/// window to [`TO_OFF`].
+fn feet_differ(kept: &serde_json::Value, made: &serde_json::Value) -> Option<String> {
+    let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
+    let (a, b) = (list(kept), list(made));
+    if a.len() != b.len() {
+        return Some(format!("{} feet kept, {} made", a.len(), b.len()));
+    }
+    // The foot without the numbers that are compared by how near they are.
+    let rest = |f: &serde_json::Value| {
+        let mut f = f.clone();
+        f["to"] = json!(null);
+        for l in f["draw"][12].as_array_mut().into_iter().flatten() {
+            for k in 1..7 {
+                l[k] = json!(null);
+            }
+        }
+        f
+    };
+    let lines = |f: &serde_json::Value| -> Vec<[i64; 8]> {
+        serde_json::from_value(f["draw"][12].clone()).unwrap()
+    };
+    let corners = |f: &serde_json::Value| -> Vec<[f64; 2]> {
+        let to: Vec<f64> = serde_json::from_value(f["to"].clone()).unwrap();
+        // About the foot: far from it the way there may pass the horizon.
+        let mid = CHART / 2.0;
+        [[-8.0, -8.0], [8.0, -8.0], [-8.0, 8.0], [8.0, 8.0]]
+            .map(|[u, v]| {
+                let [x, y, z] =
+                    [0, 3, 6].map(|k| to[k] * (mid + u) + to[k + 1] * (mid + v) + to[k + 2]);
+                [x / z, y / z]
+            })
+            .to_vec()
+    };
+    let round = (CHART * 65536.0) as i64;
+    for (n, (a, b)) in a.iter().zip(&b).enumerate() {
+        if rest(a) != rest(b) {
+            return Some(format!("foot {n}: {a} kept, {b} made"));
+        }
+        for (la, lb) in lines(a).iter().zip(&lines(b)) {
+            for k in 1..7 {
+                let mut off = (la[k] - lb[k]).abs();
+                // Where a line starts goes round the chart.
+                if k < 3 {
+                    off = off.min(round - off);
+                }
+                if off > LINE_OFF {
+                    return Some(format!("foot {n}: line {la:?} kept, {lb:?} made"));
+                }
+            }
+        }
+        for (ca, cb) in corners(a).iter().zip(&corners(b)) {
+            let off = (ca[0] - cb[0]).hypot(ca[1] - cb[1]);
+            if off.is_nan() || off > TO_OFF {
+                return Some(format!("foot {n}: {} kept, {} made", a["to"], b["to"]));
+            }
+        }
+    }
+    None
+}
+
 /// The feet both painters are measured on, in `scripts/web/page/feet.json`:
 /// each post's over the flight, and points all over the window from cameras
 /// that look every way. After a change of the ground's lines write it again:
-/// `GP_WRITE_PAINTERS=1 cargo test -p gp-web --test camera`.
+/// `GP_WRITE_PAINTERS=1 cargo test -p gp-web --test camera`. The kept ones
+/// are held to by how near they are, since a sine's last bit is the
+/// machine's own; sines moved by that bit both ways keep to it too.
 #[test]
 fn the_feet_are_as_kept_for_the_painters() {
     let g = game();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/web/page/feet.json");
+    let made = feet(&g, |v| v);
+    if std::env::var_os("GP_WRITE_PAINTERS").is_some() {
+        let text = made.to_string().replace("},{\"draw\"", "},\n{\"draw\"") + "\n";
+        std::fs::write(&path, text).unwrap();
+    }
+    let kept: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let differ = |made: &serde_json::Value| {
+        for k in ["note", "size", "chart"] {
+            assert_eq!(kept[k], made[k], "{k}");
+        }
+        ["flight", "window"].into_iter().find_map(|part| {
+            Some(format!(
+                "{part}, {}",
+                feet_differ(&kept[part], &made[part])?
+            ))
+        })
+    };
+    if let Some(what) = differ(&made) {
+        panic!(
+            "the feet are other than {} has them ({what}): write it again with GP_WRITE_PAINTERS=1, then run crates/gp-look/tests/ground.rs and scripts/web/page/ground.test.mjs",
+            path.display()
+        );
+    }
+    // Another machine's sines: the text is another, and the feet hold.
+    for libm in [f64::next_up as Libm, f64::next_down] {
+        let other = feet(&g, libm);
+        assert_ne!(other, made, "a sine's last bit shows in the text");
+        assert_eq!(differ(&other), None);
+    }
+    // What the comparison holds is there to be seen: sines a thousandth too
+    // long are another ground.
+    assert!(differ(&feet(&g, |v| v * 1.001)).is_some());
+}
+
+/// `feet.json` as this code makes it, with a machine's sines.
+fn feet(g: &Game, libm: Libm) -> serde_json::Value {
     let mut flight = Vec::new();
-    both(&g, &mut |_, spec, world, art, f| {
+    both(g, &mut |_, spec, world, art, f| {
         let file = |d: &ArtDraw| match d.src {
             Src::Art(i) => art.files[i as usize].clone(),
             _ => String::new(),
@@ -446,6 +565,7 @@ fn the_feet_are_as_kept_for_the_painters() {
         let eye = Eye::new(
             [me.x.floor(), me.y.floor(), counter("high")],
             ["heading", "nose", "lean"].map(counter),
+            libm,
         );
         for d in &f.draws {
             if !d.slants.is_empty() || file(d).contains("hills") {
@@ -473,29 +593,17 @@ fn the_feet_are_as_kept_for_the_painters() {
         }
     });
     assert_eq!(flight.len(), 845);
-    let (window, looks) = grid();
-    let text = json!({
+    let (window, looks) = grid(libm);
+    println!("{} feet of the window, from {looks} cameras", window.len());
+    json!({
         "note": "Written by crates/gp-web/tests/camera.rs",
         "size": [256, 224], "chart": CHART, "flight": flight, "window": window,
     })
-    .to_string()
-    .replace("},{\"draw\"", "},\n{\"draw\"")
-        + "\n";
-    println!("{} feet of the window, from {looks} cameras", window.len());
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/web/page/feet.json");
-    if std::env::var_os("GP_WRITE_PAINTERS").is_some() {
-        std::fs::write(&path, &text).unwrap();
-    }
-    assert!(
-        std::fs::read_to_string(&path).is_ok_and(|t| t == text),
-        "the feet are other than {} has them: write it again with GP_WRITE_PAINTERS=1, then run crates/gp-look/tests/ground.rs and scripts/web/page/ground.test.mjs",
-        path.display()
-    );
 }
 
 /// Feet all over the window, out to its edges and up to the horizon, and how
 /// many cameras saw them.
-fn grid() -> (Vec<serde_json::Value>, usize) {
+fn grid(libm: Libm) -> (Vec<serde_json::Value>, usize) {
     use gp_present::place::{Camera, World as Spot};
     let turn = |deg: i64| (deg * 65536 / 360).rem_euclid(65536);
     let plane = gp_present::place::Plane {
@@ -529,7 +637,7 @@ fn grid() -> (Vec<serde_json::Value>, usize) {
             roll,
             tracks: Vec::new(),
         };
-        let eye = Eye::new([40, -70, 48], turns);
+        let eye = Eye::new([40, -70, 48], turns, libm);
         let seen = c.plane(&plane, [256, 224]).unwrap();
         let ground = ArtDraw {
             src: Src::Art(0),
