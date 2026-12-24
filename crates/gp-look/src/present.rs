@@ -65,6 +65,28 @@ pub struct Art {
     pub theme: ThemeArt,
 }
 
+impl Art {
+    /// The presentation's pictures decoded, by its numbers; None for one it
+    /// names and hasn't got.
+    pub fn decoded(&self) -> Result<Vec<Option<gp_theme::pix::Rgba>>, String> {
+        let by_file: BTreeMap<&str, &[u8]> = self
+            .pictures
+            .iter()
+            .map(|p| (p.file.as_str(), p.png.as_slice()))
+            .collect();
+        self.present
+            .pictures
+            .iter()
+            .map(|p| {
+                by_file
+                    .get(p.file.as_str())
+                    .map(|b| gp_theme::pix::Rgba::from_png(b))
+                    .transpose()
+            })
+            .collect()
+    }
+}
+
 /// A theme stack's live parts and what its checks measure.
 #[derive(Debug, Clone, Default)]
 pub struct ThemeArt {

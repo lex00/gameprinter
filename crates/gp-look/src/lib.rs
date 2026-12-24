@@ -13,6 +13,7 @@ pub mod board;
 pub mod looks;
 pub mod paint;
 pub mod present;
+pub mod shown;
 pub mod sound;
 
 /// The frames file's header line.

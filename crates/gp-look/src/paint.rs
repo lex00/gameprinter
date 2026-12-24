@@ -12,7 +12,8 @@
 //! ([`room`], for `gp theme look coverage --rooms`), so a theme's rooms are
 //! seen before anyone plays them (row room-preview-offline). A frame's
 //! pictures are sampled to the nearest pixel, where the page smooths them,
-//! and a draw's `cut` (the console's sprite limit) is not left out. A
+//! and a draw's `cut` (the console's sprite limit) is left out of the game's
+//! own pictures alone ([`Pictures::with_own`]). A
 //! draw with a transform is sampled as the page's canvas samples it
 //! ([`Turned`]), so the two are held together there (GitHub issue 321;
 //! docs/formats/format-v1.md, "The two painters"), and so is a layer that
@@ -43,6 +44,10 @@ pub struct Pictures {
     stages: BTreeMap<u32, Option<Rgba>>,
     /// Each letter drawn, by its font, itself and its size.
     letters: BTreeMap<(u32, char, u32), Letter>,
+    /// The game's own pictures, by the presentation's numbers, and each
+    /// filled with a color it was drawn in.
+    own: Vec<Option<Rgba>>,
+    tints: BTreeMap<(u32, [u8; 3]), Option<Rgba>>,
 }
 
 impl Pictures {
@@ -55,7 +60,47 @@ impl Pictures {
             files: BTreeMap::new(),
             stages: BTreeMap::new(),
             letters: BTreeMap::new(),
+            own: Vec::new(),
+            tints: BTreeMap::new(),
         }
+    }
+
+    /// With the game's own pictures, by the presentation's numbers, so
+    /// [`draws`] paints what the look leaves to the game too.
+    #[must_use]
+    pub fn with_own(mut self, own: Vec<Option<Rgba>>) -> Self {
+        self.own = own;
+        self
+    }
+
+    /// The game's own picture `n`.
+    fn own(&self, n: u32) -> Option<&Rgba> {
+        self.own.get(n as usize).and_then(Option::as_ref)
+    }
+
+    /// The game's own picture `n` as a mask filled with `c`.
+    fn tint(&mut self, n: u32, c: [u8; 3]) -> Option<&Rgba> {
+        let own = &self.own;
+        self.tints
+            .entry((n, c))
+            .or_insert_with(|| {
+                let mut p = own.get(n as usize)?.clone()?;
+                for px in &mut p.pixels {
+                    *px = [c[0], c[1], c[2], px[3]];
+                }
+                Some(p)
+            })
+            .as_ref()
+    }
+
+    /// The look's files asked for that couldn't be read.
+    #[must_use]
+    pub fn missing(&self, art: &Art) -> Vec<String> {
+        self.files
+            .iter()
+            .filter(|(_, p)| p.is_none())
+            .filter_map(|(n, _)| art.files.get(*n as usize).cloned())
+            .collect()
     }
 
     /// File `n` of the look, read the first time it is asked for.
@@ -142,6 +187,21 @@ fn smooth(p: &Rgba, at: [f64; 2]) -> [f64; 4] {
     })
 }
 
+/// The picture's pixel at a point of it, as [`smooth`] gives a colour.
+fn nearest(p: &Rgba, at: [f64; 2]) -> [f64; 4] {
+    let c = p.get(
+        (at[0].floor() as i64).clamp(0, i64::from(p.width) - 1) as u32,
+        (at[1].floor() as i64).clamp(0, i64::from(p.height) - 1) as u32,
+    );
+    let a = f64::from(c[3]);
+    [
+        f64::from(c[0]) * a / 255.0,
+        f64::from(c[1]) * a / 255.0,
+        f64::from(c[2]) * a / 255.0,
+        a,
+    ]
+}
+
 /// `part` (0 to 1) of a colour [`smooth`] gives over the pixel at (x, y).
 fn lay(img: &mut Rgba, x: i64, y: i64, c: [f64; 4], part: f64) {
     let (x, y) = (x as u32, y as u32);
@@ -213,7 +273,8 @@ fn between(top: [u8; 3], bottom: [u8; 3], at: i64, n: i64) -> [u8; 3] {
 /// (`Src::Stage`, painted once) over its box, mirrored as the draw has it
 /// and cut to its `clip`, `alpha` of it over what is under it; a fill's
 /// colour; the backdrop's gradient (`backdrop`, the frame's). The game's
-/// own pictures (`Src::Own`, `Src::Tint`) are the caller's, who paints the
+/// own pictures (`Src::Own`, `Src::Tint`) are painted when `pics` was given
+/// them ([`Pictures::with_own`]); else they are the caller's, who paints the
 /// board's picture where it falls among them.
 pub fn draws(
     img: &mut Rgba,
@@ -315,8 +376,13 @@ pub fn draws(
         let pic = match d.src {
             Src::Art(n) => pics.file(art, n),
             Src::Stage(l) => pics.stage(art, l),
+            Src::Own(n) => pics.own(n),
+            Src::Tint(n, c) => pics.tint(n, c),
             _ => None,
         };
+        // The game's own pictures stay sharp, and lose what the console's
+        // sprite limit drops, as on the page.
+        let game = matches!(d.src, Src::Own(_) | Src::Tint(..));
         let Some(p) = pic else {
             continue;
         };
@@ -405,7 +471,8 @@ pub fn draws(
                             if d.flip_x { 1.0 - u } else { u } * pw as f64,
                             if d.flip_y { 1.0 - v } else { v } * ph as f64,
                         ];
-                        lay(img, x, y, smooth(p, at), part * f64::from(alpha) / 255.0);
+                        let c = if game { nearest(p, at) } else { smooth(p, at) };
+                        lay(img, x, y, c, part * f64::from(alpha) / 255.0);
                     }
                 }
             }
@@ -417,6 +484,15 @@ pub fn draws(
                 sy = ph - 1 - sy;
             }
             for x in x0..x1 {
+                // The cuts are in game pixels, before any flip.
+                let (gx, gy) = ((x - b[0]) / scale, (y - b[1]) / scale);
+                if game
+                    && d.cut.iter().any(|c| {
+                        (c[0]..c[0] + c[2]).contains(&gx) && (c[1]..c[1] + c[3]).contains(&gy)
+                    })
+                {
+                    continue;
+                }
                 let mut sx = (x - b[0]) * pw / b[2];
                 if d.flip_x {
                     sx = pw - 1 - sx;

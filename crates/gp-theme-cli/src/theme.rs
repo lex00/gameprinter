@@ -661,7 +661,8 @@ pub enum ThemeCmd {
     /// git:$HOME/gp-registry --dry-run
     Recheck(crate::theme_recheck::RecheckArgs),
     /// Run a model on an input, through its game's module when it has hooks,
-    /// and write its frames, drawn with a theme stack, as an animated PNG. An
+    /// and write its frames, drawn with a theme stack or in a large-art
+    /// theme (--theme with a look.txt), as an animated PNG. An
     /// arcade model that names board art is drawn as the screen measure
     /// draws it, with its board's own pictures. Prints the digest of the
     /// per-frame state hashes, which is `gp interp run`'s for the same input
@@ -2067,6 +2068,20 @@ fn video(
             out.display()
         );
     }
+    // A large-art theme (look.txt and art.txt) is drawn as the page draws
+    // it, over the rest of the stack.
+    let mut args = args.clone();
+    let looks: Vec<PathBuf> = args
+        .theme_dirs
+        .iter()
+        .filter_map(|d| gp_look::shown::look_dir(d))
+        .collect();
+    args.theme_dirs
+        .retain(|d| gp_look::shown::look_dir(d).is_none());
+    let args = &args;
+    if looks.len() > 1 {
+        bail!("a video is drawn in one large-art theme; give one --theme with a look.txt");
+    }
     let (m, theme, art, mut bundle) = themed(model, args, assets, paths, rec)?;
     let report = readable(&art, &theme, args.allow_unreadable)?;
     let (log, level) = input.read_run(paths)?;
@@ -2086,7 +2101,7 @@ fn video(
     // An arcade model with board art is drawn as the screen measure draws
     // it: the board's own pictures, which a theme stack doesn't hold.
     let mut board = if gp_look::board::names_board(&m) {
-        if !theme.layers.is_empty() {
+        if !theme.layers.is_empty() || !looks.is_empty() {
             bail!(
                 "{} is drawn with its arcade board's own art, and a theme over board art isn't drawn yet: leave out --theme, --stack and --themes",
                 m.model.name
@@ -2106,10 +2121,26 @@ fn video(
     };
     let renderer = Renderer::new(&m, &art, rt.spec())?;
     let mut shown = Shown::new(&art)?;
-    let s = usize::from(scale);
-    let [vw, vh] = match &board {
-        Some(b) => b.size(&rt),
-        None => shown.size(),
+    let mut s = usize::from(scale);
+    // A look has pixels of its own between the game's: it is painted at
+    // the scale asked for, not painted small and repeated.
+    let mut look = match looks.first() {
+        Some(d) => {
+            let regions =
+                gp_web_lift::regions(&read_model(model)?.1).map_err(anyhow::Error::msg)?;
+            let [w, h] = shown.size();
+            let most = w.max(h) * u32::from(scale);
+            let l = gp_look::shown::LookShown::open(d, &art, &regions, most)
+                .map_err(anyhow::Error::msg)?;
+            s = 1;
+            Some(l)
+        }
+        None => None,
+    };
+    let [vw, vh] = match (&board, &look) {
+        (Some(b), _) => b.size(&rt),
+        (None, Some(l)) => l.size(),
+        (None, None) => shown.size(),
     }
     .map(|v| v as usize);
     let frames = gp_cli_kit::frames::frames(&log);
@@ -2144,12 +2175,16 @@ fn video(
         if let Some((cues, player)) = &mut sound {
             samples.extend(player.frame(cues, rt.world(), gp_present::sound::ROLE_FRAME));
         }
-        let frame = match &mut board {
-            Some(b) => {
+        let frame = match (&mut board, &mut look) {
+            (Some(b), _) => {
                 b.step(&rt, &events);
                 b.frame(&rt, [vw as u32, vh as u32])
             }
-            None => {
+            (None, Some(l)) => {
+                l.step(rt.spec(), rt.world(), &events);
+                l.frame(rt.spec(), rt.world())
+            }
+            (None, None) => {
                 shown.step(&rt, &events);
                 shown.frame(&renderer, &rt)
             }
@@ -2258,6 +2293,59 @@ mod tests {
         .unwrap();
         assert_eq!(said.json["digest"], want.digest, "{}", said.json);
         assert!(out.is_file());
+    }
+
+    /// A large-art theme named with --theme is drawn, its view with a camera
+    /// too, `--scale` pixels to a game pixel (GitHub issue 369).
+    #[test]
+    fn a_video_is_drawn_in_a_large_art_theme() {
+        let game = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gp-exts/scratch/glide");
+        let d = tempfile::tempdir().unwrap();
+        let paths = crate::test_paths(&d.path().join("home"));
+        let (assets, look) = (d.path().join("assets"), d.path().join("flight/theme"));
+        fs::create_dir_all(&assets).unwrap();
+        fs::create_dir_all(look.join("art")).unwrap();
+        authored(&game, &assets);
+        fs::write(
+            look.join("look.txt"),
+            "gp-look 1\nid flight\ntitle Flight\nart art.txt\n",
+        )
+        .unwrap();
+        fs::copy(game.join("flight.txt"), look.join("art.txt")).unwrap();
+        const FIELD: [u8; 4] = [60, 150, 70, 255];
+        let mut field = Rgba::new(16, 16);
+        field.pixels.fill(FIELD);
+        fs::write(look.join("art/field.png"), field.png()).unwrap();
+        let log = d.path().join("run.input");
+        let frames = gp_evidence::input_log::generate(5, &[]).unwrap();
+        fs::write(&log, frames.to_text()).unwrap();
+        let input = InputArgs {
+            input: Some(log),
+            baseline: None,
+            recording: None,
+        };
+        let theme = ThemeArgs {
+            theme_dirs: vec![d.path().join("flight")],
+            ..ThemeArgs::default()
+        };
+        let out = d.path().join("run.png");
+        video(
+            &game,
+            &input,
+            &theme,
+            Some(&assets),
+            None,
+            &out,
+            2,
+            false,
+            None,
+            &paths,
+            &mut RunRecorder,
+        )
+        .unwrap();
+        let p = Rgba::from_png(&fs::read(&out).unwrap()).unwrap();
+        assert_eq!((p.width, p.height), (512, 480));
+        assert_eq!(p.get(4, 475), FIELD);
     }
 
     /// A made-up 4 by 3 frame whose visible part is its middle 2 by 2: cut

@@ -14,9 +14,11 @@ gp-contract = { version = "0.1.0", path = "../gp-contract" }
 gp-events = { version = "0.1.0", path = "../gp-events" }
 gp-evidence = { version = "0.1.0", path = "../gp-evidence" }
 gp-look = { version = "0.1.0", path = "../gp-look" }
+gp-exts = { version = "0.1.0", path = "../gp-exts" }
 gp-imagefmt = { version = "0.1.0", path = "../gp-imagefmt" }
 gp-interp = { version = "0.1.0", path = "../gp-interp" }
 gp-model = { version = "0.1.0", path = "../gp-model" }
+gp-module = { version = "0.1.0", path = "../gp-module" }
 gp-present = { version = "0.1.0", path = "../gp-present" }
 gp-runtime = { version = "0.1.0", path = "../gp-runtime" }
 gp-sim = { version = "0.1.0", path = "../gp-sim" }
@@ -24,6 +26,7 @@ gp-sound = { version = "0.1.0", path = "../gp-sound", features = ["schema"] }
 gp-sound-bank = { version = "0.1.0", path = "../gp-sound-bank" }
 gp-theme = { version = "0.1.0", path = "../gp-theme" }
 gp-theme-records = { version = "0.1.0", path = "../gp-theme-records" }
+gp-web-lift = { version = "0.1.0", path = "../gp-web-lift" }
 png = "=0.18.1"
 # The official Rust MCP SDK (modelcontextprotocol/rust-sdk), server side
 # and stdio only: no HTTP, auth or macros (docs/mcp.md).

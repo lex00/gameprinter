@@ -162,6 +162,7 @@ impl Runner<'_> {
             paths: Vec::new(),
             at: Vec::new(),
             picture: false,
+            theme: None,
         };
         let input: Vec<InputFrame> = tools::input(self.config, self.model, &args)?;
         let mut rt = Interp::load(self.model, self.lifted)?;

@@ -820,6 +820,7 @@ pub fn preview(config: &Config, a: PreviewArgs) -> Result<Reply, String> {
         paths: Vec::new(),
         at: Vec::new(),
         picture: false,
+        theme: None,
     };
     let (frames, level) = crate::tools::played(config, &model, &pa)?;
     if let Some(l) = &level {

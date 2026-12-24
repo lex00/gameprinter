@@ -408,7 +408,7 @@ fn notes(m: Option<&toml::Table>, tier: Option<&str>) -> Vec<String> {
         .collect();
     if !hooks.is_empty() {
         out.push(format!(
-            "This game has custom code (Rust hooks in ext/: {}). run_preview, validate and the other tools play the model text alone, where those hooks do nothing; the game plays whole only as its built module (gp game build).",
+            "This game has custom code (Rust hooks in ext/: {}). run_preview plays them, through the module gp game build makes. validate, scenarios and sound_preview play the model text alone, where those hooks do nothing.",
             hooks.join(", ")
         ));
     }

@@ -312,6 +312,7 @@ fn run_into(env: &Env, s: &Scenario, r: &mut ScenarioResult) -> Result<(), Strin
         paths: Vec::new(),
         at: Vec::new(),
         picture: false,
+        theme: None,
     };
     let input = tools::input(env.config, env.model, &args)?;
     let last = input.len() as u64;
@@ -598,6 +599,7 @@ pub fn record(config: &Config, dir: &Path, rec: &Record) -> Result<Value, String
         paths: Vec::new(),
         at: Vec::new(),
         picture: false,
+        theme: None,
     };
     let input = tools::input(config, &model, &args)?;
     let mut rt = Interp::load(&model, &lifted)?;

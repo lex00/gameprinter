@@ -207,7 +207,7 @@ pub fn list() -> Vec<ToolDef> {
         ToolDef {
             name: "run_preview",
             title: "Preview a run",
-            description: "Run the copy in the model interpreter on scripted input (frames and button holds, such as a@60-70) or a baseline's input, and return its events and its state at chosen paths and frames. With picture true it also returns the last frame as an image, drawn as the interpreter preview draws it.",
+            description: "Run the copy, its own hook code too, on scripted input (frames and holds: buttons a@60-70, a stick left_x=52@10-60, the pointer press=120,88@30-34) or a baseline's input, and return its events and its state at chosen paths and frames. With picture true it also returns the last frame as an image, in the copy's theme (or the one theme names) as the page shows it.",
             input_schema: schema::<PreviewArgs>(),
             read_only: true,
             destructive: false,
@@ -1089,9 +1089,12 @@ pub struct PreviewArgs {
     /// How many frames to run, when there's no baseline (default 60).
     #[serde(default)]
     pub frames: Option<usize>,
-    /// Button holds, as in baselines: `a@60-70` holds A from frame 60 to
-    /// 70, `right+b@10-` holds Right and B from frame 10 to the end.
-    /// Frames count from 0.
+    /// What is held, as in baselines: `a@60-70` holds A from frame 60 to
+    /// 70, `right+b@10-` holds Right and B from frame 10 to the end,
+    /// `left_x=52@10-60` holds a stick's axis (-127 to 127; a trigger 0 to
+    /// 127), `press=120,88@30-34` presses the pointer at a place of the
+    /// screen and `point=120,88@30-34` holds it there unpressed. Frames
+    /// count from 0.
     #[serde(default)]
     pub holds: Vec<String>,
     /// Instead of frames and holds, the input of a baseline, by name:
@@ -1101,17 +1104,23 @@ pub struct PreviewArgs {
     #[serde(default)]
     pub baseline: Option<String>,
     /// State paths to read, such as `entities.player[0].y` or
-    /// `counters.deaths`. Default: every value at the last frame.
+    /// `counters.deaths`; `*` is every value. Default: the counters, the
+    /// rules' states, the level and the player, with a note of what is left
+    /// out.
     #[serde(default)]
     pub paths: Vec<String>,
     /// Frames to read the paths at, besides the last.
     #[serde(default)]
     pub at: Vec<u64>,
-    /// Return a picture of the last frame, drawn on the CPU from the
-    /// presentation the generator compiles, as the interpreter preview
-    /// draws it (gp_present::raster).
+    /// Return a picture of the last frame, as the page shows the game: in
+    /// the copy's theme when it has one.
     #[serde(default)]
     pub picture: bool,
+    /// With picture: the theme to draw it in, by its folder's name in the
+    /// copy's themes/, or `original` for the game's own pictures. Default:
+    /// its first large-art theme by name, else its own pictures.
+    #[serde(default)]
+    pub theme: Option<String>,
 }
 
 /// The file of the baseline `name` a copy plays: its own
@@ -1232,7 +1241,8 @@ fn preview(config: &Config, a: PreviewArgs) -> Result<Reply, String> {
         .ok_or("the model names no source, so start the server with --assets")?;
     let lifted = Lifted::read_dir(&assets, &model)
         .map_err(|e| format!("{e} (lift the model's assets with gp assets lift)"))?;
-    let mut rt = Interp::load(&model, &lifted)?;
+    crate::preview::check_theme(&dir, a.theme.as_deref())?;
+    let (mut rt, not_run) = crate::preview::Run::open(config, &dir, &model, lifted)?;
     let mut at = a.at.clone();
     at.sort_unstable();
     at.dedup();
@@ -1248,18 +1258,21 @@ fn preview(config: &Config, a: PreviewArgs) -> Result<Reply, String> {
     let mut events = Vec::new();
     let mut dropped = 0usize;
     let mut samples = Vec::new();
-    // The pictures and the animator that draw the last frame, when asked:
-    // the animator steps with the world, reading it only.
-    let mut drawing = if a.picture {
-        Some(preview_art(&model, rt.spec(), &assets).map(|art| (art, gp_present::Animator::new())))
-    } else {
-        None
-    };
+    // What draws the last frame, when asked: it steps with the world,
+    // reading it only.
+    let theme = a.theme.as_deref();
+    let mut drawing = a
+        .picture
+        .then(|| crate::preview::Drawing::open(&dir, &model, rt.spec(), &assets, theme));
     if at.first() == Some(&0) && !frames.is_empty() {
-        samples.push(json!({ "frame": 0, "state": read_paths(&rt, &a.paths)? }));
+        samples.push(json!({ "frame": 0, "state": rt.read(&a.paths)? }));
     }
     for f in &frames {
-        for e in rt.step(std::slice::from_ref(f))? {
+        let fired = rt.step(f)?;
+        if let Some(Ok(d)) = drawing.as_mut() {
+            d.step(&rt, &fired)?;
+        }
+        for e in fired {
             if e.kind == gp_interp::runtime::FRAME_KIND {
                 continue;
             }
@@ -1269,15 +1282,12 @@ fn preview(config: &Config, a: PreviewArgs) -> Result<Reply, String> {
                 dropped += 1;
             }
         }
-        if let Some(Ok((art, anim))) = drawing.as_mut() {
-            anim.step(&art.0, rt.spec(), rt.world());
-        }
         let n = rt.frame();
         if at.binary_search(&n).is_ok() && n != frames.len() as u64 {
-            samples.push(json!({ "frame": n, "state": read_paths(&rt, &a.paths)? }));
+            samples.push(json!({ "frame": n, "state": rt.read(&a.paths)? }));
         }
     }
-    samples.push(json!({ "frame": rt.frame(), "state": read_paths(&rt, &a.paths)? }));
+    samples.push(json!({ "frame": rt.frame(), "state": rt.read(&a.paths)? }));
     let mut out = json!({
         "frames": frames.len(),
         "state_hash": format!("{:016x}", rt.state_hash()),
@@ -1287,14 +1297,34 @@ fn preview(config: &Config, a: PreviewArgs) -> Result<Reply, String> {
     if dropped > 0 {
         out["events_dropped"] = json!(dropped);
     }
+    if a.paths.is_empty()
+        && let Some(note) = rt.left_out()?
+    {
+        out["state_note"] = json!(note);
+    }
+    if let Some(n) = &not_run {
+        out["not_run"] = crate::preview::not_run_json(n);
+    }
     match drawing {
-        Some(Ok((art, anim))) => {
-            let png = preview_frame(&art, &anim, rt.spec(), rt.world());
+        Some(Ok(mut d)) => {
+            if frames.is_empty() {
+                d.step(&rt, &[])?;
+            }
+            let png = d.frame(&rt)?;
+            out["picture_theme"] = json!(d.look);
+            if !d.notes.is_empty() {
+                out["picture_note"] = json!(d.notes.join("; "));
+            }
             out["picture"] = json!({"frame": rt.frame(), "width": png.1[0], "height": png.1[1]});
             return Ok(Reply::ok(out).with_image(
                 format!(
-                    "frame {} of the run, as the interpreter preview draws it",
-                    rt.frame()
+                    "frame {} of the run, drawn in {}",
+                    rt.frame(),
+                    if d.look == "original" {
+                        "the game's own pictures".to_owned()
+                    } else {
+                        format!("the theme {}", d.look)
+                    }
                 ),
                 png.0,
             ));
@@ -1306,64 +1336,6 @@ fn preview(config: &Config, a: PreviewArgs) -> Result<Reply, String> {
         None => {}
     }
     Ok(Reply::ok(out))
-}
-
-/// The presentation of a model and its pictures by number, decoded, for
-/// [`preview_frame`].
-type PreviewArt = (gp_present::Present, Vec<Option<gp_present::raster::Image>>);
-
-fn preview_art(model: &Model, spec: &gp_sim::Spec, assets: &FsPath) -> Result<PreviewArt, String> {
-    let art = gp_look::present::art(model, spec, assets)?;
-    let by_file: BTreeMap<&str, &[u8]> = art
-        .pictures
-        .iter()
-        .map(|p| (p.file.as_str(), p.png.as_slice()))
-        .collect();
-    let pics = art
-        .present
-        .pictures
-        .iter()
-        .map(|p| {
-            by_file
-                .get(p.file.as_str())
-                .map(|b| {
-                    gp_theme::pix::Rgba::from_png(b).map(|i| gp_present::raster::Image {
-                        w: i.width,
-                        h: i.height,
-                        px: i.pixels,
-                    })
-                })
-                .transpose()
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok((art.present, pics))
-}
-
-/// The world's frame drawn as the preview draws it, as a PNG, with its
-/// width and height.
-fn preview_frame(
-    art: &PreviewArt,
-    anim: &gp_present::Animator,
-    spec: &gp_sim::Spec,
-    w: &gp_sim::World,
-) -> (Vec<u8>, [u32; 2]) {
-    let scene = anim.scene(&art.0, spec, w);
-    let names: Vec<String> = w
-        .bodies
-        .iter()
-        .map(|b| {
-            spec.kinds
-                .get(b.kind)
-                .map(|k| k.name.clone())
-                .unwrap_or_default()
-        })
-        .collect();
-    let f = gp_present::raster::draw(&art.0, w, &art.1, &scene, &names, &[]);
-    let mut img = gp_theme::pix::Rgba::new(f.w, f.h);
-    for (p, c) in img.pixels.iter_mut().zip(&f.rgb) {
-        *p = [c[0], c[1], c[2], 255];
-    }
-    (img.png(), [f.w, f.h])
 }
 
 #[derive(Deserialize, JsonSchema)]
