@@ -31,6 +31,7 @@ pub mod elicit;
 pub mod exchange;
 pub mod follow;
 pub mod fork;
+pub mod game_compare;
 pub mod generate;
 pub mod host;
 pub mod iterating;

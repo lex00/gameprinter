@@ -70,6 +70,7 @@ mod findings;
 mod findings_clip;
 mod from_trace;
 mod game;
+mod game_compare;
 mod game_empty;
 mod game_hooks;
 mod game_keep;
@@ -1389,6 +1390,15 @@ enum GameCmd {
         /// The game's folder, holding model.toml
         dir: PathBuf,
     },
+    /// Compare a remade game with its earlier build, no ROM involved: A (the
+    /// original to match) and B played on the same input through their
+    /// modules, built when missing, and for each named value the first
+    /// frame the two part, both values there and both at the end. The
+    /// values are the level, each rule's state and each counter both have
+    /// by one name, and the pairs --map names; what only one has is
+    /// listed. Exits 0 when nothing parts, 1 when something does. Example:
+    /// gp game compare old_hop my_hop --frames 600 --hold right@10-200
+    Compare(game_compare::CompareArgs),
     /// Keep a game's changes: everything in its folder that differs from
     /// the game as last kept, as one commit (of the folder's own files and
     /// no others, in its git repo, or in the repo gp keeps for a copy).
@@ -2025,6 +2035,9 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
         Cmd::Game {
             cmd: GameCmd::Changed { dir },
         } => game_keep::changed(dir, &gp_evidence::Paths::from_env()?),
+        Cmd::Game {
+            cmd: GameCmd::Compare(a),
+        } => game_compare::run(a, &gp_evidence::Paths::from_env()?),
         Cmd::Game {
             cmd: GameCmd::Keep { dir, message },
         } => game_keep::keep(dir, message.as_deref(), &gp_evidence::Paths::from_env()?),

@@ -225,7 +225,7 @@ pub fn list() -> Vec<ToolDef> {
         ToolDef {
             name: "model_refine",
             title: "Refine the model from the baselines",
-            description: "The refinement loop on the copy: record the source's baselines (or the named ones) with frame traces, then repeatedly validate, measure feel parameters from the recordings' tracks (walk and run speed, acceleration, jump speed and gravity, fall limit, enemy steps, periods and speeds), write each measured fact a failing check backs (with observed evidence) and each answered question, and ask the rest, until the checks pass or only questions remain. Returns the rounds (iterations), the facts written and the open questions. Needs the source ROM, so it works on a ported game's copy; a game made here has no ROM to measure.",
+            description: "The refinement loop on the copy: record the source's baselines (or the named ones) with frame traces, then repeatedly validate, measure feel parameters from the recordings' tracks (walk and run speed, acceleration, jump speed and gravity, fall limit, enemy steps, periods and speeds), write each measured fact a failing check backs (with observed evidence) and each answered question, and ask the rest, until the checks pass or only questions remain. Returns the rounds (iterations), the facts written and the open questions. Needs the source ROM, so it works on a ported game's copy; a game made here has no ROM to measure (one remade from an earlier gp build: game_compare).",
             input_schema: schema::<crate::refine::RefineArgs>(),
             read_only: false,
             destructive: true,
@@ -238,6 +238,15 @@ pub fn list() -> Vec<ToolDef> {
             input_schema: schema::<crate::refine::QuestionsArgs>(),
             read_only: false,
             destructive: true,
+            idempotent: true,
+        },
+        ToolDef {
+            name: "game_compare",
+            title: "Compare a remake with its earlier build",
+            description: "Play two gp games, a (an earlier build, the original to match) and b (the remake), on the same input through their modules, and say for each named value the first frame they part, both values there and both at the end. No ROM. Compared by default: the level, each rule's state and each counter both have by one name; map pairs names that differ (lives, score, entities.KIND for how many are there). Values only one has are listed. Input: frames with hold, an input log or a person's play (input), or a baseline of either; lead_a and lead_b put a title screen before it. Both draw at random from the same seed; seeds plays many and gives the spread. ok is true when nothing parts. To fit a number of b to a: gp_run model refine with against-game.",
+            input_schema: schema::<crate::game_compare::CompareArgs>(),
+            read_only: true,
+            destructive: false,
             idempotent: true,
         },
         ToolDef {
@@ -622,6 +631,7 @@ fn call_tool(config: &Config, name: &str, args: Value) -> Option<Reply> {
         "sound_preview" => with(args, |a| crate::sound::preview(config, a)),
         "build_publish" => with(args, |a| crate::publish::publish(config, a)),
         "model_refine" => with(args, |a| crate::refine::refine(config, a)),
+        "game_compare" => with(args, |a| crate::game_compare::compare(config, a)),
         "model_questions" => with(args, |a| crate::refine::questions(config, a)),
         "watch_start" => with(args, |a| crate::watch::start(config, a)),
         "watch_events" => with(args, |a| crate::watch::events(config, a)),

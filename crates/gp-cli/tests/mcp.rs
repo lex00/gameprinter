@@ -334,6 +334,7 @@ fn an_agent_edits_previews_and_validates_moss_hop() {
             "validate",
             "model_refine",
             "model_questions",
+            "game_compare",
             "build_publish",
             "moments",
             "watch_start",

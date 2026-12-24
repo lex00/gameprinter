@@ -417,6 +417,8 @@ pub const TABLE: &[Row] = &[
     r("game build", J, Write),
     r("game fetch", J, Write),
     r("game changed", J, Read),
+    // Builds a module only as every tool that opens a game does.
+    r("game compare", J, Read),
     r("game drop", J, Write),
     r("game hooks", J, Write),
     r("game keep", J, Write),
@@ -1098,6 +1100,8 @@ pub const LONG: &[(&str, u64)] = &[
     ("code listing", 1800),
     // Builds: a module in the sandbox, a worktree's gp and preview.
     ("game build", 900),
+    // Two modules may be built first.
+    ("game compare", 1800),
     ("game share", 1800),
     ("game test", 900),
     ("agent attempt", 1800),

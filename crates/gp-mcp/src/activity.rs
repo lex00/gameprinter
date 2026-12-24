@@ -300,6 +300,8 @@ const PHRASES: &[(&str, &str, &str)] = &[
     ("game new", "start", "a new game"),
     ("game fetch", "fetch", "a published game"),
     ("game build", "build", "the game's code"),
+    ("game compare", "compare", "two games"),
+    ("game_compare", "compare", "two games"),
     ("game test", "test", "the game's code"),
     ("registry_search", "search", "the templates"),
     ("template_fork", "copy", "a template"),

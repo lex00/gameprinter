@@ -189,6 +189,7 @@ fn every_tool_takes_an_object() {
             "validate",
             "model_refine",
             "model_questions",
+            "game_compare",
             "build_publish",
             "moments",
             "watch_start",
