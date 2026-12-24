@@ -224,6 +224,13 @@ pub enum LoopCmd {
         /// whose workers keep the CLAUDE_CONFIG_DIR gp serve started with.
         #[arg(long, value_name = "COMMAND", allow_hyphen_values = true)]
         worker_command: Option<String>,
+        /// The games with no ROM whose quest-log rows the runner takes all
+        /// the same, comma-separated ("my-hop"), "all" or "none" (the
+        /// default). It starts no worker on the others' rows: such a game
+        /// is worked by playing it (docs/originals.md, "Tuning it by
+        /// playing").
+        #[arg(long, value_name = "GAMES")]
+        no_rom_games: Option<String>,
         /// The games whose quest-log items the loop works on, by name,
         /// comma-separated ("rooftop"); "all" for every game's.
         #[arg(long)]
@@ -432,6 +439,14 @@ fn settings_text(s: &gp_mcp::steps::Settings) -> String {
             s.runner.command.join(" ")
         )
     };
+    let limits = format!(
+        "{limits}\nrows of games with no ROM get a worker: {}",
+        if s.runner.no_rom_games.is_empty() {
+            "none (they are worked by playing)".to_owned()
+        } else {
+            s.runner.no_rom_games.join(", ")
+        }
+    );
     let limits = if s.in_progress.trim().is_empty() {
         format!("{limits}\nin progress: no branch; tools workers start from main")
     } else {
@@ -876,6 +891,7 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
             day_spend,
             max_load,
             worker_command,
+            no_rom_games,
             games,
             hold,
             go_on,
@@ -962,6 +978,12 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
                 }
                 s.runner.command = words;
             }
+            if let Some(g) = no_rom_games {
+                s.runner.no_rom_games = match g.trim() {
+                    "none" => Vec::new(),
+                    g => game_list(g),
+                };
+            }
             if let Some(g) = games {
                 s.games = if g.trim() == "all" {
                     Vec::new()
@@ -991,7 +1013,8 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
                 || fail_tries.is_some()
                 || day_spend.is_some()
                 || max_load.is_some()
-                || worker_command.is_some();
+                || worker_command.is_some()
+                || no_rom_games.is_some();
             if changed {
                 gp_mcp::steps::save(home, &s).map_err(anyhow::Error::msg)?;
             }
@@ -2488,6 +2511,19 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     if let Some(l) = queued_line(&unheld) {
         lines.push(l);
     }
+    lines.extend(left_lines(&unheld));
+    // The runner is on and pointed at a game with no ROM by name, with no
+    // row of it open: it takes none that comes.
+    for g in s.games.iter().filter(|_| s.runner.on) {
+        let its = format!("{g}/");
+        if !unheld.left.iter().any(|(row, _)| row.starts_with(&its))
+            && let Some(why) = crate::steps::runner_leaves(&s.runner, games.as_deref(), g)
+        {
+            lines.push(format!(
+                "NO ROM   The loop is set to work on {g} (gp loop set --games), but {why}."
+            ));
+        }
+    }
     let at_work = workers.iter().filter(|w| gp_mcp::steps::holds(w)).count();
     if at_work > 0 {
         ok(&mut lines, format!("{at_work} worker(s) at work"));
@@ -2566,6 +2602,10 @@ pub(crate) fn runner_takes(
     }
     let workers = gp_mcp::steps::workers(home);
     let none = std::collections::BTreeSet::new();
+    let leaves = open
+        .iter()
+        .filter(|st| st["touches"].as_array().is_some_and(|t| t.contains(&touch)))
+        .find_map(|st| st["no_worker"].as_str());
     let st = standing(
         &open,
         || crate::serve::runner_limits::held_now(home),
@@ -2580,6 +2620,7 @@ pub(crate) fn runner_takes(
     .map(|(_, x)| x);
     let says = match st {
         Some(Standing::AtWork) => "a worker is on it".to_owned(),
+        Some(_) if leaves.is_some() => format!("won't take it: {}", leaves.unwrap_or("")),
         Some(_) if !s.runner.on => {
             "won't take it: the runner is off (gp loop set --runner on)".to_owned()
         }
@@ -2609,6 +2650,9 @@ pub(crate) struct Unheld {
     /// runner's slots: no problem, however long they have waited.
     pub queued: Vec<String>,
     pub slots: usize,
+    /// Those of a game with no ROM, as GAME/ROW, and why they get no worker
+    /// (crate::steps::runner_leaves): no problem.
+    pub left: Vec<(String, String)>,
 }
 
 /// The open quest-log items of `open` (crate::loop_cmd::steps_json's) and
@@ -2661,6 +2705,11 @@ pub(crate) fn open_unheld(
         let since = s["since_ms"].as_u64().unwrap_or(0).max(ended);
         let unheld = now.saturating_sub(since);
         out.open.push(name.clone());
+        // Of a game the runner leaves to the person's playing: no fault.
+        if let Some(why) = s["no_worker"].as_str() {
+            out.left.push((name, why.to_owned()));
+            continue;
+        }
         // Waiting its turn for a slot is the runner at work, not a fault.
         if let Standing::Queued(max) = st {
             out.queued.push(name);
@@ -2704,6 +2753,25 @@ fn queued_line(u: &Unheld) -> Option<String> {
             u.queued.join(", ")
         )
     })
+}
+
+/// gp loop health's lines for the open rows of games with no ROM
+/// ([`Unheld::left`]), one a game: why no worker takes them and what to do
+/// instead. No PROBLEM, so the trouble finder files no row for it.
+fn left_lines(u: &Unheld) -> Vec<String> {
+    let mut by: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    for (name, why) in &u.left {
+        by.entry(why).or_default().push(name);
+    }
+    by.iter()
+        .map(|(why, rows)| {
+            format!(
+                "NO ROM   {} row(s) open ({}): {why}.",
+                rows.len(),
+                rows.join(", ")
+            )
+        })
+        .collect()
 }
 
 /// gp loop health's count of the open rows with no target (`no_target`),

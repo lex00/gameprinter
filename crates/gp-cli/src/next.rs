@@ -825,6 +825,9 @@ pub(crate) struct Facts {
     /// The same calls started by a button on the page (serve/jobs.rs),
     /// which run in gp serve's own process.
     pub page_runs: Vec<String>,
+    /// The game's open rows the runner starts no worker on, and why (a
+    /// game with no ROM: crate::steps::runner_leaves).
+    pub left: Option<(Vec<String>, String)>,
     /// How many times the agent changed the game through gp_run.
     pub changes: u64,
     /// How many times a button the person pressed changed it (the page
@@ -1046,6 +1049,46 @@ fn play_step(f: &Facts, r: &Row) -> Step {
         .act(Act::PlayFrom {
             row: r.mechanic.clone(),
         })
+}
+
+/// The open rows of game `g` of the games checkout `games` that the runner
+/// starts no worker on, and why (crate::steps::runner_leaves), for
+/// [`Facts::left`] and a copy's answer; None when it leaves none.
+pub(crate) fn left_rows(home: &Path, games: &Path, g: &str) -> Option<(Vec<String>, String)> {
+    let runner = gp_mcp::steps::settings(home).runner;
+    let why = crate::steps::runner_leaves(&runner, Some(games), g)?;
+    let q = home.join("mechanics").join(g).join("queue.json");
+    let rows: Vec<String> = crate::mechanic::session::read_queue(&q)
+        .iter()
+        .filter(|r| {
+            r["repo"] != json!("tools")
+                && matches!(r["status"].as_str(), Some("next" | "agent working"))
+                && !crate::steps::taken_by_hand(r)
+        })
+        .filter_map(|r| r["mechanic"].as_str().map(str::to_owned))
+        .collect();
+    (!rows.is_empty()).then_some((rows, why))
+}
+
+/// The step for those rows: how they are worked instead. Its touch is the
+/// game's alone, so a game and the copy that is the same folder list it
+/// once.
+pub(crate) fn left_step(g: &str, title: &str, left: &(Vec<String>, String)) -> Step {
+    let (rows, why) = left;
+    step(
+        Who::Agent,
+        format!(
+            "{} of {title} {} open ({}), and {why}.",
+            n_of(rows.len() as u64, "quest item", "quest items"),
+            if rows.len() == 1 { "is" } else { "are" },
+            few(rows)
+        ),
+    )
+    .page("PLAY")
+    .cli(format!(
+        "gp mechanic queue {g}, then with the game changed: gp game changed DIR, and on the person's word gp game keep DIR"
+    ))
+    .touch(format!("rows:{g}"))
 }
 
 /// Stage 2's step with one ROM: the agent sets the game up by the id and
@@ -1320,6 +1363,8 @@ pub(crate) fn answer(f: &Facts) -> Answer {
             .touch(format!("tells:{g}")),
         );
     }
+    // 3d. Rows the runner leaves, a game's with no ROM: how they are worked.
+    steps.extend(f.left.as_ref().map(|l| left_step(&g, t, l)));
     // 4. Free work for the tools that isn't running.
     if f.game.is_some() && f.player_mapped {
         // The items triage.toml has a test for that no triage has tried
@@ -2100,6 +2145,7 @@ pub(crate) fn gather(
         .into_iter()
         .filter(|r| !out_of_scope.contains(r))
         .collect();
+    f.left = left_rows(home, &gd, &g);
     for r in &queue {
         let Some(m) = r["mechanic"].as_str() else {
             continue;
@@ -2311,7 +2357,10 @@ pub(crate) fn copy_answer(
         Err(_) => return Ok(None),
     };
     let all = j::list(&paths.home, games);
-    let mut a = j::answer(&j::gather(paths, &all, &c), &j::around(&paths.home, &c));
+    let mut a = j::answer(
+        &j::gather(paths, &all, &c),
+        &j::around(&paths.home, games, &c),
+    );
     a.copies = j::lines(paths, &all);
     crate::wrong::apply_home(&paths.home, &mut a);
     Ok(Some(a))

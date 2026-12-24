@@ -417,7 +417,10 @@ fn detail(ctx: &Ctx, _req: &Request, params: &Params) -> Result<Response, Fail> 
     let home = &ctx.paths.home;
     j::remember(home, c.kind, &c.name);
     let all = j::list(home, Some(&ctx.games));
-    let mut a = j::answer(&j::gather(&ctx.paths, &all, &c), &j::around(home, &c));
+    let mut a = j::answer(
+        &j::gather(&ctx.paths, &all, &c),
+        &j::around(home, Some(&ctx.games), &c),
+    );
     a.copies = j::lines(&ctx.paths, &all);
     crate::wrong::apply_home(home, &mut a);
     let mut jobs: serde_json::Map<String, Value> = actions(c.kind)

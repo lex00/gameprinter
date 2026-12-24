@@ -48,6 +48,7 @@ The home's loop settings are `$GP_HOME/loop.toml`, changed with `gp loop set` (w
 | `runner.day_spend_usd` | `--day-spend DOLLARS` (0 for the default) | 0, a cap of 100 | The most a day's worker runs spend, in dollars of Claude Code's API-price estimate, from the runs ledger; past it no worker starts that day |
 | `runner.max_load` | `--max-load N` (0 for the cores) | 0 | The machine's 1-minute load over which no new worker starts |
 | `runner.command` | `--worker-command "WORDS"` ("" for none) | none | The command a worker starts with, such as `cauth -account NAME claude`. A launcher whose words name `claude` is taken as claude and gets the runner's flags after its own words. With none, workers use gp serve's agent command and keep the `CLAUDE_CONFIG_DIR` gp serve was started with, so they sign in as the session that started it. `gp loop health` names the command and the account |
+| `runner.no_rom_games` | `--no-rom-games NAME,NAME` (`all`, or `none` to clear it) | none | The games with no ROM whose rows the runner takes all the same ([A game with no ROM gets no worker](#a-game-with-no-rom-gets-no-worker)) |
 | `games` | `--games NAME,NAME` (`all` clears it) | every game | The games whose quest-log items the loop works on |
 | `disk_floor_gb` | `--disk-floor GB` (0 for the default) | 50 | The least free disk on the home's and the checkout's volume; under it `gp loop health` says PROBLEM with the largest build folders and the runner starts no new worker ([Build folders and the disk](#build-folders-and-the-disk)) |
 
@@ -85,6 +86,14 @@ A writer claims a row before it works on it (GitHub issue 215, crates/gp-cli/src
 A landing card's patch names the version of each file it was made on (the blob on each `index` line). A card whose file moved on main since, so its patch no longer applies as it is, and that no other pending card of the game explains, is void: closed unrun with both versions named, `void` on the card, its run failed so its row goes back to the loop, and nothing raised for the person (`gp loop health` doesn't count it). Open cards are voided on the runner's archive pass and yeses before they run (serve/runner.rs `void_why`).
 
 The person's words in a row's talk (their COMMENT on the page, or any turn of theirs) go into its talk.ndjson. With the runner on and nobody at work on the row (no `worker` on it and no live worker's step holding `row:GAME/ROW`), the row goes to next, not agent working: its note starts "The person answered in the row's talk: "WORDS". Act on it now.", an earlier answer's words replaced, and its plain line says the words are kept, so the page shows the row UP NEXT with them and the next worker's step carries them (crates/gp-cli/src/mechanic/session.rs `nobody_on`, `answered_row`). A row a session works by hand or a live worker holds goes to agent working as before, and so does every row with the runner off, where a session at the page answers the talk itself. On 2026-11-25 the owner answered space-bar-lights ("the original had alternating white and blue"); the row sat at agent working with nobody on it for five minutes, and the owner took the answer for lost.
+
+### A game with no ROM gets no worker
+
+The runner starts no worker on a quest-log row of a game made here: one whose folder in the games checkout has no `roms.toml` (GitHub issue 384). Such a game is judged by playing it, so it is worked the way [originals.md](originals.md#tuning-it-by-playing) says: the person plays it on PLAY and says what feels wrong, an agent in a session changes the game's files, and PLAY builds each change. On 2026-12-24 a small game went through the runner as 15 rows, one at a time, for about 210 minutes of worker time, by a brief that spoke of ROMs, clips and a scoreboard the game didn't have.
+
+The row stays an open step, so an agent at the keyboard can work it and cite it. Its step has `no_worker`, why and what to do instead (`crate::steps::runner_leaves`), and the same words are on the game's page (`/start/?copy=new/NAME`, under the next step), on the row in `gp mechanic queue`, in the game's own step in `next` and `gp loop steps`, and on a NO ROM line of `gp loop health`, which is no problem and files no trouble. The game's tools rows, which change gp, get workers as before.
+
+Only the person can have the runner take a game's rows all the same: `gp loop set --no-rom-games NAME` (gp_run refuses `gp loop set`).
 
 ### A game row's worker starts from the pending patches
 

@@ -2219,8 +2219,14 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
         // the row names itself (GitHub issue 125).
         let answer_goes = (c.status == Some("asking you")
             && now_row["worker"].as_str().is_none_or(|w| w.trim().is_empty())
-            && gp_mcp::steps::settings(&paths.home).runner.on)
-            .then(|| {
+            && gp_mcp::steps::settings(&paths.home).runner.on
+            && crate::steps::runner_leaves(
+                &gp_mcp::steps::settings(&paths.home).runner,
+                c.games,
+                game,
+            )
+            .is_none())
+        .then(|| {
                 format!(
                     "when the person answers, {m} goes to next and the loop's runner starts a worker on it; a session handling the row itself gives --worker NAME with the status, and their answer comes to it"
                 )
@@ -2251,7 +2257,12 @@ fn queue(paths: &Paths, game: &str, mechanic: Option<&str>, c: &RowChange) -> Re
         {
             row["target_says"] = json!(crate::scoreboard::target_says(board.as_ref(), t));
         }
-        let mut text = row_line(&row);
+        // The runner's words below say why it leaves the row.
+        let mut shown = row.clone();
+        if let Some(o) = shown.as_object_mut() {
+            o.remove("no_worker");
+        }
+        let mut text = row_line(&shown);
         let names: Vec<&str> = changed
             .as_object()
             .map(|o| o.keys().map(String::as_str).collect())
@@ -2429,6 +2440,9 @@ fn row_line(r: &Value) -> String {
         l.push_str(&format!("\n    target: {t}"));
     } else if let Some(w) = r["measure_needed"].as_str() {
         l.push_str(&format!("\n    no measure yet; what would measure it: {w}"));
+    }
+    if let Some(w) = r["no_worker"].as_str() {
+        l.push_str(&format!("\n    no worker: {w}"));
     }
     l
 }

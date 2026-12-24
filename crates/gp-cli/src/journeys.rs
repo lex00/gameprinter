@@ -449,6 +449,9 @@ pub(crate) struct Around {
     pub sprites: Vec<Value>,
     pub agent_runs: Vec<String>,
     pub page_runs: Vec<String>,
+    /// The games checkout's game this copy is the same folder as, and its
+    /// open rows the runner leaves (crate::next::left_rows).
+    pub left: Option<(String, (Vec<String>, String))>,
 }
 
 fn done_of(record: &Value) -> Vec<String> {
@@ -617,7 +620,9 @@ fn gather_with(paths: &gp_evidence::Paths, all: &[Copy], c: &Copy, rom: bool) ->
 /// The asks, sound changes and calls running, as crate::next reads
 /// them; a role's sounds only for this theme, the song changes only for
 /// this new game.
-pub(crate) fn around(home: &Path, c: &Copy) -> Around {
+pub(crate) fn around(home: &Path, games_dir: Option<&Path>, c: &Copy) -> Around {
+    let games_dir = crate::roms_cmd::games_dir(games_dir);
+    let games_dir = games_dir.as_deref();
     let here = c.dir.canonicalize().unwrap_or_else(|_| c.dir.clone());
     let same = |p: &Value| {
         ["theme", "theme_dir"].iter().any(|k| {
@@ -673,6 +678,12 @@ pub(crate) fn around(home: &Path, c: &Copy) -> Around {
             .filter(|r| by_page(r))
             .filter_map(|r| r["what"].as_str().map(str::to_owned))
             .collect(),
+        left: games_dir.filter(|_| c.kind == Kind::New).and_then(|d| {
+            let g = games(Some(d))
+                .into_iter()
+                .find(|(_, p)| p.canonicalize().is_ok_and(|p| p == here))?;
+            Some((g.0.clone(), crate::next::left_rows(home, d, &g.0)?))
+        }),
     }
 }
 
@@ -1082,9 +1093,12 @@ pub(crate) fn answer(facts: &Facts, ar: &Around) -> Answer {
         waits.push(y);
     }
     first.append(&mut steps);
+    if let Some((g, left)) = &ar.left {
+        first.push(crate::next::left_step(g, &subject, left));
+    }
     let mut seen = std::collections::BTreeSet::new();
     first.retain(|s| seen.insert(s.says.clone()));
-    let facts_v = match facts {
+    let mut facts_v = match facts {
         Facts::Theme(f) => json!({
             "dir": f.dir, "title": f.title, "from": f.from, "style": f.style,
             "pictures": f.pictures, "to_draw": f.to_draw,
@@ -1104,6 +1118,10 @@ pub(crate) fn answer(facts: &Facts, ar: &Around) -> Answer {
             "steps_done": f.done, "themes": f.themes,
         }),
     };
+    // The page's line on them (mechanic/journeys/journey.js).
+    if let Some((_, (rows, why))) = &ar.left {
+        facts_v["left"] = json!({"rows": rows, "why": why});
+    }
     let open = crate::steps::settle(journey, Some(&subject), &facts_v, &mut first);
     let next = first.remove(0);
     let mut also: Vec<Step> = Vec::new();

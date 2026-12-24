@@ -437,6 +437,35 @@ pub(crate) fn no_measure(r: &Value) -> bool {
     !has("target") && !has("measure_needed") && !r["trouble"].is_object()
 }
 
+/// Whether `game`'s folder in the games checkout `games` is a game made
+/// here, with no ROM: a game's folder with no `roms.toml`.
+pub(crate) fn no_rom(games: Option<&Path>, game: &str) -> bool {
+    games.map(|d| d.join(game)).is_some_and(|d| {
+        (d.join("package.toml").is_file() || gp_model::parts::exists(&d))
+            && !d.join("roms.toml").is_file()
+    })
+}
+
+/// Why the runner starts no worker on the rows of `game`, a game with no
+/// ROM the person hasn't set it to take (GitHub issue 384), and what to do
+/// instead, in words; None for any other game. The row, the page, `next`,
+/// `gp loop steps` and `gp loop health` all say these.
+pub(crate) fn runner_leaves(
+    r: &gp_mcp::steps::Runner,
+    games: Option<&Path>,
+    game: &str,
+) -> Option<String> {
+    if r.takes_no_rom(game) || !no_rom(games, game) {
+        return None;
+    }
+    let mut take = r.no_rom_games.clone();
+    take.push(game.to_owned());
+    Some(format!(
+        "the runner starts no worker on {game}, a game with no ROM. Work it by playing: the person plays it on PLAY and says what feels wrong, an agent in a session changes the game's files, and PLAY builds each change (docs/originals.md, \"Tuning it by playing\"). Only the person can have the runner take its rows all the same: gp loop set --no-rom-games {}",
+        take.join(",")
+    ))
+}
+
 /// Whether quest-log row `r` of game `g` is open for the runner: the one
 /// test [`row_steps`] makes a step by and `gp mechanic queue` reports by.
 /// Ok with whether the person's turn woke it, else why not in words.
@@ -568,6 +597,9 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
         .collect();
     for (g, q) in &queues {
         let g = g.as_str();
+        // A game with no ROM is worked by playing it: its rows stay open
+        // steps, for an agent at the keyboard, and get no worker.
+        let leaves = runner_leaves(&s.runner, dir.as_deref(), g);
         let mut lines: Option<Vec<(String, String)>> = None;
         for r in q.iter().cloned() {
             let Some(row) = r["mechanic"].as_str() else {
@@ -659,6 +691,15 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
                 });
                 touches.extend(claim_of(g, &r, lines));
             }
+            let leaves = leaves.as_ref().filter(|_| !tools);
+            let says = if leaves.is_some() {
+                // `no_worker`, and the game's own step, say it in full.
+                format!(
+                    "{says} (The runner starts no worker on it: {g} has no ROM, so it is worked by playing it, docs/originals.md, \"Tuning it by playing\".)"
+                )
+            } else {
+                says
+            };
             let cli = if r["trouble"]["kind"] == json!("health") {
                 format!("{cli}{}", HEALTH_ROW_CLI.replace("GAME", g))
             } else {
@@ -698,6 +739,8 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
                 // Why the row is iterating.
                 "iterating": r["iterating"],
                 "no_measure": no_measure(&r),
+                // Why the runner starts no worker on it ([`runner_leaves`]).
+                "no_worker": leaves,
                 // For gp loop health: the row's status, and since when it
                 // has stood open.
                 "status": status,
@@ -752,7 +795,7 @@ pub(crate) fn answers(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec<A
     for c in copies.iter().filter(|c| c.kind != j::Kind::Theme) {
         out.push(j::answer(
             &j::gather(paths, &copies, c),
-            &j::around(&paths.home, c),
+            &j::around(&paths.home, games, c),
         ));
     }
     out

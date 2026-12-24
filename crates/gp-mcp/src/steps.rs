@@ -109,6 +109,20 @@ pub struct Runner {
     /// session that started it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
+    /// The games with no ROM whose quest-log rows the runner takes all the
+    /// same (`gp loop set --no-rom-games`; `all` for every one). It starts
+    /// no worker on the others' rows: such a game is worked by playing it
+    /// (docs/originals.md, "Tuning it by playing").
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub no_rom_games: Vec<String>,
+}
+
+impl Runner {
+    /// Whether the person set the runner to take the rows of `game`, a
+    /// game with no ROM ([`Runner::no_rom_games`]).
+    pub fn takes_no_rom(&self, game: &str) -> bool {
+        self.no_rom_games.iter().any(|g| g == "all" || g == game)
+    }
 }
 
 /// How many failed tries of a step make it a trouble row when loop.toml
@@ -141,6 +155,7 @@ impl Default for Runner {
             day_spend_usd: 0.0,
             max_load: 0.0,
             command: Vec::new(),
+            no_rom_games: Vec::new(),
         }
     }
 }
