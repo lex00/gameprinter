@@ -2067,9 +2067,13 @@ fn video(
             out.display()
         );
     }
-    let (m, theme, art, bundle) = themed(model, args, assets, paths, rec)?;
+    let (m, theme, art, mut bundle) = themed(model, args, assets, paths, rec)?;
     let report = readable(&art, &theme, args.allow_unreadable)?;
-    let log = input.read(paths)?;
+    let (log, level) = input.read_run(paths)?;
+    if let Some(l) = &level {
+        let at = gp_interp::baseline::at_level(&m, l).map_err(anyhow::Error::msg)?;
+        bundle = gp_interp::Bundle::new(&at, bundle.assets);
+    }
     let mut rt = crate::theme_run::Run::open_with(&bundle, &read_model(model)?.1, paths, module)?;
     // A video of a model without its hooks would show another game.
     if !rt.not_run.is_empty() {
@@ -2205,6 +2209,56 @@ fn video(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The authored game in `dir` with its pictures lifted into `assets`,
+    /// as `gp template build` writes them: no ROM.
+    fn authored(dir: &Path, assets: &Path) {
+        let built = gp_assets::authored::Authored::load(dir)
+            .unwrap()
+            .build()
+            .unwrap();
+        let map = gp_assets::AssetMap::parse(&built.map_text).unwrap();
+        let (files, _) = gp_assets::lift(&built.image, &map, &built.map_text).unwrap();
+        for f in &files {
+            fs::write(assets.join(&f.name), &f.bytes).unwrap();
+        }
+    }
+
+    /// `gp theme video --baseline` plays a game's own baseline, from the
+    /// level it names (GitHub issue 387): its digest is the baseline's.
+    #[test]
+    fn a_video_plays_a_games_own_baseline() {
+        let game = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/badge-in");
+        let d = tempfile::tempdir().unwrap();
+        let paths = crate::test_paths(&d.path().join("home"));
+        let assets = d.path().join("assets");
+        fs::create_dir_all(&assets).unwrap();
+        authored(&game, &assets);
+        let file = game.join("baselines/hot_desks.toml");
+        let want = gp_interp::baseline::ModelBaseline::load(&file).unwrap();
+        let input = InputArgs {
+            input: None,
+            baseline: Some(file),
+            recording: None,
+        };
+        let out = d.path().join("run.png");
+        let said = video(
+            &game,
+            &input,
+            &ThemeArgs::default(),
+            Some(&assets),
+            None,
+            &out,
+            1,
+            false,
+            None,
+            &paths,
+            &mut RunRecorder,
+        )
+        .unwrap();
+        assert_eq!(said.json["digest"], want.digest, "{}", said.json);
+        assert!(out.is_file());
+    }
 
     /// A made-up 4 by 3 frame whose visible part is its middle 2 by 2: cut
     /// to that part, and filled with black where the size asked is larger.

@@ -1094,8 +1094,10 @@ pub struct PreviewArgs {
     /// Frames count from 0.
     #[serde(default)]
     pub holds: Vec<String>,
-    /// Instead of frames and holds, the input of a baseline of the model's
-    /// source, by name: `jump-height` is baselines/<source>/jump-height.toml.
+    /// Instead of frames and holds, the input of a baseline, by name:
+    /// `jump-height` is the copy's own baselines/jump-height.toml, played
+    /// from the level it names, else its source's in the repo
+    /// (baselines/<source>/jump-height.toml).
     #[serde(default)]
     pub baseline: Option<String>,
     /// State paths to read, such as `entities.player[0].y` or
@@ -1112,36 +1114,60 @@ pub struct PreviewArgs {
     pub picture: bool,
 }
 
+/// The file of the baseline `name` a copy plays: its own
+/// (`<copy>/baselines/`), else one recorded on its source's ROM
+/// (`baselines/<source>/`), else the template's it was made from.
+fn baseline_file(
+    config: &Config,
+    model: &Model,
+    copy: &str,
+    name: &str,
+) -> Result<std::path::PathBuf, String> {
+    if !crate::is_source_name(name) {
+        return Err(format!("`{name}` isn't a baseline name"));
+    }
+    let mut dirs = Vec::new();
+    if !copy.is_empty() {
+        dirs.push(config.existing_copy(copy)?.join(gp_interp::baseline::DIR));
+    }
+    if let Some(source) = model
+        .model
+        .source
+        .as_deref()
+        .filter(|s| crate::is_source_name(s))
+    {
+        dirs.push(config.repo.join("baselines").join(source));
+        dirs.push(crate::model_baselines_dir(config, source));
+    }
+    let files: Vec<_> = dirs
+        .iter()
+        .map(|d| d.join(format!("{name}.toml")))
+        .collect();
+    files.iter().find(|f| f.is_file()).cloned().ok_or_else(|| {
+        let looked: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+        format!("no baseline `{name}`: looked for {}", looked.join(", "))
+    })
+}
+
+/// The frames a run plays ([`played`]), from the model's start level.
 pub fn input(config: &Config, model: &Model, a: &PreviewArgs) -> Result<Vec<InputFrame>, String> {
-    let log = match &a.baseline {
+    Ok(played(config, model, a)?.0)
+}
+
+/// The frames a run plays, and the level it starts in when its baseline is
+/// a game's own, which names one.
+pub fn played(
+    config: &Config,
+    model: &Model,
+    a: &PreviewArgs,
+) -> Result<(Vec<InputFrame>, Option<String>), String> {
+    let (log, level) = match &a.baseline {
         Some(name) => {
             if a.frames.is_some() || !a.holds.is_empty() {
                 return Err("give a baseline, or frames and holds, not both".into());
             }
-            let source = model
-                .model
-                .source
-                .as_deref()
-                .filter(|s| crate::is_source_name(s))
-                .ok_or("the model names no source ID, so it has no baselines")?;
-            if !crate::is_source_name(name) {
-                return Err(format!("`{name}` isn't a baseline name"));
-            }
-            let path = config
-                .repo
-                .join("baselines")
-                .join(source)
-                .join(format!("{name}.toml"));
-            let model_baseline =
-                crate::model_baselines_dir(config, source).join(format!("{name}.toml"));
-            if !path.is_file() && model_baseline.is_file() {
-                gp_interp::baseline::ModelBaseline::load(&model_baseline)?.input()?
-            } else {
-                gp_evidence::baseline::Baseline::load(&path)
-                    .map_err(|e| e.to_string())?
-                    .input()
-                    .map_err(|e| e.to_string())?
-            }
+            let file = baseline_file(config, model, &a.copy, name)?;
+            gp_interp::baseline::read_input(&file)?
         }
         None => {
             if a.frames.unwrap_or(0) > MAX_PREVIEW_FRAMES {
@@ -1150,8 +1176,9 @@ pub fn input(config: &Config, model: &Model, a: &PreviewArgs) -> Result<Vec<Inpu
                 ));
             }
             let holds: Vec<&str> = a.holds.iter().map(String::as_str).collect();
-            gp_evidence::input_log::generate(a.frames.unwrap_or(60), &holds)
-                .map_err(|e| e.to_string())?
+            let log = gp_evidence::input_log::generate(a.frames.unwrap_or(60), &holds)
+                .map_err(|e| e.to_string())?;
+            (log, None)
         }
     };
     if log.frames.len() > MAX_PREVIEW_FRAMES {
@@ -1160,7 +1187,7 @@ pub fn input(config: &Config, model: &Model, a: &PreviewArgs) -> Result<Vec<Inpu
             log.frames.len()
         ));
     }
-    Ok(log.frames.iter().map(InputFrame::from).collect())
+    Ok((log.frames.iter().map(InputFrame::from).collect(), level))
 }
 
 /// A runtime value as JSON: integers and flags as themselves, fixed-point
@@ -1195,8 +1222,11 @@ pub fn read_paths(rt: &Interp, paths: &[String]) -> Result<Value, String> {
 
 fn preview(config: &Config, a: PreviewArgs) -> Result<Reply, String> {
     let dir = config.existing_copy(&a.copy)?;
-    let (_, model) = load_model(&dir)?;
-    let frames = input(config, &model, &a)?;
+    let (_, mut model) = load_model(&dir)?;
+    let (frames, level) = played(config, &model, &a)?;
+    if let Some(l) = &level {
+        model = gp_interp::baseline::at_level(&model, l)?;
+    }
     let assets = config
         .assets_of(&dir, model.model.source.as_deref())
         .ok_or("the model names no source, so start the server with --assets")?;

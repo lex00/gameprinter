@@ -248,7 +248,7 @@ The operations apply in order, so a position after a `remove` counts the rules t
 
 | | |
 |---|---|
-| Input | `copy`; the input as `frames` (default 60) and `holds` in the baseline syntax (`a@60-70`, `right+b@10-`), or `baseline`, a baseline of the model's source by name; `paths`, state paths to read (default: every value); `at`, frames to read them at besides the last; `picture` |
+| Input | `copy`; the input as `frames` (default 60) and `holds` in the baseline syntax (`a@60-70`, `right+b@10-`), or `baseline`, one by name: the copy's own (`baselines/NAME.toml`, played from the level it names), else its source's in the repo; `paths`, state paths to read (default: every value); `at`, frames to read them at besides the last; `picture` |
 | Output | `frames`, `state_hash` (the protocol's 8 bytes, in hex), `events` (`frame`, `kind`, `entity`; at most 1,000, and `events_dropped` past that), and `samples`, each a `frame` and its `state` by path; with `picture`, `picture` (`frame`, `width`, `height`) and the last frame as an image |
 | Errors | No lifted assets; a path the interpreter doesn't answer; more than 36,000 frames; more than 1,000 frames in `at`, or one past the end |
 

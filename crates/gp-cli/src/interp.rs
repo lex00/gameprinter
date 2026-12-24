@@ -211,12 +211,13 @@ fn not_run_line(not_run: &[String]) -> Option<String> {
 
 /// `gp interp run`.
 pub(crate) fn run(a: &RunArgs, paths: &Paths) -> Result<Outcome> {
-    let input = a.input.read(paths)?;
+    let (input, starts) = a.input.read_run(paths)?;
+    let level = a.level.as_deref().or(starts.as_deref());
     let l = load(
         &a.model,
         a.assets.as_deref(),
         a.module.as_deref(),
-        (a.profile.as_deref(), a.level.as_deref()),
+        (a.profile.as_deref(), level),
         a.allow_missing_ext,
         paths,
     )?;

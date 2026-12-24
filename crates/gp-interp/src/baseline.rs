@@ -104,6 +104,28 @@ impl ModelBaseline {
     }
 }
 
+/// The input of a baseline file of either kind, and the level it starts in
+/// when it names one: a game's own model baseline ([`ModelBaseline`], which
+/// has a `format`) or a baseline recorded on a ROM
+/// ([`gp_evidence::baseline::Baseline`], which has a `schema`).
+pub fn read_input(path: &Path) -> Result<(InputLog, Option<String>), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let own = text
+        .parse::<toml::Table>()
+        .is_ok_and(|t| t.contains_key("format") && !t.contains_key("schema"));
+    let at = |e: String| format!("{}: {e}", path.display());
+    if own {
+        let b = ModelBaseline::parse(&text).map_err(at)?;
+        let log = b.input().map_err(at)?;
+        return Ok((log, Some(b.level)));
+    }
+    let b = gp_evidence::baseline::Baseline::parse(&text, path).map_err(|e| {
+        let why = std::error::Error::source(&e).map_or(String::new(), |s| format!(": {s}"));
+        format!("{e}{why}")
+    })?;
+    Ok((b.input().map_err(|e| at(e.to_string()))?, None))
+}
+
 /// The format a baseline with these holds is written in: [`FORMAT`] unless
 /// one is of an axis or the pointer.
 pub fn format_of(holds: &[String]) -> &'static str {
@@ -233,6 +255,36 @@ mod tests {
         let log = gp_evidence::input_log::generate(buttons.len(), &refs).unwrap();
         let back: Vec<u8> = log.frames.iter().map(|f| f.pads[0]).collect();
         assert_eq!(back, buttons);
+    }
+
+    /// Either kind of baseline is read by one call: a game's own with its
+    /// level, one recorded on a ROM with none.
+    #[test]
+    fn a_baseline_of_either_kind_gives_its_input() {
+        let d = tempfile::tempdir().unwrap();
+        let (own, rom) = (d.path().join("own.toml"), d.path().join("rom.toml"));
+        std::fs::write(
+            &own,
+            "format = \"0.2.0\"\nmodel = \"m\"\nlevel = \"two\"\nrecorded = \"hand\"\n\
+             frames = 5\nholds = [\"press=3,4@1-2\"]\ndigest = \"\"\n",
+        )
+        .unwrap();
+        let zeros = "0".repeat(64);
+        std::fs::write(
+            &rom,
+            format!(
+                "schema = 0\nsha256 = \"{zeros}\"\nframes = 4\nholds = [\"a@1-2\"]\n\
+                 frame_hashes = \"{zeros}\"\nlag_frames = 0\n"
+            ),
+        )
+        .unwrap();
+        let (log, level) = read_input(&own).unwrap();
+        assert_eq!((log.frames.len(), level.as_deref()), (5, Some("two")));
+        assert!(log.frames[1].analog.pointer.is_some_and(|p| p.down));
+        let (log, level) = read_input(&rom).unwrap();
+        assert_eq!((log.frames.len(), level), (4, None));
+        std::fs::write(&own, "format = \"0.1.0\"\n").unwrap();
+        assert!(read_input(&own).unwrap_err().contains("own.toml"));
     }
 
     #[test]

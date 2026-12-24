@@ -797,8 +797,8 @@ pub(crate) fn wav_bytes(samples: &[i16]) -> Vec<u8> {
 #[serde(deny_unknown_fields)]
 pub struct PreviewArgs {
     pub copy: String,
-    /// A baseline of the model's source whose input plays the game, so the
-    /// music and effects come as the game cues them.
+    /// A baseline of the copy's own or of its source whose input plays the
+    /// game, so the music and effects come as the game cues them.
     #[serde(default)]
     pub baseline: Option<String>,
     /// Frames to run without a baseline (default 600).
@@ -811,7 +811,7 @@ pub struct PreviewArgs {
 
 pub fn preview(config: &Config, a: PreviewArgs) -> Result<Reply, String> {
     let dir = config.existing_copy(&a.copy)?;
-    let model = read_model(&dir)?;
+    let mut model = read_model(&dir)?;
     let pa = crate::tools::PreviewArgs {
         copy: a.copy.clone(),
         frames: a.baseline.is_none().then(|| a.frames.unwrap_or(600)),
@@ -821,7 +821,10 @@ pub fn preview(config: &Config, a: PreviewArgs) -> Result<Reply, String> {
         at: Vec::new(),
         picture: false,
     };
-    let frames = crate::tools::input(config, &model, &pa)?;
+    let (frames, level) = crate::tools::played(config, &model, &pa)?;
+    if let Some(l) = &level {
+        model = gp_interp::baseline::at_level(&model, l)?;
+    }
     if frames.len() > 60 * 60 * 10 {
         return Err("at most ten minutes of frames".into());
     }

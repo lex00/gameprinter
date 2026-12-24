@@ -14,7 +14,8 @@ pub struct InputArgs {
     /// The input log to play.
     #[arg(long)]
     pub input: Option<PathBuf>,
-    /// A baseline whose holds give the input.
+    /// A baseline whose holds give the input: one recorded on a ROM, or a
+    /// game's own (GAME/baselines/NAME.toml), which starts in its level.
     #[arg(long)]
     pub baseline: Option<PathBuf>,
     /// A recording in the store (an ID prefix) whose input log to play.
@@ -23,6 +24,15 @@ pub struct InputArgs {
 }
 
 impl InputArgs {
+    /// The input, and the level the run starts in when a game's own baseline
+    /// names one.
+    pub fn read_run(&self, paths: &Paths) -> Result<(InputLog, Option<String>)> {
+        match (&self.input, &self.baseline) {
+            (None, Some(b)) => gp_interp::baseline::read_input(b).map_err(|e| anyhow!(e)),
+            _ => Ok((self.read(paths)?, None)),
+        }
+    }
+
     pub fn read(&self, paths: &Paths) -> Result<InputLog> {
         match (&self.input, &self.baseline, &self.recording) {
             (Some(p), _, _) => InputLog::parse(
