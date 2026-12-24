@@ -80,7 +80,8 @@ pub fn simulation_slots(model: &Model) -> BTreeSet<String> {
     }
     // The code and tables a scene reads (feature `scene`).
     slots.extend(crate::scene::slots(model).into_iter().map(str::to_owned));
-    // The tables a `past` bound reads (feature `transition.past_bound`).
+    // The tables a `past` bound, a transition's `set_where` and a counter's
+    // `count_of` read.
     slots.extend(crate::objects::slots(model).into_iter().map(str::to_owned));
     slots
 }

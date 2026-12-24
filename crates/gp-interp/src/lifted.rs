@@ -201,7 +201,8 @@ pub fn simulation_slots(model: &Model) -> Vec<&String> {
     for slot in gp_model::scene::slots(model) {
         slots.extend(model.assets.get_key_value(slot).map(|(k, _)| k));
     }
-    // The tables a `past` bound reads (feature `transition.past_bound`).
+    // The tables a `past` bound, a transition's `set_where` and a counter's
+    // `count_of` read.
     for slot in gp_model::objects::slots(model) {
         slots.extend(model.assets.get_key_value(slot).map(|(k, _)| k));
     }

@@ -404,23 +404,42 @@ fn is_origin(p: &[i64; 2]) -> bool {
     *p == [0, 0]
 }
 
-/// The `table` slots these parts read (a `past`'s columns), which the
-/// simulation reads, so a stub keeps them.
+/// The slots these parts read, which the simulation reads, so a stub keeps
+/// them: a `past`'s columns, and the `table` of every value of a
+/// transition's `set_where`, in an entity's machine or a game's, and of a
+/// counter's `count_of`. A scene's are [`crate::scene::slots`]'.
 pub fn slots(model: &Model) -> Vec<&str> {
+    let slot = |c: &'_ str| c.split_once('.').map_or(c.len(), |(s, _)| s.len());
     let mut out: Vec<&str> = Vec::new();
+    let mut values: Vec<&Value> = Vec::new();
     let machines = model
         .entities
         .values()
-        .filter_map(|e| e.core.machine.as_ref());
+        .filter_map(|e| e.core.machine.as_ref())
+        .chain(model.rules.values());
     for m in machines {
         for t in m.states.values().flat_map(|s| &s.transition) {
             if let Some(p) = &t.past {
                 for c in [&p.right, &p.left].into_iter().flatten() {
-                    out.push(c.split_once('.').map_or(c.as_str(), |(s, _)| s));
+                    out.push(&c[..slot(c)]);
                 }
+            }
+            for sw in &t.set_where {
+                sw.values(&mut values);
             }
         }
     }
+    for k in model.counters.values().filter_map(|c| c.count_of.as_ref()) {
+        for t in &k.filter {
+            t.values(&mut values);
+        }
+    }
+    out.extend(
+        values
+            .iter()
+            .filter_map(|v| v.table.as_ref())
+            .map(|t| &t[..slot(t)]),
+    );
     out.sort_unstable();
     out.dedup();
     out

@@ -304,3 +304,64 @@ fn a_games_machine_writes_every_body_that_passes() {
     assert_eq!(w.bodies[second].ext[2] >> 8, 1);
     assert!(row.iter().all(|i| w.bodies[*i].ext[2] >> 8 == 0));
 }
+
+/// GitHub issue 375: a table nothing but a transition's `set_where` reads is
+/// among the files a lifted folder is read for, in a game's machine, in an
+/// entity's and in a counter's `count_of`, and the field holds its value.
+#[test]
+fn a_table_only_a_transitions_write_reads_is_loaded() {
+    let slot = "[assets.prizes]\nkind = \"table\"\nrole = \"behavior\"\n\n[assets.prizes.from]\nsource = \"fairground\"\nasset = \"prizes\"\n\n[entities.visitor]\n";
+    let base = alley().replacen("[entities.visitor]\n", slot, 1);
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in super::object_table::lifted().files {
+        let text = if name == "assets.toml" {
+            text + "\n[[asset]]\nname = \"prizes\"\nformat = \"table\"\ncount = 3\ncolumn = [{ name = \"worth\", region = \"prg\", offset = 0x6000 }]\n"
+        } else {
+            text
+        };
+        std::fs::write(dir.path().join(name), text).unwrap();
+    }
+    std::fs::write(
+        dir.path().join("prizes.toml"),
+        "schema = 1\nasset = \"prizes\"\n[[row]]\nworth = 11\n[[row]]\nworth = 22\n[[row]]\nworth = 33\n",
+    )
+    .unwrap();
+    let read = |text: &str| crate::Lifted::read_dir(dir.path(), &model(text)).unwrap();
+    // Nothing reads it: it isn't loaded.
+    assert!(!read(&base).files.contains_key("prizes.toml"));
+
+    let write = "set_where = [{ entity = \"pin\", field = \"word2\", from = { table = \"prizes.worth\", row_from = { counter = \"row\" } } }]\n";
+    let game = base
+        .replace(
+            "[rules.game.states.play]\n",
+            &format!("[[rules.game.states.play.transition]]\nafter = 2\nto = \"play\"\n{write}"),
+        )
+        .replacen(
+            "[levels.one]\n",
+            "[counters.row]\nstart = 1\n\n[levels.one]\n",
+            1,
+        );
+    assert_eq!(problems(&game), Vec::<String>::new());
+    let lifted = read(&game);
+    assert!(lifted.files.contains_key("prizes.toml"));
+    let spec = crate::compile::compile(&model(&game), &lifted).unwrap();
+    let mut w = fresh(&spec);
+    let (_, pin) = pins(&spec, &mut w);
+    for _ in 0..2 {
+        step(&spec, &mut w, 0);
+    }
+    assert_eq!(w.bodies[pin].ext[2], 22, "row 1 of the table");
+
+    let entity = base.replacen(
+        "or = { value = 1 } }]",
+        "from = { table = \"prizes.worth\", row = 2 } }]",
+        1,
+    );
+    assert!(read(&entity).files.contains_key("prizes.toml"));
+    let counted = base.replacen(
+        "[levels.one]\n",
+        "[counters.dear]\ncount_of = { entity = \"pin\", where = [{ field = \"word2\", at_least = { table = \"prizes.worth\", row = 1 } }] }\n\n[levels.one]\n",
+        1,
+    );
+    assert!(read(&counted).files.contains_key("prizes.toml"));
+}
