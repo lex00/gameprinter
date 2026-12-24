@@ -17,6 +17,7 @@
 //! | `level-kit/` | The level kit's rules (what of the stage is data, what the model fixes, the limits) and the kit `gp level kit` writes from them |
 //! | `themes/kit/kit.toml` | The theme kit `gp theme kit` writes: the player's picture to draw, so `gp theme look new` starts with it |
 //! | `AGENTS.md` | What each file is and how to grow the game |
+//! | `.mcp.json` | Starts gp's MCP server for a session opened in the folder |
 //!
 //! Then it builds the assets (`gp template build --write`, into
 //! `$GP_HOME/work/assets/NAME`) and writes the new-game journey's record
@@ -190,6 +191,12 @@ fn files(name: &str, title: &str) -> Vec<(String, String)> {
             rules_toml(title),
         ),
         ("AGENTS.md".into(), agents_md(name, title)),
+        // Any session opened in the game's folder has gp's server, whatever
+        // account it is signed in to (GitHub issue 389).
+        (
+            gp_mcp::server::PROJECT_FILE.into(),
+            gp_mcp::server::project_file_text(),
+        ),
     ]
 }
 
@@ -672,6 +679,32 @@ A new game started from nothing with `gp game new {name} --empty`: one stage of 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub issue 389: a session opened in a new game's folder, on an
+    /// account that was never set up, has gp's server: the folder's own
+    /// file names it, and no plugin or account setting is read.
+    #[test]
+    fn a_new_games_folder_gives_a_clean_account_gps_server() {
+        let t = tempfile::tempdir().unwrap();
+        let (user, game) = (t.path().join("user"), t.path().join("my_hop"));
+        fs::create_dir_all(&user).unwrap();
+        for (rel, text) in files("my_hop", "My Hop") {
+            let p = game.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+        let account = crate::mcp_setup::Account::of(&user, None, Some(game.clone()));
+        assert!(!user.join(".claude.json").exists());
+        assert!(account.checkout_has_gp());
+        let v: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(game.join(".mcp.json")).unwrap()).unwrap();
+        let gp = &v["mcpServers"]["gp"];
+        assert_eq!(gp["command"], "sh");
+        assert!(gp["args"][1].as_str().unwrap().contains("mcp"));
+        // A folder with no such file has none.
+        let bare = crate::mcp_setup::Account::of(&user, None, Some(user.clone()));
+        assert!(!bare.checkout_has_gp());
+    }
 
     #[test]
     fn the_stage_is_floor_with_a_goal_on_it() {

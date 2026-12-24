@@ -130,6 +130,13 @@ pub struct SetupArgs {
     /// takes them, after printing what it writes. Needs --harness.
     #[arg(long, requires = "harness")]
     write: bool,
+    /// Give a folder gp's server instead: write its `.mcp.json` (or add gp
+    /// to the one it has), so any session opened there has gp's tools,
+    /// whatever account it is signed in to. For a game moved to a repo of
+    /// its own, or a games checkout; `gp game new` writes a new game's.
+    /// DIR is the folder, default the current one.
+    #[arg(long, value_name = "DIR", num_args = 0..=1, default_missing_value = ".", conflicts_with_all = ["harness", "write"])]
+    here: Option<PathBuf>,
 }
 
 /// Where Claude Code keeps the account a session runs as, and the
@@ -180,7 +187,7 @@ impl Account {
 
     /// Whether the checkout has gp for Claude Code: its `.mcp.json`, or
     /// the account's servers for that project alone.
-    fn checkout_has_gp(&self) -> bool {
+    pub(crate) fn checkout_has_gp(&self) -> bool {
         let Some(c) = &self.checkout else {
             return false;
         };
@@ -635,12 +642,34 @@ fn setup_in(
 }
 
 pub(crate) fn run(args: &SetupArgs) -> Result<Outcome> {
+    if let Some(dir) = &args.here {
+        return here(dir);
+    }
     let Some(user) = user_home() else {
         bail!("no HOME: gp mcp setup reads the agents' configs there");
     };
     let on_path = |p: &str| crate::self_check::on_path(p).is_some();
     let claude = Account::here(&user);
     setup_in(args, (&user, &claude), &gp_command(), &on_path)
+}
+
+/// `gp mcp setup --here DIR`: the folder's `.mcp.json` names gp's server
+/// (GitHub issue 389).
+fn here(dir: &Path) -> Result<Outcome> {
+    if !dir.is_dir() {
+        bail!("{} is no folder", dir.display());
+    }
+    let file = dir.join(gp_mcp::server::PROJECT_FILE);
+    let wrote = gp_mcp::server::write_project(dir).map_err(anyhow::Error::msg)?;
+    let text = if wrote {
+        format!(
+            "Wrote {}: a session opened in that folder has gp's tools, whatever account it is signed in to. Claude Code asks once whether to use a folder's servers. Commit the file with the game.",
+            file.display()
+        )
+    } else {
+        format!("{} already names a server gp; nothing written", file.display())
+    };
+    Ok(Outcome::ok(json!({ "file": file, "wrote": wrote }), text))
 }
 
 /// `gp loop health`'s line on this session's agent (GitHub issue 186): OK
@@ -674,7 +703,11 @@ mod tests {
     use super::*;
 
     fn args(h: Option<Harness>, write: bool) -> SetupArgs {
-        SetupArgs { harness: h, write }
+        SetupArgs {
+            harness: h,
+            write,
+            here: None,
+        }
     }
 
     /// The user's own Claude Code account under `user`, in no checkout.

@@ -2,6 +2,18 @@
 
 Everyone who ports a ROM gets the same agent setup, so two people on one ROM get the same model and the same experience. For Claude Code that setup is one plugin, `gp`, in this repo's `plugin/` folder, released with gp: its version is gp-cli's, and a test (`loop_hook::tests::the_plugin_is_released_with_gp_and_runs_these_hooks`) fails `just check` when they differ. The way in for every agent is gp's MCP server ([docs/mcp.md](mcp.md)), and the plugin is Claude Code's shortcut onto it: the server serves `/gp:port`, the porter and the skills as its prompts and resources from these same files, so Codex, Cursor, Gemini CLI and VS Code, connected with `gp mcp setup`, read the words Claude Code reads (`mcp_keeps_up::tests::the_prompts_are_the_plugins_files` fails when a file here has no prompt), and its instructions say what the hooks below hold. [AGENTS.md](../AGENTS.md) says the rest.
 
+## What needs no plugin
+
+Nothing gp does for an agent needs the plugin (the owner, 2026-12-24; GitHub issues 381 and 389). The MCP server gives every session the tools, the prompts (`port`, `porter`) and the skills as resources, its instructions with the ways of working, and what gp can do ahead of the session's first answer and again later ([orient](mcp.md#orient)). A session has the server from its folder's `.mcp.json` (`gp game new` and `template_fork` write one; `gp mcp setup --here` for a folder that has none) or from its account (`gp mcp setup`).
+
+| | From the server, for everyone | Only with the plugin |
+|---|---|---|
+| The tools, `orient`, `search`, `next` | Yes | |
+| What gp can do, without asking | Ahead of the first tool call, a short form later and on every `next`; on the first gp command from a shell | |
+| The port prompt and the porter's brief | As MCP prompts | `/gp:port` as a slash command, the porter as a subagent |
+| The skills | As resources, `gp://skills/NAME` | As Claude Code skills |
+| The hooks | | The state at the start of a session, and `gp search`'s answer beside each message |
+
 ## Install
 
 ```sh

@@ -1,6 +1,6 @@
 # Agents in Game Printer
 
-Work through gp's MCP server, not by reading the code or the CLI. The owner's own sessions too. This checkout's `.mcp.json` starts it for a session here; elsewhere connect it with `gp mcp setup` (in Claude Code: `/plugin marketplace add lex00/gameprinter`, then `/plugin install gp@gameprinter`), which reads the account `CLAUDE_CONFIG_DIR` names. `gp loop health` says PROBLEM while this session's agent has no gp. Its instructions are the rules; docs/mcp.md lists its tools.
+Work through gp's MCP server, not by reading the code or the CLI. The owner's own sessions too. No plugin is needed for it. A folder's own `.mcp.json` starts it for any session opened there, whatever account is signed in: this checkout has one, `gp game new` writes one into a new game, and `gp mcp setup --here` writes one into a game's own repo or a games checkout. `gp mcp setup` connects a whole account instead, the one `CLAUDE_CONFIG_DIR` names. `gp loop health` says PROBLEM while this session's agent, or an account on the machine, has no gp. The server shows what gp can do ahead of a session's first answer (`orient`). The Claude Code plugin only adds `/gp:port` as a slash command, the porter subagent and the hooks (docs/plugin.md). Its instructions are the rules; docs/mcp.md lists its tools.
 
 ## What a port is
 
@@ -8,9 +8,9 @@ gp reads a ROM the person owns, on their own machine, the way an emulator does. 
 
 ## Start of every session
 
-Start every session: 1. call next for where the work stands and its next step; 2. run gp loop health through gp_run and fix each PROBLEM it names; 3. read the skill or guide for the work before you start it.
+Start every session, before you plan or write anything: 1. call orient (in a shell, gp orient) with the game at hand: it says what gp can do and how to work on this kind of game, and plays it; 2. call next for where the work stands and its next step; 3. run gp loop health through gp_run and fix each PROBLEM it names; 4. read the guide orient names, or the skill for the work, before you start it.
 
-The server's instructions, `/gp:port` and the porter's brief give the same three steps (`gp_mcp::server::START`). Health's problems are gp serve running on the published build, the runner, disk, GitHub's checks, and this session's gp mcp.
+The server's instructions, `/gp:port` and the porter's brief give the same four steps (`gp_mcp::server::START`). Health's problems are gp serve running on the published build, the runner, disk, GitHub's checks, and this session's gp mcp.
 
 ## Skills
 
