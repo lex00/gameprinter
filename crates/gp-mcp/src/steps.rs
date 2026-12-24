@@ -762,6 +762,7 @@ mod tests {
         let s = Settings {
             steps_required: true,
             runner: Runner {
+                no_rom_games: Vec::new(),
                 on: false,
                 max_workers: 3,
                 spending: "about 5 dollars a day".into(),
