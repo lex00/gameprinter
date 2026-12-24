@@ -180,6 +180,10 @@ pub(crate) fn listed(a: &Answer, s: &Step) -> Value {
 /// checks, among them the play check after its commit.
 pub(crate) const ROW_CLI: &str = "gp mechanic show GAME ROW, gp mechanic start GAME ROW, gp mechanic busy GAME ROW, gp mechanic log GAME ROW, gp mechanic say GAME ROW, gp mechanic queue GAME ROW, gp mechanic probe GAME, gp clip presses GAME, gp corpus import GAME, gp clip check GAME";
 
+/// The same for a row of a game made here, with no ROM: its own checks in
+/// place of a port's presses, clips and screens (crate::land::own_checks).
+pub(crate) const OWN_ROW_CLI: &str = "gp mechanic show GAME ROW, gp mechanic start GAME ROW, gp mechanic busy GAME ROW, gp mechanic log GAME ROW, gp mechanic say GAME ROW, gp mechanic queue GAME ROW, gp validate GAME, gp interp baselines GAME, gp game test GAME";
+
 /// What a row gp loop health filed runs besides: the set-aside its problem
 /// names for the games checkout's local changes, a card for the person's
 /// yes. A step's `*` covers no ask, so without it the row's worker had
@@ -643,7 +647,12 @@ pub(crate) fn row_steps(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec
                 .and_then(|t| t["at_ms"].as_u64())
                 .unwrap_or(0);
             let since_ms = r["changed_ms"].as_u64().unwrap_or(0).max(woke_at);
-            let cli = ROW_CLI.replace("GAME", g).replace("ROW", row);
+            let cli = if r["repo"] != json!("tools") && no_rom(dir.as_deref(), g) {
+                OWN_ROW_CLI
+            } else {
+                ROW_CLI
+            };
+            let cli = cli.replace("GAME", g).replace("ROW", row);
             let note = r["note"].as_str().unwrap_or("");
             // A row the answer set next has the words on its note already
             // (mechanic::session::answered_row).

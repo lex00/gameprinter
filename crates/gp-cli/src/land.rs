@@ -13,7 +13,8 @@
 //! locked looks (approved.toml), and exits 1 when a clip fell. A fall is
 //! said on the row whose change it was; the commit stays (it is the
 //! landing), and the board keeps the number the next commit must get back
-//! to.
+//! to. A game with no clips (one made here) is held to its own checks
+//! instead: `gp validate`, its baselines and its code's tests.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -172,51 +173,100 @@ pub(crate) fn branch_files(repo: &Path, wt: &Path, onto: &str) -> Result<Vec<Str
 /// What the after-commit play check said.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Checked {
-    /// A clip's screen fell, a locked look moved, or the check couldn't run.
+    /// A clip's screen fell, a locked look moved, a check of the game's own
+    /// failed, or a check couldn't run.
     pub fell: bool,
     /// Its words, the last lines.
     pub lines: Vec<String>,
+    /// The checks that ran, as the person would type them.
+    pub ran: Vec<String>,
 }
 
-/// `gp clip check GAME --since FROM` with the gp `gp`, in the games
-/// checkout `games` (the home `home`): the screens of the clips the
-/// landing from `from` can move, held to the scoreboard.
+/// The checks a landing on the game in `dir` is held to, each gp's words
+/// before the folder and after it: the screens of its clips when it has
+/// any, else a game made here's own (GitHub issue 371: `gp clip check`
+/// exits 2 on a game with no clips, which read as a fall).
+fn checks_of(dir: &Path, from: &str) -> Vec<(&'static str, Vec<String>)> {
+    if !own_checks_fit(dir) {
+        return vec![("clip check", vec!["--since".into(), from.into()])];
+    }
+    let mut out = vec![("validate", Vec::new())];
+    if dir.join("baselines").is_dir() {
+        out.push(("interp baselines", Vec::new()));
+    }
+    if dir.join("ext/Cargo.toml").is_file() {
+        out.push(("game test", Vec::new()));
+    }
+    out
+}
+
+/// Whether the game in `dir` has no clips for `gp clip check` to hold (no
+/// corpus.toml and no scoreboard.toml), so its own checks are run.
+fn own_checks_fit(dir: &Path) -> bool {
+    !dir.join("corpus.toml").is_file() && !dir.join("scoreboard.toml").is_file()
+}
+
+/// The checks of a game with no clips in the games checkout `games`, as a
+/// worker runs them in its tree (`gp validate GAME`); None for a game whose
+/// clips `gp clip check` holds.
+pub(crate) fn own_checks(games: &Path, game: &str) -> Option<Vec<String>> {
+    let dir = games.join(game);
+    (dir.is_dir() && own_checks_fit(&dir)).then(|| {
+        checks_of(&dir, "")
+            .iter()
+            .map(|(c, _)| format!("gp {c} {game}"))
+            .collect()
+    })
+}
+
+/// The check after a landing from `from`, with the gp `gp`, in the games
+/// checkout `games` (the home `home`): `gp clip check GAME --since FROM`,
+/// the screens of the clips the landing can move held to the scoreboard,
+/// or for a game with no clips its own checks ([`checks_of`]).
 pub(crate) fn play_check(gp: &Path, home: &Path, games: &Path, game: &str, from: &str) -> Checked {
     let dir: PathBuf = crate::labels::game_folder(games, game).unwrap_or_else(|| games.join(game));
-    let out = Command::new(gp)
-        .args(["clip", "check"])
-        .arg(&dir)
-        .args(["--since", from])
-        .current_dir(games)
-        .env("GP_HOME", home)
-        .env("GP_GAMES_DIR", games)
-        .env("GP_NO_HINTS", "1")
-        .stdin(Stdio::null())
-        .output()
-        .context("gp clip check didn't run");
-    match out {
-        Ok(o) => {
-            let text = String::from_utf8_lossy(&o.stdout);
-            let err = String::from_utf8_lossy(&o.stderr);
-            let mut lines: Vec<String> = text
-                .lines()
-                .chain(err.lines())
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_owned)
-                .collect();
-            let keep = lines.len().saturating_sub(8);
-            lines.drain(..keep);
-            Checked {
-                fell: !o.status.success(),
-                lines,
+    let mut all = Checked {
+        fell: false,
+        lines: Vec::new(),
+        ran: Vec::new(),
+    };
+    for (check, after) in checks_of(&dir, from) {
+        let out = Command::new(gp)
+            .args(check.split(' '))
+            .arg(&dir)
+            .args(after)
+            .current_dir(games)
+            .env("GP_HOME", home)
+            .env("GP_GAMES_DIR", games)
+            .env("GP_NO_HINTS", "1")
+            .stdin(Stdio::null())
+            .output()
+            .with_context(|| format!("gp {check} didn't run"));
+        all.ran.push(format!("gp {check}"));
+        let (fell, mut lines) = match out {
+            Ok(o) => {
+                let text = String::from_utf8_lossy(&o.stdout);
+                let err = String::from_utf8_lossy(&o.stderr);
+                let lines: Vec<String> = text
+                    .lines()
+                    .chain(err.lines())
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                (!o.status.success(), lines)
             }
+            Err(e) => (true, vec![format!("{e:#}")]),
+        };
+        let keep = lines.len().saturating_sub(8);
+        all.lines.extend(lines.drain(keep..));
+        if fell {
+            // The last line, which its row shows, is the failing check's.
+            all.fell = true;
+            break;
         }
-        Err(e) => Checked {
-            fell: true,
-            lines: vec![format!("{e:#}")],
-        },
     }
+    all
 }
 
 #[cfg(test)]
@@ -293,5 +343,41 @@ mod tests {
             std::fs::read_to_string(r.join("hilltop/model.toml")).unwrap(),
             "a = 3\n"
         );
+    }
+
+    /// A landing on a game with no clips runs the game's own checks, and
+    /// falls only when one of them fails; a game with clips keeps the
+    /// screen check (GitHub issue 371).
+    #[cfg(unix)]
+    #[test]
+    fn a_landing_on_a_game_with_no_clips_runs_its_own_checks() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, r) = repo();
+        let gp = d.path().join("gp");
+        let script = |body: &str| {
+            std::fs::write(&gp, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&gp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // As the real gp does: clip check can't run on such a game.
+        script("echo \"$1 $2\"; [ \"$1\" = clip ] && exit 2; exit 0");
+        let check = || play_check(&gp, d.path(), &r, "hilltop", "abc");
+        let c = check();
+        assert_eq!((c.fell, c.ran), (false, vec!["gp validate".to_owned()]));
+        std::fs::create_dir_all(r.join("hilltop/baselines")).unwrap();
+        std::fs::create_dir_all(r.join("hilltop/ext")).unwrap();
+        std::fs::write(r.join("hilltop/ext/Cargo.toml"), "").unwrap();
+        let ran = ["gp validate", "gp interp baselines", "gp game test"];
+        assert_eq!(check().ran, ran);
+        assert_eq!(
+            own_checks(&r, "hilltop").unwrap(),
+            ran.map(|c| format!("{c} hilltop"))
+        );
+        script("[ \"$1\" = interp ] && { echo jump differs; exit 1; }; exit 0");
+        let c = check();
+        assert!(c.fell);
+        assert_eq!(c.lines.last().unwrap(), "jump differs");
+        std::fs::write(r.join("hilltop/scoreboard.toml"), "").unwrap();
+        assert_eq!(check().ran, ["gp clip check"]);
+        assert_eq!(own_checks(&r, "hilltop"), None);
     }
 }
