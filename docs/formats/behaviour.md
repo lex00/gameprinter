@@ -8,10 +8,10 @@ A behaviour is what an actor shows when something happens in the game that the o
 | `actor` | The [actor](actor.md) it is of |
 | `what` | What it shows, in plain words |
 | `sprite` | The trigger: the board's sprite (`NAME` or `NAME@BANK`) whose body shows it. Its actor draws it |
-| `entity`, `play` | The trigger in place of `sprite`: a pose sequence the game's own code starts by name on a body of `entity` (the model's `plays`, [the model format](../model.md)). Its frames count from the start, each needs a `to`, and it takes no `every`, `after`, `wait` or `hide`. How long the sequence is, is the theme's to say |
+| `entity`, `play` | The trigger in place of `sprite`: a pose sequence the game's own code starts by name on a body of `entity` (the model's `plays`, [the model format](../model.md)). Its frames count from the start, each needs a `to`, and it takes no `after`, `wait` or `hide`. With `every` the frames repeat from the start, for a sequence the game shows until it is stopped (GitHub issue 379). How long the sequence is, is the theme's to say |
 | `[[frame]]` | Its pictures in order: `art`, `size`, `at` (placed as a `pic` line places its art), and `from` and `to`, the frames of the body showing `sprite` it shows for (or of a repeat of `every` frames on the look's clock). Optional `transform = [a, b, c, d, e, f]`: a squash or a lean about the picture's foot, as `transform=` in [theme.md](theme.md) |
 | `over` | Drawn over the body (a `#+ also` line), not in its place (a `timed` line) |
-| `every` | A repeat of this many frames on the look's clock |
+| `every` | A repeat of this many frames on the look's clock, or with `play` counted from the sequence's start |
 | `after`, `wait`, `hide` | As a `timed` line has them ([theme.md](theme.md)): only after that picture, only once shown that long, the pose holds something |
 | `figure`, `on`, `depth` | While one of the actor's figure's inputs `on` holds, the figure draws at its actor's depth plus `depth`: a `#+ sprite_depth` line in the figure's block |
 | `verdict` | The person's approval after its clip: a verdict's id (the verdict type, GitHub issue 209) |

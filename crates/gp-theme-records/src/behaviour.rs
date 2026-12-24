@@ -63,7 +63,8 @@ pub struct Behaviour {
     /// Drawn over the body (`#+ also`), not in its place (`timed`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub over: bool,
-    /// A repeat of this many frames on the look's clock, 0 for none.
+    /// A repeat of this many frames on the look's clock, 0 for none. With
+    /// `play` it is counted from the sequence's start.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub every: u64,
     /// Only when the picture before was this one (`timed` only).
@@ -243,13 +244,18 @@ pub fn lines(b: &Behaviour) -> Vec<String> {
         let turn = turn.unwrap_or_default();
         if !b.play.is_empty() {
             out.push(format!(
-                "#+ play {} {} {} {} {} {w} {h} {dx} {dy}{}{turn}",
+                "#+ play {} {} {} {} {} {w} {h} {dx} {dy}{}{}{turn}",
                 b.entity,
                 b.play,
                 f.from.unwrap_or(0),
                 f.to.unwrap_or(0),
                 f.art,
                 if b.over { " over" } else { "" },
+                if b.every > 0 {
+                    format!(" every={}", b.every)
+                } else {
+                    String::new()
+                },
             ));
             continue;
         }
@@ -345,15 +351,21 @@ pub fn problems(behaviours: &[Behaviour], actors: &[Actor]) -> Vec<String> {
             ));
         }
         if !b.play.is_empty() {
-            if !b.sprite.is_empty() || b.every > 0 || !b.after.is_empty() || b.wait > 0 || b.hide {
+            if !b.sprite.is_empty() || !b.after.is_empty() || b.wait > 0 || b.hide {
                 out.push(format!(
-                    "behaviour {n}: with `play` its frames count from the sequence's start: no `sprite`, `every`, `after`, `wait` or `hide`"
+                    "behaviour {n}: with `play` its frames count from the sequence's start: no `sprite`, `after`, `wait` or `hide`"
                 ));
             }
             for (k, f) in b.frames.iter().enumerate() {
                 if f.to.is_none_or(|to| to <= f.from.unwrap_or(0)) {
                     out.push(format!(
                         "behaviour {n}: frame {k} of a sequence needs a `to` past its `from`"
+                    ));
+                }
+                if b.every > 0 && f.to.is_some_and(|to| to > b.every) {
+                    out.push(format!(
+                        "behaviour {n}: frame {k} runs past its repeat of {} frames",
+                        b.every
                     ));
                 }
             }
@@ -532,8 +544,22 @@ mod tests {
         t.over = true;
         let rules = gp_present::art::ArtRules::read(&text(&t)).unwrap();
         assert_eq!(rules.also[0].art.transform, squash.map(|t| t.0));
+        // Round and round, at the look's own length (GitHub issue 379).
+        let round = Behaviour {
+            every: 30,
+            ..b.clone()
+        };
+        assert_eq!(
+            lines(&round)[1],
+            "#+ play frog cheer 4 30 art/cup-1.png 16 16 0 0 every=30"
+        );
+        assert_eq!(problems(&[round.clone()], &frog()), Vec::<String>::new());
+        let rules = gp_present::art::ArtRules::read(&text(&round)).unwrap();
+        assert_eq!((rules.plays[1].every, rules.skipped.len()), (30, 0));
         b.every = 9;
+        assert_eq!(problems(&[b.clone()], &frog()).len(), 1);
         b.frames[1].to = None;
+        b.after = "sprite-frog-1e@0".into();
         b.entity.clear();
         assert_eq!(problems(&[b], &frog()).len(), 3);
     }

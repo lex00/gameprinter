@@ -268,6 +268,42 @@ fn two_looks_give_a_sequence_their_own_lengths_and_the_run_is_the_same() {
     assert_eq!(states, [plain.clone(), plain]);
 }
 
+/// A sequence the game shows until its button is let go goes round at the
+/// look's own length, in more pictures than the game's clip has (GitHub
+/// issue 379).
+#[test]
+fn a_look_plays_a_loop_in_more_pictures_than_the_games_clip() {
+    let g = game();
+    let mut look = format!(
+        "gp-art 1\nscale 2\nlimit off\npic {} a/rest.png 16 16 0 0\n",
+        g.rest
+    );
+    for k in 0..7 {
+        let (from, to) = (3 * k, 3 * k + 3);
+        look.push_str(&format!(
+            "#+ play player wave {from} {to} a/{k}.png 16 16 0 0 every=21\n"
+        ));
+    }
+    let mut p = page(&g, &look);
+    let seen: Vec<Vec<String>> = (0..70)
+        .map(|n| {
+            p.step(if (5..55).contains(&n) { DOWN } else { 0 }, false)
+                .unwrap();
+            files(&look, &p)
+        })
+        .collect();
+    let want: Vec<Vec<String>> = (0..70)
+        .map(|n| {
+            vec![if (5..55).contains(&n) {
+                format!("a/{}.png", (n - 5) % 21 / 3)
+            } else {
+                "a/rest.png".to_owned()
+            }]
+        })
+        .collect();
+    assert_eq!(seen, want);
+}
+
 /// The page's module and a native runtime give the same draws of a
 /// sequence, walking either way; a squash keeps its foot on the ground and
 /// a lean is turned round with the body.

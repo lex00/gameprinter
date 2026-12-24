@@ -1,8 +1,10 @@
 //! A pose sequence a hook starts by name, drawn a look's own way (GitHub
 //! issue 336): `#+ play ENTITY NAME FROM TO ART W H DX DY [over]
-//! [transform=a,b,c,d,e,f]`. ART is drawn for the frames FROM up to TO
+//! [every=N] [transform=a,b,c,d,e,f]`. ART is drawn for the frames FROM up to TO
 //! counted from the frame the sequence started on, in the place of the
-//! body's picture, or with `over` over it.
+//! body's picture, or with `over` over it. With `every`, the count is
+//! taken in a repeat of N frames, so a sequence the game shows round and
+//! round goes round at the look's own length (GitHub issue 379).
 //!
 //! A look with a line for a sequence draws all of it: the game's own clip
 //! of it is not shown, and before, between and after the lines' frames the
@@ -29,6 +31,8 @@ pub struct PlayRule {
     pub art: Sized,
     /// Drawn over the body, not in its place.
     pub over: bool,
+    /// A repeat of this many frames from the start, 0 for none.
+    pub every: u64,
 }
 
 /// A line resolved, by its sequence's number in [`Present::plays`].
@@ -39,6 +43,7 @@ pub(super) struct PlayAt {
     to: u64,
     art: Placed,
     over: bool,
+    every: u64,
 }
 
 /// The six numbers of a `transform=` option.
@@ -62,10 +67,11 @@ impl ArtRules {
             return Err(());
         }
         let mut art = super::sprite::sized(art, ww, h, dx, dy)?;
-        let mut over = false;
+        let (mut over, mut every) = (false, 0);
         for x in rest {
             match x.split_once('=') {
                 Some(("transform", v)) => art.transform = Some(six(v)?),
+                Some(("every", v)) => every = count(v)?,
                 None if *x == "over" => over = true,
                 _ => return Err(()),
             }
@@ -77,6 +83,7 @@ impl ArtRules {
             to,
             art,
             over,
+            every,
         });
         Ok(())
     }
@@ -120,6 +127,7 @@ pub(super) fn resolve(
                 to: r.to,
                 art: placed(&r.art),
                 over: r.over,
+                every: r.every,
             })
         })
         .collect()
@@ -172,7 +180,12 @@ impl Art {
             self.plays
                 .iter()
                 .filter(move |r| {
-                    r.play == x.play && r.over == over && (r.from..r.to).contains(&x.since)
+                    let at = if r.every > 0 {
+                        x.since % r.every
+                    } else {
+                        x.since
+                    };
+                    r.play == x.play && r.over == over && (r.from..r.to).contains(&at)
                 })
                 .map(|r| r.art)
         };
