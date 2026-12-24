@@ -48,7 +48,6 @@ pub mod pose;
 pub mod pose_hand;
 pub mod proc;
 pub mod preview;
-pub mod progress;
 pub mod progressive;
 pub mod prompts;
 pub mod publish;
