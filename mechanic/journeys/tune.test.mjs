@@ -3,7 +3,7 @@
 // runs it too.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { tuneStep, workingLines, playSrc, placeSays } from "./tune.js";
+import { tuneStep, playsNow, workingLines, playSrc, placeSays } from "./tune.js";
 
 test("a change made since the build is built once, and a failed build isn't tried again", () => {
   const at = { shown: 100, tried: 0 };
@@ -29,6 +29,17 @@ test("a build newer than the one played is ready, and the first one just plays",
   assert.equal(tuneStep({ changed_ms: 120, play_built_ms: 150 }, { state: "done" }, { shown: 150, tried: 120 }), "");
   // No frame yet: there is nothing to be newer than.
   assert.equal(tuneStep({ changed_ms: 120, play_built_ms: 150 }, { state: "done" }, { shown: 0, tried: 0 }), "");
+});
+
+test("a new build loads by itself over a game that doesn't play", () => {
+  // A game being played waits for the press, or for "at once".
+  assert.equal(playsNow("ready", false, { error: null }), false);
+  assert.equal(playsNow("ready", true, { error: null }), true);
+  // One that never started, or stopped, has nothing to interrupt.
+  assert.equal(playsNow("ready", false, { error: "Error: this build is missing code" }), true);
+  // Not before there is a newer build, and not over a frame still loading.
+  assert.equal(playsNow("", false, { error: "Error" }), false);
+  assert.equal(playsNow("ready", false, null), false);
 });
 
 test("what isn't kept is a line a file, with each value that moved", () => {

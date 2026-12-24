@@ -13,7 +13,7 @@
 // draws PLAY. Nothing here publishes or deletes.
 
 import { mountJourney, when } from "./journey.js";
-import { tuneStep, workingLines, playSrc, placeSays } from "./tune.js";
+import { tuneStep, playsNow, workingLines, playSrc, placeSays } from "./tune.js";
 
 /** Each copy's tabs, in the order the bar shows them. */
 export const TABS = { theme: ["play", "themes"], new: ["play", "steps"] };
@@ -272,7 +272,7 @@ function tunePane(box, name, nav) {
         await run("build");
         return;
       }
-      if (step === "ready" && atOnce()) swap();
+      if (playsNow(step, atOnce(), gameNow())) swap();
       if (!frame && v.files?.play) swap();
     }
     draw();
@@ -290,6 +290,11 @@ function tunePane(box, name, nav) {
     drawn = "";
     try { v = await nav.api(base); } catch { /* the next poll says */ }
     draw();
+  }
+
+  /** The game in the frame (preview.js `__gp`), or null while it loads. */
+  function gameNow() {
+    try { return frame?.contentWindow?.__gp ?? null; } catch { return null; }
   }
 
   /** The level the frame plays, by name, or null: so a new build starts

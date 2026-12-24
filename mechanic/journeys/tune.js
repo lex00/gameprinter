@@ -36,6 +36,17 @@ export function tuneStep(files, job, at) {
   return at.shown && built > at.shown ? "ready" : "";
 }
 
+/** Whether a build that is `ready` is loaded without a press: the person
+ * asked for each at once, or the game in the frame doesn't play (it never
+ * started, or it stopped), so there is nothing to interrupt (GitHub issue
+ * 377). Exported for the tests.
+ * @param {string} step what tuneStep said
+ * @param {boolean} atOnce
+ * @param {{error?: string|null}|null|undefined} game the frame's `__gp` */
+export function playsNow(step, atOnce, game) {
+  return step === "ready" && (atOnce || !!game?.error);
+}
+
 /** The address the frame plays a build at: the build's stamp (so a new one
  * is fetched), the level being played, and the game's own look when the
  * build lists one (`themes/index.json`: the first, a new game's own).

@@ -633,7 +633,10 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
         })));
     }
 
-    fs::create_dir_all(&out).map_err(|e| format!("creating {}: {e}", out.display()))?;
+    // The folder may be served while this runs, so nothing of it changes
+    // until the whole build is made (GitHub issue 377).
+    let staged = Staged::beside(&out)?;
+    let made = staged.made();
     let mut steps = Vec::new();
     let (tools, tools_note) = match web_tools(config, a.fetch_tools) {
         Ok(t) => (t, None),
@@ -645,7 +648,7 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
     }
     preview
         .arg(config.repo.join("scripts/web/build-preview.sh"))
-        .arg(&out)
+        .arg(&made)
         .arg(&dir)
         .arg(&assets)
         .args(&baselines);
@@ -657,19 +660,19 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
     // A game with its own code plays through its module, beside the page
     // (GitHub issue 332: until then a copy with a hook crate was built to
     // play without it, and the page's own interpreter refused its model).
-    if let Some(m) = module_beside(&config.gp, &dir, &out, a.tuning)? {
+    if let Some(m) = module_beside(&config.gp, &dir, &made, a.tuning)? {
         steps.push(json!({"step": "module", "output": [m["said"]]}));
         manifest["module"] = json!({"make": m["make"], "seconds": m["seconds"]});
     }
 
     let mut names = Vec::new();
-    walk(&out, &out, &mut names)?;
+    walk(&made, &made, &mut names)?;
     let mut files = BTreeMap::new();
     for n in names.iter().filter(|n| n.as_str() != MANIFEST) {
-        files.insert(n.clone(), sha256_file(&out.join(n))?);
+        files.insert(n.clone(), sha256_file(&made.join(n))?);
     }
     manifest["wasm"] = json!({
-        "bytes": fs::metadata(out.join("gp_web.wasm")).map(|m| m.len()).ok(),
+        "bytes": fs::metadata(made.join("gp_web.wasm")).map(|m| m.len()).ok(),
         "optimized": tools.is_some(),
         "note": match (&tools, &tools_note) {
             (Some(_), _) => "shrunk with wasm-opt".to_owned(),
@@ -680,9 +683,8 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
     manifest["files"] = json!(files);
     manifest["build"] = json!(steps);
     let text = serde_json::to_string_pretty(&manifest).expect("JSON serializes") + "\n";
-    let tmp = out.join(format!("{MANIFEST}.tmp"));
-    fs::write(&tmp, &text).map_err(|e| format!("writing {}: {e}", tmp.display()))?;
-    fs::rename(&tmp, out.join(MANIFEST)).map_err(|e| format!("writing {MANIFEST}: {e}"))?;
+    fs::write(made.join(MANIFEST), &text).map_err(|e| format!("writing {MANIFEST}: {e}"))?;
+    staged.land()?;
     Ok(Reply::ok(json!({
         "ok": true,
         "written": true,
@@ -696,6 +698,63 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
         // the public page is served (crate::page_headers).
         "serve": format!("gp host serve --port 0 --play {}", out.display()),
     })))
+}
+
+/// A build made beside the folder it is for and moved into its place whole,
+/// so whoever reads that folder gets the build before or this one, never
+/// one's model beside the other's module. Dropped before it lands, as when a
+/// step fails, it leaves the folder as it was.
+struct Staged {
+    out: PathBuf,
+    holder: PathBuf,
+}
+
+impl Staged {
+    fn beside(out: &Path) -> Result<Self, String> {
+        // The folder itself, when `out` is a link to it.
+        let out = fs::canonicalize(out).unwrap_or_else(|_| out.to_owned());
+        let (Some(parent), Some(name)) = (out.parent(), out.file_name()) else {
+            return Err(format!("{} can't be a build's folder", out.display()));
+        };
+        let holder = parent.join(format!(
+            ".{}.building-{}",
+            name.to_string_lossy(),
+            std::process::id()
+        ));
+        let s = Self { out, holder };
+        // What a process of this number left when it was stopped.
+        let _ = fs::remove_dir_all(&s.holder);
+        fs::create_dir_all(s.made())
+            .map_err(|e| format!("creating {}: {e}", s.made().display()))?;
+        Ok(s)
+    }
+
+    /// Where the build is made: a folder of `out`'s own name, which
+    /// build-preview.sh keeps its work by.
+    fn made(&self) -> PathBuf {
+        self.holder.join(self.out.file_name().unwrap_or_default())
+    }
+
+    fn land(self) -> Result<(), String> {
+        let before = self.holder.join(".before");
+        let had = self.out.exists();
+        let moved = |e: std::io::Error| format!("moving the build to {}: {e}", self.out.display());
+        if had {
+            fs::rename(&self.out, &before).map_err(moved)?;
+        }
+        fs::rename(self.made(), &self.out).map_err(|e| {
+            if had {
+                let _ = fs::rename(&before, &self.out);
+            }
+            moved(e)
+        })
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.holder);
+    }
 }
 
 /// Whether the game in `dir` has code of its own: its package.toml names a
@@ -720,9 +779,6 @@ pub fn module_beside(
 ) -> Result<Option<Value>, String> {
     let module = out.join("module.wasm");
     if !has_hooks(dir) {
-        if module.exists() {
-            fs::remove_file(&module).map_err(|e| format!("{}: {e}", module.display()))?;
-        }
         return Ok(None);
     }
     let started = std::time::Instant::now();

@@ -319,7 +319,7 @@ impl Preview {
         let missing = interp.ext_hooks();
         if !missing.is_empty() {
             return Err(format!(
-                "the model `{}` names ext hooks this gp_web.wasm has no crate for: {}. Register the model's ext/ crate in crates/gp-exts (docs/interpreter.md, \"Hooks in gp\") and build the preview again",
+                "this build of `{}` is missing part of the game's own code ({}). It plays once the game is built again",
                 interp.spec().name,
                 missing.join(", ")
             ));
