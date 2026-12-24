@@ -950,15 +950,6 @@ pub fn view_lines(v: &crate::place::View) -> Vec<String> {
     out
 }
 
-/// The board's name for a room's screen, as a `#+ piece` line names it.
-fn screen_of(room: &str, data: &Data) -> Result<String, String> {
-    data.rooms
-        .iter()
-        .find(|r| r.name == room)
-        .map(|r| r.screen.clone())
-        .ok_or_else(|| format!("the set {} has no room {room}", data.set))
-}
-
 fn lane_word(l: Option<i64>) -> String {
     l.map_or_else(|| "-".to_owned(), |n| n.to_string())
 }
@@ -971,23 +962,27 @@ pub fn piece_lines(rooms: &[Room], data: &Data) -> (Vec<String>, Vec<String>) {
 }
 
 /// art.txt's `#+ line_layer` and `#+ line_key` lines for a theme's
-/// per-line layers, each on the screen the data layer gives its room, or
-/// on every screen when it names none.
+/// per-line layers, each on every screen the data layer gives its room
+/// (GitHub issue 380), or on every screen when it names none.
 pub fn layer_lines(
     layers: &[crate::line_layer::LineLayer],
     data: Option<&Data>,
 ) -> (Vec<String>, Vec<String>) {
     let (mut lines, mut problems) = (Vec::new(), Vec::new());
     for l in layers {
-        let screen = match (&l.room, data) {
-            (None, _) => "-".to_owned(),
-            (Some(room), Some(d)) => match screen_of(room, d) {
-                Ok(s) => s,
-                Err(e) => {
-                    problems.push(format!("line layer {}: {e}", l.name));
+        let screens = match (&l.room, data) {
+            (None, _) => vec!["-".to_owned()],
+            (Some(room), Some(d)) => {
+                let screens = crate::room_lines::screens_of(&crate::room_lines::entries(d, room));
+                if screens.is_empty() {
+                    problems.push(format!(
+                        "line layer {}: the set {} has no room {room}",
+                        l.name, d.set
+                    ));
                     continue;
                 }
-            },
+                screens
+            }
             (Some(room), None) => {
                 problems.push(format!(
                     "line layer {}: it is in the room {room}, and the theme's build plan names no data layer",
@@ -997,33 +992,36 @@ pub fn layer_lines(
             }
         };
         lines.extend(crate::shown::note_lines(&l.note));
-        if let Some(p) = &l.plane {
-            let turn = p.turn.as_ref().and_then(crate::line_layer::Turn::words);
+        for screen in screens {
+            if let Some(p) = &l.plane {
+                let turn = p.turn.as_ref().and_then(crate::line_layer::Turn::words);
+                lines.push(format!(
+                    "#+ plane {screen} {} {} {} {} {} {} {}{}",
+                    l.name,
+                    l.art,
+                    p.size[0],
+                    p.size[1],
+                    p.height,
+                    p.along,
+                    p.across,
+                    turn.map_or_else(String::new, |t| format!(" {t}"))
+                ));
+                continue;
+            }
             lines.push(format!(
-                "#+ plane {screen} {} {} {} {} {} {} {}{}",
+                "#+ line_layer {screen} {} {} {} {}",
                 l.name,
                 l.art,
-                p.size[0],
-                p.size[1],
-                p.height,
-                p.along,
-                p.across,
-                turn.map_or_else(String::new, |t| format!(" {t}"))
+                lane_word(l.lane),
+                l.distance
             ));
-            continue;
-        }
-        lines.push(format!(
-            "#+ line_layer {screen} {} {} {} {}",
-            l.name,
-            l.art,
-            lane_word(l.lane),
-            l.distance
-        ));
-        for k in &l.keys {
-            lines.push(format!(
-                "#+ line_key {} {} {} {} {}",
-                l.name, k.row, k.src, k.scale, k.shift
-            ));
+            // A key is the layer's of that name in the lines before it.
+            for k in &l.keys {
+                lines.push(format!(
+                    "#+ line_key {} {} {} {} {}",
+                    l.name, k.row, k.src, k.scale, k.shift
+                ));
+            }
         }
     }
     (lines, problems)

@@ -804,4 +804,78 @@ mod tests {
         let ok = run(&args(true, false, false), &paths).unwrap();
         assert_eq!(ok.exit, 0, "{}", ok.text);
     }
+
+    /// GitHub issue 380: a line layer is on each screen the data layer
+    /// gives its room, a plane and one with keys.
+    #[test]
+    fn a_line_layer_is_on_each_screen_of_its_room() {
+        let d = tempfile::tempdir().unwrap();
+        let f = theme(d.path());
+        let args = |take: bool, write: bool| BuildArgs {
+            game: "mosshop".into(),
+            theme: "dusk".into(),
+            games: Some(d.path().to_path_buf()),
+            check: false,
+            take,
+            write,
+        };
+        let paths = gp_evidence::Paths::resolve(Some(d.path().join("home")), None, None).unwrap();
+        run(&args(true, true), &paths).unwrap();
+        let put = |at: PathBuf, text: &str| {
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(at, text).unwrap();
+        };
+        let game = d.path().join("mosshop");
+        put(
+            game.join("data/first.toml"),
+            "set = \"first\"\n[[room]]\nname = \"glade\"\nscreen = \"level-main.png\"\n\
+             [[room]]\nname = \"glade\"\nscreen = \"level-title.png\"\n\
+             screens = [\"level-main.png\", \"level-end.png\"]\n",
+        );
+        put(
+            f.src.join("views/hall.toml"),
+            "format = \"gp-view 2\"\nname = \"hall\"\nkind = \"perspective\"\n\
+             nearer = \"less\"\nvanish = [128, 80]\nfocal = 200\nheight = 60\neye = -100\n\n\
+             [[track]]\nlane = 0\nacross = 0\n",
+        );
+        put(
+            f.src.join("line-layers/floor.toml"),
+            "format = \"gp-line-layer 2\"\nname = \"floor\"\nart = \"art/floor.png\"\n\
+             room = \"glade\"\n[plane]\nsize = [4, 4]\nalong = 64\nacross = 64\n",
+        );
+        put(
+            f.src.join("line-layers/road.toml"),
+            "format = \"gp-line-layer 1\"\nname = \"road\"\nart = \"art/road.png\"\n\
+             room = \"glade\"\nlane = 0\n[[key]]\nrow = 120\nsrc = 0\nscale = 256\n\
+             [[key]]\nrow = 124\nsrc = 64\nscale = 1024\n",
+        );
+        let mut settings = theme::read(&f.src).unwrap();
+        settings.build.data = "first".into();
+        settings.build.view = "hall".into();
+        theme::write(&f.src, &settings).unwrap();
+        run(&args(false, true), &paths).unwrap();
+        let art = fs::read_to_string(f.dir.join("art.txt")).unwrap();
+        let rules = gp_present::art::ArtRules::read(&art).unwrap();
+        let passed = |l: &str| l.starts_with("#+ plane") || l.starts_with("#+ line_");
+        assert!(
+            !rules.skipped.iter().any(|(_, l)| passed(l)),
+            "{:?}\n{art}",
+            rules.skipped
+        );
+        let want = ["level-main.png", "level-title.png", "level-end.png"];
+        let planes: Vec<&str> = rules
+            .depth
+            .planes
+            .iter()
+            .filter_map(|p| p.screen.as_deref())
+            .collect();
+        assert_eq!(planes, want, "{art}");
+        let layers: Vec<(&str, usize)> = rules
+            .depth
+            .layers
+            .iter()
+            .filter_map(|l| Some((l.screen.as_deref()?, l.keys.len())))
+            .collect();
+        assert_eq!(layers, want.map(|s| (s, 2)), "{art}");
+    }
 }

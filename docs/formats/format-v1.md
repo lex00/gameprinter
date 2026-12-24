@@ -599,7 +599,7 @@ src = 1024
 scale = 1024
 ```
 
-`row` is the screen line, `src` the picture's row in sixteenths of a pixel, `scale` the width of a picture pixel in 1024ths of a game pixel, and `shift` the picture's middle from the screen's in sixteenths of a game pixel. The lines between two keys take their numbers in proportion. It stands on a lane like a piece. `room` names the room it is in; left out, it is in every room.
+`row` is the screen line, `src` the picture's row in sixteenths of a pixel, `scale` the width of a picture pixel in 1024ths of a game pixel, and `shift` the picture's middle from the screen's in sixteenths of a game pixel. The lines between two keys take their numbers in proportion. It stands on a lane like a piece. `room` names the room it is in, and the layer, or its plane, is drawn on every screen the data layer gives that room (GitHub issue 380); left out, it is in every room.
 
 ### A plane
 
@@ -752,9 +752,9 @@ This gp reads both versions. A version 1 record stays version 1 when it is writt
 | `#+ piece_base SCREEN NAME X1 Y1 X2 Y2 TALL` | The line the piece stands on, from its own top left, and how tall it is over it, under a radial view |
 | `#+ view_cuts SCREEN...` | The screens of version 1 rooms: they keep their cut rules and are not drawn by place |
 | `#+ room_place CLASS LANE DISTANCE over\|under [unplaced]` | In a `#+ room` block: the class's cells stand at a place. The room is drawn again over them in depth order (GitHub issue 307) |
-| `#+ plane SCREEN NAME ART W H HEIGHT ALONG ACROSS [turn FROM CIRCLE]` | A plane the camera sees: its picture and that picture's size, how high it is, and how many steps the picture covers along and across. With `turn`, how far it is turned: a number or `field:NAME`, and how much of it is a whole turn |
+| `#+ plane SCREEN NAME ART W H HEIGHT ALONG ACROSS [turn FROM CIRCLE]` | A plane the camera sees, on one screen of its room: its picture and that picture's size, how high it is, and how many steps the picture covers along and across. With `turn`, how far it is turned: a number or `field:NAME`, and how much of it is a whole turn |
 | `#+ line_layer SCREEN NAME ART LANE DISTANCE` | A per-line layer; screen `-` is every screen |
-| `#+ line_key NAME ROW SRC SCALE SHIFT` | One key of it |
+| `#+ line_key NAME ROW SRC SCALE SHIFT` | One key of the last `line_layer` of that name above it: a layer of a room with several screens has its line and its keys for each |
 | `#+ far_layer SCREEN NAME ART W H X Y ALONG ACROSS REPEAT STAND [turn HEADING PITCH]` | A picture that slides with the level's camera at a rate of its own ([theme.md](theme.md#far-layers)). Its record is `[[build.far_layer]]`; with a `lane` it is sorted on that lane as a per-line layer is, and with none it needs no view |
 | `#+ transform PICTURE a b c d e f` | The transform of the pose showing this picture |
 

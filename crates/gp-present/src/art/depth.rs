@@ -803,7 +803,14 @@ impl DepthRules {
             }
             ["far_layer", rest @ ..] => self.far.push(FarRule::read(rest)?),
             ["line_key", name, row, src, scale, shift] => {
-                let l = self.layers.iter_mut().find(|l| l.name == *name).ok_or(())?;
+                // The last layer of that name: one on more screens than one
+                // has a line and its keys for each (GitHub issue 380).
+                let l = self
+                    .layers
+                    .iter_mut()
+                    .rev()
+                    .find(|l| l.name == *name)
+                    .ok_or(())?;
                 let k = [int(row)?, int(src)?, int(scale)?, int(shift)?];
                 if k[2] <= 0 || l.keys.last().is_some_and(|p| p[0] >= k[0]) {
                     return Err(());
