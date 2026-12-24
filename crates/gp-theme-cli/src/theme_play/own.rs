@@ -46,15 +46,19 @@ fn assets(game_dir: &Path, facts: &GameFacts, paths: &Paths) -> Result<PathBuf> 
     if dir.join(gp_assets::MAP_FILE).is_file() {
         return Ok(dir);
     }
-    let how = if game_dir.join(gp_assets::authored::AUTHORED_FILE).is_file() {
-        format!("build them with gp template build {}", game_dir.display())
-    } else {
-        "lift them from its ROM with gp assets lift ROM".to_owned()
-    };
+    // A game made here holds them as text: built now.
+    if game_dir.join(gp_assets::authored::AUTHORED_FILE).is_file() {
+        let gp = std::env::current_exe().context("finding gp")?;
+        gp_mcp::fork::build_authored(&gp, game_dir).map_err(|e| anyhow!(e))?;
+        if dir.join(gp_assets::MAP_FILE).is_file() {
+            return Ok(dir);
+        }
+    }
     bail!(
-        "{}'s pictures aren't on this computer yet ({} holds none): {how}",
+        "{}'s pictures aren't on this computer yet ({} holds none): {}",
         facts.title,
-        dir.display()
+        dir.display(),
+        gp_mcp::fork::how_made(game_dir)
     )
 }
 

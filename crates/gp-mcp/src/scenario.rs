@@ -457,11 +457,9 @@ pub fn run_all(config: &Config, dir: &Path, req: &Request) -> Result<Value, Stri
         .iter()
         .filter(|(n, _)| req.names.is_empty() || req.names.contains(n))
         .collect();
-    let assets = config
-        .assets_of(dir, model.model.source.as_deref())
-        .ok_or("the model names no source, so start with --assets")?;
+    let assets = crate::fork::ready_assets(config, dir, model.model.source.as_deref())?;
     let lifted = Lifted::read_dir(&assets, &model)
-        .map_err(|e| format!("{e} (lift the model's assets with gp assets lift)"))?;
+        .map_err(|e| format!("{e} ({})", crate::fork::how_made(dir)))?;
     let env = Env {
         config,
         model: &model,

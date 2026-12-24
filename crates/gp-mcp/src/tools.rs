@@ -1236,11 +1236,9 @@ fn preview(config: &Config, a: PreviewArgs) -> Result<Reply, String> {
     if let Some(l) = &level {
         model = gp_interp::baseline::at_level(&model, l)?;
     }
-    let assets = config
-        .assets_of(&dir, model.model.source.as_deref())
-        .ok_or("the model names no source, so start the server with --assets")?;
+    let assets = crate::fork::ready_assets(config, &dir, model.model.source.as_deref())?;
     let lifted = Lifted::read_dir(&assets, &model)
-        .map_err(|e| format!("{e} (lift the model's assets with gp assets lift)"))?;
+        .map_err(|e| format!("{e} ({})", crate::fork::how_made(&dir)))?;
     crate::preview::check_theme(&dir, a.theme.as_deref())?;
     let (mut rt, not_run) = crate::preview::Run::open(config, &dir, &model, lifted)?;
     let mut at = a.at.clone();

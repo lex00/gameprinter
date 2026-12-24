@@ -34,11 +34,9 @@ fn stamp(text: &str) -> String {
 fn load(config: &Config, copy: &str) -> Result<(String, Interp), String> {
     let dir = config.existing_copy(copy)?;
     let (text, model) = tools::load_model(&dir)?;
-    let assets = config
-        .assets_of(&dir, model.model.source.as_deref())
-        .ok_or("the model names no source, so start with --assets")?;
+    let assets = gp_mcp::fork::ready_assets(config, &dir, model.model.source.as_deref())?;
     let lifted = Lifted::read_dir(&assets, &model)
-        .map_err(|e| format!("{e} (lift the model's assets with gp assets lift)"))?;
+        .map_err(|e| format!("{e} ({})", gp_mcp::fork::how_made(&dir)))?;
     Ok((stamp(&text), Interp::load(&model, &lifted)?))
 }
 

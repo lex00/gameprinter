@@ -190,6 +190,9 @@ pub fn fork(config: &Config, a: ForkArgs) -> Result<Reply, String> {
         fs::copy(&path, &dst).map_err(|e| format!("copying {rel}: {e}"))?;
         copied.push(rel);
     }
+    // Any session opened in the copy's folder has gp's server (GitHub
+    // issue 389).
+    crate::server::write_project(&tmp)?;
     fs::rename(&tmp, &to).map_err(|e| format!("renaming {} into place: {e}", tmp.display()))?;
 
     let m = manifest(&to);
@@ -229,6 +232,74 @@ pub fn fork(config: &Config, a: ForkArgs) -> Result<Reply, String> {
 /// True when a directory holds a lift: its asset map, `assets.toml`.
 fn lifted(dir: &Path) -> bool {
     dir.join(gp_assets::MAP_FILE).is_file()
+}
+
+/// How the assets of the game in `dir` are made, for a message: a game made
+/// here holds them as text, and a port's come from its ROM.
+pub fn how_made(dir: &Path) -> String {
+    if dir.join(gp_assets::authored::AUTHORED_FILE).is_file() {
+        format!(
+            "gp template build {} makes them again from its authored.toml",
+            dir.display()
+        )
+    } else {
+        "lift them from its ROM with gp assets lift".to_owned()
+    }
+}
+
+/// Builds a made-here game's pictures and tables from its `authored.toml`
+/// with the gp at `gp` (`gp template build DIR`). It writes nothing in the
+/// game's folder.
+pub fn build_authored(gp: &Path, dir: &Path) -> Result<(), String> {
+    let o = std::process::Command::new(gp)
+        .args(["--json", "template", "build"])
+        .arg(dir)
+        .env("GP_NO_HINTS", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("running {}: {e}", gp.display()))?;
+    // Exit 1 is a pin of template.toml behind its text (the build says so
+    // to `--write`): the assets are made all the same.
+    if matches!(o.status.code(), Some(0 | 1)) {
+        return Ok(());
+    }
+    Err(format!(
+        "the game's pictures and tables didn't build ({}): {}",
+        how_made(dir),
+        String::from_utf8_lossy(&o.stderr).trim()
+    ))
+}
+
+/// The assets the copy in `dir` runs on ([`Config::assets_of`]), there to be
+/// read: those of a game made here are built first when they are gone
+/// (GitHub issue 388). What it can't make it says how to make.
+pub fn ready_assets(config: &Config, dir: &Path, source: Option<&str>) -> Result<PathBuf, String> {
+    // One build of them at a time: a second call waits and finds them.
+    static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let at = config
+        .assets_of(dir, source)
+        .ok_or("the model names no source, so start the server with --assets")?;
+    let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+    if lifted(&at) {
+        return Ok(at);
+    }
+    if config.assets.is_some() {
+        return Err(format!(
+            "the server was started with --assets {}, which holds none; start it with this game's, or without --assets",
+            at.display()
+        ));
+    }
+    if dir.join(gp_assets::authored::AUTHORED_FILE).is_file() {
+        build_authored(&config.gp, dir)?;
+        if lifted(&at) {
+            return Ok(at);
+        }
+    }
+    Err(format!(
+        "no assets for this copy in {}: {}",
+        at.display(),
+        how_made(dir)
+    ))
 }
 
 /// The copy's lifted assets: there already, made now when that is cheap

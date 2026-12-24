@@ -460,10 +460,7 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
         return Ok(refused("model check", report["problems"].clone()));
     }
 
-    let assets = config
-        .assets_of(&dir, source)
-        .filter(|a| a.join(gp_assets::MAP_FILE).is_file())
-        .ok_or("no assets for this copy: start the server with --assets, or lift them with gp assets lift")?;
+    let assets = crate::fork::ready_assets(config, &dir, source)?;
     let map_text = fs::read_to_string(assets.join(gp_assets::MAP_FILE))
         .map_err(|e| format!("reading {}: {e}", gp_assets::MAP_FILE))?;
     let map = gp_assets::AssetMap::parse(&map_text).map_err(|e| e.to_string())?;
