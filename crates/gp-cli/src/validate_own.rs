@@ -16,6 +16,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use gp_contract::{CONTRACT_FILE, Contract, Level};
 use gp_evidence::Paths;
+use gp_interp::baseline::ModelBaseline;
 use gp_model::path::{self, Concrete};
 use gp_model::{Model, parts};
 use serde_json::{Value, json};
@@ -28,6 +29,108 @@ pub(crate) fn count(dir: &Path) -> usize {
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
         .count()
+}
+
+/// A baseline of the game's own that plays a stage to its end.
+pub(crate) struct Finishes {
+    baseline: String,
+    ended: gp_interp::ended::Ended,
+}
+
+impl Finishes {
+    pub fn said(&self) -> String {
+        use gp_interp::ended::How;
+        let how = match &self.ended.how {
+            How::Goal => "reaches the goal".to_owned(),
+            How::Next(l) => format!("goes on to level {l}"),
+        };
+        format!(
+            "it can be finished: the game's baseline {}, which plays as recorded, {how} at frame {}",
+            self.baseline, self.ended.frame
+        )
+    }
+
+    pub fn json(&self) -> Value {
+        json!({"finished": true, "checked": true, "frame": self.ended.frame,
+            "by": "baseline", "baseline": self.baseline})
+    }
+}
+
+/// The first of the game's own baselines from `level` that plays it to its
+/// end ([`gp_interp::ended`]) and plays as recorded, on `src`: what shows a
+/// stage no search here can play can be finished (GitHub issue 374). With
+/// none, why.
+pub(crate) fn finishes(
+    dir: &Path,
+    src: &crate::hosted::Source,
+    level: &str,
+) -> Result<Finishes, String> {
+    let mut files: Vec<_> = std::fs::read_dir(dir.join(gp_interp::baseline::DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .collect();
+    files.sort();
+    let mut from = 0;
+    let mut moved = Vec::new();
+    let mut at = None;
+    for f in files {
+        // One that can't be read is `gp interp baselines`' to name.
+        let Ok(b) = ModelBaseline::load(&f) else {
+            continue;
+        };
+        if b.level != level {
+            continue;
+        }
+        from += 1;
+        if at.is_none() {
+            let m = src.parse_model().map_err(|e| format!("{e:#}"))?;
+            let m = gp_interp::baseline::at_level(&m, level)?;
+            at = Some(src.edited(&m).map_err(|e| format!("{e:#}"))?);
+        }
+        let open = || {
+            at.as_ref()
+                .expect("set above")
+                .open()
+                .map_err(|e| format!("{e:#}"))
+        };
+        let input = b.input()?;
+        let Some(ended) = gp_interp::ended::ended(&mut open()?, &input)? else {
+            continue;
+        };
+        let baseline = f
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let run = gp_interp::baseline::run_on(&mut open()?, &input, &b.expects)?;
+        if run.digest == b.digest
+            && b.expects
+                .iter()
+                .zip(&run.got)
+                .all(|(e, got)| got.as_deref() == Some(e.equals.as_str()))
+        {
+            return Ok(Finishes { baseline, ended });
+        }
+        moved.push(baseline);
+    }
+    Err(if !moved.is_empty() {
+        format!(
+            "{} ends it but doesn't play as recorded (gp interp baselines says how)",
+            moved.join(", ")
+        )
+    } else {
+        format!(
+            "{} plays it to its end, which would show it: until goal.reached fires (a rule ends a stage with do = [\"emit:goal.reached\"]) or the game goes on to its next level",
+            match from {
+                0 => "it has no baseline that".to_owned(),
+                1 => "its one baseline never".to_owned(),
+                n => format!("none of its {n} baselines"),
+            }
+        )
+    })
 }
 
 /// The baselines' result: whether they hold, how many don't, the lines that
@@ -322,6 +425,148 @@ fn level_of(c: &Contract, b: &gp_contract::Bound<'_>, p: &Concrete) -> Level {
 mod tests {
     use super::*;
     use std::fs;
+
+    /// GitHub issue 374: a game whose player stands at a rail, with no
+    /// gravity, run or jump, and whose stage a rule ends. The stage keeps
+    /// the kit's rules with nothing under the player; nothing plays it, so
+    /// it is not checked and fails nothing; and a baseline that plays it to
+    /// its end shows it can be finished, to `gp level verify` and to `gp
+    /// validate` alike.
+    #[test]
+    fn a_stage_no_search_plays_is_finished_by_its_own_baseline() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = crate::test_paths(d.path());
+        let made = crate::game_empty::run(
+            &crate::game_empty::Empty {
+                name: "rail",
+                title: None,
+            },
+            &paths,
+        )
+        .unwrap();
+        let dir = std::path::PathBuf::from(made.json["dir"].as_str().unwrap());
+        let file = dir.join("model.toml");
+        let mut text = fs::read_to_string(&file).unwrap();
+        let cut = |text: &mut String, from: &str, to: &str| {
+            let i = text.find(from).unwrap();
+            let j = i + text[i..].find(to).unwrap();
+            text.replace_range(i..j, "");
+        };
+        let falling = text.clone();
+        cut(
+            &mut text,
+            "tile_collision = true\n",
+            "\n[entities.player.hitbox]",
+        );
+        cut(
+            &mut text,
+            "[entities.player.jump]",
+            "[entities.player.sprite]",
+        );
+        cut(&mut text, "[levels.main.goal]", "[[levels.main.spawn]]");
+        let high = |t: &str| {
+            let i = t.find("[[levels.main.spawn]]").unwrap();
+            let y = i + t[i..].find("\ny = ").unwrap() + 1;
+            let end = y + t[y..].find('\n').unwrap();
+            format!("{}y = 32{}", &t[..y], &t[end..])
+        };
+        // The button ends the stage.
+        let text = high(&text).replacen(
+            "[[rules.game.states.playing.transition]]\n",
+            "[[rules.game.states.playing.transition]]\nto = \"playing\"\npressed = \"jump\"\ndo = [\"emit:goal.reached\"]\n\n[[rules.game.states.playing.transition]]\n",
+            1,
+        );
+        let verify = || crate::level_edit::verify_cmd(&dir, None, 1, 100, None, &paths).unwrap();
+
+        // The player that falls still needs the ground.
+        fs::write(&file, high(&falling)).unwrap();
+        let o = verify();
+        assert_eq!(o.exit, 1, "{}", o.text);
+        assert!(o.text.contains("it would fall"), "{}", o.text);
+
+        fs::write(&file, &text).unwrap();
+        let o = verify();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(o.json["breaks"], json!([]), "{}", o.text);
+        assert_eq!(o.json["checked"], false);
+        assert!(
+            o.text.contains("NOT CHECKED whether it can be finished")
+                && o.text
+                    .contains("it has no baseline that plays it to its end"),
+            "{}",
+            o.text
+        );
+
+        // A run that never presses ends nothing; one that does shows it.
+        let kept = dir.join(gp_interp::baseline::DIR);
+        fs::create_dir_all(&kept).unwrap();
+        let write = |name: &str, holds: &str| {
+            fs::write(
+                kept.join(format!("{name}.toml")),
+                format!("format = \"0.1.0\"\nmodel = \"rail\"\nlevel = \"main\"\nrecorded = \"hand\"\nframes = 40\nholds = [{holds}]\ndigest = \"\"\n"),
+            )
+            .unwrap();
+        };
+        write("a-idle", "");
+        assert_eq!(verify().json["checked"], false);
+        write("b-press", "\"a@20-22\"");
+        // Not as recorded, it shows nothing.
+        let o = verify();
+        assert_eq!(
+            (o.exit, &o.json["checked"]),
+            (0, &json!(false)),
+            "{}",
+            o.text
+        );
+        assert!(
+            o.text
+                .contains("b-press ends it but doesn't play as recorded"),
+            "{}",
+            o.text
+        );
+        crate::search::baselines_cmd(&dir, None, true, None, false, &paths).unwrap();
+        let o = verify();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(o.json["finished"]["baseline"], "b-press", "{}", o.text);
+        assert_eq!(o.json["checked"], true);
+        assert!(
+            o.text
+                .contains("it can be finished: the game's baseline b-press"),
+            "{}",
+            o.text
+        );
+
+        // gp validate says the same, by verify with the level kit and by the
+        // reach search without it, where one with no baseline is unchecked.
+        let validate = || {
+            let args = crate::validate::ValidateArgs {
+                model: dir.clone(),
+                against: Vec::new(),
+                store: false,
+                runtime: crate::validate::RuntimeArg::Interp,
+                module: None,
+                assets: None,
+                rom: None,
+                mapping: None,
+                no_save: true,
+                power_on: false,
+                which: false,
+                targets: Vec::new(),
+            };
+            crate::validate_fit::run(&args, &paths, false).unwrap()
+        };
+        let stage = |o: &crate::Outcome| o.json["changed"]["stages"][0].clone();
+        let o = validate();
+        assert_eq!((o.exit, &stage(&o)["ok"]), (0, &json!(true)), "{}", o.text);
+        fs::rename(dir.join(crate::level_kit::DIR), d.path().join("kit")).unwrap();
+        let o = validate();
+        assert_eq!((o.exit, &stage(&o)["ok"]), (0, &json!(true)), "{}", o.text);
+        assert_eq!(stage(&o)["how"], "its own baseline");
+        fs::remove_dir_all(&kept).unwrap();
+        let o = validate();
+        assert_eq!((o.exit, &stage(&o)["ok"]), (0, &Value::Null), "{}", o.text);
+        assert_eq!(o.json["changed"]["unchecked"], json!(["main"]));
+    }
 
     fn git(dir: &Path, args: &[&str]) {
         let o = Command::new("git")

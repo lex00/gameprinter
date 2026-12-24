@@ -151,6 +151,15 @@ pub fn keeps_words(kind: &gp_sim::spec::Kind) -> bool {
     })
 }
 
+/// Something pulls the entity down (in any of its states): a jump's, a
+/// fall's, a hop's or a leap's gravity. One without any stays at the height
+/// it is put at, whatever is under it.
+pub fn falls(kind: &gp_sim::spec::Kind) -> bool {
+    any_state(kind, |k| {
+        k.jump.is_some() || k.fall.is_some() || k.hop.is_some() || k.leap.is_some()
+    })
+}
+
 /// The entity follows a path (in any of its states), so its state has the
 /// path's own parts: `home_x`, `home_y`, `path_back` and `wait`.
 pub fn follows_path(kind: &gp_sim::spec::Kind) -> bool {

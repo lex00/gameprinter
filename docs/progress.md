@@ -92,7 +92,7 @@ A new game's steps:
 | `give_look` Give it a look | You | Until DONE WITH THE LOOK or SKIP | MAKE A THEME FOR IT: the theme journey on the new game |
 | `share` Play and share | You | Then | PLAY IT, and MAKE A SHARE LINK (`gp game share`): the game in the person's own registry on this computer, with the themes made for it, and the link that plays it, `/share/p?g=local/NAME&look=ID`. For anyone else, `gp game share --registry --namespace --source --page` writes the person's registry and a page that reads it at its https address, which they put online ([host-your-own.md](host-your-own.md#a-game-with-its-own-pictures)) |
 
-Not there yet, and said so on the page: CHECK THE STAGE on a stage `gp level verify` can't play to its end answers NOT CHECKED with the reason (docs/level-kit.md, "Editing a stage", says which kinds it plays; Moss Hop's tile stage is one).
+Not there yet, and said so on the page: CHECK THE STAGE on a stage `gp level verify` can't play to its end answers NOT CHECKED with the reason, unless one of the game's own baselines plays it to its end (docs/level-kit.md, "Editing a stage", says which kinds it plays; Moss Hop's tile stage is one).
 
 ## A ROM theme's ladder
 

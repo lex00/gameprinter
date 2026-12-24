@@ -54,6 +54,7 @@ pub mod compile;
 pub mod corpus;
 pub mod describe;
 pub mod difficulty;
+pub mod ended;
 pub mod external;
 pub mod finish;
 pub mod lifted;

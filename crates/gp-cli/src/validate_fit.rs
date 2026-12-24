@@ -695,7 +695,7 @@ fn check_stages(
             continue;
         }
         out.push(match &source {
-            Ok(s) => reach_stage(s, level),
+            Ok(s) => reach_stage(dir, s, level),
             Err(e) => Stage {
                 level: level.clone(),
                 ok: None,
@@ -860,8 +860,29 @@ fn verified(dir: &Path, level: &str, covers: bool, covered: &[String], j: &Value
 
 /// Any other stage, by the reach search and the playthrough
 /// (`gp interp reach`): the goal reachable by the player alone, then a run
-/// to it with every enemy in.
-fn reach_stage(src: &crate::hosted::Source, level: &str) -> Stage {
+/// to it with every enemy in. One those can't play is shown to be finished
+/// by a baseline of the game's own that plays it to its end, when one does.
+fn reach_stage(dir: &Path, src: &crate::hosted::Source, level: &str) -> Stage {
+    let s = searched_stage(src, level);
+    if s.ok.is_some() {
+        return s;
+    }
+    match crate::validate_own::finishes(dir, src, level) {
+        Ok(b) => Stage {
+            ok: Some(true),
+            how: "its own baseline",
+            said: format!("{}. No search played it: {}", b.said(), s.said),
+            detail: b.json(),
+            ..s
+        },
+        Err(none) => Stage {
+            said: format!("{}; {none}", s.said),
+            ..s
+        },
+    }
+}
+
+fn searched_stage(src: &crate::hosted::Source, level: &str) -> Stage {
     let how = "reach and playthrough";
     let stage = |ok, said: String, detail: Value| Stage {
         level: level.into(),

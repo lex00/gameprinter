@@ -612,9 +612,11 @@ pub enum LevelCmd {
     /// on and plays a stage with no goal until it ends; a tile stage plays
     /// the reach search and the playthrough. It plays the level named,
     /// reached as the game reaches it: each stage before it ended at its
-    /// goal by the model's own rules. Exits 1 when a rule breaks, it can't
-    /// be finished, it is too close to the original's layout, or it
-    /// couldn't be played to its end (NOT CHECKED, never a pass).
+    /// goal by the model's own rules. A stage no search can play is finished
+    /// by one of the game's own baselines that plays it to its end. Exits 1
+    /// when a rule breaks, it can't be finished or it is too close to the
+    /// original's layout. A stage nothing could play to its end is said to
+    /// be NOT CHECKED, with the reason, and fails nothing.
     ///
     /// Example: gp level verify my_mine
     Verify {

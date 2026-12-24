@@ -2208,7 +2208,8 @@ fn tile_rules(
 
 /// What a tile stage breaks, each with its rule's key (`size`, `start` or
 /// `goal`): every start inside the level, the hero's on ground (a solid
-/// or top-only cell under its feet), and the goal inside the level.
+/// or top-only cell under its feet) when something pulls it down, and the
+/// goal inside the level.
 fn tile_breaks(spec: &Spec, li: usize) -> Vec<(&'static str, String)> {
     use gp_sim::spec::Role;
     let l = &spec.levels[li];
@@ -2226,7 +2227,7 @@ fn tile_breaks(spec: &Spec, li: usize) -> Vec<(&'static str, String)> {
                 ),
             ));
         }
-        if k.role != Role::Player {
+        if k.role != Role::Player || !gp_interp::state::falls(k) {
             continue;
         }
         let hb = k.tile_hitbox;
@@ -3506,6 +3507,24 @@ impl Played {
         self.not_checked = Some(why);
         self
     }
+
+    /// A stage the searches couldn't play is shown to be finished by one of
+    /// the game's own baselines that plays it to its end, when one does
+    /// (GitHub issue 374).
+    fn or_by_a_baseline(mut self, dir: &Path, src: &crate::hosted::Source, level: &str) -> Self {
+        let Some(why) = self.not_checked.take() else {
+            return self;
+        };
+        self.lines.pop();
+        match crate::validate_own::finishes(dir, src, level) {
+            Ok(b) => {
+                self.lines.push(format!("{}. No search played it: {why}", b.said()));
+                self.finished = b.json();
+                self
+            }
+            Err(none) => self.not_checked(format!("{why}; {none}")),
+        }
+    }
 }
 
 /// A girder stage, played: the direct route up its ladders with the
@@ -3799,7 +3818,8 @@ pub(crate) fn verify_cmd(
         play_tiles(&src, c.li)
     } else {
         play_girders(&g, &c, &src, runs, frames)
-    };
+    }
+    .or_by_a_baseline(&g.dir, &src, &level);
     lines.extend(played.lines.iter().cloned());
     let not_checked = played.not_checked.clone();
     let mut finished = played.finished.clone();
@@ -3811,7 +3831,7 @@ pub(crate) fn verify_cmd(
     {
         finished["said"] = json!(l);
     }
-    if played.finished["finished"] != true {
+    if played.finished["finished"] == false {
         ok = false;
     }
     let s = played.measured.clone();
@@ -3866,20 +3886,19 @@ pub(crate) fn verify_cmd(
     let file = picture_path(paths, &g, &level, false);
     draw(&c, &g.model, &file)?;
     lines.push(format!("picture by kind (no ROM art): {}", file.display()));
-    let failed = !c.broke.is_empty() || orig["apart"] == false || finished["finished"] == false;
-    lines.push(if ok {
+    lines.push(if ok && not_checked.is_none() {
         format!(
             "PASS: the stage keeps the kit's rules, can be finished{}{}",
             if orig["held"] == false { " (a game made here has no original's layout to be apart from)" } else { " and is apart from the original's layout" },
             if out_of > 0 { format!("; {out_of} play measures are outside their tolerances, which says what to move, not that it can't be played") } else { String::new() }
         )
-    } else if failed {
+    } else if !ok {
         format!(
             "FAIL: see above{}",
             if not_checked.is_some() { "; and whether it can be finished was NOT CHECKED" } else { "" }
         )
     } else {
-        "NOT CHECKED: nothing above failed, but this check couldn't play the stage to its end, so nothing here says it can be finished".to_owned()
+        "PASS on what could be checked, NOT a full check: nothing above failed, but this check couldn't play the stage to its end, so nothing here says it can be finished".to_owned()
     });
     Ok(Outcome {
         json: json!({
