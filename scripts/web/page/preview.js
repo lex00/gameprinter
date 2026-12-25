@@ -109,7 +109,7 @@ import { artFiles, readArt, readPieces, roomAgainAfter } from "./theme-files.js"
 import { alignTurn, firstSends } from "./board-boot.js";
 import { seekDraw } from "./seek-draw.js";
 import { olderModule } from "./module-age.js";
-import { letterPixels, paintFill, paintLetter, paintPart, paintPicture } from "./art-depth.js";
+import { gradient, letterPixels, paintFill, paintLetter, paintPart, paintPicture, paintStage } from "./art-depth.js";
 
 const t = (window.__gp = { marks: {}, hashes: [], results: null, error: null });
 // In control mode each step of the load is told to the page around the
@@ -1601,51 +1601,6 @@ async function main() {
     const c = new OffscreenCanvas(img.width, img.height).getContext("2d", { willReadFrequently: true });
     c.drawImage(img, 0, 0);
     return c.getImageData(0, 0, img.width, img.height).data;
-  };
-  // A gradient from the top color at y0 to the bottom at y1.
-  const gradient = (g, [top, bottom], y0, y1) => {
-    const gr = g.createLinearGradient(0, y0, 0, y1);
-    gr.addColorStop(0, `rgb(${top.join(",")})`);
-    gr.addColorStop(1, `rgb(${bottom.join(",")})`);
-    return gr;
-  };
-  // A stage's draws (stage pixels) painted once into its own canvas.
-  const paintStage = (st, art) => {
-    const S = st.scale;
-    const c = new OffscreenCanvas(st.size[0] * S, st.size[1] * S);
-    const g = c.getContext("2d");
-    const back = gradient(g, st.backdrop, 0, st.size[1] * S);
-    g.fillStyle = back;
-    g.fillRect(0, 0, c.width, c.height);
-    g.imageSmoothingEnabled = true;
-    g.imageSmoothingQuality = "high";
-    for (const [src, part, x, y, w, h, flip, shade, clip] of st.draws) {
-      g.save();
-      if (clip) {
-        g.beginPath();
-        g.rect(...clip);
-        g.clip();
-      }
-      if (src[0] === "backdrop") {
-        g.fillStyle = back;
-        g.fillRect(x, y, w, h);
-      } else {
-        const img = art[src[1]];
-        if (img) {
-          if (shade !== 1000) g.filter = `brightness(${shade / 1000})`;
-          const [sx, sw] = [(part[0] * img.width) / 1000, (part[1] * img.width) / 1000];
-          if (flip) {
-            g.translate(x + w, 0);
-            g.scale(-1, 1);
-            g.drawImage(img, sx, 0, sw, img.height, 0, y, w, h);
-          } else {
-            g.drawImage(img, sx, 0, sw, img.height, x, y, w, h);
-          }
-        }
-      }
-      g.restore();
-    }
-    return c;
   };
   // Drawn again once a picture asked for has come: the game's loop draws
   // every frame anyway, and a page held at a frame (control mode) would

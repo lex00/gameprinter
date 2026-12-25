@@ -230,3 +230,78 @@ export function paintPicture(ctx, img, d, k, sized = (i) => i) {
   ctx.drawImage(sized(img), 0, 0, w * u, h * u);
   ctx.restore();
 }
+
+// A gradient on `g` from the top color at y0 to the bottom at y1.
+export function gradient(g, [top, bottom], y0, y1) {
+  const gr = g.createLinearGradient(0, y0, 0, y1);
+  gr.addColorStop(0, `rgb(${top.join(",")})`);
+  gr.addColorStop(1, `rgb(${bottom.join(",")})`);
+  return gr;
+}
+
+// A room piece's picture `img` in its shade, thousandths of its brightness:
+// each colour times it, rounded down and 255 at most, as the tools' painter
+// has it (gp_look::paint, `stage`). Worked out here and not with the canvas's
+// `filter`, which Safari leaves off (GitHub issue 346).
+export function shaded(img, shade) {
+  const c = new OffscreenCanvas(img.width, img.height);
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.drawImage(img, 0, 0);
+  const own = g.getImageData(0, 0, img.width, img.height);
+  const by = Uint8ClampedArray.from({ length: 256 }, (_, v) => Math.floor((v * shade) / 1000));
+  const d = own.data;
+  for (let i = 0; i < d.length; i += 4) {
+    d[i] = by[d[i]];
+    d[i + 1] = by[d[i + 1]];
+    d[i + 2] = by[d[i + 2]];
+  }
+  g.putImageData(own, 0, 0);
+  return c;
+}
+
+// A stage's draws (stage pixels) painted once into its own canvas, the art
+// by its number in `art`.
+export function paintStage(st, art) {
+  const S = st.scale;
+  const c = new OffscreenCanvas(st.size[0] * S, st.size[1] * S);
+  const g = c.getContext("2d");
+  const back = gradient(g, st.backdrop, 0, st.size[1] * S);
+  g.fillStyle = back;
+  g.fillRect(0, 0, c.width, c.height);
+  g.imageSmoothingEnabled = true;
+  g.imageSmoothingQuality = "high";
+  // Each piece in each shade a draw has it in, made once.
+  const shades = new Map();
+  const inShade = (n, shade) => {
+    if (shade === 1000 || !art[n]) return art[n];
+    const key = `${n} ${shade}`;
+    if (!shades.has(key)) shades.set(key, shaded(art[n], shade));
+    return shades.get(key);
+  };
+  for (const [src, part, x, y, w, h, flip, shade, clip] of st.draws) {
+    g.save();
+    if (clip) {
+      g.beginPath();
+      g.rect(...clip);
+      g.clip();
+    }
+    if (src[0] === "backdrop") {
+      g.fillStyle = back;
+      g.fillRect(x, y, w, h);
+    } else {
+      const img = inShade(src[1], shade);
+      if (img) {
+        const [sx, sw] = [(part[0] * img.width) / 1000, (part[1] * img.width) / 1000];
+        if (flip) {
+          g.translate(x + w, 0);
+          g.scale(-1, 1);
+          g.drawImage(img, sx, 0, sw, img.height, 0, y, w, h);
+        } else {
+          g.drawImage(img, sx, 0, sw, img.height, x, y, w, h);
+        }
+      }
+    }
+    g.restore();
+  }
+  return c;
+}

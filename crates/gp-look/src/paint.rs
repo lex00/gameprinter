@@ -1,5 +1,5 @@
 //! A large-art look's built stage painted offline, as the page paints it
-//! (scripts/web/page/preview.js, `paintStage`): the backdrop's gradient from
+//! (scripts/web/page/art-depth.js, `paintStage`): the backdrop's gradient from
 //! top to bottom, then each draw in order, the last on top: a piece's part
 //! scaled into its box, mirrored where it is flipped, its brightness by its
 //! shade, cut to its clip; the backdrop again over a backdrop draw's box. An
