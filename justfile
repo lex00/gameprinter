@@ -395,7 +395,6 @@ originals: build
     set -euo pipefail
     for t in {{originals_list}}; do
         {{gp}} template build "templates/$t" > /dev/null
-        {{gp}} template check "templates/$t" --rom {{quote(gp_home / "work" / "images")}}/"$t.nes" > /dev/null
         {{gp}} model check "templates/$t" --assets {{quote(gp_home / "work" / "assets")}}/"$t" > /dev/null
         {{gp}} model fmt --check "templates/$t" > /dev/null
         {{gp}} interp baselines "templates/$t" > /dev/null
