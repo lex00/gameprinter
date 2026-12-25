@@ -8,7 +8,7 @@
 // and a draw with neither painted by the calls it always was.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lineStrips, paintPicture, slantStrips } from "./art-depth.js";
+import { halved, lineStrips, paintPicture, slantStrips } from "./art-depth.js";
 
 const RED = "red";
 const GREEN = "green";
@@ -179,6 +179,17 @@ test("a per-line layer is painted line by line", () => {
   // At three canvas pixels to a game pixel the strips are three times as
   // large, and no pixel is read back from the canvas.
   assert.deepEqual(lineStrips(lines.slice(1, 2), 0, 24 * 16, 3, 4, 2), [{ sy: 1, dx: 24, dy: 15, dw: 24, dh: 3 }]);
+});
+
+test("a picture is halved by what each pixel stands on", () => {
+  // The tools' painter's (gp_look::paint, `halved`), on the same picture.
+  const px = [0, 100, 200, 50, 250].flatMap((v, x) => [v, v, v, x === 4 ? 0 : 255]);
+  const five = { data: Uint8ClampedArray.from(px), width: 5, height: 1 };
+  const own = halved(five, true);
+  assert.deepEqual([own.width, own.height, ...own.data], [2, 1, 80, 80, 80, 255, 100, 100, 100, 153]);
+  // A far line shows a copy halved each way as far as a pixel goes over it.
+  const [far] = slantStrips([[0, 0, 0, 10 * 65536, 0, 0, 40 * 65536]], 0, 16, 1, [64, 64]);
+  assert.deepEqual(far.by, [3, 5]);
 });
 
 test("a turned layer's line is a strip under its own matrix", () => {

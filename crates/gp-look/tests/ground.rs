@@ -278,6 +278,45 @@ fn a_leaning_ground_is_whole() {
     assert!(all.pixels.iter().all(|p| *p != GREY));
 }
 
+/// Far off, where a pixel goes over many of the ground's, a ground of fine
+/// checks stays as it is when the camera moves a step, and is their average
+/// (GitHub issue 360). Near the camera each check is there to be seen.
+#[test]
+fn a_far_ground_does_not_flicker() {
+    let d = tempfile::tempdir().unwrap();
+    let [w, h] = PICTURE;
+    let mut checks = Rgba::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let v = if (x * 7 + y * 5) % 3 == 0 { 250 } else { 40 };
+            checks.set(x, y, [v, v, v, 255]);
+        }
+    }
+    std::fs::write(d.path().join("g.png"), checks.png()).unwrap();
+    let shot = |along: i64| {
+        let view = format!("camera 20 {TOP} 30 360 7 {along} 24 10 0 0");
+        let (art, list) = seen(&view, "");
+        painted(&art, d.path(), 1, &list)
+    };
+    let shots: Vec<Rgba> = (0..8).map(shot).collect();
+    let rows = |from: u32, to: u32| -> [f64; 2] {
+        let (mut moved, mut off, mut n) = (0.0, 0.0, 0.0);
+        for two in shots.windows(2) {
+            for (y, x) in (from..to).flat_map(|y| (0..SIZE[0]).map(move |x| (y, x))) {
+                let [a, b] = [&two[0], &two[1]].map(|i| f64::from(i.get(x, y)[0]));
+                moved += (a - b).abs();
+                off += (a - 110.0).abs();
+                n += 1.0;
+            }
+        }
+        [moved / n, off / n]
+    };
+    let far = rows(TOP, TOP + 5);
+    println!("far {far:?}, near {:?}", rows(30, 40));
+    assert!(far[0] < 5.0 && far[1] < 10.0, "{far:?}");
+    assert!(rows(30, 40)[1] > 30.0);
+}
+
 /// A turned draw is cut to its clip and to the draw's box, and a line with
 /// both steps along one line is not drawn.
 #[test]

@@ -312,10 +312,10 @@ flip = true
 |---|---|---|
 | Between the lines' middles | 0.15 pixels | 0.05 |
 | By the line's own numbers | 0.15 | 0.05 |
-| Painted by the tools, scale 1 | 0.79 | 0.38 |
-| Painted by the tools, scale 4 | 0.29 | 0.12 |
-| Painted by the page, scale 1 | 0.89 | 0.41 |
-| Painted by the page, scale 4 | 0.45 | 0.19 |
+| Painted by the tools, scale 1 | 0.80 | 0.39 |
+| Painted by the tools, scale 4 | 0.39 | 0.14 |
+| Painted by the page, scale 1 | 0.88 | 0.40 |
+| Painted by the page, scale 4 | 0.34 | 0.13 |
 
 At scale 1 it is how far the foot is from the middle of its pixel. A camera's line says how far off the horizon is, and a painter whose pixels are smaller than a game pixel has the plane's own steps on each row of them (GitHub issue 362). With one step down for the whole line a foot was up to 2.9 pixels off at scale 4 over the flight, and up to 16 toward the window's sides at the horizon. `scripts/web/glide.sh` makes the game's page: in Chrome Headless Shell 156.0.8078.4 on a Mac, at scale 4, it held 60 frames a second over the path, and a frame took 7.1 ms on average and 9.3 at most, with the canvas made to finish. That was before the rows of a line had steps of their own, which add 0.7 to 0.8 ms to painting a screen of ground at scale 4.
 
@@ -654,29 +654,31 @@ circle = 400
 
 A line of it is a point of the picture and two steps, `gp_present::place::Slant`: `[row, x, y, dx, dy, ex, ey, off]`, in 65536ths of a picture's pixel. `x, y` is what the left end of the row's middle shows, `dx, dy` the step for a game pixel to the right, and `ex, ey` the step for one down inside the row, which a large-art scale draws. A step across along the picture's row, with a scale and a shift, is a keyed layer's line (`gp_present::place::level`). `Perspective::turned` makes a plane's lines in whole numbers, and any other lines of this form are drawn too: a horizon that tilts is lines whose steps differ. `off` is how many rows the line's middle is under the horizon, in 65536ths: `t` rows down from the middle the step across is `s = off / (off + t)` times `dx, dy`, and the left end is `t s` times `ex, ey` on, the step down at the left end. With an `off` of 0, as a keyed layer's line in this form has, the steps are the same all through the line.
 
-The picture repeats both ways without end, with no seam and no copies. At a large-art scale each of a line's rows of pixels has the plane's own steps, so what runs away from the camera has no stairs one game pixel high (GitHub issue 365): the lines are the ones [a camera](#a-camera-that-moves-and-turns) that stands there has. Near the horizon a pixel steps over many of the picture's, and fine detail there shimmers: draw a ground with large shapes.
+The picture repeats both ways without end, with no seam. At a large-art scale each of a line's rows of pixels has the plane's own steps, so what runs away from the camera has no stairs one game pixel high (GitHub issue 365): the lines are the ones [a camera](#a-camera-that-moves-and-turns) that stands there has.
 
-The tools sample the four nearest pixels, wrapped round. The page fills each row with the picture as a repeated pattern under that row's matrix. The two are the same to the tolerance of "The two painters", which `scripts/web/page/ground.test.mjs` holds on the tools' pictures that `crates/gp-look/tests/ground.rs` keeps. Measured as there on 2026-12-24, on a made-up picture of 40 by 24 pixels:
+Near the horizon a pixel goes over many of the picture's, and the four nearest alone flicker as the camera moves. There both painters sample a smaller copy of the picture (GitHub issue 360). For each of the canvas's rows, and for the picture's two ways by themselves, the picture is halved until a canvas pixel goes over 1.5 of its pixels at most. A copy's pixel is the average of what it stands on, in whole numbers, so both painters have the same copies (`halved` in each). So fine detail far off goes over into its average colour. On a picture of single random pixels under a camera that moves, the six rows under the horizon changed by 70 of 255 a frame at a scale of 1 and now change by less than 1. A copy is made the first time it is seen: in installed Chrome on a Mac the first ones took about 70 ms in all for a picture 1024 a side and about half a second for one 4096 a side, once, as the ground is first drawn. A plane with no `turn`, under a view whose camera does not move, has no copies.
+
+The tools sample the four nearest pixels, wrapped round. The page fills each row with the picture, or its copy, as a repeated pattern under that row's matrix. The two are the same to the tolerance of "The two painters", which `scripts/web/page/ground.test.mjs` holds on the tools' pictures that `crates/gp-look/tests/ground.rs` keeps. Measured as there on 2026-12-24, on a made-up picture of 40 by 24 pixels:
 
 | Case | Scale | Pixels | Shell: differ | Shell: most | Shell: mean | Chrome: differ | Chrome: most | Chrome: mean |
 |---|---|---|---|---|---|---|---|---|
-| turn 0 | 1 | 1440 | 343 | 11 | 0.56 | 349 | 11 | 1.14 |
-| turn 30 | 1 | 1440 | 427 | 15 | 0.70 | 416 | 9 | 1.00 |
-| turn 30 | 3 | 12960 | 3792 | 15 | 0.62 | 3845 | 13 | 1.03 |
-| turn 90 | 1 | 1440 | 309 | 14 | 0.42 | 458 | 9 | 0.96 |
-| turn 215 | 1 | 1440 | 494 | 14 | 0.76 | 499 | 12 | 1.25 |
+| turn 0 | 1 | 1440 | 596 | 9 | 0.75 | 587 | 11 | 1.28 |
+| turn 30 | 1 | 1440 | 583 | 15 | 0.78 | 567 | 9 | 1.07 |
+| turn 30 | 3 | 12960 | 4695 | 15 | 0.69 | 4681 | 13 | 1.07 |
+| turn 90 | 1 | 1440 | 437 | 14 | 0.45 | 457 | 9 | 0.78 |
+| turn 215 | 1 | 1440 | 631 | 14 | 0.85 | 625 | 12 | 1.21 |
 | tilted | 1 | 1440 | 384 | 15 | 0.60 | 398 | 12 | 0.99 |
 | tilted | 3 | 12960 | 3484 | 15 | 0.59 | 3627 | 14 | 1.01 |
-| see-through, half as strong | 1 | 1440 | 510 | 8 | 0.48 | 380 | 4 | 0.48 |
-| see-through, half as strong | 3 | 12960 | 4595 | 8 | 0.45 | 3457 | 7 | 0.49 |
+| see-through, half as strong | 1 | 1440 | 602 | 7 | 0.51 | 493 | 4 | 0.52 |
+| see-through, half as strong | 3 | 12960 | 5161 | 8 | 0.48 | 4083 | 7 | 0.51 |
 | a keyed layer's lines in this form | 1 | 1440 | 288 | 13 | 0.34 | 367 | 8 | 0.62 |
 | a keyed layer's lines in this form | 3 | 12960 | 2634 | 14 | 0.34 | 3202 | 10 | 0.61 |
-| leaning 17 | 1 | 1710 | 950 | 15 | 1.23 | 929 | 12 | 1.78 |
-| leaning 17 | 3 | 15260 | 6523 | 15 | 0.87 | 6292 | 15 | 1.31 |
-| leaning -35 | 1 | 1750 | 957 | 12 | 1.06 | 892 | 9 | 1.32 |
+| leaning 17 | 1 | 1710 | 925 | 12 | 1.04 | 841 | 12 | 1.32 |
+| leaning 17 | 3 | 15260 | 6418 | 15 | 0.79 | 6008 | 13 | 1.10 |
+| leaning -35 | 1 | 1750 | 977 | 12 | 0.98 | 850 | 8 | 0.99 |
 | leaning down | 1 | 1920 | 538 | 5 | 0.55 | 550 | 11 | 1.06 |
-| leaning see-through | 1 | 1708 | 1099 | 8 | 0.84 | 800 | 6 | 0.82 |
-| leaning see-through | 3 | 15260 | 8185 | 8 | 0.66 | 5499 | 7 | 0.60 |
+| leaning see-through | 1 | 1707 | 1047 | 6 | 0.75 | 704 | 6 | 0.62 |
+| leaning see-through | 3 | 15253 | 7976 | 8 | 0.62 | 5125 | 6 | 0.51 |
 | a floor | 1 | 1440 | 156 | 12 | 0.25 | 154 | 9 | 0.43 |
 | a floor | 3 | 12960 | 2212 | 12 | 0.32 | 2227 | 10 | 0.57 |
 | a see-through floor | 1 | 1440 | 234 | 7 | 0.21 | 142 | 5 | 0.21 |
@@ -685,13 +687,13 @@ The tools sample the four nearest pixels, wrapped round. The page fills each row
 | a layer with keys | 3 | 12846 | 2744 | 13 | 0.40 | 2731 | 12 | 0.69 |
 
 A plane seen by a camera that leans is painted level on a sheet of its own, as large as the window turned back, and the sheet is then turned as one picture, in both painters. A line turned by itself would have its own edges smoothed, each painter its own way.
-A whole screen of 240 turned lines, a 1024 by 1024 picture, the ground turning on every frame. The page's time is a whole frame of the scratch game, its step and its paint, with the canvas made to finish by reading a pixel back; the game held 60 frames a second at each scale. The tools' is `cargo test --release -p gp-look --lib -- --ignored --nocapture --test-threads=1 frame_time`, beside the same screen of level lines.
+A whole screen of 240 turned lines, a 1024 by 1024 picture, the ground turning on every frame. The page's time is a whole frame of the scratch game, its step and its paint, with the canvas made to finish by reading a pixel back; the game held 60 frames a second at each scale. The tools' is `cargo test --release -p gp-look --lib -- --ignored --nocapture --test-threads=1 frame_time`, beside the same screen of level lines, measured again on 2026-12-24.
 
 | Scale | Canvas | The page | The tools | The tools, level lines |
 |---|---|---|---|---|
-| 1 | 256 by 240 | 1.0 ms | 0.5 ms | 0.1 ms |
-| 4 | 1024 by 960 | 3.2 ms | 6.3 ms | 2.1 ms |
-| 6 | 1536 by 1440 | 6.1 ms | 13.7 ms | 4.6 ms |
+| 1 | 256 by 240 | 1.0 ms | 0.4 ms | 0.3 ms |
+| 4 | 1024 by 960 | 3.2 ms | 6.1 ms | 4.8 ms |
+| 6 | 1536 by 1440 | 6.1 ms | 13.5 ms | 10.7 ms |
 
 A ground is one picture, up to 4096 a side. The games repo's limit of 1 MiB a file does not bind it: a theme's `.png` is in Git LFS, and what is committed is a pointer of about 130 bytes. A page's file may be 25 MiB at most, and the person who plays downloads it. Pictures side by side are not one ground: a plane has one picture, and repeats it.
 

@@ -48,6 +48,8 @@ pub struct Pictures {
     /// filled with a color it was drawn in.
     own: Vec<Option<Rgba>>,
     tints: BTreeMap<(u32, [u8; 3]), Option<Rgba>>,
+    /// The smaller copies made of a file for a turned ground, by its number.
+    copies: BTreeMap<u32, Copies>,
 }
 
 impl Pictures {
@@ -62,6 +64,7 @@ impl Pictures {
             letters: BTreeMap::new(),
             own: Vec::new(),
             tints: BTreeMap::new(),
+            copies: BTreeMap::new(),
         }
     }
 
@@ -201,6 +204,88 @@ fn smooth(p: &Rgba, at: [f64; 2]) -> [f64; 4] {
         (four[0][k] * (1.0 - fx) + four[1][k] * fx) * (1.0 - fy)
             + (four[2][k] * (1.0 - fx) + four[3][k] * fx) * fy
     })
+}
+
+/// The most of a picture's pixels one of the image's goes over before a copy
+/// half the size is sampled. The page's painter has the same (`STEP`).
+const STEP: f64 = 1.5;
+
+/// How many times a picture `size` pixels one way is halved that way, so that
+/// one of the image's pixels, which goes over `step` of the picture's, goes
+/// over [`STEP`] of the copy's at most.
+fn halvings(mut step: f64, size: u32) -> u32 {
+    let mut n = 0;
+    while step > STEP && size >> n > 1 {
+        step /= 2.0;
+        n += 1;
+    }
+    n
+}
+
+/// Smaller copies of one picture, each made the first time it is sampled, by
+/// how many times it is halved across and down: far off, one of the image's
+/// pixels goes over many of a ground's, and the four nearest alone flicker as
+/// the camera moves (GitHub issue 360).
+#[derive(Default)]
+struct Copies(BTreeMap<[u32; 2], Rgba>);
+
+impl Copies {
+    /// The copy `n` of `p`: halved across first, then down, each from the one
+    /// before it. Halved no times it is `p`.
+    fn of<'a>(&'a mut self, p: &'a Rgba, n: [u32; 2]) -> &'a Rgba {
+        if n == [0, 0] {
+            return p;
+        }
+        for k in 1..=n[0] {
+            self.make(p, [k, 0], [k - 1, 0], [true, false]);
+        }
+        for k in 1..=n[1] {
+            self.make(p, [n[0], k], [n[0], k - 1], [false, true]);
+        }
+        &self.0[&n]
+    }
+
+    fn make(&mut self, p: &Rgba, n: [u32; 2], from: [u32; 2], way: [bool; 2]) {
+        if !self.0.contains_key(&n) {
+            let made = halved(self.0.get(&from).unwrap_or(p), way);
+            self.0.insert(n, made);
+        }
+    }
+}
+
+/// `p` at half its size, rounded down, across or down: each pixel the average
+/// of the part of `p` it stands on, weighed by opacity. Whole numbers, and the
+/// page's `halved` has the same.
+fn halved(p: &Rgba, [across, down]: [bool; 2]) -> Rgba {
+    let half = |v: u32, on: bool| if on { (v / 2).max(1) } else { v };
+    let mut out = Rgba::new(half(p.width, across), half(p.height, down));
+    let (own, to) = if across {
+        (p.width, out.width)
+    } else {
+        (p.height, out.height)
+    };
+    for y in 0..out.height {
+        for x in 0..out.width {
+            let at = if across { x } else { y };
+            // In parts of a pixel of `p`, `to` to one.
+            let [lo, hi] = [at * own, (at + 1) * own];
+            let mut sum = [0u64; 4];
+            for n in lo / to..hi.div_ceil(to) {
+                let part = u64::from(hi.min((n + 1) * to) - lo.max(n * to));
+                let c = if across { p.get(n, y) } else { p.get(x, n) };
+                let a = u64::from(c[3]) * part;
+                for k in 0..3 {
+                    sum[k] += u64::from(c[k]) * a;
+                }
+                sum[3] += a;
+            }
+            let a = sum[3].max(1);
+            let c = [0, 1, 2].map(|k| ((sum[k] + a / 2) / a) as u8);
+            let own = u64::from(own);
+            out.set(x, y, [c[0], c[1], c[2], ((sum[3] + own / 2) / own) as u8]);
+        }
+    }
+    out
 }
 
 /// Four pixels of a picture and how much of each there is, 65536 in all: of
@@ -436,6 +521,10 @@ pub fn draws(
             }
             _ => {}
         }
+        let mut copies = match d.src {
+            Src::Art(n) if !d.slants.is_empty() => pics.copies.remove(&n).unwrap_or_default(),
+            _ => Copies::default(),
+        };
         let pic = match d.src {
             Src::Art(n) => pics.file(art, n),
             Src::Stage(l) => pics.stage(art, l),
@@ -454,7 +543,7 @@ pub fn draws(
         // is.
         let sheet;
         let (p, slants) = if d.transform.is_some() && !d.slants.is_empty() {
-            sheet = level_sheet(p, d, scale);
+            sheet = level_sheet(p, d, scale, &mut copies);
             (&sheet, &[][..])
         } else {
             (p, &d.slants[..])
@@ -501,7 +590,12 @@ pub fn draws(
                     [x0, x1],
                     rows,
                     Some(alpha),
+                    d.w,
+                    &mut copies,
                 );
+            }
+            if let Src::Art(n) = d.src {
+                pics.copies.insert(n, copies);
             }
             continue;
         }
@@ -574,7 +668,7 @@ pub fn draws(
 
 /// A turned layer's lines painted level on a clear sheet as large as the
 /// draw's box, for its transform to turn.
-fn level_sheet(p: &Rgba, d: &ArtDraw, scale: i64) -> Rgba {
+fn level_sheet(p: &Rgba, d: &ArtDraw, scale: i64, copies: &mut Copies) -> Rgba {
     let px = |v: i64| (v * scale).div_euclid(ART_SUB);
     let [w, h] = [d.w, d.h].map(|v| u32::try_from(px(v)).unwrap_or(0));
     let mut sheet = Rgba::new(w, h);
@@ -582,7 +676,18 @@ fn level_sheet(p: &Rgba, d: &ArtDraw, scale: i64) -> Rgba {
         let top = l[0] * scale - px(d.y);
         let rows = [top.max(0), (top + scale).min(h.into())];
         let from = [0.0, top as f64];
-        slant(&mut sheet, p, l, scale, from, [0, w.into()], rows, None);
+        slant(
+            &mut sheet,
+            p,
+            l,
+            scale,
+            from,
+            [0, w.into()],
+            rows,
+            None,
+            d.w,
+            copies,
+        );
     }
     sheet
 }
@@ -678,15 +783,24 @@ fn slant(
     [x0, x1]: [i64; 2],
     [y0, y1]: [i64; 2],
     over: Option<u32>,
+    box_wide: i64,
+    copies: &mut Copies,
 ) {
     // The two steps along one line: the page's matrix has no way back.
     if i128::from(dx) * i128::from(ey) == i128::from(dy) * i128::from(ex) || x0 >= x1 {
         return;
     }
-    let (pw, ph) = (i64::from(p.width), i64::from(p.height));
     let part = 1.0 / gp_present::place::FINE as f64;
     let k = scale as f64;
     let off = off as f64 / gp_present::place::FINE as f64;
+    // The step down at the box's middle: a line that knows its horizon has it
+    // at the left end.
+    let mid = if off == 0.0 {
+        0.0
+    } else {
+        box_wide as f64 / (2 * ART_SUB) as f64 / off
+    };
+    let [mx, my] = [(ex, dx), (ey, dy)].map(|(e, d)| e as f64 - mid * d as f64);
     for row in y0..y1 {
         let down = (row as f64 + 0.5 - from[1]) / k - 0.5;
         let right = (x0 as f64 + 0.5 - from[0]) / k;
@@ -700,9 +814,26 @@ fn slant(
         } else {
             (1.0, 0.0)
         };
-        let step = [dx, dy].map(|v| v as f64 * wide * part / k);
-        let start = [(x, dx, ex), (y, dy, ey)].map(|(at, across, e)| {
-            (at as f64 + across as f64 * wide * right + e as f64 * down) * part
+        // How much of the picture one of the image's pixels goes over, each
+        // way of the picture, says which copy of it is sampled.
+        let one = gp_present::place::FINE as f64 * k;
+        let over_it = [(dx, mx), (dy, my)]
+            .map(|(d, m)| (d as f64 * wide).abs().max((m * wide * wide).abs()) / one);
+        let sized = copies.of(
+            p,
+            [
+                halvings(over_it[0], p.width),
+                halvings(over_it[1], p.height),
+            ],
+        );
+        let (pw, ph) = (i64::from(sized.width), i64::from(sized.height));
+        let small = [
+            pw as f64 / f64::from(p.width),
+            ph as f64 / f64::from(p.height),
+        ];
+        let step = [(dx, small[0]), (dy, small[1])].map(|(v, by)| v as f64 * wide * part / k * by);
+        let start = [(x, dx, ex, small[0]), (y, dy, ey, small[1])].map(|(at, across, e, by)| {
+            (at as f64 + across as f64 * wide * right + e as f64 * down) * part * by
         });
         let first = (row * i64::from(img.width) + x0) as usize;
         let line = &mut img.pixels[first..first + (x1 - x0) as usize];
@@ -711,7 +842,7 @@ fn slant(
             let (sx, sy) = (u.rem_euclid(pw), v.rem_euclid(ph));
             let right = if sx + 1 == pw { 0 } else { sx + 1 };
             let below = if sy + 1 == ph { 0 } else { sy + 1 };
-            let four = four(p, [sx, right], [sy, below], [fx, fy]);
+            let four = four(sized, [sx, right], [sy, below], [fx, fy]);
             lay_four(under, four, over);
         }
     }
@@ -1326,6 +1457,24 @@ mod tests {
             paint_one(d.path(), &art, none).pixels,
             flat(24, 16, GREY).pixels
         );
+    }
+
+    /// A picture halved one way is the average of what each pixel stands on,
+    /// weighed by opacity, at a size that is no whole number of halves too.
+    #[test]
+    fn a_picture_is_halved_by_what_each_pixel_stands_on() {
+        let mut p = Rgba::new(5, 1);
+        for (x, v) in [0, 100, 200, 50, 250].into_iter().enumerate() {
+            p.set(x as u32, 0, [v, v, v, if x == 4 { 0 } else { 255 }]);
+        }
+        let across = halved(&p, [true, false]);
+        assert_eq!((across.width, across.height), (2, 1));
+        // Two and a half pixels each: 0, 100 and half of 200; the other half,
+        // 50 and one that is clear.
+        assert_eq!(across.get(0, 0), [80, 80, 80, 255]);
+        assert_eq!(across.get(1, 0), [100, 100, 100, 153]);
+        assert_eq!([halvings(1.5, 64), halvings(1.6, 64)], [0, 1]);
+        assert_eq!([halvings(1e9, 64), halvings(1e9, 1)], [6, 0]);
     }
 
     /// A point between two pixels: a whole sixteenth is itself, under 0 as

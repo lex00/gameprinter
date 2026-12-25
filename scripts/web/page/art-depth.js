@@ -89,6 +89,79 @@ function paintStrip(ctx, img, { sy, dx, dy, dw, dh }) {
   for (let x = Math.max(a, b); x < last; x++) point(x);
 }
 
+// The most of a picture's pixels a canvas pixel goes over before a copy half
+// the size is shown, and how many halvings bring `step` of a picture `size`
+// pixels long under it: the tools' painter's (`halvings`).
+const STEP = 1.5;
+function halvings(step, size) {
+  let n = 0;
+  for (; step > STEP && size >> n > 1; n++) step /= 2;
+  return n;
+}
+
+// A picture's bytes at half its size, rounded down, across or down: each pixel
+// the average of the part of the picture it stands on, weighed by opacity, in
+// whole numbers as the tools' painter has it (gp_look::paint, `halved`).
+export function halved({ data, width, height }, across) {
+  const [own, to] = across ? [width, Math.max(1, width >> 1)] : [height, Math.max(1, height >> 1)];
+  const [w, h] = across ? [to, height] : [width, to];
+  const out = new Uint8ClampedArray(w * h * 4);
+  // From one pixel to the next the way that is halved.
+  const next = across ? 4 : 4 * width;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const at = across ? x : y;
+      const [lo, hi] = [at * own, (at + 1) * own];
+      const first = across ? 4 * y * width : 4 * x;
+      let [r, g, b, all] = [0, 0, 0, 0];
+      for (let n = Math.floor(lo / to); n * to < hi; n++) {
+        const from = first + n * next;
+        const a = data[from + 3] * (Math.min(hi, (n + 1) * to) - Math.max(lo, n * to));
+        r += data[from] * a;
+        g += data[from + 1] * a;
+        b += data[from + 2] * a;
+        all += a;
+      }
+      const a = Math.max(1, all);
+      const half = Math.floor(a / 2);
+      const o = 4 * (y * w + x);
+      out[o] = Math.floor((r + half) / a);
+      out[o + 1] = Math.floor((g + half) / a);
+      out[o + 2] = Math.floor((b + half) / a);
+      out[o + 3] = Math.floor((all + Math.floor(own / 2)) / own);
+    }
+  }
+  return { data: out, width: w, height: h };
+}
+
+// Smaller copies of a ground's picture, each made the first time a strip shows
+// it: far off a canvas pixel goes over many of the picture's, and the four
+// nearest alone flicker as the camera moves (GitHub issue 360). `by` is how
+// many times it is halved across and down: across first, then down, each from
+// the one before it.
+const copies = new WeakMap();
+function copyOf(img, [across, down]) {
+  if (!across && !down) return img;
+  if (!copies.has(img)) copies.set(img, new Map());
+  const made = copies.get(img);
+  const bytes = (a, d) => {
+    if (!a && !d) {
+      const c = new OffscreenCanvas(img.width, img.height).getContext("2d", { willReadFrequently: true });
+      c.drawImage(img, 0, 0);
+      return c.getImageData(0, 0, img.width, img.height);
+    }
+    const key = `${a},${d}`;
+    if (!made.has(key)) made.set(key, halved(d ? bytes(a, d - 1) : bytes(a - 1, 0), !d));
+    return made.get(key);
+  };
+  const own = bytes(across, down);
+  if (!own.canvas) {
+    own.canvas = new OffscreenCanvas(own.width, own.height);
+    own.canvas.getContext("2d").putImageData(new ImageData(own.data, own.width, own.height), 0, 0);
+  }
+  return own.canvas;
+}
+
 // A turned layer's lines (gp_present::place::Slant; GitHub issue 341): for
 // each `[row, x, y, dx, dy, ex, ey, off]` the canvas's box `box` of the line and
 // the matrix `m` that puts the picture there, so that the middle of the
@@ -104,21 +177,26 @@ function paintStrip(ctx, img, { sy, dx, dy, dw, dh }) {
 // steps there, `ex, ey` the step down at the line's left end. A canvas row
 // past the horizon shows what the line's middle does. The tools' painter
 // (gp_look::paint, `slant`) has the same steps.
-export function slantStrips(slants, x0, w, k) {
+//
+// `by` is which copy of the picture, `pw` by `ph`, the strip shows, and the
+// matrix is that copy's (`copyOf`).
+export function slantStrips(slants, x0, w, k, [pw, ph] = [1, 1]) {
   const one = 65536 * k;
   const left = (x0 * k) / 16;
   const wide = (w * k) / 16;
   const out = [];
   const strip = (top, high, x, y, dx, dy, ex, ey) => {
     // From the canvas to the picture: a and b across, c and d down.
-    const [a, b, c, d] = [dx / one, dy / one, ex / one, ey / one];
+    const by = [halvings(Math.max(Math.abs(dx), Math.abs(ex)) / one, pw), halvings(Math.max(Math.abs(dy), Math.abs(ey)) / one, ph)];
+    const [u, v] = [Math.max(1, pw >> by[0]) / pw, Math.max(1, ph >> by[1]) / ph];
+    const [a, b, c, d] = [(dx / one) * u, (dy / one) * v, (ex / one) * u, (ey / one) * v];
     const det = a * d - b * c;
     if (det === 0) return;
     const m = { a: d / det, b: -b / det, c: -c / det, d: a / det, e: 0, f: 0 };
-    const [px, py] = [x / 65536 + OVER, y / 65536 + OVER];
+    const [px, py] = [(x / 65536) * u + OVER, (y / 65536) * v + OVER];
     m.e = left - (m.a * px + m.c * py);
     m.f = top + high / 2 - (m.b * px + m.d * py);
-    out.push({ box: [left, top, wide, high], m });
+    out.push({ box: [left, top, wide, high], m, by });
   };
   for (const [row, x, y, dx, dy, ex, ey, off] of slants) {
     if (!off) {
@@ -207,10 +285,13 @@ export function paintPart(ctx, img, d, k) {
 // A turned layer's strips: the picture repeated without end, a strip of it
 // under its own matrix for each line.
 function paintSlants(ctx, img, slants, x, w, k) {
-  const all = ctx.createPattern(img, "repeat");
-  ctx.fillStyle = all;
-  for (const s of slantStrips(slants, x, w, k)) {
-    all.setTransform(s.m);
+  const all = new Map();
+  for (const s of slantStrips(slants, x, w, k, [img.width, img.height])) {
+    const key = s.by.join();
+    if (!all.has(key)) all.set(key, ctx.createPattern(copyOf(img, s.by), "repeat"));
+    const own = all.get(key);
+    own.setTransform(s.m);
+    ctx.fillStyle = own;
     ctx.fillRect(...s.box);
   }
 }
