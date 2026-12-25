@@ -173,6 +173,10 @@ pub(crate) fn view(
             x["original"] = json!(pose_url(&cell, "original.png"));
             x["approve"] = json!(pose_url(&cell, "approve"));
             x["game_size"] = json!(pose::original_size(run, &cell).map(|[w, h]| [w / 4, h / 4]));
+            // A pose's clip (gp theme pose clip): its picture moves.
+            if cell.starts_with("clip-") {
+                x["clip"] = json!(true);
+            }
             // The pose in the other colour banks, as the game draws each
             // now (GitHub issue 247).
             let banks = x.get_mut("banks").and_then(Value::as_array_mut);

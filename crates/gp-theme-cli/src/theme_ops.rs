@@ -409,6 +409,16 @@ fn kept_parts(img: &Rgba) -> Vec<Part> {
         .collect()
 }
 
+/// The picture with its specks clear (the parts that count as no object,
+/// [`kept_parts`]) and every other pixel at its own place.
+pub(crate) fn without_specks(img: &Rgba) -> Rgba {
+    let mut out = Rgba::new(img.width, img.height);
+    for (x, y) in kept_parts(img).into_iter().flatten() {
+        out.set(x, y, img.get(x, y));
+    }
+    out
+}
+
 /// Every object of the picture together ([`objects`]): the picture
 /// cropped to the box that holds them all, each object's pixels at their
 /// own place, and every other pixel clear, the specks' too. It is what

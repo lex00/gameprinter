@@ -158,6 +158,22 @@ pub enum PoseCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Draw a pose of an actor as a clip, its pictures taken from a video
+    /// (GitHub issue 379). The video is a file (--video, read with ffmpeg),
+    /// a folder of PNG frames (--frames-dir), or made by one paid Runway
+    /// call from the pose's still (--words). Frames are picked by --count
+    /// or --rate between --start and --end, and --loop ends the clip where
+    /// it runs on into its first picture. All of them are cut as one: the
+    /// background cleared, then one crop box, one scale and one foot point,
+    /// the still's, so the figure doesn't jitter. The pictures go into
+    /// theme/art/clips/NAME, the timing on the actor's pose (--pose) or a
+    /// behaviour record (--play, --sprite), and art.txt is built again; the
+    /// clip then waits on the pending page as one animated picture. Nothing
+    /// is approved or committed. --dry-run prints what would be written, or
+    /// with --words the model, the length, the size, the prompt and the
+    /// cost, and makes no call. A paid call needs --yes, as gp theme
+    /// generate does.
+    Clip(Box<crate::theme_pose_clip::ClipArgs>),
     /// List, and with --write take away, a theme run's old pose
     /// candidates: for each approved pose, the pictures of the candidates
     /// made before its approved one. A pruned candidate's line stays in the
@@ -1827,6 +1843,7 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             *dry_run,
             *yes,
         ),
+        PoseCmd::Clip(a) => crate::theme_pose_clip::run(a, paths),
         PoseCmd::Approve {
             game,
             theme,

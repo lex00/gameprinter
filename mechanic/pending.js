@@ -424,6 +424,7 @@ export function groupParts(g, theme, now = Date.now()) {
       approve: p.approve ?? `api/poses/${encodeURIComponent(p.cell)}/approve?look=${encodeURIComponent(theme)}`,
       original: p.original,
       gameSize: p.game_size ?? null,
+      ...(p.clip ? { clip: true } : {}),
       rounds: (p.items ?? []).map((i) => ({
         label: i.label,
         sha256: i.sha256,
@@ -508,8 +509,16 @@ function figure(cls, label, ...kids) {
 
 /** The candidate drawn at the game's size, `GAME_ZOOM` times as large,
  *  pixel for pixel: a canvas of the game's size the picture is shrunk
- *  onto, then enlarged by the page without smoothing. */
-function atGameSize(src, size, original) {
+ *  onto, then enlarged by the page without smoothing. A clip is an
+ *  animated picture, which a canvas would stop at its first, so it is
+ *  shown as it is, at that size and at the game's speed. */
+function atGameSize(src, size, original, clip = false) {
+  if (clip && size) {
+    const i = picture(src, "the clip at the game's size and speed", "pend-game");
+    i.style.width = `${size[0] * GAME_ZOOM}px`;
+    i.style.height = `${size[1] * GAME_ZOOM}px`;
+    return i;
+  }
   const c = el("canvas", "pend-game px");
   const draw = (img) => {
     const wh = gameSize({ game_size: size }, original?.complete ? { width: original.naturalWidth, height: original.naturalHeight } : null);
@@ -720,7 +729,7 @@ function drawItem(p, kind) {
     f.append(r.there ? picture(r.picture, r.label, "on-key") : el("p", "pend-gone", "ITS PICTURE IS NOT HERE"));
     const said = [r.made && `MADE ${r.made}`, r.outline].filter(Boolean).join(" · ");
     if (said) f.append(el("p", "pend-said", said));
-    if (kind === "pose" && r.there) f.append(atGameSize(r.picture, p.gameSize, original));
+    if (kind === "pose" && r.there) f.append(atGameSize(r.picture, p.gameSize, original, p.clip));
     if (kind === "element") {
       const built = picture(r.built, `${r.label} as its steps build it`, "pend-built");
       built.onerror = () => built.remove();
@@ -752,7 +761,7 @@ function drawItem(p, kind) {
     const img = picture(p.approved.picture, p.approved.label, "on-key");
     const f = figure("pend-approved", p.approved.label, img);
     if (kind === "pose") {
-      const small = atGameSize(p.approved.picture, p.gameSize, original);
+      const small = atGameSize(p.approved.picture, p.gameSize, original, p.clip);
       const edit = regionButton(p, p.seenApproved, p.approved.picture, p.approved.label);
       img.onerror = () => { img.replaceWith(el("p", "pend-gone", "THE APPROVED PICTURE IS NOT IN THIS RUN")); small.remove(); edit.remove(); };
       f.append(small, edit);

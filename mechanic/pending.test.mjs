@@ -89,6 +89,10 @@ test("each pose is drawn as a sheet's column: its original, each round by its la
   assert.equal(y01.editor, "?page=poses&look=alook&pose=Y01");
   assert.equal(y01.original, "api/poses/Y01/original.png?look=alook");
   assert.deepEqual(y01.gameSize, [16, 32]);
+  // A pose's clip says it moves; a still says nothing.
+  const wave = { cell: "clip-guest-wave", why: "open", clip: true, game_size: [16, 32], items: [] };
+  assert.equal(groupParts({ ...reply.groups[0], poses: [wave] }, "alook").poses[0].clip, true);
+  assert.equal(y01.clip, undefined);
   assert.deepEqual(y01.rounds.map((r) => r.label), ["Y01 R1", "Y01 R2"]);
   assert.deepEqual(y01.rounds.map((r) => r.outline), ["OUTLINE 0.50", "OUTLINE 0.91"]);
   assert.equal(y01.rounds[1].picture, `api/poses/Y01/${SHA("2")}.png?look=alook`);

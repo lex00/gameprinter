@@ -723,6 +723,16 @@ pub const TABLE: &[Row] = &[
     // credits and sends nothing. --result takes in a picture already
     // made, with no call.
     r("theme pose edit", J, Rule::Ask(Ask::Spend, DRY_RUN)),
+    // Writes a pose's clip into the theme here and proposes it, from a
+    // video already on this machine: a write. With --words the video is
+    // one paid image-to-video call, which asks first as the still-image
+    // calls do; --dry-run prints its model, length and cost and sends
+    // nothing (GitHub issue 379).
+    r(
+        "theme pose clip",
+        J,
+        Rule::AskWith(Ask::Spend, &["words"], Base::Write),
+    ),
     // Writes the hint sheet's picture to the file named, and with --keep
     // or --drop the character's look in the home's theme run (and takes
     // "look": false off his poses' own references). No call.
@@ -1092,6 +1102,8 @@ pub const LONG: &[(&str, u64)] = &[
     ("interp baselines", 1800),
     ("sealed score", 1800),
     ("agent score", 1800),
+    // An image service's video, waited for up to 20 minutes, then cut.
+    ("theme pose clip", 1800),
     // The model's stages, clip by clip against the original.
     ("model refine", 1800),
     ("model static", 1800),
@@ -1190,6 +1202,8 @@ pub fn decide(row: &Row, given: &dyn Fn(&str) -> bool, values: &[(String, String
         // #170); nothing else waits on a yes.
         Rule::Ask(a, _) if a.guarded() => Decision::NeedsYes(a),
         Rule::Ask(_, _) => base(Base::Write),
+        // As with Rule::Ask, a dry run pays for nothing.
+        Rule::AskWith(..) if DRY_RUN.iter().any(|f| given(f)) => base(Base::Read),
         Rule::AskWith(a, args, _)
             if args.iter().any(|arg| {
                 given(arg)
@@ -1601,6 +1615,17 @@ mod tests {
                 Decision::Run { writes: false },
                 "{p} --dry-run"
             );
+        }
+        // A pose's clip asks when it is made by a call, not when it is cut
+        // from a video that is here (GitHub issue 379).
+        let clip = row("theme pose clip").unwrap();
+        for (flags, want) in [
+            (&["words"][..], Decision::NeedsYes(Ask::Spend)),
+            (&["words", "dry-run"], Decision::Run { writes: false }),
+            (&["video"], Decision::Run { writes: true }),
+            (&["video", "dry-run"], Decision::Run { writes: false }),
+        ] {
+            assert_eq!(decide(clip, &given(flags), &[]), want, "{flags:?}");
         }
         // Every rule that asks is one of the two kinds, and each kind has
         // commands.

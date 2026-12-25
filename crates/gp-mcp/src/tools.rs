@@ -369,7 +369,7 @@ pub fn list() -> Vec<ToolDef> {
         ToolDef {
             name: "actor_make",
             title: "Make an actor's poses (a paid call)",
-            description: "Make a character's poses with one paid call a pose (gp theme pose make): spec holds each cell's pose sentence ({\"Y01\": {\"pose\": \"...\"}}), look_first makes the look pose first and every other pose from it, as the reference rule says. A dry run by default: it prints each pose's references, hint and credits and pays for nothing. With dry_run false it asks the person first with the cost (the policy for a paid call), and makes the calls after their yes. Nothing is approved: the candidates wait for the person's review.",
+            description: "Make a character's poses with one paid call a pose (gp theme pose make): spec holds each cell's pose sentence ({\"Y01\": {\"pose\": \"...\"}}), look_first makes the look pose first and every other pose from it, as the reference rule says. A dry run by default: it prints each pose's references, hint and credits and pays for nothing. With dry_run false it asks the person first with the cost (the policy for a paid call), and makes the calls after their yes. With clip in place of spec it draws one pose as an animated clip, its pictures cut as one from a video (gp theme pose clip): a video file or a folder of frames costs nothing, and words makes the video with one paid call. Nothing is approved: the candidates wait for the person's review.",
             input_schema: schema::<crate::picture_tools::MakeArgs>(),
             read_only: false,
             destructive: false,

@@ -495,6 +495,7 @@ pub(crate) const REACH: &[Reach] = &[
         "crates/gp-cli/tests/format_v1_mosshop.rs",
     ),
     r("theme models", Doc, "docs/theme-kit.md"),
+    r("theme pose clip", Mcp, "crates/gp-mcp/src/picture_tools.rs"),
     r("theme pose edit", Mcp, "crates/gp-mcp/src/picture_tools.rs"),
     r("theme pose prune", Repo, "scripts/web/check-mechanic.mjs"),
     r(

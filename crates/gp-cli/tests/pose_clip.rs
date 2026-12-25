@@ -1,0 +1,481 @@
+//! A pose's clip made from a video (`gp theme pose clip`; GitHub issue
+//! 379), on the scratch game `cheer` (no ROM) and a made-up clip: a blob on
+//! a key colour that steps, hops and grows, and comes round to where it
+//! began. It is picked, cut and written, and `gp theme actor check` and `gp
+//! theme look check` are clean on what it wrote. The dry run of a paid call
+//! names the model, the length and the cost, and nothing is asked of the
+//! service.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use gp_theme::pix::Rgba;
+use serde_json::Value;
+
+const KEY: [u8; 4] = [255, 0, 255, 255];
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn gp(home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_gp"))
+        .env("GP_HOME", home)
+        .env("GP_ROM_DIR", home.join("roms"))
+        .env_remove("GP_STORE")
+        .env_remove("GP_GAMES_DIR")
+        .env_remove("RUNWAYML_API_SECRET")
+        .args(args)
+        .current_dir(repo())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn said(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+fn json(o: &Output) -> Value {
+    assert!(o.status.success(), "{}", said(o));
+    serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{e}: {}", said(o)))
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let (p, t) = (e.path(), to.join(e.file_name()));
+        if p.is_dir() {
+            copy_dir(&p, &t);
+        } else {
+            std::fs::copy(&p, &t).unwrap();
+        }
+    }
+}
+
+/// A blob `w` by `h` on `ground`, its foot at `x`, `y`.
+fn blob(size: [u32; 2], ground: [u8; 4], x: u32, y: u32, w: u32, h: u32) -> Rgba {
+    let mut img = Rgba::new(size[0], size[1]);
+    img.pixels.fill(ground);
+    for py in y - h..y {
+        for px in x - w / 2..x - w / 2 + w {
+            let c = if py < y - h / 2 { 40 } else { 200 };
+            img.set(px, py, [c, 180, 60, 255]);
+        }
+    }
+    img
+}
+
+/// The made-up clip: 24 frames and the first again.
+fn hop() -> Vec<Rgba> {
+    (0..=24u32)
+        .map(|k| {
+            let t = if k <= 12 { k } else { 24 - k };
+            let up = if k <= 12 { t.min(12 - t) } else { 0 };
+            blob([160, 120], KEY, 60 + 3 * t, 100 - 2 * up, 20, 40 + t)
+        })
+        .collect()
+}
+
+struct Made {
+    d: tempfile::TempDir,
+    home: PathBuf,
+    games: PathBuf,
+    theme: PathBuf,
+    frames: PathBuf,
+}
+
+/// The game, a theme `blobs` whose hero is one still, and the frames.
+fn made() -> Made {
+    let d = tempfile::tempdir().unwrap();
+    let (home, games) = (d.path().join("home"), d.path().join("games"));
+    std::fs::create_dir_all(&home).unwrap();
+    let game = games.join("cheer");
+    copy_dir(&repo().join("crates/gp-exts/scratch/cheer"), &game);
+    let write = |f: &str, t: &str| {
+        let to = game.join(f);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, t).unwrap();
+    };
+    let mut data =
+        "format = \"gp-data 1\"\nset = \"cheer\"\n\n[[body]]\nname = \"player\"\n".to_owned();
+    for (k, pose) in ["stand", "cheer", "wave", "step"].iter().enumerate() {
+        data.push_str(&format!(
+            "\n[[body.pose]]\nname = \"{pose}\"\nbuilds = [\"frame-{k}-0.png\"]\n"
+        ));
+    }
+    write("data/cheer.toml", &data);
+    let mut hero = "format = \"gp-actor 2\"\nname = \"hero\"\nbody = \"player\"\n\n[place]\nlane = 0\ndistance = \"x\"\nheight = \"y\"\n".to_owned();
+    for pose in ["stand", "cheer", "wave", "step"] {
+        hero.push_str(&format!(
+            "\n[[pose]]\nname = \"{pose}\"\nart = \"art/hero.png\"\nsize = [16, 16]\nplaced = true\n"
+        ));
+    }
+    write("themes/blobs-src/actors/hero.toml", &hero);
+    write(
+        "themes/blobs-src/theme.toml",
+        "format = \"gp-theme 1\"\n\n[build]\nart_order = \"\"\"\ntheme\nposes hero\n\"\"\"\nmade_from_order = \"\"\"\ntheme\nposes hero\n\"\"\"\ndata = \"cheer\"\n\n[[build.art]]\nlines = \"\"\"\ngp-art 1\nscale 2\nlimit off\"\"\"\n\n[[build.made_from]]\nlines = \"gp-made-from 1\"\n",
+    );
+    write(
+        "themes/blobs/package.toml",
+        "[package]\nname = \"local/blobs-look\"\nversion = \"0.1.0\"\nkind = \"content\"\ntitle = \"Blobs\"\nlicense = \"CC-BY-4.0\"\n",
+    );
+    write(
+        "themes/blobs/theme/look.txt",
+        "gp-look 1\nid blobs-look\ntitle Blobs\nart art.txt\n",
+    );
+    let theme = game.join("themes/blobs");
+    std::fs::create_dir_all(theme.join("theme/art")).unwrap();
+    // The still: 14 by 16 game pixels, standing on its body's bottom edge.
+    std::fs::write(
+        theme.join("theme/art/hero.png"),
+        blob([32, 32], [0; 4], 16, 32, 28, 32).png(),
+    )
+    .unwrap();
+    let frames = d.path().join("frames");
+    std::fs::create_dir_all(&frames).unwrap();
+    for (k, f) in hop().iter().enumerate() {
+        std::fs::write(frames.join(format!("{k:03}.png")), f.png()).unwrap();
+    }
+    let g = games.to_str().unwrap();
+    let o = gp(
+        &home,
+        &["theme", "build", "cheer", "blobs", "--games", g, "--write"],
+    );
+    assert!(theme.join("theme/art.txt").is_file(), "{}", said(&o));
+    let o = gp(&home, &["theme", "kit", game.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", said(&o));
+    Made {
+        d,
+        home,
+        games,
+        theme,
+        frames,
+    }
+}
+
+impl Made {
+    /// `gp theme pose clip` for the hero, with `more`.
+    fn clip(&self, more: &[&str]) -> Output {
+        let mut args = vec!["--json", "theme", "pose", "clip", "cheer", "blobs"];
+        args.extend(["--actor", "hero", "--games", self.games.to_str().unwrap()]);
+        args.extend(more);
+        gp(&self.home, &args)
+    }
+
+    /// Both checks, clean.
+    fn clean(&self) {
+        let g = self.games.to_str().unwrap();
+        for args in [
+            vec!["theme", "actor", "check", "cheer", "blobs", "--games", g],
+            vec!["theme", "build", "cheer", "blobs", "--games", g, "--check"],
+        ] {
+            let o = gp(&self.home, &args);
+            assert!(o.status.success(), "{args:?}: {}", said(&o));
+        }
+        let game = self.games.join("cheer");
+        let o = gp(
+            &self.home,
+            &[
+                "theme",
+                "look",
+                "check",
+                self.theme.to_str().unwrap(),
+                "--game",
+                game.to_str().unwrap(),
+            ],
+        );
+        let text = said(&o);
+        assert!(
+            o.status.success() && text.contains("\n0 problems, 0 warnings"),
+            "{text}"
+        );
+    }
+
+    fn picture(&self, file: &str) -> Rgba {
+        Rgba::load(&self.theme.join("theme").join(file)).unwrap()
+    }
+
+    fn art(&self) -> String {
+        std::fs::read_to_string(self.theme.join("theme/art.txt")).unwrap()
+    }
+}
+
+/// The solid pixels' box.
+fn solid(img: &Rgba) -> [i64; 4] {
+    let mut b = [i64::MAX, i64::MAX, 0, 0];
+    for y in 0..img.height {
+        for x in 0..img.width {
+            if img.get(x, y)[3] >= 128 {
+                let (x, y) = (i64::from(x), i64::from(y));
+                b = [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)];
+            }
+        }
+    }
+    b
+}
+
+#[test]
+fn a_blob_from_a_video_is_a_loop_of_the_poses_cut_as_one() {
+    let m = made();
+    let frames = m.frames.to_str().unwrap();
+    let before = m.art();
+    let args = [
+        "--pose",
+        "wave",
+        "--frames-dir",
+        frames,
+        "--loop",
+        "--count",
+        "8",
+    ];
+    // A dry run writes nothing.
+    let v = json(&m.clip(&[&args[..], &["--dry-run"]].concat()));
+    assert_eq!(v["dry_run"], true);
+    assert_eq!(m.art(), before);
+    assert!(!m.theme.join("theme/art/clips").exists());
+
+    let v = json(&m.clip(&args));
+    // The first frame come again is left out.
+    assert_eq!(v["frames"], serde_json::json!([0, 3, 6, 9, 12, 15, 18, 21]));
+    let p = &v["placing"];
+    let num = |v: &Value| v.as_f64().unwrap();
+    let (scale, pixels) = (num(&p["scale"]), num(&p["pixels"]));
+    assert_eq!(p["foot"], serde_json::json!([60.0, 100.0]));
+    // Each picture is the one canvas, and the blob in it is where the one
+    // crop box, scale and foot point put it.
+    let all = hop();
+    let files: Vec<&str> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f.as_str().unwrap())
+        .collect();
+    assert_eq!(files.len(), 8);
+    for (k, f) in files.iter().enumerate() {
+        let img = m.picture(f);
+        assert_eq!(f64::from(img.width), num(&p["size"][0]) * pixels);
+        assert_eq!(f64::from(img.height), num(&p["size"][1]) * pixels);
+        let mut cut = all[3 * k].clone();
+        for px in &mut cut.pixels {
+            if *px == KEY {
+                *px = [0; 4];
+            }
+        }
+        let (from, got) = (solid(&cut), solid(&img));
+        for e in 0..4 {
+            let c = e % 2;
+            let want = num(&p["foot_at"][c]) - num(&p["at"][c]) * pixels
+                + (from[e] as f64 - num(&p["foot"][c])) / scale;
+            assert!((got[e] as f64 - want).abs() <= 1.0, "{f}: {got:?}, {want}");
+        }
+    }
+    // Its lines: 24 frames at 24 a second is 60 game frames, round and
+    // round.
+    let art = m.art();
+    let timed: Vec<&str> = art.lines().filter(|l| l.contains("clips/")).collect();
+    assert_eq!(timed.len(), 8, "{art}");
+    assert!(timed.iter().all(|l| l.contains("every=60")), "{art}");
+    m.clean();
+
+    // One thing on the pending page: an animated picture that goes round.
+    let run = gp_mcp::pose::run_dir(&m.home, "cheer", "blobs");
+    let c = gp_mcp::pose::candidates(&run, "clip-hero-wave");
+    assert_eq!(c.len(), 1);
+    let film = std::fs::read(gp_mcp::pose::picture(&run, "clip-hero-wave", &c[0].sha256)).unwrap();
+    let r = png::Decoder::new(std::io::Cursor::new(film))
+        .read_info()
+        .unwrap();
+    let a = r.info().animation_control().unwrap();
+    assert_eq!((a.num_frames, a.num_plays), (8, 0));
+    let src = m.games.join("cheer/themes/blobs-src");
+    let o = gp(
+        &m.home,
+        &[
+            "theme",
+            "pending",
+            "cheer",
+            "blobs",
+            "--src",
+            src.to_str().unwrap(),
+        ],
+    );
+    assert!(said(&o).contains("clip-hero-wave"), "{}", said(&o));
+    assert!(!gp_mcp::pose::approved(&run, "clip-hero-wave"));
+
+    // Made again with fewer pictures, the older ones go.
+    json(&m.clip(&[
+        "--pose",
+        "wave",
+        "--frames-dir",
+        frames,
+        "--count",
+        "3",
+        "--hold",
+        "4",
+        "--loop",
+    ]));
+    let left = std::fs::read_dir(m.theme.join("theme/art/clips/hero-wave"))
+        .unwrap()
+        .count();
+    assert_eq!((left, m.art().matches("clips/").count()), (3, 3));
+    m.clean();
+}
+
+#[test]
+fn a_clip_is_a_sequence_the_game_starts_by_name() {
+    let m = made();
+    let frames = m.frames.to_str().unwrap();
+    let v = json(&m.clip(&[
+        "--play",
+        "player.cheer",
+        "--frames-dir",
+        frames,
+        "--count",
+        "5",
+        "--hold",
+        "3",
+    ]));
+    assert_eq!(v["frames"], serde_json::json!([0, 6, 12, 18, 24]));
+    let art = m.art();
+    assert_eq!(art.matches("#+ play player cheer ").count(), 5, "{art}");
+    assert!(
+        art.contains("#+ play player cheer 12 15 art/clips/hero-cheer/05.png"),
+        "{art}"
+    );
+    // A still drawn at half the theme's pixels is as large in the game, and
+    // so is its clip.
+    let still = m.theme.join("theme/art/hero.png");
+    let whole = std::fs::read(&still).unwrap();
+    std::fs::write(&still, blob([16, 16], [0; 4], 8, 16, 14, 16).png()).unwrap();
+    let half = json(&m.clip(&[
+        "--play",
+        "player.cheer",
+        "--frames-dir",
+        frames,
+        "--count",
+        "5",
+        "--dry-run",
+    ]));
+    assert_eq!(half["placing"]["size"], v["placing"]["size"]);
+    std::fs::write(&still, whole).unwrap();
+    json(&m.clip(&[
+        "--play",
+        "player.wave",
+        "--frames-dir",
+        frames,
+        "--count",
+        "6",
+        "--loop",
+    ]));
+    assert_eq!(m.art().matches("every=60").count(), 6, "{}", m.art());
+    m.clean();
+    // A sequence the game hasn't got is not written.
+    let o = m.clip(&["--play", "player.bow", "--frames-dir", frames]);
+    assert!(
+        !o.status.success() && said(&o).contains("cheer, wave"),
+        "{}",
+        said(&o)
+    );
+}
+
+/// The same from a video file, where this machine has ffmpeg.
+#[test]
+fn a_video_file_gives_the_same_pictures_as_its_frames() {
+    if Command::new("ffmpeg").arg("-version").output().is_err() {
+        eprintln!("no ffmpeg here: a video file is not tried");
+        return;
+    }
+    let m = made();
+    let video = m.d.path().join("hop.mkv");
+    let o = Command::new("ffmpeg")
+        .args(["-v", "error", "-framerate", "24", "-i"])
+        .arg(m.frames.join("%03d.png"))
+        .args(["-c:v", "ffv1", "-pix_fmt", "bgr0"])
+        .arg(&video)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", said(&o));
+    let rest = [
+        "--pose",
+        "wave",
+        "--loop",
+        "--count",
+        "6",
+        "--dry-run",
+        "--preview",
+    ];
+    let mut films = Vec::new();
+    for (from, at) in [("--video", &video), ("--frames-dir", &m.frames)] {
+        let film = m.d.path().join(format!("{}.png", &from[2..]));
+        let mut args = rest.to_vec();
+        args.extend([film.to_str().unwrap(), from, at.to_str().unwrap()]);
+        json(&m.clip(&args));
+        films.push(std::fs::read(film).unwrap());
+    }
+    assert!(films[0] == films[1]);
+}
+
+/// The dry run of a paid call says what it would ask for and what it
+/// costs; it, and a call nobody said yes to, reach no service.
+#[test]
+fn the_dry_run_names_the_model_the_length_and_the_cost_and_makes_no_call() {
+    let m = made();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let api = format!("http://{}", l.local_addr().unwrap());
+    let words = [
+        "--pose",
+        "wave",
+        "--words",
+        "He waves one hand.",
+        "--api",
+        &api,
+    ];
+    let first = m.d.path().join("first.png");
+    let mut dry = words.to_vec();
+    dry.extend([
+        "--seconds",
+        "5",
+        "--dry-run",
+        "--preview",
+        first.to_str().unwrap(),
+    ]);
+    let v = json(&m.clip(&dry));
+    let c = &v["call"];
+    assert_eq!(c["model"], "gen4_turbo");
+    assert_eq!(c["seconds"], 5);
+    assert_eq!(c["size"], serde_json::json!([960, 960]));
+    assert_eq!(c["credits"], 25);
+    assert_eq!(c["cost"], "$0.25");
+    let prompt = c["prompt"].as_str().unwrap();
+    for w in ["He waves one hand", "Locked camera", "magenta (#FF00FF)"] {
+        assert!(prompt.contains(w), "{prompt}");
+    }
+    // The frame it would start from: the still, on the key colour.
+    let img = Rgba::load(&first).unwrap();
+    assert_eq!((img.width, img.height, img.get(0, 0)), (960, 960, KEY));
+    assert_ne!(img.get(480, 700), KEY);
+    // The words a person reads.
+    let mut args = vec!["theme", "pose", "clip", "cheer", "blobs", "--actor", "hero"];
+    args.extend(["--games", m.games.to_str().unwrap(), "--loop", "--dry-run"]);
+    args.extend(words);
+    let text = said(&gp(&m.home, &args));
+    for w in [
+        "model: kling3.0_standard",
+        "length: 3 seconds",
+        "cost: 27 credits ($0.27)",
+        "no call was made",
+    ] {
+        assert!(text.contains(w), "{w}: {text}");
+    }
+    // Without a yes nothing is sent either.
+    let o = m.clip(&words);
+    assert!(!o.status.success(), "{}", said(&o));
+    assert!(l.accept().is_err(), "something was asked of the service");
+    assert!(!m.theme.join("theme/art/clips").exists());
+}

@@ -523,6 +523,200 @@ pub fn valid_tag(tag: &str) -> bool {
         && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
 }
 
+/// A model of `POST /v1/image_to_video` gp can ask for a pose's clip
+/// (`gp theme pose clip`; GitHub issue 379). The API has some 35; these are
+/// the ones that take a still as the first frame, a square picture and no
+/// sound, for the least credits (docs/theme-kit.md, "A pose's clip from a
+/// video", lists the rest). From the API's OpenAPI spec
+/// (docs.dev.runwayml.com/openapi.json) and the pricing guide, read
+/// 2026-12-24. gp has made no paid call to any of them yet.
+#[derive(Debug, Clone, Copy)]
+pub struct VideoModel {
+    pub id: &'static str,
+    /// The fewest and most seconds of a call, in whole seconds.
+    pub seconds: (u32, u32),
+    /// The sizes it takes, each with its credits a second.
+    pub ratios: &'static [(&'static str, u32)],
+    /// The longest prompt.
+    pub prompt: usize,
+    /// Takes the last frame too, so a loop can be asked to end where it
+    /// starts.
+    pub last: bool,
+    /// Takes `audio`, which is on, and dearer or not, unless it is said.
+    pub audio: bool,
+    pub seed: bool,
+}
+
+pub const VIDEO_MODELS: [VideoModel; 4] = [
+    VideoModel {
+        id: "gen4_turbo",
+        seconds: (2, 10),
+        ratios: &[
+            ("960:960", 5),
+            ("1280:720", 5),
+            ("720:1280", 5),
+            ("1104:832", 5),
+            ("832:1104", 5),
+            ("1584:672", 5),
+        ],
+        prompt: 1000,
+        last: false,
+        audio: false,
+        seed: true,
+    },
+    VideoModel {
+        id: "gen4.5",
+        seconds: (2, 10),
+        ratios: &[
+            ("960:960", 12),
+            ("1280:720", 12),
+            ("720:1280", 12),
+            ("1104:832", 12),
+            ("832:1104", 12),
+            ("1584:672", 12),
+        ],
+        prompt: 1000,
+        last: false,
+        audio: false,
+        seed: true,
+    },
+    VideoModel {
+        id: "kling3.0_standard",
+        seconds: (3, 15),
+        ratios: &[("960:960", 9), ("1280:720", 9), ("720:1280", 9)],
+        prompt: 2500,
+        last: true,
+        audio: true,
+        seed: false,
+    },
+    VideoModel {
+        id: "seedance2_mini",
+        seconds: (4, 15),
+        ratios: &[
+            ("640:640", 7),
+            ("752:560", 7),
+            ("560:752", 7),
+            ("864:496", 7),
+            ("496:864", 7),
+            ("960:960", 15),
+            ("1112:834", 15),
+            ("834:1112", 15),
+            ("1280:720", 15),
+            ("720:1280", 15),
+        ],
+        prompt: 10_000,
+        last: true,
+        audio: true,
+        seed: true,
+    },
+];
+
+/// The ids of [`VIDEO_MODELS`], as the command's choices.
+pub const VIDEO_IDS: [&str; 4] = [
+    VIDEO_MODELS[0].id,
+    VIDEO_MODELS[1].id,
+    VIDEO_MODELS[2].id,
+    VIDEO_MODELS[3].id,
+];
+
+/// One image-to-video call, worked out and not sent.
+#[derive(Debug, Clone)]
+pub struct VideoCall {
+    pub model: &'static VideoModel,
+    pub ratio: &'static str,
+    pub seconds: u32,
+    pub prompt: String,
+    pub seed: Option<u64>,
+    pub credits: u32,
+}
+
+impl VideoCall {
+    /// Checks a call against its model. `ratio` left out is the model's
+    /// first, and `seconds` its fewest.
+    pub fn new(
+        model: &str,
+        ratio: Option<&str>,
+        seconds: Option<u32>,
+        prompt: String,
+        seed: Option<u64>,
+    ) -> Result<Self> {
+        let Some(m) = VIDEO_MODELS.iter().find(|m| m.id == model) else {
+            bail!("no video model `{model}`: {}", VIDEO_IDS.join(", "));
+        };
+        let Some((ratio, each)) = m
+            .ratios
+            .iter()
+            .find(|(r, _)| ratio.is_none_or(|x| x == *r))
+            .copied()
+        else {
+            bail!(
+                "{model} makes no video of {}: {}",
+                ratio.unwrap_or_default(),
+                m.ratios
+                    .iter()
+                    .map(|(r, _)| *r)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        };
+        let seconds = seconds.unwrap_or(m.seconds.0);
+        if !(m.seconds.0..=m.seconds.1).contains(&seconds) {
+            bail!(
+                "{model} makes {} to {} seconds, not {seconds}",
+                m.seconds.0,
+                m.seconds.1
+            );
+        }
+        let long = prompt.encode_utf16().count();
+        if long > m.prompt {
+            bail!(
+                "the prompt is {long} characters and {model} takes {}: say it in fewer words",
+                m.prompt
+            );
+        }
+        if seed.is_some() && !m.seed {
+            bail!("{model} takes no seed");
+        }
+        Ok(Self {
+            model: m,
+            ratio,
+            seconds,
+            prompt,
+            seed,
+            credits: each * seconds,
+        })
+    }
+
+    /// The width and height of its frames.
+    pub fn size(&self) -> (u32, u32) {
+        let mut n = self.ratio.split(':').filter_map(|n| n.parse().ok());
+        (n.next().unwrap_or(1), n.next().unwrap_or(1))
+    }
+
+    /// The request's body. `still` is the first frame as a data URI, the
+    /// last one too for a loop on a model that takes it.
+    pub fn body(&self, still: &str, looped: bool) -> Value {
+        let mut images = vec![serde_json::json!({"uri": still, "position": "first"})];
+        if looped && self.model.last {
+            images.push(serde_json::json!({"uri": still, "position": "last"}));
+        }
+        let mut b = serde_json::json!({
+            "model": self.model.id,
+            "promptText": self.prompt,
+            "promptImage": images,
+            "ratio": self.ratio,
+            "duration": self.seconds,
+        });
+        if self.model.audio {
+            b["audio"] = Value::Bool(false);
+        }
+        if let Some(s) = self.seed {
+            b["seed"] = s.into();
+        }
+        b
+    }
+}
+
 /// An HTTP reply: the status and the body.
 #[derive(Debug, Clone)]
 pub struct Reply {
@@ -687,6 +881,43 @@ mod tests {
         );
         assert!(credits("gen4_aleph", "1024:1024", None, 1).is_err());
         assert!(credits("gpt_image_2", "1920:1920", Some("ultra"), 1).is_err());
+    }
+
+    /// GitHub issue 379: what a clip costs, and what its call would send.
+    #[test]
+    fn a_video_call_is_held_to_its_model_and_priced() {
+        let c = |m: &str, r: Option<&str>, s: Option<u32>| {
+            VideoCall::new(m, r, s, "he waves".into(), None)
+        };
+        assert_eq!(c("gen4_turbo", None, Some(5)).unwrap().credits, 25);
+        assert_eq!(c("gen4.5", None, None).unwrap().credits, 24);
+        assert_eq!(c("kling3.0_standard", None, None).unwrap().credits, 27);
+        let k = c("seedance2_mini", None, None).unwrap();
+        assert_eq!((k.credits, k.size()), (28, (640, 640)));
+        assert_eq!(
+            c("seedance2_mini", Some("960:960"), None).unwrap().credits,
+            60
+        );
+        assert!(c("gen4_turbo", None, Some(11)).is_err());
+        assert!(c("gen4_turbo", Some("640:640"), None).is_err());
+        assert!(c("gen4_image", None, None).is_err());
+        assert!(VideoCall::new("gen4_turbo", None, None, "x".repeat(1001), None).is_err());
+        let b = k.body("data:x", true);
+        assert_eq!(
+            b,
+            serde_json::json!({
+                "model": "seedance2_mini", "promptText": "he waves",
+                "promptImage": [
+                    {"uri": "data:x", "position": "first"},
+                    {"uri": "data:x", "position": "last"}
+                ],
+                "ratio": "640:640", "duration": 4, "audio": false
+            })
+        );
+        // A model with no last frame is sent the first alone.
+        let b = c("gen4_turbo", None, None).unwrap().body("data:x", true);
+        assert_eq!(b["promptImage"].as_array().unwrap().len(), 1);
+        assert!(b.get("audio").is_none());
     }
 
     #[test]

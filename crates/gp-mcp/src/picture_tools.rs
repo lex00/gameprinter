@@ -455,8 +455,14 @@ pub struct MakeArgs {
     #[serde(default)]
     pub character: Option<String>,
     /// The cells and their pose sentences, as the spec file of gp theme
-    /// pose make holds them: {"Y01": {"pose": "..."}, ...}.
+    /// pose make holds them: {"Y01": {"pose": "..."}, ...}. Left out with
+    /// `clip`.
+    #[serde(default)]
     pub spec: Value,
+    /// In place of spec: draw one pose of the actor as a clip, its pictures
+    /// cut as one from a video (gp theme pose clip). It needs `actor`.
+    #[serde(default)]
+    pub clip: Option<ClipSpec>,
     /// What the character is, features and colours, in a sentence.
     #[serde(default)]
     pub describe: Option<String>,
@@ -499,6 +505,108 @@ fn yes() -> bool {
     true
 }
 
+/// `actor_make`'s `clip`: `gp theme pose clip`'s flags. What it is shown
+/// for is one of pose, play and sprite, and what it is made from one of
+/// video, frames_dir, words and task. Only words pays for a call.
+#[derive(Debug, Deserialize, serde::Serialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all(serialize = "kebab-case"))]
+pub struct ClipSpec {
+    /// The pose of a version 2 actor it is shown for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose: Option<String>,
+    /// The pose sequence the game's code starts by name: ENTITY.NAME.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play: Option<String>,
+    /// The board's sprite, for a version 1 actor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sprite: Option<String>,
+    /// The clip's name (default: the actor's and what it is shown for).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The pose or picture its size and foot point come from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub still: Option<String>,
+    /// A video file on this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<String>,
+    /// A folder of PNG frames, and its frames a second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f64>,
+    /// Make the video with one paid Runway call: what the actor does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+    /// Take up a call already paid for, by its task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// With words: the model, the video's seconds, its W:H and its seed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    /// How many pictures (default 12), or how many a second of the video.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<f64>,
+    /// Where in the video it starts and ends, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<f64>,
+    /// It goes round and round: its last picture runs on into its first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub r#loop: bool,
+    /// It stays on its last picture.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stay: bool,
+    /// Game frames a picture (default: the video's own speed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<u32>,
+    /// The background's colour, RRGGBB (default: read from the frame).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<u32>,
+    /// The figure's height in game pixels (default: the still's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// Write the clip, or the frame a call starts from, to this file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+/// The command `actor_make` runs for a clip.
+pub fn clip_command(a: &MakeArgs, c: &ClipSpec) -> Result<RunArgs, String> {
+    let Some(actor) = &a.actor else {
+        return Err("a clip is of an actor: say `actor`".to_owned());
+    };
+    let Value::Object(mut m) = serde_json::to_value(c).map_err(|e| e.to_string())? else {
+        return Err("clip is an object".to_owned());
+    };
+    set(&mut m, "game", a.game.clone());
+    set(&mut m, "theme", a.theme.clone());
+    set(&mut m, "actor", actor.clone());
+    if a.redo {
+        set(&mut m, "redo", true);
+    }
+    if a.dry_run {
+        set(&mut m, "dry-run", true);
+    } else if c.words.is_some() {
+        set(&mut m, "yes", true);
+    }
+    Ok(RunArgs {
+        confirmed_by_person: a.confirmed_by_person,
+        ask_id: a.ask_id.clone(),
+        ..run_args("theme pose clip", m)
+    })
+}
+
 /// The command `actor_make` runs, with the spec in `spec_file`.
 pub fn make_command(a: &MakeArgs, spec_file: &Path) -> RunArgs {
     let mut m = Map::new();
@@ -537,7 +645,11 @@ pub fn make_command(a: &MakeArgs, spec_file: &Path) -> RunArgs {
 
 /// `actor_make`: the spec kept as a file named by its words (so the same
 /// call asks the same question), then `gp theme pose make` through gp_run.
+/// With `clip`, `gp theme pose clip`.
 pub fn make(config: &Config, a: MakeArgs) -> Result<Reply, String> {
+    if let Some(c) = &a.clip {
+        return crate::run::run(config, clip_command(&a, c)?);
+    }
     if !a.spec.is_object() {
         return Err("spec is an object of cells: {\"Y01\": {\"pose\": \"...\"}}".to_owned());
     }
@@ -1198,6 +1310,28 @@ mod tests {
         let c = make_command(&paid, Path::new("/s.json"));
         assert_eq!(c.args["yes"], true);
         assert!(c.args.get("dry-run").is_none());
+        // A clip is the same tool's (GitHub issue 379): a dry run unless
+        // said, and a yes only for the call that is paid for.
+        let clip = |dry: bool, from: Value| {
+            let mut v = json!({"game": "agame", "theme": "alook", "actor": "cook",
+                "dry_run": dry, "clip": {"pose": "wave", "loop": true}});
+            v["clip"]
+                .as_object_mut()
+                .unwrap()
+                .extend(from.as_object().unwrap().clone());
+            let a: MakeArgs = serde_json::from_value(v).unwrap();
+            clip_command(&a, a.clip.as_ref().unwrap()).unwrap()
+        };
+        let c = clip(true, json!({"frames_dir": "/f", "fps": 12.0}));
+        assert_eq!(c.command, "theme pose clip");
+        assert_eq!(
+            Value::Object(c.args),
+            json!({"game": "agame", "theme": "alook", "actor": "cook", "pose": "wave",
+                "loop": true, "frames-dir": "/f", "fps": 12.0, "dry-run": true})
+        );
+        let c = clip(false, json!({"video": "/v.mp4"}));
+        assert!(c.args.get("yes").is_none() && c.args.get("dry-run").is_none());
+        assert_eq!(clip(false, json!({"words": "he waves"})).args["yes"], true);
         let e: EditArgs = serde_json::from_value(json!({
             "game": "agame", "theme": "alook", "cell": "R01",
             "boxes": [[1, 2, 3, 4]], "parts": ["2"], "words": "a closed hand"
