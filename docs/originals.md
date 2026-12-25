@@ -246,6 +246,7 @@ The theme road takes a game from `--empty` with no paid call as far as a dry run
 - The kit calls a body by its role and a number (`entity.enemy_206`, "foe"), not by the name its model gives it, and describes its colours as a console's three to a tile, which a large-art theme isn't held to.
 - The stage's own tiles are no slot of the kit, for this game as for Moss Hop: a theme changes them by its palette and tile rules.
 - `gp theme look sheet` is for a game drawn from an arcade board's art, and says so.
+- A pose can be a clip, its pictures cut as one from a video: `gp theme pose clip` ([theme-kit.md](theme-kit.md), "A pose's clip from a video"). It needs an actor record and a still of the actor.
 
 ## A remake of an earlier build
 

@@ -1053,7 +1053,7 @@ Every paid call of a pose that ended, picture or none, leaves a line in its pose
 | Field | What |
 |---|---|
 | `call`, `attempt` | The call's key in the ledger and its attempt: one call |
-| `origin` | What made it: `generate` (gp theme generate and the pose editor's GENERATE), `make` (gp theme pose make), `remake` (the editor's REMAKE), `edit` (gp theme pose edit), or `backfill` for a line written later from the ledger. With no call (gp theme picture; [sprite-editing.md](sprite-editing.md#a-theme-pictures-candidate-by-hand)): `nudge`, `uploaded` or `edited` |
+| `origin` | What made it: `generate` (gp theme generate and the pose editor's GENERATE), `make` (gp theme pose make), `remake` (the editor's REMAKE), `edit` (gp theme pose edit), `clip` (gp theme pose clip), or `backfill` for a line written later from the ledger. With no call (gp theme picture; [sprite-editing.md](sprite-editing.md#a-theme-pictures-candidate-by-hand)): `nudge`, `uploaded` or `edited` |
 | `from`, `step`, `file` | A hand candidate's source by its sha256 (`nudge`, `edited`), what was done to it (`[{"op": "nudge", "by": [DX, DY], "scale": N}]`), and an upload's file name or the editor an edit came back from |
 | `outcome` | `made` (the line is a picture's), `refused` (the model refused it: a safety or moderation code) or `failed` (it ended with no picture otherwise). A line from before has none and is a made one |
 | `code`, `reason` | A refused or failed call's code and the service's own words |
@@ -1279,6 +1279,61 @@ The cell opens in the pose editor and takes `gp theme pose make`. Two things dif
 An element record takes the pick as `pose:CELL@SHA` and builds the file the theme lays over the sprite ([formats/element.md](formats/element.md)).
 
 Tests: `theme_pose_part::tests` (the cell added and the others kept, the boxes' pixels only, the original proved by hash from its line) and `mechanic::server::tests::approve_of_a_part_of_a_picture_keeps_the_pick_and_fits_nothing`.
+
+### A pose's clip from a video
+
+`gp theme pose clip GAME THEME --actor A` draws one pose as a clip whose pictures are frames of a video (GitHub issue 379; `actor_make` with `clip` over MCP).
+
+```sh
+gp theme pose clip GAME THEME --actor hero --pose wave --video wave.mp4 --loop --count 12
+gp theme pose clip GAME THEME --actor hero --play player.cheer --frames-dir frames --fps 24 --rate 12
+gp theme pose clip GAME THEME --actor hero --pose wave --words "The hero waves one hand." --seconds 5 --dry-run
+```
+
+1. **What it is shown for.** `--pose`: a pose of a version 2 actor's body, by its name in the game's data layer. `--play ENTITY.NAME`: a pose sequence the game's code starts by name (the model's `plays`). `--sprite`: a board's sprite, for a version 1 actor. A sequence starts at its first picture. A pose's loop runs on the look's clock, so the pose may come up part of the way round.
+2. **The video.** `--video FILE` is decoded with `ffmpeg` and its rate read with `ffprobe`. `--frames-dir DIR` takes PNGs in the order of their names and needs neither. `--words` makes the video with one paid call (below). `--task ID` takes up a call already paid for.
+3. **The frames.** `--count N` (default 12) or `--rate N` a second, between `--start` and `--end`. With `--loop` and no `--end` the clip ends at the frame of the video's second half most like its first. An end frame that is the first one again is left out. The command says which frames it took, and how large the step from the last back to the first is beside the usual step.
+4. **The cut.** The background is cleared (`--key`, or the commonest colour at the frame's edge) with its rim, and specks go. Then every picture is cut by one crop box (the one that holds every picture's figure), one scale and one foot point. The scale makes the figure of the first picture as tall as the still (`--height` says another), and its foot stands where the still's does. For a video gp asked for, that is the video's first frame. The still is the pose's own picture, else the actor's first pose with one; `--still` names another.
+5. **The time.** The video's own speed at 60 game frames a second, or `--hold N` game frames a picture. A clip plays once and the pose's own picture shows after it; `--stay` keeps its last picture and `--loop` goes round.
+6. **What is written.** The pictures in `theme/art/clips/CLIP/`, the timing as the pose's `[[pose.timed]]` entries on the actor's record or a behaviour record, and art.txt built from the records. The clip's folder is the command's own: made again, it replaces what it held. A theme whose art.txt is not what its records make is refused, since a build would lose the difference.
+7. **The review.** The clip is one candidate of the cell `clip-CLIP` in the theme's run, an animated PNG, proposed for the owner. The pending page plays it, large and at the game's size and speed. An approval is of the whole clip. An approved clip is made again only with `--redo`.
+
+`--dry-run` writes nothing. `--preview FILE` keeps the clip as an animated PNG, or with `--words` the frame a call would start from.
+
+How far the character drifts from the still over a video is not known: gp has made no paid video call yet. The command reports the figure's least and most height and how far its mean colour moves, and the owner judges the rest.
+
+#### The paid call
+
+`--words` sends one `POST /v1/image_to_video` that starts from the still on a flat key colour the figure has the least of (magenta, green or blue). The still is the pose's approved candidate where the run has it, else the theme's picture. The prompt is your words, then gp's: the character stays as drawn, a locked camera, the whole figure in the frame and one flat background. The dry run prints the model, the length, the size, the cost and the prompt, reads no key and makes no call. A real call asks the person first, as every paid call does, keeps its lines in the run's ledger (`clip:CELL`) and its video in the run's `clips/`, so it can be cut again for nothing with `--video`.
+
+The models it offers, from Runway's [pricing](https://docs.dev.runwayml.com/guides/pricing/) and [models](https://docs.dev.runwayml.com/guides/models/) guides and its [OpenAPI spec](https://docs.dev.runwayml.com/openapi.json), read 2026-12-24. A credit is $0.01.
+
+| Model | Seconds | Sizes | Credits a second | Shortest call | Takes the last frame | Seed |
+|---|---|---|---|---|---|---|
+| `gen4_turbo` (default) | 2 to 10 | 960:960, 1280:720, 720:1280, 1104:832, 832:1104, 1584:672 | 5 | $0.10 | No | Yes |
+| `gen4.5` | 2 to 10 | The same | 12 | $0.24 | No | Yes |
+| `kling3.0_standard` (default with `--loop`) | 3 to 15 | 960:960, 1280:720, 720:1280 | 9 without sound | $0.27 | Yes | No |
+| `seedance2_mini` | 4 to 15 | 640:640 and four more at 480p; 960:960 and four more at 720p | 7 at 480p, 15 at 720p, 28 at least | $0.28 | Yes | Yes |
+
+With `--loop`, a model that takes the last frame is sent the still for it too. Sound is turned off where a model makes it.
+
+Runway sells about 30 more, which the command does not offer. Credits a second, the same day:
+
+| Model | Credits a second | Seconds |
+|---|---|---|
+| `veo3.1`, `veo3.1_fast` | 20 and 10 without sound, 40 and 15 with | 4, 6 or 8 |
+| `kling2.5_turbo_pro`, `kling3.0_pro` | 12 | 5 or 10; 3 to 15 |
+| `kling_4`, `kling_4_flash`, `kling_4_5` | 12.56 at 720p (promotion); 9.4; 6.6 at 480p | 3 to 30, 3 to 20, 3 to 45 |
+| `seedance2`, `seedance2_fast`, `seedance2_5`, `seedance2_5_flash`, `seedance2_6` | From 14, 11, 20, 13 and 32, with a least cost a call | From 4 |
+| `wan3`, `happywan` | From 5 | 2 to 30, 2 to 45 |
+| `hailuo3`, `h3_max` | From 10, from 5 | `h3_max` 5 to 15 |
+| `grok_imagine_1_5`, `grok_imagine_1_5_lite` | From 10, from 2, and 1 for the start frame | 1 to 15 |
+| `pixverse_v7` | From 3.6, 11 a call at least | 3 to 60 |
+| `gemini_omni_flash` | From 10 | 3 to 10 |
+
+#### How many pictures a look can hold
+
+A pose's clip can have more pictures than the model's clip for it ([the look format](formats/theme.md)). A look of 650 pictures in one clip, each 68 by 80 pixels of noise-like texture (6.3 MB of PNGs in all), passed `gp theme look check` in 2.7 s with a release gp on an M-series Mac (0.4 s for the same theme with one still), and `gp theme build --check` in 0.01 s. Cutting it took 5 s with a debug build. How long a browser takes to load it was not measured (2026-12-24).
 
 ### What waits for the owner
 

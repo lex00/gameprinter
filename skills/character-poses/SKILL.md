@@ -116,6 +116,23 @@ The run has one store: its records, candidates' lines, ledger and prompt layers 
 
 11. Tell the owner it is in, the commit, what it cost, and the credits left.
 
+## A pose that moves
+
+A pose can be a clip, its pictures cut as one from a video (`gp theme pose clip`; docs/theme-kit.md, "A pose's clip from a video"). Do it after the pose's still is approved: the clip takes its size and its foot from the still, and a paid video starts from it.
+
+1. From a video or a folder of PNG frames that is here, nothing is paid. Dry run first (the default):
+
+   ```
+   actor_make {"game": "agame", "theme": "alook", "actor": "acook", "clip": {"pose": "wave", "video": "/path/wave.mp4", "loop": true, "count": 12}}
+   ```
+
+   `play` (`ENTITY.NAME`) in place of `pose` is for a sequence the game's code starts by name.
+2. To have the video made, give `words` in place of `video`: one or two sentences of what the character does, and nothing of the background or the camera, which gp adds. The dry run gives the model, the length, the size, the prompt and the credits. Tell the owner the credits. `dry_run` false asks them, as a pose's call does.
+3. Read what it says: the frames it took, whether the loop will be seen to jump, whether the figure touches the video's edge, and how far its height and colour drift. Pick again with `start`, `end` and `count` from the same video for nothing. A paid video is kept, and the reply names its file.
+4. With `dry_run` false it writes the clip into the theme and proposes it. It waits on the pending page as one moving picture. Run `gp theme actor check` and `gp theme look check`, and commit on the owner's yes.
+
+No video call has been paid for yet, so how well a character holds over one is not known. Make one short clip and show it before you plan more.
+
 ## Making a character again
 
 On the owner's word only. The same steps with `"redo": true` on `actor_make`. With it, `look_first` clears what a remake trips on: his kept look, his look features, the look other poses' own references take from CELL, and any extra reference a pose kept from older work (`@face`, `@own`, `@pose_X`). The plan says under each cell what it takes off. Without `redo` an approved pose refuses the run. An approved pose that is made again keeps its history and the theme's picture until the owner approves another.
