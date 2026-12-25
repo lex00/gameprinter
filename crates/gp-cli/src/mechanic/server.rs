@@ -9961,13 +9961,17 @@ pub(crate) mod tests {
             }
         }
         let in_flight = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+        // The most poses the page has shown being made at a moment, of the
+        // last remake's six.
+        let shown = Arc::new(AtomicUsize::new(0));
         let maker: Maker = {
-            let (run, game, sheet, seen, flight) = (
+            let (run, game, sheet, seen, flight, shown) = (
                 run.clone(),
                 d.path().to_owned(),
                 sheet.clone(),
                 sheet_after_call.clone(),
                 in_flight.clone(),
+                shown.clone(),
             );
             Arc::new(move |a, _| {
                 let cell = a.only.first().cloned().unwrap_or_default();
@@ -10026,10 +10030,21 @@ pub(crate) mod tests {
                 if cell == "R01" {
                     *seen.lock().unwrap() = fs::read(&sheet).ok();
                 }
-                // The six poses of the last remake hold their turn a
-                // while, so those made side by side are counted.
-                if cell.starts_with('S') {
-                    std::thread::sleep(std::time::Duration::from_millis(60));
+                // A call of the last remake's six ends only once as many as
+                // may be were under way together and the page showed them,
+                // so the count doesn't hang on how busy the machine is. A
+                // remake that never makes as many goes on after a minute,
+                // and the test fails on the count.
+                let began = std::time::Instant::now();
+                while cell.starts_with('S')
+                    && flight
+                        .1
+                        .load(Ordering::SeqCst)
+                        .min(shown.load(Ordering::SeqCst))
+                        < REMAKE_AT_ONCE
+                    && began.elapsed() < std::time::Duration::from_secs(60)
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
                 }
                 drop(held);
                 o
@@ -10244,7 +10259,6 @@ pub(crate) mod tests {
         assert_eq!(st, 200, "{v}");
         assert_eq!(v["calls"], 6);
         let id = v["id"].as_str().unwrap().to_owned();
-        let mut most = 0;
         let mut waited = false;
         let v = loop {
             let (_, b) = get(&srv, &format!("/api/poses/remake/{id}?look=chalk"));
@@ -10257,19 +10271,23 @@ pub(crate) mod tests {
                 .collect();
             let making = states.iter().filter(|s| **s == "making").count();
             assert!(making <= REMAKE_AT_ONCE, "{states:?}");
-            most = most.max(making);
             // The order given: no pose is begun before one named earlier.
             if let Some(w) = states.iter().position(|s| *s == "waiting") {
                 waited = true;
                 assert!(states[w..].iter().all(|s| *s == "waiting"), "{states:?}");
             }
+            shown.fetch_max(making, Ordering::SeqCst);
             if v["state"] == "done" {
                 break v;
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         };
         assert!(waited, "some poses waited their turn");
-        assert_eq!(most, REMAKE_AT_ONCE, "and four were made side by side");
+        assert_eq!(
+            shown.load(Ordering::SeqCst),
+            REMAKE_AT_ONCE,
+            "and four were made side by side"
+        );
         assert_eq!(in_flight.1.load(Ordering::SeqCst), REMAKE_AT_ONCE);
         assert_eq!(in_flight.0.load(Ordering::SeqCst), 0);
         for (p, cell) in v["poses"].as_array().unwrap().iter().zip(six) {
