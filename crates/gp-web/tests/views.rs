@@ -818,6 +818,52 @@ fn a_press_on_a_body_is_read_by_its_own_rule() {
     assert_eq!(under([200 * 16, 100 * 16]), Under::At([200, 96]));
 }
 
+/// GitHub issue 357: where every rule's height is a field of the body's
+/// own, a press on no body is read at the ground, as by a rule whose height
+/// is 0; and one whose distance is a field too reads no open ground.
+#[test]
+fn a_press_is_read_at_the_ground_when_every_height_is_a_field() {
+    let bundle = bundle(
+        AIM,
+        include_str!("../../gp-exts/scratch/aim/asset-map.toml"),
+        ("#", 4),
+        32,
+        &[],
+    );
+    let mut page = Preview::load(&bundle).unwrap();
+    let mut present = present(
+        Interp::from_bundle(&Bundle::from_bytes(&bundle).unwrap())
+            .unwrap()
+            .spec(),
+    );
+    present.pictures[0].size = [512, 240];
+    page.load_present(&gp_present::text::write(&present))
+        .unwrap();
+    page.step(0, false).unwrap();
+    let spots = [[128, 80], [128, 92], [220, 140], [230, 140], [100, 200]];
+    let mut places = |rules: &str| {
+        page.load_art(rules).unwrap();
+        spots.map(|s| {
+            let [x, y] = [(s[0], 256u32), (s[1], 240)]
+                .map(|(v, size)| (u64::from(v as u32) << 24).div_ceil(size.into()) as u32);
+            page.place(x, y)
+        })
+    };
+    let rules = AIMED[2].rules;
+    let line = rules.lines().find(|l| l.contains("#+ place")).unwrap();
+    let to = |tail: &str| {
+        let (head, _) = line.trim_end().rsplit_once(' ').unwrap();
+        rules.replace(line, &format!("{head} {tail}"))
+    };
+    let want = places(rules);
+    assert!(line.trim_end().ends_with(" 0"), "{line}");
+    assert!(want[0].is_none() && want[1].is_some() && want[4].is_some());
+    assert_eq!(places(&to("field:vy")), want);
+    let far = to("0").replace(" x 0", " field:vx 0");
+    assert_ne!(far, rules);
+    assert_eq!(places(&far), [None; 5]);
+}
+
 /// Moss Hop with its own level (templates/mosshop/level-data).
 fn mosshop_level() -> Vec<u8> {
     let model = gp_model::Model::parse(MOSSHOP).unwrap();

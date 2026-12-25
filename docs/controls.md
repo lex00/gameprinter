@@ -50,6 +50,7 @@ Under a theme's view that places what it draws, oblique, radial or a camera ([fo
 
 - The spot is on the ground, or on whatever height the rule names, not on the picture drawn over it: a press on a tall body's head is the ground behind it. A rule whose height is `y` makes its lane a wall, and the spot is on that.
 - A spot on a drawn body is read by that body's rule, the front one first. Elsewhere the rule with the nearest place reads it, and of two as near the one the theme gives first.
+- Where no body is, a rule's height given as `field:NAME`, a body's own height, is read as 0, the ground. A lane or a distance given as another field than `x` or `y` has no value there, and that rule reads presses on its own bodies only: a theme needs one rule without such a field for a press on open ground to reach the game.
 - A lane goes half way to the one beside it, and an outer lane as far on its open side. A view with one lane has no width, so all its ground is that lane's.
 - Where the lane is a band of rows, the view shows the lane and not the row. The place is the band's middle. A hook that asks whether a press is on a body compares lanes, not rows.
 - What no part of the rule reads, the view doesn't show, and the flat view's pixel stands for it.

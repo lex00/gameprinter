@@ -9,7 +9,8 @@
 //!
 //! - A picture's rule is read back: `x` and `y` are what is looked for, and
 //!   the rest is known. A height that is a number is the ground, or a floor
-//!   over it; one that is `y` makes the lane a wall the spot is on.
+//!   over it; one that is `y` makes the lane a wall the spot is on. A
+//!   field of the body's own is 0, the ground, where no body is.
 //! - Of the rules, a body drawn under the spot is read by its own, the one
 //!   in front first. Elsewhere it is the rule whose place is nearest the
 //!   spot, and of two as near the one the theme gives first. Which place it
@@ -150,7 +151,13 @@ impl Spot<'_> {
         [w, h]: [i64; 2],
         of: Option<(usize, [i64; 2])>,
     ) -> Option<(i128, [i64; 2])> {
-        let (distance, height) = (self.term(distance, of)?, self.term(height, of)?);
+        let distance = self.term(distance, of)?;
+        let height = match height {
+            // Of no body, a height of the body's own is the ground's
+            // (GitHub issue 357).
+            From::Field(f) if of.is_none() && f != "x" && f != "y" => Term::Known(0),
+            h => self.term(h, of)?,
+        };
         // So far across a camera's world, on no lane (GitHub issue 351).
         if let From::Across(across) = lane {
             let terms = [self.term(across, of)?, distance, height];
