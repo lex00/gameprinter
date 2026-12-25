@@ -872,6 +872,8 @@ size = 8
     /// no set gp-arcade knows says which set it is nearest.
     #[test]
     fn a_romset_is_compared_only_with_a_romset() {
+        // A set to know, so what is said doesn't hang on a test before it.
+        gp_arcade::testrom::known_made_up_set("madeupdiff");
         let d = tempfile::tempdir().unwrap();
         fs::write(d.path().join("a.nes"), gp_nes::testrom::build()).unwrap();
         fs::write(
