@@ -556,10 +556,6 @@ export function mountJourney(box, kind, name, nav) {
       line.append(b);
     }
     for (const r of a.running ?? []) line.append(el("span", "nx-run", `Running: ${r.what}`));
-    // Open quest items the loop's runner starts no worker on (a game with
-    // no ROM): why, and how they are worked instead.
-    const left = a.facts.left;
-    if (left) line.append(el("span", "nx-left", `${left.rows.length} quest ${left.rows.length === 1 ? "item" : "items"} open (${left.rows.join(", ")}): ${left.why}.`));
     box.append(line);
     box.append(asks());
     if (errors.has("ask")) box.append(el("p", "jr-err", errors.get("ask")));

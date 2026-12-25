@@ -24,7 +24,7 @@ pub(crate) fn scored_queue(home: &Path, game: &str) -> Vec<Value> {
 
 /// [`scored_queue`] with the games checkout given: the board is read from
 /// `home`'s scoreboard store and the game's folder under `games`.
-pub(crate) fn scored_queue_in(home: &Path, games: Option<&Path>, game: &str) -> Vec<Value> {
+fn scored_queue_in(home: &Path, games: Option<&Path>, game: &str) -> Vec<Value> {
     let mut q = read_queue(&home.join("mechanics").join(game).join("queue.json"));
     // A row's target with where the scoreboard stands on it.
     if q.iter().any(|r| r["target"].is_string()) {
@@ -39,15 +39,6 @@ pub(crate) fn scored_queue_in(home: &Path, games: Option<&Path>, game: &str) -> 
                 if let Some(l) = crate::scoreboard::target_line(&t) {
                     r["target_line"] = json!(l);
                 }
-            }
-        }
-    }
-    // Why the runner leaves the row, a game's with no ROM (`no_worker`).
-    let r = gp_mcp::steps::settings(home).runner;
-    if let Some(why) = crate::steps::runner_leaves(&r, games, game) {
-        for r in &mut q {
-            if r["status"] != json!("done") && r["repo"] != json!("tools") {
-                r["no_worker"] = json!(why);
             }
         }
     }

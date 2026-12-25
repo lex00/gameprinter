@@ -63,7 +63,6 @@ ol.jr-preview li { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: b
 .jr-line .nx-stands { color: var(--muted); flex: 1 1 26ch; min-width: 0; overflow-wrap: anywhere; }
 .jr-line .nx-next { flex: 1 1 34ch; min-width: 0; overflow-wrap: anywhere; }
 .jr-line .nx-who { color: var(--nes-21); font-weight: 700; }
-.jr-line .nx-left { color: var(--muted); flex-basis: 100%; overflow-wrap: anywhere; }
 .jr-line .nx-run { color: var(--nes-28); flex-basis: 100%; overflow-wrap: anywhere; }
 #journey #asks { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
 #journey #asks:empty { display: none; }
