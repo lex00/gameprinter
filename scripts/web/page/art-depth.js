@@ -65,6 +65,30 @@ export function lineStrips(lines, x, w, k, pw, ph) {
   });
 }
 
+// One strip of a per-line layer (`lineStrips`), over the whole canvas pixels
+// whose middles it covers, as the tools' painter has it: a canvas painted by
+// the graphics card smooths a strip's ends that lie between two pixels, and two
+// pictures side by side would show what is behind them there (GitHub issue
+// 347). So the pixels it covers whole are one image, and one it covers in part
+// at an end is an image of its own, of the one point it shows. The canvas
+// smooths the picture's row into the rows beside it.
+function paintStrip(ctx, img, { sy, dx, dy, dw, dh }) {
+  const wide = dw / img.width;
+  const [first, last] = [Math.round(dx), Math.round(dx + dw)];
+  const [a, b] = [Math.max(first, Math.ceil(dx - 1e-6)), Math.min(last, Math.floor(dx + dw + 1e-6))];
+  const [y, high] = [sy + OVER, 1 - OVER];
+  const point = (x) => {
+    const u = (x + 0.5 - dx) / wide + OVER;
+    ctx.drawImage(img, Math.max(0, Math.min(img.width - OVER, u)), y, OVER, high, x, dy, 1, dh);
+  };
+  for (let x = first; x < Math.min(a, last); x++) point(x);
+  if (b > a) {
+    const from = Math.max(0, (a - dx) / wide + OVER);
+    ctx.drawImage(img, from, y, Math.min(img.width - from, (b - a) / wide), high, a, dy, b - a, dh);
+  }
+  for (let x = Math.max(a, b); x < last; x++) point(x);
+}
+
 // A turned layer's lines (gp_present::place::Slant; GitHub issue 341): for
 // each `[row, x, y, dx, dy, ex, ey, off]` the canvas's box `box` of the line and
 // the matrix `m` that puts the picture there, so that the middle of the
@@ -215,7 +239,7 @@ export function paintPicture(ctx, img, d, k, sized = (i) => i) {
   }
   if (lines?.length) {
     // Each line is a strip of an image, never a pixel read back.
-    for (const s of lineStrips(lines, x, w, k, img.width, img.height)) ctx.drawImage(img, 0, s.sy, img.width, 1, s.dx, s.dy, s.dw, s.dh);
+    for (const s of lineStrips(lines, x, w, k, img.width, img.height)) paintStrip(ctx, img, s);
     ctx.restore();
     return;
   }

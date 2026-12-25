@@ -79,7 +79,7 @@ longest_stretch = "10s"
 | `painters.mean` | The most the painted pixels may be apart on average, a whole number from 0 to 255 and no more than `most` | 2 |
 | `painters.note` | Optional, for people | |
 
-The measure: a pixel is as far apart as the largest of its red, green and blue, and the average is over the pixels either painter paints. It is held on a draw with a transform (scaled or turned); a draw with none and a per-line layer are not held, but for a plane that turns, which is. The defaults are what GitHub issue 321 measured, and a contract with no `[painters]` has them.
+The measure: a pixel is as far apart as the largest of its red, green and blue, and the average is over the pixels either painter paints. It is held on a draw with a transform (scaled or turned), a plane and a per-line layer; a draw with none of these is not held. The defaults are what GitHub issue 321 measured, and a contract with no `[painters]` has them.
 
 ```toml
 [painters]

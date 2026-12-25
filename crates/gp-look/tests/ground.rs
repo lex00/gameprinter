@@ -1,5 +1,6 @@
-//! A ground turned under a camera (GitHub issue 341) painted by the tools'
-//! painter (gp_look::paint) and kept in `scripts/web/page/ground.json` with
+//! A ground turned under a camera (GitHub issue 341), and layers drawn line
+//! by line (GitHub issue 347), painted by the tools' painter
+//! (gp_look::paint) and kept in `scripts/web/page/ground.json` with
 //! its draws, which the page's painter is held to in a real browser
 //! (`scripts/web/page/ground.test.mjs`). The picture is made up here. After
 //! a change of the painter write the file again:
@@ -151,6 +152,20 @@ fn cases() -> Vec<(&'static str, bool, ArtDraw)> {
     let mut faint = leaning("40 -8 17");
     faint.alpha = 128;
     out.push(("leaning see-through", true, faint));
+    // Layers whose lines each take one row of the picture (GitHub issue 347):
+    // a plane that does not turn, and one with keys, narrower than the window
+    // toward its top and its middle between two pixels.
+    let floor = look("").1.remove(0);
+    assert!(!floor.lines.is_empty() && floor.slants.is_empty());
+    out.push(("a floor", false, floor.clone()));
+    let mut keyed = floor.clone();
+    keyed.lines = (10..40)
+        .map(|r| [r, (r - 10) * 12, 700 + r * 40, 3 * r - 60])
+        .collect();
+    out.push(("a layer with keys", false, keyed));
+    let mut faint = floor;
+    faint.alpha = 128;
+    out.push(("a see-through floor", true, faint));
     out
 }
 
@@ -186,7 +201,7 @@ fn a_turned_ground_is_painted_as_kept_for_the_page() {
             }
             let mut case = json!({
                 "name": name, "scale": scale, "holes": holes,
-                "draw": [["art", 0], draw.x, draw.y, draw.w, draw.h, false, false, draw.alpha, [], null, draw.transform, [], draw.slants],
+                "draw": [["art", 0], draw.x, draw.y, draw.w, draw.h, false, false, draw.alpha, [], null, draw.transform, draw.lines, draw.slants],
                 "pixels": hex,
             });
             if top != TOP {

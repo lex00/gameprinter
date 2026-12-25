@@ -5,7 +5,8 @@
 // held to the tools' painter's (ground.json, which
 // crates/gp-look/tests/ground.rs writes and holds): at several turns, tilted,
 // see-through, today's lines said as turned ones, and from a camera that
-// leans (GitHub issue 326). How far apart the two
+// leans (GitHub issue 326). And layers whose lines each take a row of the
+// picture (`lineStrips`; GitHub issue 347). How far apart the two
 // may be is each game's contract's to say, as for a turned sprite
 // (painters.test.mjs; painters.json lists them). And the ground under a
 // thing's foot is the spot it stands on, to a game pixel (GitHub issue 362):
@@ -116,14 +117,14 @@ test("a turned ground is the same in both painters, to the tolerance", { skip },
     await browser.close();
   }
   assert.ok(held.length > 0, "no game's contract is held");
-  assert.equal(found.length, 17);
+  assert.equal(found.length, 23);
   for (const m of found) {
     const mean = m.sum / m.painted;
     const at = `${m.name} at scale ${m.scale}`;
     if (process.env.GP_SHOW) console.log(`${at}: ${m.painted} painted, ${m.differ} differ, ${m.most} at most, ${mean.toFixed(2)} on average`);
     // The thirty rows under the horizon, whole; one that leans has its far
-    // edge across them.
-    if (m.leans) assert.ok(m.painted > 1000 * m.scale ** 2, `${at}: ${m.painted} pixels painted`);
+    // edge across them, and the one with keys is narrower than the window.
+    if (m.leans || m.name === "a layer with keys") assert.ok(m.painted > 1000 * m.scale ** 2, `${at}: ${m.painted} pixels painted`);
     else assert.equal(m.painted, 48 * 30 * m.scale ** 2, `${at}: pixels painted`);
     for (const [game, most, average] of held) {
       assert.ok(m.most <= most, `${at}: a pixel is ${m.most} of 255 apart, more than ${most}, which ${game}'s contract allows`);

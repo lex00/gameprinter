@@ -18,7 +18,7 @@
 //! ([`Turned`]), so the two are held together there (GitHub issue 321;
 //! docs/formats/format-v1.md, "The two painters"), and so is a layer that
 //! is turned ([`slant`]; GitHub issue 341), whole when it leans too
-//! ([`level_sheet`]). A letter of a theme's
+//! ([`level_sheet`]), and a per-line layer ([`line_span`]; GitHub issue 347). A letter of a theme's
 //! font is put down one pixel to one, as the page puts it (GitHub issue
 //! 335); [`Art::canvas`] is the scale painted at when it isn't the look's.
 //! A panel's part is smoothed as the page smooths it (GitHub issue 339).
@@ -201,6 +201,53 @@ fn smooth(p: &Rgba, at: [f64; 2]) -> [f64; 4] {
         (four[0][k] * (1.0 - fx) + four[1][k] * fx) * (1.0 - fy)
             + (four[2][k] * (1.0 - fx) + four[3][k] * fx) * fy
     })
+}
+
+/// Four pixels of a picture and how much of each there is, 65536 in all: of
+/// two columns and two rows, `part` of the second of each in 256ths.
+fn four(p: &Rgba, xs: [i64; 2], ys: [i64; 2], [fx, fy]: [u32; 2]) -> [([u8; 4], u32); 4] {
+    let get = |x: i64, y: i64| p.pixels[(y * i64::from(p.width) + x) as usize];
+    [
+        (get(xs[0], ys[0]), (256 - fx) * (256 - fy)),
+        (get(xs[1], ys[0]), fx * (256 - fy)),
+        (get(xs[0], ys[1]), (256 - fx) * fy),
+        (get(xs[1], ys[1]), fx * fy),
+    ]
+}
+
+/// [`four`] pixels weighed together over the image's pixel `under`, `over`
+/// strong; with none, put on a clear sheet as they are. The weights are 65536
+/// in all, and a colour is weighed by its opacity: 65536 * 255 * 255 is within
+/// a u32.
+fn lay_four(under: &mut [u8; 4], four: [([u8; 4], u32); 4], over: Option<u32>) {
+    const ALL: u32 = 1 << 16;
+    let whole = 255.0 * 255.0 * f64::from(ALL);
+    let alpha = over.unwrap_or(255);
+    let a: u32 = four.iter().map(|(c, w)| u32::from(c[3]) * w).sum();
+    let strong = |n: usize| -> u32 {
+        four.iter()
+            .map(|(c, w)| u32::from(c[n]) * u32::from(c[3]) * w)
+            .sum()
+    };
+    if a == 255 * ALL && alpha == 255 {
+        for (n, to) in under.iter_mut().enumerate().take(3) {
+            let c: u32 = four.iter().map(|(c, w)| u32::from(c[n]) * w).sum();
+            *to = ((c + ALL / 2) / ALL) as u8;
+        }
+    } else if over.is_none() {
+        for (n, to) in under.iter_mut().enumerate().take(3) {
+            *to = ((strong(n) + a / 2) / a.max(1)) as u8;
+        }
+        under[3] = ((a + ALL / 2) / ALL) as u8;
+        return;
+    } else if a > 0 {
+        let left = 1.0 - f64::from(a * alpha) / whole;
+        for (n, to) in under.iter_mut().enumerate().take(3) {
+            let c = f64::from(strong(n)) * f64::from(alpha) / whole;
+            *to = (c + f64::from(*to) * left).round() as u8;
+        }
+    }
+    under[3] = 255;
 }
 
 /// The picture's pixel at a point of it, as [`smooth`] gives a colour.
@@ -424,10 +471,15 @@ pub fn draws(
                     scale,
                     [pw, ph],
                 );
+                let cols = span.x0.max(x0)..span.x1.min(x1);
                 for y in span.y0.max(y0)..span.y1.min(y1) {
-                    for x in span.x0.max(x0)..span.x1.min(x1) {
-                        let c = p.get(span.column(x) as u32, span.row as u32);
-                        blend(img, x, y, [c[0], c[1], c[2]], u32::from(c[3]) * alpha / 255);
+                    let (v, fy) = between_pixels(span.down(y));
+                    let ys = [v, v + 1].map(|v| v.clamp(0, ph - 1));
+                    for x in cols.clone() {
+                        let (u, fx) = between_pixels(span.across(x));
+                        let xs = [u, u + 1].map(|u| u.clamp(0, pw - 1));
+                        let at = (y * iw + x) as usize;
+                        lay_four(&mut img.pixels[at], four(p, xs, ys, [fx, fy]), Some(alpha));
                     }
                 }
             }
@@ -540,8 +592,9 @@ fn level_sheet(p: &Rgba, d: &ArtDraw, scale: i64) -> Rgba {
 /// (`x0..x1`), and the picture's row drawn. This is what "the same" means
 /// for a per-line layer (GitHub issue 297): the page's painter draws the
 /// same row of the picture over the same rows and columns, to within one
-/// image pixel at either end, and smooths where this one takes the
-/// nearest pixel.
+/// image pixel at either end. Both smooth it (GitHub issue 347): across, and
+/// down from the row's top edge to its bottom one, so where a game pixel is
+/// more than one of the image's it goes over into the rows beside it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LineSpan {
     pub y0: i64,
@@ -558,10 +611,22 @@ pub struct LineSpan {
 }
 
 impl LineSpan {
-    /// The picture's column drawn at image column `x`.
+    /// How far across the picture, in its pixels, image column `x` shows.
+    #[must_use]
+    pub fn across(&self, x: i64) -> f64 {
+        (x as f64 + 0.5 - self.left) / self.wide
+    }
+
+    /// How far down the picture image row `y` shows.
+    #[must_use]
+    pub fn down(&self, y: i64) -> f64 {
+        self.row as f64 + ((y - self.y0) as f64 + 0.5) / (self.y1 - self.y0) as f64
+    }
+
+    /// The picture's column at image column `x`.
     #[must_use]
     pub fn column(&self, x: i64) -> i64 {
-        (((x as f64 + 0.5 - self.left) / self.wide) as i64).clamp(0, self.pw - 1)
+        (self.across(x).floor() as i64).clamp(0, self.pw - 1)
     }
 }
 
@@ -614,10 +679,6 @@ fn slant(
     [y0, y1]: [i64; 2],
     over: Option<u32>,
 ) {
-    // What the four pixels' weights come to.
-    const ALL: u32 = 1 << 16;
-    let whole = 255.0 * 255.0 * f64::from(ALL);
-    let alpha = over.unwrap_or(255);
     // The two steps along one line: the page's matrix has no way back.
     if i128::from(dx) * i128::from(ey) == i128::from(dy) * i128::from(ex) || x0 >= x1 {
         return;
@@ -650,43 +711,8 @@ fn slant(
             let (sx, sy) = (u.rem_euclid(pw), v.rem_euclid(ph));
             let right = if sx + 1 == pw { 0 } else { sx + 1 };
             let below = if sy + 1 == ph { 0 } else { sy + 1 };
-            let get = |x: i64, y: i64| p.pixels[(y * pw + x) as usize];
-            let four = [
-                (get(sx, sy), (256 - fx) * (256 - fy)),
-                (get(right, sy), fx * (256 - fy)),
-                (get(sx, below), (256 - fx) * fy),
-                (get(right, below), fx * fy),
-            ];
-            // The weights are 65536 in all, and a colour is weighed by its
-            // opacity: 65536 * 255 * 255 is within a u32.
-            let a: u32 = four.iter().map(|(c, w)| u32::from(c[3]) * w).sum();
-            if a == 255 * ALL && alpha == 255 {
-                for n in 0..3 {
-                    let c: u32 = four.iter().map(|(c, w)| u32::from(c[n]) * w).sum();
-                    under[n] = ((c + ALL / 2) / ALL) as u8;
-                }
-            } else if over.is_none() {
-                for n in 0..3 {
-                    let c: u32 = four
-                        .iter()
-                        .map(|(c, w)| u32::from(c[n]) * u32::from(c[3]) * w)
-                        .sum();
-                    under[n] = ((c + a / 2) / a.max(1)) as u8;
-                }
-                under[3] = ((a + ALL / 2) / ALL) as u8;
-                continue;
-            } else if a > 0 {
-                let left = 1.0 - f64::from(a * alpha) / whole;
-                for n in 0..3 {
-                    let c: u32 = four
-                        .iter()
-                        .map(|(c, w)| u32::from(c[n]) * u32::from(c[3]) * w)
-                        .sum();
-                    let c = f64::from(c) * f64::from(alpha) / whole;
-                    under[n] = (c + f64::from(under[n]) * left).round() as u8;
-                }
-            }
-            under[3] = 255;
+            let four = four(p, [sx, right], [sy, below], [fx, fy]);
+            lay_four(under, four, over);
         }
     }
 }

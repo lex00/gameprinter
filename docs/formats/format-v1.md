@@ -384,10 +384,10 @@ Measured on 2026-12-24 on a Mac in Chrome Headless Shell 156.0.8078.4 and in ins
 | 6 | turn 15 | 7430 | 2122 | 173 | 15.6 | 1871 | 14 | 0.50 | 1936 | 13 | 0.81 |
 | 6 | turn 45 | 7404 | 2163 | 144 | 15.6 | 1871 | 13 | 0.53 | 2023 | 13 | 0.83 |
 | 6 | turn 90 | 7232 | 0 | 0 | 0 | 0 | 0 | 0.00 | 1691 | 2 | 0.23 |
-| 1 | a camera's frame | 549 | | | | 222 | 8 | 0.92 | 201 | 8 | 1.07 |
-| 6 | a camera's frame | 17321 | | | | 3447 | 13 | 0.42 | 3532 | 15 | 0.77 |
-| 1 | a radial view's cut pieces | 353 | | | | 88 | 14 | 0.50 | 81 | 9 | 0.68 |
-| 6 | a radial view's cut pieces | 11675 | | | | 493 | 12 | 0.08 | 478 | 9 | 0.12 |
+| 1 | a camera's frame | 549 |   |   |   | 222 | 8 | 0.92 | 201 | 8 | 1.07 |
+| 6 | a camera's frame | 17321 |   |   |   | 3447 | 13 | 0.42 | 3532 | 15 | 0.77 |
+| 1 | a radial view's cut pieces | 353 |   |   |   | 88 | 14 | 0.50 | 81 | 9 | 0.68 |
+| 6 | a radial view's cut pieces | 11675 |   |   |   | 493 | 12 | 0.08 | 478 | 9 | 0.12 |
 
 The four scales about the foot give the same numbers as about the middle. The camera's frame is six bodies on two lanes of a perspective view, at scales from about 1/5 to 4 and standing between pixels. The radial view's pieces are two that stand on a line, one of them turned by 70 degrees, each painted in its clipped parts (GitHub issue 342).
 
@@ -629,7 +629,7 @@ Each line is the plane at the middle of its row, so a foot on the plane is withi
 
 A plane is behind every lane and takes no `lane`, `distance` or keys. Planes are painted over the room's pieces that have no lane, and under the layers with keys. The build refuses a plane under a view with no camera, or at a perspective view's own height.
 
-The two painters give a layer's line the same rows and place, but not the same pixels: the page's canvas smooths a row's pixels and the tools take the nearest. On a made-up floor of the measured sprite they are up to 115 of 255 apart and 18 on average at scale 1, and 165 and 19 at scale 6. The tolerance of "The two painters" is not held for these layers, with keys or planes. A plane that turns is held to it (below).
+The two painters give a layer's line, with keys or a plane's, the same rows and place and smooth it alike (GitHub issue 347): across, and down from the top edge of the picture's row to its bottom one, so at a large-art scale it goes over into the rows beside it. The ends of a line, and of each copy of a plane's picture, are on whole canvas pixels, so nothing behind shows between two copies. They are held to the tolerance of "The two painters", and measured below ("a floor", "a layer with keys"). Until then the tools took the nearest pixel, up to 165 of 255 apart from the page and 19 on average.
 
 ### A plane that turns
 
@@ -677,6 +677,12 @@ The tools sample the four nearest pixels, wrapped round. The page fills each row
 | leaning down | 1 | 1920 | 538 | 5 | 0.55 | 550 | 11 | 1.06 |
 | leaning see-through | 1 | 1708 | 1099 | 8 | 0.84 | 800 | 6 | 0.82 |
 | leaning see-through | 3 | 15260 | 8185 | 8 | 0.66 | 5499 | 7 | 0.60 |
+| a floor | 1 | 1440 | 156 | 12 | 0.25 | 154 | 9 | 0.43 |
+| a floor | 3 | 12960 | 2212 | 12 | 0.32 | 2227 | 10 | 0.57 |
+| a see-through floor | 1 | 1440 | 234 | 7 | 0.21 | 142 | 5 | 0.21 |
+| a see-through floor | 3 | 12960 | 2585 | 7 | 0.24 | 2019 | 5 | 0.28 |
+| a layer with keys | 1 | 1428 | 223 | 13 | 0.32 | 225 | 8 | 0.57 |
+| a layer with keys | 3 | 12846 | 2744 | 13 | 0.40 | 2731 | 12 | 0.69 |
 
 A plane seen by a camera that leans is painted level on a sheet of its own, as large as the window turned back, and the sheet is then turned as one picture, in both painters. A line turned by itself would have its own edges smoothed, each painter its own way.
 A whole screen of 240 turned lines, a 1024 by 1024 picture, the ground turning on every frame. The page's time is a whole frame of the scratch game, its step and its paint, with the canvas made to finish by reading a pixel back; the game held 60 frames a second at each scale. The tools' is `cargo test --release -p gp-look --lib -- --ignored --nocapture --test-threads=1 frame_time`, beside the same screen of level lines.
@@ -820,6 +826,6 @@ On a screen not drawn by place, a `#+ room_place` line draws nothing. A theme wi
 
 A transform. A draw with one is turned about the middle of its box, and the two painters agree on it to the tolerance under "The two painters". With the identity, or none, a draw is painted by the same steps as before, so its pixels are the same.
 
-A per-line layer. "The same" in the two painters means this: each line draws the same row of the picture over the same rows and columns of the screen, to within one image pixel. The page smooths a strip as it smooths every picture. The tools' painter takes the nearest pixel. Their pixels inside a strip are not held equal. A turned plane's are held to the tolerance ("A plane that turns").
+A per-line layer. "The same" in the two painters means this: each line draws the same row of the picture over the same rows and columns of the screen, to within one image pixel at either end, and its pixels are the same to the tolerance under "The two painters", as a turned plane's are ("A plane").
 
 An older gp passes over each of these lines and draws the theme's `pic` lines in the game's order.
