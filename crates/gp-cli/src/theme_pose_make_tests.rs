@@ -650,11 +650,41 @@ fn each_refusal_stops_the_run_before_anything_is_written() {
     assert_eq!(walk(other.path()), Vec::new());
 }
 
+/// The calls under way in a test.
+#[derive(Default)]
+struct Flight {
+    now: AtomicUsize,
+    /// The most there were at a moment.
+    most: AtomicUsize,
+    /// A call goes on only once this many were under way together, so how
+    /// many run side by side doesn't hang on how busy the machine is. A
+    /// run that never makes as many goes on after a minute, and its test
+    /// fails on `most`.
+    together: AtomicUsize,
+}
+
+impl Flight {
+    fn begin(&self) {
+        let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most.fetch_max(now, Ordering::SeqCst);
+        let began = std::time::Instant::now();
+        while self.most.load(Ordering::SeqCst) < self.together.load(Ordering::SeqCst)
+            && began.elapsed() < Duration::from_secs(60)
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn end(&self) {
+        self.now.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// What makes a pose's call in these tests: gp theme generate's own paid
 /// run on the stand-in service, with a made-up call that sends what the
 /// pose's own references say now, since the real plan cuts its piece
-/// from a ROM. `most` is the most calls in flight at a moment.
-fn maker(run: &Path, d: &Path, api: String, most: Arc<(AtomicUsize, AtomicUsize)>) {
+/// from a ROM. `flight` counts the calls under way.
+fn maker(run: &Path, d: &Path, api: String, flight: Arc<Flight>) {
     let (at, game) = (run.to_owned(), d.to_owned());
     editor::maker_in_test(
         run,
@@ -667,8 +697,7 @@ fn maker(run: &Path, d: &Path, api: String, most: Arc<(AtomicUsize, AtomicUsize)
             if !a.silhouette {
                 bail!("{cell}: the call sends no outline");
             }
-            let now = most.0.fetch_add(1, Ordering::SeqCst) + 1;
-            most.1.fetch_max(now, Ordering::SeqCst);
+            flight.begin();
             let sent = editor::pose_sent(&at, &cell);
             let refs = sent
                 .iter()
@@ -724,7 +753,7 @@ fn maker(run: &Path, d: &Path, api: String, most: Arc<(AtomicUsize, AtomicUsize)
                 &[id].into_iter().collect(),
                 &client,
             );
-            most.0.fetch_sub(1, Ordering::SeqCst);
+            flight.end();
             o
         }),
     );
@@ -748,8 +777,8 @@ fn a_second_run_asked_for_a_look_sends_it_with_the_original_and_outline() {
     let d = tempfile::tempdir().unwrap();
     let (paths, run) = made_up(d.path(), false);
     let (api, said) = stand_in_service();
-    let most = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
-    maker(&run, d.path(), api, most.clone());
+    let flight = Arc::new(Flight::default());
+    maker(&run, d.path(), api, flight.clone());
     let routes = Routes { paths };
     let posts = || said.try_iter().filter(|r| r.starts_with("POST")).count();
 
@@ -824,10 +853,15 @@ fn a_second_run_asked_for_a_look_sends_it_with_the_original_and_outline() {
     m.look_features = Some(FEATURES);
     let planned = plan(&run, &m, &|_| false);
     assert!(!planned.saves_layer && !planned.saves_features);
+    flight.together.store(AT_ONCE, Ordering::SeqCst);
     let o = run_on(&run, &m, Some(&paid(&routes)));
     assert_eq!(o.exit, 1, "{}", o.text);
     assert_eq!(posts(), 5);
-    assert_eq!(most.1.load(Ordering::SeqCst), AT_ONCE, "four side by side");
+    assert_eq!(
+        flight.most.load(Ordering::SeqCst),
+        AT_ONCE,
+        "four side by side"
+    );
     let made = o.json["made"].as_array().unwrap();
     assert_eq!(made.len(), 5);
     for (i, cell) in cells.iter().enumerate().take(4) {
@@ -1113,8 +1147,7 @@ fn look_first_makes_the_whole_character_and_can_be_run_again() {
     let (paths, run) = made_up(d.path(), true);
     with_hint_sheets(&run);
     let (api, said) = stand_in_service();
-    let most = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
-    maker(&run, d.path(), api, most);
+    maker(&run, d.path(), api, Arc::default());
     let routes = Routes { paths };
     let posts = || said.try_iter().filter(|r| r.starts_with("POST")).count();
     let who = || layers::read(&run).unwrap().characters[WHO].clone();
@@ -1338,8 +1371,7 @@ fn look_first_takes_off_what_a_pose_kept_from_older_work() {
     let (paths, run) = made_up(d.path(), true);
     with_hint_sheets(&run);
     let (api, said) = stand_in_service();
-    let most = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
-    maker(&run, d.path(), api, most);
+    maker(&run, d.path(), api, Arc::default());
     let routes = Routes { paths };
     const OWN_ONLY: &str = "Him alone, with nothing in his hands.";
     layers::set_own(
