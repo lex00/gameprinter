@@ -3900,6 +3900,32 @@ fn as_record(text: &str) -> String {
         .replace(RECORD_OPEN, "(row record)")
 }
 
+/// What the game of a step's row has, which chooses the parts of its brief:
+/// one brief for every game (GitHub issue 394).
+struct Has {
+    /// A ROM, whose play and pictures the model is held to. A game made
+    /// here has none ([`crate::steps::no_rom`]).
+    rom: bool,
+    /// The checks a landing on it is held to when it has no clips and no
+    /// scoreboard ([`crate::land::own_checks`]); None when it has them, and
+    /// for a row whose work is gp's own.
+    checks: Option<Vec<String>>,
+}
+
+impl Has {
+    fn of(games: &Path, step: &Value) -> Has {
+        let game = row_of(step)
+            .filter(|_| step["repo"] != json!("tools"))
+            .map(|(g, _)| g);
+        Has {
+            rom: !game
+                .as_deref()
+                .is_some_and(|g| crate::steps::no_rom(Some(games), g)),
+            checks: game.and_then(|g| crate::land::own_checks(games, &g)),
+        }
+    }
+}
+
 /// The worker's brief: the rules first, the same from run to run of a
 /// step, the clip's brief when the step is about a clip, which run this
 /// is, and last the row's own text inside a marked block. A row's note and
@@ -3921,13 +3947,8 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
             .unwrap_or_else(|| "none".into())
     };
     let gp = setup.gp.display();
-    // A game with no clips (one made here, whose rows the person set the
-    // runner to take) has its own checks, and no ROM, clips or scoreboard
-    // for the rules to name (GitHub issue 371).
-    let own: Option<String> = row_of(step)
-        .filter(|_| step["repo"] != json!("tools"))
-        .and_then(|(g, _)| crate::land::own_checks(&setup.games, &g))
-        .map(|c| c.join(", "));
+    let has = Has::of(&setup.games, step);
+    let own = has.checks.as_ref().map(|c| c.join(", "));
     let mut b = vec![
         "You are a worker in Game Printer's loop (docs/loop.md, docs/workers.md). The loop gave you one step. Do that step and nothing else, then stop.".to_owned(),
         String::new(),
@@ -3959,30 +3980,47 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
         b.extend([
             if step["repo"] == json!("tools") {
                 format!("The step is quest-log item {row} of {game}, and its work is in gameprinter itself: your worktree is of the gameprinter checkout. The change lands as a commit on your branch {branch} (docs/landing.md, \"A commit lands it\"): build gp, run the tests you added or changed and those of the code you touched (cargo test -p CRATE NAME), cargo clippy -p CRATE --all-targets -- -D warnings, cargo fmt, and scripts/check/no-game-names.py, then git commit: a subject of 72 characters or fewer that says what changes and ends with the row, then a blank line and the body with why and what you checked (.githooks/commit-msg refuses a longer subject). Commit only on {branch}: never on main, and never push. The commit on your branch is the landing; the person's session merges it into main and publishes gp. Say the commit in your report and set the row in line with its note naming the commit. In gameprinter's code, comments and tests, cite a row by its name alone ({row}), never with the game ({game}/{row}), and name no ported game or any theme of one; a test uses a made-up game (rooftop, hilltop); a commit message may name them. The name check fails on any such word.")
-            } else if own.is_some() {
-                format!("The step is quest-log item {row} of {game}, a game made here: it has no ROM, no clips and no scoreboard. Your worktree is of its checkout: make the change there, in the game's own files (docs/originals.md): its model for a number or a rule, ext/ for its code, themes/ for its pictures.")
+            } else if !has.rom {
+                format!("The step is quest-log item {row} of {game}, a game made here (docs/originals.md). Your worktree is of the games checkout: make the change there, in the game's own files: its model for a number or a rule, its level data for a stage, ext/ for its code, themes/ for its pictures.")
             } else {
                 format!("The step is quest-log item {row} of {game}. Your worktree is of the games checkout: make the change there. A row about {game}'s own look (no theme named) is the port's fidelity work, not a theme: the model draws the original's pictures from the person's own ROM as it plays (gp needs their ROM file to run it), and the games repo holds no ROM bytes and no art copied from it, so making the model's screen match the original frame for frame is what an emulator does. A theme is new art of its own under {game}/themes/NAME, and only a row that names one is theme work.")
             },
             format!("First: {gp} mechanic show {game} {row} (the item, its notes and talk; before the row has a session it prints the row's note). Your first gp_run mechanic busy or mechanic log makes the row's session; mechanic start serves a page and isn't a worker's."),
             format!("At every step say where you are on the person's page: {gp} mechanic busy {game} {row} \"WHAT YOU ARE DOING. Next: WHAT COMES NEXT\"; put what you found with {gp} mechanic log {game} {row} \"...\"."),
             if own.is_some() {
-                "What only playing the game can judge is the person's: say in your note and your report what to play and what to look for. The row has no clip to show them, so don't set it asking you.".to_owned()
+                format!("What only playing the game can judge is the person's{}: say in your note and your report what to play and what to look for. Don't set the row asking you for it: do the work, and they say what they think of it when they play.", if has.rom {
+                    String::new()
+                } else {
+                    format!(", on PLAY on the game's page ({}), which plays the change once it is on main", crate::journeys::play_page(&game))
+                })
             } else {
                 format!("When you ask the person to judge something they can see, give the row the clip that shows it: gp_run mechanic queue with game {game}, mechanic {row}, status \"asking you\", the question as note, clip N (or ROW/N, or a corpus clip's id), frames A-B and look THEME (the theme it is about, or game). The row and its card then have LOOK AT IT, which sets it up on their screens, the original beside the model, and a look in the game's own pictures (look game) has CONFIRM: their CONFIRM, or a plain yes typed, is locked by gp serve's runner with no worker. When they say yes to such a look in other words, lock it: gp_run mechanic approve with game {game} and mechanic {row} (the clip must be in the corpus), and the play check after a commit then fails a change that draws it further from the original.")
             },
             if let Some(checks) = &own {
-                format!("Land a change as a commit on your branch {branch}: git add the game's files and git commit, a subject of 72 characters or fewer that says what changes for the person (\"{game}: WHAT CHANGES\"), then a blank line and the body with what the person will see and how you checked it. Never commit with --no-verify, never on main, and never push. Before you stop, run the game's own checks in your worktree: {checks} ({gp} in place of gp); when one exits other than 0, fix it (another commit) before you stop. When your step ends the runner puts your commits on main and runs the same checks there; a failure goes on this row. Uncommitted work lands nothing.")
+                format!("Land a change as a commit on your branch {branch}: git add the game's files and git commit, a subject of 72 characters or fewer that says what changes for the person (\"{game}: WHAT CHANGES\"), then a blank line and the body with what the person will see and how you checked it. Never commit with --no-verify, never on main, and never push. Before you stop, run the game's own checks in your worktree: {checks} ({gp} in place of gp), and after a change to a stage {} too, with --level NAME for the stage you changed (one it refuses, or says is NOT CHECKED, fails nothing: say so in the note); when one exits other than 0, fix it (another commit) before you stop. A run whose play you meant to change is recorded again with gp interp baselines {game} --write, in the same commit, and the body says why it moved. When your step ends the runner puts your commits on main and runs {checks} there; a failure goes on this row. Uncommitted work lands nothing.", crate::journeys::stage_check(&game))
             } else {
                 format!("Land a change as a commit on your branch {branch}: git add the game's files and git commit, a subject of 72 characters or fewer that says what changes for the person (\"{game}: WHAT CHANGES\"), then a blank line and the body with what the person will see and how you checked it. The games repo's hooks run on the commit; never commit with --no-verify, never on main, and never push. Before you stop, run the play check in your worktree: {gp} clip check {game} --since main, which measures the screens of the clips your commits can move against the scoreboard and holds the looks the person locked; when it exits 1, fix what fell (another commit) before you stop. When your step ends the runner puts your commits on main and runs the same check there; a fall it finds goes on this row. Uncommitted work lands nothing.")
             },
             if own.is_some() {
-                "The game has no scoreboard, so its rows have no target: say what measures this one with measure_needed \"WHAT WOULD MEASURE IT\" when it says nothing yet, a baseline of the game's (gp interp baselines) or a test of its code (gp game test) where one can.".to_owned()
+                format!("The row's measure is a check of the game's own that reads done when the row is done and not before. When the row names none yet, give it one as you start: gp_run mechanic queue with game {game}, mechanic {row} and measure_needed \"THE CHECK\": a baseline (a run in {game}/baselines, held by gp interp baselines {game}), a value its contract holds (gp validate {game}), a stage that can be finished ({}), a test of its code (gp game test {game}), or, where only playing can tell, what to play and what to see there.", crate::journeys::stage_check(&game))
             } else {
                 format!("A row with a target (the TARGET line of mechanic show, a measure on the scoreboard) closes itself when gp serve's scoreboard measures it there; you don't set it done, and --status done is refused before. Without one, give it one as you start: gp_run mechanic queue with game {game}, mechanic {row}, target \"LINE sprites at least N of M\" (a line of {game}/scoreboard.toml), or measure_needed \"WHAT WOULD MEASURE IT\" when no line can.")
             },
-            format!("When an item with no target is done: {gp} mechanic queue {game} {row} --status done --note \"WHAT LANDED\". A row with a target whose change you committed: --status \"in line\"; the runner lands it as the step ends and the measure closes it. A row that can't go on until another row lands: --status \"in line\" --waits-on ROW (GAME/ROW for another game's), never a note alone; the runner moves it to next with the landing named once that row lands or is done. A row parked for any other reason names what it waits on: --parked WHY --blocker card (its card is on the person's page), iterating (it is marked iterating, for their LAND IT) or later (nothing now, no one); nothing else waits on the person, and the runner sends a row back to next once its card or mark is gone. Only a look asks the person: --status \"asking you\" with a clip and frames for them to watch (above), or a card for their YES. The person has handed you every other choice (the tools, the routing, how to do the work): pick, say why in the note, and go on; a question in your report doesn't reach them."),
-            format!("A problem you find that isn't this item's becomes a row of its own, with no card: gp_run mechanic propose with game {game}, mechanic NEW-ROW, what \"WHAT IS WRONG\", plain \"ONE SENTENCE A PERSON CAN READ\", from \"WHERE YOU SAW IT\", its measure (measure_needed \"THE TEST OR COMMAND THAT READS DONE WHEN IT IS DONE\", or target \"LINE sprites at least N of M\"; a new row with neither is refused) and its test in the same call (goal \"RAM TEST\", do, stop), which goes in triage.toml so the triage tries it first. A command of gp's that hangs, stalls or fails where it should not is one too: add fault \"COMMAND\" and instead \"WHAT TO USE IN ITS PLACE\", and the next workers on {game} are told until it is fixed. A row about gp itself (its code, the loop, the checks) takes repo tools and one about the game repo games; left out, it is this step's repo. Don't fix it in this step."),
+            if own.is_some() {
+                format!("The item is done when its change is committed, its measure reads done and every check above exits 0: {gp} mechanic queue {game} {row} --status done --note \"WHAT CHANGED, AND WHICH CHECK READS IT DONE\". One that fails is not done: say which in the note.")
+            } else {
+                format!("When an item with no target is done: {gp} mechanic queue {game} {row} --status done --note \"WHAT LANDED\". A row with a target whose change you committed: --status \"in line\"; the runner lands it as the step ends and the measure closes it.")
+            },
+            format!("A row that can't go on until another row lands: --status \"in line\" --waits-on ROW (GAME/ROW for another game's), never a note alone; the runner moves it to next with the landing named once that row lands or is done. A row parked for any other reason names what it waits on: --parked WHY --blocker card (its card is on the person's page), iterating (it is marked iterating, for their LAND IT) or later (nothing now, no one); nothing else waits on the person, and the runner sends a row back to next once its card or mark is gone. {} The person has handed you every other choice (the tools, the routing, how to do the work): pick, say why in the note, and go on; a question in your report doesn't reach them.", if own.is_some() {
+                "Only a card for their YES asks the person."
+            } else {
+                "Only a look asks the person: --status \"asking you\" with a clip and frames for them to watch (above), or a card for their YES."
+            }),
+            format!("A problem you find that isn't this item's becomes a row of its own, with no card: gp_run mechanic propose with game {game}, mechanic NEW-ROW, what \"WHAT IS WRONG\", plain \"ONE SENTENCE A PERSON CAN READ\", from \"WHERE YOU SAW IT\" and {}. A command of gp's that hangs, stalls or fails where it should not is one too: add fault \"COMMAND\" and instead \"WHAT TO USE IN ITS PLACE\", and the next workers on {game} are told until it is fixed. A row about gp itself (its code, the loop, the checks) takes repo tools and one about the game repo games; left out, it is this step's repo. Don't fix it in this step.", if own.is_some() {
+                "its measure (measure_needed \"THE CHECK THAT READS DONE WHEN IT IS DONE\", one of the game's own as above; a new row with none is refused)"
+            } else {
+                "its measure (measure_needed \"THE TEST OR COMMAND THAT READS DONE WHEN IT IS DONE\", or target \"LINE sprites at least N of M\"; a new row with neither is refused), with its test in the same call (goal \"RAM TEST\", do, stop), which goes in triage.toml so the triage tries it first"
+            }),
             format!("The person's page shows each row's plain sentence on its card in place of your note: when you set a row's status, give it plain \"ONE SENTENCE A PERSON CAN READ\" too (gp_run mechanic queue with game {game}, mechanic {row} and plain: what it is about or where it stands, with no addresses, row names or ids)."),
         ]);
     }
@@ -4034,8 +4072,12 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
         // work is what's left.
         b.push(String::new());
         b.push(format!(
-            "This row's measure has landed: the test {}, ignored until the work lands. Don't make another measure: do the row's work, take the ignore off that test in the same patch, run it (cargo test -p CRATE NAME), and commit it. The row closes on the landing that takes the ignore off; a landing that leaves it ignored keeps the row open.",
-            landed_tests.join(", ")
+            "This row's measure has landed: the test {}, ignored until the work lands. Don't make another measure: do the row's work, take the ignore off that test in the same patch, run it ({}), and commit it. The row closes on the landing that takes the ignore off; a landing that leaves it ignored keeps the row open.",
+            landed_tests.join(", "),
+            match row_of(step) {
+                Some((game, _)) if own.is_some() => format!("gp game test {game}"),
+                _ => "cargo test -p CRATE NAME".to_owned(),
+            }
         ));
     } else if let Some((game, row)) = row_of(step)
         && step.get("target").is_none_or(Value::is_null)
@@ -4044,7 +4086,7 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
         b.push(String::new());
         b.push(if own.is_some() {
             format!(
-                "What would measure this row, as written on it: {}. Where a check of the game's own can read it (a baseline, a test of its code), make that check first, see it fail, and commit it with the work.",
+                "What would measure this row, as written on it: {}. Where a check of the game's own can read it (a baseline, its contract, a test of its code), make that check first, see that it doesn't read done yet, and commit it with the work.",
                 crate::next::cut(&as_record(needed), 300)
             )
         } else { format!(
@@ -7098,6 +7140,82 @@ mod tests {
         );
         rec["play_check"]["ran"] = json!(["gp clip check"]);
         assert!(landing_words(&rec).ends_with("The play check after it passed."));
+    }
+
+    /// GitHub issue 394: the brief of a row of a game made here names what
+    /// that game is checked by, in the row's measure and its done too, and
+    /// nothing of a ROM, clips or a scoreboard. The same brief for a port
+    /// still says those, and a port with no clips yet is not called a game
+    /// made here.
+    #[test]
+    fn a_brief_for_a_game_with_no_rom_names_what_it_is_checked_by() {
+        let t = tempfile::tempdir().unwrap();
+        let setup = rig(t.path(), "true\n");
+        let g = setup.games.join("my_hop");
+        fs::create_dir_all(g.join("baselines")).unwrap();
+        fs::create_dir_all(g.join("ext")).unwrap();
+        fs::write(g.join("model.toml"), "").unwrap();
+        fs::write(g.join("ext/Cargo.toml"), "").unwrap();
+        let mut step = s("s0000000000h6", "agent", &["row:my_hop/higher-jump"]);
+        step["subject"] = json!("my_hop");
+        step["measure_needed"] = json!("the jump clears two blocks");
+        step["says"] = json!("Work on higher-jump: the jump is too low");
+        step["how"]["cli"] = json!(
+            crate::steps::OWN_ROW_CLI
+                .replace("GAME", "my_hop")
+                .replace("ROW", "higher-jump")
+        );
+        step["commands"] = json!(crate::steps::commands_of(crate::steps::OWN_ROW_CLI));
+        let of = |step: &Value| {
+            let wt = Path::new("/trees/s0000000000h6");
+            brief(&setup, step, wt, "loop/s0000000000h6", &Run::default())
+        };
+        let b = of(&step);
+        for w in [
+            " ROM",
+            "clip",
+            "scoreboard",
+            "corpus",
+            "a port",
+            "RAM TEST",
+            "sprites",
+        ] {
+            assert!(!b.replace("clippy", "").contains(w), "{w:?} in:\n{b}");
+        }
+        for w in [
+            "gp validate my_hop, gp interp baselines my_hop, gp game test my_hop",
+            "gp level verify my_hop",
+            "PLAY on the game's page (/start/?copy=new/my_hop&tab=play)",
+            "measure_needed \"THE CHECK\"",
+            "its measure reads done and every check above exits 0",
+        ] {
+            assert!(b.contains(w), "no {w:?} in:\n{b}");
+        }
+        // Its measure landed as an ignored test of the game's own code.
+        step["measure_tests"] = json!(["jump_clears_two"]);
+        let b = of(&step);
+        assert!(b.contains("run it (gp game test my_hop)"), "{b}");
+
+        // A port, with its ROM's hashes and no clips yet, then with them.
+        fs::write(g.join("roms.toml"), "").unwrap();
+        step["how"]["cli"] = json!(crate::steps::ROW_CLI);
+        step["commands"] = json!(crate::steps::commands_of(crate::steps::ROW_CLI));
+        let b = of(&step);
+        assert!(
+            !b.contains("a game made here") && !b.contains("copy=new"),
+            "{b}"
+        );
+        assert!(b.contains("the person's own ROM"), "{b}");
+        fs::write(g.join("corpus.toml"), "").unwrap();
+        let b = of(&step);
+        for w in [
+            "the person's own ROM",
+            "gp clip check my_hop",
+            "scoreboard.toml",
+        ] {
+            assert!(b.contains(w), "no {w:?} in:\n{b}");
+        }
+        assert!(!b.contains("gp level verify"), "{b}");
     }
 
     /// A row with only words for its measure is told its first job is the

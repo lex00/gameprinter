@@ -555,6 +555,17 @@ pub(crate) fn game_of(games_dir: Option<&Path>, c: &Copy) -> Option<String> {
         .map(|(g, _)| g)
 }
 
+/// The check of a stage of `name`, a game made here: CHECK THE STAGE on its
+/// page, and what a worker on its rows is told (serve/runner.rs).
+pub(crate) fn stage_check(name: &str) -> String {
+    format!("gp level verify {name}")
+}
+
+/// Where gp serve plays `name`, a game made here: PLAY on its page.
+pub(crate) fn play_page(name: &str) -> String {
+    format!("/start/?copy=new/{name}&tab=play")
+}
+
 /// The facts of `game`, a game made here in `dir` of the games checkout,
 /// and whether a copy of the person's is that folder, so its page has PLAY.
 pub(crate) fn own_facts(
@@ -1022,7 +1033,7 @@ pub(crate) fn new_answer(f: &NewFacts) -> (&'static str, String, Vec<Step>) {
                             said.lines().last().unwrap_or("").trim()
                         ),
                     )
-                    .cli(format!("gp level show {name}, then gp level edit {name} --op ... (or gp level undo {name}), then gp level verify {name}")),
+                    .cli(format!("gp level show {name}, then gp level edit {name} --op ... (or gp level undo {name}), then {}", stage_check(name))),
                 ),
                 v if f.edits > 0
                     && f.no_check.is_none()
@@ -1034,7 +1045,7 @@ pub(crate) fn new_answer(f: &NewFacts) -> (&'static str, String, Vec<Step>) {
                             "Press CHECK THE STAGE. The tools check your stage still follows the game's rules and can be finished. Free.",
                         )
                         .page("CHECK THE STAGE")
-                        .cli(format!("gp level verify {name}"))
+                        .cli(stage_check(name))
                         .act(start("verify")),
                     );
                 }

@@ -1479,8 +1479,9 @@ pub(crate) fn answer(f: &Facts) -> Answer {
             steps.push(step(
                 Who::Agent,
                 format!(
-                    "Your agent can give {t} its page, where you play it and each change is built: link its folder {} at $GP_HOME/work/mcp/{g}, then open /start/?copy=new/{g}&tab=play.",
-                    o.dir.display()
+                    "Your agent can give {t} its page, where you play it and each change is built: link its folder {} at $GP_HOME/work/mcp/{g}, then open {}.",
+                    o.dir.display(),
+                    crate::journeys::play_page(&g)
                 ),
             ));
         }

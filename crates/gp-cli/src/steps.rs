@@ -182,7 +182,7 @@ pub(crate) const ROW_CLI: &str = "gp mechanic show GAME ROW, gp mechanic start G
 
 /// The same for a row of a game made here, with no ROM: its own checks in
 /// place of a port's presses, clips and screens (crate::land::own_checks).
-pub(crate) const OWN_ROW_CLI: &str = "gp mechanic show GAME ROW, gp mechanic start GAME ROW, gp mechanic busy GAME ROW, gp mechanic log GAME ROW, gp mechanic say GAME ROW, gp mechanic queue GAME ROW, gp validate GAME, gp interp baselines GAME, gp game test GAME";
+pub(crate) const OWN_ROW_CLI: &str = "gp mechanic show GAME ROW, gp mechanic start GAME ROW, gp mechanic busy GAME ROW, gp mechanic log GAME ROW, gp mechanic say GAME ROW, gp mechanic queue GAME ROW, gp validate GAME, gp interp baselines GAME, gp level verify GAME, gp game test GAME";
 
 /// What a row gp loop health filed runs besides: the set-aside its problem
 /// names for the games checkout's local changes, a card for the person's
