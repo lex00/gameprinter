@@ -540,13 +540,25 @@ impl Ctx {
         how: &Open,
         set: Option<&str>,
     ) -> Result<Ctx> {
+        let rom = rom_of_set(paths, game, how.rom, set)?;
+        Self::open_rom(paths, game, how, set, rom)
+    }
+
+    /// [`Ctx::open_on`] with the set's ROM already read, whatever
+    /// `how.rom` says: the mechanic page holds the one it plays.
+    pub(crate) fn open_rom(
+        paths: &Paths,
+        game: &Path,
+        how: &Open,
+        set: Option<&str>,
+        rom: Vec<u8>,
+    ) -> Result<Ctx> {
         let model_dir = how.model.unwrap_or(game).to_owned();
         let sets = clipset::package_sets(game);
         let other = set.and_then(|id| {
             sets.iter()
                 .find(|s| (s.id == id || s.system == id) && !s.scored)
         });
-        let rom = rom_of_set(paths, game, how.rom, set)?;
         // The lifted assets as `gp corpus score` finds them: lifted again
         // when the game's asset map changed.
         let lifted = match (other, how.assets) {

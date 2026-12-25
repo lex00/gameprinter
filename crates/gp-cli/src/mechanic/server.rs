@@ -7874,6 +7874,77 @@ pub(crate) mod tests {
         }
     }
 
+    /// A clip's review plays the ROM set chosen on the page (GitHub issue
+    /// 366): here that set alone is in the ROM folder, and the scored one
+    /// nowhere. What stops a review is said as it is, and a missing ROM
+    /// isn't laid on the module.
+    #[test]
+    fn a_clips_review_plays_the_set_chosen_on_the_page() {
+        use crate::clip_score::block_game;
+        let d = tempfile::tempdir().unwrap();
+        let mut srv = server(d.path());
+        let (game, scored) = block_game::make(d.path());
+        // Another set of the game: the same program with one unused byte of
+        // its program changed.
+        let mut other = scored.clone();
+        let at = 16 + 0x3000;
+        assert_eq!(other[at], other[at + 1], "an unused byte");
+        other[at] ^= 0x55;
+        let sha = |b: &[u8]| crate::roms::sha256_of(b).unwrap();
+        let (was, now) = (sha(&scored), sha(&other));
+        let map = fs::read_to_string(game.join("asset-map.toml")).unwrap();
+        fs::write(game.join("other-map.toml"), map.replace(&was, &now)).unwrap();
+        let pkg = game.join("package.toml");
+        let text = fs::read_to_string(&pkg).unwrap();
+        fs::write(
+            &pkg,
+            format!(
+                "{text}\n[[rom.entry]]\nid = \"trail-two\"\nrole = \"play\"\nplatform = \"nes\"\n\
+                 sha256 = \"{now}\"\nasset_map = \"other-map.toml\"\n"
+            ),
+        )
+        .unwrap();
+        let mut rb = super::super::review::Rebuild {
+            game,
+            module: None,
+            follows: false,
+            rom: None,
+            assets: None,
+        };
+        let frames = block_game::frames(40);
+        let (_, v) = post(&srv, "/api/paths", json!({"log": block_game::log(&frames)}));
+        let (s, v) = post(
+            &srv,
+            "/api/clips",
+            json!({"path": v["path"], "start": 10, "inputs": block_game::log(&frames[10..]), "mechanic": "walk"}),
+        );
+        assert_eq!(s, 200, "{v}");
+        fs::create_dir_all(&srv.paths.roms).unwrap();
+        fs::write(srv.paths.roms.join("other.nes"), &other).unwrap();
+
+        // No set chosen: the scored one, which isn't here.
+        srv.rebuild = Some(super::super::review::Rebuild {
+            game: rb.game.clone(),
+            module: None,
+            follows: false,
+            rom: None,
+            assets: None,
+        });
+        let (s, body) = get(&srv, "/api/clips/1/review.json");
+        assert_eq!(s, 409, "{body}");
+        assert!(body.contains("no ROM with hash"), "{body}");
+        assert!(!body.contains("module"), "{body}");
+
+        // The other set chosen.
+        rb.rom = Some((Arc::new(other), now));
+        rb.assets = Some(d.path().join("assets-two"));
+        srv.rebuild = Some(rb);
+        let (s, body) = get(&srv, "/api/clips/1/review.json");
+        assert_eq!(s, 200, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["together_count"], v["frames"], "{body}");
+    }
+
     /// The screen's routes: the agent's ask as the tool wrote it, the
     /// page's report kept and read back, and a clip's start and length.
     #[test]

@@ -170,12 +170,20 @@ pub(crate) fn review(paths: &Paths, r: &Rebuild, session: &Path, n: u64) -> Resu
     }
     let (text, start) = super::paths::full_log(&paths.home, session, n)?;
     let log = gp_evidence::InputLog::parse(&text).map_err(|e| anyhow::anyhow!("clip {n}: {e}"))?;
-    let rom = match &r.rom {
-        Some((bytes, _)) => bytes.to_vec(),
-        None => crate::clip_score::rom_of(paths, &r.game, None)?,
+    // The set the page plays, by its id in the package, whose draw sites
+    // are read; else the scored one.
+    let (rom, set) = match &r.rom {
+        Some((bytes, sha)) => (
+            bytes.to_vec(),
+            crate::clipset::package_sets(&r.game)
+                .into_iter()
+                .find(|s| s.sha256 == *sha)
+                .map(|s| s.id),
+        ),
+        None => (crate::clip_score::rom_of(paths, &r.game, None)?, None),
     };
     let assets = r.assets_for(paths, &rom)?;
-    let ctx = crate::clip_score::Ctx::open(
+    let ctx = crate::clip_score::Ctx::open_rom(
         paths,
         &r.game,
         &crate::clip_score::Open {
@@ -184,15 +192,9 @@ pub(crate) fn review(paths: &Paths, r: &Rebuild, session: &Path, n: u64) -> Resu
             assets: Some(&assets),
             rom: None,
         },
-    )
-    .map_err(|e| match &r.module {
-        Some(_) => e,
-        None => e.context(format!(
-            "with no module: build it with `gp game kit KIT` and `gp game build {} --kit KIT --out {}`, then start the page again (or give --module)",
-            r.game.display(),
-            paths.home.join("work/modules/GAME.wasm").display()
-        )),
-    })?;
+        set.as_deref(),
+        rom,
+    )?;
 
     // Made in a folder beside, then put in place, so a half-made review is
     // never read.

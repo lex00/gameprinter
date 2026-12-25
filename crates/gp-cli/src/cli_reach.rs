@@ -241,7 +241,7 @@ pub(crate) const REACH: &[Reach] = &[
     r("sprites schema", Test, "crates/gp-imagefmt/src/tests.rs"),
     r("game new", Ladder, "crates/gp-cli/src/next.rs"),
     r("game fetch", Person, "site/src/content/docs/improve.md"),
-    r("game kit", Page, "crates/gp-cli/src/mechanic/review.rs"),
+    r("game kit", Person, "docs/modules.md"),
     r("game score", Gp, "crates/gp-cli/src/attest.rs"),
     r("game attest", Test, "crates/gp-mcp/src/policy.rs"),
     r("game share", Ladder, "crates/gp-cli/src/journeys.rs"),

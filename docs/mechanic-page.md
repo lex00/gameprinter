@@ -2598,7 +2598,7 @@ page's do not yet.
 | `GET`, `POST /api/journeys/KIND/NAME/do/WHICH` | A button's last run, or starts it: `look-check`, `look-play`, `shots`; `build`, `render`, `verify`, `undo`. `verify` (CHECK THE STAGE) runs `gp level verify` on the copy's stage, a girder or tile stage alike (Moss Hop's is one); when it refused a stage, the page says what the tools said and keeps the button, so a later gp can check it |
 | `GET /api/journeys/theme/NAME/look/...` | The theme's game as SEE IT IN THE GAME serves it, passed through for PLAY's frame: the public page's headers let only its own origin hold it in a frame |
 | `GET /api/journeys/KIND/NAME/file/...` | `stage.png`, `shots/...`, and `play/...` (the new game built to play) |
-| `GET /api/clips/N.rebuild.json` | REVIEW REBUILD's clip: each compared frame's pictures, agreement, entities and differing measures, and the draws |
+| `GET /api/clips/N.rebuild.json` | REVIEW REBUILD's clip: each compared frame's pictures, agreement, entities and differing measures, and the draws, played on the ROM set chosen on the page |
 | `GET /api/clips/N/review.json`, `/api/clips/N/review/NAME.png` | The same review as kept |
 | `GET /api/rebuild/scores` | No score: gp serve's background store has the scores, and `gp progress --next` reads them |
 | `GET /api/rebuild/status`, `/profiles`, `POST /build`, `/start`, `GET /rebuild/*` | The rebuild played live |
