@@ -74,6 +74,7 @@ pub(crate) mod triage;
 pub(crate) mod waits;
 pub(crate) mod watch;
 pub(crate) mod watch_page;
+mod working;
 
 use crate::Outcome;
 pub(crate) use session::name_ok;

@@ -65,6 +65,8 @@ import { openControls } from "./controls.js";
 // copies (scene-play.js, beside controls.js; docs/mechanic-page.md, "A
 // theme's scene").
 import { screenScenes } from "./scene-play.js";
+// What of the game isn't kept yet, with KEEP and DROP (GitHub issue 352).
+import { drawWorking } from "./working.js";
 import { pendingRoute, start as startPending, wireLink as wirePending } from "./pending.js";
 // Point and tell (GitHub issue 211): a report from play naming the asset
 // under the pointer, ported from the editor's point.ts.
@@ -794,9 +796,14 @@ function beforeButton() {
 
 /** Loads the model's page into its frame (again), then starts it where
  * the screen is: live at the original's frame, or at the clip's. The last
- * picture of the model stays on screen until the new one is on. */
-async function loadModel(why) {
+ * picture of the model stays on screen until the new one is on. With
+ * `place`, the model alone goes on from there. */
+async function loadModel(why, place = null) {
   const mine = ++model.token;
+  // Where the person was in the build before (`modelPlace`), for the
+  // preview to take by the rule for a save, else its level.
+  window.__gpPlace = place;
+  model.placed = !!place;
   model.loads++;
   // How many times the model was loaded, for a check of the page.
   document.body.dataset.loads = String(Number(document.body.dataset.loads ?? 0) + 1);
@@ -830,7 +837,7 @@ async function loadModel(why) {
       if (mine !== model.token) return;
       // files=here: the preview reads the build beside it, not the
       // browser's store of installed games.
-      f.src = `${base}index.html?control=1&files=here${lookParam()}${profileParam()}&t=${Date.now()}`;
+      f.src = `${base}index.html?control=1&files=here${lookParam()}${profileParam()}${placeParam(place)}&t=${Date.now()}`;
     });
     model.onFrameLoad = w.loaded;
     model.onReady = w.ready;
@@ -849,8 +856,26 @@ async function loadModel(why) {
   }
 }
 
+/** Where the person is in the model played alone, for a new build to go on
+ * from: the preview's own answer (preview.js `placeNow`). Null beside the
+ * original and at a clip, where the model starts from the original's. */
+function modelPlace() {
+  if (mode !== "live" || show.view !== "solo" || !model.on) return null;
+  try { return $("model-frame").contentWindow?.__gp?.placeNow?.() ?? null; } catch (e) { return null; }
+}
+
+function placeParam(place) {
+  if (!place) return "";
+  return `&place=1${place.level ? `&level=${encodeURIComponent(place.level)}` : ""}`;
+}
+
 /** Starts the loaded model where the screen is. */
 async function startModel(mine = model.token) {
+  // A model loaded to go on from a place may start at that level: anywhere
+  // else, and at a second start, it is the model as written.
+  if (model.placed && !(mode === "live" && show.view === "solo" && window.__gpPlace)) { await loadModel(); return; }
+  const place = model.placed;
+  window.__gpPlace = null;
   model.on = false;
   scenes.reset();
   if (mode === "clip") { await startModelAtClip(mine); return; }
@@ -861,7 +886,7 @@ async function startModel(mine = model.token) {
     // starts with the high scores this browser keeps (`kept`,
     // docs/shell.md "High scores"); a clip never does.
     // Its scenes start by their rules here alone: a person plays it.
-    modelPost({ gp: "frames", text: "gp-frames 1\n", frame: 0, kept: true, scenes: scenes.asks({ mode, view: show.view, recording }) });
+    modelPost({ gp: "frames", text: "gp-frames 1\n", frame: 0, kept: true, place, scenes: scenes.asks({ mode, view: show.view, recording }) });
     model.free = true;
     model.on = true;
     return;
@@ -4280,9 +4305,42 @@ async function watchBuild() {
   // once the screen is back on main's model.
   if (!model.ask && st.building === null && st.build && model.build && st.build !== model.build && model.ready) {
     model.build = st.build;
-    await loadModel("The new version of the model is showing.");
+    await loadModel("The new version of the model is showing.", modelPlace());
   }
   if (st.error && st.building === null && st.stale) fault(`The new model didn't build: ${st.error.split("\n").pop()}`, 8000);
+}
+
+// The game's folder as a working copy (GitHub issue 352): an agent changes
+// its files, the build above shows the change, and nothing is committed
+// until the person says so here.
+let workingDrawn = "";
+async function watchWorking() {
+  let v;
+  try { v = await api("api/rebuild/working"); } catch (e) { return; }
+  drawWorkingBox(v);
+}
+function drawWorkingBox({ working, jobs }) {
+  const box = $("working");
+  const pressed = Object.values(jobs).some((j) => j.state !== "never");
+  box.hidden = !working?.differs && !working?.error && !pressed;
+  const key = JSON.stringify([working, jobs]);
+  if (key === workingDrawn) return;
+  workingDrawn = key;
+  box.textContent = "";
+  const act = (label, about, which, cls) => {
+    const running = jobs[which]?.state === "running";
+    const b = el("button", cls, running ? `${label}: RUNNING` : label);
+    b.type = "button";
+    b.title = about;
+    b.dataset.act = which;
+    b.disabled = Object.values(jobs).some((j) => j.state === "running");
+    b.addEventListener("click", async () => {
+      b.blur();
+      try { drawWorkingBox(await api(`api/rebuild/working/${which}`, {})); } catch (e) { note(`${label} didn't work: ${e.message ?? e}`, 8000); }
+    });
+    return b;
+  };
+  drawWorking(box, working, jobs, act, ago);
 }
 
 /** The usual line under the screens. */
@@ -4648,6 +4706,10 @@ async function main() {
   report();
   setInterval(() => void poll(), 1000);
   setInterval(() => void watchBuild(), 4000);
+  if (!LOOP_PAGE) {
+    void watchWorking();
+    setInterval(() => { if (!document.hidden) void watchWorking(); }, 4000);
+  }
   setInterval(() => { if (!document.hidden) void refreshLists(); }, 3000);
   void refreshAsks();
   setInterval(() => { if (!document.hidden) void refreshAsks(); }, 2000);

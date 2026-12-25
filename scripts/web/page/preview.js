@@ -13,8 +13,10 @@
 // written, `retro`; `control=1` hands the frame to the page that embeds this
 // one (the workspace's game view, docs/inspector.md): it has no clock of
 // its own and answers messages from its parent, of its own origin only:
-//   {gp: "frames", text, frame, kept}
+//   {gp: "frames", text, frame, kept, place}
 //                                the input to play, as a frames file; with
+//                                `place`, from the place in the build before
+//                                that this one took (`?place`); with
 //                                `kept`, free play from power-on, which
 //                                starts with the high scores this browser
 //                                keeps and writes each change (docs/shell.md,
@@ -2699,7 +2701,7 @@ async function main() {
           tell: (m) => parent.postMessage(m, location.origin),
         })
       : null;
-    control(p, stills, bundle, lookNow, canvas, draw, profile, st, cfg.regions, t.game, steppedSound, scenes);
+    control(p, stills, bundle, lookNow, canvas, draw, profile, st, cfg.regions, t.game, steppedSound, scenes, began.kept ? place.record : null);
     placeInView(canvas, cfg.visible, cfg.view);
     return;
   }
@@ -3758,8 +3760,10 @@ function placeInView(canvas, visible, view) {
 }
 
 // `scenes`: the look's scenes for the watched model (scene-play.js's
-// controlScenes), or null where none plays.
-function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regions, game, sound, scenes = null) {
+// controlScenes), or null where none plays. `place`: the record of the build
+// before that this one takes (startPlace), which free play asked for with
+// `{gp: "frames", place: true}` starts from.
+function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regions, game, sound, scenes = null, place = null) {
   // The watched model's sound (main's `steppedSound`): on by default, and
   // the page around the frame turns it off and on ({gp: "sound", on}).
   let soundOn = true;
@@ -3779,6 +3783,8 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
   // The state the steps start from: power-on, or one loaded (the
   // original's, translated), so frame n is always n steps from it.
   let start = null;
+  // Whether free play starts from `place`, not from power-on.
+  let placed = false;
   // The original's random draws from that start ({base, lines}), given to
   // the model at every start again, so a seek back takes the same ones.
   let draws = null;
@@ -3835,6 +3841,7 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
     // A gp_web.wasm built before draws takes none: the model rolls its own.
     if (draws && start && !m.p.setDraws(`gp-draws 0\n${draws.lines.join("")}`, draws.base)) draws = null;
     if (start) m.p.loadState(start);
+    else if (placed) m.p.loadRecord(place, profile);
     else if (keptStart !== null) m.p.keptLoad(keptStart);
     m.at = 0;
     // Nothing drawn of it since (seek-draw.js).
@@ -3957,6 +3964,7 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
           keptOut = null;
           keptStart = null;
         }
+        placed = !!(m.gp === "frames" && m.place && place);
         start = m.gp === "load-state" ? Uint8Array.from(atob(m.state), (c) => c.charCodeAt(0)) : null;
         // Scenes start by their rules only in free play the page around
         // asked them for (the person playing the model alone).
@@ -4044,8 +4052,10 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
       } else if (m.gp === "played") {
         // The frames the watched model played from its start, for the page
         // around to keep (a report from play, a video of it): a frames file
-        // `run=` plays again. A scene's dropped presses are not in it.
-        tell({ gp: "played", id: m.id, text: framesText(steps.slice(0, watched.at)), kept: keptStart !== null, from: start ? "state" : "power-on" });
+        // `run=` plays again. A scene's dropped presses are not in it. None
+        // of a game that went on from a place in the build before: `run=`
+        // starts at power-on.
+        tell({ gp: "played", id: m.id, text: placed ? null : framesText(steps.slice(0, watched.at)), kept: !placed && keptStart !== null, from: start ? "state" : placed ? "place" : "power-on" });
         return;
       } else if (m.gp === "sound") {
         // The parent turns the watched model's sound off or on; the board

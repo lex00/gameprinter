@@ -97,6 +97,7 @@ const FILES: &[&str] = &[
     "picture-card.css",
     "sound-card.js",
     "sprite-card.js",
+    "working.js",
     "journeys/start.js",
     "journeys/journey.js",
     "journeys/tabs.js",

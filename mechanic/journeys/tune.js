@@ -3,18 +3,6 @@
 // game is tuned by playing: an agent changes its files, the page builds the
 // change and plays it, and nothing is committed until the person says keep.
 
-/** A line a file of the working copy: `changed model.toml`, and under it
- * each value that moved. Exported for the tests. */
-export function workingLines(files) {
-  const out = [];
-  for (const f of files ?? []) {
-    out.push(`${f.how} ${f.file}`);
-    for (const x of f.values ?? []) out.push(`  ${x.path}: ${x.was ?? "nothing"} -> ${x.is ?? "nothing"}`);
-    if (f.more > 0) out.push(`  and ${f.more} more values`);
-  }
-  return out;
-}
-
 /** What PLAY does next for a new game, from the copy's answer and what the
  * frame plays: `build` (the files changed since the build, and no build of
  * that change was started), `ready` (a build newer than the one played),

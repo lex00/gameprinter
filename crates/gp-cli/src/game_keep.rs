@@ -122,9 +122,12 @@ impl Kept {
         Ok(k)
     }
 
-    /// git, run on the game's folder.
+    /// git, run on the game's folder. A page asks what differs every few
+    /// seconds, so a status leaves the index's lock to a commit running
+    /// beside it.
     fn git(&self) -> Command {
         let mut c = Command::new("git");
+        c.env("GIT_OPTIONAL_LOCKS", "0");
         c.current_dir(&self.dir);
         if let Some(s) = &self.store {
             c.env("GIT_DIR", s).env("GIT_WORK_TREE", &self.dir);
@@ -439,7 +442,9 @@ pub fn drop(dir: &Path, paths: &Paths) -> Result<Outcome> {
     }
     // The folder as it is, as a commit no branch holds: a tree made with an
     // index of its own, so the repo's own index is left alone.
-    let index = std::env::temp_dir().join(format!("gp-drop-{}-{}", k.name, std::process::id()));
+    // In a folder of this drop's own: one server drops from more than one page.
+    let scratch = tempfile::tempdir()?;
+    let index = scratch.path().join("index");
     let with_index = |c: &mut Command| {
         c.env("GIT_INDEX_FILE", &index);
     };
@@ -476,7 +481,6 @@ pub fn drop(dir: &Path, paths: &Paths) -> Result<Outcome> {
         )?;
         Ok(name)
     })();
-    let _ = fs::remove_file(&index);
     let saved = saved.map_err(|e| anyhow!("{e:#}; nothing was dropped"))?;
     run(
         k.git().args(["checkout", "-q", "HEAD", "--", "."]),

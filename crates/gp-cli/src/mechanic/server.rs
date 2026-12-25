@@ -32,6 +32,7 @@
 //! | `GET /api/sealed`, `/api/sealed/ID.log` | The sealed runs, for the person alone; nothing is written |
 //! | `GET /api/rebuild/scores` | No score: gp serve's background store has the scores, and gp progress --next reads them |
 //! | `GET /api/rebuild/status`, `/api/rebuild/profiles`, `POST /api/rebuild/build`, `/api/rebuild/start`, `GET /rebuild/*` | The rebuild played live ([`super::live`]) |
+//! | `GET /api/rebuild/working`, `POST /api/rebuild/working/keep`, `/api/rebuild/working/drop` | What of the game isn't kept yet, KEEP and DROP ([`super::working`]) |
 //! | `GET /api/rebuild/status?ask=ID`, `POST /api/rebuild/build` and `/api/rebuild/start` with `ask`, `GET /rebuild-ask/ID/*` | A gate card's look: the model as the card's patch would leave it ([`super::ask_look`]) |
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1055,6 +1056,7 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
         ("GET" | "HEAD", "/card-answer.js") => {
             page("card-answer.js", "text/javascript; charset=utf-8")
         }
+        ("GET" | "HEAD", "/working.js") => page("working.js", "text/javascript; charset=utf-8"),
         ("GET" | "HEAD", "/theme-change.js") => {
             page("theme-change.js", "text/javascript; charset=utf-8")
         }
@@ -1693,6 +1695,26 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
                 Ok(Response::json(&super::live::status(
                     &s.paths, &s.repo, &s.game, rb,
                 )))
+            }
+            Err(r) => Ok(r),
+        },
+        // The game's folder as a working copy: what differs from the game
+        // as last kept, and KEEP and DROP (super::working).
+        ("GET" | "HEAD", "/api/rebuild/working") => match s.live() {
+            Ok(rb) => Ok(Response::json(&super::working::state(
+                &s.paths, &s.game, &rb.game,
+            ))),
+            Err(r) => Ok(r),
+        },
+        ("POST", "/api/rebuild/working/keep" | "/api/rebuild/working/drop") => match s.live() {
+            Ok(rb) => {
+                let which = super::working::Press::of(&req.path);
+                match super::working::press(&s.paths, &s.game, &rb.game, which) {
+                    Ok(()) => Ok(Response::json(&super::working::state(
+                        &s.paths, &s.game, &rb.game,
+                    ))),
+                    Err(e) => Ok(Response::error(409, &e)),
+                }
             }
             Err(r) => Ok(r),
         },
@@ -7754,6 +7776,86 @@ pub(crate) mod tests {
             let (s, v) = post(&srv, "/api/rebuild/build", json!({}));
             assert_eq!(s, 404, "{v}");
         }
+    }
+
+    /// The game's folder in a games checkout as a working copy (GitHub
+    /// issue 352): the page is told what differs from the game as last
+    /// kept, KEEP commits it there and DROP puts it back.
+    #[test]
+    fn the_page_shows_keeps_and_drops_what_differs() {
+        let d = tempfile::tempdir().unwrap();
+        let games = d.path().join("games");
+        let game = games.join("my_hop");
+        fs::create_dir_all(&game).unwrap();
+        let model = |speed: u32| {
+            fs::write(
+                game.join("model.toml"),
+                format!(
+                    "[model]\nname = \"my_hop\"\n\n[entities.player.run]\nwalk_speed = {speed}\n"
+                ),
+            )
+            .unwrap();
+        };
+        model(1);
+        let git = |args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .current_dir(&games)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{o:?}");
+            String::from_utf8(o.stdout).unwrap()
+        };
+        git(&["init", "-q"]);
+        for (k, v) in [
+            ("user.name", "t"),
+            ("user.email", "t@t"),
+            ("commit.gpgsign", "false"),
+            ("core.hooksPath", "/dev/null"),
+        ] {
+            git(&["config", k, v]);
+        }
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "first"]);
+        let mut srv = server(d.path());
+        srv.game = "my_hop".into();
+        srv.rebuild = Some(crate::mechanic::review::Rebuild::new(
+            &srv.paths, &game, "my_hop", None,
+        ));
+        let now = || -> Value {
+            let (s, body) = get(&srv, "/api/rebuild/working");
+            assert_eq!(s, 200, "{body}");
+            serde_json::from_str(&body).unwrap()
+        };
+        let press = |which: &str| {
+            let (s, v) = post(&srv, &format!("/api/rebuild/working/{which}"), json!({}));
+            assert_eq!(s, 200, "{v}");
+            for _ in 0..500 {
+                let v = now();
+                if v["jobs"][which]["state"] != "running" {
+                    return v;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("{which} never ended");
+        };
+        let v = now();
+        assert_eq!(v["working"]["differs"], false, "{v}");
+        assert_eq!(v["jobs"]["keep"]["state"], "never", "{v}");
+        model(2);
+        let v = now();
+        let value = &v["working"]["files"][0]["values"][0];
+        assert_eq!(value["path"], "entities.player.run.walk_speed", "{v}");
+        let v = press("keep");
+        assert_eq!(v["jobs"]["keep"]["json"]["kept"], true, "{v}");
+        assert_eq!(v["working"]["differs"], false, "{v}");
+        assert_eq!(git(&["rev-list", "--count", "HEAD"]).trim(), "2");
+        model(3);
+        let v = press("drop");
+        assert_eq!(v["jobs"]["drop"]["json"]["dropped"], true, "{v}");
+        assert_eq!(v["working"]["differs"], false, "{v}");
+        let text = fs::read_to_string(game.join("model.toml")).unwrap();
+        assert!(text.contains("walk_speed = 2"), "{text}");
     }
 
     /// An arcade game's page: the player's absence names the arcade build,

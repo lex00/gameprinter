@@ -13,7 +13,8 @@
 // draws PLAY. Nothing here publishes or deletes.
 
 import { mountJourney, when } from "./journey.js";
-import { tuneStep, playsNow, workingLines, playSrc, placeSays } from "./tune.js";
+import { tuneStep, playsNow, playSrc, placeSays } from "./tune.js";
+import { drawWorking } from "../working.js";
 
 /** Each copy's tabs, in the order the bar shows them. */
 export const TABS = { theme: ["play", "themes"], new: ["play", "steps"] };
@@ -438,31 +439,7 @@ function tunePane(box, name, nav) {
     const w = files.working;
     const work = el("div", "cp-working");
     work.id = "cp-working";
-    if (w?.error) work.append(el("p", "jr-err", `What differs can't be read: ${w.error}`));
-    else if (w?.differs) {
-      work.append(el("p", "", `This is a working copy: ${w.files.length === 1 ? "1 file differs" : `${w.files.length} files differ`} from the game as it was last kept, and nothing of ${w.files.length === 1 ? "it" : "them"} is committed.`));
-      const pre = el("pre", "cp-differs", workingLines(w.files).join("\n"));
-      work.append(pre);
-      const row = el("div", "jr-act");
-      row.append(
-        act("KEEP", "Keeps every change as one commit. Nothing is pushed.", "keep", "btn primary jr-btn"), " ",
-        act("DROP", "Puts the game's files back as they were last kept. What is dropped is saved as a commit of its own.", "drop"),
-      );
-      work.append(row);
-    } else if (w) work.append(el("p", "muted", "The game is as it was last kept: nothing differs."));
-    for (const which of ["keep", "drop"]) {
-      const j = jobs[which];
-      if (j?.state === "failed") work.append(el("p", "jr-err", `${which === "keep" ? "KEEP" : "DROP"} didn't work, ${when(j.ended_ms)}: ${String(j.error ?? "no reason given").split("\n")[0]}`));
-    }
-    const kept = jobs.keep;
-    const dropped = jobs.drop;
-    const last = (dropped?.ended_ms ?? 0) > (kept?.ended_ms ?? 0) ? "drop" : "keep";
-    if (last === "drop" && dropped?.state === "done" && dropped.json?.dropped && !w?.differs) {
-      work.append(el("p", "muted", `Dropped ${when(dropped.ended_ms)}: the game is back as it was last kept. What was dropped is saved as ${dropped.json.saved_as}, so your agent can have it back.`));
-    } else if (kept?.state === "done" && kept.json?.kept && !w?.differs) {
-      const differ = kept.json.baselines?.differ ?? [];
-      work.append(el("p", "muted", `Kept ${when(kept.ended_ms)} as the commit ${kept.json.commit}. ${differ.length ? `${differ.length === 1 ? "1 baseline no longer replays and has" : `${differ.length} baselines no longer replay and have`} to be recorded again: tell your agent.` : kept.json.baselines?.error ? "Its baselines couldn't be replayed: tell your agent." : "No baseline has to be recorded again."}`));
-    }
+    drawWorking(work, w, jobs, act, when);
     head.append(work);
     if (err) head.append(el("p", "jr-err", err));
   }

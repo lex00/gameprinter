@@ -3,7 +3,8 @@
 // runs it too.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { tuneStep, playsNow, workingLines, playSrc, placeSays } from "./tune.js";
+import { tuneStep, playsNow, playSrc, placeSays } from "./tune.js";
+import { workingLines, workingSays } from "../working.js";
 
 test("a change made since the build is built once, and a failed build isn't tried again", () => {
   const at = { shown: 100, tried: 0 };
@@ -56,6 +57,20 @@ test("what isn't kept is a line a file, with each value that moved", () => {
     "  and 3 more values",
   ]);
   assert.deepEqual(workingLines(undefined), []);
+});
+
+test("the last KEEP or DROP says what it did once nothing differs", () => {
+  const when = (ms) => `at ${ms}`;
+  const same = { differs: false, files: [] };
+  assert.deepEqual(workingSays(same, { keep: { state: "never" }, drop: { state: "never" } }, when), []);
+  const kept = { state: "done", ended_ms: 5, json: { kept: true, commit: "abc1234", baselines: { has: true, differ: [{}] } } };
+  assert.match(workingSays(same, { keep: kept, drop: { state: "never" } }, when)[0].text, /^Kept at 5 as the commit abc1234\. 1 baseline no longer replays/);
+  const dropped = { state: "done", ended_ms: 9, json: { dropped: true, saved_as: "refs/gp/dropped/g/9" } };
+  assert.match(workingSays(same, { keep: kept, drop: dropped }, when)[0].text, /^Dropped at 9: .* saved as refs\/gp\/dropped\/g\/9/);
+  // Something differs again: what was done before is no longer news.
+  assert.deepEqual(workingSays({ differs: true, files: [{}] }, { keep: kept, drop: dropped }, when), []);
+  const failed = { state: "failed", ended_ms: 3, error: "git commit: no\nmore" };
+  assert.deepEqual(workingSays({ differs: true, files: [{}] }, { keep: failed, drop: { state: "never" } }, when), [{ bad: true, text: "KEEP didn't work, at 3: git commit: no" }]);
 });
 
 test("the frame plays the build at the level, in the game's own look", () => {

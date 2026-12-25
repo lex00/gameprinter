@@ -73,6 +73,12 @@ body.pointing #screens canvas { cursor: crosshair; touch-action: none; }
 #point-tell { width: min(900px, 100%); margin: 6px 0; padding: 8px 10px; border: 2px solid var(--gold); background: var(--panel); }
 #point-tell[hidden] { display: none; }
 #point-tell p { margin: 4px 0; }
+#working { width: min(900px, 100%); margin: 6px 0; padding: 2px 10px; border-left: 3px solid var(--gold); }
+#working[hidden] { display: none; }
+#working p { margin: 4px 0; }
+#working .muted { color: var(--muted); }
+#working .jr-err { color: var(--warn); }
+#working .cp-differs { font-size: 12px; margin: 4px 0; max-height: 9.5em; overflow: auto; white-space: pre-wrap; }
 #point-choices { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
 #point-text { width: 100%; box-sizing: border-box; }
 /* RECORD VIDEO while it records, and what RECORD says in MODEL ONLY. */

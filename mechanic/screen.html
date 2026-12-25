@@ -111,6 +111,10 @@
         <button type="button" id="point-cancel" class="btn quiet" title="Esc: puts this away and goes on playing. Nothing is kept">CANCEL</button>
       </p>
     </section>
+    <!-- The game's folder as a working copy (working.js; GitHub issue
+         352): what differs from the game as last kept, KEEP and DROP. Not
+         shown while nothing differs and neither was pressed. -->
+    <section id="working" hidden aria-label="What isn't kept yet"></section>
     <div id="sprite-runs" hidden>
       <p id="sprite-runs-says"></p>
       <ol id="sprite-runs-list"></ol>

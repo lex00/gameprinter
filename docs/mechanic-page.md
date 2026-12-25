@@ -236,6 +236,28 @@ new game built to play, and `/share/`) goes out under the public page's
 own headers, its Content-Security-Policy among them
 (scripts/web/public/_headers, read by `gp_mcp::page_headers`), so a game
 plays here under the same rules as on the public page.
+
+In MODEL ONLY a new build goes on from where the person is, as PLAY for a
+new game does ([tuning it by playing](originals.md#tuning-it-by-playing)):
+the page hands it the game as a save (`?place=1`), and a build a save
+doesn't fit (a number, a rule or a stage changed) starts at the level being
+played. Beside the original it joins at the original's frame, as before.
+
+The game's folder is a working copy, and the page says what of it isn't
+kept yet (GitHub issue 352). Under the screens, while anything differs from
+the game as last kept, it lists each file and, for a TOML file, each value
+that moved, with KEEP and DROP: `gp game changed`, `gp game keep` and `gp
+game drop` on that folder. For a game in a games checkout "last kept" is the
+checkout's HEAD, KEEP commits the game's own files there and pushes nothing,
+and what DROP takes away is saved as a commit of its own. The files are
+whatever changed in the folder, whoever changed them, a theme being made
+among them.
+
+| Route | What |
+|---|---|
+| `GET api/rebuild/working` | `working` (what `gp game changed` says) and `jobs` (the last `keep` and `drop` since the server started) |
+| `POST api/rebuild/working/keep`, `.../drop` | Starts one; refused while either runs |
+
 A server that wasn't given `--module` follows the package's hook code: every half minute it builds the module again when the code changed (`Rebuild::follow`), and the preview built next and a clip scored on the model play that one (`Rebuild::module_now`). Until 2026-11-24 it kept the module of its start, so hook code landed under a running server did nothing on its page.
 
 An arcade game's model plays the same way (issue #3), keyed as a cabinet,
