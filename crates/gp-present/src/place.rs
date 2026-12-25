@@ -446,71 +446,17 @@ impl Perspective {
     /// The lines of a plane as the camera sees it when it has turned to the
     /// right by `turn` turns on the spot, one for each row from the horizon
     /// to the window's edge (GitHub issue 341). With no turn each shows what
-    /// [`Perspective::plane`]'s line of the row does. A row is the plane at
-    /// its middle, and its step down is the plane's own at the middle of the
-    /// window.
+    /// [`Perspective::plane`]'s line of the row does. They are the lines
+    /// [`Camera::plane`] gives a camera that stands there, so each knows its
+    /// horizon and has the plane's own steps all through (GitHub issue 365).
     #[must_use]
     pub fn turned(&self, p: &Plane, turn: gp_sim::Fx, size: [i64; 2]) -> Vec<Slant> {
-        let drop = self.height - p.height;
-        if drop == 0 || !p.sound() {
-            return Vec::new();
+        Camera {
+            heading: turn,
+            ..self.camera()
         }
-        let [vx, vy] = self.vanish;
-        let rows = if drop > 0 {
-            vy.max(0)..size[1]
-        } else {
-            0..vy.min(size[1])
-        };
-        // Both are in FINEths, as a line's numbers are.
-        let [sin, cos] =
-            [gp_sim::trig::sin(turn), gp_sim::trig::cos(turn)].map(|v| i128::from(v.raw()));
-        let (fine, sub) = (i128::from(FINE), i128::from(SUB));
-        let [pw, ph] = p.size.map(i128::from);
-        let [across, along] = [p.across, p.along].map(i128::from);
-        let (deep, focal) = (i128::from(drop.abs()), i128::from(self.focal));
-        let (left, eye) = (
-            i128::from(-vx),
-            i128::from(if self.less { self.eye } else { -self.eye }),
-        );
-        // Twice the window's middle from the vanishing point.
-        let mid = i128::from(size[0] - 2 * vx);
-        let held = |v: i128| v.clamp(-FAR_STEP, FAR_STEP) as i64;
-        rows.map(|row| {
-            // The row's middle from the horizon. What is there is `deep *
-            // focal * SUB / dy` off, and a pixel across is `deep * SUB / dy`.
-            let dy = i128::from(((row - vy) * SUB + SUB / 2).abs());
-            let near = deep * sub;
-            let x = nearest(pw * near * (focal * sin + left * cos), dy * across) + fine * pw / 2;
-            let y = nearest(
-                -ph * (eye * fine * dy + near * (focal * cos - left * sin)),
-                dy * along,
-            );
-            let (dx, dy_) = (
-                nearest(pw * near * cos, dy * across),
-                nearest(ph * near * sin, dy * along),
-            );
-            // A row further from the horizon is that much nearer.
-            let down = if drop > 0 { -near * sub } else { near * sub };
-            let ex = nearest(
-                pw * down * (2 * focal * sin + mid * cos),
-                2 * dy * dy * across,
-            );
-            let ey = nearest(
-                -ph * down * (2 * focal * cos - mid * sin),
-                2 * dy * dy * along,
-            );
-            [
-                row,
-                x.rem_euclid(pw * fine) as i64,
-                y.rem_euclid(ph * fine) as i64,
-                held(dx),
-                held(dy_),
-                held(ex),
-                held(ey),
-                0,
-            ]
-        })
-        .collect()
+        .plane(p, size)
+        .map_or_else(Vec::new, |seen| seen.lines)
     }
 
     fn across(&self, lane: i64) -> Result<i64, String> {
@@ -1485,9 +1431,10 @@ mod tests {
     }
 
     /// GitHub issue 341: each line of a turned plane shows, at every column
-    /// of its row, the point of the picture the camera sees there, worked
-    /// out here from the ray through the pixel; and a floor and a ceiling
-    /// with no turn are the plane as it is drawn unturned.
+    /// of its row and all the way down the row (GitHub issue 365), the point
+    /// of the picture the camera sees there, worked out here from the ray
+    /// through the point; and a floor and a ceiling with no turn are the
+    /// plane as it is drawn unturned.
     #[test]
     fn a_turned_plane_s_lines_are_what_the_camera_sees() {
         let size = [256, 224];
@@ -1512,18 +1459,27 @@ mod tests {
                     rows.clone().collect::<Vec<_>>()
                 );
                 let (sin, cos) = (turn.raw() as f64 / 65536.0 * std::f64::consts::TAU).sin_cos();
-                for [row, x, y, dx, dy, ex, ey, _] in l {
-                    for col in [0, 90, 128, 255] {
+                for [row, x, y, dx, dy, ex, ey, off] in l {
+                    let far = off as f64 / 65536.0;
+                    for (col, down) in [0, 90, 128, 255]
+                        .into_iter()
+                        .flat_map(|c| [-0.4, 0.0, 0.4].map(|d| (c, d)))
+                    {
                         let gx = col as f64 + 0.5;
                         let z = f64::from((c.height - height).abs() as i32) * c.focal as f64
-                            / (row as f64 + 0.5 - 80.0).abs();
+                            / (row as f64 + 0.5 + down - 80.0).abs();
                         let right = (gx - c.vanish[0] as f64) * z / c.focal as f64;
                         // Turned to the right, ahead is that much to the right.
                         let ahead = z * cos - right * sin + if less { eye } else { -eye } as f64;
                         let side = z * sin + right * cos;
                         let want = [48.0 + 96.0 * side / 180.0, 128.0 - 128.0 * ahead / 300.0];
-                        let got = [(x, dx, 96.0), (y, dy, 128.0)]
-                            .map(|(at, d, wide)| ((at as f64 + d as f64 * gx) / 65536.0, wide));
+                        // The line's own steps there, as a painter has them.
+                        let s = far / (far + down);
+                        let got =
+                            [(x, dx, ex, 96.0), (y, dy, ey, 128.0)].map(|(at, d, e, wide)| {
+                                let on = d as f64 * s * gx + e as f64 * s * down;
+                                ((at as f64 + on) / 65536.0, wide)
+                            });
                         for k in 0..2 {
                             let (got, wide) = got[k];
                             let off = (got - want[k]).rem_euclid(wide);
@@ -1531,23 +1487,11 @@ mod tests {
                             // The table's sine is within 2/65536 of the true
                             // one, which far off is more of the picture.
                             let most = 0.01 + z * 4.0 / 65536.0;
-                            assert!(off <= most, "{deg} {row} {col}: {got} {} {off}", want[k]);
-                        }
-                    }
-                    // One row down is the next row's middle, near the camera.
-                    let far = (row - 80).abs();
-                    if (60..140).contains(&far) {
-                        let next = c.turned(&p, turn, size);
-                        let next = next.iter().find(|l| l[0] == row + 1).unwrap();
-                        for (at, to, d, e, wide) in [
-                            (x, next[1], (dx, next[3]), ex, 96.0),
-                            (y, next[2], (dy, next[4]), ey, 128.0),
-                        ] {
-                            // At the window's middle.
-                            let got = (at + d.0 * 128 + e) as f64 / 65536.0;
-                            let want = (to + d.1 * 128) as f64 / 65536.0;
-                            let off = (got - want).rem_euclid(wide);
-                            assert!(off.min(wide - off) < 0.05, "{deg} {row}: {got} {want}");
+                            assert!(
+                                off <= most,
+                                "{deg} {row} {down} {col}: {got} {} {off}",
+                                want[k]
+                            );
                         }
                     }
                 }

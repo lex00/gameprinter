@@ -648,9 +648,9 @@ circle = 400
 
 `by` is a whole number, or the name of a field, read of the first body on the stage that has it. A plane whose field no body has is not turned. `circle` is how much of it is a whole turn: 360 for degrees. Only the plane turns: the view still puts every body where it did, so a body that must stay on its spot of a turned ground needs [a camera that turns](#a-camera-that-moves-and-turns). Under one the build refuses this `turn`: the camera turns the plane itself. `scripts/web/aim.sh` builds a scratch theme, `spin`, whose ground turns as the ball is rolled.
 
-A line of it is a point of the picture and two steps, `gp_present::place::Slant`: `[row, x, y, dx, dy, ex, ey, off]`, in 65536ths of a picture's pixel. `x, y` is what the left end of the row's middle shows, `dx, dy` the step for a game pixel to the right, and `ex, ey` the step for one down inside the row, which a large-art scale draws. A step across along the picture's row, with a scale and a shift, is a keyed layer's line (`gp_present::place::level`). `Perspective::turned` makes a plane's lines in whole numbers, and any other lines of this form are drawn too: a horizon that tilts is lines whose steps differ. `off` is 0 here, and the steps are the same all through the line. In the lines of [a camera](#a-camera-that-moves-and-turns) it is how many rows the line's middle is under the horizon, in 65536ths: `t` rows down from the middle the step across is `s = off / (off + t)` times `dx, dy`, and the left end is `t s` times `ex, ey` on, the step down at the left end.
+A line of it is a point of the picture and two steps, `gp_present::place::Slant`: `[row, x, y, dx, dy, ex, ey, off]`, in 65536ths of a picture's pixel. `x, y` is what the left end of the row's middle shows, `dx, dy` the step for a game pixel to the right, and `ex, ey` the step for one down inside the row, which a large-art scale draws. A step across along the picture's row, with a scale and a shift, is a keyed layer's line (`gp_present::place::level`). `Perspective::turned` makes a plane's lines in whole numbers, and any other lines of this form are drawn too: a horizon that tilts is lines whose steps differ. `off` is how many rows the line's middle is under the horizon, in 65536ths: `t` rows down from the middle the step across is `s = off / (off + t)` times `dx, dy`, and the left end is `t s` times `ex, ey` on, the step down at the left end. With an `off` of 0, as a keyed layer's line in this form has, the steps are the same all through the line.
 
-The picture repeats both ways without end, with no seam and no copies. With a `[plane.turn]` the step down is the plane's own at the middle of the window, so at a large-art scale a line that runs away from the camera has stairs one game pixel high toward the window's sides. A camera's ground has none. Near the horizon a pixel steps over many of the picture's, and fine detail there shimmers: draw a ground with large shapes.
+The picture repeats both ways without end, with no seam and no copies. At a large-art scale each of a line's rows of pixels has the plane's own steps, so what runs away from the camera has no stairs one game pixel high (GitHub issue 365): the lines are the ones [a camera](#a-camera-that-moves-and-turns) that stands there has. Near the horizon a pixel steps over many of the picture's, and fine detail there shimmers: draw a ground with large shapes.
 
 The tools sample the four nearest pixels, wrapped round. The page fills each row with the picture as a repeated pattern under that row's matrix. The two are the same to the tolerance of "The two painters", which `scripts/web/page/ground.test.mjs` holds on the tools' pictures that `crates/gp-look/tests/ground.rs` keeps. Measured in Chrome Headless Shell 156.0.8078.4 on a Mac on 2026-12-22, on a made-up picture of 40 by 24 pixels:
 
@@ -658,13 +658,13 @@ The tools sample the four nearest pixels, wrapped round. The page fills each row
 |---|---|---|---|---|---|
 | turn 0 | 1 | 1440 | 302 | 11 | 0.29 |
 | turn 30 | 1 | 1440 | 360 | 1 | 0.25 |
-| turn 30 | 3 | 12960 | 3234 | 14 | 0.26 |
+| turn 30 | 3 | 12960 | 3212 | 13 | 0.25 |
 | turn 90 | 1 | 1440 | 315 | 11 | 0.35 |
 | turn 215 | 1 | 1440 | 425 | 1 | 0.30 |
 | tilted | 1 | 1440 | 328 | 10 | 0.23 |
 | tilted | 3 | 12960 | 2930 | 10 | 0.23 |
 | see-through, half as strong | 1 | 1440 | 477 | 1 | 0.33 |
-| see-through, half as strong | 3 | 12960 | 4145 | 8 | 0.32 |
+| see-through, half as strong | 3 | 12960 | 4112 | 7 | 0.32 |
 | a keyed layer's lines in this form | 1 | 1440 | 295 | 15 | 0.91 |
 | a keyed layer's lines in this form | 3 | 12960 | 2901 | 15 | 0.40 |
 | leaning 17 | 1 | 1710 | 936 | 14 | 0.69 |

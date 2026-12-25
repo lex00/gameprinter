@@ -61,36 +61,6 @@ fn poses() -> Vec<Camera> {
     out
 }
 
-/// The lines of a camera's plane as a fixed view says them: the step down
-/// the one at the window's middle, `mid` game pixels from the left, all
-/// through a line. That each knows its horizon is a camera's alone.
-fn as_fixed(lines: &[Slant], mid: i64) -> Vec<Slant> {
-    lines
-        .iter()
-        .map(|&[row, x, y, dx, dy, ex, ey, off]| {
-            assert_ne!(off, 0);
-            let at = |e: i64, d: i64| {
-                let less = nearest(i128::from(mid * d) * F, i128::from(off));
-                e - less as i64
-            };
-            [row, x, y, dx, dy, at(ex, dx), at(ey, dy), 0]
-        })
-        .collect()
-}
-
-/// Whether two planes' lines are the same, to what a rounded step across
-/// leaves in the step down.
-fn same_lines(a: &[Slant], b: &[Slant]) {
-    assert_eq!(a.len(), b.len());
-    for (a, b) in a.iter().zip(b) {
-        assert_eq!((&a[..5], a[7]), (&b[..5], b[7]));
-        for k in [5, 6] {
-            let most = 300 + a[k].abs() / 10_000;
-            assert!((a[k] - b[k]).abs() <= most, "{a:?} {b:?}");
-        }
-    }
-}
-
 /// A camera with none of the three turns is the fixed one: the same points,
 /// the same lines of a plane, the same order.
 #[test]
@@ -140,10 +110,7 @@ fn a_camera_that_does_not_turn_is_the_fixed_one() {
             size: [64, 40],
         };
         let seen = c.plane(&p, [256, 224]).unwrap();
-        same_lines(
-            &as_fixed(&seen.lines, 128),
-            &fixed.turned(&p, Fx::ZERO, [256, 224]),
-        );
+        assert_eq!(seen.lines, fixed.turned(&p, Fx::ZERO, [256, 224]));
         assert_eq!(seen.transform, None);
         assert_eq!([seen.cover[0], seen.cover[2]], [0, 256]);
     }
@@ -161,10 +128,7 @@ fn a_camera_that_does_not_turn_is_the_fixed_one() {
         };
         // `turned` leaves the camera's place along the lanes as it was.
         let lines = c.plane(&p, [256, 224]).unwrap().lines;
-        same_lines(
-            &as_fixed(&lines, 128),
-            &fixed.turned(&p, deg(h), [256, 224]),
-        );
+        assert_eq!(lines, fixed.turned(&p, deg(h), [256, 224]));
     }
 }
 
