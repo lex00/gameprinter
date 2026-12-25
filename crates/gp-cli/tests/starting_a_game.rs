@@ -381,4 +381,5 @@ fn a_theme_made_in_a_shell_knows_its_game() {
         "{}",
         said(&next)
     );
+    assert!(!said(&next).contains("of 13"), "{}", said(&next));
 }

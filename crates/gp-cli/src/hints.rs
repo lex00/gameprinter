@@ -177,6 +177,10 @@ pub fn print(cmd: &str) {
         let games = crate::roms_cmd::games_dir(None);
         own_game(cmd, &args, &p.home, games.as_deref())
     });
+    // `gp progress` for a copy says that copy's next step itself.
+    if cmd == "progress" && (own.is_some() || args.iter().any(|a| a.starts_with("--copy"))) {
+        return;
+    }
     if let Some(h) = hint_for(cmd, own.as_ref()) {
         eprintln!("{h}");
     }
