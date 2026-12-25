@@ -614,9 +614,12 @@ fn call_tool(config: &Config, name: &str, args: Value) -> Option<Reply> {
         }
     }
     // One call at a time on a working copy, held for the whole call.
+    // orient takes none of its own: the run_preview it asks for the
+    // picture takes the copy's, and would wait on this call for ever.
     let _lock = args
         .get("copy")
         .and_then(Value::as_str)
+        .filter(|_| name != "orient")
         .filter(|c| gp_model::path::is_name(c))
         .map(crate::CopyLock::take);
     Some(match name {

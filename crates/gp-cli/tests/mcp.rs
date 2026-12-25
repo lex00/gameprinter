@@ -689,6 +689,21 @@ fn a_sessions_first_call_shows_what_gp_can_do_once() {
     assert!(short.len() < first.len() / 2, "{short}");
     assert!(short.contains("orient") && short.contains("run_preview"), "{short}");
 
+    // By a copy's name it answers too, with the picture of the game played:
+    // the picture is run_preview's, which takes the copy's lock itself.
+    let copy = work.join("desk");
+    fs::create_dir_all(copy.join("baselines")).unwrap();
+    for f in ["model.toml", "authored.toml", "template.toml", "profiles.toml"] {
+        fs::copy(game.join(f), copy.join(f)).unwrap();
+    }
+    for e in fs::read_dir(game.join("baselines")).unwrap().flatten() {
+        fs::copy(e.path(), copy.join("baselines").join(e.file_name())).unwrap();
+    }
+    let (v, err) = c.call("orient", json!({"copy": "desk"}));
+    assert!(!err, "{v}");
+    assert!(v["text"].as_str().unwrap().contains("desk was played just now"), "{v}");
+    assert_eq!(v["page"]["linked"], true, "{v}");
+
     // Asked for, it answers itself and is not carried a second time.
     let (v, err) = c.call("orient", json!({"play": false}));
     assert!(!err, "{v}");
