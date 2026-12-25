@@ -568,6 +568,15 @@ pub enum ThemeCmd {
     /// same bytes again; with --write it writes the records and takes the
     /// side files away.
     Build(crate::theme_build::BuildArgs),
+    /// A game's data layer from its model (GitHub issue 390; docs/formats/format-v1.md,
+    /// "The data layer"): GAME/data/SET.toml with each pose named by its
+    /// picture in the model (`of`), so gp finds the picture's number and a
+    /// clip or state added to the model moves no pose. For a game with no
+    /// layer it writes one, a body an entity and a pose a picture. For a
+    /// game with one it turns each pose's numbers into the name of those
+    /// pictures and leaves every other line. Without --write it says
+    /// what it would do.
+    Data(crate::theme_data::DataArgs),
     /// A theme's view that places what it draws (docs/formats/format-v1.md):
     /// check it on the game's recorded runs.
     View {
@@ -969,6 +978,7 @@ pub fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Result<Outco
         ThemeCmd::Element { cmd } => crate::theme_element::run(cmd, paths),
         ThemeCmd::Actor { cmd } => crate::theme_actor::run(cmd, paths),
         ThemeCmd::Build(args) => crate::theme_build::run(args, paths),
+        ThemeCmd::Data(args) => crate::theme_data::run(args),
         ThemeCmd::View { cmd } => crate::theme_view::run(cmd, paths),
         ThemeCmd::Models => Ok(crate::theme_models::run()),
         ThemeCmd::Pose { cmd } => crate::theme_pose::run(cmd, paths),

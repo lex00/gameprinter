@@ -705,6 +705,22 @@ screen = "main"
 
 The same actors build on another set with no change to their records (`crates/gp-cli/tests/format_v1_mosshop.rs`). Moss Hop's own data layer is `templates/mosshop/data/mosshop.toml`.
 
+### A pose named by its picture in the model
+
+GitHub issue 390. A game made here has no names of its own for its pictures: gp numbers them `frame-N` by the model, the bodies in order, each one's states and their clips in order, a picture drawn twice counted once. A clip or a state added to the model moves every number after it. So a pose may say which picture of its body's entity it is, in place of the number:
+
+```toml
+[[body.pose]]
+name = "tall"
+of = "state.full.clip0.0"
+```
+
+`of` is the picture's name as the kit and the sprite tools give it: `base` and `clipC.F` for an entity with no machine, `state.NAME` and `state.NAME.clipC.F` for one with a machine (clip `C` of the state's sprite, frame `F`). The entity is the body's `entity`, else its name. `gp theme build` builds the game and fills in the pictures each time it reads the layer, so no number is kept. A pose that gives both `of` and `builds` is refused when they part, with both; one that names a picture its entity hasn't got is told which it has.
+
+`gp theme data GAME` writes the layer (`crates/gp-theme-cli/src/theme_data.rs`). For a game with none it makes one, a body an entity and a pose a picture. For a game with one it turns each pose's `builds` into the `of` that names those pictures and leaves every other line and comment; a pose whose pictures are no one picture of its entity keeps its numbers and is listed. Without `--write` it says what it would do. A port's layer names the board's own pictures, which don't move, and has no need of it.
+
+On 2026-12-24 a game's layer had two poses of one body the wrong way round after a clip was added ahead of them. The model check, the game's baselines, `gp theme actor check` and `gp theme build --check` all passed, and the owner found it by playing.
+
 A body may also hold the board's names a version 1 actor held: `sprites`, `shares`, and for each of the actor's figures (`[[body.figure]]`, by the figure's name) its `anchors` and the sprites each input looks for (`[[body.figure.input]]` with `build` or `builds`). `gp theme build` gives a version 2 actor its body's names back before it makes the actor's lines, so they are the lines it made at version 1.
 
 ## Moving a theme

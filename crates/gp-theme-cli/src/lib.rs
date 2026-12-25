@@ -17,6 +17,7 @@ pub mod theme_build;
 pub mod theme_catalogue;
 pub mod theme_clip;
 pub mod theme_coverage;
+pub mod theme_data;
 pub mod theme_element;
 pub mod theme_element_grow;
 pub mod theme_element_item;

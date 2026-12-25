@@ -124,7 +124,15 @@ pub struct FigureInput {
 pub struct BodyPose {
     /// The name actors give it.
     pub name: String,
-    /// The board's pictures, by the names the game's kit gives them.
+    /// Which picture of the body's entity in the model it is, by the name
+    /// the kit and the sprite tools give it (GitHub issue 390): `base`,
+    /// `clipC.F`, `state.NAME` or `state.NAME.clipC.F`. gp fills `builds`
+    /// from it, so a clip or a state added to the model moves no pose.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub of: String,
+    /// The board's pictures, by the names the game's kit gives them. May
+    /// be left out with `of`; given with it, the two must agree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub builds: Vec<String>,
 }
 
@@ -1220,6 +1228,7 @@ mod tests {
 
     fn set(name: &str, stand: &[&str], fall: &[&str]) -> Data {
         let pose = |n: &str, b: &[&str]| BodyPose {
+            of: String::new(),
             name: n.into(),
             builds: b.iter().map(|s| (*s).to_owned()).collect(),
         };

@@ -144,7 +144,12 @@ pub(crate) fn load(src: &Path) -> Result<Loaded> {
             .parent()
             .and_then(Path::parent)
             .ok_or_else(|| anyhow!("{}: not in a game's themes folder", src.display()))?;
-        Some(gp_theme_records::data::read(game, &settings.build.data).map_err(anyhow::Error::msg)?)
+        let mut d =
+            gp_theme_records::data::read(game, &settings.build.data).map_err(anyhow::Error::msg)?;
+        // A pose that names its picture in the model gets its number
+        // here (GitHub issue 390).
+        crate::theme_data::fill_for_game(&mut d, game)?;
+        Some(d)
     };
     let view = if settings.build.view.is_empty() {
         None

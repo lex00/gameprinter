@@ -563,6 +563,7 @@ fn read_art(was: &Actor, a: &mut Actor, body: &mut Body, left: &mut Vec<Left>) -
             });
             body.poses.retain(|p| p.name != name);
             body.poses.push(BodyPose {
+                of: String::new(),
                 name,
                 builds: vec![build],
             });
@@ -731,6 +732,7 @@ fn pose_of(a: &mut Actor, body: &mut Body, build: &str) -> usize {
     });
     body.poses.retain(|p| p.name != name);
     body.poses.push(BodyPose {
+        of: String::new(),
         name,
         builds: vec![build.to_owned()],
     });
@@ -1018,6 +1020,7 @@ fn name_poses(a: &mut Actor, own: &str, layer: &mut Data) {
                 let b = &mut layer.bodies[i];
                 let name = pose_name(&build, &|n| b.poses.iter().any(|p| p.name == n));
                 b.poses.push(BodyPose {
+                    of: String::new(),
                     name: name.clone(),
                     builds: vec![build.clone()],
                 });

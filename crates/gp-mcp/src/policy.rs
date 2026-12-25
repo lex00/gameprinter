@@ -505,6 +505,7 @@ pub const TABLE: &[Row] = &[
     // --write (and the records with --take --write); else says what
     // would change.
     r("theme build", J, Write),
+    r("theme data", J, Write),
     r("theme view check", J, Read),
     // Reads what theme element check and theme pose recipe-check read
     // (the theme's art.txt, made-from.txt, pictures and element records,
