@@ -866,11 +866,7 @@ mod arcade_tests {
         let zip = gp_arcade::testrom::known_made_up_game(set_name);
         let d = tempfile::tempdir().unwrap();
         let home = d.path().join("home");
-        let paths = gp_evidence::Paths {
-            home: home.clone(),
-            store: home.join("store"),
-            roms: home.join("roms"),
-        };
+        let paths = crate::test_paths(&home);
         fs::create_dir_all(paths.roms.join("arcade")).unwrap();
         let rom_path = paths.roms.join(format!("arcade/{set_name}.zip"));
         fs::write(&rom_path, &zip).unwrap();

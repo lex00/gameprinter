@@ -2596,6 +2596,8 @@ mod command_tests {
 
     /// A made-up unsigned registry with one namespace, `own`.
     fn scratch() -> (tempfile::TempDir, String) {
+        // Checking a theme asks the CLI, as main sets it up.
+        crate::cli_host::install();
         let d = tempfile::tempdir().unwrap();
         let spec = d.path().join("reg").display().to_string();
         init(
