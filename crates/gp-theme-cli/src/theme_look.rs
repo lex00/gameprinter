@@ -2145,7 +2145,7 @@ fn added_checks(
             "sprite_slot" => "`#+ sprite_slot` takes a sprite or a slot of one given before (`guest` or `guest/mug`), a new slot's name, a sprite given before, then any of `under`, `at DX DY`, `on INPUT|INPUT...` and `frame INPUT`, `frame K`, `frame board`, `frame every N` or `frame age [N]`, each once".to_owned(),
             "font" => "`#+ font` takes a new font's name (letters, digits, - and _) and its file in the theme folder".to_owned(),
             "font_licence" => "`#+ font_licence` comes after its font's `#+ font` line and takes the font's name and the licence in words (`gp theme look fonts THEME` lists each)".to_owned(),
-            "type" => "`#+ type` comes after its font's `#+ font` line and takes what is written (`hud`, `hud:N`, `screen`, `text` or `text:NAME`), the font's name, its size in game pixels (to a sixteenth, up to 512), its color as RRGGBB, then nothing or one of `left`, `center`, `right`".to_owned(),
+            "type" => "`#+ type` comes after its font's `#+ font` line and takes what is written (`hud`, `hud:N`, `screen`, `text` or `text:NAME`), the font's name, its size in game pixels (to a sixteenth, up to 512), its color as RRGGBB, then nothing or one of `left`, `center`, `right`, then nothing or `own_size`, for words that are one size wherever a view puts them".to_owned(),
             "far_layer" => "`#+ far_layer` takes the game's screen (`-` for every one), a name, the art, its size W H and its place X Y in game pixels, its rates ALONG ACROSS (0 to 4096, 1024 moves with the level), `none`, `along`, `across` or `both` (a side that repeats is 8 pixels or more), then `behind`, `over`, `front` or `lane LANE DISTANCE`, and nothing or `turn HEADING PITCH`, how it slides with a camera's view (0 to 4096, 1024 stays on the horizon)".to_owned(),
             "ray" => "`#+ ray` comes after the `#+ view radial` line and takes a lane not given before and its angle, whole numbers".to_owned(),
             "turned" => "`#+ turned` takes one or more of the game's pictures".to_owned(),
@@ -2379,6 +2379,19 @@ fn names_check(rules: &ArtRules, text: &str, art_rel: &str, b: &Built, r: &mut R
             ),
         );
     }
+    // The level pictures a view that places what it draws leaves out
+    // (GitHub issue 358).
+    for name in unseen_levels(rules, b.present()) {
+        r.add(
+            Group::Kit,
+            Level::Warning,
+            Some(art_rel),
+            line_of(text, name),
+            format!(
+                "gives `{name}` a picture, and the theme's view puts everything at a place, so the level's own picture is not drawn. Draw it behind every lane with a `#+ piece {name} NAME ART W H X Y - 0 under` line, or name the screen on a `#+ view_cuts` line to have it drawn with no view"
+            ),
+        );
+    }
     // The far layers no level lets be seen (GitHub issue 338).
     if b.board.is_none() {
         for (name, screens) in far_covered(rules, &level_pictures(&b.art)) {
@@ -2451,6 +2464,27 @@ fn level_pictures(art: &gp_look::present::Art) -> Vec<(&str, bool)> {
             let clear = Rgba::from_png(&p.png).is_ok_and(|i| i.pixels.iter().any(|c| c[3] < 255));
             Some((p.file.as_str(), clear))
         })
+        .collect()
+}
+
+/// The level pictures the rules give a picture of the theme's that a view
+/// that places never draws.
+fn unseen_levels<'a>(rules: &'a ArtRules, p: &gp_present::Present) -> Vec<&'a str> {
+    let depth = &rules.depth;
+    if depth.placing.is_none() {
+        return Vec::new();
+    }
+    let level = |n: &str| {
+        p.levels
+            .iter()
+            .filter_map(|l| p.pictures.get(l.picture? as usize))
+            .any(|x| x.file == n)
+    };
+    rules
+        .pics
+        .iter()
+        .map(|r| r.build.as_str())
+        .filter(|n| level(n) && !depth.cuts.iter().any(|c| c == n))
         .collect()
 }
 
@@ -4516,6 +4550,38 @@ mod tests {
         let own = "pic level-main.png art/level.png 512 240 0 0\n";
         assert!(!covered(&format!("{own}{far}behind"), false));
     }
+
+    /// GitHub issue 358: a level's picture a view leaves out is named.
+    #[test]
+    fn a_level_picture_a_view_leaves_out_is_named() {
+        let p = gp_present::Present {
+            pictures: ["level-main.png", "frame-0-0.png"]
+                .map(|f| gp_present::Picture {
+                    file: f.into(),
+                    size: [8, 8],
+                })
+                .into(),
+            levels: vec![gp_present::LevelLook {
+                picture: Some(0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let named = |more: &str| {
+            let rules = ArtRules::read(&format!(
+                "gp-art 1\npic level-main.png art/l.png 8 8 0 0\npic frame-0-0.png art/f.png 8 8 0 0\n{more}\n"
+            ))
+            .unwrap();
+            assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
+            unseen_levels(&rules, &p).len()
+        };
+        let view = "#+ view perspective 128 80 100 60 0 less";
+        assert_eq!(named(view), 1);
+        assert_eq!(named(""), 0);
+        assert_eq!(named("#+ view flat"), 0);
+        assert_eq!(named(&format!("{view}\n#+ view_cuts level-main.png")), 0);
+    }
+
     use crate::theme_geometry::{GeoBox, Geometry, Tolerance};
 
     /// A made-up picture: `w` by `h`, drawn (opaque) in the box x0, y0 to

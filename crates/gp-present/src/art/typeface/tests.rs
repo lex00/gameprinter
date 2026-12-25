@@ -233,6 +233,54 @@ fn words_on_a_body_take_the_views_place_and_scale() {
     assert_eq!((none.len(), art), (0, None));
 }
 
+/// A text with `own_size` is one size at every place of a view, still over
+/// the body it is of (GitHub issue 358), and so is the panel under it.
+#[test]
+fn words_at_their_own_size_are_one_size_near_and_far() {
+    let look = |own: &str| {
+        art(&format!(
+            "pic 8.png b.png 8 8 0 0\n#+ type text round 16 ffffff center{own}\n\
+             #+ panel plate p.png 24 24 8 8 8 8\n#+ panel_on text plate\n\
+             #+ view perspective 128 80 100 60 0 less\n#+ track 0 0\n\
+             #+ place 8.png 0 y 0\n"
+        ))
+    };
+    let at = |own: &str, y| {
+        let body = Draw {
+            pic: 1,
+            x: 40,
+            y,
+            flip_x: false,
+            flip_y: false,
+        };
+        let f = framed(
+            vec![said(Of::Text(0), "H", On::Body(0, [40, y]), [44, y - 10])],
+            vec![Some(body)],
+        );
+        let a = look(own);
+        let l = letters(&a, &f, 4)[0];
+        // The baseline, the size and the panel's height.
+        let parts: Vec<_> = Painter::new()
+            .frame(&a, &present(), &f, 256)
+            .draws
+            .into_iter()
+            .filter(|d| matches!(d.src, Src::Part { .. }))
+            .collect();
+        let top = parts.iter().map(|d| d.y).min().unwrap();
+        let end = parts.iter().map(|d| d.y + d.h).max().unwrap();
+        (l.2[1] + l.2[3], l.1, end - top)
+    };
+    let (near, far) = (at(" own_size", 60), at(" own_size", 140));
+    assert_eq!((near.1, far.1), (16 * 4 * 4, 16 * 4 * 4));
+    assert!((near.2 - far.2).abs() <= ART_SUB / 4, "{near:?} {far:?}");
+    // On the baseline it has at the view's size.
+    for (y, own) in [(60, near), (140, far)] {
+        let scaled = at("", y);
+        assert_eq!(own.0, scaled.0, "{y}");
+        assert_ne!(own.1, scaled.1, "{y}");
+    }
+}
+
 /// A text's own place under a view, `#+ place text:NAME`, for one whose
 /// body has no picture.
 #[test]

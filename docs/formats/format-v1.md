@@ -82,7 +82,7 @@ GitHub issue 310. The other kinds are one more record here and no change to an a
 - A body with a place is moved so that its foot stands on the view's point for its place. The foot is the middle of the bottom of the game's own picture. Every draw of the body moves with it: its `also` pictures, its sprite's parts, its `under` cycle. A pose's own offset (`at`) stays.
 - Another sprite of a body takes the body's place. A figure's part with no place of its own takes the figure's.
 - A piece on a lane has its `at` from the view's point for its `lane` and `distance`, so `at = [-8, -48]` stands a piece 16 wide and 48 high on its foot. A piece with no lane is at its place on the screen, behind everything.
-- The board's own screen, the level's changed cells, its `stand` pieces, tints, masks and fading ghosts are laid out for the board, and are not drawn. A piece laid by cells is a problem the build names.
+- The board's own screen, a `pic` line's picture of it too (`gp theme look check` warns of one), the level's changed cells, its `stand` pieces, tints, masks and fading ghosts are laid out for the board, and are not drawn. A piece laid by cells is a problem the build names.
 - A body with no place is drawn after, where the game has it. So is one whose lane the view has not got.
 - A screen of a version 1 room (`#+ view_cuts`) is drawn as it was.
 
@@ -623,7 +623,11 @@ along = 64
 across = 128
 ```
 
-`height` is over the ground, as a body's is, and left out it is the ground. Under the camera's height the plane is a floor, over it a ceiling. A camera moved up or down moves the plane's lines and the feet on it together. `along` is how many steps of distance the picture's height covers, and `across` how many steps across its width covers. It repeats past that, both ways, from edge to edge of the window. Its bottom edge is at distance 0 with its top away from the camera, for a ceiling too, and its middle is at 0 across. `size` is the picture's own, 4096 a side at most; `gp theme build` refuses one that is not the file's.
+`height` is over the ground, as a body's is, and left out it is the ground. Under the camera's height the plane is a floor, over it a ceiling. A camera moved up or down moves the plane's lines and the feet on it together. `along` is how many steps of distance the picture's height covers, and `across` how many steps across its width covers. It repeats past that, both ways, from edge to edge of the window.
+
+The picture lies on the ground as a map does, seen from the camera (GitHub issue 358). Its bottom row is at distance 0 and its top row at the far end of `along`, for a ceiling too. Its middle column is at 0 across, with its left side to the left. One drawn the other way up has its near end at the horizon, where it shows as specks.
+
+`size` is the picture's own, 4096 a side at most; `gp theme build` refuses one that is not the file's.
 
 Each line is the plane at the middle of its row, so a foot on the plane is within half a game pixel of the line of its distance. A row holds one line for each time the picture is across it. Where that would be more than 64 times, near the horizon, the picture is drawn twice as wide until it is not. Copies overlap by up to a pixel of the picture and a sixteenth of a game pixel, so a see-through picture can show its seams.
 
@@ -721,7 +725,7 @@ The same actors build on another set with no change to their records (`crates/gp
 
 ### A pose named by its picture in the model
 
-GitHub issue 390. A game made here has no names of its own for its pictures: gp numbers them `frame-N` by the model, the bodies in order, each one's states and their clips in order, a picture drawn twice counted once. A clip or a state added to the model moves every number after it. So a pose may say which picture of its body's entity it is, in place of the number:
+GitHub issue 390. A game made here has no names of its own for its pictures: gp numbers them `frame-N` by the model, the bodies in order, each one's states and their clips in order, a picture drawn twice counted once. The names are `frame-N-S.png`, `S` the palette set of the level's sprites. A body or a state with no sprite is counted too: it is drawn as a plain box, `frame-N.png`, and two boxes of one size and role are one picture (GitHub issue 358). So a script that counts the pictures counts it. A clip or a state added to the model moves every number after it. So a pose may say which picture of its body's entity it is, in place of the number:
 
 ```toml
 [[body.pose]]

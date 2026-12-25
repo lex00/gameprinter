@@ -6,12 +6,13 @@
 //! - `#+ font_licence NAME WORDS...`: what lets the theme carry it: the
 //!   licence, whose it is and where it is from. No painter reads it; `gp
 //!   theme look fonts` refuses a font with none.
-//! - `#+ type WHAT NAME SIZE RRGGBB [left|center|right]`: what is written
+//! - `#+ type WHAT NAME SIZE RRGGBB [left|center|right] [own_size]`: what is written
 //!   in that font, how large (an em, in game pixels, to a sixteenth), in
 //!   what colour and how it is lined up. WHAT is `hud` or `hud:N` (the
 //!   model's HUD fields, or the Nth from 0), `screen` (the text of
 //!   `present.screens`), `text` or `text:NAME` (the model's
-//!   `present.text`). The one that names it wins, then the last.
+//!   `present.text`). The one that names it wins, then the last. With
+//!   `own_size` it is that size at any place of a view (GitHub issue 358).
 //!
 //! What no line covers is drawn as in a theme with no font: a field in the
 //! HUD's letters, and a `present.text` not at all.
@@ -19,8 +20,8 @@
 //! Each letter is a draw of its own ([`Src::Letter`]), at a size and a place
 //! of whole canvas pixels, so a painter puts the letter's picture there one
 //! pixel to one. A line in the level stands where the view puts it and is
-//! set at the size the view gives it there: it is drawn at that size and
-//! never stretched. Words are over everything of the game but the HUD.
+//! set at the size the view gives it there, or its line's own: it is drawn
+//! at that size and never stretched. Words are over everything of the game but the HUD.
 
 use super::depth::Seen;
 use super::panel::{Line, sixteenths};
@@ -86,6 +87,9 @@ pub struct TypeRule {
     pub size: i64,
     pub color: [u8; 3],
     pub align: Option<Align>,
+    /// In the level under a view that places: its own size wherever it
+    /// stands, and not the size the view gives things there.
+    pub own_size: bool,
 }
 
 /// A theme's fonts and what is written in them.
@@ -140,6 +144,10 @@ impl TypeRules {
             }
             ["type", what, font, s, c, rest @ ..] => {
                 let what = What::read(what).ok_or(())?;
+                let (rest, own_size) = match rest {
+                    [rest @ .., "own_size"] => (rest, true),
+                    rest => (rest, false),
+                };
                 let align = match rest {
                     [] => None,
                     [a] => Some(Align::of(a).ok_or(())?),
@@ -153,6 +161,7 @@ impl TypeRules {
                     size: size(s)?,
                     color: color(c)?,
                     align,
+                    own_size,
                 });
             }
             ["font" | "font_licence" | "type", ..] => return Err(()),
@@ -345,7 +354,9 @@ impl Art {
                 let Some(to) = to else {
                     continue;
                 };
-                scale = to.scale;
+                // It stands as far over the body's picture as the picture's
+                // size has it, whatever its own size.
+                scale = if r.own_size { ONE } else { to.scale };
                 at = to.carry([at[0] - from[0], at[1] - from[1]]);
             }
             let by = match t.on {
