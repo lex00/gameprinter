@@ -4,7 +4,7 @@ Everyone who ports a ROM gets the same agent setup, so two people on one ROM get
 
 ## What needs no plugin
 
-Nothing gp does for an agent needs the plugin (the owner, 2026-12-24; GitHub issues 381 and 389). The MCP server gives every session the tools, the prompts (`port`, `porter`) and the skills as resources, its instructions with the ways of working, and what gp can do ahead of the session's first answer and again later ([orient](mcp.md#orient)). A session has the server from its folder's `.mcp.json` (`gp game new` and `template_fork` write one; `gp mcp setup --here` for a folder that has none) or from its account (`gp mcp setup`).
+Nothing gp does for an agent needs the plugin (the owner, 2026-12-24; GitHub issues 381 and 389). The MCP server gives every session the tools, the prompts (`port`, `porter`) and the skills as resources, its instructions with the ways of working, and what gp can do ahead of the session's first answer and again later ([orient](mcp.md#orient)). A session has the server from its folder's `.mcp.json` (`gp game new --empty` and `template_fork` write one; `gp mcp setup --here` for a folder that has none, such as a games checkout) or from its account (`gp mcp setup`).
 
 | | From the server, for everyone | Only with the plugin |
 |---|---|---|

@@ -68,7 +68,7 @@ Porting a game is one of three journeys. The other two make a copy: a theme for 
 | Copy | Where it is | Made by |
 |---|---|---|
 | A theme | `$GP_HOME/work/themes/NAME/`, holding `theme/look.txt` | `gp theme look new`, from the page's MAKE A THEME FOR A GAME or by the agent |
-| A new game | `$GP_HOME/work/mcp/NAME/`, holding `model.toml` | `template_fork`, from the page's MAKE A NEW GAME or by the agent |
+| A new game | `$GP_HOME/work/mcp/NAME/`, holding `model.toml` | `gp game new NAME --empty` or `template_fork`, from the page's MAKE A NEW GAME or by the agent |
 
 What a journey keeps of its own is under `$GP_HOME/work/journeys/KIND/NAME/` (KIND `theme` or `new`), never in the copy: `journey.json` (where it came from, the person's style words, the steps the person marked done), `check.json` (the last `gp theme look check` of the theme), `play.json` (the theme last seen in the game), `verify.json` (the last `gp level verify` of the new game's stage), and `do-WHICH.json` (a page button's last run). The commands write their part whoever runs them, the page or the agent, so the answer is the same either way. Without `--template` or `--copy`, the copy opened last on the page answers when it was opened after the last game.
 

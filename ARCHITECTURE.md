@@ -215,6 +215,8 @@ The emulator crates don't depend on the model, and the model crates (gp-model, g
 
 ## From ROM to scored model
 
+These are a port's steps. A game with no ROM starts with `gp game new NAME --empty` or a copy of a template, and is judged by playing it and by its own baselines ([docs/originals.md](docs/originals.md#start-one)).
+
 1. The person copies a ROM they own into `$GP_ROM_DIR` with `gp roms add`: an NES image to `nes/`, a MAME romset to `arcade/`. `gp roms scan` identifies each file by the hashes in the games' `roms.toml` and `package.toml` `[[rom.entry]]` rows, whatever it is named. A ROM no game names yet is kept as unknown.
 2. `gp game new` starts a game's folder in the games checkout for an unknown ROM: a model skeleton for the genre, the ROM's hashes, pins that hold, no clips.
 3. `gp assets lift` decodes the ROM's assets by the package's asset map into files under `$GP_HOME/work/assets/SOURCE`. `gp assets pack` is the round-trip check. The lifted files never enter a repo.

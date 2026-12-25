@@ -253,7 +253,7 @@ fn the_questions_that_matter_most_find_the_way_of_working() {
         (
             "should workers and quest-log rows build my original game",
             "way:a-game-made-here",
-            "runner and its quest-log rows are not part of it",
+            "runner works its quest-log rows",
             "model_edit",
         ),
         (

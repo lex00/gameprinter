@@ -1,6 +1,6 @@
 ---
 title: Install gp
-description: Start here. Install gp and its plugin for Claude Code and port a game from your own ROM with /gp:port; other agents connect by hand.
+description: Start here. Install gp, connect your agent, then start a game of your own with no ROM or port one from a ROM you own.
 ---
 
 You don't need anything installed to play; a browser is enough, plus your own ROM for a ported game such as Donkey Kong. To make something, you need `gp`, Game Printer's command-line tool.
@@ -9,7 +9,7 @@ A released `gp` is a single file with the pages and files it needs built in. You
 
 ## Start here
 
-Four steps take you from nothing to porting a game from a ROM you own.
+Set up once, then follow the list for your kind of game.
 
 1. Install `gp`. On a Mac or Linux, Homebrew is the short way:
 
@@ -27,21 +27,44 @@ Four steps take you from nothing to porting a game from a ROM you own.
    /plugin install gp@gameprinter
    ```
 
-   That gives the session gp's tools and skills along with the `/gp:port` command. The plugin finds `gp` by itself, so you never type its path. Everyone who ports a ROM gets this same setup, and two people porting one ROM end up with the same model.
+   That gives the session gp's tools and skills along with the `/gp:port` command. The plugin finds `gp` by itself, so you never type its path. Other agents connect [by hand](#connect-your-ai-agent).
 
-3. Start the port with your own ROM:
+3. Make a folder for your games and tell `gp` where it is. The setting lasts when its line is in your shell's startup file too:
+
+   ```sh
+   mkdir -p ~/games
+   export GP_GAMES_DIR=~/games
+   ```
+
+   The folder can be empty. Start your agent from a shell that has the setting.
+
+### Start a game of your own
+
+It needs no ROM.
+
+1. Ask your agent for it: "Make a new game from nothing with gp and call it my_hop." To start from a template, ask it which ones there are. In a terminal, `gp game new my_hop --empty` starts one from nothing.
+2. Run `gp serve` and open `http://127.0.0.1:7710/start/`. Your game is listed there. Its PLAY tab builds it and plays it.
+3. Say what you want changed. The agent changes the game, PLAY builds it again, and you play it. Press KEEP when you like it or DROP to go back.
+
+[Make your own game](../make/) has each step with its commands.
+
+### Port a game from your ROM
+
+1. Start the port with your own ROM:
 
    ```sh
    /gp:port ~/Downloads/my-game.nes
    ```
 
-   The command copies the ROM into your ROM folder (`~/.gameprinter/roms`) and starts the game's folder. Running `/gp:port my-game` again later picks up from the next step. The ROM stays on your machine; the [ROM rules](../rom-rules/) say what may happen with it.
+   The command copies the ROM into your ROM folder (`~/.gameprinter/roms`) and starts the game's folder in `~/games`. Running `/gp:port my-game` again later picks up from the next step. The ROM stays on your machine; the [ROM rules](../rom-rules/) say what may happen with it.
 
-4. Open the page. The agent runs `gp mechanic start` when it needs you to play or watch. That starts `gp serve` and opens its page at `http://127.0.0.1:7710/` in your browser. On that page you record clips of the original and watch the model beside it.
+2. Open the page. The agent runs `gp mechanic start` when it needs you to play or watch. That starts `gp serve` and opens its page at `http://127.0.0.1:7710/` in your browser. On that page you record clips of the original and watch the model beside it.
 
-   When your agent lands a change, gp does it at once and doesn't ask you first, so tell the agent up front what it may change. A paid call or a publish waits for your yes. Have the agent do a dry run (`--dry-run`) of a paid call first, which prints the cost. The page also asks you about what only you can judge by watching, shown with its clip.
+When your agent lands a change, gp does it at once and doesn't ask you first, so tell the agent up front what it may change. A paid call or a publish waits for your yes. Have the agent do a dry run (`--dry-run`) of a paid call first, which prints the cost. The page also asks you about what only you can judge by watching, shown with its clip.
 
-[Bring in a game](../bring/) goes through every step of a port. `/plugin update gp` and `brew upgrade gp` keep the two up to date, and a new session says when their versions differ.
+[Bring in a game](../bring/) goes through every step of a port.
+
+`/plugin update gp` and `brew upgrade gp` keep the two up to date, and a new session says when their versions differ.
 
 Other agents connect to `gp mcp` [by hand](#connect-your-ai-agent), as Claude Desktop does. [AGENTS.md](https://github.com/lex00/gameprinter/blob/main/AGENTS.md) gives them the plugin's rules in words.
 
@@ -160,7 +183,7 @@ This goes through everything `gp` reads or runs and says whether your machine ha
 |---|---|---|
 | Your ROM of the game, in `~/.gameprinter/roms` or `GP_ROM_DIR` | `gp theme look check` names the game's pictures from it and checks your files hold nothing of it; the page plays from it | Yes |
 | curl | Reading the public registry: `gp game fetch`, `gp theme look play` | Yes (macOS and Windows have it) |
-| A games folder (`GP_GAMES_DIR`) | Naming a game by name, such as `--game donkey-kong`; `gp serve` | No: give the game's folder instead |
+| A games folder (`GP_GAMES_DIR`) | Starting a port; naming a game by name, such as `--game donkey-kong`; `gp serve` | No: give the game's folder instead |
 | git, ssh-keygen | Publishing to a registry | Only to publish |
 | Rust (rustup, the release gp names, and the `wasm32-unknown-unknown` target) | Building a game's own code: `gp game build`, and any command that opens a game with code on your machine | No: the page takes a published game's code from the registry |
 | The build sandbox (part of macOS; bubblewrap on Linux; none on Windows yet) | `gp game build` | No |
@@ -194,7 +217,9 @@ If you'd rather add only the MCP server to Claude Code, run this once, from any 
 claude mcp add gp --scope user -- /Users/YOU/.local/bin/gp mcp
 ```
 
-Then `/mcp` in Claude Code lists `gp` and its tools. This way has no `/gp:port` and no hooks.
+Then `/mcp` in Claude Code lists `gp` and its tools. This way has no `/gp:port` slash command and no hooks. The `port` prompt under `gp` starts a port instead.
+
+For one folder only, run `gp mcp setup --here` in it. It writes a `.mcp.json` that gives any session opened there gp's tools. A game made with no ROM already has one.
 
 ### Claude Desktop
 
@@ -220,6 +245,7 @@ The `env` line is only needed when your ROMs aren't in `~/.gameprinter/roms`. On
 
 ### What to ask your agent next
 
+- [Make your own game](../make/) has a prompt for making one with no ROM.
 - Porting a game from your own ROM starts with `/gp:port` in Claude Code, or with [Bring in a game](../bring/) in another agent.
 - To make a theme: [Themes and levels](../themes/) has a prompt to hand your agent.
 - To put your game or theme online: [Host your game or theme](../host-your-own/) has one too. For the upload your agent uses wrangler, which is Cloudflare's own tool. It asks you to log in once.
@@ -264,7 +290,7 @@ Day-to-day work happens on a Mac, where it's built and tested. It also compiles 
 |---|---|---|
 | `GP_HOME` | `~/.gameprinter` | Built tools and working files, and the files a released `gp` unpacks the first time it needs them |
 | `GP_ROM_DIR` | `~/.gameprinter/roms` | Your own ROMs, read by hash whatever they're called |
-| `GP_GAMES_DIR` | none | A folder of game folders, so a game can be named by its name |
+| `GP_GAMES_DIR` | none | Your games folder. A port starts in it, `gp serve` reads it, and a game in it can be named by its name |
 | `GP_NO_HINTS` | unset | Set to 1 to stop the workflow hint a command prints first on stderr |
 
 Read the [ROM rules](../rom-rules/) before you use a ROM with the tool.

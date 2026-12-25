@@ -5,13 +5,13 @@ description: Port a game's mechanics from a ROM you own, step by step, for an NE
 
 Porting a game starts with a ROM you own. You play it and record clips, and your agent reads the game's code and writes down how it plays: what moves, how fast, what happens on contact. That written version is the game's model, `model.toml`, and the clips prove it matches the original. Your part is mostly playing and saying what looks wrong.
 
-The finished folder holds the model and nothing from the ROM. That makes it a template anyone can copy to start a game of their own. The ported game plays in a browser, reading its art and levels from each player's own ROM inside the page, and it never becomes a new ROM. Donkey Kong plays that way today. No arcade game plays in a browser yet.
+The finished folder holds the model and nothing from the ROM. That makes it a template anyone can copy to start a game of their own. The ported game plays in a browser, reading its art and levels from each player's own ROM inside the page, and it never becomes a new ROM. Donkey Kong plays that way today.
 
-So a port is not a remake of someone else's game. gp reads your ROM on your machine the way an emulator does, the model is the game's rules written as text and checked against clips of your ROM, no ROM bytes or art from it go in any repo or release, and the port plays only for someone who has the ROM. Ask your agent to port your ROM and it starts here.
+So a port is not a remake of someone else's game. gp reads your ROM on your machine the way an emulator does, the model is the game's rules written as text and checked against clips of your ROM, no ROM bytes or art from it go in any repo or release, and the port plays only for someone who has the ROM. Ask your agent to port your ROM and it starts here. For a game of your own with no ROM, start at [Make your own game](../make/).
 
 ## Start with /gp:port
 
-In Claude Code, install `gp` and the gp plugin as [Start here](../install/#start-here) says, then type `/gp:port` with the path to your ROM:
+In Claude Code, install `gp` and the gp plugin as [Start here](../install/#start-here) says, with a games folder named by `GP_GAMES_DIR`. Then type `/gp:port` with the path to your ROM:
 
 ```sh
 /gp:port ~/Downloads/my-game.nes
@@ -23,7 +23,7 @@ The plugin's porter runs the steps below for you one at a time, and `/gp:port my
 
 This is the checklist from game-printer, the older tool (its `docs/new-game.md`), with the command that does each step today. Donkey Kong's first stage taught us the order (`docs/research/dk-25m-retrospective.md` in the gameprinter repo). Set up the corpus and the scoreboard before the first clip, and every clip gets scored the same way from the start. Put the player's place in the state mapping before the first clip joins the corpus too: a clip scored over no fields agrees on every frame and tells you nothing.
 
-In the table, GAME is the game's folder in your games checkout (`games/my-game`) and RUN is a scoring run's name. The page is the one `gp serve` hosts and `gp mechanic start` opens. Its tabs are CLIPS, REFINE, PLAY and THEMES. The sections after the table go into each part.
+Your games checkout is the folder `GP_GAMES_DIR` names. Run the commands in the table from there: GAME is the game's folder in it (`my-game`), and three of them, in step 4, take only a path. RUN is a scoring run's name. The page is the one `gp serve` hosts and `gp mechanic start` opens. Its tabs are CLIPS, REFINE, PLAY and THEMES. The sections after the table go into each part.
 
 | # | Step | NES | Arcade (a MAME romset) | On the page | Done when |
 |---|---|---|---|---|---|
@@ -70,15 +70,25 @@ Another dump of a game that already has a folder may keep the same assets at oth
 
 ## 2. Start the game's folder
 
+Make a games folder if you have none. Work from it:
+
 ```sh
-gp game new my-game --rom ~/.gameprinter/roms/nes/my-game.nes --genre platformer --title "My Game"
+mkdir -p ~/games
+export GP_GAMES_DIR=~/games
+cd ~/games
+```
+
+Then run the line `gp roms scan` printed, with your genre. For a ROM file named `my-game.nes` it is like this:
+
+```sh
+gp game new my-game --rom nes/my-game.nes --genre platformer
 ```
 
 This makes `my-game/` in your games checkout with `package.toml`, `roms.toml` (the ROM's hashes) and an asset map of what the ROM's header says. It also writes a model skeleton for the genre: a pad, a player and an empty level, each marked as a placeholder. The genres are `platformer`, `topdown`, `gridhop` (hopping on a grid of cells, as in Q*bert), `events` (track and field) and `other`. There's a corpus with no clips yet, and pins that already hold against your ROM. No byte of the ROM is written. It never writes over anything, and it refuses a ROM another game already names.
 
 The ROM's source in `roms.toml` is named after the game. When the game will have more than one ROM, `--source ID` gives it another name (`qbert-u`). The six ROMs game-printer registered have entries in `roms/known.toml` in the gameprinter repo, and if yours is one of them, `roms.toml` gets its entry with the board facts and evidence.
 
-Check what it made:
+Check what it made, from the games folder:
 
 ```sh
 gp model check my-game
@@ -92,10 +102,9 @@ The first real job is finding where the game keeps the player in RAM and adding 
 
 ## 3. Play, record and talk to the agent
 
-`gp game new` also starts the game's quest log, a list of the mechanics to record for its genre (the title screen, walking, jumping, enemies and so on), each with a line saying what to show. In your gameprinter checkout, build the browser player once, then open the page on one of them:
+`gp game new` also starts the game's quest log, a list of the mechanics to record for its genre (the title screen, walking, jumping, enemies and so on), each with a line saying what to show. Open the page on one of them. A `gp` you installed has the browser player in it, and so does one `just publish` built; `scripts/web/build-play.sh` in a gameprinter checkout builds it for any other:
 
 ```sh
-scripts/web/build-play.sh
 gp mechanic start my-game walk
 ```
 
@@ -194,7 +203,7 @@ scripts/web/build-play.sh --arcade
 gp mechanic start tapper walk
 ```
 
-As in MAME, 5 drops a coin and 1 starts. The arrows move, and X or Space taps. On a controller, Select is the coin, Start starts and A taps. Recording, notes, hand-offs, talk and FREE PLAY work as for an NES game. Clips are kept in the MAME oracle's input log format (`gp-arcade-input 0`), and MAME can replay any clip as it is. ON THE MODEL has nothing to show on an arcade game yet: Tapper has a model, but no model draws an arcade board's pictures yet. The board's sound plays in stereo the way MAME makes it, the first AY-8910 on the left and the second on the right. U turns it off and on.
+As in MAME, 5 drops a coin and 1 starts. The arrows move, and X or Space taps. On a controller, Select is the coin, Start starts and A taps. Recording, notes, hand-offs, talk and FREE PLAY work as for an NES game. Clips are kept in the MAME oracle's input log format (`gp-arcade-input 0`), and MAME can replay any clip as it is. ON THE MODEL draws the board's pictures once the model says what to draw ([board art](https://github.com/lex00/gameprinter/blob/main/docs/formats/board-art.md)). The board's sound plays in stereo the way MAME makes it, the first AY-8910 on the left and the second on the right. U turns it off and on.
 
 To keep a clip in the game's corpus, save it as presses:
 

@@ -4,7 +4,7 @@
 //! read the guide was not enough. So the server gives it: the jobs gp does,
 //! each with its tool; the way of working for the kind of game at hand (a
 //! port, a game made here, a remake of an earlier build), with the one
-//! guide to follow and whether the runner is part of it; the game played on
+//! guide to follow and what the runner can work; the game played on
 //! a short input, with its state read back; and what is known to be broken,
 //! with what to use instead.
 //!
@@ -74,7 +74,7 @@ pub const JOBS: &[Job] = &[
         says: "from nothing or a template, with no ROM; rules its components can't say are its own hook code",
         tools: &["template_fork", "registry_search", "surface_describe"],
         commands: &["game new", "game hooks", "template build"],
-        read: "docs/originals.md#a-game-with-its-own-code",
+        read: "docs/originals.md#start-one",
     },
     Job {
         name: "Change it while the person plays",
@@ -155,7 +155,7 @@ impl Kind {
 #[macro_export]
 macro_rules! way_made_here {
     () => {
-        "A game made here (no ROM) is judged by playing it: the person plays on its page's PLAY tab and says what feels wrong, you change the game's own files (model_edit for a number or a rule, its ext/src/lib.rs by hand), the page builds each change in seconds, and nothing is committed until they say keep (gp game keep). The runner and its quest-log rows are not part of it: they are for a port's measured work. Guide: docs/originals.md, \"Tuning it by playing\"."
+        "A game made here (no ROM) is judged by playing it: the person plays on its page's PLAY tab and says what feels wrong, you change the game's own files (model_edit for a number or a rule, its ext/src/lib.rs by hand), the page builds each change in seconds, and nothing is committed until they say keep (gp game keep). The runner works its quest-log rows as it does any game's, once it is in the games checkout, each row held by the game's own checks (gp validate, gp interp baselines); how it feels is for the person to say. Guide: docs/originals.md, \"Tuning it by playing\"."
     };
 }
 
@@ -177,7 +177,7 @@ pub const WAY_REMAKE: &str = way_remake!();
 pub const WAY_PORT: &str = "A port of a ROM the person owns: the port prompt (/gp:port) starts or goes on with it, next gives each step, the model is checked against clips of the ROM (gp corpus score), and the runner can work its quest-log rows, each with a measure. Guide: the port prompt, and the skill element-extraction for one element.";
 
 /// The way of working when no game is at hand.
-pub const WAY_NONE: &str = "No game is at hand. Name one (orient with copy, or dir) to see it played. A new game with no ROM starts with gp game new NAME --empty; a port starts with the port prompt.";
+pub const WAY_NONE: &str = "No game is at hand. Name one (orient with copy, or dir) to see it played. A new game with no ROM starts from nothing (gp game new NAME --empty) or from a template (registry_search, then template_fork), and its steps are docs/originals.md, \"Start one\"; a port starts with the port prompt.";
 
 /// The way of working for a kind of game.
 pub fn way(kind: Kind) -> String {
@@ -218,7 +218,7 @@ pub fn short() -> String {
         })
         .collect();
     format!(
-        "gp, in short (orient gives all of it, with the game played): {}. A game made here: the person plays, you change its files, PLAY rebuilds, keep on their word; no runner. A remake: play the earlier build first, repair before rewrite, compare on the same input. A port: the port prompt, next, clips of the ROM. Before you say gp can't, call search.",
+        "gp, in short (orient gives all of it, with the game played): {}. A game made here: the person plays, you change its files, PLAY rebuilds, keep on their word. A remake: play the earlier build first, repair before rewrite, compare on the same input. A port: the port prompt, next, clips of the ROM. Before you say gp can't, call search.",
         jobs.join("; ")
     )
 }
@@ -252,7 +252,7 @@ pub const WAYS: &[Way] = &[
         title: "How to work on a game made here, an original: is the runner used, the loop, quest-log rows, workers and cards",
         text: concat!(
             way_made_here!(),
-            " So for an original don't start the runner, don't write quest-log rows or cards for workers, and if the person asks for the runner because they believe it follows gp's workflow, tell them at once that gp's guide for such a game is to tune it by playing. Also asked as: which workflow, the gp way, the loop, automation, a queue of cards, workers on my own game, an original game."
+            " So tune an original with the person while they play, and give the runner the rows whose result a check can show. Asked for the runner because it follows gp's workflow, say that it takes an original's rows too, and that the feel of the game is tuned by playing. Also asked as: which workflow, the gp way, the loop, automation, a queue of cards, workers on my own game, an original game."
         ),
         when: "Working on a game made here, with no ROM, or asked whether the runner follows gp's workflow.",
         uses: &["command:game keep", "tool:model_edit", "tool:build_publish"],
@@ -411,7 +411,7 @@ fn guides_of(kind: Kind) -> &'static [&'static str] {
 }
 
 /// The tool `orient`'s description.
-pub const DESCRIPTION: &str = "What gp can do and how to work on the game at hand, in one reply, with the game played: call it first, before you plan or write anything. With guide, it gives that guide's text instead (docs/originals.md, or one section: docs/originals.md#tuning-it-by-playing), which needs no checkout. It gives the jobs gp does (play a game on scripted input, record, compare, refine, make a game, change it while the person plays, pictures, sound, share, port), each with its tools and commands; the way of working for this kind of game (a port, a game made here with no ROM, or a remake of an earlier build), with the one guide to follow and whether the runner is part of it; the game played on a short input, with its counters and state read back and a picture where gp can draw one (for a remake, the earlier build too: earlier names it); and what is known to be broken for this kind of game, with what to use instead. The game is copy (a copy's name) or dir (a folder with a model.toml); left out, the game in the folder the session started in.";
+pub const DESCRIPTION: &str = "What gp can do and how to work on the game at hand, in one reply, with the game played: call it first, before you plan or write anything. With guide, it gives that guide's text instead (docs/originals.md, or one section: docs/originals.md#tuning-it-by-playing), which needs no checkout. It gives the jobs gp does (play a game on scripted input, record, compare, refine, make a game, change it while the person plays, pictures, sound, share, port), each with its tools and commands; the way of working for this kind of game (a port, a game made here with no ROM, or a remake of an earlier build), with the one guide to follow and what the runner can work; the game played on a short input, with its counters and state read back and a picture where gp can draw one (for a remake, the earlier build too: earlier names it); and what is known to be broken for this kind of game, with what to use instead. The game is copy (a copy's name) or dir (a folder with a model.toml); left out, the game in the folder the session started in.";
 
 /// A game's folder, from the arguments or the folder the session is in.
 pub fn game_at(
@@ -869,9 +869,8 @@ pub fn orient_with(
         "kind": kind.name(),
         "way": way(kind),
         "runner": match kind {
-            Kind::Port => "can work its quest-log rows",
-            Kind::None => "for a port's rows only",
-            _ => "not part of it",
+            Kind::None => "works a game's quest-log rows",
+            _ => "can work its quest-log rows",
         },
         "jobs": JOBS.iter().map(|j| json!({
             "job": j.name, "says": j.says, "tools": j.tools, "commands": j.commands, "read": j.read,
@@ -1167,12 +1166,12 @@ mod tests {
     }
 
     /// The ways say what the guide says: a game made here is tuned by
-    /// playing with no runner, and a remake plays the earlier build first.
+    /// playing, the runner takes its rows, and a remake plays the earlier build first.
     #[test]
     fn the_ways_name_the_guide_and_the_runner() {
         assert!(WAY_MADE_HERE.contains("Tuning it by playing"));
         assert!(WAY_MADE_HERE.contains("runner"));
-        assert!(way(Kind::MadeHere).contains("not part of it"));
+        assert!(way(Kind::MadeHere).contains("works its quest-log rows"));
         assert!(WAY_REMAKE.contains("before you plan or write anything"));
         assert!(way(Kind::Remake).contains("gp game compare"));
         assert!(short().split_whitespace().count() < 140, "{}", short());

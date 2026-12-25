@@ -50,10 +50,10 @@ The docs site's pages, in `site/src/content/docs/`, are for people using the too
 
 | Page | For |
 |---|---|
-| [install.md](site/src/content/docs/install.md) | Start here: installing `gp` and the gp plugin, `/gp:port`, connecting another agent, building `gp` |
+| [install.md](site/src/content/docs/install.md) | Start here: installing `gp`, connecting an agent, and the first steps of a game with no ROM or with one |
 | [bring.md](site/src/content/docs/bring.md) | Bringing in a game from a ROM you own |
 | [improve.md](site/src/content/docs/improve.md) | Changing a published game and sending the change |
-| [make.md](site/src/content/docs/make.md) | Making your own game, from Moss Hop or from nothing |
+| [make.md](site/src/content/docs/make.md) | Making your own game with no ROM, from nothing or from a template |
 | [themes.md](site/src/content/docs/themes.md) | Themes and levels |
 | [registry.md](site/src/content/docs/registry.md) | Running a registry of your own |
 | [host-your-own.md](site/src/content/docs/host-your-own.md) | Hosting your own registry on GitHub and your own copy of the page ([docs/host-your-own.md](docs/host-your-own.md) has the details) |

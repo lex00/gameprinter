@@ -4,7 +4,7 @@
 // shared sheet's tube colours.
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const ways = [
-	{ colour: 'cyan', title: 'Make your own game', href: `${base}/make/`, text: 'Copy a small starter game and change how it plays. Early: it runs on your own computer for now.' },
+	{ colour: 'cyan', title: 'Make your own game', href: `${base}/make/`, text: 'Start from nothing or from a template, with no ROM. Change how it plays and play each change in your browser.' },
 	{ colour: 'pink', title: 'Play', href: 'https://lex00.github.io/games/', text: 'Play the published games in your browser.' },
 	{ colour: 'yellow', title: 'Themes and levels', href: `${base}/themes/`, text: 'Draw new pictures and sounds for a game, or lay out a new stage. Early: players can\'t pick a new stage yet.' },
 	{ colour: 'green', title: 'Host your game or theme', href: `${base}/host-your-own/`, text: 'Put it online on your own free Cloudflare account and share the link. Your AI agent can walk you through it.' },
@@ -21,7 +21,7 @@ const more = [
 ---
 <div class="gp-landing not-content">
 	<p class="gp-intro">Game Printer lets you create original games that run in your browser with nothing to install. It has powerful tools to help you port mechanics from your old ROMs and breathe new life into old games.</p>
-	<p class="gp-intro">New here? <a href={`${base}/install/#start-here`}>Start here</a>: install <code>gp</code>, add the gp plugin to Claude Code, and port a game from your own ROM with <code>/gp:port</code>.</p>
+	<p class="gp-intro">New here? <a href={`${base}/install/#start-here`}>Start here</a>: install <code>gp</code> and connect your agent. Then make a game of your own with no ROM, or port one from a ROM you own.</p>
 	<ul class="gp-ways">
 		{ways.map((w) => (
 			<li>

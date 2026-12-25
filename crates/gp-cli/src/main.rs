@@ -546,7 +546,7 @@ enum Cmd {
     /// played: the jobs gp does, each with its tools and commands; the way
     /// of working for this kind of game (a port, a game made here with no
     /// ROM, a remake of an earlier build), with the guide to follow and
-    /// whether the runner is part of it; the game played on a short input,
+    /// what the runner can work; the game played on a short input,
     /// with its counters and state read back; and what is known to be
     /// broken, with what to use instead. Run it first, before planning.
     ///

@@ -1,10 +1,15 @@
 # Agents in Game Printer
 
-Work through gp's MCP server, not by reading the code or the CLI. The owner's own sessions too. No plugin is needed for it. A folder's own `.mcp.json` starts it for any session opened there, whatever account is signed in: this checkout has one, `gp game new` writes one into a new game, and `gp mcp setup --here` writes one into a game's own repo or a games checkout. `gp mcp setup` connects a whole account instead, the one `CLAUDE_CONFIG_DIR` names. `gp loop health` says PROBLEM while this session's agent, or an account on the machine, has no gp. The server shows what gp can do ahead of a session's first answer (`orient`). The Claude Code plugin (`/plugin marketplace add lex00/gameprinter`, then `/plugin install gp@gameprinter`) only adds `/gp:port` as a slash command, the porter subagent and the hooks (docs/plugin.md). Its instructions are the rules; docs/mcp.md lists its tools.
+Work through gp's MCP server, not by reading the code or the CLI. The owner's own sessions too. No plugin is needed for it. A folder's own `.mcp.json` starts it for any session opened there, whatever account is signed in: this checkout has one, `gp game new --empty` and `template_fork` write one into a new game, and `gp mcp setup --here` writes one into a game's own repo or a games checkout. `gp mcp setup` connects a whole account instead, the one `CLAUDE_CONFIG_DIR` names. `gp loop health` says PROBLEM while this session's agent, or an account on the machine, has no gp. The server shows what gp can do ahead of a session's first answer (`orient`). The Claude Code plugin (`/plugin marketplace add lex00/gameprinter`, then `/plugin install gp@gameprinter`) only adds `/gp:port` as a slash command, the porter subagent and the hooks (docs/plugin.md). Its instructions are the rules; docs/mcp.md lists its tools.
 
 ## What a port is
 
 gp reads a ROM the person owns, on their own machine, the way an emulator does. The port is the game's rules and numbers as text (`model.toml`), checked against clips of that ROM. No ROM bytes, art lifted from the ROM or built game go in any repo, commit or release, and the port plays only for someone who has the ROM. Porting the person's own ROM is what gp is for, not recreating someone else's game.
+
+## Starting a game
+
+- An original, the person's own: from nothing with `gp game new NAME --empty`, or from a template with `template_fork`. The steps are docs/originals.md, "Start one". It needs no clip and no scoreboard: it is judged by playing it, and `gp validate` holds it to its own baselines.
+- From a ROM the person owns: the `port` prompt (`/gp:port`).
 
 ## Start of every session
 

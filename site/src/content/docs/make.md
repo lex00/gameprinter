@@ -1,41 +1,75 @@
 ---
 title: Make your own game
-description: Copy Moss Hop, a small starter game, and change how it plays. Early, and on your own computer for now.
+description: Start a game with no ROM, from nothing or from a template, then change it and play each change in your browser.
 prompt: |
-  Read this page. Then help me make a copy of templates/mosshop and change it the way I describe next, keeping gp model check passing. Tell me what gp interp compare says changed.
+  Read this page. Then help me make a game of my own with gp and no ROM. Call orient first. Start it from nothing, or show me the templates and let me pick one. Give me the link that plays it. Change it as I describe while I play, and keep a change only when I say so.
 ---
 
-A game you make yourself is all yours, and it needs nobody's ROM. You copy a starter game (a template) and change its rules and numbers, which live in one text file, `model.toml`, the game's model. The result plays in a browser. It is never a new ROM.
+A game you make yourself is all yours, and it needs nobody's ROM. You start from nothing or from a template, then change its rules and numbers in one text file, `model.toml`, the game's model. The result plays in a browser. It is never a new ROM.
 
-**This path is early.** You can change the rules and measure what that does. Your agent can build your copy into a page that plays in a browser on your own computer (the MCP tool `build_publish`). With `share`, it builds a page others can open, checks it and gives you its link, and putting it online on your own Cloudflare account is one more step it asks you about first ([Host your game or theme](../host-your-own/#only-one-game)).
+You need `gp`, an agent connected to it and a games folder ([Start here](../install/#start-here)). The easy way is to ask your agent and play what it makes. The steps below are what it does, with the command for each.
 
-Start with Moss Hop, a small platformer we wrote for testing the tool. Its source and its model are in the `gameprinter` repo, and you're free to copy it. If you'd rather start from a blank page, `gp game new NAME --empty` writes the smallest game that plays: one stage of floor, a player who walks and jumps, plain shapes for pictures and no sound, as a copy in `$GP_HOME/work/mcp/NAME`.
+## Start from nothing
 
-## See it work
+1. Make the game. It has one stage of floor and a player who walks and jumps. Its pictures are plain shapes and it has no sound:
 
-From your `gameprinter` checkout, after [installing `gp`](../install/):
+   ```sh
+   gp game new my_hop --empty
+   ```
 
-```sh
-just mosshop
-gp assets lift target/mosshop/mosshop.nes --map assets/mosshop.toml -o /tmp/moss-assets --force
-gp model check templates/mosshop --assets /tmp/moss-assets
-gp interp compare templates/mosshop --rom target/mosshop/mosshop.nes \
-  --baseline baselines/mosshop/coins-and-pit.toml --assets /tmp/moss-assets
-```
+   It is a folder of its own, `~/.gameprinter/work/mcp/my_hop`. Any agent session opened there has gp's tools.
 
-`just mosshop` assembles Moss Hop's NES source into a ROM file that stays on your machine. We wrote Moss Hop as a real NES program to give the tools an original to check its model against. Your own game doesn't need one; you only change the model. `gp interp compare` plays one recorded run on the original and on the model and tells you how closely they agree. The other recorded runs are in `baselines/mosshop/`.
+2. Ask what has changed, before the first edit. The answer is nothing. gp notes the game as it is now, and KEEP and DROP count from there:
 
-`gp baseline check baselines/mosshop` replays each recorded run on the original and checks its frame hashes and RAM values. It finds each run's ROM in `$GP_ROM_DIR` by its hash (or takes `--rom`) and skips a run whose ROM isn't there. With `--video` it draws the picture too, and fails if any hash changes.
+   ```sh
+   gp game changed ~/.gameprinter/work/mcp/my_hop
+   ```
 
-Without `--map`, `gp assets lift` finds the asset map by the ROM's hash (in `assets/` here, or in a game's `assets/` in the games checkout). Without `-o`, it writes to `~/.gameprinter/work/assets/SOURCE`. `gp assets pack DIR --check ROM` encodes the lifted files again and lists every byte that differs from the ROM, by asset and offset, and writes nothing. After an edit, that list is exactly what you changed. To try an edited table or tile, pass the edited folder as `--assets` to `gp model check` or `gp interp compare`. It runs on the model only, because Game Printer never writes a ROM to try it on the original.
+3. Record a run that finishes the stage, then check the game:
 
-`gp assets stub templates/mosshop --lifted /tmp/moss-assets -o /tmp/moss-stubs` copies the lifted files and swaps every presentation slot (tiles, palettes) for a placeholder of the same shape, licensed CC0-1.0. The slots the simulation reads stay as they are, and the game plays the same with its art missing (`docs/stubs.md`).
+   ```sh
+   gp interp reach ~/.gameprinter/work/mcp/my_hop --record
+   gp validate my_hop
+   ```
 
-To draw sprites, `gp assets open COPY ENTITY` writes an entity's sprite set for a pixel editor, starts Pixelorama if you have it, and brings each save back through the edit checks (`docs/sprite-editing.md`). The layout it writes follows the image config (`docs/formats/image-config.md`; `gp sprites schema` prints its schema). It works on NES games only for now.
+   The run is a baseline. From now on `gp validate` tells you when a change moves how the game plays.
 
-## Change it
+4. Play it. Start the page and open `http://127.0.0.1:7710/start/?copy=new/my_hop&tab=play`:
 
-Ask your agent for a copy of Moss Hop (its `template_fork` tool makes one), or copy `templates/mosshop` somewhere of your own. Then edit the copy's `model.toml`. These numbers are a good place to start:
+   ```sh
+   gp serve
+   ```
+
+5. Change something. Ask your agent, or edit `model.toml` yourself: `walk_speed = 2` makes the player walk twice as fast. PLAY builds the change and offers it to you.
+
+6. Keep it or drop it. KEEP and DROP are on the PLAY tab. In a terminal, a change to how the game plays needs its baselines recorded again first:
+
+   ```sh
+   gp interp baselines ~/.gameprinter/work/mcp/my_hop --write
+   gp validate my_hop
+   gp game keep ~/.gameprinter/work/mcp/my_hop -m "Walk faster"
+   ```
+
+   `gp game drop` with the same folder puts the game back as you last kept it.
+
+From here, `gp level edit` changes the stage and [a theme](../themes/) gives the game its look. [Its own code](https://github.com/lex00/gameprinter/blob/main/docs/originals.md#a-game-with-its-own-code) holds rules the model has no words for. `gp orient` with the game's folder plays it for your agent and says what to read.
+
+## Start from a template
+
+A template is a finished small game you copy. Ask your agent for a copy of one by name (its `template_fork` tool makes it), or press MAKE A NEW GAME on the page's first screen, `http://127.0.0.1:7710/start/`. Then go on from step 2 above.
+
+| Template | What it is | What it needs |
+|---|---|---|
+| Badge In (`badge-in`) | Badge in at the end of each office floor before the standup | Nothing |
+| Signal Failure (`signal-failure`) | Make the train before the doors close | Nothing |
+| Swing State (`swing-state`) | Run a campaign trail to election night | Nothing |
+| Moss Hop (`mosshop`) | Run and jump to a burrow, past the slugs | Its ROM, which you build from our source ([below](#moss-hop-beside-its-original)) |
+
+The first three come with baselines, so skip step 3 for those. Each copy's `AGENTS.md` has recipes for changing it.
+
+## Numbers to start with
+
+These are Moss Hop's. A game from nothing has the player's too, with its own values:
 
 | Path | Now | What it does |
 |---|---|---|
@@ -46,7 +80,35 @@ Ask your agent for a copy of Moss Hop (its `template_fork` tool makes one), or c
 
 Write fractions in quotes, such as `gravity = "0.375"`. Game logic is fixed-point, so a fraction has to be an exact multiple of 1/65536, and a value like 0.4 is refused.
 
-Run `gp model check` on your copy after each edit, and `gp interp compare` to see what changed. If you changed the jump, the recorded runs that jump stop matching the original. That mismatch is what you want to see.
+`gp model check` with the game's folder says whether the model is well formed. `gp validate` runs that too, plays every stage and replays the baselines.
+
+## Moss Hop beside its original
+
+We wrote Moss Hop as a real NES program to give the tools an original to check a model against. Your own game doesn't need one. To copy Moss Hop, build its ROM in a `gameprinter` checkout (this needs [cc65](../install/#build-it-from-source)) and add it to your ROM folder:
+
+```sh
+just mosshop
+gp roms add target/mosshop/mosshop.nes
+```
+
+The ROM stays on your machine. A copy then reads its pictures and level from it. To compare the model with the original:
+
+```sh
+gp assets lift target/mosshop/mosshop.nes --map assets/mosshop.toml -o /tmp/moss-assets --force
+gp model check templates/mosshop --assets /tmp/moss-assets
+gp interp compare templates/mosshop --rom target/mosshop/mosshop.nes \
+  --baseline baselines/mosshop/coins-and-pit.toml --assets /tmp/moss-assets
+```
+
+`gp interp compare` plays one recorded run on the original and on the model and tells you how closely they agree. The other recorded runs are in `baselines/mosshop/`.
+
+`gp baseline check baselines/mosshop` replays each recorded run on the original and checks its frame hashes and RAM values. It finds each run's ROM in `$GP_ROM_DIR` by its hash (or takes `--rom`) and skips a run whose ROM isn't there. With `--video` it draws the picture too, and fails if any hash changes.
+
+Without `--map`, `gp assets lift` finds the asset map by the ROM's hash (in `assets/` here, or in a game's `assets/` in the games checkout). Without `-o`, it writes to `~/.gameprinter/work/assets/SOURCE`. `gp assets pack DIR --check ROM` encodes the lifted files again and lists every byte that differs from the ROM, by asset and offset, and writes nothing. After an edit, that list is exactly what you changed. To try an edited table or tile, pass the edited folder as `--assets` to `gp model check` or `gp interp compare`. It runs on the model only, because Game Printer never writes a ROM to try it on the original.
+
+`gp assets stub templates/mosshop --lifted /tmp/moss-assets -o /tmp/moss-stubs` copies the lifted files and swaps every presentation slot (tiles, palettes) for a placeholder of the same shape, licensed CC0-1.0. The slots the simulation reads stay as they are, and the game plays the same with its art missing (`docs/stubs.md`).
+
+To draw sprites, `gp assets open COPY ENTITY` writes an entity's sprite set for a pixel editor, starts Pixelorama if you have it, and brings each save back through the edit checks (`docs/sprite-editing.md`). The layout it writes follows the image config (`docs/formats/image-config.md`; `gp sprites schema` prints its schema). It works on NES games only for now.
 
 ## Run and compare in more ways
 
@@ -89,6 +151,6 @@ Your game can't use another game's art, music, levels, characters or name. Copyi
 
 The last step of making a game, Play and share, makes a share link. It puts the game in a registry of your own on your computer, with a page that plays it by name and asks for no ROM. To let people on other computers open it, ask your agent to share it with `build_publish` and `share`: the page and your registry go in one folder, checked, and `gp page deploy` puts that folder on your own Cloudflare account once you say yes. The public page lists a game only when its keepers add it.
 
-## Not built yet
+## Find a mechanic to build from
 
-A catalogue of game mechanics to build from.
+Ask your agent for one. Its `registry_search` tool finds which templates have a mechanic, such as a stomp or a clock.

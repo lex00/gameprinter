@@ -6,7 +6,19 @@ A game made here is a template written directly as a model, with no old game beh
 
 ## Start one
 
-A game with no ROM starts from nothing with `gp game new NAME --empty` (through `gp_run`), or from a template with `template_fork`. `--empty` writes the smallest game that builds and plays: one stage of floor, a player that walks and jumps, a goal and its own plain pictures. Then `next` with `copy` set to its name gives each next step, `model_edit` changes its rules and numbers, and `run_preview` plays them ([a new game from nothing](mcp.md#a-new-game-from-nothing)).
+A game with no ROM starts from nothing with `gp game new NAME --empty` (through `gp_run`), or from a template with `template_fork`. Either way it is a folder of its own, `$GP_HOME/work/mcp/NAME` (DIR below). It needs no games checkout, clip or scoreboard.
+
+### The steps
+
+1. Make it. `--empty` writes the smallest game that builds and plays: one stage of floor, a player that walks and jumps, a goal and its own plain pictures ([a new game from nothing](mcp.md#a-new-game-from-nothing)). For a template, `registry_search` lists them and `template_fork` copies one.
+2. Run `gp game changed DIR` before the first edit. It says nothing differs, and it is what KEEP and DROP count from: gp's record of the game starts the first time it is asked, so an edit made earlier is taken as part of the game.
+3. Record a run that finishes each stage with `gp interp reach DIR --record`, unless the copy came with `baselines/`. Then `gp validate NAME` passes, and says from then on when a change moves how the game plays ([model baselines](#model-baselines)).
+4. Give the person the link that plays it, `/start/?copy=new/NAME&tab=play` on gp serve. `gp orient DIR` builds the game and gives the link when gp serve runs. `gp serve` needs a games folder, which may be empty: `gp serve --games FOLDER`, or `$GP_GAMES_DIR`.
+5. Change it while they play ([tuning it by playing](#tuning-it-by-playing)): `model_edit` for a number or a rule, `run_preview` to play it on scripted input, `gp level edit` for a stage, `gp game hooks` for [code of its own](#a-game-with-its-own-code), and [a theme](#its-pictures) for its look.
+6. When they say keep: `gp interp baselines DIR --write` if play was meant to change, `gp validate NAME`, then `gp game keep DIR`.
+7. Share it with `build_publish` and `share`, or `gp game share` ([host your own](host-your-own.md)).
+
+`next` with `copy` set to its name says which step it is at.
 
 ## Run it
 
@@ -27,7 +39,7 @@ just originals         # build, check and replay all three (in just check)
 | `interp reach` | `ok`, `model`, `levels`, each with `level`, `reachable`, `stands`, `goal_path`, `moves`, `envelope` (`rise`, `airtime`, `walk_distance`, `run_distance`) and, with `--record`, `recorded` (the file, or null) |
 | `interp baselines` | `ok`, `model`, `baselines`, each with `baseline`, `level`, `ok`, `problems` |
 
-`gp template check`, `extract` and `pack` take an original as they take Moss Hop ([templates](templates.md)): `extract` builds the image itself, so no ROM is involved anywhere.
+`gp template check`, `extract` and `pack` take an original as they take Moss Hop ([templates](templates.md)). `extract` builds the image itself. `check` finds the image in `$GP_ROM_DIR` or takes it as `--rom` (`$GP_HOME/work/images/<id>.nes`, which `gp template build` writes).
 
 ## The three templates
 
@@ -180,7 +192,7 @@ The crate depends on `gp-sim` (and `gp-cycles`) and nothing else, has no build s
 
 ### Tuning it by playing
 
-A game is judged by playing it. The person says what feels wrong, an agent changes the game, and the person plays again, with nothing committed, published or pushed for them to see the change.
+A game is judged by playing it. The runner can work the rows of its quest log as it does any game's, once the game is in the games checkout: each row's change is held by the game's own checks, and what only playing can judge is left for the person ([loop](loop.md)). The rest of this section is the tuning itself. The person says what feels wrong, an agent changes the game, and the person plays again, with nothing committed, published or pushed for them to see the change.
 
 The game's folder is the working copy. An agent changes its files freely: a number or a rule with `model_edit`, a line of `ext/src/lib.rs` by hand. PLAY on the game's page (`/start/?copy=new/NAME&tab=play`) does the rest while it is open:
 
@@ -197,7 +209,7 @@ The game's folder is the working copy. An agent changes its files freely: a numb
 | `gp game keep DIR [-m WORDS]` | Everything that differs, as one commit, on the person's word. It then replays the game's baselines and names each that has to be recorded again (`gp interp baselines DIR --write`, then keep again) |
 | `gp game drop DIR` | The files as they were last kept. What it takes away is first kept as a commit of its own (`refs/gp/dropped/NAME/TIME`), which it names |
 
-"Last kept" is the HEAD of the git repo the folder is in, and keep commits the folder's own files and no others. A folder in no repo (a copy under `$GP_HOME/work/mcp`) has a repo gp keeps for it outside the folder, `$GP_HOME/work/kept/NAME.git`, made the first time one of the three is asked, with the folder as it then was as its first commit. Nothing is pushed anywhere.
+"Last kept" is the HEAD of the git repo the folder is in, and keep commits the folder's own files and no others. A folder in no repo (a copy under `$GP_HOME/work/mcp`) has a repo gp keeps for it outside the folder, `$GP_HOME/work/kept/NAME.git`, made the first time one of the three is asked, with the folder as it then was as its first commit. So ask `gp game changed DIR` once before the first edit. Nothing is pushed anywhere.
 
 #### How long a change takes
 
