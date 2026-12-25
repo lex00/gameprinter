@@ -19,4 +19,5 @@ scene-play.js
 theme-files.js
 board-boot.js
 seek-draw.js
+module-age.js
 art-depth.js

@@ -25,6 +25,8 @@ The same kit, package and lock give the same bytes on any machine. `games`' CI b
 
 A game's `play/module.wasm` is installed and checked like its other files, and `page/module-host.js` runs it in a Worker from `page/module-worker.js`. A game with hook code and no module is refused at install. The page's own `gp_web.wasm` has no game's hooks and refuses a model that names any.
 
+The page lifts a game with its own gp, and the module reads what it wrote with the gp that built it. A module built by an older gp refuses a presentation text a newer one added to, so after a release that did, each published game with a module is published again before the page is deployed. Until it is, the game doesn't start, and the page says why: "this game was made with an older gp than this page; its maker has to publish it again", with the module's own words after it (`page/module-age.js`, GitHub issue 367).
+
 The page's code calls the game synchronously, so it waits on a shared buffer. Shared buffers need the two `Cross-Origin` headers in `public/_headers`, and without them the loader refuses to start a module.
 
 Limits, checked by the `module` section of `check-page.mjs` with small test modules:

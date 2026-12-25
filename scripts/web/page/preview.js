@@ -108,6 +108,7 @@ import { ModuleHost } from "./module-host.js";
 import { artFiles, readArt, readPieces, roomAgainAfter } from "./theme-files.js";
 import { alignTurn, firstSends } from "./board-boot.js";
 import { seekDraw } from "./seek-draw.js";
+import { olderModule } from "./module-age.js";
 import { letterPixels, paintFill, paintLetter, paintPart, paintPicture } from "./art-depth.js";
 
 const t = (window.__gp = { marks: {}, hashes: [], results: null, error: null });
@@ -282,8 +283,9 @@ class Preview {
     this.check(this.run("gp_load_state", bytes));
   }
   loadPresent(text) {
-    const b = enc.encode(text);
-    this.check(this.run("gp_load_present", b));
+    if (this.run("gp_load_present", enc.encode(text)) === 0) return;
+    const said = this.out();
+    throw new Error(olderModule(said, text) ?? said);
   }
   scene() {
     return JSON.parse(this.check(this.run("gp_scene")));
