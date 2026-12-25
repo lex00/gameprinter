@@ -886,7 +886,7 @@ async function startModel(mine = model.token) {
     // starts with the high scores this browser keeps (`kept`,
     // docs/shell.md "High scores"); a clip never does.
     // Its scenes start by their rules here alone: a person plays it.
-    modelPost({ gp: "frames", text: "gp-frames 1\n", frame: 0, kept: true, place, scenes: scenes.asks({ mode, view: show.view, recording }) });
+    modelPost({ gp: "frames", text: "gp-frames 1\n", frame: 0, kept: true, scenes: scenes.asks({ mode, view: show.view, recording }), place });
     model.free = true;
     model.on = true;
     return;

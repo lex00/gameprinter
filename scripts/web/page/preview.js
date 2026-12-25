@@ -2703,7 +2703,7 @@ async function main() {
           tell: (m) => parent.postMessage(m, location.origin),
         })
       : null;
-    control(p, stills, bundle, lookNow, canvas, draw, profile, st, cfg.regions, t.game, steppedSound, scenes, began.kept ? place.record : null);
+    control(p, stills, bundle, lookNow, canvas, draw, profile, st, cfg.regions, t.game, steppedSound, began.kept ? place.record : null, scenes);
     placeInView(canvas, cfg.visible, cfg.view);
     return;
   }
@@ -3765,7 +3765,7 @@ function placeInView(canvas, visible, view) {
 // controlScenes), or null where none plays. `place`: the record of the build
 // before that this one takes (startPlace), which free play asked for with
 // `{gp: "frames", place: true}` starts from.
-function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regions, game, sound, scenes = null, place = null) {
+function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regions, game, sound, place = null, scenes = null) {
   // The watched model's sound (main's `steppedSound`): on by default, and
   // the page around the frame turns it off and on ({gp: "sound", on}).
   let soundOn = true;
@@ -4054,9 +4054,8 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
       } else if (m.gp === "played") {
         // The frames the watched model played from its start, for the page
         // around to keep (a report from play, a video of it): a frames file
-        // `run=` plays again. A scene's dropped presses are not in it. None
-        // of a game that went on from a place in the build before: `run=`
-        // starts at power-on.
+        // `run=` plays again. A scene's dropped presses are not in it. Null
+        // for a game that went on from `place`, which `run=` can't.
         tell({ gp: "played", id: m.id, text: placed ? null : framesText(steps.slice(0, watched.at)), kept: !placed && keptStart !== null, from: start ? "state" : placed ? "place" : "power-on" });
         return;
       } else if (m.gp === "sound") {
