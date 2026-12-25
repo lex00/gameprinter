@@ -362,6 +362,8 @@ GitHub issue 321. The page's painter is the browser's canvas, which smooths a tu
 
 **On a draw with a transform, no pixel's red, green or blue is more than 16 of 255 apart, and the pixels painted are no more than 2 apart on average.**
 
+Those are the defaults. A game says its own in its contract, `[painters]` in `fidelity.toml` with `most` and `mean` ([the contract](contract.md#the-painters)).
+
 Measured on 2026-12-22 in Chrome Headless Shell 156.0.8078.4 on a Mac. The art is a made-up sprite in a box of 16 by 16 game pixels on a flat ground: a disc with a dark edge, four flat colours and a quarter of single-pixel checks. At scale 1 its picture is 16 by 16, at scale 6 it is 96 by 96. A pixel counts when either painter paints it. It differs by the largest of its red, green and blue. "Before" is the tools' painter taking the nearest pixel, as it did until this issue.
 
 | Scale | Transform | Pixels | Before: differ | Before: most | Before: mean | Now: differ | Now: most | Now: mean |

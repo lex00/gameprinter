@@ -6,7 +6,7 @@
 //! |---|---|
 //! | Its source has recordings of the original in the checkout's `baselines/<source>` (Moss Hop) | The fidelity contract against them, as `--against baselines/<source>` runs it; for a person's copy, the changed-game check too, which decides `ok` and the exit code, with the contract's result beside it |
 //! | It holds a corpus (`corpus.toml`) and is an original: in a git work tree, or a published package | A port's: its corpus scored on the model (`gp corpus score`, as `gp game score` runs it), on NES and arcade alike |
-//! | Anything else: a person's copy, or a game made here | A changed or new game's: the model is well formed (`gp model check`) and every stage can be reached and finished; an original's own baselines are held to its contract too ([`crate::validate_own`]) |
+//! | Anything else: a person's copy, or a game made here | A changed or new game's: the model is well formed (`gp model check`) and every stage can be reached and finished; its own baselines are held to its contract too ([`crate::validate_own`]) |
 //!
 //! A game someone changed on purpose (a higher jump, a faster barrel) is
 //! not held to recordings of the original: they would read the change as
@@ -72,10 +72,11 @@ pub(crate) struct Holds {
 }
 
 impl Holds {
-    /// The original's own baselines are what holds it to its contract: it
-    /// has some, and nothing recorded of an old game.
-    fn held_by_own(&self) -> bool {
-        self.original && self.own > 0 && self.baselines.is_none() && !self.corpus
+    /// The game's own baselines are what holds it to its contract: it has
+    /// some, and nothing recorded of an old game. A copy in no git repo is
+    /// held like one in a repo (GitHub issue 355).
+    pub(crate) fn held_by_own(&self) -> bool {
+        self.own > 0 && self.baselines.is_none() && !self.corpus
     }
 }
 
@@ -125,7 +126,7 @@ pub(crate) fn choose(name: &str, h: &Holds) -> (Fit, Option<Fit>, String) {
             "{what} the check is the one for a game changed on purpose or made new: the model well formed (gp model check), and every stage reached and finished (gp level verify, gp interp reach and its playthrough){}",
             if h.held_by_own() {
                 format!(
-                    ". It is an original with {} baseline{} of its own, so its play is held to its contract by them too (gp interp baselines)",
+                    ". It has {} baseline{} of its own, so its play is held to its contract by them too (gp interp baselines)",
                     h.own,
                     if h.own == 1 { "" } else { "s" }
                 )
@@ -695,7 +696,7 @@ fn check_stages(
             continue;
         }
         out.push(match &source {
-            Ok(s) => reach_stage(dir, s, level),
+            Ok(s) => reach_stage(dir, s, level, !targets.is_empty()),
             Err(e) => Stage {
                 level: level.clone(),
                 ok: None,
@@ -858,23 +859,40 @@ fn verified(dir: &Path, level: &str, covers: bool, covered: &[String], j: &Value
     }
 }
 
-/// Any other stage, by the reach search and the playthrough
-/// (`gp interp reach`): the goal reachable by the player alone, then a run
-/// to it with every enemy in. One those can't play is shown to be finished
-/// by a baseline of the game's own that plays it to its end, when one does.
-fn reach_stage(dir: &Path, src: &crate::hosted::Source, level: &str) -> Stage {
+/// Any other stage. A baseline of the game's own that plays it to its end,
+/// as recorded, shows it can be finished, in the time of one run. With none,
+/// or with `measure` (a target asks for the search's numbers), the reach
+/// search and the playthrough (`gp interp reach`): the goal reachable by the
+/// player alone, then a run to it with every enemy in.
+fn reach_stage(dir: &Path, src: &crate::hosted::Source, level: &str, measure: bool) -> Stage {
+    let by_baseline = |b: crate::validate_own::Finishes, said: String| Stage {
+        level: level.into(),
+        ok: Some(true),
+        how: "its own baseline",
+        said,
+        detail: b.json(),
+        measured: crate::validate_target::Measured {
+            level: level.into(),
+            ..Default::default()
+        },
+    };
+    let own = crate::validate_own::finishes(dir, src, level);
+    let own = match own {
+        Ok(b) if !measure => {
+            let said = b.said();
+            return by_baseline(b, said);
+        }
+        own => own,
+    };
     let s = searched_stage(src, level);
     if s.ok.is_some() {
         return s;
     }
-    match crate::validate_own::finishes(dir, src, level) {
-        Ok(b) => Stage {
-            ok: Some(true),
-            how: "its own baseline",
-            said: format!("{}. No search played it: {}", b.said(), s.said),
-            detail: b.json(),
-            ..s
-        },
+    match own {
+        Ok(b) => {
+            let said = format!("{}. No search played it: {}", b.said(), s.said);
+            by_baseline(b, said)
+        }
         Err(none) => Stage {
             said: format!("{}; {none}", s.said),
             ..s
@@ -1129,7 +1147,7 @@ mod tests {
         assert_eq!(f, Fit::Changed);
         assert!(why.contains("no recordings"), "{why}");
         // The same with baselines of its own: they hold it to its contract.
-        // A person's copy with them, a port and Moss Hop aren't held so.
+        // So they do a person's copy; a port and Moss Hop aren't held so.
         let own = |b, c, o| Holds {
             own: 3,
             ..holds(b, c, o)
@@ -1137,11 +1155,9 @@ mod tests {
         let (f, _, why) = choose("g", &own(false, false, true));
         assert_eq!(f, Fit::Changed);
         assert!(why.contains("3 baselines of its own"), "{why}");
-        for h in [
-            own(false, false, false),
-            own(false, true, true),
-            own(true, false, true),
-        ] {
+        let (_, _, why) = choose("g", &own(false, false, false));
+        assert!(why.contains("3 baselines of its own"), "{why}");
+        for h in [own(false, true, true), own(true, false, true)] {
             assert!(!h.held_by_own(), "{h:?}");
         }
     }

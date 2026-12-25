@@ -385,8 +385,9 @@ page-tests:
 
 # The original templates (docs/originals.md): each built from its
 # authored.toml into $GP_HOME/work, held to its pins, its model checked
-# against the build and in canonical form, and every level's model baseline
-# replayed in the interpreter. Under a second for the three.
+# against the build and in canonical form, every level's model baseline
+# replayed in the interpreter, and gp validate, which those baselines show
+# each stage finished to. A few seconds for the three.
 originals_list := "badge-in signal-failure swing-state"
 
 originals: build
@@ -398,6 +399,7 @@ originals: build
         {{gp}} model check "templates/$t" --assets {{quote(gp_home / "work" / "assets")}}/"$t" > /dev/null
         {{gp}} model fmt --check "templates/$t" > /dev/null
         {{gp}} interp baselines "templates/$t" > /dev/null
+        {{gp}} validate "templates/$t" --no-save > /dev/null
         echo "originals: $t ok"
     done
 

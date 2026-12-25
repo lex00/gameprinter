@@ -1,17 +1,18 @@
 //! An original held to its contract against its own model baselines
 //! (`MODEL/baselines/`), for `gp validate` (GitHub issue 328;
-//! docs/validation.md, "An original's own baselines").
+//! docs/validation.md, "A game's own baselines").
 //!
 //! An original has no run of an old game to be held to. What it has is the
 //! runs it was recorded with, each a digest of every frame's state. Play is
 //! exact in every game, so a run whose digest moved fails, with one way
 //! out, which is the contract's: when every value that differs from the
-//! game's last commit is `free`, the committed values are played, and a run
-//! they still give is moved by free values alone and passes.
+//! game as last kept is `free`, the values last kept are played, and a run
+//! they still give is moved by free values alone and passes. Last kept is
+//! the last commit of the git repo the game is in, and for a copy in none
+//! the last of gp's own repo for it ([`crate::game_keep`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use gp_contract::{CONTRACT_FILE, Contract, Level};
@@ -142,7 +143,7 @@ pub(crate) struct Own {
     pub json: Value,
 }
 
-/// A value that differs from the last commit's, and what the contract holds
+/// A value that differs from the one last kept, and what the contract holds
 /// it to: `None` for a part of the model's header, which no rule names.
 struct Moved {
     path: String,
@@ -203,14 +204,14 @@ fn held(
             Ok(t) => Some(Contract::parse(&t).with_context(|| CONTRACT_FILE.to_owned())?),
             Err(_) => None,
         };
-        match (kept(dir), contract) {
+        match (kept(dir, paths), contract) {
             (_, None) => {
                 why = format!(
                     "the game has no {CONTRACT_FILE}, so nothing of it is free and every run is held exactly"
                 );
             }
             (Err(e), _) => {
-                why = format!("its last committed values couldn't be read to compare with: {e:#}");
+                why = format!("its last kept values couldn't be read to compare with: {e:#}");
             }
             (Ok(was), Some(c)) => {
                 moved = differ(&c, &was, model);
@@ -220,9 +221,10 @@ fn held(
                     .map(Moved::said)
                     .collect();
                 if moved.is_empty() {
-                    why = "no value of the model differs from its last commit, so what moved it is hook code, the assets, gp, or a baseline that was never right".into();
+                    why = "no value of the model differs from the game as last kept, so what moved it is hook code, the assets, gp, or a baseline that was never right".into();
                 } else if held.is_empty() {
-                    let t = tempfile::tempdir().context("making a folder for the last commit")?;
+                    let t =
+                        tempfile::tempdir().context("making a folder for the game as last kept")?;
                     parts::write(t.path(), &was)?;
                     let to = t.path().join(gp_interp::baseline::DIR);
                     std::fs::create_dir(&to)?;
@@ -235,10 +237,10 @@ fn held(
                     for r in replay(t.path(), assets, module, paths)? {
                         committed.insert(name(&r), r["ok"] == true);
                     }
-                    why = "every value that differs is free, but the committed values don't give this run either".into();
+                    why = "every value that differs is free, but the values last kept don't give this run either".into();
                 } else {
                     why = format!(
-                        "these values differ from its last commit and aren't free: {}",
+                        "these values differ from the game as last kept and aren't free: {}",
                         held.join("; ")
                     );
                 }
@@ -312,30 +314,23 @@ fn name(run: &Value) -> String {
         .into_owned()
 }
 
-/// The model as `dir`'s git work tree last committed it.
-fn kept(dir: &Path) -> Result<Model> {
-    let git = |args: &[&str]| -> Result<String> {
-        let o = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .output()
-            .context("running git")?;
-        if !o.status.success() {
-            bail!("{}", String::from_utf8_lossy(&o.stderr).trim());
-        }
-        Ok(String::from_utf8(o.stdout)?)
+/// The model as the game was last kept: its git work tree's last commit,
+/// or for a copy in none, gp's own repo for it ([`crate::game_keep`]).
+fn kept(dir: &Path, paths: &Paths) -> Result<Model> {
+    let Some(k) = crate::game_keep::Kept::followed(dir, paths)? else {
+        bail!(
+            "the folder is in no git work tree, and gp wasn't following it before the change (gp game changed {} starts that)",
+            dir.display()
+        );
     };
     let t = tempfile::tempdir()?;
-    // Paths as ls-tree gives them from inside the folder: relative to it.
-    for f in git(&["ls-tree", "-r", "--name-only", "HEAD", "."])?.lines() {
-        if parts::is_model_file(f) {
-            let to = t.path().join(f);
-            if let Some(d) = to.parent() {
-                std::fs::create_dir_all(d)?;
-            }
-            std::fs::write(&to, git(&["show", &format!("HEAD:./{f}")])?)?;
+    for f in k.files()?.iter().filter(|f| parts::is_model_file(f)) {
+        let to = t.path().join(f);
+        if let Some(d) = to.parent() {
+            std::fs::create_dir_all(d)?;
         }
+        let text = k.kept_text(f).with_context(|| format!("reading {f}"))?;
+        std::fs::write(&to, text)?;
     }
     if !parts::exists(t.path()) {
         bail!("its model isn't committed");
@@ -425,6 +420,7 @@ fn level_of(c: &Contract, b: &gp_contract::Bound<'_>, p: &Concrete) -> Level {
 mod tests {
     use super::*;
     use std::fs;
+    use std::process::Command;
 
     /// GitHub issue 374: a game whose player stands at a rail, with no
     /// gravity, run or jump, and whose stage a rule ends. The stage keeps
@@ -538,23 +534,7 @@ mod tests {
 
         // gp validate says the same, by verify with the level kit and by the
         // reach search without it, where one with no baseline is unchecked.
-        let validate = || {
-            let args = crate::validate::ValidateArgs {
-                model: dir.clone(),
-                against: Vec::new(),
-                store: false,
-                runtime: crate::validate::RuntimeArg::Interp,
-                module: None,
-                assets: None,
-                rom: None,
-                mapping: None,
-                no_save: true,
-                power_on: false,
-                which: false,
-                targets: Vec::new(),
-            };
-            crate::validate_fit::run(&args, &paths, false).unwrap()
-        };
+        let validate = || validated(&dir, &paths);
         let stage = |o: &crate::Outcome| o.json["changed"]["stages"][0].clone();
         let o = validate();
         assert_eq!((o.exit, &stage(&o)["ok"]), (0, &json!(true)), "{}", o.text);
@@ -566,6 +546,25 @@ mod tests {
         let o = validate();
         assert_eq!((o.exit, &stage(&o)["ok"]), (0, &Value::Null), "{}", o.text);
         assert_eq!(o.json["changed"]["unchecked"], json!(["main"]));
+    }
+
+    /// `gp validate DIR`.
+    fn validated(dir: &Path, paths: &Paths) -> crate::Outcome {
+        let args = crate::validate::ValidateArgs {
+            model: dir.to_owned(),
+            against: Vec::new(),
+            store: false,
+            runtime: crate::validate::RuntimeArg::Interp,
+            module: None,
+            assets: None,
+            rom: None,
+            mapping: None,
+            no_save: true,
+            power_on: false,
+            which: false,
+            targets: Vec::new(),
+        };
+        crate::validate_fit::run(&args, paths, false).unwrap()
     }
 
     fn git(dir: &Path, args: &[&str]) {
@@ -632,6 +631,13 @@ mod tests {
         let o = held();
         assert!(o.ok, "{}", o.lines.join("\n"));
         assert_eq!(o.json["runs"].as_array().unwrap().len(), 3);
+        // Its baselines play its stages to their ends, so nothing searches
+        // them (GitHub issue 355: the search took minutes).
+        let v = validated(&dir, &paths);
+        assert_eq!(v.exit, 0, "{}", v.text);
+        for s in v.json["changed"]["stages"].as_array().unwrap() {
+            assert_eq!(s["how"], "its own baseline", "{}", v.text);
+        }
 
         // A number the runs read, held by the contract: every run moves.
         let was = parts::read(&dir).unwrap();
@@ -687,5 +693,43 @@ mod tests {
         swap(&b, "digest = \"", "digest = \"0");
         let o = held();
         assert_eq!(o.failed, 1, "{}", o.lines.join("\n"));
+
+        // A copy in no git repo (GitHub issue 355): held, and compared with
+        // the game as gp's own repo last kept it, once there is one.
+        fs::copy(from.join("baselines/lobby.toml"), &b).unwrap();
+        fs::remove_dir_all(dir.join(".git")).unwrap();
+        assert!(crate::validate_fit::holds(&dir, None).held_by_own());
+        let o = held();
+        assert!(!o.ok);
+        assert!(
+            o.lines.join("\n").contains("gp wasn't following it"),
+            "{}",
+            o.lines.join("\n")
+        );
+        assert!(
+            !paths.home.join("work/kept").exists(),
+            "the check follows nothing by itself"
+        );
+        fs::write(&file, &ships).unwrap();
+        assert!(held().ok);
+        crate::game_keep::status(&dir, &paths).unwrap();
+        set(&mut m, "1.25");
+        let o = held();
+        assert!(o.ok, "{}", o.lines.join("\n"));
+        assert!(
+            o.lines
+                .iter()
+                .any(|l| l.contains("moved by free values alone")),
+            "{}",
+            o.lines.join("\n")
+        );
+        fs::write(dir.join(CONTRACT_FILE), &contract).unwrap();
+        let o = held();
+        assert!(!o.ok);
+        assert!(
+            o.lines.join("\n").contains("(metric)"),
+            "{}",
+            o.lines.join("\n")
+        );
     }
 }

@@ -1420,10 +1420,11 @@ pub fn validate(model: &Model) -> Vec<Problem> {
                     && clip.every.is_none()
                     && clip.by_speed.is_empty()
                     && !clip.hold
+                    && clip.frames.iter().any(|f| f.every.is_none())
                 {
                     c.add(
                         &here,
-                        "a clip of more than one frame needs every or by_speed, or hold",
+                        "a clip of more than one frame needs every or by_speed, an every on each frame, or hold",
                     );
                 }
                 if !clip.by_speed.is_empty() && clip.clock == crate::model::Clock::Game {

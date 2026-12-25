@@ -10,7 +10,7 @@ Play is exact in every game. Pictures are held as the contract says.
 
 | | A port | An original (a game made here) |
 |---|---|---|
-| Play | Every clip of its corpus exact on state, against the original's run | Every one of its own baselines the same digest on every frame. A digest that moves fails, unless only `free` values differ from the last commit ([validation](validation.md#an-originals-own-baselines)) |
+| Play | Every clip of its corpus exact on state, against the original's run | Every one of its own baselines the same digest on every frame. A digest that moves fails, unless only `free` values differ from the game as last kept ([validation](validation.md#a-games-own-baselines)) |
 | The numbers | The contract's levels and tolerances, against recordings | The contract says which values are `free`. A tolerance on a `metric` rule isn't measured: there is nothing older to measure from |
 | Pictures against the old game | Said, never required | None: there is no old game |
 | The page's picture against the tools' | The contract's `[painters]`, 16 and 2 of 255 by default ([contract](formats/contract.md#the-painters)) | The same |

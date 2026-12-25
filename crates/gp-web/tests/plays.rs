@@ -31,6 +31,11 @@ struct Game {
 
 /// The scratch game as `gp-web-prep` makes it, in a folder of the test's.
 fn game() -> Game {
+    game_of(|text| text)
+}
+
+/// The same with its model's text changed.
+fn game_of(edit: impl Fn(String) -> String) -> Game {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gp-exts/scratch/cheer");
     let built = gp_assets::authored::Authored::load(&dir)
         .unwrap()
@@ -42,7 +47,7 @@ fn game() -> Game {
     for f in &files {
         std::fs::write(out.path().join(&f.name), &f.bytes).unwrap();
     }
-    let text = std::fs::read_to_string(dir.join("model.toml")).unwrap();
+    let text = edit(std::fs::read_to_string(dir.join("model.toml")).unwrap());
     let model = gp_model::Model::parse(&text).unwrap();
     let bundle = Bundle::new(&model, Lifted::read_dir(out.path(), &model).unwrap()).to_bytes();
     let interp = Interp::from_bundle(&Bundle::from_bytes(&bundle).unwrap()).unwrap();
@@ -211,6 +216,41 @@ fn cheer_look(g: &Game, each: usize) -> String {
          #+ play player cheer {two} {three} a/3.png 16 20 0 -4\n\
          #+ play player cheer {one} {three} a/spark.png 8 8 12 -12 over\n"
     )
+}
+
+/// GitHub issue 355: the cheer's three pictures each with a length of its
+/// own, and no `every` on the clip.
+#[test]
+fn a_clip_plays_by_its_pictures_own_lengths_alone() {
+    let g = game_of(|text| {
+        let mut text = text.replacen("every = 8\nonce", "once", 1);
+        for (tiles, n) in [("4, 5, 20, 21", 3), ("1, 1, 1, 1", 9), ("6, 6, 6, 6", 5)] {
+            let line = format!("tiles = [{tiles}]\n");
+            text = text.replacen(&line, &format!("every = {n}\n{line}"), 1);
+        }
+        let model = gp_model::Model::parse(&text).unwrap();
+        assert!(gp_model::validate::validate(&model).is_empty());
+        text
+    });
+    let mut p = Preview::load(&g.bundle).unwrap();
+    p.load_present(&gp_present::text::write(&g.present))
+        .unwrap();
+    let mut seen = Vec::new();
+    for n in 0..60 {
+        p.step(cheered(n), false).unwrap();
+        seen.push(own(&g, &p));
+    }
+    let [one, two, three] = g.cheer.clone();
+    assert_eq!(
+        runs(&seen),
+        [
+            (g.rest.clone(), START),
+            (one, 3),
+            (two, 9),
+            (three, 5),
+            (g.rest.clone(), 60 - START - 17)
+        ]
+    );
 }
 
 /// Two looks give the cheer their own lengths, one shorter than the

@@ -160,7 +160,7 @@ A baseline can be written by hand too: `recorded = "hand"`, the holds, and `dige
 
 The digest covers the canonical state, so a canonical-state version bump (core 0.4.0 took it from 4 to 5; it is 18 now) changes every baseline's digest without changing a run. A part that only some worlds have (analog input, a game's own block) is no bump: a game without it keeps its digests. Re-record with `gp interp baselines --write` for all three originals and read `git diff templates/*/baselines`: only the `digest` lines should move. That was done on 2026-10-30 for the bumps since core 0.4.0, which had never been re-recorded: frames and end states were unchanged. `just originals` stops at the first original that fails, so the other two can fail unseen.
 
-`run_preview` and `sound_preview` play a baseline by its name: the game's own (`GAME/baselines/NAME.toml`, from the level it names), else one of its source's in the repo. `gp theme video --baseline FILE` and `gp interp run --baseline FILE` read a model baseline as they read a ROM baseline, and start in its level too. `assets_place` reads a template's model baselines when its source has no ROM baselines, so it proves the simulation unchanged on an original the way it does on Moss Hop. It runs each input from the model's start level. `gp validate` on an original holds it to its contract by them ([validation](validation.md#an-originals-own-baselines)), and one that plays a stage to its end shows a stage no search can play can be finished ([level kit](level-kit.md#editing-a-stage)).
+`run_preview` and `sound_preview` play a baseline by its name: the game's own (`GAME/baselines/NAME.toml`, from the level it names), else one of its source's in the repo. `gp theme video --baseline FILE` and `gp interp run --baseline FILE` read a model baseline as they read a ROM baseline, and start in its level too. `assets_place` reads a template's model baselines when its source has no ROM baselines, so it proves the simulation unchanged on an original the way it does on Moss Hop. It runs each input from the model's start level. `gp validate` on an original holds it to its contract by them ([validation](validation.md#a-games-own-baselines)), and one that plays a stage to its end shows a stage no search can play can be finished ([level kit](level-kit.md#editing-a-stage)).
 
 ## A game with its own code
 
@@ -338,7 +338,7 @@ A search can require mechanics (`mechanics`, as `role:mechanic` or a mechanic fo
 | `crates/gp-cli/src/template_build.rs` | The pins are rewritten in their own table only |
 | `crates/gp-mcp/src/registry.rs` | The index names mechanics by role; likeness is the share in common |
 | `crates/gp-cli/tests/mcp.rs`, `an_agent_finds_moss_hop_generates_art_and_checks_a_publish` | Over MCP: `inspired_by = "mosshop"` finds Badge In and Swing State, a `mechanics` filter, and `like = "mosshop"` ranks Moss Hop first with Badge In in its `taken_by` |
-| `just originals` (in `just check`) | Each original builds with current pins, holds its build to its pins (`gp template check`), checks its model against its build and in canonical form, and replays its baselines |
+| `just originals` (in `just check`) | Each original builds with current pins, holds its build to its pins (`gp template check`), checks its model against its build and in canonical form, replays its baselines, and passes `gp validate` |
 
 ## Limits
 
@@ -346,4 +346,4 @@ A search can require mechanics (`mechanics`, as `role:mechanic` or a mechanic fo
 - No tool composes mechanics yet: the conversions above were done by hand, and the composition check (one writer, interfaces, order, ratios) isn't built.
 - The search finds a run, not a good one. It holds the jump button whenever it can, and with `PLAYTHROUGH_LIMIT` (4,000 places) it may miss a run a level does have; a level with momentum puzzles needs the reachability search's own limits lifted first (open-questions, "Does the reachability search carry momentum and see enemies?").
 - A model baseline holds what the interpreter does. A built module's run is held to it for the scratch game alone (`just scratch`); the three originals have no hook code and no module.
-- The contract's metric checks of borrowed mechanics against their sources' profiles aren't run on originals: `gp validate` holds an original's play exactly by its own baselines, and nothing measures a tolerance yet.
+- The contract's metric checks of borrowed mechanics against their sources' profiles aren't run on originals: `gp validate` holds a game's play exactly by its own baselines, and nothing measures a tolerance yet.

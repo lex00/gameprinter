@@ -633,6 +633,29 @@ fn board_sprite_arithmetic_and_turns_are_checked() {
     }
 }
 
+/// GitHub issue 355: a clip of more than one picture says how long each
+/// shows, by its own `every` or by one on each frame.
+#[test]
+fn a_clip_whose_frames_give_their_lengths_needs_no_every() {
+    let clip = |frames: &str| {
+        edit(
+            "width = 2",
+            &format!("width = 2, clips = [{{ frames = [{frames}] }}]"),
+        )
+    };
+    let own = clip("{ tiles = [0], every = 3 }, { tiles = [1], every = 9 }");
+    assert_eq!(problems(&own), Vec::<String>::new());
+    for frames in [
+        "{ tiles = [0] }, { tiles = [1] }",
+        "{ tiles = [0], every = 3 }, { tiles = [1] }",
+    ] {
+        assert!(
+            has(&problems(&clip(frames)), "an every on each frame"),
+            "{frames}"
+        );
+    }
+}
+
 #[test]
 fn validation_finds_broken_references() {
     let cases = [

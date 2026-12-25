@@ -54,9 +54,16 @@ fn run(c: &mut Command, what: &str) -> Result<String> {
 }
 
 impl Kept {
-    /// The game in `dir`, with gp's own repo for it made if it is in no
-    /// work tree.
-    pub(crate) fn open(dir: &Path, paths: &Paths) -> Result<Self> {
+    /// The game in `dir` as something already holds it: None for one in no
+    /// work tree that gp has made no repo for yet. Writes nothing.
+    pub(crate) fn followed(dir: &Path, paths: &Paths) -> Result<Option<Self>> {
+        let k = Self::at(dir, paths)?;
+        let held = k.store.as_ref().is_none_or(|s| s.join("HEAD").is_file());
+        Ok(held.then_some(k))
+    }
+
+    /// The game in `dir` and the repo that holds it, or would.
+    fn at(dir: &Path, paths: &Paths) -> Result<Self> {
         let dir = dir
             .canonicalize()
             .with_context(|| dir.display().to_string())?;
@@ -73,24 +80,23 @@ impl Kept {
             .args(["rev-parse", "--is-inside-work-tree"])
             .output()
             .is_ok_and(|o| o.status.success());
-        if inside {
-            return Ok(Self {
-                dir,
-                name,
-                store: None,
-            });
-        }
-        let store = paths
-            .home
-            .join("work")
-            .join("kept")
-            .join(format!("{name}.git"));
-        let k = Self {
-            dir,
-            name,
-            store: Some(store.clone()),
-        };
-        if !store.join("HEAD").is_file() {
+        let store = (!inside).then(|| {
+            paths
+                .home
+                .join("work")
+                .join("kept")
+                .join(format!("{name}.git"))
+        });
+        Ok(Self { dir, name, store })
+    }
+
+    /// The game in `dir`, with gp's own repo for it made if it is in no
+    /// work tree.
+    pub(crate) fn open(dir: &Path, paths: &Paths) -> Result<Self> {
+        let k = Self::at(dir, paths)?;
+        if let Some(store) = k.store.clone()
+            && !store.join("HEAD").is_file()
+        {
             fs::create_dir_all(&store).with_context(|| store.display().to_string())?;
             run(
                 Command::new("git")
@@ -180,8 +186,25 @@ impl Kept {
         Ok(files)
     }
 
+    /// The game's files as last kept, by their paths in the folder.
+    pub(crate) fn files(&self) -> Result<Vec<String>> {
+        let out = run(
+            self.git().args([
+                "-c",
+                "core.quotePath=false",
+                "ls-tree",
+                "-r",
+                "--name-only",
+                "HEAD",
+                ".",
+            ]),
+            "git ls-tree",
+        )?;
+        Ok(out.lines().map(str::to_owned).collect())
+    }
+
     /// A file's text as last kept, None when it wasn't there.
-    fn kept_text(&self, rel: &str) -> Option<String> {
+    pub(crate) fn kept_text(&self, rel: &str) -> Option<String> {
         let o = self
             .git()
             .args(["show", &format!("HEAD:./{rel}")])

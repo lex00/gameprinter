@@ -286,10 +286,6 @@ impl Clip {
             .find(|(at, _)| at.is_none_or(|a| speed >= a))
             .map_or(0, |&(_, e)| e)
     }
-
-    fn every(&self, b: &gp_sim::world::Body) -> u32 {
-        self.every_with(b, b.vx.raw().abs())
-    }
 }
 
 /// How an entity type looks in one state.
@@ -1586,7 +1582,8 @@ impl Animator {
             if c.body_clock
                 && !c.hold
                 && n > 1
-                && timer.is_some_and(|t| t > 0 && t == c.every(b).max(1))
+                && timer
+                    .is_some_and(|t| t > 0 && t == c.every_at(a.frame, b, b.vx.raw().abs()).max(1))
             {
                 a.drawn = (a.frame + n - 1) % n;
             }

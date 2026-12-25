@@ -416,6 +416,15 @@ fn a_seeded_body_clock_starts_where_the_game_is() {
     assert_eq!(a.scene(&p, &spec, &w).bodies[0].unwrap().pic, 5);
     // A body or clip that isn't there is left alone.
     a.seed(&p, &w, 7, Some(1), Some(1));
+    // A clip whose pictures have lengths of their own and no time: the
+    // timer just set again is the length of the picture it is at.
+    let mut p = p;
+    let c = &mut p.kinds[0][0].as_mut().unwrap().clips[1];
+    (c.timing, c.lengths) = (Vec::new(), vec![5, 6, 7]);
+    a.seed(&p, &w, 0, Some(2), Some(7));
+    assert_eq!(a.scene(&p, &spec, &w).bodies[0].unwrap().pic, 5);
+    a.seed(&p, &w, 0, Some(2), Some(6));
+    assert_eq!(a.scene(&p, &spec, &w).bodies[0].unwrap().pic, 7);
 }
 
 #[test]
