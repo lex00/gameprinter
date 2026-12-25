@@ -1807,6 +1807,7 @@ dependencies = [
  "gp-sim",
  "gp-theme",
  "gp-theme-records",
+ "gp-web",
  "gp-web-lift",
  "gp-web-registry",
  "hex",

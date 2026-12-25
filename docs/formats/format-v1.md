@@ -408,6 +408,18 @@ Two other ways were measured and not taken:
 
 A draw with no transform, or the identity, is painted as it always was in both. There the tools take the nearest pixel and the page smooths, so their pixels are not held to each other.
 
+### A game's own theme
+
+The checks above paint pictures made up here, since the tools repo reads no game's files. `gp theme look painters THEME --game GAME` holds the two painters to each other on a game's own large-art theme (GitHub issue 397; `crates/gp-theme-cli/src/theme_look/painters.rs`). It plays the game's own baselines, each from its level (or 300 frames with nothing held when it has none), and takes `--frames` of each, 6 evenly spread by default (`--at` names them). A frame is worked out once and its draws are handed to `gp_look::paint` and to the page's `art-depth.js` in Chrome Headless Shell.
+
+| Measured | Held |
+|---|---|
+| Each of the theme's pictures that is scaled, turned or drawn by lines, painted alone | To the game's `[painters]` ([contract](contract.md#the-painters)); one over it is named with its frame, its box and how far apart it is, and the command exits 1 |
+| The whole frame | No: said for each frame |
+| In a frame over the contract's numbers, every other draw | No: said as `apart, not held` |
+
+A theme that asks to be drawn under its own scale (`#+ draw_scale`) has the page make its pictures smaller first, which the tools' painter doesn't, so there only its planes and its layers drawn by lines are held; `--scale` with the theme's own scale holds the rest. An arcade game drawn by its board's art is refused. The command writes nothing. A game's own checks run it, and so does gp serve's runner after a landing that changed a theme ([landing](../landing.md#the-themes-a-landing-changed)).
+
 ## What a pose says besides its picture
 
 GitHub issue 305. A pose says more than one picture. Each entry builds one line of art.txt for each of the board's pictures the pose is.

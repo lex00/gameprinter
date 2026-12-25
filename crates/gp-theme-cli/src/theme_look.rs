@@ -32,6 +32,7 @@ pub mod ship;
 
 mod cells;
 mod fonts;
+mod painters;
 mod panels;
 mod scene;
 mod sound;
@@ -98,6 +99,18 @@ pub enum LookCmd {
         /// theme/ folder.
         dir: PathBuf,
     },
+    /// The two painters held to each other on a game's own theme: the page's,
+    /// in a real browser, and the tools', which draws every picture gp makes
+    /// with no page. It plays the game's baselines, paints frames of each
+    /// with both, and measures how far apart they are. A picture of the
+    /// theme's that is scaled, turned or drawn by lines is held to the
+    /// game's contract (`[painters]` in fidelity.toml: 16 of 255 at most and
+    /// 2 on average when it says nothing). Says which picture is apart, on
+    /// which frame, where and by how much, and exits 1 when one is. What
+    /// else is apart in a frame is said and not held. Writes nothing.
+    ///
+    /// Example: gp theme look painters my_game/themes/neon --game my_game
+    Painters(painters::PaintersArgs),
     /// An arcade room's cells as its `#+ room` rules see them: a grid of the
     /// screen's 32 by 30 cells from your own romset, each with its tile code
     /// in hex and its colour bank, and the class its rules put it in (the
@@ -442,6 +455,7 @@ pub(crate) fn run(cmd: &LookCmd, paths: &Paths) -> Result<Outcome> {
             ship,
         } => check_with(dir, game, rom.as_deref(), paths, *ship),
         LookCmd::Fonts { dir } => fonts::run(dir),
+        LookCmd::Painters(a) => painters::run(a, paths),
         LookCmd::Coverage(a) => crate::theme_coverage::run(a, paths),
         LookCmd::Scene(a) => scene::run(a, paths),
         LookCmd::Starts(a) => starts::run(a, paths),

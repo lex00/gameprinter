@@ -605,6 +605,8 @@ pub const TABLE: &[Row] = &[
     r("theme kit", J, Write),
     r("theme look check", J, Read),
     r("theme look fonts", J, Read),
+    // Two paintings of the theme in a browser, compared; nothing is kept.
+    r("theme look painters", J, Read),
     r("theme look cells", J, Read),
     // With --look it writes the board's frames beside the theme's, outside
     // any repo.
@@ -1120,6 +1122,8 @@ pub const LONG: &[(&str, u64)] = &[
     ("game compare", 1800),
     ("game share", 1800),
     ("game test", 900),
+    // Every baseline played, frames of each painted twice.
+    ("theme look painters", 900),
     ("agent attempt", 1800),
     // just check with the slow tests, then just check-web.
     ("tool preflight", 3600),

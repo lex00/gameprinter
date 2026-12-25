@@ -43,6 +43,10 @@ On such a game the runner also runs `gp level verify GAME --level L` on each sta
 
 Every changed stage is checked, whichever fails. A game with clips is not held to this: its screens are.
 
+### The themes a landing changed
+
+On such a game the runner runs `gp theme look painters themes/NAME --game GAME` on each large-art theme the landed commits changed a file of (GitHub issue 397): gp's two painters, the page's and the tools', paint frames of the game's baselines in it. A picture further apart than the game's contract allows fails the check, and the row says which, on which frame and by how much ([format v1](formats/format-v1.md#a-games-own-theme)). A theme it can't play (no browser, a file that won't read) fails nothing and is named in the note. A port's theme isn't checked here: its own checks may run the command.
+
 ## Approved looks
 
 When the owner says yes to a look (a quest-log row's clip and frames, judged on the screens in the game's own pictures), `gp mechanic approve GAME ROW` locks it: the row's clip (a corpus clip, or clip N of a row once it is in the corpus as GAME.ROW.NNN) is played as `gp picture` plays it, and each of its frames from the row's `from` to `to` is written to the game's `approved.toml` with its pixels apart from the original on each layer (the screen measure's distances):

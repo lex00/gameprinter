@@ -87,7 +87,7 @@ most = 8
 mean = 1
 ```
 
-Two checks read it. `crates/gp-look/tests/painters.rs` writes each game's two numbers into `scripts/web/page/painters.json` as `held`, for every game of the checkout with a contract (`templates/`, `crates/gp-exts/scratch/`), and fails when a contract says others. `scripts/web/page/painters.test.mjs` (`just page-tests`) paints the measured sprite in a real browser and holds it to every game's. `scripts/web/page/ground.test.mjs` holds a turned ground to the same list. The sprite is one made-up picture, not each game's own art, and a game outside the checkout isn't in the list.
+Three checks read it. `crates/gp-look/tests/painters.rs` writes each game's two numbers into `scripts/web/page/painters.json` as `held`, for every game of the checkout with a contract (`templates/`, `crates/gp-exts/scratch/`), and fails when a contract says others. `scripts/web/page/painters.test.mjs` (`just page-tests`) paints the measured sprite in a real browser and holds it to every game's. `scripts/web/page/ground.test.mjs` holds a turned ground to the same list. That sprite is one made-up picture, not each game's own art, and a game outside the checkout isn't in the list: `gp theme look painters THEME --game GAME` holds a game's own theme to its own contract, from the game's side ([format v1](format-v1.md#a-games-own-theme), GitHub issue 397).
 
 ## Resolution
 

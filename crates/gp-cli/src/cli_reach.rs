@@ -322,6 +322,7 @@ pub(crate) const REACH: &[Reach] = &[
         Gp,
         "crates/gp-theme-cli/src/theme_look.rs",
     ),
+    r("theme look painters", Gp, "crates/gp-cli/src/land.rs"),
     r(
         "theme look cells",
         Gp,

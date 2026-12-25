@@ -269,6 +269,11 @@ const PHRASES: &[(&str, &str, &str)] = &[
     ("theme check", "check", "the theme"),
     ("theme look check", "check", "the theme"),
     ("theme look fonts", "read", "the theme's fonts"),
+    (
+        "theme look painters",
+        "compare",
+        "the theme in both painters",
+    ),
     ("theme look new", "start", "a new theme"),
     ("theme look cut", "cut", "a returned picture to size"),
     ("theme look stage", "place", "the theme on your page"),

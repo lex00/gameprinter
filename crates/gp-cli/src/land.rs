@@ -16,8 +16,10 @@
 //! to. A game with no clips (one made here) is held to its own checks
 //! instead: `gp validate`, its baselines, its code's tests, and
 //! `gp level verify` on the stages the landing changed
-//! ([`crate::land_stages`]).
+//! ([`crate::land_stages`]), and `gp theme look painters` on the themes it
+//! did.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -228,8 +230,8 @@ pub(crate) fn own_checks(games: &Path, game: &str) -> Option<Vec<String>> {
 /// The check after a landing from `from`, with the gp `gp`, in the games
 /// checkout `games` (the home `home`): `gp clip check GAME --since FROM`,
 /// the screens of the clips the landing can move held to the scoreboard,
-/// or for a game with no clips its own checks ([`checks_of`]) and the
-/// stages the landing changed ([`stage_checks`]).
+/// or for a game with no clips its own checks ([`checks_of`]), the stages
+/// the landing changed ([`stage_checks`]) and the themes ([`theme_checks`]).
 pub(crate) fn play_check(gp: &Path, home: &Path, games: &Path, game: &str, from: &str) -> Checked {
     let dir: PathBuf = crate::labels::game_folder(games, game).unwrap_or_else(|| games.join(game));
     let mut all = Checked {
@@ -238,10 +240,10 @@ pub(crate) fn play_check(gp: &Path, home: &Path, games: &Path, game: &str, from:
         ran: Vec::new(),
         notes: Vec::new(),
     };
-    let run = |check: &str, after: &[String]| {
+    let run = |check: &str, on: &Path, after: &[String]| {
         Command::new(gp)
             .args(check.split(' '))
-            .arg(&dir)
+            .arg(on)
             .args(after)
             .current_dir(games)
             .env("GP_HOME", home)
@@ -252,7 +254,7 @@ pub(crate) fn play_check(gp: &Path, home: &Path, games: &Path, game: &str, from:
             .with_context(|| format!("gp {check} didn't run"))
     };
     for (check, after) in checks_of(&dir, from) {
-        let out = run(check, &after);
+        let out = run(check, &dir, &after);
         all.ran.push(format!("gp {check}"));
         let (fell, mut lines) = match out {
             Ok(o) => {
@@ -278,34 +280,104 @@ pub(crate) fn play_check(gp: &Path, home: &Path, games: &Path, game: &str, from:
         }
     }
     if own_checks_fit(&dir) {
-        stage_checks(&dir, from, &mut all, run);
+        let run = |check: &str, on: &Path, after: &[String]| run(check, on, after);
+        let mut failed = stage_checks(&dir, from, &mut all, run);
+        failed.extend(theme_checks(&dir, from, &mut all, run));
+        // The last check and the last line, which its row shows, are a
+        // failing one's.
+        all.fell = !failed.is_empty();
+        for (check, line) in failed {
+            all.ran.push(check);
+            all.lines.push(line);
+        }
     }
     all
 }
 
+/// A check that failed, as the person would type it, and what it said.
+type Failed = (String, String);
+
+/// Each large-art theme of the game in `dir` that the landing from `from`
+/// changed, held to `gp theme look painters`: gp's two painters paint it the
+/// same (GitHub issue 397). One it can't play is named and fails nothing.
+fn theme_checks(
+    dir: &Path,
+    from: &str,
+    all: &mut Checked,
+    run: impl Fn(&str, &Path, &[String]) -> Result<std::process::Output>,
+) -> Vec<Failed> {
+    // A commit that can't be read was said by the stages' check.
+    let files = git(
+        dir,
+        &["diff", "--name-only", "--relative", from, "--", "themes"],
+    )
+    .unwrap_or_default();
+    let themes: BTreeSet<&str> = files
+        .lines()
+        .filter_map(|f| f.strip_prefix("themes/")?.split_once('/'))
+        .map(|(theme, _)| theme)
+        .collect();
+    let mut failed = Vec::new();
+    for theme in themes {
+        let at = dir.join("themes").join(theme);
+        if gp_look::shown::look_dir(&at).is_none() {
+            continue;
+        }
+        let name = format!("gp theme look painters themes/{theme}");
+        let out = run(
+            "theme look painters",
+            &at,
+            &["--game".into(), dir.to_string_lossy().into_owned()],
+        );
+        let last = |b: &[u8]| {
+            let text = String::from_utf8_lossy(b);
+            let last = text.lines().map(str::trim).rfind(|l| !l.is_empty());
+            last.unwrap_or("it said nothing").to_owned()
+        };
+        match out {
+            Ok(o) if o.status.success() => all.ran.push(name),
+            Ok(o) if o.status.code() == Some(1) => {
+                failed.push((name, format!("theme {theme}: {}", last(&o.stdout))));
+            }
+            Ok(o) => {
+                let why = last(&o.stderr);
+                let why = why.strip_prefix("gp: ").unwrap_or(&why);
+                all.notes.push(format!(
+                    "theme {theme}: its painters weren't compared: {why}"
+                ));
+            }
+            Err(e) => all.notes.push(format!(
+                "theme {theme}: its painters weren't compared: {e:#}"
+            )),
+        }
+    }
+    failed
+}
+
 /// `gp level verify` on each stage of the game in `dir` that the landing
 /// from `from` changed, run by `run`, into `all`. Only a stage found
-/// unfinishable is a fall, said last; every other is still checked.
+/// unfinishable has failed; every other is still checked.
 fn stage_checks(
     dir: &Path,
     from: &str,
     all: &mut Checked,
-    run: impl Fn(&str, &[String]) -> Result<std::process::Output>,
-) {
+    run: impl Fn(&str, &Path, &[String]) -> Result<std::process::Output>,
+) -> Vec<Failed> {
     let levels = match crate::land_stages::changed(dir, from) {
         Ok(l) => l,
         Err(e) => {
             all.notes.push(format!(
                 "the stages it changed couldn't be read, so gp level verify ran on none: {e:#}"
             ));
-            return;
+            return Vec::new();
         }
     };
-    let (mut ran, mut lines) = (Vec::new(), Vec::new());
+    let mut failed = Vec::new();
     for level in levels {
         let name = format!("gp level verify --level {level}");
         let out = run(
             "level verify",
+            dir,
             &["--level".into(), level.clone(), "--json".into()],
         );
         let found = match &out {
@@ -317,8 +389,7 @@ fn stage_checks(
         };
         match found {
             Found::Unfinishable(said) => {
-                ran.push(name);
-                lines.push(format!("stage {level}: {said}"));
+                failed.push((name, format!("stage {level}: {said}")));
             }
             Found::Finished(said) => {
                 all.ran.push(name);
@@ -328,11 +399,7 @@ fn stage_checks(
             Found::Unchecked(why) => all.notes.push(format!("stage {level}: {why}")),
         }
     }
-    all.fell = !ran.is_empty();
-    // The last check and the last line, which its row shows, are a failing
-    // stage's.
-    all.ran.extend(ran);
-    all.lines.extend(lines);
+    failed
 }
 
 #[cfg(test)]
@@ -442,6 +509,39 @@ mod tests {
         let c = check();
         assert!(c.fell);
         assert_eq!(c.lines.last().unwrap(), "jump differs");
+        // A theme the landing changed is painted by both painters: apart, it
+        // fails; one the check can't play is named and fails nothing. A
+        // folder that is no large-art theme isn't asked about.
+        let from = git(&r, &["rev-parse", "HEAD"]).unwrap();
+        for f in ["neon/theme/look.txt", "plain/theme.toml"] {
+            let p = r.join("hilltop/themes").join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+        }
+        git(&r, &["add", "-A"]).unwrap();
+        git(&r, &["commit", "-q", "-m", "hilltop: a theme"]).unwrap();
+        let check_from = || play_check(&gp, d.path(), &r, "hilltop", &from);
+        let painters = "gp theme look painters themes/neon".to_owned();
+        script("exit 0");
+        let c = check_from();
+        assert_eq!((c.fell, c.ran.last()), (false, Some(&painters)));
+        assert!(!c.ran.iter().any(|r| r.contains("plain")), "{c:?}");
+        script(
+            "[ \"$1\" = theme ] && { echo frame 9: 40; echo FAIL: art/hat.png is apart; exit 1; }; exit 0",
+        );
+        let c = check_from();
+        assert_eq!((c.fell, c.ran.last()), (true, Some(&painters)));
+        assert_eq!(
+            c.lines.last().unwrap(),
+            "theme neon: FAIL: art/hat.png is apart"
+        );
+        script("[ \"$1\" = theme ] && { echo gp: no browser >&2; exit 2; }; exit 0");
+        let c = check_from();
+        assert!(!c.fell && !c.ran.contains(&painters), "{c:?}");
+        assert_eq!(
+            c.notes,
+            ["theme neon: its painters weren't compared: no browser"]
+        );
         std::fs::write(r.join("hilltop/scoreboard.toml"), "").unwrap();
         assert_eq!(check().ran, ["gp clip check"]);
         assert_eq!(own_checks(&r, "hilltop"), None);

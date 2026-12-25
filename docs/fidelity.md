@@ -25,6 +25,7 @@ The checks that compare pictures, and what each does on an original:
 | `gp theme look check` | A theme's pictures with the game's own: each pose's body box and floor within the theme kit's tolerance, and no picture a copy of the game's | Runs, against the pictures the original was built with (`gp template build`). It never compares two frames |
 | The page check's picture sections (`check-page.mjs`, `pictures-rom-*`) | The page's canvas with the SHA-256 kept in the game's `page-pictures.txt`, exactly | Doesn't run: its moments are for games played from a ROM |
 | `painters.test.mjs` | The page's painter with the tools', on a made-up sprite | Holds to its contract's `[painters]` |
+| `gp theme look painters THEME --game GAME` | The page's painter with the tools', on frames of the game's own baselines in its own theme | Holds to its contract's `[painters]` |
 | The gate | Nothing now: it was deleted on 2026-12-17 ([landing](landing.md)), and `gp clip check` after a commit is what is left of it | As `gp clip check` |
 
 ## What gameprinter has
