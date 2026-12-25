@@ -27,7 +27,9 @@ const OVER = 1 / 512;
 // the processor gives an upright box that starts between two pixels whole
 // pixels at its edges, where one painted by the graphics card gives a pixel
 // the part of it the box covers. With this the first does as the second
-// (GitHub issue 360), and as the tools' painter does.
+// (GitHub issue 360), and as the tools' painter does. It also has the
+// processor weigh a picture's pixels as it does for a turned one, which
+// `OVER` is for; an upright box's own edges are `paintUpright`'s.
 const LEAN = -1 / (1 << 20);
 
 // Whether the transform `t` leaves a box on whole canvas pixels as it is: it is
@@ -296,6 +298,74 @@ function paintSlants(ctx, img, slants, x, w, k) {
   }
 }
 
+// Whether the transform `t` only scales a box and moves it: it stays upright.
+const upright = (t) => t[1] === 0 && t[2] === 0 && t[0] > 0 && t[3] > 0;
+
+// The canvas pixels a box from `lo`, `len` long, lies on one way, as the parts
+// it is painted in: the pixels it covers whole together, and each one it
+// covers in part alone. `at` and `n` are a part's first pixel and how many,
+// `cover` how much of them the box covers, and `lo` and `len` where a picture
+// `own` pixels long is put to paint them. For the whole pixels that is the box.
+// For a pixel covered in part it is the picture at its own size with the point
+// the pixel's middle shows on that middle, the picture's edge held past it: so
+// the picture covers the pixel whole.
+function parts(lo, len, own) {
+  const hi = lo + len;
+  const [first, last] = [Math.floor(lo + 1e-6), Math.ceil(hi - 1e-6)];
+  const [a, b] = [Math.ceil(lo - 1e-6), Math.floor(hi + 1e-6)];
+  const out = [];
+  const point = (p) => {
+    const cover = Math.min(p + 1, hi) - Math.max(p, lo);
+    const shown = Math.max(0.5, Math.min(own - 0.5, ((p + 0.5 - lo) * own) / len));
+    if (cover > 0) out.push({ at: p, n: 1, cover, lo: p + 0.5 - shown, len: own });
+  };
+  for (let p = first; p < Math.min(a, last); p++) point(p);
+  if (b > a) out.push({ at: a, n: b - a, cover: 1, lo, len });
+  for (let p = Math.max(a, b); p < last; p++) point(p);
+  return out;
+}
+
+// A picture scaled and not turned (a body a view makes smaller far off), in
+// the box draw `d`'s transform gives it. The box lies between the canvas's
+// pixels, and a canvas gives a pixel at the box's top or bottom edge a
+// quarter, a half, three quarters or all of the picture where the box covers
+// another part of it: a bright foot was an eighth of its colour off (GitHub
+// issue 402). So nothing is left to the canvas's edges here. The pixels the
+// box covers whole are painted cut to themselves, and each row, column and
+// corner it covers in part is painted alone, cut to its whole pixels and as
+// strong as the part covered, as the tools' painter has it (gp_look::paint,
+// `Turned::back`).
+function paintUpright(ctx, img, d, u) {
+  const [, x, y, w, h, fx, fy, , cut, , tf] = d;
+  const [W, H] = [(w * u * tf[0]) / ONE, (h * u * tf[3]) / ONE];
+  const [X, Y] = [(x + w / 2 + tf[4]) * u - W / 2, (y + h / 2 + tf[5]) * u - H / 2];
+  // The cuts are on the screen, before any flip.
+  if (cut?.length) {
+    const [kx, ky] = [W / (w / 16), H / (h / 16)];
+    ctx.beginPath();
+    ctx.rect(X, Y, W, H);
+    for (const [cx0, cy0, cw, ch] of cut) ctx.rect(X + cx0 * kx, Y + cy0 * ky, cw * kx, ch * ky);
+    ctx.clip("evenodd");
+  }
+  const strong = ctx.globalAlpha;
+  const across = parts(X, W, img.width);
+  for (const row of parts(Y, H, img.height))
+    for (const col of across) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(col.at, row.at, col.n, row.n);
+      ctx.clip();
+      ctx.globalAlpha = strong * row.cover * col.cover;
+      ctx.translate(col.lo + (fx ? col.len : 0), row.lo + (fy ? row.len : 0));
+      ctx.scale(fx ? -1 : 1, fy ? -1 : 1);
+      // Put that much back, so its samples are over.
+      ctx.translate((-OVER * col.len) / img.width, (-OVER * row.len) / img.height);
+      ctx.transform(1, LEAN, LEAN, 1, 0, 0);
+      ctx.drawImage(img, 0, 0, col.len, row.len);
+      ctx.restore();
+    }
+}
+
 // The canvas a leaning layer is painted level on, clear over `w` by `h`: one
 // for the page, as large as the largest asked for.
 let sheet = null;
@@ -339,6 +409,11 @@ export function paintPicture(ctx, img, d, k, sized = (i) => i) {
     ctx.restore();
     return;
   }
+  if (tf && upright(tf) && !still(tf, [x, y, w, h], u)) {
+    paintUpright(ctx, sized(img), d, u);
+    ctx.restore();
+    return;
+  }
   if (tf) turn(ctx, tf, x, y, w, h, u);
   else ctx.translate(x * u, y * u);
   // The cuts are on the screen, before any flip.
@@ -351,7 +426,7 @@ export function paintPicture(ctx, img, d, k, sized = (i) => i) {
   ctx.translate(fx ? w * u : 0, fy ? h * u : 0);
   ctx.scale(fx ? -1 : 1, fy ? -1 : 1);
   const own = sized(img);
-  // A turned or scaled one is put that much back, so its samples are over.
+  // A turned one is put that much back, so its samples are over.
   if (tf && !still(tf, [x, y, w, h], u)) {
     ctx.translate((-OVER * w * u) / own.width, (-OVER * h * u) / own.height);
     ctx.transform(1, LEAN, LEAN, 1, 0, 0);

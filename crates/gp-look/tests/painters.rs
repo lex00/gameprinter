@@ -25,7 +25,9 @@ const GREY: [u8; 4] = [90, 90, 90, 255];
 
 /// A made-up sprite of `n` pixels a side: a disc with a dark edge, two
 /// colours a side, a light bar and a corner of single-pixel checks. No
-/// two of its quarters are alike, so a wrong turn or flip shows.
+/// two of its quarters are alike, so a wrong turn or flip shows. It stands
+/// on a light foot that goes to the picture's bottom edge, so how much of a
+/// pixel a box's edge covers shows (GitHub issue 402).
 fn sprite(n: u32) -> Rgba {
     let mut p = Rgba::new(n, n);
     let c = f64::from(n) / 2.0;
@@ -33,7 +35,9 @@ fn sprite(n: u32) -> Rgba {
         for x in 0..n {
             let (dx, dy) = (f64::from(x) + 0.5 - c, f64::from(y) + 0.5 - c);
             let r = dx.hypot(dy) / c;
-            let colour = if r > 1.0 {
+            let colour = if r > 0.85 && dy > 0.0 && dx.abs() < c / 4.0 {
+                [240, 240, 240, 255]
+            } else if r > 1.0 {
                 [0, 0, 0, 0]
             } else if r > 0.85 {
                 [20, 16, 40, 255]
@@ -53,8 +57,9 @@ fn sprite(n: u32) -> Rgba {
 }
 
 /// The transforms measured, by name: four scales and three turns about the
-/// middle of the box, and the four scales about its foot
-/// ([`gp_present::place::about`]).
+/// middle of the box, the four scales about its foot
+/// ([`gp_present::place::about`]), and two scales that leave its foot between
+/// two pixels.
 fn cases() -> Vec<(String, [i64; 6])> {
     let mut out = Vec::new();
     for (n, s) in [("1/4", 256), ("1/2", 512), ("3/4", 768), ("3/2", 1536)] {
@@ -66,6 +71,12 @@ fn cases() -> Vec<(String, [i64; 6])> {
     for (n, s) in [("1/4", 256), ("1/2", 512), ("3/4", 768), ("3/2", 1536)] {
         let t = about([s, 0, 0, s, 0, 0], [0, BOX[3] * ART_SUB / 2]);
         out.push((format!("foot {n}"), t));
+    }
+    // A little larger and moved, as a view has a body that comes nearer: the
+    // foot's edge is between two pixels, three eighths past a pixel's top at
+    // one scale or the other (GitHub issue 402).
+    for (s, down) in [(1054, -6), (1064, -8)] {
+        out.push((format!("upright {s}"), [s, 0, 0, s, 0, down]));
     }
     out
 }

@@ -167,11 +167,18 @@ fn blend(img: &mut Rgba, x: i64, y: i64, c: [u8; 3], alpha: u32) {
 /// weighs in sixteenths, rounded down; one painted by the graphics card weighs
 /// as near as it can. Under the first the page was past the tolerance in a
 /// browser with the second (GitHub issue 360). This is three eighths of the way
-/// from the first to the second, so it is within a 25th of a pixel of both, and
+/// from the first to the second, so it is within a 24th of a pixel of both, and
 /// at a whole sixteenth, a pixel's middle with it, all three are one.
+///
+/// A point a 512th of a pixel under a whole sixteenth, or nearer, is that
+/// sixteenth, for the page samples that far over (`OVER` in art-depth.js) and
+/// the processor's canvas rounds down from there. Taken to the nearest 128th
+/// instead, a point between a 256th and a 512th under was a sixteenth more
+/// here than there: 23 of 255 on a picture's sharpest pixels (GitHub issue
+/// 402).
 fn between_pixels(v: f64) -> (i64, u32) {
-    // In 128ths, to the nearest: rounded down, as a cast is not under 0.
-    let n = ((v - 0.5) * 128.0 + 0.5).floor() as i64;
+    // In 128ths, a quarter of one over: rounded down, as a cast is not under 0.
+    let n = ((v - 0.5) * 128.0 + 0.25).floor() as i64;
     let part = (n & 127) as u32;
     (n >> 7, part / 8 * 16 + part % 8 * 3 / 4)
 }
@@ -1478,7 +1485,7 @@ mod tests {
     }
 
     /// A point between two pixels: a whole sixteenth is itself, under 0 as
-    /// over it, and what is past one is within a 25th of both a sixteenth
+    /// over it, and what is past one is within a 24th of both a sixteenth
     /// rounded down and the point.
     #[test]
     fn a_point_is_weighed_between_the_two_canvas_rules() {
@@ -1493,9 +1500,10 @@ mod tests {
             let (low, part) = between_pixels(v);
             let at = low as f64 + f64::from(part) / 256.0;
             let true_at = v - 0.5;
-            // A point within a 256th of the next sixteenth is it.
-            let down = ((true_at + 1.0 / 256.0) * 16.0).floor() / 16.0;
-            assert!((at - true_at).abs() < 0.04, "{v}: {at}");
+            // A point within a 512th of the next sixteenth is it, as on the
+            // page (`OVER`).
+            let down = ((true_at + 1.0 / 512.0) * 16.0).floor() / 16.0;
+            assert!((at - true_at).abs() < 0.042, "{v}: {at}");
             assert!((0.0..0.04).contains(&(at - down)), "{v}: {at}");
         }
     }
