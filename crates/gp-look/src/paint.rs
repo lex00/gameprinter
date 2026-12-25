@@ -156,15 +156,31 @@ fn blend(img: &mut Rgba, x: i64, y: i64, c: [u8; 3], alpha: u32) {
     );
 }
 
+/// How a point one way across a picture (in its pixels) lies between the
+/// middles of two of them: the first one's number, and how much of the next
+/// one there is, in 256ths.
+///
+/// A browser's canvas has one of two rules. One painted by the processor
+/// weighs in sixteenths, rounded down; one painted by the graphics card weighs
+/// as near as it can. Under the first the page was past the tolerance in a
+/// browser with the second (GitHub issue 360). This is three eighths of the way
+/// from the first to the second, so it is within a 25th of a pixel of both, and
+/// at a whole sixteenth, a pixel's middle with it, all three are one.
+fn between_pixels(v: f64) -> (i64, u32) {
+    // In 128ths, to the nearest: rounded down, as a cast is not under 0.
+    let n = ((v - 0.5) * 128.0 + 0.5).floor() as i64;
+    let part = (n & 127) as u32;
+    (n >> 7, part / 8 * 16 + part % 8 * 3 / 4)
+}
+
 /// The picture's colour at a point of it (in its pixels), its four nearest
-/// pixels weighed as the page's canvas weighs them: each by its opacity,
-/// in sixteenths of the way from one to the next, the picture's edge held
-/// past it. The colour comes multiplied by its opacity.
+/// pixels weighed as the page's canvas weighs them ([`between_pixels`]), each
+/// by its opacity, the picture's edge held past it. The colour comes
+/// multiplied by its opacity.
 fn smooth(p: &Rgba, at: [f64; 2]) -> [f64; 4] {
     let [(x, fx), (y, fy)] = at.map(|v| {
-        let v = v - 0.5;
-        let low = v.floor();
-        (low as i64, ((v - low) * 16.0 + 1e-6).floor() / 16.0)
+        let (low, part) = between_pixels(v);
+        (low, f64::from(part) / 256.0)
     });
     let get = |i: i64, j: i64| {
         let c = p.get(
@@ -598,14 +614,16 @@ fn slant(
     [y0, y1]: [i64; 2],
     over: Option<u32>,
 ) {
+    // What the four pixels' weights come to.
+    const ALL: u32 = 1 << 16;
+    let whole = 255.0 * 255.0 * f64::from(ALL);
     let alpha = over.unwrap_or(255);
     // The two steps along one line: the page's matrix has no way back.
     if i128::from(dx) * i128::from(ey) == i128::from(dy) * i128::from(ex) || x0 >= x1 {
         return;
     }
     let (pw, ph) = (i64::from(p.width), i64::from(p.height));
-    // In sixteenths of a picture's pixel, for each of the image's.
-    let part = 16.0 / gp_present::place::FINE as f64;
+    let part = 1.0 / gp_present::place::FINE as f64;
     let k = scale as f64;
     let off = off as f64 / gp_present::place::FINE as f64;
     for row in y0..y1 {
@@ -628,25 +646,24 @@ fn slant(
         let first = (row * i64::from(img.width) + x0) as usize;
         let line = &mut img.pixels[first..first + (x1 - x0) as usize];
         for (i, under) in line.iter_mut().enumerate() {
-            let [u, v] =
-                [0, 1].map(|n| (start[n] + step[n] * i as f64 - 8.0 + 1e-6).floor() as i64);
-            let (fx, fy) = ((u & 15) as u32, (v & 15) as u32);
-            let (sx, sy) = ((u >> 4).rem_euclid(pw), (v >> 4).rem_euclid(ph));
+            let [(u, fx), (v, fy)] = [0, 1].map(|n| between_pixels(start[n] + step[n] * i as f64));
+            let (sx, sy) = (u.rem_euclid(pw), v.rem_euclid(ph));
             let right = if sx + 1 == pw { 0 } else { sx + 1 };
             let below = if sy + 1 == ph { 0 } else { sy + 1 };
             let get = |x: i64, y: i64| p.pixels[(y * pw + x) as usize];
             let four = [
-                (get(sx, sy), (16 - fx) * (16 - fy)),
-                (get(right, sy), fx * (16 - fy)),
-                (get(sx, below), (16 - fx) * fy),
+                (get(sx, sy), (256 - fx) * (256 - fy)),
+                (get(right, sy), fx * (256 - fy)),
+                (get(sx, below), (256 - fx) * fy),
                 (get(right, below), fx * fy),
             ];
-            // In 256ths; a colour is weighed by its opacity.
+            // The weights are 65536 in all, and a colour is weighed by its
+            // opacity: 65536 * 255 * 255 is within a u32.
             let a: u32 = four.iter().map(|(c, w)| u32::from(c[3]) * w).sum();
-            if a == 255 * 256 && alpha == 255 {
+            if a == 255 * ALL && alpha == 255 {
                 for n in 0..3 {
                     let c: u32 = four.iter().map(|(c, w)| u32::from(c[n]) * w).sum();
-                    under[n] = ((c + 128) >> 8) as u8;
+                    under[n] = ((c + ALL / 2) / ALL) as u8;
                 }
             } else if over.is_none() {
                 for n in 0..3 {
@@ -656,16 +673,16 @@ fn slant(
                         .sum();
                     under[n] = ((c + a / 2) / a.max(1)) as u8;
                 }
-                under[3] = ((a + 128) >> 8) as u8;
+                under[3] = ((a + ALL / 2) / ALL) as u8;
                 continue;
             } else if a > 0 {
-                let left = 1.0 - f64::from(a * alpha) / (255.0 * 255.0 * 256.0);
+                let left = 1.0 - f64::from(a * alpha) / whole;
                 for n in 0..3 {
                     let c: u32 = four
                         .iter()
                         .map(|(c, w)| u32::from(c[n]) * u32::from(c[3]) * w)
                         .sum();
-                    let c = f64::from(c) * f64::from(alpha) / (255.0 * 255.0 * 256.0);
+                    let c = f64::from(c) * f64::from(alpha) / whole;
                     under[n] = (c + f64::from(under[n]) * left).round() as u8;
                 }
             }
@@ -676,9 +693,8 @@ fn slant(
 
 /// A draw's box under its transform, on an image. The box is where the
 /// draw has it to a sixteenth of a game pixel, not to a whole image pixel.
-/// Its edges are as on the page's canvas: of a turned box a pixel it covers
-/// in part takes that part of it, and an upright one has the pixels whose
-/// middle it covers, whole.
+/// Its edges are as on the page's canvas: a pixel it covers in part takes that
+/// part of it.
 struct Turned {
     /// The matrix in image pixels about the box's middle, and its
     /// inverse's four numbers.
@@ -688,8 +704,6 @@ struct Turned {
     half: [f64; 2],
     /// How far across the box, and down it, one image pixel is at most.
     step: [f64; 2],
-    /// The box's sides are still along the image's.
-    upright: bool,
 }
 
 impl Turned {
@@ -718,7 +732,6 @@ impl Turned {
                 origin[1] as f64 + d.y as f64 * k + half[1],
             ],
             half,
-            upright: (t[1] == 0 && t[2] == 0) || (t[0] == 0 && t[3] == 0),
             step: [m[3].hypot(m[2]) / det.abs(), m[1].hypot(m[0]) / det.abs()],
         })
     }
@@ -745,7 +758,8 @@ impl Turned {
 
     /// The point of the box drawn at the image's pixel, in parts of its
     /// width and height from its top left, and how much of the pixel the
-    /// box covers (0 to 1).
+    /// box covers (0 to 1): of an upright box between two pixels too, as a
+    /// canvas painted by the graphics card has it (GitHub issue 360).
     fn back(&self, x: i64, y: i64) -> ([f64; 2], f64) {
         let (px, py) = (
             x as f64 + 0.5 - self.mid[0] - self.m[4],
@@ -757,13 +771,6 @@ impl Turned {
         ];
         let part = |k: usize| {
             let wide = 2.0 * self.half[k];
-            if self.upright {
-                return if at[k] >= 0.0 && at[k] < wide {
-                    1.0
-                } else {
-                    0.0
-                };
-            }
             (at[k].min(wide - at[k]) / self.step[k] + 0.5).clamp(0.0, 1.0)
         };
         (
@@ -1293,6 +1300,50 @@ mod tests {
             paint_one(d.path(), &art, none).pixels,
             flat(24, 16, GREY).pixels
         );
+    }
+
+    /// A point between two pixels: a whole sixteenth is itself, under 0 as
+    /// over it, and what is past one is within a 25th of both a sixteenth
+    /// rounded down and the point.
+    #[test]
+    fn a_point_is_weighed_between_the_two_canvas_rules() {
+        for whole in [-3i64, -1, 0, 2, 4095] {
+            for n in 0..16u32 {
+                let v = whole as f64 + 0.5 + f64::from(n) / 16.0;
+                assert_eq!(between_pixels(v), (whole, n * 16), "{v}");
+            }
+        }
+        for n in -5000..5000i64 {
+            let v = n as f64 / 1000.0;
+            let (low, part) = between_pixels(v);
+            let at = low as f64 + f64::from(part) / 256.0;
+            let true_at = v - 0.5;
+            // A point within a 256th of the next sixteenth is it.
+            let down = ((true_at + 1.0 / 256.0) * 16.0).floor() / 16.0;
+            assert!((at - true_at).abs() < 0.04, "{v}: {at}");
+            assert!((0.0..0.04).contains(&(at - down)), "{v}: {at}");
+        }
+    }
+
+    /// An upright box that starts between two pixels has a part of each at
+    /// its edges, as a turned one has.
+    #[test]
+    fn a_scaled_box_between_pixels_has_a_part_of_its_edge() {
+        let d = tempfile::tempdir().unwrap();
+        let (art, _) = look(
+            d.path(),
+            "scale 1\npic hero.png red.png 8 4 0 0\n",
+            &[("red.png", flat(8, 4, RED))],
+        );
+        // 4 by 2 about (12.25, 8): 10.25 to 14.25, a quarter and 7 to 9.
+        let mut one = art_draw(0, 8, 6, 8, 4);
+        one.transform = Some([512, 0, 0, 512, 4, 0]);
+        let img = paint_one(d.path(), &art, one);
+        // Red over a grey of 90: 90 + 165 times the part.
+        let red = |x| img.get(x, 7)[0];
+        assert_eq!([red(9), red(11), red(13), red(15)], [90, 255, 255, 90]);
+        assert_eq!([red(10), red(14)], [214, 131]);
+        assert_eq!([img.get(11, 6), img.get(11, 9)], [GREY; 2]);
     }
 
     /// A per-line layer: each line takes its own row of the picture, at

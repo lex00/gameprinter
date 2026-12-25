@@ -19,8 +19,20 @@ export const ONE = 1024;
 // How far over, in a picture's pixels, a sample is taken. A canvas painted by
 // the processor weighs two pixels in sixteenths, rounded down, so one that
 // lies on a whole sixteenth is a whole sixteenth off when the browser's own
-// rounding puts it a hair under (GitHub issue 364).
+// rounding puts it a hair under (GitHub issue 364). The tools' painter takes
+// a point this near a sixteenth for the sixteenth (`between_pixels`).
 const OVER = 1 / 512;
+
+// Hardly a lean at all: a hundredth of a pixel at the most. A canvas painted by
+// the processor gives an upright box that starts between two pixels whole
+// pixels at its edges, where one painted by the graphics card gives a pixel
+// the part of it the box covers. With this the first does as the second
+// (GitHub issue 360), and as the tools' painter does.
+const LEAN = -1 / (1 << 20);
+
+// Whether the transform `t` leaves a box on whole canvas pixels as it is: it is
+// painted as one with none.
+const still = (t, box, u) => t.every((v, i) => v === (i === 0 || i === 3 ? ONE : 0)) && box.every((v) => Number.isInteger(v * u));
 
 // Puts the canvas at the top left of a draw's box `[x, y, w, h]`
 // (sixteenths of a game pixel, `u` canvas pixels to one) under the
@@ -79,7 +91,7 @@ export function slantStrips(slants, x0, w, k) {
     const det = a * d - b * c;
     if (det === 0) return;
     const m = { a: d / det, b: -b / det, c: -c / det, d: a / det, e: 0, f: 0 };
-    const [px, py] = [x / 65536, y / 65536];
+    const [px, py] = [x / 65536 + OVER, y / 65536 + OVER];
     m.e = left - (m.a * px + m.c * py);
     m.f = top + high / 2 - (m.b * px + m.d * py);
     out.push({ box: [left, top, wide, high], m });
@@ -217,7 +229,7 @@ export function paintPicture(ctx, img, d, k, sized = (i) => i) {
       on.setTransform(1, 0, 0, 1, -x * u, -y * u);
       paintSlants(on, img, slants, x, w, k);
       turn(ctx, tf, x, y, w, h, u);
-      ctx.drawImage(on.canvas, 0, 0, W, H, 0, 0, W, H);
+      ctx.drawImage(on.canvas, 0, 0, W, H, -OVER, -OVER, W, H);
     } else paintSlants(ctx, img, slants, x, w, k);
     ctx.restore();
     return;
@@ -233,7 +245,13 @@ export function paintPicture(ctx, img, d, k, sized = (i) => i) {
   }
   ctx.translate(fx ? w * u : 0, fy ? h * u : 0);
   ctx.scale(fx ? -1 : 1, fy ? -1 : 1);
-  ctx.drawImage(sized(img), 0, 0, w * u, h * u);
+  const own = sized(img);
+  // A turned or scaled one is put that much back, so its samples are over.
+  if (tf && !still(tf, [x, y, w, h], u)) {
+    ctx.translate((-OVER * w * u) / own.width, (-OVER * h * u) / own.height);
+    ctx.transform(1, LEAN, LEAN, 1, 0, 0);
+  }
+  ctx.drawImage(own, 0, 0, w * u, h * u);
   ctx.restore();
 }
 

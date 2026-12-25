@@ -188,7 +188,9 @@ test("a turned layer's line is a strip under its own matrix", () => {
   const one = 65536;
   const [s] = slantStrips([[7, 3 * one, 5 * one, 0, 2 * one, one, 0]], 32, 24 * 16, 4);
   assert.deepEqual(s.box, [8, 28, 96, 4]);
-  const at = (x, y) => [s.m.a * x + s.m.c * y + s.m.e, s.m.b * x + s.m.d * y + s.m.f];
+  // Each sample is a 512th of a picture's pixel over (GitHub issue 364).
+  const over = 1 / 512;
+  const at = (x, y) => [s.m.a * (x + over) + s.m.c * (y + over) + s.m.e, s.m.b * (x + over) + s.m.d * (y + over) + s.m.f];
   // The left end of the line's middle, a game pixel right, and one down.
   assert.deepEqual(at(3, 5), [8, 30]);
   assert.deepEqual(at(3, 7), [12, 30]);
@@ -212,5 +214,5 @@ test("a turned layer's line is a strip under its own matrix", () => {
   const lines = [0, 1].map((r) => [r, 0, 0, one, 0, 0, one]);
   paintPicture(ctx, { width: 8, height: 8 }, [...draw(0, 0, 8, 2, { lines: [] }), lines], 2);
   assert.equal(ctx.fillStyle, all);
-  assert.deepEqual(calls, [["pattern", "repeat"], ["matrix", 0], ["fill", 0, 0, 16, 2], ["matrix", 0], ["fill", 0, 2, 16, 2]]);
+  assert.deepEqual(calls, [["pattern", "repeat"], ["matrix", -2 * over], ["fill", 0, 0, 16, 2], ["matrix", -2 * over], ["fill", 0, 2, 16, 2]]);
 });

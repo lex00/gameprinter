@@ -358,34 +358,36 @@ A sprite scaled about its foot must not leave the ground. Both painters turn abo
 
 ## The two painters
 
-GitHub issue 321. The page's painter is the browser's canvas, which smooths a turned or scaled picture and its edges. The tools' painter (`gp_look::paint`) samples such a draw the same way: the four nearest pixels, weighed by their opacity in sixteenths of the way from one to the next, and at the edge of a turned box a pixel it covers in part takes that part. An upright box, scaled or not, has the pixels whose middle it covers, whole. The two are the same to a tolerance:
+GitHub issue 321. The page's painter is the browser's canvas, which smooths a turned or scaled picture and its edges. The tools' painter (`gp_look::paint`) samples such a draw the same way: the four nearest pixels, weighed by their opacity and by how near they are, and at the edge of the box, turned or upright, a pixel it covers in part takes that part. The two are the same to a tolerance:
 
 **On a draw with a transform, no pixel's red, green or blue is more than 16 of 255 apart, and the pixels painted are no more than 2 apart on average.**
 
 Those are the defaults. A game says its own in its contract, `[painters]` in `fidelity.toml` with `most` and `mean` ([the contract](contract.md#the-painters)).
 
-Measured on 2026-12-22 in Chrome Headless Shell 156.0.8078.4 on a Mac. The art is a made-up sprite in a box of 16 by 16 game pixels on a flat ground: a disc with a dark edge, four flat colours and a quarter of single-pixel checks. At scale 1 its picture is 16 by 16, at scale 6 it is 96 by 96. A pixel counts when either painter paints it. It differs by the largest of its red, green and blue. "Before" is the tools' painter taking the nearest pixel, as it did until this issue.
+A canvas has one of two rules for how near a pixel is, and a page can't choose. One painted by the processor, as the headless shell's is, weighs in sixteenths of a pixel, rounded down. One painted by the graphics card, as an installed Chrome's is, weighs as near as it can. Until GitHub issue 360 the tools had the first rule, and installed Chrome was past the tolerance: up to 35 apart on a pixel and 2.96 on average. The tools now weigh three eighths of the way from the first rule to the second (`gp_look::paint`, `between_pixels`), and both are within it. The page leans an upright box by less than a pixel can show, since the processor's canvas would else give its edges whole pixels.
 
-| Scale | Transform | Pixels | Before: differ | Before: most | Before: mean | Now: differ | Now: most | Now: mean |
-|---|---|---|---|---|---|---|---|---|
-| 1 | scale 1/4 | 16 | 13 | 151 | 58.6 | 8 | 1 | 0.5 |
-| 1 | scale 1/2 | 60 | 45 | 173 | 51.4 | 12 | 1 | 0.2 |
-| 1 | scale 3/4 | 132 | 96 | 158 | 31.6 | 73 | 15 | 1.4 |
-| 1 | scale 3/2 | 504 | 337 | 173 | 32.1 | 200 | 1 | 0.4 |
-| 1 | turn 15 | 236 | 171 | 132 | 30.9 | 141 | 4 | 0.7 |
-| 1 | turn 45 | 248 | 192 | 108 | 27.1 | 162 | 5 | 0.9 |
-| 1 | turn 90 | 208 | 0 | 0 | 0 | 0 | 0 | 0 |
-| 6 | scale 1/4 | 468 | 153 | 151 | 26.0 | 26 | 1 | 0.1 |
-| 6 | scale 1/2 | 1852 | 490 | 173 | 21.3 | 45 | 1 | 0.0 |
-| 6 | scale 3/4 | 4176 | 1173 | 151 | 17.1 | 357 | 1 | 0.1 |
-| 6 | scale 3/2 | 16632 | 4876 | 173 | 16.2 | 1971 | 1 | 0.1 |
-| 6 | turn 15 | 7426 | 2122 | 173 | 15.6 | 1599 | 3 | 0.2 |
-| 6 | turn 45 | 7404 | 2163 | 144 | 15.6 | 1602 | 13 | 0.3 |
-| 6 | turn 90 | 7232 | 0 | 0 | 0 | 0 | 0 | 0 |
-| 1 | a camera's frame | 523 | | | | 166 | 12 | 0.4 |
-| 6 | a camera's frame | 17270 | | | | 2803 | 1 | 0.2 |
-| 1 | a radial view's cut pieces | 353 | | | | 77 | 3 | 0.3 |
-| 6 | a radial view's cut pieces | 11674 | | | | 384 | 7 | 0.0 |
+Measured on 2026-12-24 on a Mac in Chrome Headless Shell 156.0.8078.4 and in installed Chrome 159.0.8154.113 ("Chrome" in the table). The art is a made-up sprite in a box of 16 by 16 game pixels on a flat ground: a disc with a dark edge, four flat colours and a quarter of single-pixel checks. At scale 1 its picture is 16 by 16, at scale 6 it is 96 by 96. A pixel counts when either painter paints it. It differs by the largest of its red, green and blue. "Before" is the tools' painter taking the nearest pixel, as it did until GitHub issue 321, against the shell on 2026-12-22.
+
+| Scale | Transform | Pixels | Before: differ | Before: most | Before: mean | Shell: differ | Shell: most | Shell: mean | Chrome: differ | Chrome: most | Chrome: mean |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | scale 1/4 | 18 | 13 | 151 | 58.6 | 14 | 2 | 0.89 | 6 | 1 | 0.38 |
+| 1 | scale 1/2 | 62 | 45 | 173 | 51.4 | 30 | 2 | 0.52 | 3 | 1 | 0.05 |
+| 1 | scale 3/4 | 136 | 96 | 158 | 31.6 | 82 | 4 | 0.94 | 77 | 9 | 1.66 |
+| 1 | scale 3/2 | 512 | 337 | 173 | 32.1 | 264 | 5 | 0.76 | 281 | 10 | 1.51 |
+| 1 | turn 15 | 236 | 171 | 132 | 30.9 | 156 | 13 | 1.42 | 154 | 10 | 1.97 |
+| 1 | turn 45 | 248 | 192 | 108 | 27.1 | 173 | 5 | 1.40 | 166 | 9 | 1.99 |
+| 1 | turn 90 | 208 | 0 | 0 | 0 | 0 | 0 | 0.00 | 100 | 2 | 0.49 |
+| 6 | scale 1/4 | 472 | 153 | 151 | 26.0 | 58 | 1 | 0.12 | 22 | 1 | 0.05 |
+| 6 | scale 1/2 | 1858 | 490 | 173 | 21.3 | 53 | 1 | 0.03 | 8 | 1 | 0.00 |
+| 6 | scale 3/4 | 4186 | 1173 | 151 | 17.1 | 654 | 4 | 0.24 | 660 | 12 | 0.45 |
+| 6 | scale 3/2 | 16652 | 4876 | 173 | 16.2 | 2988 | 5 | 0.28 | 3667 | 11 | 0.66 |
+| 6 | turn 15 | 7430 | 2122 | 173 | 15.6 | 1871 | 14 | 0.50 | 1936 | 13 | 0.81 |
+| 6 | turn 45 | 7404 | 2163 | 144 | 15.6 | 1871 | 13 | 0.53 | 2023 | 13 | 0.83 |
+| 6 | turn 90 | 7232 | 0 | 0 | 0 | 0 | 0 | 0.00 | 1691 | 2 | 0.23 |
+| 1 | a camera's frame | 549 | | | | 222 | 8 | 0.92 | 201 | 8 | 1.07 |
+| 6 | a camera's frame | 17321 | | | | 3447 | 13 | 0.42 | 3532 | 15 | 0.77 |
+| 1 | a radial view's cut pieces | 353 | | | | 88 | 14 | 0.50 | 81 | 9 | 0.68 |
+| 6 | a radial view's cut pieces | 11675 | | | | 493 | 12 | 0.08 | 478 | 9 | 0.12 |
 
 The four scales about the foot give the same numbers as about the middle. The camera's frame is six bodies on two lanes of a perspective view, at scales from about 1/5 to 4 and standing between pixels. The radial view's pieces are two that stand on a line, one of them turned by 70 degrees, each painted in its clipped parts (GitHub issue 342).
 
@@ -393,7 +395,7 @@ A letter of a theme's font ([theme](theme.md#fonts), GitHub issue 335) is one pi
 
 A box of a colour, as a particle is ([theme](theme.md#bursts), GitHub issue 337), covers whole canvas pixels in both, one each way at least. `scripts/web/page/particles.test.mjs` holds the page to the tools' painter on the four `particles` styles and on a burst near and far off under a camera, at scales 1 and 3: the same pixels are covered, and one covered in part or by several is at most 1 of 255 apart.
 
-A panel's part ([theme](theme.md#panels), GitHub issue 339) is on whole canvas pixels in both and smoothed as above. A part drawn larger than it is in the picture is taken from the middle of its edge pixels, since the browser smooths in what lies beside the part it is given: so a stretched edge has nothing of the corner in it. `scripts/web/page/panels.test.mjs` holds the page to the tools' painter on one picture at three sizes on a repeated panel near and far off under a camera, and on one of each with no words, at three scales each and the last at four. At the scale the picture is made for, a pixel is at most 1 of 255 apart and a corner is the picture's own pixels. At the others it is held to the tolerance of a draw with a transform: measured, at most 15, and 0.9 on average. A canvas weighs in sixteenths, rounded down, and at scale 3 a repeated panel's samples lie on whole ones, where the browser's own rounding took some a sixteenth too low, 20 of 255 apart (GitHub issue 364): the page takes each a 512th of a pixel over. A page that draws a theme smaller than its own scale makes the whole picture smaller first, as it does all art, and the tools' painter doesn't.
+A panel's part ([theme](theme.md#panels), GitHub issue 339) is on whole canvas pixels in both and smoothed as above. A part drawn larger than it is in the picture is taken from the middle of its edge pixels, since the browser smooths in what lies beside the part it is given: so a stretched edge has nothing of the corner in it. `scripts/web/page/panels.test.mjs` holds the page to the tools' painter on one picture at three sizes on a repeated panel near and far off under a camera, and on one of each with no words, at three scales each and the last at four. At the scale the picture is made for, a pixel is at most 1 of 255 apart and a corner is the picture's own pixels. At the others it is held to the tolerance of a draw with a transform: measured, at most 15, and 1.0 on average, in the shell and in installed Chrome. A canvas painted by the processor weighs in sixteenths, rounded down, and at scale 3 a repeated panel's samples lie on whole ones, where the browser's own rounding took some a sixteenth too low, 20 of 255 apart (GitHub issue 364): the page takes each a 512th of a pixel over. A page that draws a theme smaller than its own scale makes the whole picture smaller first, as it does all art, and the tools' painter doesn't.
 
 A room built from pieces draws a piece lighter or darker by its `shade`, in thousandths. Each colour of the piece's picture is multiplied by it, rounded down and 255 at most, in both painters, before the piece is laid. The page does it on the pixels and not with the canvas's `filter`, which Safari leaves off (GitHub issue 346). `scripts/web/page/stages.test.mjs` holds the page to the tools' painter on one piece in nine shades, with `filter` taken out of the browser: a solid pixel is the same, and one clear in part is at most 2 of 255 apart.
 
@@ -402,7 +404,7 @@ Two other ways were measured and not taken:
 - The page with smoothing off, against the old nearest pixel. At scale 6 the four scales differed on 56, 130, 508 and 1762 pixels by up to 230: the two break a tie between two pixels different ways. With the tie broken as the canvas breaks it, the scales are equal and the turns differ on 55 and 62 pixels by up to 190. It would make the page's art jagged for the sake of the tools.
 - One Rust painter for both, as wasm in the page. The trial module was 28 KB (12 KB compressed), so its size is no bar. A frame of a room and 60 turned sprites took it 15.3 ms at scale 4 and 34.6 ms at scale 6, where the canvas took 1.9 and 3.7 ms. A frame at 60 a second has 16.7 ms.
 
-`crates/gp-look/tests/painters.rs` writes and holds the tools' pictures of the 26 cases (`scripts/web/page/painters.json`), and `scripts/web/page/painters.test.mjs` paints them on a real browser's canvas and holds them to the tolerance. A browser that paints its canvas on the graphics card may weigh pixels more finely than in sixteenths; that was not measured.
+`crates/gp-look/tests/painters.rs` writes and holds the tools' pictures of the 26 cases (`scripts/web/page/painters.json`), and `scripts/web/page/painters.test.mjs` paints them on a real browser's canvas and holds them to the tolerance. `GP_CHROME` names another browser for the page's tests: run them so with an installed Chrome after a change of either painter, since the shell alone has only one of the two rules.
 
 A draw with no transform, or the identity, is painted as it always was in both. There the tools take the nearest pixel and the page smooths, so their pixels are not held to each other.
 
@@ -654,27 +656,27 @@ A line of it is a point of the picture and two steps, `gp_present::place::Slant`
 
 The picture repeats both ways without end, with no seam and no copies. At a large-art scale each of a line's rows of pixels has the plane's own steps, so what runs away from the camera has no stairs one game pixel high (GitHub issue 365): the lines are the ones [a camera](#a-camera-that-moves-and-turns) that stands there has. Near the horizon a pixel steps over many of the picture's, and fine detail there shimmers: draw a ground with large shapes.
 
-The tools sample the four nearest pixels, wrapped round. The page fills each row with the picture as a repeated pattern under that row's matrix. The two are the same to the tolerance of "The two painters", which `scripts/web/page/ground.test.mjs` holds on the tools' pictures that `crates/gp-look/tests/ground.rs` keeps. Measured in Chrome Headless Shell 156.0.8078.4 on a Mac on 2026-12-22, on a made-up picture of 40 by 24 pixels:
+The tools sample the four nearest pixels, wrapped round. The page fills each row with the picture as a repeated pattern under that row's matrix. The two are the same to the tolerance of "The two painters", which `scripts/web/page/ground.test.mjs` holds on the tools' pictures that `crates/gp-look/tests/ground.rs` keeps. Measured as there on 2026-12-24, on a made-up picture of 40 by 24 pixels:
 
-| Case | Scale | Pixels | Differ | Most | Mean |
-|---|---|---|---|---|---|
-| turn 0 | 1 | 1440 | 302 | 11 | 0.29 |
-| turn 30 | 1 | 1440 | 360 | 1 | 0.25 |
-| turn 30 | 3 | 12960 | 3212 | 13 | 0.25 |
-| turn 90 | 1 | 1440 | 315 | 11 | 0.35 |
-| turn 215 | 1 | 1440 | 425 | 1 | 0.30 |
-| tilted | 1 | 1440 | 328 | 10 | 0.23 |
-| tilted | 3 | 12960 | 2930 | 10 | 0.23 |
-| see-through, half as strong | 1 | 1440 | 477 | 1 | 0.33 |
-| see-through, half as strong | 3 | 12960 | 4112 | 7 | 0.32 |
-| a keyed layer's lines in this form | 1 | 1440 | 295 | 15 | 0.91 |
-| a keyed layer's lines in this form | 3 | 12960 | 2901 | 15 | 0.40 |
-| leaning 17 | 1 | 1710 | 936 | 14 | 0.69 |
-| leaning 17 | 3 | 15260 | 6412 | 11 | 0.50 |
-| leaning -35 | 1 | 1750 | 950 | 8 | 0.67 |
-| leaning down | 1 | 1920 | 626 | 11 | 0.50 |
-| leaning see-through | 1 | 1708 | 1050 | 7 | 0.65 |
-| leaning see-through | 3 | 15260 | 8075 | 5 | 0.54 |
+| Case | Scale | Pixels | Shell: differ | Shell: most | Shell: mean | Chrome: differ | Chrome: most | Chrome: mean |
+|---|---|---|---|---|---|---|---|---|
+| turn 0 | 1 | 1440 | 343 | 11 | 0.56 | 349 | 11 | 1.14 |
+| turn 30 | 1 | 1440 | 427 | 15 | 0.70 | 416 | 9 | 1.00 |
+| turn 30 | 3 | 12960 | 3792 | 15 | 0.62 | 3845 | 13 | 1.03 |
+| turn 90 | 1 | 1440 | 309 | 14 | 0.42 | 458 | 9 | 0.96 |
+| turn 215 | 1 | 1440 | 494 | 14 | 0.76 | 499 | 12 | 1.25 |
+| tilted | 1 | 1440 | 384 | 15 | 0.60 | 398 | 12 | 0.99 |
+| tilted | 3 | 12960 | 3484 | 15 | 0.59 | 3627 | 14 | 1.01 |
+| see-through, half as strong | 1 | 1440 | 510 | 8 | 0.48 | 380 | 4 | 0.48 |
+| see-through, half as strong | 3 | 12960 | 4595 | 8 | 0.45 | 3457 | 7 | 0.49 |
+| a keyed layer's lines in this form | 1 | 1440 | 288 | 13 | 0.34 | 367 | 8 | 0.62 |
+| a keyed layer's lines in this form | 3 | 12960 | 2634 | 14 | 0.34 | 3202 | 10 | 0.61 |
+| leaning 17 | 1 | 1710 | 950 | 15 | 1.23 | 929 | 12 | 1.78 |
+| leaning 17 | 3 | 15260 | 6523 | 15 | 0.87 | 6292 | 15 | 1.31 |
+| leaning -35 | 1 | 1750 | 957 | 12 | 1.06 | 892 | 9 | 1.32 |
+| leaning down | 1 | 1920 | 538 | 5 | 0.55 | 550 | 11 | 1.06 |
+| leaning see-through | 1 | 1708 | 1099 | 8 | 0.84 | 800 | 6 | 0.82 |
+| leaning see-through | 3 | 15260 | 8185 | 8 | 0.66 | 5499 | 7 | 0.60 |
 
 A plane seen by a camera that leans is painted level on a sheet of its own, as large as the window turned back, and the sheet is then turned as one picture, in both painters. A line turned by itself would have its own edges smoothed, each painter its own way.
 A whole screen of 240 turned lines, a 1024 by 1024 picture, the ground turning on every frame. The page's time is a whole frame of the scratch game, its step and its paint, with the canvas made to finish by reading a pixel back; the game held 60 frames a second at each scale. The tools' is `cargo test --release -p gp-look --lib -- --ignored --nocapture --test-threads=1 frame_time`, beside the same screen of level lines.
