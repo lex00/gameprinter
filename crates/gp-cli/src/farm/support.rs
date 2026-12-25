@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Result, bail};
 use gp_evidence::Paths;
 use gp_evidence::input_log::{InputFrame, InputLog};
 
@@ -43,8 +43,7 @@ pub(crate) fn game_and_rom(
     game: &str,
     games: Option<&Path>,
 ) -> Result<(PathBuf, Vec<u8>)> {
-    let games = crate::roms_cmd::games_dir(games)
-        .context("no games checkout: pass --games or set GP_GAMES_DIR")?;
+    let games = crate::roms_cmd::games_or_own(games, paths)?;
     let dir = games.join(game);
     if !dir.is_dir() {
         bail!("no game {game} in {}", games.display());

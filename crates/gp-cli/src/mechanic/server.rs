@@ -104,6 +104,7 @@ fn controls_wasm_path(player: &Path) -> PathBuf {
 /// (package.toml's `role = "scored"`, the one the clips are of) first, then
 /// the rest in roms.toml's order; and the file.
 fn sets_of(
+    paths: &Paths,
     games: Option<&Path>,
     game: &str,
 ) -> Result<(
@@ -111,8 +112,7 @@ fn sets_of(
     Vec<gp_evidence::registry::KnownSource>,
     Vec<String>,
 )> {
-    let games = crate::roms_cmd::games_dir(games)
-        .context("no games checkout: pass --games or set GP_GAMES_DIR")?;
+    let games = crate::roms_cmd::games_or_own(games, paths)?;
     let file = games.join(game).join("roms.toml");
     let text = fs::read_to_string(&file).with_context(|| {
         format!(
@@ -158,7 +158,7 @@ pub(crate) fn choose_rom(
     game: &str,
     asked: &str,
 ) -> Result<String> {
-    let (file, sources, _) = sets_of(games, game)?;
+    let (file, sources, _) = sets_of(paths, games, game)?;
     let p = Path::new(asked);
     let id = if p.is_file() {
         let rom = crate::roms::Rom::read(p)?;
@@ -207,7 +207,7 @@ pub(super) fn game_rom(
     games: Option<&Path>,
     game: &str,
 ) -> Result<(crate::roms::Rom, String, Vec<Value>)> {
-    let (file, mut sources, scored) = sets_of(games, game)?;
+    let (file, mut sources, scored) = sets_of(paths, games, game)?;
     let picked = chosen(paths, game);
     if let Some(id) = &picked {
         sources.sort_by_key(|s| &s.id != id);
@@ -251,7 +251,7 @@ pub(crate) fn clip_rom(
     game: &str,
     set: Option<&str>,
 ) -> Result<(crate::roms::Rom, String)> {
-    let (file, sources, _) = sets_of(games, game)?;
+    let (file, sources, _) = sets_of(paths, games, game)?;
     if let Some(want) = set {
         let s = sources
             .iter()

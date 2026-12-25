@@ -109,9 +109,8 @@ pub(crate) fn run(cmd: &SealedCmd, paths: &Paths) -> Result<Outcome> {
 }
 
 /// The package folder of `game` in the games checkout.
-fn game_dir(game: &str, games: Option<&Path>) -> Result<PathBuf> {
-    let checkout = crate::roms_cmd::games_dir(games)
-        .context("no games checkout: pass --games or set GP_GAMES_DIR")?;
+fn game_dir(paths: &Paths, game: &str, games: Option<&Path>) -> Result<PathBuf> {
+    let checkout = crate::roms_cmd::games_or_own(games, paths)?;
     crate::labels::game_folder(&checkout, game)
         .with_context(|| format!("no game {game} in {}", checkout.display()))
 }
@@ -837,7 +836,7 @@ fn score(
     let key = crate::clipset::file_key(run);
     let top = sealed_root(home).join(game);
     let out = top.join(SCORES).join(&key);
-    let dir = game_dir(game, games)?;
+    let dir = game_dir(paths, game, games)?;
     let mut ctx = crate::clip_score::Ctx::open(paths, &dir, how)?;
     // Nothing of a sealed run's play goes into the shared start cache.
     ctx.starts = false;

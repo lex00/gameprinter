@@ -1257,8 +1257,7 @@ fn differs(
 /// base clip was recorded on (its log's `system`), else the scored set,
 /// whatever set the page's picker holds ([`super::server::clip_rom`]).
 fn game_and_rom(paths: &Paths, a: &Args, set: Option<&str>) -> Result<(PathBuf, Vec<u8>)> {
-    let games = crate::roms_cmd::games_dir(a.games)
-        .context("no games checkout: pass --games or set GP_GAMES_DIR")?;
+    let games = crate::roms_cmd::games_or_own(a.games, paths)?;
     let rom = match a.rom {
         Some(r) => fs::read(r).with_context(|| format!("reading {}", r.display()))?,
         None => {
@@ -1286,8 +1285,7 @@ fn base_set(home: &Path, game: &str, f: &File, ids: &[String]) -> Option<String>
 }
 
 pub(crate) fn run(paths: &Paths, a: &Args) -> Result<Outcome> {
-    let games = crate::roms_cmd::games_dir(a.games)
-        .context("no games checkout: pass --games or set GP_GAMES_DIR")?;
+    let games = crate::roms_cmd::games_or_own(a.games, paths)?;
     let (file, f) = load(&games.join(a.game), a.file)?;
     let set = base_set(&paths.home, a.game, &f, a.ids);
     let (game_dir, rom) = game_and_rom(paths, a, set.as_deref())?;

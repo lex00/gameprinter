@@ -219,8 +219,7 @@ fn game_and_rom(
     game: &str,
     games: Option<&Path>,
 ) -> Result<(std::path::PathBuf, Vec<u8>)> {
-    let games = crate::roms_cmd::games_dir(games)
-        .context("no games checkout: pass --games or set GP_GAMES_DIR")?;
+    let games = crate::roms_cmd::games_or_own(games, paths)?;
     let dir = games.join(game);
     let rom = crate::clip_score::rom_of(paths, &dir, None)?;
     Ok((dir, rom))

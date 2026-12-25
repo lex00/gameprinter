@@ -279,8 +279,7 @@ impl Ctx {
     /// The context `gp agent` reads a run with: the games checkout, no
     /// editor and no port.
     pub fn for_cli(paths: &Paths, games: Option<&Path>) -> Result<Self> {
-        let games = crate::roms_cmd::games_dir(games)
-            .context("no games checkout: pass --games or set GP_GAMES_DIR")?;
+        let games = crate::roms_cmd::games_or_own(games, paths)?;
         // The modules `gp serve` was given, passed to the clip agent's
         // commands as GP_SERVE_MODULES (GAME=FILE, comma-separated).
         let modules = std::env::var("GP_SERVE_MODULES")

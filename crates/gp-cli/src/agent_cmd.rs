@@ -49,7 +49,8 @@ Also: `gp agent clips --run R` lists the run's clips and scores;
 #[command(after_help = WORKFLOW)]
 pub struct AgentArgs {
     /// The games checkout whose games are the runs (default: $GP_GAMES_DIR,
-    /// else a folder of games at or above the working directory).
+    /// else a folder of games at or above the working directory, else gp's
+    /// own, $GP_HOME/games, made if it isn't there).
     #[arg(long, global = true)]
     pub games: Option<PathBuf>,
     #[command(subcommand)]

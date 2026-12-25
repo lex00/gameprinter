@@ -193,6 +193,13 @@ pub fn know_sets(given: Option<&Path>) -> Result<()> {
 pub use gp_cli_kit::games::{Places, find_games, games_above, holds_a_game};
 pub use gp_cli_kit::games::{games_dir, games_looked, games_made, serve_games};
 
+/// The games folder a command that reads a game of it uses: the one named
+/// or found, else gp's own, `$GP_HOME/games`, made if it isn't there
+/// ([`games_made`]; GitHub issue 403).
+pub(crate) fn games_or_own(given: Option<&Path>, paths: &Paths) -> Result<PathBuf> {
+    games_made(given, &paths.home).context("making gp's own games folder")
+}
+
 /// Every game's roms.toml in the games checkout, as one registry, and what
 /// it was read from in words. With no checkout the registry is empty and
 /// every ROM is reported as unknown.
