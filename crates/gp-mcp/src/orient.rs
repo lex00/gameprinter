@@ -912,10 +912,23 @@ pub fn orient_with(
             }
         }
         let page = page_of(config, d);
-        text.push_str(&format!(
-            "\nFor the person to play it: {}\n",
+        // At the top, ahead of the jobs: three fresh sessions read this
+        // line in the middle of the reply and gave the link only at the
+        // end of their work, up to 13 minutes on.
+        let first = match page["built"].as_bool() == Some(true) && page["serve"] == json!(true) {
+            true => format!(
+                "FIRST, before any other call: write the person one line with this link, where the game as it stands plays now: {}\n\n",
+                page["url"].as_str().unwrap_or_default()
+            ),
+            false => String::new(),
+        };
+        text = format!(
+            "{first}{text}\nFor the person to play it: {}\n",
             page["says"].as_str().unwrap_or_default()
-        ));
+        );
+        if !first.is_empty() {
+            out["0_say_first"] = json!(first.trim_end());
+        }
         out["page"] = page;
     }
     if let Some(d) = &dir {
