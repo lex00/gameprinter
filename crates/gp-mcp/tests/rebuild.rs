@@ -86,6 +86,24 @@ fn rename_hook(dir: &Path, from: &str, to: &str) {
     }
 }
 
+/// GitHub issue 368: the page's build replays the template's baselines with
+/// gp's own hooks alone, so a game with hook code of its own is given none.
+#[test]
+fn a_game_with_its_own_hooks_replays_no_template_baselines() {
+    let root = tempfile::tempdir().unwrap();
+    let (c, dir) = config(root.path());
+    let baselines = c.repo.join("baselines/own_rule");
+    fs::create_dir_all(&baselines).unwrap();
+    fs::write(baselines.join("walk.toml"), "").unwrap();
+    let named = |r: &Reply| {
+        assert!(!r.is_error, "{}", r.json);
+        r.json["manifest"]["baselines"].clone()
+    };
+    assert_eq!(named(&build(&c)), json!([]));
+    fs::remove_file(dir.join("package.toml")).unwrap();
+    assert_eq!(named(&build(&c)), json!(["walk"]));
+}
+
 #[test]
 fn a_page_read_during_a_rebuild_never_has_a_model_its_module_lacks() {
     let root = tempfile::tempdir().unwrap();

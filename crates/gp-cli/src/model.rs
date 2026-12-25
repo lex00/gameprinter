@@ -37,9 +37,14 @@ pub fn check(dir: &Path, assets: Option<&Path>) -> Result<Outcome> {
 }
 
 /// The directory a model's evidence refs are relative to by default: a
-/// package folder (with its `package.toml`) for a game's model, else the
-/// git work tree the model is in, else the model's own directory.
+/// checkout (or a released gp's files) for a copy of a template it holds,
+/// a package folder (with its `package.toml`) for any other game's model,
+/// else the git work tree the model is in, else the model's own directory.
 fn ref_root(dir: &Path) -> PathBuf {
+    let template = crate::repo::find_repo(|d| gp_mcp::copies_template(dir, d));
+    if let Some(repo) = template {
+        return repo;
+    }
     if dir.join("package.toml").is_file() {
         return dir.to_path_buf();
     }
@@ -639,6 +644,36 @@ fn check_slots(model: &Model, map: &AssetMap, checked: &mut Vec<String>) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copy of Moss Hop given its own hook code (GitHub issue 368) has a
+    /// package.toml, and its evidence is still the checkout's files; a
+    /// package of any other game reads its own.
+    #[test]
+    fn a_template_copy_with_hook_code_reads_the_templates_evidence() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let t = tempfile::tempdir().unwrap();
+        for f in [
+            "model.toml",
+            "template.toml",
+            "fidelity.toml",
+            "profiles.toml",
+        ] {
+            fs::copy(repo.join("templates/mosshop").join(f), t.path().join(f)).unwrap();
+        }
+        fs::write(
+            t.path().join("package.toml"),
+            "[package]\nname = \"local/mosshop\"\n[hooks]\ncrate = \"ext\"\nmodels = [\"mosshop\"]\n",
+        )
+        .unwrap();
+        let o = check_in(t.path(), None, None, t.path()).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        fs::write(
+            t.path().join("template.toml"),
+            "[template]\nid = \"my_hop\"\n",
+        )
+        .unwrap();
+        assert_eq!(ref_root(t.path()), t.path());
+    }
 
     /// A made-up model: a player, a still `post` placed by the level, a
     /// `bird` with a hook, and a `cloud` with neither.

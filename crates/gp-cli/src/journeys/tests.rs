@@ -607,10 +607,7 @@ fn a_game_with_no_rom_in_the_checkout_gets_an_originals_steps() {
         fs::create_dir_all(&mcp).unwrap();
         std::os::unix::fs::symlink(games.join("my_hop"), mcp.join("my_hop")).unwrap();
         let all = list(&p.home, Some(&games));
-        let copy = answer(
-            &gather(&p, &all, &all[0]),
-            &around(&p.home, &all[0]),
-        );
+        let copy = answer(&gather(&p, &all, &all[0]), &around(&p.home, &all[0]));
         assert_eq!(of().next.says, copy.next.says);
         assert_eq!(said(), [copy.next.says]);
         no_port(&said());

@@ -294,6 +294,25 @@ pub fn run_gp(config: &Config, args: &[&std::ffi::OsStr]) -> Result<(i32, Value)
     Ok((code, json))
 }
 
+/// Whether the game in `dir` is, or is a copy of, a template under `repo`'s
+/// templates/: its template.toml has that template's id. Its evidence refs
+/// are then `repo`'s files, which no copy holds, whatever else the copy has
+/// gained (`gp game hooks` writes it a package.toml, GitHub issue 368).
+pub fn copies_template(dir: &Path, repo: &Path) -> bool {
+    std::fs::read_to_string(dir.join(fork::MANIFEST))
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|t| Some(t.get("template")?.get("id")?.as_str()?.to_owned()))
+        .is_some_and(|id| {
+            is_source_name(&id)
+                && repo
+                    .join("templates")
+                    .join(id)
+                    .join(fork::MANIFEST)
+                    .is_file()
+        })
+}
+
 /// Runs `gp model check` on a model directory, with evidence refs read
 /// against the repo and slots against the lifted assets when they're there.
 /// Returns whether it passed and its report.
@@ -304,10 +323,10 @@ pub fn model_check(
 ) -> Result<(bool, Value), String> {
     // A copy's evidence refs are the template's: relative to the repo for
     // a template under its templates/ (`--root REPO`, as game-printer
-    // passed), and to the game's own folder, which the copy holds whole,
-    // for a game folder (one with package.toml), as gp template extract
-    // reads them.
-    let root = if dir.join("package.toml").is_file() {
+    // passed), which it still is once it has hook code of its own, and to
+    // the game's own folder, which the copy holds whole, for a game folder
+    // (one with package.toml), as gp template extract reads them.
+    let root = if dir.join("package.toml").is_file() && !copies_template(dir, &config.repo) {
         dir
     } else {
         config.repo.as_path()

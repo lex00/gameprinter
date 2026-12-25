@@ -603,7 +603,11 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
         .values()
         .filter_map(|v| v["license"].as_str().map(str::to_owned))
         .collect();
-    let baselines: Vec<PathBuf> = match source.filter(|s| crate::is_source_name(s)) {
+    // The template's baselines, replayed as the page is written so its check
+    // can compare. They are replayed with no hook code but gp's own, so a
+    // game with its own has none (GitHub issue 368).
+    let replayed = source.filter(|s| crate::is_source_name(s) && !has_hooks(&dir));
+    let baselines: Vec<PathBuf> = match replayed {
         Some(s) => {
             let mut v: Vec<PathBuf> = fs::read_dir(config.repo.join("baselines").join(s))
                 .map(|d| {
