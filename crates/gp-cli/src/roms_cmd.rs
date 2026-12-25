@@ -191,7 +191,7 @@ pub fn know_sets(given: Option<&Path>) -> Result<()> {
 
 #[cfg(test)]
 pub use gp_cli_kit::games::{Places, find_games, games_above, holds_a_game};
-pub use gp_cli_kit::games::{games_dir, games_looked, serve_games};
+pub use gp_cli_kit::games::{games_dir, games_looked, games_made, serve_games};
 
 /// Every game's roms.toml in the games checkout, as one registry, and what
 /// it was read from in words. With no checkout the registry is empty and
@@ -776,6 +776,37 @@ mod tests {
             "{looked}"
         );
         assert!(looked.contains(&games.display().to_string()), "{looked}");
+    }
+
+    /// GitHub issue 400: the current folder's `games` is the games folder
+    /// when it is empty or holds a game, made here or from a ROM, and gp's
+    /// own under its home comes last, once it is there.
+    #[test]
+    fn an_empty_games_folder_and_gps_own_are_found() {
+        let d = tempfile::tempdir().unwrap();
+        let top = d.path();
+        let own = top.join("home/games");
+        let p = Places {
+            cwd: Some(top.join("work")),
+            temps: vec![top.to_path_buf()],
+            own: Some(own.clone()),
+            ..Places::default()
+        };
+        let here = top.join("work/games");
+        fs::create_dir_all(top.join("work")).unwrap();
+        let looked = find_games(&p, holds_a_game).unwrap_err().join("; ");
+        assert!(looked.contains(&own.display().to_string()), "{looked}");
+        fs::create_dir_all(&own).unwrap();
+        assert_eq!(find_games(&p, holds_a_game), Ok(own.clone()));
+        fs::create_dir_all(here.join(".git")).unwrap();
+        assert_eq!(find_games(&p, holds_a_game), Ok(here.clone()));
+        // A folder of something else that is called games is not one.
+        fs::create_dir_all(here.join("hop")).unwrap();
+        fs::write(here.join("hop/main.s"), "").unwrap();
+        assert_eq!(find_games(&p, holds_a_game), Ok(own));
+        // A game made here, with no ROM, makes it one.
+        fs::write(here.join("hop/model.toml"), "").unwrap();
+        assert_eq!(find_games(&p, holds_a_game), Ok(here));
     }
 
     #[test]

@@ -122,7 +122,7 @@ sha1 = "..."            # lower-case hex, as MAME lists it
 
 Each row is one chip of MAME's `ROM_START` list, with nothing from the ROM but its hash. The set's name is its `system`, its title its `revision`, and its `sha256` must be the identity of the rows, or the file is refused. The board's own SSIO PROM is in no set's list and needs no row: the board knows it by its hash.
 
-The tools read the rows from a games checkout: `--games DIR` where a command takes it, else `$GP_GAMES_DIR`, else the game folder or checkout the current folder is in, else a `games` folder beside it. The library reads `$GP_GAMES_DIR` itself (`gp_arcade::romset::known`). In the browser, the page's lift reads the game's `roms.toml`, which the page build copies in as `sources.toml`, and the board player takes it through `gp_sets_load` before a zip. With none of these the tools know no set and say so, and `gp roms sets` lists none. The ROM-blocking hook reads the same rows ([below](#rom-bytes-in-text)).
+The tools read the rows from a games checkout: `--games DIR` where a command takes it, else `$GP_GAMES_DIR`, else the game folder or checkout the current folder is in, else a `games` folder in it or beside it, else gp's own, `$GP_HOME/games`. The library reads `$GP_GAMES_DIR` itself (`gp_arcade::romset::known`). In the browser, the page's lift reads the game's `roms.toml`, which the page build copies in as `sources.toml`, and the board player takes it through `gp_sets_load` before a zip. With none of these the tools know no set and say so, and `gp roms sets` lists none. The ROM-blocking hook reads the same rows ([below](#rom-bytes-in-text)).
 
 ### Sets from MAME's own list
 

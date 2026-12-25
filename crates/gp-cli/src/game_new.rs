@@ -240,8 +240,8 @@ pub fn run(a: &New<'_>, paths: &Paths) -> Result<Outcome> {
     if !GENRES.contains(&a.genre) {
         bail!("no genre {}: one of {}", a.genre, GENRES.join(", "));
     }
-    let games: PathBuf = crate::roms_cmd::games_dir(a.games)
-        .context("no games checkout: pass --games or set GP_GAMES_DIR")?;
+    let games: PathBuf = crate::roms_cmd::games_made(a.games, &paths.home)
+        .context("making gp's own games folder")?;
     let dir = games.join(game);
     if dir.exists() {
         bail!(
@@ -322,6 +322,9 @@ pub fn run(a: &New<'_>, paths: &Paths) -> Result<Outcome> {
         crate::roms::Platform::Arcade => arcade_files(a, &namespace, &title, &shape, &name, &rom)?,
     };
     write_package(&games, &dir, game, &files)?;
+    // Any session opened in the game's folder has gp's server, as in one
+    // made with no ROM (GitHub issue 389).
+    gp_mcp::server::write_project(&dir).map_err(anyhow::Error::msg)?;
     // The level kit (docs/level-kit.md): a rules file whose parts are all
     // open, and the kit from what the model knows.
     let ldir = dir.join(crate::level_kit::DIR);
@@ -377,6 +380,7 @@ pub fn run(a: &New<'_>, paths: &Paths) -> Result<Outcome> {
         "Wrote:".into(),
     ]);
     text.extend(files.iter().map(|(f, _)| format!("  {game}/{f}")));
+    text.push(format!("  {game}/{}", gp_mcp::server::PROJECT_FILE));
     text.push(format!("  {game}/{}/", crate::level_kit::DIR));
     text.extend([
         String::new(),
@@ -1357,6 +1361,11 @@ mod tests {
         let pkg = crate::package::Package::load(&dir).unwrap();
         assert_eq!(pkg.entries.len(), 1);
         assert!(pkg.roms_toml_disagreements().unwrap().is_empty());
+        // A session opened in its folder has gp's server (GitHub issue 400).
+        assert_eq!(
+            fs::read_to_string(dir.join(gp_mcp::server::PROJECT_FILE)).unwrap(),
+            gp_mcp::server::project_file_text()
+        );
         let t = crate::template::check(&dir, &rom).unwrap();
         assert_eq!(t.exit, 0, "{}", t.text);
         let (reg, _) = crate::roms_cmd::sources(Some(&games)).unwrap();

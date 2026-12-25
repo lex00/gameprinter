@@ -11,7 +11,7 @@ So a port is not a remake of someone else's game. gp reads your ROM on your mach
 
 ## Start with /gp:port
 
-In Claude Code, install `gp` and the gp plugin as [Start here](../install/#start-here) says, with a games folder named by `GP_GAMES_DIR`. Then type `/gp:port` with the path to your ROM:
+In Claude Code, install `gp` and the gp plugin as [Start here](../install/#start-here) says. Then type `/gp:port` with the path to your ROM:
 
 ```sh
 /gp:port ~/Downloads/my-game.nes
@@ -23,7 +23,7 @@ The plugin's porter runs the steps below for you one at a time, and `/gp:port my
 
 This is the checklist from game-printer, the older tool (its `docs/new-game.md`), with the command that does each step today. Donkey Kong's first stage taught us the order (`docs/research/dk-25m-retrospective.md` in the gameprinter repo). Set up the corpus and the scoreboard before the first clip, and every clip gets scored the same way from the start. Put the player's place in the state mapping before the first clip joins the corpus too: a clip scored over no fields agrees on every frame and tells you nothing.
 
-Your games checkout is the folder `GP_GAMES_DIR` names. Run the commands in the table from there: GAME is the game's folder in it (`my-game`), and three of them, in step 4, take only a path. RUN is a scoring run's name. The page is the one `gp serve` hosts and `gp mechanic start` opens. Its tabs are CLIPS, REFINE, PLAY and THEMES. The sections after the table go into each part.
+Your games checkout is the folder `GP_GAMES_DIR` names, or `~/.gameprinter/games` when you name none. Run the commands in the table from there: GAME is the game's folder in it (`my-game`), and three of them, in step 4, take only a path. RUN is a scoring run's name. The page is the one `gp serve` hosts and `gp mechanic start` opens. Its tabs are CLIPS, REFINE, PLAY and THEMES. The sections after the table go into each part.
 
 | # | Step | NES | Arcade (a MAME romset) | On the page | Done when |
 |---|---|---|---|---|---|
@@ -70,7 +70,7 @@ Another dump of a game that already has a folder may keep the same assets at oth
 
 ## 2. Start the game's folder
 
-Make a games folder if you have none. Work from it:
+If you want your games in a folder of your own, make it and work from it (with none named, gp makes `~/.gameprinter/games`):
 
 ```sh
 mkdir -p ~/games

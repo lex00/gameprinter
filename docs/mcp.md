@@ -224,7 +224,7 @@ It comes under the key `0_read_this_first` of the reply's JSON, which sorts ahea
 
 The search answers the same questions (`gp_mcp::orient::WAYS`, GitHub issue 383): what gp can do, the way for a game with no ROM, recording and refining, and a remake are entries of kind `way`, each given whole and ahead of the pages that share its words.
 
-A folder gets the server from its own `.mcp.json` (GitHub issue 389): `gp game new --empty` and `template_fork` write one into a new game, and `gp mcp setup --here [DIR]` into a game moved to a repo of its own or a games checkout (a port's folder has none of its own). It looks for gp where it is installed, so any session opened there has the tools, whatever account it is signed in to, with no plugin. Claude Code asks the person once whether to use a folder's servers.
+A folder gets the server from its own `.mcp.json` (GitHub issue 389): `gp game new` and `template_fork` write one into a new game, and `gp mcp setup --here [DIR]` into a game moved to a repo of its own or a games checkout. It looks for gp where it is installed, so any session opened there has the tools, whatever account it is signed in to, with no plugin. Claude Code asks the person once whether to use a folder's servers.
 
 ### template_fork
 

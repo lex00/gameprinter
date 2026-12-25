@@ -1,7 +1,7 @@
 //! Where the games checkout is: `--games`, $GP_GAMES_DIR, the one gp
-//! serve runs with or records, the way up from the current folder, or
-//! beside the checkout (moved from gp-cli's roms_cmd.rs, which re-exports
-//! it).
+//! serve runs with or records, the way up from the current folder, its
+//! `games`, beside the checkout, or gp's own under its home (moved from
+//! gp-cli's roms_cmd.rs, which re-exports it).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,14 +22,32 @@ pub fn serve_games(games: &Path) {
 /// this gp serve was started with, the one the gp serve running for the
 /// home records (serve.json, gp_mcp::asks::served_games), else the current
 /// folder or the nearest one above it that holds a game (`GAME/roms.toml`),
-/// else a `games` folder beside the current checkout (the gameprinter
-/// checkout, or the main checkout of a worktree of it) that holds one
-/// (#175). A game's folder has any name, so each folder on the way up is
+/// else the current folder's `games` ([`takes_games`]), else a `games`
+/// folder beside the current checkout (the gameprinter checkout, or the
+/// main checkout of a worktree of it) that holds one (#175), else gp's own,
+/// `$GP_HOME/games`, once [`games_made`] has made it. A game's folder has any name, so each folder on the way up is
 /// listed; from inside the machine's temp folder the way up ends below
 /// that folder ([`games_above`]). [`games_looked`] says where it looked
 /// when it finds none.
 pub fn games_dir(given: Option<&Path>) -> Option<PathBuf> {
     find_games(&Places::here(given), holds_a_game).ok()
+}
+
+/// The games folder a command that needs one uses: [`games_dir`]'s, else
+/// gp's own under the home, `$GP_HOME/games`, made here the first time (a
+/// first port or a first `gp serve`, with no folder of the person's named).
+pub fn games_made(given: Option<&Path>, home: &Path) -> std::io::Result<PathBuf> {
+    if let Some(g) = games_dir(given) {
+        return Ok(g);
+    }
+    let own = own_games(home);
+    fs::create_dir_all(&own)?;
+    Ok(own)
+}
+
+/// gp's own games folder, in its home.
+fn own_games(home: &Path) -> PathBuf {
+    home.join("games")
 }
 
 /// Where [`games_dir`] looked, in words, when it found no games checkout:
@@ -60,6 +78,8 @@ pub struct Places {
     /// (a test's gp, run from inside this repo, would else find the games
     /// checkout of the machine it runs on).
     pub beside: bool,
+    /// gp's own games folder ([`games_made`]), there or not.
+    pub own: Option<PathBuf>,
 }
 
 impl Places {
@@ -89,6 +109,7 @@ impl Places {
             cwd: std::env::current_dir().ok(),
             temps,
             beside: machine && !test_home,
+            own: home.as_deref().map(own_games),
         }
     }
 }
@@ -124,6 +145,11 @@ pub fn find_games(p: &Places, holds: impl Fn(&Path) -> bool) -> Result<PathBuf, 
         "{} and each folder above it, for one holding a game's folder (GAME/roms.toml)",
         cwd.display()
     ));
+    let here = cwd.join("games");
+    if takes_games(&here) {
+        return Ok(here);
+    }
+    looked.push(format!("{}, empty or holding a game", here.display()));
     if p.beside {
         for b in beside_checkout(cwd) {
             if holds(&b) {
@@ -131,6 +157,12 @@ pub fn find_games(p: &Places, holds: impl Fn(&Path) -> bool) -> Result<PathBuf, 
             }
             looked.push(format!("{}, beside the checkout", b.display()));
         }
+    }
+    if let Some(own) = &p.own {
+        if own.is_dir() {
+            return Ok(own.clone());
+        }
+        looked.push(format!("{}, gp's own", own.display()));
     }
     Err(looked)
 }
@@ -159,6 +191,28 @@ fn beside_checkout(cwd: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// Whether the folder `d` can be the games folder by its name alone: it
+/// holds a game, from a ROM or made here, or nothing yet. One that holds
+/// other things only is some other folder called `games`.
+fn takes_games(d: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(d) else {
+        return false;
+    };
+    let mut empty = true;
+    for e in rd.filter_map(Result::ok) {
+        let p = e.path();
+        if ["roms.toml", "package.toml"]
+            .iter()
+            .any(|f| p.join(f).is_file())
+            || gp_model::parts::exists(&p)
+        {
+            return true;
+        }
+        empty &= e.file_name().to_string_lossy().starts_with('.');
+    }
+    empty
 }
 
 /// Whether a folder in `d` has a roms.toml. It lists `d` and looks into

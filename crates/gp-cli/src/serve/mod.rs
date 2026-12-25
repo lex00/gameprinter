@@ -133,7 +133,8 @@ pub struct ServeOpts {
     port: u16,
     /// The games checkout whose games are the runs (default:
     /// $GP_GAMES_DIR, else a folder of games at or above the working
-    /// directory, or its `games/`).
+    /// directory, or its `games/`, else gp's own, $GP_HOME/games, made if
+    /// it isn't there).
     #[arg(long)]
     games: Option<PathBuf>,
     /// The built editor to serve at `/`. Defaults to editor/dist in the
@@ -312,8 +313,8 @@ impl Ctx {
                 dist.join("index.html").is_file().then_some(dist)
             }
         };
-        let games = crate::roms_cmd::games_dir(opts.games.as_deref())
-            .context("no games checkout: pass --games or set GP_GAMES_DIR")?;
+        let games = crate::roms_cmd::games_made(opts.games.as_deref(), &paths.home)
+            .context("making gp's own games folder")?;
         // The rest of the server finds the games checkout the way a
         // command does: the page's theme list among them, which came back
         // empty for a server started with --games from another folder

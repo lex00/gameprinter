@@ -7,7 +7,7 @@ prompt: |
 
 A game you make yourself is all yours, and it needs nobody's ROM. You start from nothing or from a template, then change its rules and numbers in one text file, `model.toml`, the game's model. The result plays in a browser. It is never a new ROM.
 
-You need `gp`, an agent connected to it and a games folder ([Start here](../install/#start-here)). The easy way is to ask your agent and play what it makes. The steps below are what it does, with the command for each.
+You need `gp` and an agent connected to it ([Start here](../install/#start-here)). The easy way is to ask your agent and play what it makes. The steps below are what it does, with the command for each.
 
 ## Start from nothing
 

@@ -29,14 +29,14 @@ Set up once, then follow the list for your kind of game.
 
    That gives the session gp's tools and skills along with the `/gp:port` command. The plugin finds `gp` by itself, so you never type its path. Other agents connect [by hand](#connect-your-ai-agent).
 
-3. Make a folder for your games and tell `gp` where it is. The setting lasts when its line is in your shell's startup file too:
+3. If you want your games in a folder of your own, make it and tell `gp` where it is. The setting lasts when its line is in your shell's startup file too:
 
    ```sh
    mkdir -p ~/games
    export GP_GAMES_DIR=~/games
    ```
 
-   The folder can be empty. Start your agent from a shell that has the setting.
+   The folder can be empty. Start your agent from a shell that has the setting. Without this step, `gp` keeps the games you port in `~/.gameprinter/games`.
 
 ### Start a game of your own
 
@@ -56,7 +56,7 @@ It needs no ROM.
    /gp:port ~/Downloads/my-game.nes
    ```
 
-   The command copies the ROM into your ROM folder (`~/.gameprinter/roms`) and starts the game's folder in `~/games`. Running `/gp:port my-game` again later picks up from the next step. The ROM stays on your machine; the [ROM rules](../rom-rules/) say what may happen with it.
+   The command copies the ROM into your ROM folder (`~/.gameprinter/roms`) and starts the game's folder in your games folder. Running `/gp:port my-game` again later picks up from the next step. The ROM stays on your machine; the [ROM rules](../rom-rules/) say what may happen with it.
 
 2. Open the page. The agent runs `gp mechanic start` when it needs you to play or watch. That starts `gp serve` and opens its page at `http://127.0.0.1:7710/` in your browser. On that page you record clips of the original and watch the model beside it.
 
@@ -183,7 +183,7 @@ This goes through everything `gp` reads or runs and says whether your machine ha
 |---|---|---|
 | Your ROM of the game, in `~/.gameprinter/roms` or `GP_ROM_DIR` | `gp theme look check` names the game's pictures from it and checks your files hold nothing of it; the page plays from it | Yes |
 | curl | Reading the public registry: `gp game fetch`, `gp theme look play` | Yes (macOS and Windows have it) |
-| A games folder (`GP_GAMES_DIR`) | Starting a port; naming a game by name, such as `--game donkey-kong`; `gp serve` | No: give the game's folder instead |
+| A games folder (`GP_GAMES_DIR`) | Keeping the games you port in a folder of your own; naming a game there by name, such as `--game donkey-kong` | No: give the game's folder instead |
 | git, ssh-keygen | Publishing to a registry | Only to publish |
 | Rust (rustup, the release gp names, and the `wasm32-unknown-unknown` target) | Building a game's own code: `gp game build`, and any command that opens a game with code on your machine | No: the page takes a published game's code from the registry |
 | The build sandbox (part of macOS; bubblewrap on Linux; none on Windows yet) | `gp game build` | No |
@@ -219,7 +219,7 @@ claude mcp add gp --scope user -- /Users/YOU/.local/bin/gp mcp
 
 Then `/mcp` in Claude Code lists `gp` and its tools. This way has no `/gp:port` slash command and no hooks. The `port` prompt under `gp` starts a port instead.
 
-For one folder only, run `gp mcp setup --here` in it. It writes a `.mcp.json` that gives any session opened there gp's tools. A game made with no ROM already has one.
+For one folder only, run `gp mcp setup --here` in it. It writes a `.mcp.json` that gives any session opened there gp's tools. A new game already has one.
 
 ### Claude Desktop
 
@@ -290,7 +290,7 @@ Day-to-day work happens on a Mac, where it's built and tested. It also compiles 
 |---|---|---|
 | `GP_HOME` | `~/.gameprinter` | Built tools and working files, and the files a released `gp` unpacks the first time it needs them |
 | `GP_ROM_DIR` | `~/.gameprinter/roms` | Your own ROMs, read by hash whatever they're called |
-| `GP_GAMES_DIR` | none | Your games folder. A port starts in it, `gp serve` reads it, and a game in it can be named by its name |
+| `GP_GAMES_DIR` | `~/.gameprinter/games` when none is found | Your games folder. A port starts in it, `gp serve` reads it, and a game in it can be named by its name |
 | `GP_NO_HINTS` | unset | Set to 1 to stop the workflow hint a command prints first on stderr |
 
 Read the [ROM rules](../rom-rules/) before you use a ROM with the tool.

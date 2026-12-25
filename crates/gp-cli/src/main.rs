@@ -1218,7 +1218,8 @@ enum GameCmd {
         #[arg(long)]
         namespace: Option<String>,
         /// The games checkout (default: $GP_GAMES_DIR, else a `games` folder
-        /// at or beside the current folder or one above it)
+        /// at or beside the current folder or one above it, else gp's own,
+        /// $GP_HOME/games, made if it isn't there)
         #[arg(long)]
         games: Option<PathBuf>,
         /// Leave out the search for draw sites on an idle run
