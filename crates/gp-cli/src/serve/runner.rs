@@ -1307,6 +1307,7 @@ fn land_ask(
             let check = crate::land::play_check(gp, home, games, &game, &l.from);
             let mut lines = vec![l.words()];
             lines.extend(check.lines);
+            lines.extend(check.notes);
             if check.fell {
                 lines.push(format!(
                     "{}: the commit stays on {onto}, and its row fixes it",
@@ -3212,7 +3213,8 @@ fn land_step(setup: &Setup, rec: &mut Value) {
             if let Some(game) = game {
                 let c =
                     crate::land::play_check(&setup.gp, &setup.home, &setup.games, &game, &l.from);
-                rec["play_check"] = json!({"fell": c.fell, "lines": c.lines, "ran": c.ran});
+                rec["play_check"] =
+                    json!({"fell": c.fell, "lines": c.lines, "ran": c.ran, "notes": c.notes});
             }
         }
     }
@@ -3239,6 +3241,13 @@ fn landing_words(rec: &Value) -> String {
         out.push_str(&format!(" The {} after it failed: {last}", check_name(c)));
     } else if c.is_object() {
         out.push_str(&format!(" The {} after it passed.", check_name(c)));
+    }
+    // What it names and fails nothing: a stage nothing could check.
+    for n in c["notes"].as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            " Note: {}.",
+            n.as_str().unwrap_or("").trim_end_matches('.')
+        ));
     }
     out
 }
@@ -3997,7 +4006,7 @@ pub(crate) fn brief(setup: &Setup, step: &Value, wt: &Path, branch: &str, run: &
                 format!("When you ask the person to judge something they can see, give the row the clip that shows it: gp_run mechanic queue with game {game}, mechanic {row}, status \"asking you\", the question as note, clip N (or ROW/N, or a corpus clip's id), frames A-B and look THEME (the theme it is about, or game). The row and its card then have LOOK AT IT, which sets it up on their screens, the original beside the model, and a look in the game's own pictures (look game) has CONFIRM: their CONFIRM, or a plain yes typed, is locked by gp serve's runner with no worker. When they say yes to such a look in other words, lock it: gp_run mechanic approve with game {game} and mechanic {row} (the clip must be in the corpus), and the play check after a commit then fails a change that draws it further from the original.")
             },
             if let Some(checks) = &own {
-                format!("Land a change as a commit on your branch {branch}: git add the game's files and git commit, a subject of 72 characters or fewer that says what changes for the person (\"{game}: WHAT CHANGES\"), then a blank line and the body with what the person will see and how you checked it. Never commit with --no-verify, never on main, and never push. Before you stop, run the game's own checks in your worktree: {checks} ({gp} in place of gp), and after a change to a stage {} too, with --level NAME for the stage you changed (one it refuses, or says is NOT CHECKED, fails nothing: say so in the note); when one exits other than 0, fix it (another commit) before you stop. A run whose play you meant to change is recorded again with gp interp baselines {game} --write, in the same commit, and the body says why it moved. When your step ends the runner puts your commits on main and runs {checks} there; a failure goes on this row. Uncommitted work lands nothing.", crate::journeys::stage_check(&game))
+                format!("Land a change as a commit on your branch {branch}: git add the game's files and git commit, a subject of 72 characters or fewer that says what changes for the person (\"{game}: WHAT CHANGES\"), then a blank line and the body with what the person will see and how you checked it. Never commit with --no-verify, never on main, and never push. Before you stop, run the game's own checks in your worktree: {checks} ({gp} in place of gp), and after a change to a stage {} too, with --level NAME for the stage you changed (one it refuses, or says is NOT CHECKED, fails nothing: say so in the note); when one exits other than 0, fix it (another commit) before you stop. A run whose play you meant to change is recorded again with gp interp baselines {game} --write, in the same commit, and the body says why it moved. When your step ends the runner puts your commits on main and runs {checks} there, and gp level verify on each stage they changed; a failure goes on this row. Uncommitted work lands nothing.", crate::journeys::stage_check(&game))
             } else {
                 format!("Land a change as a commit on your branch {branch}: git add the game's files and git commit, a subject of 72 characters or fewer that says what changes for the person (\"{game}: WHAT CHANGES\"), then a blank line and the body with what the person will see and how you checked it. The games repo's hooks run on the commit; never commit with --no-verify, never on main, and never push. Before you stop, run the play check in your worktree: {gp} clip check {game} --since main, which measures the screens of the clips your commits can move against the scoreboard and holds the looks the person locked; when it exits 1, fix what fell (another commit) before you stop. When your step ends the runner puts your commits on main and runs the same check there; a fall it finds goes on this row. Uncommitted work lands nothing.")
             },
@@ -7138,7 +7147,12 @@ mod tests {
             said.ends_with("The game's own check (gp validate, gp game test) after it passed."),
             "{said}"
         );
-        rec["play_check"]["ran"] = json!(["gp clip check"]);
+        rec["play_check"]["notes"] = json!(["stage loft: NOT CHECKED: it has no goal"]);
+        assert!(
+            landing_words(&rec)
+                .ends_with("after it passed. Note: stage loft: NOT CHECKED: it has no goal.")
+        );
+        rec["play_check"] = json!({"fell": false, "lines": [], "ran": ["gp clip check"]});
         assert!(landing_words(&rec).ends_with("The play check after it passed."));
     }
 

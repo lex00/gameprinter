@@ -28,6 +28,21 @@ Until 2026-12-03 every change waited about twenty minutes on the tool gate befor
 
 What the model gate held that the play check doesn't: a kind with no picture added to a game whose kinds all have one, the package scan of the patched tree, append-only files merged by their rows, and the scores counted per run. The scan runs in `gp package scan` and in the games repo's hook.
 
+A game with no clips has no screens to hold, so the runner runs that game's own checks instead ([loop](loop.md), "The screen check after a commit").
+
+### The stages a landing changed
+
+On such a game the runner also runs `gp level verify GAME --level L` on each stage L the landed commits changed (GitHub issue 395; `crates/gp-cli/src/land_stages.rs`). A stage changed when its table in the model did (its description and how it is drawn aside), or an asset it reads did: its grid, its spawns' table, the metatiles of its grid, wherever the game keeps them (`authored.toml`, `level-data/`, `assets/`). A comment, a palette or a rule of the whole game changes none.
+
+| `gp level verify` says | The landing's check |
+|---|---|
+| It could NOT be finished | Fails, and the row says which stage and how |
+| It can be finished, and a rule of its level kit is broken or its layout is the original's | Passes, with those words in the note |
+| NOT CHECKED (no goal, or a search that stopped at its limit) | Passes, and the note names the stage and why |
+| It refuses the stage (a game with no level kit, an arcade board) | Passes, and the note names the stage and why |
+
+Every changed stage is checked, whichever fails. A game with clips is not held to this: its screens are.
+
 ## Approved looks
 
 When the owner says yes to a look (a quest-log row's clip and frames, judged on the screens in the game's own pictures), `gp mechanic approve GAME ROW` locks it: the row's clip (a corpus clip, or clip N of a row once it is in the corpus as GAME.ROW.NNN) is played as `gp picture` plays it, and each of its frames from the row's `from` to `to` is written to the game's `approved.toml` with its pixels apart from the original on each layer (the screen measure's distances):

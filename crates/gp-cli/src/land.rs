@@ -14,7 +14,9 @@
 //! said on the row whose change it was; the commit stays (it is the
 //! landing), and the board keeps the number the next commit must get back
 //! to. A game with no clips (one made here) is held to its own checks
-//! instead: `gp validate`, its baselines and its code's tests.
+//! instead: `gp validate`, its baselines, its code's tests, and
+//! `gp level verify` on the stages the landing changed
+//! ([`crate::land_stages`]).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -22,6 +24,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context as _, Result, bail};
 
 use crate::git::git;
+use crate::land_stages::Found;
 
 /// A landing: main moved from `from` to `to`, by `commits` commits.
 #[derive(Debug, Clone, PartialEq)]
@@ -180,6 +183,9 @@ pub(crate) struct Checked {
     pub lines: Vec<String>,
     /// The checks that ran, as the person would type them.
     pub ran: Vec<String>,
+    /// What the landing's note says beside them and fails nothing: a stage
+    /// `gp level verify` refused or couldn't check, by name.
+    pub notes: Vec<String>,
 }
 
 /// The checks a landing on the game in `dir` is held to, each gp's words
@@ -222,16 +228,18 @@ pub(crate) fn own_checks(games: &Path, game: &str) -> Option<Vec<String>> {
 /// The check after a landing from `from`, with the gp `gp`, in the games
 /// checkout `games` (the home `home`): `gp clip check GAME --since FROM`,
 /// the screens of the clips the landing can move held to the scoreboard,
-/// or for a game with no clips its own checks ([`checks_of`]).
+/// or for a game with no clips its own checks ([`checks_of`]) and the
+/// stages the landing changed ([`stage_checks`]).
 pub(crate) fn play_check(gp: &Path, home: &Path, games: &Path, game: &str, from: &str) -> Checked {
     let dir: PathBuf = crate::labels::game_folder(games, game).unwrap_or_else(|| games.join(game));
     let mut all = Checked {
         fell: false,
         lines: Vec::new(),
         ran: Vec::new(),
+        notes: Vec::new(),
     };
-    for (check, after) in checks_of(&dir, from) {
-        let out = Command::new(gp)
+    let run = |check: &str, after: &[String]| {
+        Command::new(gp)
             .args(check.split(' '))
             .arg(&dir)
             .args(after)
@@ -241,7 +249,10 @@ pub(crate) fn play_check(gp: &Path, home: &Path, games: &Path, game: &str, from:
             .env("GP_NO_HINTS", "1")
             .stdin(Stdio::null())
             .output()
-            .with_context(|| format!("gp {check} didn't run"));
+            .with_context(|| format!("gp {check} didn't run"))
+    };
+    for (check, after) in checks_of(&dir, from) {
+        let out = run(check, &after);
         all.ran.push(format!("gp {check}"));
         let (fell, mut lines) = match out {
             Ok(o) => {
@@ -263,10 +274,65 @@ pub(crate) fn play_check(gp: &Path, home: &Path, games: &Path, game: &str, from:
         if fell {
             // The last line, which its row shows, is the failing check's.
             all.fell = true;
-            break;
+            return all;
         }
     }
+    if own_checks_fit(&dir) {
+        stage_checks(&dir, from, &mut all, run);
+    }
     all
+}
+
+/// `gp level verify` on each stage of the game in `dir` that the landing
+/// from `from` changed, run by `run`, into `all`. Only a stage found
+/// unfinishable is a fall, said last; every other is still checked.
+fn stage_checks(
+    dir: &Path,
+    from: &str,
+    all: &mut Checked,
+    run: impl Fn(&str, &[String]) -> Result<std::process::Output>,
+) {
+    let levels = match crate::land_stages::changed(dir, from) {
+        Ok(l) => l,
+        Err(e) => {
+            all.notes.push(format!(
+                "the stages it changed couldn't be read, so gp level verify ran on none: {e:#}"
+            ));
+            return;
+        }
+    };
+    let (mut ran, mut lines) = (Vec::new(), Vec::new());
+    for level in levels {
+        let name = format!("gp level verify --level {level}");
+        let out = run(
+            "level verify",
+            &["--level".into(), level.clone(), "--json".into()],
+        );
+        let found = match &out {
+            Ok(o) => crate::land_stages::found(
+                &String::from_utf8_lossy(&o.stdout),
+                &String::from_utf8_lossy(&o.stderr),
+            ),
+            Err(e) => Found::Unchecked(format!("{e:#}")),
+        };
+        match found {
+            Found::Unfinishable(said) => {
+                ran.push(name);
+                lines.push(format!("stage {level}: {said}"));
+            }
+            Found::Finished(said) => {
+                all.ran.push(name);
+                all.notes
+                    .extend(said.map(|s| format!("stage {level}: {s}")));
+            }
+            Found::Unchecked(why) => all.notes.push(format!("stage {level}: {why}")),
+        }
+    }
+    all.fell = !ran.is_empty();
+    // The last check and the last line, which its row shows, are a failing
+    // stage's.
+    all.ran.extend(ran);
+    all.lines.extend(lines);
 }
 
 #[cfg(test)]
