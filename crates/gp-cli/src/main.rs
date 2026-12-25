@@ -879,7 +879,9 @@ enum AssetsCmd {
     },
 }
 
+// Parsed once a run, as Cmd is: refine's arguments are the large ones.
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum ModelCmd {
     /// Check a model directory: model.toml against the schema (references,
     /// roles, events, extensions, evidence for every fact, each evidence

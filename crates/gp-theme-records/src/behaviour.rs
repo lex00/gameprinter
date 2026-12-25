@@ -553,7 +553,10 @@ mod tests {
             lines(&round)[1],
             "#+ play frog cheer 4 30 art/cup-1.png 16 16 0 0 every=30"
         );
-        assert_eq!(problems(&[round.clone()], &frog()), Vec::<String>::new());
+        assert_eq!(
+            problems(std::slice::from_ref(&round), &frog()),
+            Vec::<String>::new()
+        );
         let rules = gp_present::art::ArtRules::read(&text(&round)).unwrap();
         assert_eq!((rules.plays[1].every, rules.skipped.len()), (30, 0));
         b.every = 9;
