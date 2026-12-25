@@ -174,6 +174,8 @@
 //! - `#+ far_layer SCREEN NAME ART W H X Y ALONG ACROSS REPEAT STAND`: a
 //!   picture that slides with the level's camera at a rate of its own,
 //!   behind the level, over it or in front of the bodies ([`far`]).
+//! - `#+ sky SCREEN [X Y W H]`: where a level's own picture is sky, clear
+//!   for the far layers behind it ([`far`]).
 //!
 //! A [`Painter`] steps once after each game frame, keeping what the rules
 //! need from frame to frame. [`Painter::frame`] turns a framed scene into
@@ -1346,6 +1348,7 @@ impl ArtRules {
         }
         named.extend(self.mask_sprite.iter().map(String::as_str));
         named.extend(self.depth.far.iter().filter_map(|r| r.screen.as_deref()));
+        named.extend(self.depth.skies.iter().filter_map(|r| r.screen.as_deref()));
         for s in &self.sprites {
             named.extend(s.builds());
         }

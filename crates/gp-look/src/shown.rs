@@ -104,10 +104,16 @@ impl LookShown {
             let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             art.set_font(&name, gp_present::font::Font::read(&bytes)?)?;
         }
-        let own = game.decoded()?;
+        let mut own = game.decoded()?;
         for n in art.stage_levels(&present) {
             if let Some(p) = own.get(n as usize).and_then(Option::as_ref) {
                 art.build_stage(&present, n, p.width as usize, p.height as usize, &p.pixels)?;
+            }
+        }
+        // After the stages, which are built from the pictures as they are.
+        for sky in art.skies(&present) {
+            if let Some(Some(p)) = own.get_mut(sky.pic as usize) {
+                sky.clear(&mut p.pixels, p.width as usize);
             }
         }
         let [_, _, w, h] = present.screen.visible();

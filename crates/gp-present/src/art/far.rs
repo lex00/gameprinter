@@ -25,6 +25,12 @@
 //! over the planes the camera sees too, a sky of clouds and the ground, and
 //! behind every thing; `behind`, it is behind them.
 //!
+//! `#+ sky SCREEN [X Y W H]` says where the level picture `SCREEN` (`-`: every
+//! level's) is sky (GitHub issue 359): the box, in game pixels from the
+//! level's top left, or with none the whole level. There each pixel of the
+//! level's clear colour is clear, so a layer `behind` the level shows
+//! ([`super::Art::skies`]). What else a cell holds, a bush or a coin, stays.
+//!
 //! Its place is a whole game pixel, rounded towards the level's top left,
 //! so both painters put its pixels, and the seams of its copies, on the
 //! same pixels of the canvas. Leaning, a copy that repeats is a game pixel
@@ -76,6 +82,134 @@ pub struct FarRule {
     /// Its rates against the camera's heading and pitch, in 1024ths of the
     /// horizon's. None: it does not read them.
     pub turn: Option<[i64; 2]>,
+}
+
+/// `#+ sky`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkyRule {
+    /// The level picture it is of. None: every level's.
+    pub screen: Option<String>,
+    /// The box that is sky, `[x, y, w, h]` in game pixels. None: all of it.
+    pub bounds: Option<[i64; 4]>,
+}
+
+impl SkyRule {
+    /// Reads the words after `sky`.
+    pub(super) fn read(w: &[&str]) -> Result<Self, ()> {
+        let [screen, bounds @ ..] = w else {
+            return Err(());
+        };
+        let bounds = match bounds {
+            [] => None,
+            [x, y, w, h] => {
+                let mut b = [0; 4];
+                for (to, w) in b.iter_mut().zip([x, y, w, h]) {
+                    *to = w.parse().map_err(|_| ())?;
+                }
+                Some(b)
+            }
+            _ => return Err(()),
+        };
+        let r = SkyRule {
+            screen: (*screen != "-").then(|| (*screen).to_owned()),
+            bounds,
+        };
+        r.problem().map_or(Ok(r), |_| Err(()))
+    }
+
+    /// The words of its line after `sky`.
+    #[must_use]
+    pub fn words(&self) -> String {
+        let bounds = self
+            .bounds
+            .map_or_else(String::new, |[x, y, w, h]| format!(" {x} {y} {w} {h}"));
+        format!("{}{bounds}", self.screen.as_deref().unwrap_or("-"))
+    }
+
+    /// What is wrong with its box.
+    #[must_use]
+    pub fn problem(&self) -> Option<String> {
+        let [x, y, w, h] = self.bounds?;
+        ([x, y].iter().any(|n| !(0..=MOST_AT).contains(n))
+            || [w, h].iter().any(|n| !(1..=MOST_AT).contains(n)))
+        .then(|| {
+            format!(
+                "the box {x} {y} {w} {h} is not in a level: X and Y are 0 or more, and W and H 1 or more, to {MOST_AT}"
+            )
+        })
+    }
+}
+
+/// Where a level's picture is sky: what [`super::Art::skies`] gives a
+/// painter, which clears the picture once ([`Sky::clear`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sky {
+    /// The level's picture, by the presentation's number.
+    pub pic: u32,
+    /// The colour the level has where nothing is drawn.
+    pub color: [u8; 3],
+    /// The boxes that are sky, in the picture's pixels, each inside it.
+    pub boxes: Vec<[usize; 4]>,
+}
+
+impl Sky {
+    /// Makes the sky's pixels clear in the level's picture, `wide` pixels a
+    /// row, and says how many. The page has the same (`clearSky`,
+    /// scripts/web/page/art-depth.js).
+    pub fn clear(&self, px: &mut [[u8; 4]], wide: usize) -> usize {
+        let mut n = 0;
+        for &[x, y, w, h] in &self.boxes {
+            for row in px.chunks_mut(wide.max(1)).skip(y).take(h) {
+                for p in row.iter_mut().skip(x).take(w) {
+                    if p[3] != 0 && p[..3] == self.color {
+                        *p = [0; 4];
+                        n += 1;
+                    }
+                }
+            }
+        }
+        n
+    }
+}
+
+impl super::Art {
+    /// Where the levels' own pictures are sky, each level's once. A level
+    /// the look draws itself (a `pic` line, a stage) has none: its picture
+    /// is not the build's.
+    #[must_use]
+    pub fn skies(&self, p: &crate::Present) -> Vec<Sky> {
+        let mut out: Vec<Sky> = Vec::new();
+        for l in &p.levels {
+            let Some((pic, x)) = l
+                .picture
+                .and_then(|n| Some((n, p.pictures.get(n as usize)?)))
+            else {
+                continue;
+            };
+            let staged =
+                (self.rules.stage.iter()).any(|s| s.levels.iter().any(|s| s.level == x.file));
+            if staged || self.draws(pic) || out.iter().any(|s| s.pic == pic) {
+                continue;
+            }
+            let size = x.size.map(i64::from);
+            let boxes: Vec<[usize; 4]> = (self.rules.depth.skies.iter())
+                .filter(|r| r.screen.as_ref().is_none_or(|s| *s == x.file))
+                .filter_map(|r| {
+                    let [x, y, w, h] = r.bounds.unwrap_or([0, 0, size[0], size[1]]);
+                    let (w, h) = (w.min(size[0] - x), h.min(size[1] - y));
+                    (w > 0 && h > 0).then_some([x, y, w, h].map(|n| n as usize))
+                })
+                .collect();
+            if !boxes.is_empty() {
+                out.push(Sky {
+                    pic,
+                    color: l.clear,
+                    boxes,
+                });
+            }
+        }
+        out
+    }
 }
 
 /// The ways a layer repeats, as its line and its record say them.

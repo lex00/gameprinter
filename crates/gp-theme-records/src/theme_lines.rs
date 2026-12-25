@@ -7,6 +7,8 @@
 //! - `[[build.scene]]`: a `#+ scene` line and its `#+ scene_when` lines;
 //! - `[[build.emitter]]`: a `#+ emitter` line, what a burst of particles
 //!   looks like (GitHub issue 337);
+//! - `[[build.sky]]`: `#+ sky` lines, where a level's own picture is clear
+//!   (GitHub issue 359), placed with the far layers.
 //! - `[[build.far_layer]]`: a `#+ far_layer` line, a picture that slides
 //!   with the level's camera at a rate of its own (GitHub issue 338);
 //! - `[build.made]`: the made-from facts' head, `gp-made-from 1`, `sheets`
@@ -167,6 +169,23 @@ pub struct FarLayer {
     /// room.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Note,
+}
+
+/// `[[build.sky]]`: where a level's own picture is sky, clear for the far
+/// layers behind it ([`gp_present::art::far::SkyRule`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sky {
+    /// The room it is in, by its name in the data layer. Left out: every
+    /// room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    /// The boxes that are sky, `[x, y, w, h]` in game pixels. Left out: the
+    /// whole level.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boxes: Vec<[i64; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Note,
 }
@@ -339,6 +358,57 @@ fn lanes_of(v: &crate::place::View) -> Vec<i64> {
         .map_or_else(|| v.lanes().iter().map(|l| l.lane).collect(), |p| p.lanes())
 }
 
+/// The screens the data layer `data` gives a record's `room`, each to have a
+/// line of its own; the one word for every screen with no room.
+fn room_screens(
+    what: &str,
+    room: Option<&str>,
+    data: Option<&crate::data::Data>,
+    problems: &mut Vec<String>,
+) -> Vec<Option<String>> {
+    let (room, d) = match (room, data) {
+        (None, _) => return vec![None],
+        (Some(room), Some(d)) => (room, d),
+        (Some(room), None) => {
+            problems.push(format!(
+                "{what}: it is in the room {room}, and the build plan names no data layer (`data` in [build])"
+            ));
+            return Vec::new();
+        }
+    };
+    let screens = crate::room_lines::screens_of(&crate::room_lines::entries(d, room));
+    if screens.is_empty() {
+        problems.push(format!("{what}: the set {} has no room {room}", d.set));
+    }
+    screens.into_iter().map(Some).collect()
+}
+
+/// Each sky's `#+ sky` lines, one a box for each screen of its room.
+pub fn sky_lines(skies: &[Sky], data: Option<&crate::data::Data>) -> (Vec<String>, Vec<String>) {
+    use gp_present::art::far::SkyRule;
+    let (mut out, mut problems) = (Vec::new(), Vec::new());
+    for x in skies {
+        let what = format!(
+            "[[build.sky]] {}",
+            x.room.as_deref().unwrap_or("of every room")
+        );
+        out.extend(note_lines(&x.note));
+        for screen in room_screens(&what, x.room.as_deref(), data, &mut problems) {
+            let boxes = x.boxes.iter().copied().map(Some);
+            let all = x.boxes.is_empty().then_some(None);
+            for bounds in boxes.chain(all) {
+                let rule = SkyRule {
+                    screen: screen.clone(),
+                    bounds,
+                };
+                problems.extend(rule.problem().map(|p| format!("{what}: {p}")));
+                out.push(format!("#+ sky {}", rule.words()));
+            }
+        }
+    }
+    (out, problems)
+}
+
 /// Each far layer's `#+ far_layer` line, one for each screen the data layer
 /// `data` gives its room.
 pub fn far_layer_lines(
@@ -393,25 +463,7 @@ pub fn far_layer_lines(
                 "{what}: has a `turn`, which slides it with a view of the kind `camera`, and the build plan's view is not one"
             ));
         }
-        let screens: Vec<Option<String>> = match (&x.room, data) {
-            (None, _) => vec![None],
-            (Some(room), Some(d)) => {
-                let entries = crate::room_lines::entries(d, room);
-                crate::room_lines::screens_of(&entries)
-                    .into_iter()
-                    .map(Some)
-                    .collect()
-            }
-            (Some(room), None) => {
-                problems.push(format!(
-                    "{what}: it is in the room {room}, and the build plan names no data layer (`data` in [build])"
-                ));
-                continue;
-            }
-        };
-        if let (true, Some(room), Some(d)) = (screens.is_empty(), &x.room, data) {
-            problems.push(format!("{what}: the set {} has no room {room}", d.set));
-        }
+        let screens = room_screens(&what, x.room.as_deref(), data, &mut problems);
         out.extend(note_lines(&x.note));
         for (n, screen) in screens.into_iter().enumerate() {
             let rule = FarRule {

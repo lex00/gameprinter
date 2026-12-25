@@ -109,7 +109,7 @@ import { artFiles, readArt, readPieces, roomAgainAfter } from "./theme-files.js"
 import { alignTurn, firstSends } from "./board-boot.js";
 import { seekDraw } from "./seek-draw.js";
 import { olderModule } from "./module-age.js";
-import { gradient, letterPixels, paintFill, paintLetter, paintPart, paintPicture, paintStage } from "./art-depth.js";
+import { clearSky, gradient, letterPixels, paintFill, paintLetter, paintPart, paintPicture, paintStage } from "./art-depth.js";
 
 const t = (window.__gp = { marks: {}, hashes: [], results: null, error: null });
 // In control mode each step of the load is told to the page around the
@@ -2121,7 +2121,7 @@ async function main() {
       // so the module's own reader never gets the board's rules.
       if (artText && boardDraw && !boardDraw.on) loadBoard(bundle);
       if (artText) {
-        const { files, stages, rooms, scenes, scales } = artHost(p).loadArt(artText);
+        const { files, stages, rooms, scenes, scales, skies } = artHost(p).loadArt(artText);
         nextFonts = { files: fontBytes, scales: scales ?? null };
         giveFonts(nextFonts);
         const missing = files.find((f) => !art.has(f) && !pieces.has(f));
@@ -2156,6 +2156,15 @@ async function main() {
           const rgba = pixelsOf(img);
           const st = p.artStage(pic, img.width, img.height, rgba);
           nextStages.set(pic, { st, canvas: null, rgba, w: img.width, h: img.height });
+        }
+        // The levels whose sky the look has clear: this look's own copies.
+        for (const [pic, color, boxes] of skies ?? []) {
+          const { width, height } = next[pic];
+          const px = new ImageData(new Uint8ClampedArray(pixelsOf(next[pic])), width, height);
+          clearSky(px, color, boxes);
+          const c = new OffscreenCanvas(width, height);
+          c.getContext("2d").putImageData(px, 0, 0);
+          next[pic] = c;
         }
         // An arcade game's rooms, built by gp_board.wasm from the
         // screens in the player's lift: painted the same way, and built

@@ -790,6 +790,7 @@ This gp reads both versions. A version 1 record stays version 1 when it is writt
 | `#+ line_layer SCREEN NAME ART LANE DISTANCE` | A per-line layer; screen `-` is every screen |
 | `#+ line_key NAME ROW SRC SCALE SHIFT` | One key of the last `line_layer` of that name above it: a layer of a room with several screens has its line and its keys for each |
 | `#+ far_layer SCREEN NAME ART W H X Y ALONG ACROSS REPEAT STAND [turn HEADING PITCH]` | A picture that slides with the level's camera at a rate of its own ([theme.md](theme.md#far-layers)). Its record is `[[build.far_layer]]`; with a `lane` it is sorted on that lane as a per-line layer is, and with none it needs no view |
+| `#+ sky SCREEN [X Y W H]` | Where the game's own picture of a level is sky, clear for the far layers behind it ([theme.md](theme.md#far-layers)) |
 | `#+ transform PICTURE a b c d e f` | The transform of the pose showing this picture |
 
 A place reads the body's `x`, `y` or another field, and a lane may read a counter, as each number of a place with an `across` may. A field or counter the frame can't read leaves the body drawn in its turn.

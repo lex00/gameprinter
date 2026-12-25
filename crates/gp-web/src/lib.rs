@@ -589,6 +589,14 @@ impl Preview {
         let mut out = serde_json::json!({
             "files": art.files, "stages": art.stage_levels(p), "scenes": scenes
         });
+        // Where the page makes the levels' own pictures clear (`clearSky`,
+        // art-depth.js), only of a look that says so.
+        let skies: Vec<serde_json::Value> = (art.skies(p).iter())
+            .map(|s| serde_json::json!([s.pic, s.color, s.boxes]))
+            .collect();
+        if !skies.is_empty() {
+            out["skies"] = skies.into();
+        }
         // The font files, only of a look that has some.
         let fonts = &art.rules.typeface.fonts;
         if !fonts.is_empty() {

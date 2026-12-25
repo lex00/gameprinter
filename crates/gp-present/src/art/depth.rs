@@ -95,6 +95,8 @@
 //! - `#+ far_layer ...`: a picture that slides with the level's camera at a
 //!   rate of its own ([`super::far`]; GitHub issue 338). With no lane it
 //!   needs no view.
+//! - `#+ sky SCREEN [X Y W H]`: where a level's own picture is sky and clear
+//!   ([`super::far`]; GitHub issue 359).
 //! - `#+ transform BUILD a b c d e f`: the transform on the art drawn for
 //!   the build's picture.
 //! - A room's `#+ room_place` lines ([`super::room`]): cells of the room
@@ -106,7 +108,7 @@
 use std::borrow::Cow;
 
 use super::angles::AngleRules;
-use super::far::{FarRule, Stand};
+use super::far::{FarRule, SkyRule, Stand};
 use super::spans::{self, Line, Stood};
 use super::{ART_SUB, ArtDraw, ArtFrame, Of, Src};
 use crate::place::{
@@ -437,6 +439,8 @@ pub struct DepthRules {
     pub planes: Vec<PlaneRule>,
     /// `#+ far_layer`, back to front.
     pub far: Vec<FarRule>,
+    /// `#+ sky`: where the levels' own pictures are clear.
+    pub skies: Vec<SkyRule>,
     pub transforms: Vec<(String, [i64; 6])>,
     /// `#+ view_cuts`: the screens that keep their cut rules.
     pub cuts: Vec<String>,
@@ -802,6 +806,7 @@ impl DepthRules {
                 });
             }
             ["far_layer", rest @ ..] => self.far.push(FarRule::read(rest)?),
+            ["sky", rest @ ..] => self.skies.push(SkyRule::read(rest)?),
             ["line_key", name, row, src, scale, shift] => {
                 // The last layer of that name: one on more screens than one
                 // has a line and its keys for each (GitHub issue 380).

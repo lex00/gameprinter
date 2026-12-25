@@ -2147,6 +2147,7 @@ fn added_checks(
             "font_licence" => "`#+ font_licence` comes after its font's `#+ font` line and takes the font's name and the licence in words (`gp theme look fonts THEME` lists each)".to_owned(),
             "type" => "`#+ type` comes after its font's `#+ font` line and takes what is written (`hud`, `hud:N`, `screen`, `text` or `text:NAME`), the font's name, its size in game pixels (to a sixteenth, up to 512), its color as RRGGBB, then nothing or one of `left`, `center`, `right`, then nothing or `own_size`, for words that are one size wherever a view puts them".to_owned(),
             "far_layer" => "`#+ far_layer` takes the game's screen (`-` for every one), a name, the art, its size W H and its place X Y in game pixels, its rates ALONG ACROSS (0 to 4096, 1024 moves with the level), `none`, `along`, `across` or `both` (a side that repeats is 8 pixels or more), then `behind`, `over`, `front` or `lane LANE DISTANCE`, and nothing or `turn HEADING PITCH`, how it slides with a camera's view (0 to 4096, 1024 stays on the horizon)".to_owned(),
+            "sky" => "`#+ sky` takes a level's picture (`-` for every one), then nothing or the box that is sky, X Y W H in game pixels from the level's top left".to_owned(),
             "ray" => "`#+ ray` comes after the `#+ view radial` line and takes a lane not given before and its angle, whole numbers".to_owned(),
             "turned" => "`#+ turned` takes one or more of the game's pictures".to_owned(),
             "piece_turned" => "`#+ piece_turned` comes after its piece's `#+ piece` line and takes the piece's screen and its name".to_owned(),
@@ -2157,7 +2158,7 @@ fn added_checks(
             "panel_on" => "`#+ panel_on` comes after its panel's `#+ panel` line and takes the words it is under (`hud`, `hud:N`, `screen`, `text` or `text:NAME`), the panel's name, then any of pad=LEFT,RIGHT,TOP,BOTTOM (-1024 to 1024) and least=W (1 to 1024), in game pixels".to_owned(),
             "panel_at" => "`#+ panel_at` comes after its panel's `#+ panel` line and takes the panel's name, its place X Y from the screen's corner (-1024 to 1024) and its size W H (to 1024, no smaller than its corners) in game pixels, then nothing or `when` and one or more tests of the model's counters, COUNTER CMP VALUE, CMP one of < <= == != >= >".to_owned(),
             "" => "it says nothing after `#+`".to_owned(),
-            w => format!("no page knows `#+ {w}`; the lines are `#+ draw_scale`, `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under`, the sprite lines (`#+ sprite`, `sprite_depth`, `sprite_anchor`, `sprite_input`, `sprite_frame`, `sprite_slot`) and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_place`, `room_mask`), `#+ recolor`, `#+ far_layer`, a font's (`#+ font`, `font_licence`, `type`) and a panel's (`#+ panel`, `panel_on`, `panel_at`)"),
+            w => format!("no page knows `#+ {w}`; the lines are `#+ draw_scale`, `#+ hud_over`, `#+ in`, `#+ on`, `#+ with`, `#+ when`, `#+ scene`, `#+ scene_when`, `#+ under`, the sprite lines (`#+ sprite`, `sprite_depth`, `sprite_anchor`, `sprite_input`, `sprite_frame`, `sprite_slot`) and the room lines (`#+ room`, `room_cells`, `room_fill`, `room_run`, `room_box`, `room_at`, `room_react`, `room_react_when`, `room_react_drift`, `room_react_stagger`, `room_scroll`, `room_front`, `room_place`, `room_mask`), `#+ recolor`, `#+ far_layer`, `#+ sky`, a font's (`#+ font`, `font_licence`, `type`) and a panel's (`#+ panel`, `panel_on`, `panel_at`)"),
         };
         r.add(
             Group::Files,
@@ -2394,15 +2395,33 @@ fn names_check(rules: &ArtRules, text: &str, art_rel: &str, b: &Built, r: &mut R
     }
     // The far layers no level lets be seen (GitHub issue 338).
     if b.board.is_none() {
-        for (name, screens) in far_covered(rules, &level_pictures(&b.art)) {
+        let (levels, idle) = level_pictures(&b.art, rules);
+        for name in idle {
+            r.add(
+                Group::Kit,
+                Level::Warning,
+                Some(art_rel),
+                text.lines()
+                    .position(|l| {
+                        l.split_whitespace().take(3).collect::<Vec<_>>()
+                            == [gp_present::art::ADDED, "sky", name.as_str()]
+                    })
+                    .map(|i| i + 1),
+                format!(
+                    "is a sky (`{name}`) with nothing to make clear: no level it names is drawn by the game's own picture with a pixel of the level's clear color in its boxes"
+                ),
+            );
+        }
+        for (name, screens) in far_covered(rules, &levels) {
             r.add(
                 Group::Kit,
                 Level::Problem,
                 Some(art_rel),
                 line_of(text, name),
                 format!(
-                    "is a far layer (`{name}`) behind the level, and nothing of it is seen: the picture of {} has no clear pixel. Give the level a picture of the theme's with a clear sky (a `pic` line), or stand the layer `over` it",
-                    screens.join(", ")
+                    "is a far layer (`{name}`) behind the level, and nothing of it is seen: the picture of {} has no clear pixel. Say where the level is sky (`#+ sky {}`), give the level a picture of the theme's with a clear sky (a `pic` line), or stand the layer `over` it",
+                    screens.join(", "),
+                    screens[0]
                 ),
             );
         }
@@ -2454,17 +2473,45 @@ fn names_check(rules: &ArtRules, text: &str, art_rel: &str, b: &Built, r: &mut R
 }
 
 /// Each level's picture as the build has it, by name, and whether it has a
-/// pixel that is not solid.
-fn level_pictures(art: &gp_look::present::Art) -> Vec<(&str, bool)> {
-    art.present
+/// pixel that is not solid once the rules' skies are clear; and the names on
+/// `#+ sky` lines that make nothing clear.
+fn level_pictures<'a>(
+    art: &'a gp_look::present::Art,
+    rules: &ArtRules,
+) -> (Vec<(&'a str, bool)>, Vec<String>) {
+    let skies = gp_present::art::Art::new(rules.clone(), &art.present)
+        .map_or_else(|_| Vec::new(), |a| a.skies(&art.present));
+    let mut cleared = Vec::new();
+    let levels = art
+        .present
         .levels
         .iter()
         .filter_map(|l| {
-            let p = art.pictures.get(l.picture? as usize)?;
-            let clear = Rgba::from_png(&p.png).is_ok_and(|i| i.pixels.iter().any(|c| c[3] < 255));
+            let n = l.picture?;
+            let p = art.pictures.get(n as usize)?;
+            let clear = Rgba::from_png(&p.png).is_ok_and(|mut i| {
+                for s in skies.iter().filter(|s| s.pic == n) {
+                    if s.clear(&mut i.pixels, i.width as usize) > 0 {
+                        cleared.push(p.file.as_str());
+                    }
+                }
+                i.pixels.iter().any(|c| c[3] < 255)
+            });
             Some((p.file.as_str(), clear))
         })
-        .collect()
+        .collect();
+    let mut idle: Vec<String> = Vec::new();
+    for s in &rules.depth.skies {
+        let holds = match &s.screen {
+            Some(name) => cleared.contains(&name.as_str()),
+            None => !cleared.is_empty(),
+        };
+        let name = s.screen.as_deref().unwrap_or("-");
+        if !holds && !idle.iter().any(|n| n == name) {
+            idle.push(name.to_owned());
+        }
+    }
+    (levels, idle)
 }
 
 /// The level pictures the rules give a picture of the theme's that a view

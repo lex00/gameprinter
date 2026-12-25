@@ -4,7 +4,8 @@
 // (art-depth.js) on the canvas of a real browser and held to the tools'
 // painter's (far-layers.json, which crates/gp-look/tests/far_layers.rs writes
 // and holds): its copies edge against edge at three places of the camera, and
-// a changed cell it shows in. A half-clear pixel may be MOST apart, rounded
+// a changed cell it shows in; and a level whose sky the page has made clear
+// for it (`clearSky`; GitHub issue 359). A half-clear pixel may be MOST apart, rounded
 // to 8 bits.
 //
 // Needs what painters.test.mjs needs, and is skipped without it.
@@ -40,21 +41,27 @@ function playwright() {
 // Runs in the page: each case painted, against the kept rows.
 function measure({ size, side, ground, sets }) {
   const bytes = (rows) => Uint8ClampedArray.from(rows.join("").match(/../g), (v) => parseInt(v, 16));
-  return sets.flatMap(({ scale, picture, cases }) => {
+  return sets.flatMap(({ scale, picture, cases, sky }) => {
     const [w, h] = side.map((v) => v * scale);
     const own = new OffscreenCanvas(w, h);
     own.getContext("2d").putImageData(new ImageData(bytes(picture), w, h), 0, 0);
-    return cases.map(({ camera, draws, rows }) => {
+    // The level's own picture, its sky cleared as preview.js clears it.
+    const px = new ImageData(bytes(sky.level), ...sky.side);
+    for (const [, color, boxes] of sky.skies) window.clearSky(px, color, boxes);
+    const level = new OffscreenCanvas(...sky.side);
+    level.getContext("2d").putImageData(px, 0, 0);
+    return [...cases, { camera: "a sky", ...sky }].map(({ camera, draws, rows }) => {
       const [W, H] = size.map((v) => v * scale);
       const ctx = new OffscreenCanvas(W, H).getContext("2d");
       ctx.fillStyle = `rgb(${ground.slice(0, 3)})`;
       ctx.fillRect(0, 0, W, H);
-      ctx.imageSmoothingEnabled = true;
       // As the page draws a frame's list (preview.js, drawArt).
       for (const d of draws) {
+        // The game's own pictures are not smoothed (preview.js, drawArt).
+        ctx.imageSmoothingEnabled = d[0][0] !== "own";
         ctx.globalAlpha = d[7] / 255;
         if (d[0][0] === "fill") window.paintFill(ctx, d, scale);
-        else window.paintPicture(ctx, own, d, scale);
+        else window.paintPicture(ctx, d[0][0] === "own" ? level : own, d, scale);
       }
       const got = ctx.getImageData(0, 0, W, H).data;
       const want = bytes(rows);
@@ -81,12 +88,12 @@ test("a far layer is the same pixels in both painters", { skip }, async () => {
   let found;
   try {
     const page = await browser.newPage();
-    await page.addScriptTag({ content: `${painter};Object.assign(window, { paintFill, paintPicture });` });
+    await page.addScriptTag({ content: `${painter};Object.assign(window, { clearSky, paintFill, paintPicture });` });
     found = await page.evaluate(measure, kept);
   } finally {
     await browser.close();
   }
-  assert.equal(found.length, 4);
+  assert.equal(found.length, 6);
   for (const m of found) {
     if (process.env.GP_SHOW) console.log(JSON.stringify(m));
     const at = `the camera at ${m.camera}, scale ${m.scale}`;

@@ -573,6 +573,18 @@ fn moss_hop_s_far_layer_is_built_into_art_txt() {
     .unwrap();
     assert!(covered().is_empty(), "{:?}", covered());
 
+    // Or says where the level's own picture is sky (GitHub issue 359).
+    let sky = format!("\n[[build.sky]]\nroom = \"{room}\"\nboxes = [[0, 0, 512, 208]]\n");
+    std::fs::write(&settings, plan(&format!("{hills}{sky}"))).unwrap();
+    ok(&build());
+    let art = std::fs::read_to_string(&art_txt).unwrap();
+    assert!(art.contains("#+ sky level-main.png 0 0 512 208\n"), "{art}");
+    assert!(covered().is_empty(), "{:?}", covered());
+    let idle = || said(&s.home, &s.theme, "nothing to make clear");
+    assert!(idle().is_empty(), "{:?}", idle());
+    std::fs::write(&art_txt, format!("{art}#+ sky level-9.png\n")).unwrap();
+    assert_eq!(idle().len(), 1, "{:?}", idle());
+
     // One on a lane, with no view.
     std::fs::write(&settings, plan(&format!("{hills}lane = 0\n"))).unwrap();
     let o = build();

@@ -126,6 +126,10 @@ pub struct Plan {
     /// (GitHub issue 338), placed by the entry `far_layers`.
     #[serde(default, rename = "far_layer", skip_serializing_if = "Vec::is_empty")]
     pub far_layers: Vec<crate::theme_lines::FarLayer>,
+    /// Where the levels' own pictures are clear for them (GitHub issue
+    /// 359), placed by `far_layers` too.
+    #[serde(default, rename = "sky", skip_serializing_if = "Vec::is_empty")]
+    pub skies: Vec<crate::theme_lines::Sky>,
     /// The theme's panels (GitHub issue 339), placed by the entry `panels`.
     #[serde(default, rename = "panel", skip_serializing_if = "Vec::is_empty")]
     pub panels: Vec<crate::panel_lines::Panel>,
@@ -399,9 +403,14 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
                     problems.extend(bad);
                     Some(l)
                 }
-                theme_lines::FAR_LAYERS if s == Stream::Art && !p.far_layers.is_empty() => {
-                    let (l, bad) = theme_lines::far_layer_lines(&p.far_layers, r.data, r.view);
+                theme_lines::FAR_LAYERS
+                    if s == Stream::Art && !(p.far_layers.is_empty() && p.skies.is_empty()) =>
+                {
+                    let (mut l, bad) = theme_lines::sky_lines(&p.skies, r.data);
                     problems.extend(bad);
+                    let (far, bad) = theme_lines::far_layer_lines(&p.far_layers, r.data, r.view);
+                    problems.extend(bad);
+                    l.extend(far);
                     Some(l)
                 }
                 PANELS if s == Stream::Art && !p.panels.is_empty() => {
@@ -539,6 +548,11 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
             theme_lines::FAR_LAYERS,
             s == Stream::Art && !r.plan.far_layers.is_empty(),
             "[[build.far_layer]]",
+        ),
+        (
+            theme_lines::FAR_LAYERS,
+            s == Stream::Art && r.plan.far_layers.is_empty() && !r.plan.skies.is_empty(),
+            "[[build.sky]]",
         ),
         (
             PANELS,
@@ -1597,6 +1611,9 @@ art = "art/hills.png"
 size = [64, 48]
 rate = [512, 1024]
 
+[[build.sky]]
+boxes = [[0, 0, 512, 160]]
+
 [build.made]
 sheets = "sheets.json"
 made_with = ["Runway"]
@@ -1623,6 +1640,7 @@ made_with = ["Runway"]
             "gp-art 1\n# Moss Hop in clay.\nscale 8\n#+ draw_scale 4\nlimit off\n\
              #+ scene credits scenes/credits.txt\n#+ scene_when credits pond == 3\n\
              #+ emitter puff 8 10 20 0 0 0 360 0 0 0 1 1 color=ffcc00\n\
+             #+ sky - 0 0 512 160\n\
              #+ far_layer - hills art/hills.png 64 48 0 0 512 1024 none behind\n"
         );
         assert_eq!(

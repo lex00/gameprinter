@@ -360,6 +360,22 @@ export function paintPicture(ctx, img, d, k, sized = (i) => i) {
   ctx.restore();
 }
 
+// Makes the sky's pixels clear in a level's picture (`#+ sky`; GitHub issue
+// 359): in `data`, RGBA bytes `width` pixels a row, each pixel of the colour
+// `color` in one of the boxes `[x, y, w, h]`. What the module's `skies` give,
+// and as gp_present::art::far::Sky::clear does. Returns how many.
+export function clearSky({ data, width }, color, boxes) {
+  let n = 0;
+  for (const [x, y, w, h] of boxes)
+    for (let j = y; j < y + h; j++)
+      for (let i = 4 * (j * width + x), end = i + 4 * w; i < end; i += 4)
+        if (data[i + 3] && data[i] === color[0] && data[i + 1] === color[1] && data[i + 2] === color[2]) {
+          data.fill(0, i, i + 4);
+          n++;
+        }
+  return n;
+}
+
 // A gradient on `g` from the top color at y0 to the bottom at y1.
 export function gradient(g, [top, bottom], y0, y1) {
   const gr = g.createLinearGradient(0, y0, 0, y1);

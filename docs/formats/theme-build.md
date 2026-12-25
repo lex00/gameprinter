@@ -34,6 +34,7 @@ The theme's own lines are made from records in `[build]` (GitHub issue 309; `cra
 | `[[build.scene]]` | `name`, `file`, `settings`, `note`, and `[[build.scene.when]]` with `once`, `after`, `then`, `note` | `#+ scene NAME FILE settings TITLE`, then a `#+ scene_when` line for each `when` | `scenes` in `art_order` (every scene, in the records' order) |
 | `[[build.emitter]]` | `name`, `color` or `art`, `size`, `count`, `life`, `speed`, `angle`, `pull`, `fade`, `seed`, `note` | `#+ emitter NAME ...`, what a burst of particles looks like ([theme.md](theme.md#bursts)). `life`, `speed` and `angle` are ranges, `[least, most]`; left out, `size` is `[1, 1]`, `angle` all round and the rest 0 | `emitters` in `art_order` |
 | `[[build.far_layer]]` | `name`, `art`, `size`, `at`, `rate`, `turn`, `repeat`, `stand` or `lane` and `distance`, `room`, `note` | `#+ far_layer SCREEN NAME ...`, a picture that slides with the level's camera at a rate of its own ([theme.md](theme.md#far-layers)), on each screen the data layer gives its `room`; left out, every screen. Left out, `at` is `[0, 0]`, `repeat` none and `stand` `"behind"`. A `lane` is one of the build's view. `turn = [HEADING, PITCH]` slides it with the heading and the pitch of a view of the kind `camera`, and only under one | `far_layers` in `art_order` |
+| `[[build.sky]]` | `room`, `boxes`, `note` | `#+ sky SCREEN [X Y W H]`, where the game's own picture of a level is sky, clear for the far layers behind it ([theme.md](theme.md#far-layers)): a line for each of `boxes`, `[x, y, w, h]` in game pixels, on each screen of its `room`. Left out, `boxes` is the whole level and `room` every level | `far_layers` in `art_order`, before the layers |
 | `[[build.panel]]` | `name`, `art`, `size`, `edges` (left, right, top, bottom), `fill` (`"stretch"` or `"repeat"`), `note`, `[[build.panel.on]]` with `words`, `pad`, `least`, `note`, and `[[build.panel.at]]` with `box` (left, top, width, height), `when` (`"combo >= 2"`), `note` | `#+ panel NAME ...`, a box of any size from one small picture ([theme.md](theme.md#panels)), then a `#+ panel_on` line for each `on` and a `#+ panel_at` line for each `at`. Left out, `fill` is `"stretch"` and `pad` the edges' widths | `panels` in `art_order` |
 | `[build.made]` | `note`, `sheets`, `made_with` | `gp-made-from 1`, the note, `sheets PATH`, `made-with TOOL...` | `head` in `made_from_order` |
 
@@ -86,6 +87,9 @@ size = [128, 64]
 at = [0, 120]
 rate = [512, 1024]
 repeat = "along"
+
+[[build.sky]]
+boxes = [[0, 0, 512, 208]]
 
 [[build.panel]]
 name = "plate"
