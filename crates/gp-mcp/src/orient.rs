@@ -694,6 +694,45 @@ pub fn broken(home: &Path, kind: Kind) -> Vec<Value> {
     out
 }
 
+/// Makes the game in `dir` playable on its page: its folder linked among
+/// the copies when no copy has its name, and built for the page the quick
+/// way when no build is there. On 2026-12-24 two fresh sessions gave the
+/// person a link with nothing built behind it, and two rewrote for over
+/// twenty minutes before the person had anything to play: orient does it
+/// itself, so a session's first answer comes with a link that plays.
+fn make_page(config: &Config, dir: &Path) {
+    let Some(name) = dir.file_name().and_then(OsStr::to_str) else {
+        return;
+    };
+    if !gp_model::path::is_name(name) || crate::asks::served(&config.home).is_none() {
+        return;
+    }
+    let copy = config.work.join(name);
+    if std::fs::symlink_metadata(&copy).is_err() {
+        let _ = std::fs::create_dir_all(&config.work);
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink(dir, &copy);
+    }
+    let same = match (std::fs::canonicalize(&copy), std::fs::canonicalize(dir)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    let built = config
+        .work
+        .join(".publish")
+        .join(name)
+        .join("web-preview")
+        .join("index.html")
+        .is_file();
+    if same && !built {
+        let _ = crate::tools::call(
+            config,
+            "build_publish",
+            json!({ "copy": name, "tuning": true }),
+        );
+    }
+}
+
 /// Where the person plays the game in `dir`: its PLAY page on the gp
 /// serve running for this home, which builds each change, or what is
 /// missing for it (docs/originals.md, "Tuning it by playing").
@@ -720,7 +759,7 @@ fn page_of(config: &Config, dir: &Path) -> Value {
         .join("index.html")
         .is_file();
     let build = match built {
-        true => String::new(),
+        true => " It is built: give the person this link in your next message, before you go on, so they are playing while you work.".to_owned(),
         false => format!(
             " It isn't built for the page yet. Do that now, before anything else: build_publish with copy \"{name}\" and tuning true, then give the person this link in your next message, so they are playing the build that exists while you work. Without the build the page shows them a button and a wait."
         ),
@@ -861,6 +900,17 @@ pub fn orient_with(
         text.push_str("\nA port is played against its ROM: next says where it stands, and run_preview plays its model.\n");
     }
     if let Some(d) = dir.as_ref().filter(|_| kind != Kind::Port) {
+        if a.play != Some(false) {
+            match wait {
+                // Asked for: the reply waits for the build.
+                None => make_page(config, d),
+                // Carried ahead of another tool's answer: built behind it.
+                Some(_) => {
+                    let (c, d) = (config.clone(), d.clone());
+                    std::thread::spawn(move || make_page(&c, &d));
+                }
+            }
+        }
         let page = page_of(config, d);
         text.push_str(&format!(
             "\nFor the person to play it: {}\n",
