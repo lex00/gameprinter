@@ -68,7 +68,7 @@ The block is part of the world and of its canonical state, so saves, rewinds, th
 
 The hook gives the block's version, `Ext::block_version`, 1 or more, the same in every hook that has one; a hook that gives none and writes the block is stopped in words. Raise it when what the bytes mean changes. The digest that gates a save covers the model and not hook code, so a state whose block has another version is refused when it is loaded: "Can't load a save made by other game code (its block is version 1; this code's is 2)". A save made before the game had a block, or before a hook ran, has no version to refuse it by and loads with an empty one.
 
-A block holds 64 KiB at most (`gp_sim::block::LIMIT`). A hook that asks for more is stopped with its name, the size it asked for and the limit, and a state with a larger one is refused. The cost of carrying it, measured on 2026-12-22 on an Apple M5 Pro in release builds, in microseconds, the median of 9 rounds, with one small level of two bodies:
+A block holds 256 KiB at most (`gp_sim::block::LIMIT`), room for a physics engine's world (one of 120 bodies was 195 KB, GitHub issue 334). A hook that asks for more is stopped with its name, the size it asked for and the limit, and a state with a larger one is refused. The cost of carrying it, measured on 2026-12-22 on an Apple M5 Pro in release builds, in microseconds, the median of 9 rounds, with one small level of two bodies:
 
 | Block | A search's frame, straight on | A search's frame from a kept place | A state noted in the rewind ring | Hashing a state | Rewind the ring holds |
 |---|---|---|---|---|---|
@@ -76,9 +76,9 @@ A block holds 64 KiB at most (`gp_sim::block::LIMIT`). A hook that asks for more
 | 1 KiB | 3.0 | 5.1 | 0.17 | 1.4 | 20 s |
 | 16 KiB | 5.4 | 7.7 | 0.37 | 7.4 | 20 s |
 | 64 KiB | 15 | 17 | 0.84 | 28 | 16.9 s |
-| 256 KiB (past the limit) | 39 | 43 | 3.2 | 109 | 4.2 s |
+| 256 KiB (the limit) | 39 | 43 | 3.2 | 109 | 4.2 s |
 
-A search's frame is `canonical-state`, `step` and the state decoded, and from a kept place `load-state` too. The ring is timed natively; in the page it runs in the module, where writing the state out took 0.8 us with no block, 1.6 at 16 KiB, 6.9 at 64 and 28 at 256. At 64 KiB a search is five times slower and the ring's 32 MB hold 16.9 s of the 20. A search also keeps a state for each place it finds, so 4,000 places with 64 KiB each are 256 MB on the host. Keep a block as small as the game allows.
+A search's frame is `canonical-state`, `step` and the state decoded, and from a kept place `load-state` too. The ring is timed natively; in the page it runs in the module, where writing the state out took 0.8 us with no block, 1.6 at 16 KiB, 6.9 at 64 and 28 at 256. At 64 KiB a search is five times slower and the ring's 32 MB hold 16.9 s of the 20; at 256 KiB it is nine to thirteen times slower and they hold 4.2 s. A search also keeps a state for each place it has found and not yet gone on from (`held` beside `searched` in `gp --json interp reach`): 432 of 1,307 places on the scratch game aim, 124 to 140 of 616 to 904 on the original template Badge In's three levels. By aim's share, a search that stops at its 4,000 places would hold about 1,300 states, 80 MB on the host at 64 KiB each and 330 MB at 256. Keep a block as small as the game allows.
 
 gp shows a block it can't read by its size and a hash. The state has them as `block.bytes`, `block.hash` and `block.version`, which `gp interp run` prints and a baseline records at its last frame, so a run that differs only in the block fails with `block.hash` named. `gp clip score`, `gp interp compare` and a clip's kept review (`api/clips/N/review.json`) say them once, after the last frame, and no measure compares them: the original has no such block. The screen page shows them under a clip's bar, for the model at the frame the clip stands at, so at its last frame they are the score's.
 

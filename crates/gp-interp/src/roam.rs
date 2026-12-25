@@ -15,6 +15,7 @@ use gp_sim::input::{AXIS_MAX, Analog, Declared, Plane, Pointer};
 use gp_sim::spec::EventKind;
 use gp_sim::{Spec, World};
 
+use crate::places::Places;
 use crate::reach::{game_frozen, player_kind};
 use crate::variant::{Edit, Sim};
 
@@ -39,6 +40,9 @@ pub struct Run {
     pub searched: usize,
     pub moves: u64,
     pub frames: u64,
+    /// The most whole states kept at one time, as
+    /// [`crate::reach::Playthrough::held`].
+    pub held: usize,
 }
 
 /// The ways the declared axes are held, a list for every stick and none.
@@ -127,13 +131,17 @@ pub fn roam(spec: &Spec, level: usize, sim: &dyn Sim) -> Result<Option<Run>, Str
     let place = |w: &World| [w.bodies[p].x.floor(), w.bodies[p].y.floor()];
     let cell = |w: &World| place(w).map(|v| v.div_euclid(CELL));
     let mut seen = BTreeSet::from([cell(&start)]);
-    let mut nodes: Vec<(World, Vec<Analog>)> = vec![(start, Vec::new())];
+    // Each place beside its world: the place it came from, and the input
+    // that got there from it.
+    let mut nodes: Vec<(usize, Vec<Analog>)> = vec![(0, Vec::new())];
+    let mut places = Places::from(start);
     let mut queue = VecDeque::from([0usize]);
     let (mut moves, mut frames) = (0u64, 0u64);
     while let Some(i) = queue.pop_front() {
+        let here = places.take(i);
         let mut tries: Vec<Vec<Analog>> = sticks.iter().map(|a| vec![*a; HOLD]).collect();
         if let Some(plane) = declared.pointer {
-            for [x, y] in spots(plane, place(&nodes[i].0), size) {
+            for [x, y] in spots(plane, place(&here), size) {
                 let mut m = vec![
                     Analog {
                         pointer: Some(Pointer {
@@ -150,7 +158,7 @@ pub fn roam(spec: &Spec, level: usize, sim: &dyn Sim) -> Result<Option<Run>, Str
             }
         }
         for input in tries {
-            let mut w = nodes[i].0.clone();
+            let mut w = here.clone();
             moves += 1;
             let mut lost = false;
             for (n, a) in input.iter().enumerate() {
@@ -158,14 +166,20 @@ pub fn roam(spec: &Spec, level: usize, sim: &dyn Sim) -> Result<Option<Run>, Str
                 let events = v.step_input(&mut w, 0, *a);
                 let mine = |k: EventKind| events.iter().any(|e| e.entity == Some(p) && e.kind == k);
                 if mine(EventKind::GOAL_REACHED) {
-                    let mut all = nodes[i].1.clone();
-                    all.extend(&input[..=n]);
+                    let mut path = vec![&input[..=n]];
+                    let mut at = i;
+                    while at != 0 {
+                        path.push(&nodes[at].1);
+                        at = nodes[at].0;
+                    }
+                    let all = path.into_iter().rev().flatten().copied().collect();
                     return Ok(Some(Run {
                         level: v.spec.levels[level].name.clone(),
                         input: all,
                         searched: nodes.len(),
                         moves,
                         frames,
+                        held: places.most(),
                     }));
                 }
                 if mine(EventKind::PLAYER_DIED) || game_frozen(&v.spec, &w) || !w.bodies[p].active()
@@ -177,10 +191,8 @@ pub fn roam(spec: &Spec, level: usize, sim: &dyn Sim) -> Result<Option<Run>, Str
             if lost || nodes.len() >= LIMIT || !seen.insert(cell(&w)) {
                 continue;
             }
-            let mut all = nodes[i].1.clone();
-            all.extend(&input);
-            queue.push_back(nodes.len());
-            nodes.push((w, all));
+            queue.push_back(places.push(w));
+            nodes.push((i, input));
         }
     }
     Ok(None)

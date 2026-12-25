@@ -64,6 +64,7 @@ pub mod mapping_features;
 pub mod mechanics;
 pub mod modeltrace;
 pub mod moments;
+mod places;
 pub mod reach;
 pub mod reads;
 pub mod recording;

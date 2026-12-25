@@ -118,6 +118,7 @@ pub fn reach_cmd(
                     ));
                     entry["frames"] = json!(run.input.len());
                     entry["searched"] = json!(run.searched);
+                    entry["held"] = json!(run.held);
                     if record {
                         let input: Vec<InputFrame> = run.input.iter().map(analog_frame).collect();
                         let path = write_recorded(model, &m, name, input, &src, module)?;
@@ -196,6 +197,8 @@ pub fn reach_cmd(
                         path.display()
                     ));
                     entry["recorded"] = json!(path);
+                    entry["searched"] = json!(p.searched);
+                    entry["held"] = json!(p.held);
                 }
             }
         }

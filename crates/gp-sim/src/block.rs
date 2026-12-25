@@ -21,11 +21,12 @@ use crate::ext::Exts;
 use crate::save::OTHER_CODE;
 use crate::world::World;
 
-/// The most bytes a block holds. The searches copy the whole state into
-/// and out of the game's module and hash it every frame, and the rewind
-/// ring keeps one every other frame (docs/modules.md, "A game's own
-/// block", has the cost measured at 1, 16 and 256 KiB).
-pub const LIMIT: usize = 64 * 1024;
+/// The most bytes a block holds: room for a physics engine's world (one of
+/// 120 bodies was 195 KB, GitHub issue 334). The searches copy the whole
+/// state into and out of the game's module and hash it every frame, and the
+/// rewind ring keeps one every other frame (docs/modules.md, "A game's own
+/// block", has the cost measured up to this size).
+pub const LIMIT: usize = 256 * 1024;
 
 /// The block. Copying it copies no bytes until one of the copies is
 /// written: a search keeps thousands of worlds.
@@ -203,7 +204,8 @@ mod tests {
         assert!(out.is_empty());
         assert_eq!(read_part(&[]).unwrap(), (Block::default(), 0));
         assert_eq!(read_part(b"GPAN").unwrap().1, 0, "another part's bytes");
-        for b in [block(1, &[]), block(7, &[1, 2, 3])] {
+        // The last is as large as a physics engine's world was.
+        for b in [block(1, &[]), block(7, &[1, 2, 3]), block(1, &[5; 194_832])] {
             let mut out = vec![];
             write_part(&b, &mut out);
             let n = out.len();
@@ -232,7 +234,7 @@ mod tests {
 
     #[test]
     #[should_panic(
-        expected = "the hook `h` asks for a block of 65537 bytes; a game's block holds 65536 at most"
+        expected = "the hook `h` asks for a block of 262145 bytes; a game's block holds 262144 at most"
     )]
     fn a_hook_past_the_limit_is_stopped_in_words() {
         block(1, &[]).sized("h", 1, LIMIT + 1);

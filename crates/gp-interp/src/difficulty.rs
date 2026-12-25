@@ -29,11 +29,12 @@
 //! sample, which takes no exits and can't ride lifts or swim.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeSet, BinaryHeap};
 
 use gp_sim::spec::EventKind;
 use gp_sim::{Fx, Spec, World};
 
+use crate::places::Places;
 use crate::reach::{self, Dir, End, LIMIT, Move, Pad};
 use crate::variant::{Edit, Sim};
 
@@ -166,10 +167,13 @@ pub fn millibits(w: i64) -> u32 {
     MILLIBITS.get(w as usize - 1).copied().unwrap_or(0)
 }
 
-/// A place in the search: the world with the player standing still, the
-/// move that got there and its buttons, and the place it came from.
+/// The run's own frames between two worlds kept of it.
+const SNAP: usize = 16;
+
+/// A place in the search: where the player stands still, the move that got
+/// there and its buttons, and the place it came from.
 struct Node {
-    world: World,
+    at: [i64; 2],
     from: Option<usize>,
     mv: Option<Move>,
     buttons: Vec<u8>,
@@ -372,29 +376,30 @@ pub fn score(
 
     // Best first: the place furthest right, then the one found first.
     let mut nodes = vec![Node {
-        world: w.clone(),
+        at: key(&w, p),
         from: None,
         mv: None,
         buttons: first,
     }];
-    let mut seen: BTreeMap<[i64; 2], usize> = BTreeMap::new();
-    seen.insert(key(&w, p), 0);
+    let mut seen = BTreeSet::from([key(&w, p)]);
     let mut heap = BinaryHeap::from([(key(&w, p)[0], Reverse(0usize))]);
+    let mut places = Places::from(w);
     let mut end = None;
     'search: while let Some((_, Reverse(i))) = heap.pop() {
-        if done(&nodes[i].world) {
+        let here = places.take(i);
+        if done(&here) {
             end = Some(i);
             break;
         }
         for m in &tries {
-            let mut w = nodes[i].world.clone();
+            let mut w = here.clone();
             let mut buttons = Vec::new();
             let e = reach::play_recorded(&run, &pad, p, &mut w, *m, &mut buttons);
             frames += buttons.len() as u64;
             match e {
                 End::Goal => {
                     nodes.push(Node {
-                        world: w,
+                        at: key(&w, p),
                         from: Some(i),
                         mv: Some(*m),
                         buttons,
@@ -404,13 +409,13 @@ pub fn score(
                 }
                 End::Stand(..) => {
                     let k = key(&w, p);
-                    if seen.contains_key(&k) || nodes.len() >= opts.limit {
+                    if seen.contains(&k) || nodes.len() >= opts.limit {
                         continue;
                     }
-                    seen.insert(k, nodes.len());
-                    heap.push((k[0], Reverse(nodes.len())));
+                    seen.insert(k);
+                    heap.push((k[0], Reverse(places.push(w))));
                     nodes.push(Node {
-                        world: w,
+                        at: k,
                         from: Some(i),
                         mv: Some(*m),
                         buttons,
@@ -489,24 +494,36 @@ pub fn score(
         }
     }
 
-    // The windows, on the run's whole timeline: the world before every
-    // frame, so a variant starts where it first differs and the frames
-    // around it stay as they were (enemies keep their timing).
-    let mut snaps = Vec::with_capacity(buttons.len() + 1);
+    // The windows, on the run's whole timeline: a variant starts from the
+    // world before the frame it first differs on, and the frames around it
+    // stay as they were (enemies keep their timing). A world is kept every
+    // [`SNAP`] frames of the run and played on from.
+    let mut snaps = Vec::with_capacity(buttons.len() / SNAP + 1);
     {
         let mut w = World::power_on(spec);
-        for &b in &buttons {
-            snaps.push(w.clone());
+        for (f, &b) in buttons.iter().enumerate() {
+            if f % SNAP == 0 {
+                snaps.push(w.clone());
+            }
             run.step(&mut w, b);
         }
-        snaps.push(w);
+        if buttons.len().is_multiple_of(SNAP) {
+            snaps.push(w);
+        }
     }
+    let before = |f: usize| {
+        let mut w = snaps[f / SNAP].clone();
+        for &b in &buttons[f / SNAP * SNAP..f] {
+            run.step(&mut w, b);
+        }
+        w
+    };
     let ends: Vec<usize> = starts
         .iter()
         .zip(&path[1..])
         .map(|(&s, &i)| s + nodes[i].buttons.len())
         .collect();
-    let stand_after: Vec<[i64; 2]> = path.iter().map(|&i| key(&nodes[i].world, p)).collect();
+    let stand_after: Vec<[i64; 2]> = path.iter().map(|&i| nodes[i].at).collect();
     let tile = spec.levels[level].tile_size;
     let mut inputs = Vec::new();
     for j in 0..starts.len() {
@@ -521,7 +538,7 @@ pub fn score(
         // run's next moves as the search found them, each from a stand, as
         // a player who waits for the landing does.
         let mut passes = |v: &[u8], from: usize, until: usize| -> bool {
-            let mut w = snaps[from].clone();
+            let mut w = before(from);
             let mut f = from;
             let mut idle = 0;
             loop {

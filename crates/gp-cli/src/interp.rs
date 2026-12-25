@@ -583,6 +583,65 @@ fn agreement(
 
 #[cfg(test)]
 mod tests {
+    /// GitHub issue 354: compared with a made-up original, a game whose
+    /// hook keeps a block says the block's size and hash once, after the
+    /// last frame, in its lines and its JSON.
+    #[test]
+    fn a_compare_says_the_size_and_hash_of_the_games_own_block() {
+        use crate::clip_score::block_game;
+        let d = tempfile::tempdir().unwrap();
+        let paths = crate::test_paths(&d.path().join("home"));
+        let (game, rom) = block_game::make(d.path());
+        let file = |name: &str, bytes: &[u8]| {
+            let f = d.path().join(name);
+            std::fs::write(&f, bytes).unwrap();
+            f
+        };
+        let map_text = std::fs::read_to_string(game.join("asset-map.toml")).unwrap();
+        let map = gp_assets::AssetMap::parse(&map_text).unwrap();
+        let assets = d.path().join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        for f in &gp_assets::lift(&rom, &map, &map_text).unwrap().0 {
+            std::fs::write(assets.join(&f.name), &f.bytes).unwrap();
+        }
+        let log = block_game::log(&block_game::frames(40));
+        let o = super::compare(
+            &super::CompareArgs {
+                model: game,
+                rom: file("made-up.nes", &rom),
+                input: super::InputArgs {
+                    input: Some(file("input.txt", log.as_bytes())),
+                    baseline: None,
+                    recording: None,
+                },
+                module: None,
+                assets: Some(assets),
+                mapping: None,
+                allow_missing_ext: false,
+                mode: "free".into(),
+                from: None,
+                draws: None,
+                values: Vec::new(),
+            },
+            &paths,
+        )
+        .unwrap();
+        // The start and each step to the right, a place of two 4-byte
+        // numbers each.
+        let bytes: Vec<u8> = (0..=40i32)
+            .flat_map(|k| [(24 + k).to_le_bytes(), 176i32.to_le_bytes()].concat())
+            .collect();
+        let hash = blake3::hash(&bytes).to_hex()[..16].to_owned();
+        let said: Vec<&str> = o.text.lines().filter(|l| l.contains("own block")).collect();
+        assert_eq!(said.len(), 1, "{}", o.text);
+        assert!(
+            said[0].contains(&format!("{} bytes, hash {hash}, version 1", bytes.len())),
+            "{}",
+            o.text
+        );
+        assert_eq!(o.json["lockstep"]["block"]["hash"], hash.as_str());
+    }
+
     /// `--values` on a made-up run of three frames: a compared path read
     /// from the run's values, a hook's word from its watched values, each
     /// printed where it changes; a path neither has is refused in words.

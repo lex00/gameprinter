@@ -24,12 +24,13 @@
 //! next isn't searched; and the moves are a sample, so "unreachable"
 //! means no sampled move gets there.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use gp_sim::spec::{EventKind, Role};
 use gp_sim::world::ground_under;
 use gp_sim::{Fx, Spec, World};
 
+use crate::places::Places;
 use crate::variant::{Edit, Sim, Variant};
 
 /// The most frames one move may take before it's given up.
@@ -417,6 +418,9 @@ pub struct Playthrough {
     pub moves: u64,
     pub frames: u64,
     pub searched: usize,
+    /// The most whole states kept at one time: a place's goes once the
+    /// search has gone on from it.
+    pub held: usize,
 }
 
 /// The most places [`playthrough`] searches before it gives up.
@@ -535,14 +539,15 @@ pub fn playthrough(
     }
     frames += first.len() as u64;
     let key = |w: &World| [w.bodies[p].x.floor(), w.bodies[p].y.floor()];
-    // Each place: its world, its buttons so far, and where it came from.
-    let mut nodes: Vec<(World, Vec<u8>, Option<usize>)> = vec![(w.clone(), first, None)];
-    let mut seen: BTreeMap<[i64; 2], usize> = BTreeMap::new();
-    seen.insert(key(&w), 0);
+    // Each place: where it is, its buttons so far, and where it came from.
+    let mut nodes: Vec<([i64; 2], Vec<u8>, Option<usize>)> = vec![(key(&w), first, None)];
+    let mut seen = BTreeSet::from([key(&w)]);
+    let mut places = Places::from(w);
     let mut queue = VecDeque::from([0usize]);
     while let Some(i) = queue.pop_front() {
+        let here = places.take(i);
         for m in &tries {
-            let mut w = nodes[i].0.clone();
+            let mut w = here.clone();
             let mut buttons = Vec::new();
             moves_n += 1;
             let end = play_recorded(&v, &pad, p, &mut w, *m, &mut buttons);
@@ -554,7 +559,7 @@ pub fn playthrough(
                     let mut stands = vec![key(&w)];
                     let mut at = Some(i);
                     while let Some(j) = at {
-                        stands.push(key(&nodes[j].0));
+                        stands.push(nodes[j].0);
                         at = nodes[j].2;
                     }
                     stands.reverse();
@@ -565,18 +570,19 @@ pub fn playthrough(
                         moves: moves_n,
                         frames,
                         searched: nodes.len(),
+                        held: places.most(),
                     }));
                 }
                 End::Stand(..) => {
                     let k = key(&w);
-                    if seen.contains_key(&k) || nodes.len() >= PLAYTHROUGH_LIMIT {
+                    if seen.contains(&k) || nodes.len() >= PLAYTHROUGH_LIMIT {
                         continue;
                     }
                     let mut all = nodes[i].1.clone();
                     all.extend(buttons);
-                    seen.insert(k, nodes.len());
-                    queue.push_back(nodes.len());
-                    nodes.push((w, all, Some(i)));
+                    seen.insert(k);
+                    queue.push_back(places.push(w));
+                    nodes.push((k, all, Some(i)));
                 }
                 End::Died | End::TimedOut => {}
             }
@@ -849,6 +855,8 @@ end = 192
         }
         assert!(goal, "{p:?}");
         assert_eq!(p.stands[0], [24, 176]);
+        // GitHub issue 354: a place gone on from keeps no state.
+        assert!(p.held * 2 < p.searched, "{} of {}", p.held, p.searched);
     }
 
     /// A shell walker in a classic platformer's style (walk, fall, a stomp that

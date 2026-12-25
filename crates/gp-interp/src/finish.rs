@@ -24,11 +24,12 @@
 //! The moves are a sample, as [`crate::reach`]'s are, so a stage no run is
 //! found for is said to be that: no run found in so many places.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 
 use gp_sim::spec::EventKind;
 use gp_sim::{Spec, World};
 
+use crate::places::Places;
 use crate::stage::{self, Options, masks, player, playing};
 use crate::variant::{Edit, Sim, Variant};
 
@@ -418,19 +419,19 @@ fn leg(
     searched: &mut usize,
     moves: &mut u64,
 ) -> (Option<Reached>, bool) {
-    // Each place: its world and the moves on carriers on the way.
-    let mut nodes: Vec<(World, usize)> = vec![(start.clone(), 0)];
-    let mut seen: BTreeMap<Vec<i64>, usize> = BTreeMap::new();
-    seen.insert(pl.key(start), 0);
+    // Each place: the moves on carriers on the way, beside its world.
+    let mut nodes: Vec<usize> = vec![0];
+    let mut places = Places::from(start.clone());
+    let mut seen = BTreeSet::from([pl.key(start)]);
     let mut queue = VecDeque::from([0usize]);
     let mut at_limit = false;
     while let Some(i) = queue.pop_front() {
-        let tries = pl.moves(&nodes[i].0);
-        let riding = pl.on_carrier(&nodes[i].0);
+        let here = places.take(i);
+        let tries = pl.moves(&here);
+        let rides = nodes[i] + usize::from(pl.on_carrier(&here));
         for m in tries {
-            let mut w = nodes[i].0.clone();
+            let mut w = here.clone();
             *moves += 1;
-            let rides = nodes[i].1 + usize::from(riding);
             match pl.play(&mut w, m) {
                 End::Done(how, took) => {
                     *searched += nodes.len();
@@ -445,13 +446,11 @@ fn leg(
                         at_limit = true;
                         continue;
                     }
-                    let k = pl.key(&w);
-                    if seen.contains_key(&k) {
+                    if !seen.insert(pl.key(&w)) {
                         continue;
                     }
-                    seen.insert(k, nodes.len());
-                    queue.push_back(nodes.len());
-                    nodes.push((w, rides));
+                    queue.push_back(places.push(w));
+                    nodes.push(rides);
                 }
                 End::Died | End::Nothing => {}
             }
