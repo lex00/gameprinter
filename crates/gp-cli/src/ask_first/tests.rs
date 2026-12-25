@@ -232,8 +232,18 @@ fn the_questions_that_matter_most_find_the_way_of_working() {
             "call orient",
             "orient",
         ),
-        ("what can gp do overview", "way:what-gp-can-do", "call orient", "orient"),
-        ("learn what gp is able to do", "way:what-gp-can-do", "call orient", "orient"),
+        (
+            "what can gp do overview",
+            "way:what-gp-can-do",
+            "call orient",
+            "orient",
+        ),
+        (
+            "learn what gp is able to do",
+            "way:what-gp-can-do",
+            "call orient",
+            "orient",
+        ),
         (
             "we use the runner because it follows the gp workflow",
             "way:a-game-made-here",

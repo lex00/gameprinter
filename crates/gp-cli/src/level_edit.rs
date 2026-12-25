@@ -3518,7 +3518,8 @@ impl Played {
         self.lines.pop();
         match crate::validate_own::finishes(dir, src, level) {
             Ok(b) => {
-                self.lines.push(format!("{}. No search played it: {why}", b.said()));
+                self.lines
+                    .push(format!("{}. No search played it: {why}", b.said()));
                 self.finished = b.json();
                 self
             }

@@ -86,7 +86,13 @@ pub const JOBS: &[Job] = &[
     Job {
         name: "Pictures",
         says: "a look for a game: every pose of a character made, shown, reviewed and placed",
-        tools: &["actor_make", "actor_sheet", "picture_show", "assets_generate", "assets_place"],
+        tools: &[
+            "actor_make",
+            "actor_sheet",
+            "picture_show",
+            "assets_generate",
+            "assets_place",
+        ],
         commands: &["theme kit", "theme look new", "theme look check"],
         read: "docs/originals.md#its-pictures",
     },
@@ -256,7 +262,11 @@ pub const WAYS: &[Way] = &[
         title: "Record gameplay, compare it and refine the game with gp's tools",
         text: "Record play: a run is kept as a baseline in the game's baselines/ folder, its holds and what must hold at chosen frames (gp interp baselines DIR --write fills one written by hand; gp interp reach DIR --record finds one by search), and a person's own play is kept as presses. Compare: gp game compare plays two builds of a game on the same input and says where each value parts; a port is compared with its ROM by gp interp compare and the lockstep. Refine: gp model refine fits a model's numbers to the original and asks about what no number fits (model_refine, model_questions), for a port against clips of its ROM and for a remake against the earlier build. Guides: docs/originals.md, \"Model baselines\" and \"A remake of an earlier build\"; docs/interpreter.md, \"Refining from the lockstep\"; docs/mechanics.md, \"The refinement loop\"; docs/corpus.md, \"Human play\". Also asked as: capture a session, record me playing, tune it from a recording, measure the feel, match the original.",
         when: "Asked to record play, compare two games or refine a game from play.",
-        uses: &["command:interp baselines", "command:game compare", "tool:model_refine"],
+        uses: &[
+            "command:interp baselines",
+            "command:game compare",
+            "tool:model_refine",
+        ],
     },
     Way {
         id: "way:a-remake",
@@ -299,9 +309,18 @@ pub struct OrientArgs {
 /// The guides orient names, carried in gp itself: a session opened in a
 /// game's folder has no checkout to read them from.
 pub const GUIDES: &[(&str, &str)] = &[
-    ("docs/originals.md", include_str!("../../../docs/originals.md")),
-    ("docs/interpreter.md", include_str!("../../../docs/interpreter.md")),
-    ("docs/mechanics.md", include_str!("../../../docs/mechanics.md")),
+    (
+        "docs/originals.md",
+        include_str!("../../../docs/originals.md"),
+    ),
+    (
+        "docs/interpreter.md",
+        include_str!("../../../docs/interpreter.md"),
+    ),
+    (
+        "docs/mechanics.md",
+        include_str!("../../../docs/mechanics.md"),
+    ),
     ("docs/corpus.md", include_str!("../../../docs/corpus.md")),
     ("docs/mcp.md", include_str!("../../../docs/mcp.md")),
 ];
@@ -331,7 +350,10 @@ pub fn guide(name: &str) -> Result<String, String> {
     let stem = file.trim_start_matches("docs/").trim_end_matches(".md");
     let Some((path, text)) = GUIDES.iter().find(|(p, _)| *p == format!("docs/{stem}.md")) else {
         let have: Vec<&str> = GUIDES.iter().map(|(p, _)| *p).collect();
-        return Err(format!("no guide {name}: orient carries {}", have.join(", ")));
+        return Err(format!(
+            "no guide {name}: orient carries {}",
+            have.join(", ")
+        ));
     };
     let Some(anchor) = anchor.filter(|a| !a.is_empty()) else {
         return Ok((*text).to_owned());
@@ -358,8 +380,15 @@ pub fn guide(name: &str) -> Result<String, String> {
         out.push('\n');
     }
     if out.is_empty() {
-        let have: Vec<String> = text.lines().filter(|l| l.starts_with('#')).map(slug).collect();
-        return Err(format!("{path} has no section #{anchor}: its sections are {}", have.join(", ")));
+        let have: Vec<String> = text
+            .lines()
+            .filter(|l| l.starts_with('#'))
+            .map(slug)
+            .collect();
+        return Err(format!(
+            "{path} has no section #{anchor}: its sections are {}",
+            have.join(", ")
+        ));
     }
     Ok(out)
 }
@@ -385,7 +414,11 @@ fn guides_of(kind: Kind) -> &'static [&'static str] {
 pub const DESCRIPTION: &str = "What gp can do and how to work on the game at hand, in one reply, with the game played: call it first, before you plan or write anything. With guide, it gives that guide's text instead (docs/originals.md, or one section: docs/originals.md#tuning-it-by-playing), which needs no checkout. It gives the jobs gp does (play a game on scripted input, record, compare, refine, make a game, change it while the person plays, pictures, sound, share, port), each with its tools and commands; the way of working for this kind of game (a port, a game made here with no ROM, or a remake of an earlier build), with the one guide to follow and whether the runner is part of it; the game played on a short input, with its counters and state read back and a picture where gp can draw one (for a remake, the earlier build too: earlier names it); and what is known to be broken for this kind of game, with what to use instead. The game is copy (a copy's name) or dir (a folder with a model.toml); left out, the game in the folder the session started in.";
 
 /// A game's folder, from the arguments or the folder the session is in.
-pub fn game_at(config: &Config, copy: Option<&str>, dir: Option<&str>) -> Result<Option<PathBuf>, String> {
+pub fn game_at(
+    config: &Config,
+    copy: Option<&str>,
+    dir: Option<&str>,
+) -> Result<Option<PathBuf>, String> {
     if let Some(c) = copy.filter(|c| !c.is_empty()) {
         return config.existing_copy(c).map(Some);
     }
@@ -479,7 +512,10 @@ fn play(config: &Config, dir: &Path) -> Result<Value, String> {
             .map_err(|e| format!("gp game build {}: {e}", dir.display()))?;
         module = j["module"].as_str().map(PathBuf::from);
         if module.is_none() {
-            return Err(format!("gp game build {} gave no module: {j}", dir.display()));
+            return Err(format!(
+                "gp game build {} gave no module: {j}",
+                dir.display()
+            ));
         }
         steps.push("gp game build DIR".into());
     }
@@ -514,7 +550,10 @@ fn play(config: &Config, dir: &Path) -> Result<Value, String> {
         ])?;
         args.extend([os("--input"), tmp.clone().into()]);
         input = format!("{IDLE_FRAMES} frames with nothing held");
-        steps.push("gp input-log generate --frames N --hold ... --out LOG; gp interp run DIR --input LOG".into());
+        steps.push(
+            "gp input-log generate --frames N --hold ... --out LOG; gp interp run DIR --input LOG"
+                .into(),
+        );
         idle = Some(tmp);
         let _ = &idle;
     }
@@ -613,7 +652,10 @@ pub fn broken(home: &Path, kind: Kind) -> Vec<Value> {
     };
     let mut out = Vec::new();
     for i in v["issues"].as_array().into_iter().flatten() {
-        if !i["state"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("open")) {
+        if !i["state"]
+            .as_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case("open"))
+        {
             continue;
         }
         let mut text = i["body"].as_str().unwrap_or_default().to_owned();
@@ -625,7 +667,8 @@ pub fn broken(home: &Path, kind: Kind) -> Vec<Value> {
             text.lines().rev().find_map(|l| {
                 let l = l.trim().trim_start_matches(['-', '*', ' ']);
                 let low = l.to_lowercase();
-                low.starts_with(key).then(|| l[key.len()..].trim().to_owned())
+                low.starts_with(key)
+                    .then(|| l[key.len()..].trim().to_owned())
             })
         };
         let Some(instead) = line(USE_INSTEAD).filter(|s| !s.is_empty()) else {
@@ -667,20 +710,42 @@ fn page_of(config: &Config, dir: &Path) -> Value {
         dir.display(),
         copy.display()
     );
+    // The page plays a build made for it; with none, the person is shown
+    // a button and waits minutes, so the agent makes it first.
+    let built = config
+        .work
+        .join(".publish")
+        .join(name)
+        .join("web-preview")
+        .join("index.html")
+        .is_file();
+    let build = match built {
+        true => String::new(),
+        false => format!(
+            " It isn't built for the page yet: call build_publish with copy \"{name}\" and tuning true before you give the person the link, or they get a button and a wait."
+        ),
+    };
     match crate::asks::served(&config.home).and_then(|v| v["port"].as_u64()) {
         Some(port) => {
             let url = format!("http://127.0.0.1:{port}/start/?copy=new/{name}&tab=play");
             let says = match linked {
-                true => format!("{url} (its PLAY tab builds and plays each change to its files)"),
-                false => format!("{link}, then {url} (its PLAY tab builds and plays each change)"),
+                true => format!(
+                    "{url} (its PLAY tab builds and plays each change to its files).{build}"
+                ),
+                false => format!(
+                    "{link}, then {url} (its PLAY tab builds and plays each change).{build}"
+                ),
             };
-            json!({ "url": url, "linked": linked, "serve": true, "says": says })
+            json!({ "url": url, "linked": linked, "built": built, "serve": true, "says": says })
         }
         None => {
-            let start = "no gp serve runs for this home, and the person starts it (gp serve --port 7796)";
+            let start =
+                "no gp serve runs for this home, and the person starts it (gp serve --port 7796)";
             let says = match linked {
                 true => format!("{start}; its page is then /start/?copy=new/{name}&tab=play"),
-                false => format!("{start}; {link}, and its page is then /start/?copy=new/{name}&tab=play"),
+                false => format!(
+                    "{start}; {link}, and its page is then /start/?copy=new/{name}&tab=play"
+                ),
             };
             json!({ "linked": linked, "serve": false, "says": says })
         }
@@ -724,7 +789,11 @@ fn played_text(name: &str, p: &Value) -> String {
 
 /// Everything `orient` answers, as JSON with `text`, and the picture.
 /// `wait` bounds the play (the first call of a session); None waits for it.
-pub fn orient_with(config: &Config, a: &OrientArgs, wait: Option<Duration>) -> Result<Reply, String> {
+pub fn orient_with(
+    config: &Config,
+    a: &OrientArgs,
+    wait: Option<Duration>,
+) -> Result<Reply, String> {
     if let Some(g) = a.guide.as_deref().filter(|g| !g.is_empty()) {
         let text = guide(g)?;
         return Ok(Reply::ok(json!({ "guide": g, "text": text })));
@@ -778,7 +847,10 @@ pub fn orient_with(config: &Config, a: &OrientArgs, wait: Option<Duration>) -> R
             text.push_str(&played_text(&name_of(d), &p));
             out[key] = p;
             if let Some(mut i) = picture(config, d) {
-                i.label = format!("{} after {IDLE_FRAMES} frames with nothing held", name_of(d));
+                i.label = format!(
+                    "{} after {IDLE_FRAMES} frames with nothing held",
+                    name_of(d)
+                );
                 images.push(i);
             }
         }
@@ -790,7 +862,10 @@ pub fn orient_with(config: &Config, a: &OrientArgs, wait: Option<Duration>) -> R
     }
     if let Some(d) = dir.as_ref().filter(|_| kind != Kind::Port) {
         let page = page_of(config, d);
-        text.push_str(&format!("\nFor the person to play it: {}\n", page["says"].as_str().unwrap_or_default()));
+        text.push_str(&format!(
+            "\nFor the person to play it: {}\n",
+            page["says"].as_str().unwrap_or_default()
+        ));
         out["page"] = page;
     }
     if let Some(d) = &dir {
@@ -933,10 +1008,21 @@ mod tests {
         assert!(whole.starts_with("# "), "{}", &whole[..40]);
         let part = guide("docs/originals.md#tuning-it-by-playing").unwrap();
         assert!(part.starts_with("### Tuning it by playing"), "{part}");
-        assert!(part.len() < whole.len() / 2 && !part.contains("\n## "), "{part}");
+        assert!(
+            part.len() < whole.len() / 2 && !part.contains("\n## "),
+            "{part}"
+        );
         assert_eq!(guide("originals#tuning-it-by-playing").unwrap(), part);
-        assert!(guide("docs/originals.md#nope").unwrap_err().contains("tuning-it-by-playing"));
-        assert!(guide("docs/nope.md").unwrap_err().contains("docs/originals.md"));
+        assert!(
+            guide("docs/originals.md#nope")
+                .unwrap_err()
+                .contains("tuning-it-by-playing")
+        );
+        assert!(
+            guide("docs/nope.md")
+                .unwrap_err()
+                .contains("docs/originals.md")
+        );
         for k in [Kind::MadeHere, Kind::Remake] {
             for g in guides_of(k) {
                 assert!(guide(g).is_ok(), "{g}");
@@ -945,7 +1031,11 @@ mod tests {
         // Every doc a job or a way names is one orient carries.
         for j in JOBS {
             let file = j.read.split('#').next().unwrap();
-            assert!(GUIDES.iter().any(|(p, _)| *p == file), "{file} (the job {:?})", j.name);
+            assert!(
+                GUIDES.iter().any(|(p, _)| *p == file),
+                "{file} (the job {:?})",
+                j.name
+            );
         }
     }
 
@@ -957,7 +1047,11 @@ mod tests {
         for j in JOBS {
             assert!(!j.tools.is_empty() || !j.commands.is_empty(), "{}", j.name);
             for t in j.tools {
-                assert!(have.contains(t), "the job {:?} names {t}, no tool of the server's", j.name);
+                assert!(
+                    have.contains(t),
+                    "the job {:?} names {t}, no tool of the server's",
+                    j.name
+                );
             }
         }
         assert!(have.contains(&"orient"));
@@ -969,10 +1063,17 @@ mod tests {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for j in JOBS {
             let (file, slug) = j.read.split_once('#').expect("FILE#slug");
-            let text = std::fs::read_to_string(repo.join(file))
-                .unwrap_or_else(|e| panic!("{file}: {e}"));
-            let found = text.lines().filter(|l| l.starts_with('#')).any(|l| super::slug(l) == slug);
-            assert!(found, "{} has no heading #{slug} (the job {:?})", file, j.name);
+            let text =
+                std::fs::read_to_string(repo.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let found = text
+                .lines()
+                .filter(|l| l.starts_with('#'))
+                .any(|l| super::slug(l) == slug);
+            assert!(
+                found,
+                "{} has no heading #{slug} (the job {:?})",
+                file, j.name
+            );
         }
     }
 

@@ -649,7 +649,12 @@ fn a_sessions_first_call_shows_what_gp_can_do_once() {
     let game = here.join("desk");
     fs::create_dir_all(&game).unwrap();
     let from = repo().join("templates/badge-in");
-    for f in ["model.toml", "authored.toml", "template.toml", "profiles.toml"] {
+    for f in [
+        "model.toml",
+        "authored.toml",
+        "template.toml",
+        "profiles.toml",
+    ] {
         fs::copy(from.join(f), game.join(f)).unwrap();
     }
     fs::create_dir_all(game.join("baselines")).unwrap();
@@ -662,7 +667,9 @@ fn a_sessions_first_call_shows_what_gp_can_do_once() {
 
     let (v, err) = c.call("registry_search", json!({}));
     assert!(!err, "{v}");
-    let first = v[KEY].as_str().unwrap_or_else(|| panic!("the first call carries it: {v}"));
+    let first = v[KEY]
+        .as_str()
+        .unwrap_or_else(|| panic!("the first call carries it: {v}"));
     for want in [
         "What gp can do, by job",
         "run_preview",
@@ -673,7 +680,10 @@ fn a_sessions_first_call_shows_what_gp_can_do_once() {
         "counters.",
         "gp interp run",
     ] {
-        assert!(first.contains(want), "the first call says {want:?}: {first}");
+        assert!(
+            first.contains(want),
+            "the first call says {want:?}: {first}"
+        );
     }
     assert!(!first.contains("was not played"), "{first}");
 
@@ -685,15 +695,25 @@ fn a_sessions_first_call_shows_what_gp_can_do_once() {
     assert!(v.get(KEY).is_none(), "{v}");
 
     let (v, _) = c.call("next", json!({}));
-    let short = v[KEY].as_str().unwrap_or_else(|| panic!("next carries the short form: {v}"));
+    let short = v[KEY]
+        .as_str()
+        .unwrap_or_else(|| panic!("next carries the short form: {v}"));
     assert!(short.len() < first.len() / 2, "{short}");
-    assert!(short.contains("orient") && short.contains("run_preview"), "{short}");
+    assert!(
+        short.contains("orient") && short.contains("run_preview"),
+        "{short}"
+    );
 
     // By a copy's name it answers too, with the picture of the game played:
     // the picture is run_preview's, which takes the copy's lock itself.
     let copy = work.join("desk");
     fs::create_dir_all(copy.join("baselines")).unwrap();
-    for f in ["model.toml", "authored.toml", "template.toml", "profiles.toml"] {
+    for f in [
+        "model.toml",
+        "authored.toml",
+        "template.toml",
+        "profiles.toml",
+    ] {
         fs::copy(game.join(f), copy.join(f)).unwrap();
     }
     for e in fs::read_dir(game.join("baselines")).unwrap().flatten() {
@@ -701,14 +721,26 @@ fn a_sessions_first_call_shows_what_gp_can_do_once() {
     }
     let (v, err) = c.call("orient", json!({"copy": "desk"}));
     assert!(!err, "{v}");
-    assert!(v["text"].as_str().unwrap().contains("desk was played just now"), "{v}");
+    assert!(
+        v["text"]
+            .as_str()
+            .unwrap()
+            .contains("desk was played just now"),
+        "{v}"
+    );
     assert_eq!(v["page"]["linked"], true, "{v}");
 
     // Asked for, it answers itself and is not carried a second time.
     let (v, err) = c.call("orient", json!({"play": false}));
     assert!(!err, "{v}");
     assert!(v.get(KEY).is_none(), "{v}");
-    assert!(v["text"].as_str().unwrap().contains("What gp can do, by job"), "{v}");
+    assert!(
+        v["text"]
+            .as_str()
+            .unwrap()
+            .contains("What gp can do, by job"),
+        "{v}"
+    );
     finish(c);
 }
 

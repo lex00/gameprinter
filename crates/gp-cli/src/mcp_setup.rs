@@ -667,7 +667,10 @@ fn here(dir: &Path) -> Result<Outcome> {
             file.display()
         )
     } else {
-        format!("{} already names a server gp; nothing written", file.display())
+        format!(
+            "{} already names a server gp; nothing written",
+            file.display()
+        )
     };
     Ok(Outcome::ok(json!({ "file": file, "wrote": wrote }), text))
 }

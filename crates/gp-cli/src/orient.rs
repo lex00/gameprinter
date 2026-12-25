@@ -74,7 +74,11 @@ pub fn orient_cmd(a: &OrientArgs, paths: &Paths) -> Result<Outcome> {
 }
 
 /// The variables an agent's shell carries that name its session.
-const SESSION_ENVS: &[&str] = &["CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "GEMINI_SESSION_ID"];
+const SESSION_ENVS: &[&str] = &[
+    "CLAUDE_CODE_SESSION_ID",
+    "CODEX_SESSION_ID",
+    "GEMINI_SESSION_ID",
+];
 
 /// The session a shell's gp command runs in, when it can be told: an
 /// agent's session id, as a file name.
@@ -100,7 +104,10 @@ fn shown_file(home: &Path, session: &str) -> PathBuf {
 /// a gp that a gp started, a test's home, or with GP_NO_HINTS.
 pub fn first_use_text(name: &str, home: &Path, session: Option<&str>) -> Option<String> {
     let first = name.split(' ').next().unwrap_or("");
-    if matches!(first, "" | "orient" | "mcp" | "worker" | "help" | "self" | "loop") {
+    if matches!(
+        first,
+        "" | "orient" | "mcp" | "worker" | "help" | "self" | "loop"
+    ) {
         return None;
     }
     let f = shown_file(home, session?);
@@ -151,7 +158,12 @@ mod tests {
         assert_eq!(first_use_text("orient", h, Some("s1")), None);
         assert_eq!(first_use_text("mcp", h, Some("s1")), None);
         let t = first_use_text("template build", h, Some("s1")).unwrap();
-        for w in ["Play a game on scripted input", "run_preview", "gp orient", "before you plan"] {
+        for w in [
+            "Play a game on scripted input",
+            "run_preview",
+            "gp orient",
+            "before you plan",
+        ] {
             assert!(t.contains(w), "{w}: {t}");
         }
         assert_eq!(first_use_text("game build", h, Some("s1")), None);
@@ -170,7 +182,11 @@ mod tests {
             .collect();
         for j in orient::JOBS {
             for c in j.commands {
-                assert!(have.contains(c), "the job {:?} names gp {c}, no command", j.name);
+                assert!(
+                    have.contains(c),
+                    "the job {:?} names gp {c}, no command",
+                    j.name
+                );
             }
         }
         for w in orient::WAYS {

@@ -129,7 +129,10 @@ pub fn project_server() -> Value {
 /// A new project file's text.
 pub fn project_file_text() -> String {
     let v = json!({ "mcpServers": { "gp": project_server() } });
-    format!("{}\n", serde_json::to_string_pretty(&v).expect("JSON serializes"))
+    format!(
+        "{}\n",
+        serde_json::to_string_pretty(&v).expect("JSON serializes")
+    )
 }
 
 /// Gives the folder `dir` gp's server: writes its [`PROJECT_FILE`], or
@@ -146,13 +149,19 @@ pub fn write_project(dir: &std::path::Path) -> Result<bool, String> {
         return Ok(false);
     }
     if !v.is_object() {
-        return Err(format!("{} isn't a JSON object; gp is not added to it", p.display()));
+        return Err(format!(
+            "{} isn't a JSON object; gp is not added to it",
+            p.display()
+        ));
     }
     if !v["mcpServers"].is_object() {
         v["mcpServers"] = json!({});
     }
     v["mcpServers"]["gp"] = project_server();
-    let text = format!("{}\n", serde_json::to_string_pretty(&v).expect("JSON serializes"));
+    let text = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&v).expect("JSON serializes")
+    );
     std::fs::write(&p, text).map_err(|e| format!("writing {}: {e}", p.display()))?;
     Ok(true)
 }
@@ -719,7 +728,10 @@ mod form_tests {
         }
         for (occasion, tool) in [
             ("Learn gp and see the game played: ", "orient"),
-            ("Play a game on scripted input and read its state: ", "run_preview"),
+            (
+                "Play a game on scripted input and read its state: ",
+                "run_preview",
+            ),
             ("New original: ", "gp_run"),
             ("Tune a number: ", "model_edit"),
             ("See a frame: ", "screen_show"),
@@ -925,10 +937,22 @@ mod form_tests {
             serde_json::from_str(&std::fs::read_to_string(t.join(PROJECT_FILE)).unwrap()).unwrap()
         };
         assert_eq!(read()["mcpServers"]["gp"]["command"], "sh");
-        assert!(read()["mcpServers"]["gp"]["args"][1].as_str().unwrap().contains("exec \"$g\" mcp"));
-        assert_eq!(std::fs::read_to_string(t.join(PROJECT_FILE)).unwrap(), project_file_text());
+        assert!(
+            read()["mcpServers"]["gp"]["args"][1]
+                .as_str()
+                .unwrap()
+                .contains("exec \"$g\" mcp")
+        );
+        assert_eq!(
+            std::fs::read_to_string(t.join(PROJECT_FILE)).unwrap(),
+            project_file_text()
+        );
         assert!(!write_project(&t).unwrap());
-        std::fs::write(t.join(PROJECT_FILE), r#"{"mcpServers": {"other": {"command": "x"}}}"#).unwrap();
+        std::fs::write(
+            t.join(PROJECT_FILE),
+            r#"{"mcpServers": {"other": {"command": "x"}}}"#,
+        )
+        .unwrap();
         assert!(write_project(&t).unwrap());
         assert_eq!(read()["mcpServers"]["other"]["command"], "x");
         assert!(read()["mcpServers"]["gp"].is_object());
