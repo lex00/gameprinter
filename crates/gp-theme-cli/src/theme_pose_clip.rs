@@ -370,8 +370,9 @@ fn pose_there(
 
 /// Holds a sequence to the game's model.
 fn play_there(game_dir: &Path, entity: &str, name: &str) -> Result<()> {
-    let file = game_dir.join("model.toml");
-    let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+    let file = gp_model::parts::main_file(game_dir);
+    let text = gp_model::parts::read_text(game_dir)
+        .with_context(|| format!("reading {}", file.display()))?;
     let m: toml::Value = toml::from_str(&text).with_context(|| file.display().to_string())?;
     let names: Vec<&str> = m
         .get("entities")

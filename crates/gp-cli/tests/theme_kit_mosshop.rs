@@ -141,7 +141,8 @@ fn a_theme_made_from_moss_hop_s_kit_replaces_every_picture_it_names() {
         .iter()
         .find(|(m, _)| m.contains("(entity.player)"))
         .unwrap_or_else(|| panic!("no hero among {slots:?}"));
-    assert_eq!(hero.1, ["frame-1-0.png"], "{}", hero.0);
+    // His standing picture, and the one his dying state sets (issue 373).
+    assert_eq!(hero.1, ["frame-1-0.png", "frame-0-0.png"], "{}", hero.0);
 
     // Every picture the kit's poses name, drawn and given a rule.
     let art = theme.join("theme/art.txt");

@@ -249,10 +249,10 @@ pub const WAYS: &[Way] = &[
     },
     Way {
         id: "way:a-game-made-here",
-        title: "The workflow for a game with no ROM, an original: is the runner used, the loop, quest-log rows, workers and cards",
+        title: "How to work on a game made here, an original: is the runner used, the loop, quest-log rows, workers and cards",
         text: concat!(
             way_made_here!(),
-            " So for a game with no ROM don't start the runner, don't write quest-log rows or cards for workers, and if the person asks for the runner because they believe it follows gp's workflow, tell them at once that gp's guide for such a game is to tune it by playing. Also asked as: which workflow, the gp way, the loop, automation, a queue of cards, workers on my own game, an original game."
+            " So for an original don't start the runner, don't write quest-log rows or cards for workers, and if the person asks for the runner because they believe it follows gp's workflow, tell them at once that gp's guide for such a game is to tune it by playing. Also asked as: which workflow, the gp way, the loop, automation, a queue of cards, workers on my own game, an original game."
         ),
         when: "Working on a game made here, with no ROM, or asked whether the runner follows gp's workflow.",
         uses: &["command:game keep", "tool:model_edit", "tool:build_publish"],
@@ -433,7 +433,7 @@ pub fn game_at(
 }
 
 fn holds_game(dir: &Path) -> bool {
-    dir.join(gp_model::MODEL_FILE).is_file()
+    gp_model::parts::exists(dir)
 }
 
 /// The game in `dir`: the folder itself, or the one folder in it (or one
