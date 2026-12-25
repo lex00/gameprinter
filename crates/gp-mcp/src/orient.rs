@@ -722,7 +722,7 @@ fn page_of(config: &Config, dir: &Path) -> Value {
     let build = match built {
         true => String::new(),
         false => format!(
-            " It isn't built for the page yet: call build_publish with copy \"{name}\" and tuning true before you give the person the link, or they get a button and a wait."
+            " It isn't built for the page yet. Do that now, before anything else: build_publish with copy \"{name}\" and tuning true, then give the person this link in your next message, so they are playing the build that exists while you work. Without the build the page shows them a button and a wait."
         ),
     };
     match crate::asks::served(&config.home).and_then(|v| v["port"].as_u64()) {
