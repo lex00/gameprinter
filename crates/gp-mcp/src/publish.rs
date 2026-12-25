@@ -79,6 +79,14 @@ pub struct PublishArgs {
     /// minutes the first time.
     #[serde(default)]
     pub fetch_tools: bool,
+    /// Compile the page's module and gp-web-prep from the gameprinter
+    /// checkout's sources, for a change to gp's own crates. Without it a
+    /// published gp uses the ones published with it, so a game's build never
+    /// waits on gp's sources or fails on a half-made edit there. A gp run
+    /// from a checkout's target/ always compiles them. A game's own code is
+    /// built by the running gp's kit either way.
+    #[serde(default)]
+    pub from_source: bool,
     /// Build a game's own code (its hook crate) the quick way, for tuning by
     /// playing (`gp game build --tuning`): the same game, its module made in
     /// seconds after a change and larger. The manifest's `module.make` says
@@ -257,15 +265,75 @@ fn share(
     })))
 }
 
+/// The web tools this machine has: `$WEB_TOOLS`, else an earlier fetch's
+/// under `home`.
+pub fn web_tools_here(home: &Path) -> Option<PathBuf> {
+    if let Some(t) = std::env::var_os("WEB_TOOLS") {
+        return Some(PathBuf::from(t));
+    }
+    let have = home.join("work").join("web-tools").join("bin");
+    (have.join("wasm-opt").exists() && have.join("wasm-bindgen").exists()).then_some(have)
+}
+
+/// The folder of the play build's pieces in a published gp's `.pages`:
+/// [`PREP`], and [`WEB`] with the page's modules and scripts as
+/// scripts/web/build-preview.sh leaves them. `gp self publish` puts them
+/// there (GitHub issue 353).
+pub const PLAY_BUILD: &str = "play-build";
+/// gp-web-prep in [`PLAY_BUILD`].
+pub const PREP: &str = "gp-web-prep";
+/// The page's modules and scripts in [`PLAY_BUILD`].
+pub const WEB: &str = "web";
+/// A file in [`PLAY_BUILD`] when wasm-opt shrank its modules.
+pub const SHRUNK: &str = "shrunk";
+
+/// The [`PLAY_BUILD`] published with the gp at `gp` (`bin/gp-COMMIT`, or
+/// the link to it): None for a gp that isn't a published build, or one
+/// published without it.
+fn published_play_build(gp: &Path) -> Option<PathBuf> {
+    let exe = fs::canonicalize(gp).ok()?;
+    let name = exe.file_name()?.to_str()?;
+    if !name.starts_with("gp-") {
+        return None;
+    }
+    let dir = exe.with_file_name(format!("{name}.pages")).join(PLAY_BUILD);
+    (dir.join(PREP).is_file() && dir.join(WEB).join("gp_web.wasm").is_file()).then_some(dir)
+}
+
+/// The preview in `made` from the pieces in `ready`
+/// ([`published_play_build`]): gp-web-prep's files of the game, and the
+/// page's modules and scripts. What it said.
+fn preview_from(
+    config: &Config,
+    ready: &Path,
+    [game, assets, made]: [&Path; 3],
+    baselines: &[PathBuf],
+) -> Result<Vec<String>, String> {
+    let mut prep = Command::new(ready.join(PREP));
+    prep.arg(game).arg(assets).arg(made).args(baselines);
+    let mut said = run_step(config, &mut prep, PREP)?;
+    let web = ready.join(WEB);
+    let mut names = Vec::new();
+    walk(&web, &web, &mut names)?;
+    for n in names {
+        let to = made.join(&n);
+        if let Some(d) = to.parent() {
+            fs::create_dir_all(d).map_err(|e| format!("creating {}: {e}", d.display()))?;
+        }
+        fs::copy(web.join(&n), &to).map_err(|e| format!("copying {n}: {e}"))?;
+    }
+    said.push(format!(
+        "the page's modules and scripts are this gp's own, published with it ({}); from_source compiles the checkout's",
+        web.display()
+    ));
+    Ok(said)
+}
+
 /// The directory of the web tools: `$WEB_TOOLS`, or what an earlier fetch
 /// left in `$GP_HOME`, or (with `fetch`) a fetch.
 fn web_tools(config: &Config, fetch: bool) -> Result<Option<PathBuf>, String> {
-    if let Some(t) = std::env::var_os("WEB_TOOLS") {
-        return Ok(Some(PathBuf::from(t)));
-    }
-    let have = config.home.join("work").join("web-tools").join("bin");
-    if have.join("wasm-opt").exists() && have.join("wasm-bindgen").exists() {
-        return Ok(Some(have));
+    if let Some(t) = web_tools_here(&config.home) {
+        return Ok(Some(t));
     }
     if !fetch {
         return Ok(None);
@@ -638,24 +706,43 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
     let staged = Staged::beside(&out)?;
     let made = staged.made();
     let mut steps = Vec::new();
-    let (tools, tools_note) = match web_tools(config, a.fetch_tools) {
-        Ok(t) => (t, None),
-        Err(e) => (None, Some(e)),
+    let ready = published_play_build(&config.gp).filter(|_| !a.from_source);
+    let (output, shrunk, note) = if let Some(ready) = &ready {
+        let shrunk = ready.join(SHRUNK).is_file();
+        let note = if shrunk {
+            "shrunk with wasm-opt when this gp was published"
+        } else {
+            "unshrunk: this gp was published on a machine without the web tools; from_source with fetch_tools builds it shrunk"
+        };
+        let said = preview_from(config, ready, [&dir, &assets, &made], &baselines)?;
+        (said, shrunk, note.to_owned())
+    } else {
+        let (tools, tools_note) = match web_tools(config, a.fetch_tools) {
+            Ok(t) => (t, None),
+            Err(e) => (None, Some(e)),
+        };
+        let mut preview = Command::new("bash");
+        if let Some(t) = &tools {
+            preview.env("WEB_TOOLS", t);
+        }
+        preview
+            .arg(config.repo.join("scripts/web/build-preview.sh"))
+            .arg(&made)
+            .arg(&dir)
+            .arg(&assets)
+            .args(&baselines);
+        let said = run_step(config, &mut preview, "scripts/web/build-preview.sh")?;
+        let note = match (&tools, tools_note) {
+            (Some(_), _) => "shrunk with wasm-opt".to_owned(),
+            (None, Some(e)) => format!("unshrunk: fetching the web tools failed: {e}"),
+            (None, None) => {
+                "unshrunk: no web tools found; set WEB_TOOLS, or pass fetch_tools to fetch them"
+                    .to_owned()
+            }
+        };
+        (said, tools.is_some(), note)
     };
-    let mut preview = Command::new("bash");
-    if let Some(t) = &tools {
-        preview.env("WEB_TOOLS", t);
-    }
-    preview
-        .arg(config.repo.join("scripts/web/build-preview.sh"))
-        .arg(&made)
-        .arg(&dir)
-        .arg(&assets)
-        .args(&baselines);
-    steps.push(json!({
-        "step": "preview",
-        "output": run_step(config, &mut preview, "scripts/web/build-preview.sh")?,
-    }));
+    steps.push(json!({"step": "preview", "output": output}));
 
     // A game with its own code plays through its module, beside the page
     // (GitHub issue 332: until then a copy with a hook crate was built to
@@ -673,12 +760,9 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
     }
     manifest["wasm"] = json!({
         "bytes": fs::metadata(made.join("gp_web.wasm")).map(|m| m.len()).ok(),
-        "optimized": tools.is_some(),
-        "note": match (&tools, &tools_note) {
-            (Some(_), _) => "shrunk with wasm-opt".to_owned(),
-            (None, Some(e)) => format!("unshrunk: fetching the web tools failed: {e}"),
-            (None, None) => "unshrunk: no web tools found; set WEB_TOOLS, or pass fetch_tools to fetch them".to_owned(),
-        },
+        "optimized": shrunk,
+        "from": if ready.is_some() { "published" } else { "source" },
+        "note": note,
     });
     manifest["files"] = json!(files);
     manifest["build"] = json!(steps);

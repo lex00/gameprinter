@@ -641,13 +641,17 @@ const KIT_IDLE: Duration = CACHE_AGE;
 /// 2026-11-25 they were 21 GB of 330 kits, with the disk under 20 GB free.
 /// A kit's Cargo.lock is touched each time a gp uses it; a kit with none
 /// (a `.tmpPID` one a stopped gp left half made) goes by its folder's time.
-/// The running gp's own kit is always kept; a gp whose kit went makes it
-/// again.
+/// The running gp's own kit is always kept, and the published gp's, made
+/// from its commit's sources when it was published (GitHub issue 353); any
+/// other gp whose kit went makes it again.
 pub(crate) fn idle_module_kits(home: &Path) -> Vec<PathBuf> {
     let Some(before) = SystemTime::now().checked_sub(KIT_IDLE) else {
         return Vec::new();
     };
-    let own = crate::module::own_kit_dir(home).ok();
+    let kept = [
+        crate::module::own_kit_dir(home).ok(),
+        crate::module::published_kit_dir(home),
+    ];
     let used = |p: &Path| {
         let lock = p.join("Cargo.lock");
         let m = if lock.is_file() {
@@ -662,7 +666,7 @@ pub(crate) fn idle_module_kits(home: &Path) -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_dir() && own.as_deref() != Some(p.as_path()))
+        .filter(|p| p.is_dir() && !kept.iter().flatten().any(|k| k == p))
         .filter(|p| used(p).is_some_and(|t| t < before))
         .collect();
     out.sort();
@@ -1450,6 +1454,12 @@ mod tests {
         // The running gp's own kit, its time old: it is kept anyway.
         let own = crate::module::own_kit_dir(&home).unwrap();
         file_aged(&own.join("Cargo.lock"), 4, day);
+        // The published gp's kit, its time old: kept too.
+        fs::create_dir_all(home.join("bin")).unwrap();
+        fs::write(home.join("bin").join("gp"), "a published gp").unwrap();
+        let published = crate::module::published_kit_dir(&home).unwrap();
+        assert_ne!(published, own);
+        file_aged(&published.join("Cargo.lock"), 4, day);
         // A half-made kit a stopped gp left, with no Cargo.lock.
         let half = kits.join("0000new.tmp123");
         file_aged(&half.join("src").join("lib.rs"), 8, day);
@@ -1475,6 +1485,7 @@ mod tests {
         assert!(!half.exists());
         assert!(kits.join("0000new").join("src").join("lib.rs").exists());
         assert!(own.join("Cargo.lock").exists());
+        assert!(published.join("Cargo.lock").exists());
         assert!(idle_module_kits(&home).is_empty());
         let _ = fs::remove_dir_all(&root);
     }

@@ -706,9 +706,21 @@ fn own_exe_key() -> Result<String> {
         return Ok(k.clone());
     }
     let exe = std::env::current_exe().context("finding gp's own binary")?;
-    let bytes = fs::read(&exe).with_context(|| exe.display().to_string())?;
-    let k = blake3::hash(&bytes).to_hex()[..16].to_owned();
+    let k = exe_key(&exe)?;
     Ok(KEY.get_or_init(|| k).clone())
+}
+
+/// A short hash of the gp at `exe`.
+fn exe_key(exe: &Path) -> Result<String> {
+    let bytes = fs::read(exe).with_context(|| exe.display().to_string())?;
+    Ok(blake3::hash(&bytes).to_hex()[..16].to_owned())
+}
+
+/// Where the module kit of the gp published in `home` is; None when none is
+/// published. `gp self publish` makes it, from the commit's own sources.
+pub(crate) fn published_kit_dir(home: &Path) -> Option<PathBuf> {
+    let key = exe_key(&home.join("bin").join("gp")).ok()?;
+    Some(home.join("work").join("module-kit").join(key))
 }
 
 /// Where the running gp's module kit is: `home/work/module-kit/<gp's hash>`.

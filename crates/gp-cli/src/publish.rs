@@ -175,6 +175,18 @@ fn self_publish(paths: &Paths) -> Result<Outcome> {
         .map_err(|e| anyhow::anyhow!("{e}, so nothing is published"))?;
         lines.extend(built);
     }
+    // The play build's pieces, from this commit's sources, so a game's
+    // build never compiles gp from a checkout being changed (GitHub issue
+    // 353), and the kit its own code is built from, for the same reason.
+    if let Some(source) = play_build_source(&top).map_err(|e| anyhow::anyhow!(e))? {
+        let built = ensure_made(&top, &PLAY_BUILD_MADE, &source, |tree| {
+            build_play_build(tree, &paths.home)
+        })
+        .map_err(|e| anyhow::anyhow!("{e}, so nothing is published"))?;
+        lines.push(built);
+        let kit = crate::module::own_kit(&paths.home)?;
+        lines.push(format!("the module kit of this gp is {}", kit.display()));
+    }
     let line = publish(
         &paths.home,
         &std::env::current_exe()?,
@@ -386,10 +398,6 @@ pub(crate) const PLAY_WEB: &str = "target/play-web";
 /// The script that builds the players.
 const BUILD_PLAY: &str = "scripts/web/build-play.sh";
 
-/// The file in [`PLAY_WEB`] naming the sources its players were built
-/// from ([`players_source`]).
-const PLAYERS_BUILT_FROM: &str = "target/play-web/.built-from";
-
 /// The crates the players are built from: theirs and every crate they
 /// depend on by path, not their dev-dependencies.
 const PLAYER_CRATES: [&str; 3] = [
@@ -397,6 +405,112 @@ const PLAYER_CRATES: [&str; 3] = [
     "crates/gp-arcade-play",
     "crates/gp-controls",
 ];
+
+/// The script that builds the play build's modules.
+const BUILD_PREVIEW: &str = "scripts/web/build-preview.sh";
+
+/// The play build's pieces (gp_mcp::publish::PLAY_BUILD), as
+/// [`build_play_build`] makes them in a tree.
+const PLAY_BUILD_MADE: Made = Made {
+    what: "the play build's pieces",
+    dir: "target/play-build",
+    files: &[
+        "gp-web-prep",
+        "web/index.html",
+        "web/preview.js",
+        "web/gp_web.wasm",
+        "web/gp_board.wasm",
+        "web/gp_controls.wasm",
+    ],
+};
+
+/// The players ([`PLAYERS`]).
+const PLAYERS_MADE: Made = Made {
+    what: "the players",
+    dir: PLAY_WEB,
+    files: &PLAYERS,
+};
+
+/// Files a tree builds into a folder of its target/, which a
+/// `.built-from` there says the sources of.
+struct Made {
+    what: &'static str,
+    dir: &'static str,
+    files: &'static [&'static str],
+}
+
+impl Made {
+    fn mark(&self, tree: &Path) -> PathBuf {
+        tree.join(self.dir).join(".built-from")
+    }
+
+    /// The first of the files the folder lacks.
+    fn missing(&self, tree: &Path) -> Option<&'static str> {
+        self.files
+            .iter()
+            .copied()
+            .find(|f| !tree.join(self.dir).join(f).is_file())
+    }
+
+    /// Whether the folder holds every file, built from `source`.
+    fn is_from(&self, tree: &Path, source: &str) -> bool {
+        self.missing(tree).is_none()
+            && fs::read_to_string(self.mark(tree)).is_ok_and(|s| s.trim() == source.trim())
+    }
+}
+
+/// The sources `tree`'s play build pieces are built from, as
+/// [`players_source`] says the players'. None when `tree` has no
+/// [`BUILD_PREVIEW`].
+fn play_build_source(tree: &Path) -> std::result::Result<Option<String>, String> {
+    if !tree.join(BUILD_PREVIEW).is_file() {
+        return Ok(None);
+    }
+    sources_of(
+        tree,
+        &["crates/gp-web", "crates/gp-web-board", "crates/gp-controls"],
+        &["Cargo.lock", BUILD_PREVIEW, "scripts/web/page"],
+    )
+    .map(Some)
+}
+
+/// Builds [`PLAY_BUILD_MADE`] in `tree`: the page's modules and scripts by
+/// [`BUILD_PREVIEW`], shrunk when this machine has the web tools, and
+/// gp-web-prep in the profile published builds have.
+fn build_play_build(tree: &Path, home: &Path) -> std::result::Result<(), String> {
+    use gp_mcp::publish::{PREP, SHRUNK, WEB, web_tools_here};
+    let out = tree.join(PLAY_BUILD_MADE.dir);
+    let _ = fs::remove_dir_all(&out);
+    fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let run = |c: &mut std::process::Command, what: &str| {
+        eprintln!("building the play build's pieces: {what}");
+        match c.current_dir(tree).status() {
+            Ok(s) if s.success() => Ok(()),
+            Ok(s) => Err(format!("{what} failed ({s})")),
+            Err(e) => Err(format!("{what}: {e}")),
+        }
+    };
+    let tools = web_tools_here(home);
+    let mut modules = std::process::Command::new("bash");
+    modules.arg(tree.join(BUILD_PREVIEW)).arg(out.join(WEB));
+    if let Some(t) = &tools {
+        modules.env("WEB_TOOLS", t);
+    }
+    run(&mut modules, BUILD_PREVIEW)?;
+    let target = tree.join("target");
+    let mut prep = std::process::Command::new("cargo");
+    prep.args(["build", "-q", "--locked", "--profile", "fastdev"])
+        .args(["-p", "gp-web", "--bin", PREP, "--target-dir"])
+        .arg(&target);
+    run(&mut prep, "cargo build --bin gp-web-prep")?;
+    let exe = format!("{PREP}{}", std::env::consts::EXE_SUFFIX);
+    let built = target.join("fastdev").join(exe);
+    fs::copy(&built, out.join(PREP)).map_err(|e| format!("copying {}: {e}", built.display()))?;
+    if tools.is_some() {
+        fs::write(out.join(SHRUNK), "").map_err(|e| format!("{SHRUNK}: {e}"))?;
+    }
+    Ok(())
+}
 
 /// The sources `tree`'s players are built from, at its HEAD: each folder
 /// of [`PLAYER_CRATES`] and the crates they depend on by path, the lock
@@ -407,8 +521,14 @@ pub(crate) fn players_source(tree: &Path) -> std::result::Result<Option<String>,
     if !tree.join(BUILD_PLAY).is_file() {
         return Ok(None);
     }
+    sources_of(tree, &PLAYER_CRATES, &["Cargo.lock", BUILD_PLAY]).map(Some)
+}
+
+/// `crates` of `tree` and every crate they depend on by path, and `files`
+/// (or folders), at its HEAD: one `PATH HASH` line each, in order.
+fn sources_of(tree: &Path, crates: &[&str], files: &[&str]) -> std::result::Result<String, String> {
     let mut dirs: Vec<PathBuf> = Vec::new();
-    let mut todo: Vec<PathBuf> = PLAYER_CRATES.iter().map(PathBuf::from).collect();
+    let mut todo: Vec<PathBuf> = crates.iter().map(PathBuf::from).collect();
     while let Some(dir) = todo.pop() {
         if dirs.contains(&dir) {
             continue;
@@ -455,7 +575,7 @@ pub(crate) fn players_source(tree: &Path) -> std::result::Result<Option<String>,
     let mut parts: Vec<String> = dirs
         .iter()
         .map(|d| d.to_string_lossy().into_owned())
-        .chain(["Cargo.lock".to_owned(), BUILD_PLAY.to_owned()])
+        .chain(files.iter().map(|f| (*f).to_owned()))
         .collect();
     parts.sort();
     let mut lines = Vec::new();
@@ -464,47 +584,47 @@ pub(crate) fn players_source(tree: &Path) -> std::result::Result<Option<String>,
             git(tree, &["rev-parse", &format!("HEAD:{rel}")]).map_err(|e| format!("{e:#}"))?;
         lines.push(format!("{rel} {hash}"));
     }
-    Ok(Some(lines.join("\n")))
+    Ok(lines.join("\n"))
 }
 
 /// Makes sure `tree`'s [`PLAY_WEB`] holds the [`PLAYERS`] built from
-/// `source` ([`players_source`]): kept when its [`PLAYERS_BUILT_FROM`]
-/// names `source`, else `build` runs in `tree` ([`BUILD_PLAY`], NES and
-/// arcade), which must leave every player, and the folder is marked with
-/// `source`. A player built by hand, with no mark, is built again, since
-/// nothing says what it was built from: on 2026-12-09 gp serve served a
-/// gp_arcade_play.wasm built on 2026-12-03 beside a page of f56f64c7 that
-/// called its new exports, and a theme's scene tune played silent.
+/// `source` ([`players_source`]), by [`ensure_made`]; `build` runs
+/// [`BUILD_PLAY`], NES and arcade. A player built by hand, with no mark, is
+/// built again, since nothing says what it was built from: on 2026-12-09 gp
+/// serve served a gp_arcade_play.wasm built on 2026-12-03 beside a page of
+/// f56f64c7 that called its new exports, and a theme's scene tune played
+/// silent.
 pub(crate) fn ensure_players(
     tree: &Path,
     source: &str,
     build: impl FnOnce(&Path) -> std::result::Result<(), String>,
 ) -> std::result::Result<Option<String>, String> {
-    let mark = tree.join(PLAYERS_BUILT_FROM);
-    let all = || {
-        PLAYERS
-            .iter()
-            .all(|f| tree.join(PLAY_WEB).join(f).is_file())
-    };
-    if all() && fs::read_to_string(&mark).is_ok_and(|s| s.trim() == source.trim()) {
-        return Ok(Some(format!(
-            "the players kept: {PLAY_WEB} is built from these sources"
-        )));
+    ensure_made(tree, &PLAYERS_MADE, source, build).map(Some)
+}
+
+/// Makes sure `tree` holds `made`'s files built from `source`: kept when
+/// its mark names `source`, else `build` runs in `tree`, which must leave
+/// every file, and the folder is marked with `source`.
+fn ensure_made(
+    tree: &Path,
+    made: &Made,
+    source: &str,
+    build: impl FnOnce(&Path) -> std::result::Result<(), String>,
+) -> std::result::Result<String, String> {
+    let Made { what, dir, .. } = made;
+    if made.is_from(tree, source) {
+        return Ok(format!("{what} kept: {dir} is built from these sources"));
     }
     // A build that stops half way leaves no mark, so the next one builds.
+    let mark = made.mark(tree);
     let _ = fs::remove_file(&mark);
     build(tree)?;
-    if let Some(f) = PLAYERS
-        .iter()
-        .find(|f| !tree.join(PLAY_WEB).join(f).is_file())
-    {
-        return Err(format!("the players' build left no {PLAY_WEB}/{f}"));
+    if let Some(f) = made.missing(tree) {
+        return Err(format!("the build of {what} left no {dir}/{f}"));
     }
     fs::write(&mark, format!("{}\n", source.trim()))
         .map_err(|e| format!("{}: {e}", mark.display()))?;
-    Ok(Some(format!(
-        "the players built into {PLAY_WEB} from their sources"
-    )))
+    Ok(format!("{what} built into {dir} from their sources"))
 }
 
 /// The parts of [`PAGES`] `tree` must publish: mechanic/ when it has one,
@@ -560,13 +680,22 @@ fn publish_pages(bin: &Path, short: &str, tree: &Path) -> Result<Option<String>>
     // older build left in the checkout. Unmarked ones aren't published,
     // and gp serve reads the checkout's as before.
     let play = tree.join(PLAY_WEB);
-    if tree.join(PLAYERS_BUILT_FROM).is_file() && PLAYERS.iter().all(|f| play.join(f).is_file()) {
+    if PLAYERS_MADE.mark(tree).is_file() && PLAYERS_MADE.missing(tree).is_none() {
         fs::create_dir_all(tmp.join("play-web"))?;
         for f in PLAYERS {
             fs::copy(play.join(f), tmp.join("play-web").join(f))
                 .with_context(|| format!("copying {}", play.join(f).display()))?;
         }
         copied.push("play-web");
+    }
+    // The play build's pieces, when they are this commit's.
+    if let Ok(Some(source)) = play_build_source(tree)
+        && PLAY_BUILD_MADE.is_from(tree, &source)
+    {
+        let name = gp_mcp::publish::PLAY_BUILD;
+        crate::serve::game::copy_tree(&tree.join(PLAY_BUILD_MADE.dir), &tmp.join(name))
+            .context("copying the play build's pieces")?;
+        copied.push(name);
     }
     // A build of this commit published before: its files are the same
     // commit's, so the new copy replaces them.
@@ -1082,6 +1211,67 @@ mod tests {
             checkout.join("target/play-web/gp_arcade_play.wasm"),
             "a gp published without them reads the checkout's"
         );
+    }
+
+    /// GitHub issue 353: the play build's pieces are published beside the
+    /// build when they were built from the commit's own sources, the page's
+    /// scripts among them, and left out when they weren't.
+    #[test]
+    fn the_play_builds_pieces_are_published_with_the_sources_they_are_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        let write = |rel: &str, text: &str| {
+            let p = tree.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        for (name, deps) in [
+            ("gp-web", "gp-sim = { path = \"../gp-sim\" }"),
+            ("gp-web-board", ""),
+            ("gp-controls", ""),
+            ("gp-sim", ""),
+        ] {
+            write(
+                &format!("crates/{name}/Cargo.toml"),
+                &format!("[package]\nname = \"{name}\"\n[dependencies]\n{deps}\n"),
+            );
+        }
+        write("Cargo.lock", "");
+        write(BUILD_PREVIEW, "");
+        write("scripts/web/page/preview.js", "one");
+        write("mechanic/screen.js", "page");
+        write(".gitignore", "target\n");
+        let commit = |msg: &str| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            git(&tree, &["add", "-A"]).unwrap();
+            git(&tree, &[&who[..], &["commit", "-qm", msg]].concat()).unwrap();
+        };
+        git(&tree, &["init", "-q"]).unwrap();
+        commit("one");
+        let build = |t: &Path| -> std::result::Result<(), String> {
+            for f in PLAY_BUILD_MADE.files {
+                let p = t.join(PLAY_BUILD_MADE.dir).join(f);
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                fs::write(p, "made").unwrap();
+            }
+            Ok(())
+        };
+        let one = play_build_source(&tree).unwrap().unwrap();
+        assert!(one.contains("crates/gp-sim "), "{one}");
+        assert!(one.contains("scripts/web/page "), "{one}");
+        ensure_made(&tree, &PLAY_BUILD_MADE, &one, build).unwrap();
+        let bin = dir.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let said = publish_pages(&bin, "000000000000", &tree).unwrap().unwrap();
+        assert!(said.contains("mechanic, play-build"), "{said}");
+        let pieces = bin.join("gp-000000000000.pages/play-build");
+        assert!(pieces.join("gp-web-prep").is_file());
+        assert!(pieces.join("web/gp_web.wasm").is_file());
+
+        write("scripts/web/page/preview.js", "two");
+        commit("two");
+        let said = publish_pages(&bin, "111111111111", &tree).unwrap().unwrap();
+        assert!(!said.contains("play-build"), "{said}");
     }
 
     /// The page's files are published beside the build, are not a build

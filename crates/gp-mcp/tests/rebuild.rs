@@ -143,3 +143,53 @@ fn a_page_read_during_a_rebuild_never_has_a_model_its_module_lacks() {
     let beside = fs::read_dir(out.parent().unwrap()).unwrap().count();
     assert_eq!(beside, 1, "a half build was left");
 }
+
+/// GitHub issue 353: a published gp builds a game to play with the pieces
+/// published beside it, so a checkout whose own sources don't build stops
+/// nothing; `from_source` runs the checkout's script.
+#[test]
+fn a_published_gp_builds_a_game_without_the_checkouts_sources() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut c, _) = config(root.path());
+    let script = root.path().join("repo/scripts/web/build-preview.sh");
+    fs::write(&script, "echo 'half an edit' >&2; exit 2").unwrap();
+    let bin = root.path().join("home/bin");
+    let pieces = bin.join("gp-0123456789ab.pages/play-build");
+    fs::create_dir_all(pieces.join("web/sub")).unwrap();
+    fs::rename(&c.gp, bin.join("gp-0123456789ab")).unwrap();
+    std::os::unix::fs::symlink("gp-0123456789ab", bin.join("gp")).unwrap();
+    c.gp = bin.join("gp");
+    // Published without its pieces, it builds from the checkout, as before.
+    let r = tools::call(&c, "build_publish", json!({"copy": "game", "tuning": true}));
+    assert!(r.unwrap().json.to_string().contains("half an edit"));
+
+    let prep = pieces.join("gp-web-prep");
+    fs::write(
+        &prep,
+        "#!/bin/sh\ngrep '^ext = ' \"$1/model.toml\" | cut -d '\"' -f 2 > \"$3/preview.json\"\necho prepped\n",
+    )
+    .unwrap();
+    fs::set_permissions(&prep, fs::Permissions::from_mode(0o755)).unwrap();
+    for (f, text) in [
+        ("index.html", "page"),
+        ("gp_web.wasm", "wasm"),
+        ("sub/a.js", "a"),
+    ] {
+        fs::write(pieces.join("web").join(f), text).unwrap();
+    }
+    let r = build(&c);
+    assert!(!r.is_error, "{}", r.json);
+    let out = c.work.join(".publish/game/web-preview");
+    let read = |f: &str| fs::read_to_string(out.join(f)).unwrap();
+    assert_eq!(read("preview.json").trim(), "own_rule_drift");
+    assert_eq!(read("gp_web.wasm"), "wasm");
+    assert_eq!(read("sub/a.js"), "a");
+    assert!(read("module.wasm").contains("own_rule_drift"));
+    let wasm = &r.json["manifest"]["wasm"];
+    assert_eq!(wasm["from"], "published", "{wasm}");
+    assert_eq!(wasm["optimized"], false, "{wasm}");
+
+    let asked = json!({"copy": "game", "tuning": true, "from_source": true});
+    let e = tools::call(&c, "build_publish", asked);
+    assert!(e.unwrap().json.to_string().contains("half an edit"));
+}
