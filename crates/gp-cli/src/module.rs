@@ -511,13 +511,7 @@ pub(crate) fn build_with(
     write_tree(&files, &src)?;
 
     if update_lock || kit_lock_only {
-        let mut c = sandboxed(
-            &work,
-            &toolchain,
-            &["metadata", "--format-version", "1", "--offline"],
-        )?;
-        c.current_dir(&src);
-        run(&mut c, "cargo metadata in the sandbox")?;
+        resolve(&work, &toolchain, &src, false)?;
         if update_lock {
             fs::write(&lock_file, fs::read(src.join("Cargo.lock"))?)?;
         }
@@ -534,6 +528,18 @@ pub(crate) fn build_with(
         text: format!("{}: {} bytes, hash {hash}", out.display(), bytes.len()),
         exit: 0,
     })
+}
+
+/// Cargo's own reading of the tree in `src`, in the sandbox: it trims a
+/// kit's lock to what the build uses, or, `locked`, fails when the lock
+/// there doesn't fit.
+fn resolve(work: &Path, toolchain: &Path, src: &Path, locked: bool) -> Result<()> {
+    let mut args = vec!["metadata", "--format-version", "1", "--offline"];
+    args.extend(locked.then_some("--locked"));
+    let mut c = sandboxed(work, toolchain, &args)?;
+    c.current_dir(src);
+    run(&mut c, "cargo metadata in the sandbox")?;
+    Ok(())
 }
 
 /// The module the kit in `kit_dir` makes as it is, with its own empty
@@ -596,7 +602,8 @@ fn compile(work: &Path, toolchain: &Path, src: &Path, models: &str, make: Make) 
 }
 
 /// The tests of a game's hook crate, run as `gp game build` builds it: in
-/// the kit's tree, in the sandbox, offline and with the package's lock, for
+/// the kit's tree, in the sandbox, offline and with the package's lock (the
+/// kit's when it has none or one that doesn't fit, as [`built_for`]), for
 /// this machine rather than for the browser. The game gate runs them for a
 /// patch that changes the hook code. Exits 1 when a test fails, with
 /// cargo's last lines.
@@ -625,7 +632,10 @@ pub fn test_hooks(dir: &Path, kit_dir: &Path) -> Result<Outcome> {
     let work = work_dir(&format!("{name}-test"))?;
     let src = work.join("src");
     let mut files = read_all(&kit_dir)?;
-    files.retain(|rel, _| rel != "Cargo.lock" && !rel.starts_with(&format!("crates/{SLOT}/")));
+    let kit_lock = files
+        .remove("Cargo.lock")
+        .context("the kit has no Cargo.lock")?;
+    files.retain(|rel, _| !rel.starts_with(&format!("crates/{SLOT}/")));
     for (rel, bytes) in read_all(&dir)? {
         files.insert(format!("package/{rel}"), bytes);
     }
@@ -638,12 +648,24 @@ pub fn test_hooks(dir: &Path, kit_dir: &Path) -> Result<Outcome> {
         format!("crates/{SLOT}/Cargo.toml"),
         slot_manifest(&ext)?.into_bytes(),
     );
-    let lock = dir.join("Cargo.lock");
+    let own_lock = fs::read(dir.join("Cargo.lock")).ok();
+    let has_lock = own_lock.is_some();
     files.insert(
         "Cargo.lock".into(),
-        fs::read(&lock).with_context(|| lock.display().to_string())?,
+        own_lock.unwrap_or_else(|| kit_lock.clone()),
     );
     write_tree(&files, &src)?;
+    let lock_note = if has_lock && resolve(&work, &toolchain, &src, true).is_ok() {
+        ""
+    } else {
+        fs::write(src.join("Cargo.lock"), kit_lock)?;
+        resolve(&work, &toolchain, &src, false)?;
+        if has_lock {
+            " (with the kit's Cargo.lock: the package's doesn't fit this gp's kit)"
+        } else {
+            " (with the kit's Cargo.lock: the package has none)"
+        }
+    };
     let mut c = sandboxed(
         &work,
         &toolchain,
@@ -665,14 +687,14 @@ pub fn test_hooks(dir: &Path, kit_dir: &Path) -> Result<Outcome> {
     if o.status.success() {
         return Ok(Outcome::ok(
             json!({ "passed": passed }),
-            format!("{krate}: {passed} tests pass"),
+            format!("{krate}: {passed} tests pass{lock_note}"),
         ));
     }
     let tail: Vec<&str> = all.lines().filter(|l| !l.trim().is_empty()).collect();
     let tail = tail[tail.len().saturating_sub(20)..].join("\n");
     Ok(Outcome {
         json: json!({ "passed": passed, "failed": crate::tool_preflight::failed_tests(&all) }),
-        text: format!("{krate}: the tests fail:\n{tail}"),
+        text: format!("{krate}: the tests fail{lock_note}:\n{tail}"),
         exit: 1,
     })
 }

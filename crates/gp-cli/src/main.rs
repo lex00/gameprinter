@@ -1440,8 +1440,9 @@ enum GameCmd {
     },
     /// Run a game's hook crate tests as `gp game build` builds it: in a
     /// copy of the kit's tree under $GP_HOME/work/module-build, in the
-    /// sandbox, offline, with the package's lock, for this machine. Nothing
-    /// is written in the package folder (no ext/Cargo.lock, no target).
+    /// sandbox, offline, with the package's lock (the kit's when it has
+    /// none, or one that doesn't fit), for this machine. Nothing is written
+    /// in the package folder (no ext/Cargo.lock, no target).
     /// Exits 1 when a test fails, with cargo's last lines.
     Test {
         dir: PathBuf,
