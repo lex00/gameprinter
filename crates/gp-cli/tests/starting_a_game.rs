@@ -289,3 +289,63 @@ fn a_new_games_first_edit_can_be_dropped() {
         assert_eq!(now, model);
     }
 }
+
+/// Every command takes a game by its name from any folder, in a repo or
+/// not: the ones `gp game new` names, and those a new game's docs do.
+#[test]
+fn a_game_is_named_from_any_folder() {
+    let f = Fresh::new();
+    put_rom(&f.home().join("roms/nes/test.nes"));
+    f.ok(&[
+        "game",
+        "new",
+        "test",
+        "--rom",
+        "nes/test.nes",
+        "--genre",
+        "platformer",
+        "--no-draws",
+    ]);
+    f.ok(&["model", "check", "test"]);
+    f.ok(&["template", "check", "test"]);
+    f.ok(&["package", "scan", "test"]);
+    f.ok(&["game", "new", "my_hop", "--empty"]);
+    f.ok(&["model", "check", "my_hop"]);
+    f.ok(&["interp", "reach", "my_hop", "--record"]);
+    f.ok(&["interp", "baselines", "my_hop"]);
+    f.ok(&["game", "changed", "my_hop"]);
+    // One that isn't there is named in the error.
+    let o = f.gp().args(["interp", "reach", "no_hop"]).output().unwrap();
+    assert!(said(&o).contains("no_hop"), "{}", said(&o));
+    // gp host finds its templates with no repo around it.
+    for args in [
+        &["host", "scenarios", "my_hop"][..],
+        &[
+            "host",
+            "search",
+            "my_hop",
+            "--goal",
+            "a=1",
+            "--progress",
+            "b",
+        ],
+    ] {
+        let o = f.gp().args(args).output().unwrap();
+        assert!(!said(&o).contains("--repo"), "{}", said(&o));
+    }
+}
+
+/// The step for a copy whose pictures aren't there names the command that
+/// makes them for that game.
+#[test]
+fn a_copy_with_no_pictures_is_told_how_its_own_are_made() {
+    let f = Fresh::new();
+    let mut s = Server::new(&f);
+    s.call(
+        "template_fork",
+        json!({"template": "mosshop", "copy": "moss"}),
+    );
+    let o = f.ok(&["progress", "--next", "--copy", "moss"]);
+    assert!(!said(&o).contains("template build"), "{}", said(&o));
+    assert!(said(&o).contains("just mosshop"), "{}", said(&o));
+}

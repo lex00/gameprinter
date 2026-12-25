@@ -2,7 +2,7 @@
 
 Instructions for an agent working in a copy of this template (made with `template_fork`). Moss Hop is a small side-scrolling platformer: a moss creature runs and jumps through one level, stomps slugs and reaches a burrow. The template is open and ships no game data, so its pictures and level come from a ROM you build from our source: `just mosshop` in a gameprinter checkout (it needs cc65), then `gp roms add target/mosshop/mosshop.nes`.
 
-The tools are `gp mcp`'s (docs/mcp.md in the gameprinter repo). The scenario tests are `scenarios.toml` in this directory. The tool `validate` runs them with `scenarios: true`, and so does `gp host scenarios COPY --repo CHECKOUT`, with CHECKOUT the gameprinter checkout (docs/host.md there). The other `gp host` commands below take `--repo` too.
+The tools are `gp mcp`'s (docs/mcp.md in the gameprinter repo). The scenario tests are `scenarios.toml` in this directory. The tool `validate` runs them with `scenarios: true`, and so does `gp host scenarios COPY` (docs/host.md there).
 
 ## Before the first edit
 

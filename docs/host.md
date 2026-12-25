@@ -16,7 +16,7 @@ gp host record COPY NAME --frames 300 --hold ...     # record a run of the copy 
 gp host search COPY --baseline finish-level --goal rules.game.state=won --progress 'entities.player[0].x'
 ```
 
-`--work` is the directory `gp mcp` uses for working copies (default `$GP_HOME/work/mcp`), so the host and the MCP server see the same copies. It must be outside any git work tree. The host keeps its own files in `WORK/.host/`: `links.json`, `builds/`, a shared cargo target directory for Bevy builds, and short-lived snapshots.
+Without `--repo`, each finds the templates as `gp mcp` does: the git work tree it is run in when that has `templates/`, else the files gp carries or was built from. `--work` is the directory `gp mcp` uses for working copies (default `$GP_HOME/work/mcp`), so the host and the MCP server see the same copies. It must be outside any git work tree. The host keeps its own files in `WORK/.host/`: `links.json`, `builds/`, a shared cargo target directory for Bevy builds, and short-lived snapshots.
 
 ## In gameprinter
 

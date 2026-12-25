@@ -23,7 +23,7 @@ The plugin's porter runs the steps below for you one at a time, and `/gp:port my
 
 This is the checklist from game-printer, the older tool (its `docs/new-game.md`), with the command that does each step today. Donkey Kong's first stage taught us the order (`docs/research/dk-25m-retrospective.md` in the gameprinter repo). Set up the corpus and the scoreboard before the first clip, and every clip gets scored the same way from the start. Put the player's place in the state mapping before the first clip joins the corpus too: a clip scored over no fields agrees on every frame and tells you nothing.
 
-Your games checkout is the folder `GP_GAMES_DIR` names, or `~/.gameprinter/games` when you name none. Run the commands in the table from there: GAME is the game's folder in it (`my-game`), and three of them, in step 4, take only a path. RUN is a scoring run's name. The page is the one `gp serve` hosts and `gp mechanic start` opens. Its tabs are CLIPS, REFINE, PLAY and THEMES. The sections after the table go into each part.
+Your games checkout is the folder `GP_GAMES_DIR` names, or `~/.gameprinter/games` when you name none. In the table GAME is the game's folder in it (`my-game`). RUN is a scoring run's name. The page is the one `gp serve` hosts and `gp mechanic start` opens. Its tabs are CLIPS, REFINE, PLAY and THEMES. The sections after the table go into each part.
 
 | # | Step | NES | Arcade (a MAME romset) | On the page | Done when |
 |---|---|---|---|---|---|
@@ -88,7 +88,7 @@ This makes `my-game/` in your games checkout with `package.toml`, `roms.toml` (t
 
 The ROM's source in `roms.toml` is named after the game. When the game will have more than one ROM, `--source ID` gives it another name (`qbert-u`). The six ROMs game-printer registered have entries in `roms/known.toml` in the gameprinter repo, and if yours is one of them, `roms.toml` gets its entry with the board facts and evidence.
 
-Check what it made, from the games folder:
+Check what it made:
 
 ```sh
 gp model check my-game

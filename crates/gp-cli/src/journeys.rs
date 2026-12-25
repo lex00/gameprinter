@@ -420,6 +420,31 @@ pub(crate) struct ThemeFacts {
     pub game_package: Option<String>,
 }
 
+/// What a game's pictures and levels are made from.
+#[derive(Debug, Clone, Default)]
+pub(crate) enum MadeFrom {
+    /// Its own `authored.toml`.
+    Text,
+    /// A ROM built from source, with the command that builds it.
+    Source(String),
+    /// The person's own ROM.
+    #[default]
+    Rom,
+}
+
+impl MadeFrom {
+    fn of(dir: &Path) -> Self {
+        if dir.join(gp_assets::authored::AUTHORED_FILE).is_file() {
+            return Self::Text;
+        }
+        fs::read_to_string(dir.join("template.toml"))
+            .ok()
+            .and_then(|t| t.parse::<toml::Table>().ok())
+            .and_then(|t| Some(t.get("source")?.get("build")?.as_str()?.to_owned()))
+            .map_or(Self::Rom, Self::Source)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct NewFacts {
     pub name: String,
@@ -427,6 +452,7 @@ pub(crate) struct NewFacts {
     pub from: Option<Origin>,
     /// Its pictures and levels are there (lifted or built).
     pub assets: bool,
+    pub made_from: MadeFrom,
     pub changed_ms: u64,
     /// When the copy was last built to play in a browser (build_publish).
     pub built_ms: Option<u64>,
@@ -640,6 +666,7 @@ fn new_facts(home: &Path, all: &[Copy], c: &Copy) -> NewFacts {
         dir: c.dir.clone(),
         from: c.from.clone(),
         assets,
+        made_from: MadeFrom::of(&c.dir),
         changed_ms: newest(&c.dir),
         built_ms,
         edits,
@@ -1021,13 +1048,29 @@ pub(crate) fn new_answer(f: &NewFacts) -> (&'static str, String, Vec<Step>) {
     };
     let built_old = f.built_ms.is_some_and(|b| b < f.changed_ms);
     match n {
-        "see_play" if !f.assets => steps.push(
-            step(
-                Who::Agent,
-                format!("Your agent can get {name}'s pictures and levels ready: they are made from your own copy of the original game, or built for a game made here."),
-            )
-            .cli(format!("gp template build {} (a game made here), or gp assets lift ROM", f.dir.display())),
-        ),
+        "see_play" if !f.assets => {
+            let (from, cli) = match &f.made_from {
+                MadeFrom::Text => (
+                    "built from its own files",
+                    format!("gp template build {}", f.dir.display()),
+                ),
+                MadeFrom::Source(build) => (
+                    "made from the original's ROM, which is built from source",
+                    format!("gp assets lift ROM, with the ROM built first ({build}, in a gameprinter checkout)"),
+                ),
+                MadeFrom::Rom => (
+                    "made from your own copy of the original game",
+                    "gp assets lift ROM".to_owned(),
+                ),
+            };
+            steps.push(
+                step(
+                    Who::Agent,
+                    format!("Your agent can get {name}'s pictures and levels ready: they are {from}."),
+                )
+                .cli(cli),
+            );
+        }
         "see_play" => steps.push(
             step(
                 Who::Tools,

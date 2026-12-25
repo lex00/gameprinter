@@ -132,14 +132,7 @@ fn absolute(p: &Path) -> Result<PathBuf> {
 
 fn config(at: &Where, paths: &Paths) -> Result<gp_mcp::Config> {
     let cwd = std::env::current_dir()?;
-    let repo = match &at.repo {
-        Some(r) => absolute(r)?,
-        None => gp_evidence::paths::enclosing_git_work_tree(&cwd)
-            .ok_or_else(|| anyhow!("not in a git work tree; give the repo with --repo"))?,
-    };
-    if !repo.join("templates").is_dir() {
-        bail!("{} has no templates/", repo.display());
-    }
+    let repo = crate::mcp::repo_for(at.repo.as_deref(), &cwd)?;
     let work = match &at.work {
         Some(w) => absolute(w)?,
         None => paths.home.join("work").join("mcp"),

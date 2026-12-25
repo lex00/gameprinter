@@ -113,8 +113,7 @@ fn config(a: &OpenArgs, paths: &Paths) -> Result<gp_mcp::Config> {
     let cwd = std::env::current_dir()?;
     let repo = match &a.repo {
         Some(r) => std::path::absolute(r)?,
-        None => gp_evidence::paths::enclosing_git_work_tree(&cwd)
-            .ok_or_else(|| anyhow!("not in a git work tree; give the repo with --repo"))?,
+        None => crate::mcp::repo_for(None, &cwd)?,
     };
     let work = match &a.work {
         Some(w) => std::path::absolute(w)?,

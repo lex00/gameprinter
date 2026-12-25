@@ -969,7 +969,9 @@ fn every_steps_command_line_has_an_mcp_call_gp_run_takes_unchanged() {
         "gp theme look check DIR --game g",
         "gp theme look play DIR --game g --background",
         "gp theme generate, gp theme look cut or gp theme fit g for the new picture, then gp theme look check DIR --game g",
-        "gp template build DIR (a game made here), or gp assets lift ROM",
+        "gp template build DIR",
+        "gp assets lift ROM",
+        "gp assets lift ROM, with the ROM built first (just mosshop, in a gameprinter checkout)",
         "gp level show g, then gp level edit g --op ... (or gp level undo g), then gp level verify g",
         "gp level verify g",
         "gp level show g; gp level edit g --op ...; gp level undo g",
@@ -1209,7 +1211,7 @@ fn next_names_the_step_and_its_call_for_each_kind_of_work() {
     };
     let a = j::answer(&j::Facts::New(new_game.clone()), &Around::default());
     assert_eq!((a.journey, a.stage.id.as_str()), ("new", "see_play"));
-    assert_eq!(call(&a, &a.next), "template build");
+    assert_eq!(call(&a, &a.next), "assets lift");
     let a = j::answer(
         &j::Facts::New(NewFacts {
             assets: true,

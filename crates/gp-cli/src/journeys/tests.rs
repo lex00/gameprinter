@@ -263,6 +263,10 @@ fn each_journeys_agent_steps_name_the_commands_their_writes_run() {
     seen.played_ms = Some(1600);
     let mut no_assets = new_game();
     no_assets.assets = false;
+    let mut no_built = no_assets.clone();
+    no_built.made_from = MadeFrom::Text;
+    let mut no_moss = no_assets.clone();
+    no_moss.made_from = MadeFrom::Source("just mosshop".into());
     let mut failed = new_game();
     failed.edits = 1;
     failed.edited_ms = 3000;
@@ -278,11 +282,9 @@ fn each_journeys_agent_steps_name_the_commands_their_writes_run() {
             "change",
             vec!["theme generate", "theme look cut", "theme fit"],
         ),
-        (
-            Facts::New(no_assets),
-            "see_play",
-            vec!["template build", "assets lift"],
-        ),
+        (Facts::New(no_assets), "see_play", vec!["assets lift"]),
+        (Facts::New(no_built), "see_play", vec!["template build"]),
+        (Facts::New(no_moss), "see_play", vec!["assets lift"]),
         (
             Facts::New(failed),
             "change_stage",

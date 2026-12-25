@@ -22,7 +22,7 @@ You need `gp` and an agent connected to it ([Start here](../install/#start-here)
 2. Record a run that finishes the stage, then check the game:
 
    ```sh
-   gp interp reach ~/.gameprinter/work/mcp/my_hop --record
+   gp interp reach my_hop --record
    gp validate my_hop
    ```
 
@@ -39,12 +39,12 @@ You need `gp` and an agent connected to it ([Start here](../install/#start-here)
 5. Keep it or drop it. KEEP and DROP are on the PLAY tab. In a terminal, a change to how the game plays needs its baselines recorded again first:
 
    ```sh
-   gp interp baselines ~/.gameprinter/work/mcp/my_hop --write
+   gp interp baselines my_hop --write
    gp validate my_hop
-   gp game keep ~/.gameprinter/work/mcp/my_hop -m "Walk faster"
+   gp game keep my_hop -m "Walk faster"
    ```
 
-   `gp game drop` with the same folder puts the game back as you last kept it.
+   `gp game drop my_hop` puts the game back as you last kept it.
 
 From here, `gp level edit` changes the stage and [a theme](../themes/) gives the game its look. [Its own code](https://github.com/lex00/gameprinter/blob/main/docs/originals.md#a-game-with-its-own-code) holds rules the model has no words for. `gp orient` with the game's folder plays it for your agent and says what to read.
 

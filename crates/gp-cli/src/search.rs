@@ -28,12 +28,17 @@ use crate::hosted::Source;
 /// is in the baseline.
 const TAIL: usize = 30;
 
-fn model_dir(model: &Path) -> PathBuf {
-    if model.is_dir() {
-        model.to_owned()
-    } else {
-        model.parent().map(Path::to_owned).unwrap_or_default()
+/// The game's folder: the one given by its path, its `model.toml`'s or its
+/// name ([`crate::level_edit::resolve`]). One that isn't there comes back as
+/// given, for the error to name.
+fn model_dir(model: &Path, paths: &Paths) -> PathBuf {
+    if model.is_file() {
+        return match model.parent() {
+            Some(p) if p.as_os_str().is_empty() => ".".into(),
+            p => p.map(Path::to_owned).unwrap_or_default(),
+        };
     }
+    crate::level_edit::resolve(model, paths)
 }
 
 fn source(
@@ -42,7 +47,7 @@ fn source(
     paths: &Paths,
     module: Option<&Path>,
 ) -> Result<Source> {
-    Source::open_dir(&model_dir(model), assets, paths, module).map(|(s, _)| s)
+    Source::open_dir(&model_dir(model, paths), assets, paths, module).map(|(s, _)| s)
 }
 
 /// A template named on the command line: a folder holding model.toml, else
@@ -121,7 +126,7 @@ pub fn reach_cmd(
                     entry["held"] = json!(run.held);
                     if record {
                         let input: Vec<InputFrame> = run.input.iter().map(analog_frame).collect();
-                        let path = write_recorded(model, &m, name, input, &src, module)?;
+                        let path = write_recorded(&model_dir(model, paths), &m, name, input, &src, module)?;
                         text.push_str(&format!("  recorded it -> {}\n", path.display()));
                         entry["recorded"] = json!(path);
                     }
@@ -182,7 +187,7 @@ pub fn reach_cmd(
                 }
                 Some(p) => {
                     let path = write_recorded(
-                        model,
+                        &model_dir(model, paths),
                         &m,
                         name,
                         p.buttons.iter().map(|b| button_frame(*b)).collect(),
@@ -229,7 +234,7 @@ fn analog_frame(a: &gp_sim::Analog) -> InputFrame {
 }
 
 fn write_recorded(
-    model: &Path,
+    dir: &Path,
     m: &Model,
     level: &str,
     mut played: Vec<InputFrame>,
@@ -260,7 +265,7 @@ fn write_recorded(
     let run = baseline::run_on(&mut rt, &input, &[]).map_err(|e| anyhow!("{e}"))?;
     b.digest = run.digest.clone();
     b.expects = end_expects(frames, &run);
-    let dir = model_dir(model).join(baseline::DIR);
+    let dir = dir.join(baseline::DIR);
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let path = dir.join(format!("{level}.toml"));
     let comment = format!(
@@ -317,17 +322,19 @@ pub fn baselines_cmd(
     // and until GitHub issue 327 that run was given no module, so a game
     // with hook code replayed only with --module.
     let own = match module {
-        None if !native => crate::module::built_for(&paths.home, &model_dir(model))?.map(|m| m.0),
+        None if !native => {
+            crate::module::built_for(&paths.home, &model_dir(model, paths))?.map(|m| m.0)
+        }
         _ => None,
     };
     let module = module.or(own.as_deref());
     let src = if native {
-        Source::open_dir_native(&model_dir(model), assets, paths)?.0
+        Source::open_dir_native(&model_dir(model, paths), assets, paths)?.0
     } else {
         source(model, assets, paths, module)?
     };
     let m = src.parse_model()?;
-    let dir = model_dir(model).join(baseline::DIR);
+    let dir = model_dir(model, paths).join(baseline::DIR);
     let mut files: Vec<PathBuf> = fs::read_dir(&dir)
         .with_context(|| format!("reading {}", dir.display()))?
         .filter_map(Result::ok)

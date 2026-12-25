@@ -892,8 +892,8 @@ enum ModelCmd {
     /// profiles.toml beside it is checked too. Prints the facts by source.
     /// Exits 1 on any problem.
     Check {
-        /// A directory holding model.toml (and optionally fidelity.toml and
-        /// profiles.toml).
+        /// A game: its name, or a directory holding model.toml (and
+        /// optionally fidelity.toml and profiles.toml)
         dir: PathBuf,
         /// A directory written by gp assets lift: also check each asset slot
         /// filled from that asset map against the asset it names.
@@ -1098,7 +1098,8 @@ enum InterpCmd {
     /// a model baseline, `MODEL/baselines/<level>.toml`. Exits 1 when a goal
     /// can't be reached or no run is found.
     Reach {
-        /// A model directory (holding model.toml) or a model.toml file.
+        /// A model directory (holding model.toml), a model.toml file or a
+        /// game's name.
         model: PathBuf,
         /// The game's built module. Needed for a model with hooks.
         #[arg(long)]
@@ -1403,7 +1404,7 @@ enum GameCmd {
     /// repo of its own for it in $GP_HOME/work/kept, made with the copy.
     /// Example: gp game changed $GP_HOME/work/mcp/my_hop
     Changed {
-        /// The game's folder, holding model.toml
+        /// The game: its folder, holding model.toml, or its name
         dir: PathBuf,
         /// The game was made just now: it is kept as it is first
         /// (template_fork)
@@ -1427,7 +1428,7 @@ enum GameCmd {
     /// has to be recorded again. Nothing is pushed. Example: gp game keep
     /// $GP_HOME/work/mcp/my_hop -m "A faster walk"
     Keep {
-        /// The game's folder, holding model.toml
+        /// The game: its folder, holding model.toml, or its name
         dir: PathBuf,
         /// The commit's subject (default: the game's name and how many
         /// files changed). Example: -m "A faster walk"
@@ -1441,7 +1442,7 @@ enum GameCmd {
     /// Run it on the person's word. Example: gp game drop
     /// $GP_HOME/work/mcp/my_hop
     Drop {
-        /// The game's folder, holding model.toml
+        /// The game: its folder, holding model.toml, or its name
         dir: PathBuf,
     },
     /// Run a game's hook crate tests as `gp game build` builds it: in a
@@ -1519,6 +1520,7 @@ enum PackageCmd {
     /// needs-rewrite item or a failed rebuild, or with --baseline only on
     /// a needs-rewrite item the baseline doesn't list.
     Scan {
+        /// The game: its folder or its name
         dir: PathBuf,
         /// A ROM file to compare with, instead of finding it by hash.
         #[arg(long)]
@@ -1606,6 +1608,7 @@ enum TemplateCmd {
     },
     /// Check a ROM against the template: accepted hash, map pin, lift pin.
     Check {
+        /// The game: its folder or its name
         dir: PathBuf,
         /// The source ROM (default: the first file in $GP_ROM_DIR whose hash
         /// the template accepts).
@@ -1713,7 +1716,7 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
         Cmd::Corpus { cmd } => corpus_score::run(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Model { cmd } => match cmd {
             ModelCmd::Check { dir, assets, root } => model::check_in(
-                dir,
+                &game_dir(dir)?,
                 assets.as_deref(),
                 root.as_deref(),
                 &gp_evidence::Paths::from_env()?.home,
@@ -1902,7 +1905,7 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
                     namespace,
                 },
         } => game_share::run(
-            dir,
+            &game_dir(dir)?,
             title.as_deref(),
             look.as_deref(),
             &game_share::RoadArgs {
@@ -2055,16 +2058,20 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
         ),
         Cmd::Game {
             cmd: GameCmd::Changed { dir, made },
-        } => game_keep::changed(dir, *made, &gp_evidence::Paths::from_env()?),
+        } => game_keep::changed(&game_dir(dir)?, *made, &gp_evidence::Paths::from_env()?),
         Cmd::Game {
             cmd: GameCmd::Compare(a),
         } => game_compare::run(a, &gp_evidence::Paths::from_env()?),
         Cmd::Game {
             cmd: GameCmd::Keep { dir, message },
-        } => game_keep::keep(dir, message.as_deref(), &gp_evidence::Paths::from_env()?),
+        } => game_keep::keep(
+            &game_dir(dir)?,
+            message.as_deref(),
+            &gp_evidence::Paths::from_env()?,
+        ),
         Cmd::Game {
             cmd: GameCmd::Drop { dir },
-        } => game_keep::drop(dir, &gp_evidence::Paths::from_env()?),
+        } => game_keep::drop(&game_dir(dir)?, &gp_evidence::Paths::from_env()?),
         Cmd::Game {
             cmd: GameCmd::Test { dir, kit },
         } => {
@@ -2122,6 +2129,7 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
             } => {
                 let paths = gp_evidence::Paths::from_env()?;
                 let game_roms = *game_roms || *need_roms;
+                let dir = &game_dir(dir)?;
                 let mut o = match baseline {
                     None => package::scan::run_with(dir, rom, wasm, &paths, game_roms)?,
                     Some(b) => package::scan::run_against(dir, rom, wasm, b, &paths, game_roms)?,
@@ -2167,7 +2175,7 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
         Cmd::Template {
             cmd: TemplateCmd::Build { dir, out, write },
         } => template_build::build_cmd(
-            dir,
+            &game_dir(dir)?,
             out.as_deref(),
             *write,
             &gp_evidence::Paths::from_env()?,
@@ -2175,7 +2183,7 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
         Cmd::Template {
             cmd: TemplateCmd::Check { dir, rom, original },
         } => template_original::check_cmd(
-            dir,
+            &game_dir(dir)?,
             rom.as_deref(),
             *original,
             &gp_evidence::Paths::from_env()?,
@@ -2242,6 +2250,12 @@ fn nudged(name: &str) -> bool {
 
 fn first_word(name: &str) -> &str {
     name.split(' ').next().unwrap_or("")
+}
+
+/// A game named on the command line, by its folder or its name
+/// (crate::level_edit::resolve).
+fn game_dir(game: &std::path::Path) -> anyhow::Result<PathBuf> {
+    Ok(level_edit::resolve(game, &gp_evidence::Paths::from_env()?))
 }
 
 fn main() -> ExitCode {
