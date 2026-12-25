@@ -1606,12 +1606,15 @@ enum TemplateCmd {
         #[arg(long)]
         write: bool,
     },
-    /// Check a ROM against the template: accepted hash, map pin, lift pin.
+    /// Check a game's image against its template: accepted hash, map pin,
+    /// lift pin. The image is the one the game's own files build
+    /// (authored.toml), or a ROM.
     Check {
         /// The game: its folder or its name
         dir: PathBuf,
-        /// The source ROM (default: the first file in $GP_ROM_DIR whose hash
-        /// the template accepts).
+        /// The ROM to check (default: the image built from the game's
+        /// authored.toml when it has one, else the first file in
+        /// $GP_ROM_DIR whose hash the template accepts).
         #[arg(long)]
         rom: Option<PathBuf>,
         /// For a derived template with authored stages: the layout check.
@@ -2096,6 +2099,12 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
             } = cmd
             {
                 let games = roms_cmd::games_dir(None);
+                // A copy named by its name is its folder, as the command
+                // took it (gp_theme_cli::theme_kit::template_dir).
+                let copy = (!game.exists())
+                    .then(|| gp_cli_kit::games::copy_named(&paths.home, game))
+                    .flatten();
+                let game = copy.as_deref().unwrap_or(game);
                 journeys::theme_made(&paths.home, games.as_deref(), dir, game, title)?;
             }
             Ok(o)

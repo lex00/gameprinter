@@ -61,10 +61,6 @@ pub(crate) const HISTORY_FILE: &str = "level-edits.jsonl";
 /// read from it and an edit of a copy writes it; the ROM is built from it.
 pub(crate) const LEVEL_DATA: &str = "level-data";
 
-/// Where the MCP server keeps a person's copies (`gp mcp --work`'s
-/// default), so a copy can be named by its name alone.
-const MCP_COPIES: &str = "mcp";
-
 /// The pixels a ladder's end may be from the girder it meets.
 const MEETS: i64 = 4;
 
@@ -77,8 +73,7 @@ pub(crate) fn resolve(game: &Path, paths: &Paths) -> PathBuf {
     if game.exists() || game.components().count() != 1 {
         return game.to_owned();
     }
-    let copy = paths.home.join("work").join(MCP_COPIES).join(game);
-    if gp_model::parts::exists(&copy) {
+    if let Some(copy) = gp_cli_kit::games::copy_named(&paths.home, game) {
         return copy;
     }
     crate::search::template_dir(game)

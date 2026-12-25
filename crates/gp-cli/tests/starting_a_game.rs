@@ -159,6 +159,14 @@ fn gp_serve_starts_with_no_games_folder() {
     let _ = c.wait();
     assert!(all.contains("http://127.0.0.1:"), "{all}");
     assert!(f.home().join("games").is_dir(), "{all}");
+    // `gp agent` reads its runs there too (issue 403).
+    let f = Fresh::new();
+    let o = f
+        .gp()
+        .args(["agent", "tells", "--run", "x"])
+        .output()
+        .unwrap();
+    assert!(said(&o).contains("no run x"), "{}", said(&o));
 }
 
 /// `gp game new` from a ROM, with no games folder named: gp's own takes the
@@ -311,6 +319,8 @@ fn a_game_is_named_from_any_folder() {
     f.ok(&["package", "scan", "test"]);
     f.ok(&["game", "new", "my_hop", "--empty"]);
     f.ok(&["model", "check", "my_hop"]);
+    // Held to the image its own files build, with no ROM folder (issue 403).
+    f.ok(&["template", "check", "my_hop"]);
     f.ok(&["interp", "reach", "my_hop", "--record"]);
     f.ok(&["interp", "baselines", "my_hop"]);
     f.ok(&["game", "changed", "my_hop"]);
@@ -359,17 +369,15 @@ fn a_theme_made_in_a_shell_knows_its_game() {
     let next = f.ok(&["progress", "--next"]);
     assert!(said(&next).contains("BUILD IT TO PLAY"), "{}", said(&next));
     assert!(!said(&next).contains("minutes"), "{}", said(&next));
-    let (game, theme) = (
-        f.home().join("work/mcp/my_hop"),
-        f.home().join("work/themes/dusk"),
-    );
+    let theme = f.home().join("work/themes/dusk");
     f.ok(&[
         "theme",
         "look",
         "new",
         theme.to_str().unwrap(),
+        // The copy's name, as every other command takes it (issue 403).
         "--game",
-        game.to_str().unwrap(),
+        "my_hop",
         "--name",
         "local/dusk",
         "--title",

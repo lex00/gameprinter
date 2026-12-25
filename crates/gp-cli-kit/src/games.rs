@@ -45,6 +45,17 @@ pub fn games_made(given: Option<&Path>, home: &Path) -> std::io::Result<PathBuf>
     Ok(own)
 }
 
+/// A person's copy named by its name alone, `$GP_HOME/work/mcp/NAME`
+/// (where the MCP server and `gp game new --empty` keep them): its folder
+/// when `name` is one word and a game is there.
+pub fn copy_named(home: &Path, name: &Path) -> Option<PathBuf> {
+    if name.components().count() != 1 {
+        return None;
+    }
+    let copy = home.join("work").join("mcp").join(name);
+    gp_model::parts::exists(&copy).then_some(copy)
+}
+
 /// gp's own games folder, in its home.
 fn own_games(home: &Path) -> PathBuf {
     home.join("games")

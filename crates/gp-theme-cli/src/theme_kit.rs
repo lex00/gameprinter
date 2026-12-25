@@ -445,18 +445,25 @@ pub fn entity_id(name: &str, role: &str, names: &BTreeSet<String>) -> String {
     }
 }
 
-/// The template and model a kit command names: a game's folder, or a
-/// game or template id in the games checkout (game-printer's was a
-/// template id under ./templates).
+/// The template and model a kit command names: a game's folder, the name
+/// of a copy in this home ([`gp_cli_kit::games::copy_named`], as every
+/// other command takes one), or a game or template id in the games
+/// checkout (game-printer's was a template id under ./templates).
 pub fn template_dir(arg: &Path) -> Result<PathBuf> {
     if arg.join("template.toml").is_file() || gp_model::parts::exists(arg) {
         return Ok(arg.to_owned());
+    }
+    if let Some(copy) = gp_evidence::Paths::from_env()
+        .ok()
+        .and_then(|p| gp_cli_kit::games::copy_named(&p.home, arg))
+    {
+        return Ok(copy);
     }
     if let Some(d) = arg.to_str().and_then(crate::theme_template::find_game) {
         return Ok(d);
     }
     bail!(
-        "{} isn't a game's folder or a game in the games checkout (set GP_GAMES_DIR)",
+        "{} isn't a game's folder, a copy's name or a game in the games checkout (set GP_GAMES_DIR)",
         arg.display()
     )
 }
