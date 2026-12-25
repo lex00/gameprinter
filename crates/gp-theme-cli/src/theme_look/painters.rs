@@ -815,7 +815,13 @@ mod tests {
                     // Up and down again, so the picture meets itself where
                     // it is repeated.
                     let v = |n: u32| (n % 64).min(64 - n % 64) as u8 * 2;
-                    let a = if name == "clouds" { 200 } else { 255 };
+                    // The clouds are thin here and thick there (GitHub issue
+                    // 401).
+                    let a = if name == "clouds" {
+                        40 + v(x + 2 * y) + v(3 * x + 40) / 2
+                    } else {
+                        255
+                    };
                     p.set(x, y, [v(x), v(y), 25 * i as u8, a]);
                 }
             }

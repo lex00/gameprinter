@@ -400,9 +400,17 @@ export function paintPicture(ctx, img, d, k, sized = (i) => i) {
       // on a sheet of its own, which is turned as a picture is: turned strip
       // by strip, each strip's smoothed edges would let what is behind through.
       const [W, H] = [w * u, h * u];
-      const on = sheetOf(W, H);
+      const [across, down] = [Math.ceil(W), Math.ceil(H)];
+      const on = sheetOf(across + 1, down + 1);
       on.setTransform(1, 0, 0, 1, -x * u, -y * u);
       paintSlants(on, img, slants, x, w, k);
+      // Its last row and column once more past them: a canvas smooths in what
+      // lies beside the part it is given, and the sheet is kept from one layer
+      // to the next, so an older layer showed at this one's edge (GitHub issue
+      // 401). The tools' painter holds the edge too (`smooth`).
+      on.setTransform(1, 0, 0, 1, 0, 0);
+      on.drawImage(on.canvas, 0, down - 1, across, 1, 0, down, across, 1);
+      on.drawImage(on.canvas, across - 1, 0, 1, down + 1, across, 0, 1, down + 1);
       turn(ctx, tf, x, y, w, h, u);
       ctx.drawImage(on.canvas, 0, 0, W, H, -OVER, -OVER, W, H);
     } else paintSlants(ctx, img, slants, x, w, k);
