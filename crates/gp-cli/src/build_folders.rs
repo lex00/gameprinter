@@ -17,9 +17,10 @@
 //!   ([`in_use`]), listed with sizes and removed with `--write`. Only a
 //!   target folder is ever removed, never a tree.
 //! - [`remove_tree_target`], which the runner calls as a worker ends.
-//! - [`old_objects`], which clears the object files later builds replaced
-//!   from the checkout's own target: gp loop clean's and the hourly
-//!   sweep's.
+//! - [`old_builds`], which clears from the checkout's own target the object
+//!   files later builds replaced, the compiled copies no build of the last
+//!   day used and incremental data older than a day: gp loop clean's and
+//!   the hourly sweep's (GitHub issue 363).
 //! - The build folders over 5 GB with their owner and last build
 //!   ([`big_folders_line`]), measured by gp serve's runner every hour
 //!   ([`measure_and_keep`]), and the folders nothing used in days that `gp
@@ -30,7 +31,7 @@
 //!   runner starts no new worker while a volume is under the floor (the
 //!   issue's point 4; serve/runner_limits.rs asks).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -1039,15 +1040,24 @@ pub(crate) fn remove_tree_target(tree: &Path) -> Option<Size> {
     fs::remove_dir_all(&target).ok().map(|()| size)
 }
 
-/// The object files of one profile's `deps` folder that no build uses.
+/// What [`old_builds`] clears of one profile's folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OldObjects {
-    pub(crate) deps: PathBuf,
-    pub(crate) files: usize,
+pub(crate) struct OldBuilds {
+    pub(crate) profile: PathBuf,
+    /// Object files a later build replaced.
+    pub(crate) objects: usize,
+    /// Compiled copies (one package's build of one hash) no build of the
+    /// last day used.
+    pub(crate) copies: usize,
+    /// Crates' incremental data older than a day.
+    pub(crate) incremental: usize,
     /// What removing them frees: a file with a link that stays frees
     /// nothing.
     pub(crate) bytes: u64,
 }
+
+/// How long a compiled copy or a crate's incremental data stays unused.
+const BUILDS_KEPT: Duration = Duration::from_secs(86_400);
 
 /// The profile folders under `target` that cargo builds in, each with a
 /// `.cargo-lock` and a `deps` folder: `target/debug`, a triple's
@@ -1141,51 +1151,239 @@ fn freed_by(files: &[(PathBuf, fs::Metadata)]) -> u64 {
     }
 }
 
-/// The old object files ([`old_object_files`]) of every profile in the
-/// checkout's own target folder, removed with `write`: gp loop clean and
-/// gp serve's hourly sweep call it. Nothing cleared that folder: on
-/// 2026-12-17 it was 102 GB, 355 old sets of two days' debug builds among
-/// it, with the disk under its floor
-/// (trouble-the-home-s-and-the-checkout-s-disk-349dd5). Each profile's
-/// cargo lock is held meanwhile, so no build starts there, and a profile
-/// a build holds is skipped. What each folder had, and those skipped with
-/// why. A target that is a link is left.
-pub(crate) fn old_objects(checkout: &Path, write: bool) -> (Vec<OldObjects>, Vec<String>) {
+/// Every file under `p`, or `p` itself when it is no folder; links not
+/// followed.
+fn files_under(p: &Path) -> Vec<(PathBuf, fs::Metadata)> {
+    let mut out = Vec::new();
+    let mut stack = vec![p.to_path_buf()];
+    while let Some(p) = stack.pop() {
+        match fs::symlink_metadata(&p) {
+            Ok(m) if m.is_dir() => stack.extend(
+                fs::read_dir(&p)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path()),
+            ),
+            Ok(m) => out.push((p, m)),
+            Err(_) => {}
+        }
+    }
+    out
+}
+
+/// Whether nothing directly in `dir`, nor `dir` itself, changed within
+/// [`BUILDS_KEPT`]. A time that can't be read is no sign of age.
+fn unchanged_for_a_day(dir: &Path) -> bool {
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    std::iter::once(dir.to_path_buf())
+        .chain(entries.map(|e| e.path()))
+        .all(|p| {
+            fs::symlink_metadata(&p)
+                .and_then(|m| m.modified())
+                .is_ok_and(|at| at.elapsed().is_ok_and(|a| a >= BUILDS_KEPT))
+        })
+}
+
+/// The hash cargo names a build by: `crate-HASH` in a file's name before
+/// its first dot, 16 hex digits.
+fn build_hash(name: &str) -> Option<&str> {
+    let (_, hash) = name.split('.').next()?.rsplit_once('-')?;
+    (hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
+}
+
+/// The compiled copies in a profile's `deps` that no build of the last day
+/// used, each with its files there and its fingerprint folder. Every other
+/// `-p` selection or feature set gives a crate another hash and leaves its
+/// copy beside the ones before.
+///
+/// Cargo writes no time when it finds a build fresh, so use is read from
+/// its records (`.fingerprint/PACKAGE-HASH`): one written within
+/// [`BUILDS_KEPT`] was built then, and used every build its JSON's `deps`
+/// name by their fingerprints, and those theirs. A build that compiled
+/// nothing leaves no trace, so what it alone used goes, and is compiled
+/// once more when next asked for. A file no record names stays.
+fn unused_copies(profile: &Path) -> Vec<(PathBuf, Vec<PathBuf>)> {
+    struct Record {
+        dir: PathBuf,
+        deps: Vec<u64>,
+        files: Vec<PathBuf>,
+    }
+    let mut records: BTreeMap<String, Record> = BTreeMap::new();
+    let mut by_print: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    let mut reached: Vec<String> = Vec::new();
+    for dir in folders_of(&profile.join(".fingerprint")) {
+        let name = dir.file_name().unwrap_or_default().to_string_lossy();
+        let Some(hash) = build_hash(&name).map(str::to_owned) else {
+            continue;
+        };
+        let mut deps = Vec::new();
+        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let json = e.path();
+            if json.extension().is_none_or(|x| x != "json") {
+                continue;
+            }
+            // Beside NAME.json, NAME holds the build's own fingerprint:
+            // the hex of its number's bytes, the lowest first.
+            if let Some(n) = fs::read_to_string(json.with_extension(""))
+                .ok()
+                .and_then(|t| u64::from_str_radix(t.trim(), 16).ok())
+            {
+                by_print
+                    .entry(n.swap_bytes())
+                    .or_default()
+                    .push(hash.clone());
+            }
+            let v: Value = fs::read(&json)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            // Each is [package, name, public, fingerprint].
+            deps.extend(
+                v["deps"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|d| d[3].as_u64()),
+            );
+        }
+        if !unchanged_for_a_day(&dir) {
+            reached.push(hash.clone());
+        }
+        records.insert(
+            hash,
+            Record {
+                dir,
+                deps,
+                files: Vec::new(),
+            },
+        );
+    }
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    while let Some(hash) = reached.pop() {
+        if let Some(r) = records.get(&hash)
+            && used.insert(hash)
+        {
+            reached.extend(
+                r.deps
+                    .iter()
+                    .filter_map(|d| by_print.get(d))
+                    .flatten()
+                    .cloned(),
+            );
+        }
+    }
+    records.retain(|hash, _| !used.contains(hash));
+    for e in fs::read_dir(profile.join("deps"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if let Some(r) =
+            build_hash(&e.file_name().to_string_lossy()).and_then(|h| records.get_mut(h))
+        {
+            r.files.push(e.path());
+        }
+    }
+    records
+        .into_values()
+        .filter(|r| !r.files.is_empty())
+        .map(|r| (r.dir, r.files))
+        .collect()
+}
+
+/// Removes a file, or a folder with all in it.
+fn remove(p: &Path) -> bool {
+    if fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) {
+        fs::remove_dir_all(p).is_ok()
+    } else {
+        fs::remove_file(p).is_ok()
+    }
+}
+
+/// What later builds left behind in every profile of the checkout's own
+/// target folder, removed with `write`: the object files a later build
+/// replaced ([`old_object_files`]), the compiled copies no build of the
+/// last day used ([`unused_copies`]), and the incremental data of each
+/// crate not built for a day. gp loop clean and gp serve's hourly sweep
+/// call it. Nothing cleared that folder: on 2026-12-17 it was 102 GB with
+/// the disk under its floor
+/// (trouble-the-home-s-and-the-checkout-s-disk-349dd5), and on 2026-12-22
+/// it grew by 50 GB in a day (GitHub issue 363). Each profile's cargo lock
+/// is held meanwhile, so no build starts there, and a profile a build
+/// holds is skipped. What each profile had, and those skipped with why. A
+/// target that is a link is left.
+pub(crate) fn old_builds(checkout: &Path, write: bool) -> (Vec<OldBuilds>, Vec<String>) {
     let (mut gone, mut skipped) = (Vec::new(), Vec::new());
     let target = checkout.join("target");
     if !fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
         return (gone, skipped);
     }
     for profile in profiles(&target) {
-        let deps = profile.join("deps");
         let Some(held) = fs::File::open(profile.join(".cargo-lock"))
             .ok()
             .filter(|f| f.try_lock().is_ok())
         else {
-            skipped.push(format!("{}: a build holds its cargo lock", deps.display()));
+            skipped.push(format!(
+                "{}: a build holds its cargo lock",
+                profile.display()
+            ));
             continue;
         };
-        let mut files = old_object_files(&deps);
-        if write {
-            files.retain(|(p, _)| fs::remove_file(p).is_ok());
+        let go = |p: &Path| !write || remove(p);
+        let mut files = Vec::new();
+        let mut copies = 0;
+        for (record, built) in unused_copies(&profile) {
+            let mut all = true;
+            for p in built {
+                let under = files_under(&p);
+                if go(&p) {
+                    files.extend(under);
+                } else {
+                    all = false;
+                }
+            }
+            // Its record last, so what couldn't go is found again.
+            if all && go(&record) {
+                copies += 1;
+            }
+        }
+        let taken: BTreeSet<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
+        let mut objects = old_object_files(&profile.join("deps"));
+        objects.retain(|(p, _)| !taken.contains(p) && go(p));
+        let mut incremental = 0;
+        for krate in folders_of(&profile.join("incremental")) {
+            if unchanged_for_a_day(&krate) {
+                let under = files_under(&krate);
+                if go(&krate) {
+                    incremental += 1;
+                    files.extend(under);
+                }
+            }
         }
         // Unlocked, not only dropped ([`held_cargo_lock`]).
         let _ = held.unlock();
-        if !files.is_empty() {
-            gone.push(OldObjects {
-                deps,
-                files: files.len(),
-                bytes: freed_by(&files),
-            });
+        let found = OldBuilds {
+            profile,
+            objects: objects.len(),
+            copies,
+            incremental,
+            bytes: {
+                files.append(&mut objects);
+                freed_by(&files)
+            },
+        };
+        if !files.is_empty() || found.copies + found.incremental > 0 {
+            gone.push(found);
         }
     }
     (gone, skipped)
 }
 
-/// gp loop clean's lines on [`old_objects`]; None when there is nothing to
-/// say.
-pub(crate) fn old_objects_words(
-    gone: &[OldObjects],
+/// The lines on [`old_builds`], for gp loop clean and gp serve's log; None
+/// when there is nothing to say.
+pub(crate) fn old_builds_words(
+    gone: &[OldBuilds],
     skipped: &[String],
     dry_run: bool,
 ) -> Option<String> {
@@ -1193,11 +1391,13 @@ pub(crate) fn old_objects_words(
         .iter()
         .map(|o| {
             format!(
-                "{} {} of old object files in {} ({} files a later build replaced)",
+                "{} {} of old builds in {}: {} object files a later build replaced, {} compiled copies no build of the last day used, {} crates' incremental data older than a day",
                 if dry_run { "Would clear" } else { "Cleared" },
                 gb(o.bytes),
-                o.deps.display(),
-                o.files
+                o.profile.display(),
+                o.objects,
+                o.copies,
+                o.incremental
             )
         })
         .collect();
@@ -1885,52 +2085,146 @@ mod tests {
         // u1 of two builds, and u2 once; u3 has a link that stays.
         let freed = if cfg!(unix) { 2200 } else { 2450 };
         let want = vec![
-            OldObjects {
-                deps: deps.clone(),
-                files: 5,
+            OldBuilds {
+                profile: debug.clone(),
+                objects: 5,
+                copies: 0,
+                incremental: 0,
                 bytes: freed,
             },
-            OldObjects {
-                deps: page.join("deps"),
-                files: 1,
+            OldBuilds {
+                profile: page.clone(),
+                objects: 1,
+                copies: 0,
+                incremental: 0,
                 bytes: 30,
             },
         ];
-        let skip = vec![format!(
-            "{}: a build holds its cargo lock",
-            busy.join("deps").display()
-        )];
+        let skip = vec![format!("{}: a build holds its cargo lock", busy.display())];
         // Listed, and nothing removed.
-        assert_eq!(old_objects(&co, false), (want.clone(), skip.clone()));
+        assert_eq!(old_builds(&co, false), (want.clone(), skip.clone()));
         assert!(old.iter().chain(&kept).all(|p| p.is_file()));
         assert_eq!(
-            old_objects_words(&want[1..], &skip, true).unwrap(),
+            old_builds_words(&want[1..], &skip, true).unwrap(),
             format!(
-                "Would clear 0.0 GB of old object files in {} (1 files a later build replaced)\n  skipped {}",
-                page.join("deps").display(),
+                "Would clear 0.0 GB of old builds in {}: 1 object files a later build replaced, 0 compiled copies no build of the last day used, 0 crates' incremental data older than a day\n  skipped {}",
+                page.display(),
                 skip[0]
             )
         );
         // Removed, and nothing more to remove.
-        assert_eq!(old_objects(&co, true), (want, skip.clone()));
+        assert_eq!(old_builds(&co, true), (want, skip.clone()));
         for p in &old {
             assert!(!p.exists(), "{}", p.display());
         }
         for p in &kept {
             assert!(p.is_file(), "{}", p.display());
         }
-        assert_eq!(old_objects(&co, true), (Vec::new(), skip));
+        assert_eq!(old_builds(&co, true), (Vec::new(), skip));
         // The build over, its old set goes too.
         held.unlock().unwrap();
-        let (gone, skipped) = old_objects(&co, true);
+        let (gone, skipped) = old_builds(&co, true);
         assert_eq!((gone.len(), gone[0].bytes), (1, 10));
         assert!(skipped.is_empty(), "{skipped:?}");
-        assert_eq!(old_objects_words(&[], &[], false), None);
+        assert_eq!(old_builds_words(&[], &[], false), None);
         // No target folder: nothing to say.
         assert_eq!(
-            old_objects(&t.path().join("none"), true),
+            old_builds(&t.path().join("none"), true),
             (Vec::new(), Vec::new())
         );
+    }
+
+    /// GitHub issue 363: a made-up target as cargo leaves it. The copy of a
+    /// crate no build of the last day used goes, with its record, and so
+    /// does incremental data older than a day. What was built in the last
+    /// day stays, with everything it was built from however old, and so
+    /// does a file no record names.
+    #[test]
+    fn copies_no_build_of_the_last_day_used_and_old_incremental_data_go() {
+        let t = tempfile::tempdir().unwrap();
+        let co = t.path().join("checkout");
+        let debug = co.join("target/debug");
+        let aged = |p: &Path, hours: u64| {
+            fs::File::open(p)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(hours * 3600))
+                .unwrap();
+        };
+        let write = |name: &str, bytes: usize, hours: u64| {
+            let p = debug.join(name);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, vec![0u8; bytes]).unwrap();
+            aged(&p, hours);
+            p
+        };
+        // A record as cargo writes it: the build's own fingerprint in hex,
+        // lowest byte first, and those of what it was built from.
+        let record = |name: &str, print: u64, deps: &[u64], hours: u64| {
+            let dir = debug.join(".fingerprint").join(name);
+            fs::create_dir_all(&dir).unwrap();
+            let hex: String = print
+                .to_le_bytes()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let deps: Vec<Value> = deps.iter().map(|d| json!([1, "d", false, d])).collect();
+            fs::write(dir.join("lib-x"), hex).unwrap();
+            fs::write(dir.join("lib-x.json"), json!({"deps": deps}).to_string()).unwrap();
+            for f in ["lib-x", "lib-x.json", ""] {
+                aged(&dir.join(f), hours);
+            }
+            dir
+        };
+        write(".cargo-lock", 0, 0);
+        // The app built an hour ago from mid, and mid from low, both days
+        // old; mid's other copy, with low's, was for a build of days ago.
+        let big = 0xfedc_ba98_7654_3210;
+        let kept_records = [
+            record("app-00000000000000a1", 11, &[big], 1),
+            record("mid-00000000000000b1", big, &[13], 70),
+            record("low-00000000000000c1", 13, &[], 70),
+        ];
+        let old_records = [
+            record("mid-00000000000000b2", 22, &[23], 70),
+            record("low-00000000000000c2", 23, &[], 70),
+        ];
+        let kept = [
+            write("deps/app-00000000000000a1", 10, 1),
+            write("deps/libmid-00000000000000b1.rlib", 10, 70),
+            write("deps/liblow-00000000000000c1.rmeta", 10, 70),
+            write("deps/lost-00000000000000d1.d", 10, 70),
+            write("incremental/app-1abc/s-1-x/dep-graph.bin", 10, 1),
+        ];
+        // The app's incremental folder is new by its session's.
+        let old = [
+            write("deps/libmid-00000000000000b2.rlib", 1000, 70),
+            write("deps/mid-00000000000000b2.d", 100, 70),
+            write("deps/mid-00000000000000b2.u1.build1.rcgu.o", 10, 71),
+            write("deps/mid-00000000000000b2.u1.build2.rcgu.o", 10, 70),
+            write("deps/liblow-00000000000000c2.rmeta", 200, 70),
+            write("incremental/mid-2abc/s-1-x/dep-graph.bin", 3000, 70),
+        ];
+        aged(&debug.join("incremental/mid-2abc/s-1-x"), 70);
+        aged(&debug.join("incremental/mid-2abc"), 70);
+
+        let want = vec![OldBuilds {
+            profile: debug.clone(),
+            objects: 0,
+            copies: 2,
+            incremental: 1,
+            bytes: 4320,
+        }];
+        assert_eq!(old_builds(&co, false), (want.clone(), Vec::new()));
+        assert!(old.iter().chain(&kept).all(|p| p.is_file()));
+        assert_eq!(old_builds(&co, true), (want, Vec::new()));
+        for p in old.iter().chain(&old_records) {
+            assert!(!p.exists(), "{}", p.display());
+        }
+        assert!(!debug.join("incremental/mid-2abc").exists());
+        for p in kept.iter().chain(&kept_records) {
+            assert!(p.exists(), "{}", p.display());
+        }
+        assert_eq!(old_builds(&co, true), (Vec::new(), Vec::new()));
     }
 
     /// Row tests-that-let-a-lock-go-fail-beside-forks: a child started
@@ -1960,7 +2254,7 @@ mod tests {
             while began.elapsed() < Duration::from_millis(500) {
                 looks += 2;
                 held += usize::from(held_cargo_lock(&co.join("target")).is_some());
-                held += old_objects(&co, false).1.len();
+                held += old_builds(&co, false).1.len();
             }
             over.store(true, Ordering::SeqCst);
         });

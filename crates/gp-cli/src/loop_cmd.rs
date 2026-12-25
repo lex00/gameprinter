@@ -59,9 +59,10 @@ pub enum LoopCmd {
     /// $GP_HOME/work/loop/tree-patches/STEP first. A live worker's build
     /// and worktree are kept. The branch (loop/STEP) of a worktree that
     /// went another way is deleted too, unless a card of its step still
-    /// waits. The object files later builds replaced in the gameprinter
-    /// checkout's own target go too, unless a build runs there; no build
-    /// reads them.
+    /// waits. In the gameprinter checkout's own target, unless a build
+    /// runs there, the object files later builds replaced go too, with the
+    /// compiled copies no build of the last day used and incremental data
+    /// older than a day.
     /// gp serve's runner removes a worker's build itself when its step
     /// ends; this is for what is left (gp loop health says PROBLEM under
     /// its floor of free disk). The target folders of agents' worktrees
@@ -749,22 +750,30 @@ pub(crate) fn run(cmd: &LoopCmd, paths: &gp_evidence::Paths) -> Result<Outcome> 
             } else {
                 crate::builds::clean(home, &none, g, cache.as_deref())
             };
-            // The object files later builds replaced in the checkout's own
-            // target; a test's home in the temp folder has no checkout.
-            let (objects, held) = Some(home)
+            // What later builds left behind in the checkout's own target; a
+            // test's home in the temp folder has no checkout.
+            let (old, held) = Some(home)
                 .filter(|h| crate::trouble::live_home(h))
                 .and_then(|_| own_checkout(None))
-                .map(|c| crate::build_folders::old_objects(&c, !*dry_run))
+                .map(|c| crate::build_folders::old_builds(&c, !*dry_run))
                 .unwrap_or_default();
             let mut o = clean_outcome(home, *dry_run, &done, &skipped);
-            if let Some(l) = crate::build_folders::old_objects_words(&objects, &held, *dry_run) {
+            if let Some(l) = crate::build_folders::old_builds_words(&old, &held, *dry_run) {
                 o.text = format!("{}\n{l}", o.text);
             }
-            o.json["old_objects"] = objects
+            o.json["old_builds"] = old
                 .iter()
-                .map(|x| json!({"path": x.deps, "files": x.files, "bytes": x.bytes}))
+                .map(|x| {
+                    json!({
+                        "path": x.profile,
+                        "objects": x.objects,
+                        "copies": x.copies,
+                        "incremental": x.incremental,
+                        "bytes": x.bytes,
+                    })
+                })
                 .collect();
-            o.json["old_objects_skipped"] = json!(held);
+            o.json["old_builds_skipped"] = json!(held);
             // The branches (loop/STEP) of the worktrees cleared, now or
             // before: a branch stays while its tree does (crate::trees).
             let branches = crate::trees::prune_branches(

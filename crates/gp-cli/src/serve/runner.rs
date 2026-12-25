@@ -458,11 +458,14 @@ pub(crate) fn start(ctx: Arc<Ctx>) {
                 if Instant::now() >= caches_at {
                     caches_at = Instant::now() + Duration::from_secs(60 * 60);
                     crate::builds::clear_old_caches(&home, gate.as_deref());
-                    // And the checkout's own target the object files later
-                    // builds replaced; a home in the temp folder has no
-                    // checkout of its own.
+                    // And the checkout's own target what later builds left
+                    // behind, with how much that freed in the log; a home
+                    // in the temp folder has no checkout of its own.
                     if crate::trouble::live_home(&home) {
-                        crate::build_folders::old_objects(&checkout, true);
+                        let (gone, _) = crate::build_folders::old_builds(&checkout, true);
+                        if let Some(l) = crate::build_folders::old_builds_words(&gone, &[], false) {
+                            eprintln!("gp serve: {l}");
+                        }
                         // The build folders' sizes, owners and last builds
                         // for gp loop health (GitHub issue 191).
                         crate::build_folders::measure_and_keep_now(
