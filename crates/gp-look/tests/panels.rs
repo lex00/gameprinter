@@ -123,16 +123,16 @@ fn panels_are_painted_as_kept_for_the_page() {
     let none = framed(Vec::new(), [96, 72]);
     let mut cases = Vec::new();
     for (name, rules, f, scales, count) in [
-        ("plate", own.as_str(), &three, [1u32, 3, 4], 27),
-        ("rope", rope_rules, &two, [1, 2, 3], 40),
-        ("plate-alone", plate_alone, &none, [1, 3, 4], 9),
-        ("rope-alone", rope_alone, &none, [1, 2, 4], 40),
+        ("plate", own.as_str(), &three, &[1u32, 3, 4][..], 27),
+        ("rope", rope_rules, &two, &[1, 2, 3], 40),
+        ("plate-alone", plate_alone, &none, &[1, 3, 4], 9),
+        ("rope-alone", rope_alone, &none, &[1, 2, 3, 4], 40),
     ] {
         let (mut art, present) = look(rules);
         if !art.rules.typeface.fonts.is_empty() {
             art.set_font("plate", font.clone()).unwrap();
         }
-        for scale in scales {
+        for &scale in scales {
             art.canvas = Some(scale);
             let [w, h] = [f.window.w, f.window.h];
             let list: Vec<ArtDraw> = Painter::new()

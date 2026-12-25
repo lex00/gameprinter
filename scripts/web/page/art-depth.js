@@ -16,6 +16,12 @@
 // line's scale (gp_present::place::ONE).
 export const ONE = 1024;
 
+// How far over, in a picture's pixels, a sample is taken. A canvas painted by
+// the processor weighs two pixels in sixteenths, rounded down, so one that
+// lies on a whole sixteenth is a whole sixteenth off when the browser's own
+// rounding puts it a hair under (GitHub issue 364).
+const OVER = 1 / 512;
+
 // Puts the canvas at the top left of a draw's box `[x, y, w, h]`
 // (sixteenths of a game pixel, `u` canvas pixels to one) under the
 // transform `t`, `[a, b, c, d, e, f]` about the box's middle: a to d in
@@ -155,7 +161,7 @@ export function paintPart(ctx, img, d, k) {
     const [at, len] = [src[2][i], src[2][i + 2]].map((v) => (v * own) / src[3][i]);
     if (to <= len) return [at, len];
     const [a, b] = [at > 0 ? 0.5 : 0, at + len < own ? 0.5 : 0];
-    return [at + a, Math.max(len - a - b, 1 / 1024)];
+    return [at + a + OVER, Math.max(len - a - b - OVER, 1 / 1024)];
   };
   const [[sx, sw], [sy, sh]] = [taken(0, img.width, w), taken(1, img.height, h)];
   ctx.imageSmoothingEnabled = true;

@@ -5,7 +5,7 @@
 // painter's (panels.json, which crates/gp-look/tests/panels.rs writes and
 // holds): the scratch game words' one picture at three sizes, a panel that
 // repeats, near and far off under a camera, and one of each with no words at
-// a place of its own (GitHub issue 362), at three scales each. The same
+// a place of its own (GitHub issue 362), at three scales each or more. The same
 // pixels are covered. At the scale a picture is made for, a corner is the
 // picture's own pixels in both, at most 1 apart where it is clear in part.
 // Where it is smoothed they are held as painters.test.mjs holds a scaled
@@ -100,7 +100,7 @@ test("a panel is the same in both painters", { skip }, async () => {
   } finally {
     await browser.close();
   }
-  assert.equal(found.length, 12);
+  assert.equal(found.length, 13);
   for (const m of found) {
     const mean = m.sum / m.painted;
     if (process.env.GP_SHOW) console.log(`${m.name} at scale ${m.scale}: ${m.painted} painted, ${m.differ} differ, ${m.most} at most, ${mean.toFixed(2)} on average`);
