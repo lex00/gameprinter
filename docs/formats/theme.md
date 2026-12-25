@@ -322,7 +322,7 @@ The takes are in a folder of their own because of what a page from before them d
 | Runtime | Where it looks | What it writes |
 |---|---|---|
 | Bevy build | `assets/themes/<id>/` (the build's own), `themes/<id>/` beside the executable, and `themes/<id>/` in its data folder (docs/generator.md) | game-printer's `gen bevy` drew each theme in the template's `themes/` as a look, and `original` when the assets were lifted from a ROM (`[source] how = "rom"`) and the stack draws a theme |
-| Web preview | `themes/index.json` beside its bundle, which a static host serves: `{"themes": [{"id": ..., "title": ...}]}`, then each `themes/<id>/look.txt` | `gp-web-prep` the same as the generator; the public page's in-browser lift draws the template's themes on the visitor's lifted art |
+| Web preview | `themes/index.json` beside its bundle, which a static host serves: `{"themes": [{"id": ..., "title": ...}]}`, then each `themes/<id>/look.txt` | `gp-web-prep` the same as the generator; the public page's in-browser lift draws the template's themes on the visitor's lifted art. A finished large-art look goes in as it is, from `themes/NAME/look.txt` or from `themes/NAME/theme/look.txt` beside its `package.toml`, as `gp theme look new` writes it (`gp_look::shown::look_dir`) |
 
 The public page also lists the themes its registry offers for the game and installs the one chosen ([theme publishing](../theme-publishing.md)).
 
@@ -341,7 +341,7 @@ The path is relative to the pointing folder and must name `TEMPLATE/themes/ID` i
 | Reader | What it does with a pointer |
 |---|---|
 | `gp_theme::stack::load` | Loads the target; the layer's `dir` is the target, so restyle files are found there. A baked stack layer may name a pointer folder |
-| `gp_look::looks::offered`, `gp-web-prep` | Offer it as a look like any theme, refused when `for` doesn't name the model |
+| `gp_look::looks::offered`, `gp-web-prep` | Offer it as a look like any theme, refused when `for` doesn't name the model. A pointer to a finished large-art look's folder offers that look as it is |
 | gp-web-lift | The same, for the public page's in-browser lift. A pointer that doesn't resolve is listed in `looks_skipped` |
 | `scripts/web/build-lift.sh` | Ships the pointer, naming the target by its folder in the bundle, when the target's template is in the bundle; otherwise ships the target's files in its place |
 | `gp theme check` | Read the target (`--theme` may name the pointer folder) |

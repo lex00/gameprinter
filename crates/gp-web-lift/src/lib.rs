@@ -11,6 +11,7 @@ pub mod arcade;
 pub mod found;
 
 use gp_interp::lifted::Bundle;
+use gp_look::shown::look_dir;
 use gp_model::Model;
 
 /// What [`prep`] made, for a caller that goes on with it (gp-web-prep runs
@@ -177,10 +178,10 @@ pub fn template_looks(
     let Ok(rd) = std::fs::read_dir(themes_dir) else {
         return (looks, skipped);
     };
-    // A finished look (`ready_look`) goes in as it is, by `add_ready_looks`.
+    // A finished look (`look_dir`) goes in as it is, by `add_ready_looks`.
     let mut dirs: Vec<PathBuf> = rd
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| gp_theme::same_as::is_theme_dir(p) && ready_look(p).is_none())
+        .filter(|p| gp_theme::same_as::is_theme_dir(p) && look_dir(p).is_none())
         .collect();
     dirs.sort();
     for d in dirs {
@@ -218,24 +219,6 @@ pub fn template_looks(
     (looks, skipped)
 }
 
-/// A finished look in a template's themes folder: a folder holding
-/// `look.txt` and no theme.toml (a large-art look, `gp_present::art`, whose
-/// art isn't drawn by gp), or a `same_as.toml` pointing at one. The folder
-/// whose files are the look.
-fn ready_look(dir: &Path) -> Option<PathBuf> {
-    let has_look = |d: &Path| {
-        d.join(gp_present::looks::LOOK_FILE).is_file()
-            && !d.join(gp_theme::format::THEME_FILE).is_file()
-    };
-    if has_look(dir) {
-        return Some(dir.to_owned());
-    }
-    let text = std::fs::read_to_string(dir.join(gp_theme::same_as::SAME_AS_FILE)).ok()?;
-    let t: toml::Table = text.parse().ok()?;
-    let target = dir.join(t.get("theme")?.as_str()?);
-    has_look(&target).then_some(target)
-}
-
 /// The board's named pictures of the build in `out` when an arcade
 /// model's board draws it (preview.json's `board` lists its lifted files,
 /// under board/): what a look's rules name there. None for any other.
@@ -251,7 +234,8 @@ pub fn board_present(out: &Path) -> Result<Option<gp_present::Present>, String> 
     })
 }
 
-/// Copies each finished look in `themes_dir` ([`ready_look`]) into
+/// Copies each finished look in `themes_dir` ([`look_dir`]: a large-art
+/// look, `gp_present::art`, whose art isn't drawn by gp) into
 /// `out/themes/<id>/` as it is, lists it in `themes/index.json` beside the
 /// looks drawn there, and marks `preview.json` as offering looks. A look
 /// the settings leave out ([`ready_look_offer`]: a name that can't name a
@@ -275,7 +259,7 @@ pub fn add_ready_looks(
     let mut board: Option<gp_present::Present> = None;
     let mut added = Vec::new();
     for d in dirs {
-        let Some(src) = ready_look(&d) else { continue };
+        let Some(src) = look_dir(&d) else { continue };
         let id = d
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())

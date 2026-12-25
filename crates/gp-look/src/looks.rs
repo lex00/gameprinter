@@ -154,7 +154,9 @@ pub fn folder(
 /// `same_as.toml` pointing at another template's theme), and `original`
 /// when the game's assets are lifted from a ROM and the stack draws a
 /// theme. `own` is the id of the stack's look, which isn't offered again.
-/// A theme whose `for` doesn't name `model` is an error.
+/// A theme whose `for` doesn't name `model` is an error. A finished
+/// large-art look, or a pointer to one ([`crate::shown::look_dir`]), is no
+/// theme to draw: the build copies it in as it is.
 pub fn offered(
     themes_dir: &Path,
     own: &str,
@@ -170,7 +172,7 @@ pub fn offered(
     };
     let mut dirs: Vec<_> = rd
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| gp_theme::same_as::is_theme_dir(p))
+        .filter(|p| gp_theme::same_as::is_theme_dir(p) && crate::shown::look_dir(p).is_none())
         .collect();
     dirs.sort();
     for d in dirs {
