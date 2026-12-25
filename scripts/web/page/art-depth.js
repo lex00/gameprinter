@@ -443,6 +443,68 @@ export function paintPicture(ctx, img, d, k, sized = (i) => i) {
   ctx.restore();
 }
 
+// A large-art look's frame `a` (the module's `art_frame`) on the canvas, `k`
+// canvas pixels to a game pixel: the frame's own colour, then every draw in
+// the order it comes, each `alpha` strong. This is the one order the page
+// (preview.js, `drawArt`) and `gp theme look painters` (painters.js) paint a
+// frame in (GitHub issue 401). `from` gives the pictures, none for one that
+// isn't here yet: `art(n)` the theme's file, `own(n)` the game's own picture,
+// `tint(n, colour)` that one in a colour, `letter(src)` a letter's, `stage(n)`
+// a built stage's, `board()` an arcade board's, and `small(img, w, h)` a copy
+// of `img` that size, for a look drawn smaller than it was made.
+export function paintFrame(ctx, a, k, from) {
+  const less = k < a.scale;
+  const u = k / 16;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = `rgb(${a.clear.join(",")})`;
+  ctx.fillRect(0, 0, a.size[0] * k, a.size[1] * k);
+  for (const d of a.draws) {
+    const [src, x, y, w, h, , , alpha, , clip] = d;
+    const kind = src[0];
+    ctx.globalAlpha = alpha / 255;
+    const boxed = (i) => (less ? from.small(i, Math.round(w * u), Math.round(h * u)) : i);
+    if (kind === "fill") paintFill(ctx, d, k);
+    else if (kind === "backdrop") {
+      ctx.fillStyle = gradient(ctx, a.backdrop.slice(0, 2), a.backdrop[2] * u, a.backdrop[3] * u);
+      ctx.fillRect(x * u, y * u, w * u, h * u);
+    } else if (kind === "letter") paintLetter(ctx, from.letter(src), d, k);
+    else if (kind === "part") {
+      // A panel's part, of the picture made smaller whole when the look is
+      // drawn smaller, so its corners stay one pixel to one.
+      const img = from.art(src[1]);
+      if (img) paintPart(ctx, less ? from.small(img, ...src[3].map((v) => Math.round((v * k) / 1024))) : img, d, k);
+    } else if (kind === "board") {
+      const img = from.board?.();
+      if (!img) continue;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(img, x * u, y * u, w * u, h * u);
+    } else if (kind === "stage") {
+      const room = from.stage(src[1]);
+      if (!room) continue;
+      ctx.imageSmoothingEnabled = true;
+      // A room's front boxes draw it again, cut to each box.
+      ctx.save();
+      if (clip) {
+        ctx.beginPath();
+        ctx.rect(clip[0] * u, clip[1] * u, clip[2] * u, clip[3] * u);
+        ctx.clip();
+      }
+      ctx.drawImage(boxed(room), x * u, y * u, w * u, h * u);
+      ctx.restore();
+    } else {
+      const img = kind === "art" ? from.art(src[1]) : kind === "tint" ? from.tint(src[1], src[2]) : from.own(src[1]);
+      if (!img) continue;
+      // The build's own pictures stay sharp; art is smoothed.
+      ctx.imageSmoothingEnabled = kind === "art";
+      // The picture in its box, cut, flipped, and for a theme on the new
+      // format turned by its transform or drawn line by line.
+      paintPicture(ctx, img, d, k, kind === "art" ? boxed : (i) => i);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
 // Makes the sky's pixels clear in a level's picture (`#+ sky`; GitHub issue
 // 359): in `data`, RGBA bytes `width` pixels a row, each pixel of the colour
 // `color` in one of the boxes `[x, y, w, h]`. What the module's `skies` give,

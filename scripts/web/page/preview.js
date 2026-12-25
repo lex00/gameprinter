@@ -109,7 +109,7 @@ import { artFiles, readArt, readPieces, roomAgainAfter } from "./theme-files.js"
 import { alignTurn, firstSends } from "./board-boot.js";
 import { seekDraw } from "./seek-draw.js";
 import { olderModule } from "./module-age.js";
-import { clearSky, gradient, letterPixels, paintFill, paintLetter, paintPart, paintPicture, paintStage } from "./art-depth.js";
+import { clearSky, letterPixels, paintFill, paintFrame, paintStage } from "./art-depth.js";
 
 const t = (window.__gp = { marks: {}, hashes: [], results: null, error: null });
 // In control mode each step of the load is told to the page around the
@@ -2325,7 +2325,6 @@ async function main() {
     const k = scaler ? scaler.pickScale(a.scale, artAsked, a.draw) : a.scale;
     if (artScale?.own !== a.scale || artScale.drawn !== k) tellScale(a.scale, k);
     warm(a.scale, k);
-    const less = k < a.scale;
     // The frame's rooms. One still being painted (a room the page didn't
     // paint ahead) holds the picture before for up to ROOM_HOLD_MS, so
     // the bodies are never shown for a few frames with no room under them.
@@ -2345,75 +2344,25 @@ async function main() {
       canvas.dispatchEvent(new Event("gp-resize"));
     }
     canvas.style.imageRendering = "auto";
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = `rgb(${a.clear.join(",")})`;
-    ctx.fillRect(0, 0, W, H);
-    const u = k / 16;
-    for (const d of a.draws) {
-      const [src, x, y, w, h, , , alpha, , clip] = d;
-      ctx.globalAlpha = alpha / 255;
-      if (src[0] === "fill") {
-        paintFill(ctx, d, k);
-        continue;
-      }
-      if (src[0] === "backdrop") {
-        ctx.fillStyle = gradient(ctx, a.backdrop.slice(0, 2), a.backdrop[2] * u, a.backdrop[3] * u);
-        ctx.fillRect(x * u, y * u, w * u, h * u);
-        continue;
-      }
-      if (src[0] === "letter") {
-        paintLetter(ctx, letter(src), d, k);
-        continue;
-      }
-      if (src[0] === "part") {
-        // A panel's part, of the picture made smaller whole when the look
-        // is drawn smaller, so its corners stay one pixel to one.
-        const img = artPics[src[1]];
-        if (img) paintPart(ctx, less ? small(img, ...src[3].map((v) => Math.round((v * k) / 1024))) : img, d, k);
-        else needArt(src[1]);
-        continue;
-      }
-      if (src[0] === "board") {
-        if (board) {
-          if (boardCanvas.width !== board.width || boardCanvas.height !== board.height) {
-            boardCanvas.width = board.width;
-            boardCanvas.height = board.height;
-          }
-          boardCanvas.getContext("2d").putImageData(board, 0, 0);
-          ctx.imageSmoothingEnabled = false;
-          ctx.drawImage(boardCanvas, x * u, y * u, w * u, h * u);
+    // The draws in their order are art-depth.js's, which `gp theme look
+    // painters` paints by too.
+    paintFrame(ctx, a, k, {
+      art: (n) => artPics[n] ?? (needArt(n), null),
+      own: (n) => pics[n],
+      tint,
+      letter,
+      stage: (n) => rooms.get(n),
+      small,
+      board: () => {
+        if (!board) return null;
+        if (boardCanvas.width !== board.width || boardCanvas.height !== board.height) {
+          boardCanvas.width = board.width;
+          boardCanvas.height = board.height;
         }
-        continue;
-      }
-      if (src[0] === "stage") {
-        const room = rooms.get(src[1]);
-        if (room) {
-          ctx.imageSmoothingEnabled = true;
-          // A room's front boxes draw it again, cut to each box.
-          ctx.save();
-          if (clip) {
-            ctx.beginPath();
-            ctx.rect(clip[0] * u, clip[1] * u, clip[2] * u, clip[3] * u);
-            ctx.clip();
-          }
-          ctx.drawImage(less ? small(room, Math.round(w * u), Math.round(h * u)) : room, x * u, y * u, w * u, h * u);
-          ctx.restore();
-        }
-        continue;
-      }
-      const img = src[0] === "art" ? artPics[src[1]] : src[0] === "tint" ? tint(src[1], src[2]) : pics[src[1]];
-      if (!img) {
-        if (src[0] === "art") needArt(src[1]);
-        continue;
-      }
-      // The build's own pictures stay sharp; art is smoothed.
-      ctx.imageSmoothingEnabled = src[0] === "art";
-      // The picture in its box, cut, flipped, and for a theme on the new
-      // format turned by its transform or drawn line by line
-      // (art-depth.js).
-      paintPicture(ctx, img, d, k, (i) => (less && src[0] === "art" ? small(i, Math.round(w * u), Math.round(h * u)) : i));
-    }
-    ctx.globalAlpha = 1;
+        boardCanvas.getContext("2d").putImageData(board, 0, 0);
+        return boardCanvas;
+      },
+    });
   };
 
   const draw = (pl = p) => {
