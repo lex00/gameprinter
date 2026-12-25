@@ -132,6 +132,8 @@ pub fn run(a: &Empty<'_>, paths: &Paths) -> Result<Outcome> {
                 "made_ms": journeys::now_ms(), "steps_done": []}),
     )?;
 
+    let no_record = crate::game_keep::started(&dir, paths);
+
     let mut wrote: Vec<String> = files.iter().map(|(f, _)| f.clone()).collect();
     wrote.push("asset-map.toml".into());
     wrote.push(format!(
@@ -161,6 +163,7 @@ pub fn run(a: &Empty<'_>, paths: &Paths) -> Result<Outcome> {
         "Wrote:".into(),
     ];
     text.extend(wrote.iter().map(|f| format!("  {name}/{f}")));
+    text.extend(no_record);
     text.extend([
         String::new(),
         format!(

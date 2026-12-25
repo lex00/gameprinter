@@ -417,7 +417,10 @@ fn a_fork_copies_subfolders_and_says_what_it_needs() {
     assert!(r.json["assets"]["tried"].is_string(), "{}", r.json);
     let next = r.json["next"].as_str().unwrap();
     assert!(next.contains("gp template build"), "{next}");
-    assert!(r.json.get("notes").is_none(), "{}", r.json);
+    // This config names no gp to start the copy's record with.
+    let notes = r.json["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{}", r.json);
+    assert!(notes[0].as_str().unwrap().contains("its record"));
 }
 
 /// A made-up game folder in a games checkout: a commercial game's

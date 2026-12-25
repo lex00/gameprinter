@@ -266,3 +266,26 @@ fn a_template_with_no_rom_is_copied_and_built_with_none() {
     let step = r["next_step"]["says"].as_str().unwrap();
     assert!(step.contains("BUILD IT TO PLAY"), "{step}");
 }
+
+/// A new game's record starts when it is made, so its first edit is a
+/// change that gp can put back.
+#[test]
+fn a_new_games_first_edit_can_be_dropped() {
+    let f = Fresh::new();
+    f.ok(&["game", "new", "my_hop", "--empty"]);
+    Server::new(&f).call(
+        "template_fork",
+        json!({"template": "badge-in", "copy": "desk"}),
+    );
+    for name in ["my_hop", "desk"] {
+        let dir = f.home().join("work/mcp").join(name);
+        let model = std::fs::read_to_string(dir.join("model.toml")).unwrap();
+        std::fs::write(dir.join("model.toml"), format!("{model}\n# faster\n")).unwrap();
+        let dir = dir.to_str().unwrap();
+        let o = f.ok(&["game", "changed", dir]);
+        assert!(said(&o).contains("changed  model.toml"), "{}", said(&o));
+        f.ok(&["game", "drop", dir]);
+        let now = std::fs::read_to_string(Path::new(dir).join("model.toml")).unwrap();
+        assert_eq!(now, model);
+    }
+}

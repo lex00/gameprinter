@@ -17,15 +17,9 @@ You need `gp` and an agent connected to it ([Start here](../install/#start-here)
    gp game new my_hop --empty
    ```
 
-   It is a folder of its own, `~/.gameprinter/work/mcp/my_hop`. Any agent session opened there has gp's tools.
+   It is a folder of its own, `~/.gameprinter/work/mcp/my_hop`. Any agent session opened there has gp's tools. gp keeps a record of the game as it was made, and KEEP and DROP count from there.
 
-2. Ask what has changed, before the first edit. The answer is nothing. gp notes the game as it is now, and KEEP and DROP count from there:
-
-   ```sh
-   gp game changed ~/.gameprinter/work/mcp/my_hop
-   ```
-
-3. Record a run that finishes the stage, then check the game:
+2. Record a run that finishes the stage, then check the game:
 
    ```sh
    gp interp reach ~/.gameprinter/work/mcp/my_hop --record
@@ -34,15 +28,15 @@ You need `gp` and an agent connected to it ([Start here](../install/#start-here)
 
    The run is a baseline. From now on `gp validate` tells you when a change moves how the game plays.
 
-4. Play it. Start the page and open `http://127.0.0.1:7710/start/?copy=new/my_hop&tab=play`:
+3. Play it. Start the page and open `http://127.0.0.1:7710/start/?copy=new/my_hop&tab=play`:
 
    ```sh
    gp serve
    ```
 
-5. Change something. Ask your agent, or edit `model.toml` yourself: `walk_speed = 2` makes the player walk twice as fast. PLAY builds the change and offers it to you.
+4. Change something. Ask your agent, or edit `model.toml` yourself: `walk_speed = 2` makes the player walk twice as fast. PLAY builds the change and offers it to you.
 
-6. Keep it or drop it. KEEP and DROP are on the PLAY tab. In a terminal, a change to how the game plays needs its baselines recorded again first:
+5. Keep it or drop it. KEEP and DROP are on the PLAY tab. In a terminal, a change to how the game plays needs its baselines recorded again first:
 
    ```sh
    gp interp baselines ~/.gameprinter/work/mcp/my_hop --write
@@ -65,7 +59,7 @@ A template is a finished small game you copy. Ask your agent for a copy of one b
 | Swing State (`swing-state`) | Run a campaign trail to election night | Nothing |
 | Moss Hop (`mosshop`) | Run and jump to a burrow, past the slugs | Its ROM, which you build from our source ([below](#moss-hop-beside-its-original)) |
 
-The first three come with baselines, so skip step 3 for those. Each copy's `AGENTS.md` has recipes for changing it.
+The first three come with baselines, so for those step 2 is only the check. Each copy's `AGENTS.md` has recipes for changing it.
 
 ## Numbers to start with
 

@@ -8,7 +8,7 @@
 //! | The game's folder | Where "as it was last kept" is |
 //! |---|---|
 //! | Inside a git work tree (a game in a games checkout, or a repo of its own) | That repo's HEAD, for the folder's own files. Keep commits those files and no others |
-//! | Anywhere else (a copy under `$GP_HOME/work/mcp`) | A repo gp keeps for it outside the folder, `$GP_HOME/work/kept/NAME.git`, made the first time any of the three is asked, with the folder as it then was as its first commit. Nothing is written into the folder |
+//! | Anywhere else (a copy under `$GP_HOME/work/mcp`) | A repo gp keeps for it outside the folder, `$GP_HOME/work/kept/NAME.git`, made with the copy (`gp game new --empty`, `template_fork`), or for a folder with none the first time any of the three is asked, with the folder as it then was as its first commit. Nothing is written into the folder |
 //!
 //! Drop loses nothing: what it takes away is first kept as a commit under
 //! `refs/gp/dropped/` in the same repo, and it says which.
@@ -120,6 +120,21 @@ impl Kept {
             )?;
         }
         Ok(k)
+    }
+
+    /// gp's own repo for a game just made in `dir`, the game as it is now
+    /// kept in it: what every later change counts from. A repo an earlier
+    /// game of the name left goes on from here. A folder in a git work tree
+    /// is that repo's, and nothing is written.
+    fn start(dir: &Path, paths: &Paths) -> Result<()> {
+        let k = Self::open(dir, paths)?;
+        if k.store.is_none() || k.changed()?.is_empty() {
+            return Ok(());
+        }
+        run(k.git().args(["add", "-A", "--", "."]), "git add")?;
+        let said = format!("{} as it was made", k.name);
+        run(k.commit().args(["-q", "-m", &said]), "git commit")?;
+        Ok(())
     }
 
     /// git, run on the game's folder. A page asks what differs every few
@@ -325,8 +340,23 @@ pub(crate) fn status(dir: &Path, paths: &Paths) -> Result<Value> {
     }))
 }
 
-/// `gp game changed DIR`.
-pub fn changed(dir: &Path, paths: &Paths) -> Result<Outcome> {
+/// Starts gp's record of a game just made ([`Kept::start`]). The game is
+/// made all the same when that fails, as with no git on the machine, and
+/// this then says why.
+pub(crate) fn started(dir: &Path, paths: &Paths) -> Option<String> {
+    let e = Kept::start(dir, paths).err()?;
+    Some(format!(
+        "gp couldn't start its record of the game, which KEEP and DROP count from ({e:#}); gp game changed {} starts it",
+        dir.display()
+    ))
+}
+
+/// `gp game changed DIR`, and with `made` its hidden `--made`, which
+/// `template_fork` asks of the copy it made.
+pub fn changed(dir: &Path, made: bool, paths: &Paths) -> Result<Outcome> {
+    if made {
+        Kept::start(dir, paths)?;
+    }
     let v = status(dir, paths)?;
     let d = v["files"].as_array().cloned().unwrap_or_default();
     let name = v["game"].as_str().unwrap_or_default();
@@ -615,6 +645,23 @@ mod tests {
 
     /// A game inside a repo: keep commits the game's files and leaves the
     /// rest of the repo, staged or not, as it was.
+    #[test]
+    fn a_new_game_by_an_old_name_starts_its_own_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        let p = paths(&home);
+        let dir = game(tmp.path());
+        assert_eq!(started(&dir, &p), None);
+        assert!(Kept::followed(&dir, &p).unwrap().is_some());
+        // The folder is gone, and another game is made by the name.
+        fs::remove_dir_all(&dir).unwrap();
+        let dir = game(tmp.path());
+        fs::write(dir.join("other.txt"), "another game\n").unwrap();
+        assert_eq!(started(&dir, &p), None);
+        assert_eq!(status(&dir, &p).unwrap()["differs"], json!(false));
+    }
+
     #[test]
     fn a_game_in_a_repo_keeps_only_its_own_files() {
         let tmp = tempfile::tempdir().unwrap();

@@ -1400,11 +1400,15 @@ enum GameCmd {
     /// playing them on the page, with nothing committed; this says what is
     /// not kept yet. For a folder in a git repo "last kept" is the repo's
     /// HEAD; for one in none (a copy under $GP_HOME/work/mcp) gp keeps a
-    /// repo of its own for it in $GP_HOME/work/kept, made the first time
-    /// this is asked. Example: gp game changed $GP_HOME/work/mcp/my_hop
+    /// repo of its own for it in $GP_HOME/work/kept, made with the copy.
+    /// Example: gp game changed $GP_HOME/work/mcp/my_hop
     Changed {
         /// The game's folder, holding model.toml
         dir: PathBuf,
+        /// The game was made just now: it is kept as it is first
+        /// (template_fork)
+        #[arg(long, hide = true)]
+        made: bool,
     },
     /// Compare a remade game with its earlier build, no ROM involved: A (the
     /// original to match) and B played on the same input through their
@@ -2050,8 +2054,8 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
             &gp_evidence::Paths::from_env()?,
         ),
         Cmd::Game {
-            cmd: GameCmd::Changed { dir },
-        } => game_keep::changed(dir, &gp_evidence::Paths::from_env()?),
+            cmd: GameCmd::Changed { dir, made },
+        } => game_keep::changed(dir, *made, &gp_evidence::Paths::from_env()?),
         Cmd::Game {
             cmd: GameCmd::Compare(a),
         } => game_compare::run(a, &gp_evidence::Paths::from_env()?),

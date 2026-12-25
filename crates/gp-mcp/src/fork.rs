@@ -222,7 +222,20 @@ pub fn fork(config: &Config, a: ForkArgs) -> Result<Reply, String> {
     if let Some(n) = next {
         out["next"] = json!(n);
     }
-    let notes = notes(m, tier);
+    let mut notes = notes(m, tier);
+    // gp's record of the copy, which `gp game keep` and `drop` count from.
+    let record: [&std::ffi::OsStr; 4] = [
+        "game".as_ref(),
+        "changed".as_ref(),
+        "--made".as_ref(),
+        to.as_os_str(),
+    ];
+    if let Err(e) = crate::run_gp(config, &record) {
+        notes.push(format!(
+            "gp couldn't start its record of the copy, which gp game keep and gp game drop count from ({e}); gp game changed {} starts it",
+            to.display()
+        ));
+    }
     if !notes.is_empty() {
         out["notes"] = json!(notes);
     }
