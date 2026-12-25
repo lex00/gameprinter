@@ -132,10 +132,7 @@ pub(crate) fn stub(
                         sha256: String::new(),
                         generator: None,
                         author: None,
-                        note: Some(format!(
-                            "lifted from {} (ROM sha256 {})",
-                            map.source, map.sha256
-                        )),
+                        note: Some(catalog::original_note(model_dir, &map)),
                     },
                 }
             }

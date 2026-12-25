@@ -746,7 +746,10 @@ pub(crate) fn answers(paths: &gp_evidence::Paths, games: Option<&Path>) -> Vec<A
             eprintln!("answers: gather {g} {:?}", t.elapsed());
         }
     }
+    // With no game in the checkout and none of the person's own, how to
+    // bring one in.
     if all.is_empty()
+        && crate::journeys::only_new(&paths.home, games).is_none()
         && let Ok(f) = crate::next::gather(paths, games, None, None)
     {
         out.push(crate::next::answer(&f));

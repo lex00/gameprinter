@@ -10,6 +10,8 @@
 //! tree and every MCP tool against gp-mcp's list, so a renamed command or
 //! tool fails them.
 
+use std::path::Path;
+
 use gp_mcp::ladders::{HINTS, Hint};
 
 /// A rung, or a range of them, in words.
@@ -63,26 +65,36 @@ pub fn hint(cmd: &str) -> Option<String> {
     hint_for(cmd, None)
 }
 
-/// A ladder of porting a ROM: its steps say nothing true of a game with no
-/// ROM.
+/// A ladder whose steps read a ROM or hold clips of one (improving a game
+/// ends at `gp clip check`): they say nothing true of a game with no ROM.
 fn of_a_port(h: &Hint) -> bool {
-    matches!(h.ladder.kind, "port" | "port measure" | "rom theme")
+    matches!(
+        h.ladder.kind,
+        "port" | "port measure" | "rom theme" | "element" | "improve"
+    )
 }
 
-/// [`hint`], for a command whose arguments name `own`, a game of the
-/// person's own with no ROM (a copy under `$GP_HOME/work/mcp`): the rows of
-/// a port's ladders are left out, and a command with no other row says
-/// where the game's own steps are (GitHub issue 327: `gp model check` on
-/// an original said "step 4 of 13, Finding the player").
-pub fn hint_for(cmd: &str, own: Option<&str>) -> Option<String> {
+/// A game of the person's own that a command line is about, and the option
+/// of `gp progress --next` that names it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Own {
+    pub name: String,
+    pub by: &'static str,
+}
+
+/// [`hint`], for a command about `own`, a game of the person's own with no
+/// ROM: the rows of a port's ladders are left out, and a command with no
+/// other row says where the game's own steps are (GitHub issue 327: `gp
+/// model check` on an original said "step 4 of 13, Finding the player").
+pub fn hint_for(cmd: &str, own: Option<&Own>) -> Option<String> {
     let mut rows = HINTS
         .iter()
         .filter(|r| r.cmd == cmd && (own.is_none() || !of_a_port(r)));
     let Some(first) = rows.next() else {
-        let name = own?;
+        let Own { name, by } = own?;
         HINTS.iter().find(|r| r.cmd == cmd)?;
         return Some(format!(
-            "hint: {name} is a game of your own, with no ROM. Next: gp progress --next --copy {name} says its next step."
+            "hint: {name} is a game of your own, with no ROM. Next: gp progress --next {by} {name} says its next step."
         ));
     };
     let mut out = format!(
@@ -111,24 +123,48 @@ pub fn hint_for(cmd: &str, own: Option<&str>) -> Option<String> {
     Some(out)
 }
 
-/// The person's own game the command line names, if any: an argument that
-/// is a copy's name or its folder under `$GP_HOME/work/mcp`.
-fn own_game() -> Option<String> {
-    let root = gp_evidence::Paths::from_env()
-        .ok()?
-        .home
-        .join("work")
-        .join("mcp")
-        .canonicalize()
-        .ok()?;
-    std::env::args().skip(1).find_map(|a| {
-        if a.starts_with('-') {
-            return None;
-        }
-        let dir = root.join(&a).canonicalize().ok()?;
-        (dir.parent() == Some(root.as_path()) && gp_model::parts::exists(&dir))
+/// The person's own game the command `cmd` with the arguments `args` is
+/// about, if any: the one `gp game new --empty` makes; an argument that is a
+/// copy's name or its folder under `$GP_HOME/work/mcp`, or a game with no
+/// ROM of the games checkout `games`, by its name or its folder; and for
+/// `gp progress`, which names none, the one it answers for.
+fn own_game(cmd: &str, args: &[String], home: &Path, games: Option<&Path>) -> Option<Own> {
+    let own = |name: String, by| Some(Own { name, by });
+    let named = args.iter().filter(|a| !a.starts_with('-'));
+    if cmd == "game new" {
+        return args
+            .iter()
+            .any(|a| a == "--empty")
+            .then(|| named.clone().nth(2).cloned())
+            .flatten()
+            .and_then(|n| own(n, "--copy"));
+    }
+    let root = crate::journeys::copies_root(home).canonicalize().ok();
+    let checkout = games.and_then(|g| g.canonicalize().ok());
+    // The name of the game folder `a` in `root`, given by name or path.
+    let in_root = |root: &Path, a: &str| {
+        let dir = root.join(a).canonicalize().ok()?;
+        (dir.parent() == Some(root))
             .then(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))?
-    })
+    };
+    for a in named {
+        if let Some(r) = &root
+            && let Some(n) = in_root(r, a).filter(|n| gp_model::parts::exists(&r.join(n)))
+        {
+            return own(n, "--copy");
+        }
+        if let Some(g) = &checkout {
+            let here = std::path::absolute(a).unwrap_or_default();
+            let n = in_root(g, a).or_else(|| in_root(g, &here.to_string_lossy()));
+            if let Some(n) = n.filter(|n| crate::steps::no_rom(Some(g), n)) {
+                return own(n, "--template");
+            }
+        }
+    }
+    (cmd == "progress" && !args.iter().any(|a| a == "--template" || a == "--copy"))
+        .then(|| crate::journeys::only_new(home, games))
+        .flatten()
+        .and_then(|c| own(c.name, "--copy"))
 }
 
 /// Prints a command's hint on stderr, unless GP_NO_HINTS is set.
@@ -136,7 +172,12 @@ pub fn print(cmd: &str) {
     if std::env::var("GP_NO_HINTS").is_ok_and(|v| !v.is_empty() && v != "0") {
         return;
     }
-    if let Some(h) = hint_for(cmd, own_game().as_deref()) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let own = gp_evidence::Paths::from_env().ok().and_then(|p| {
+        let games = crate::roms_cmd::games_dir(None);
+        own_game(cmd, &args, &p.home, games.as_deref())
+    });
+    if let Some(h) = hint_for(cmd, own.as_ref()) {
         eprintln!("{h}");
     }
 }
@@ -239,7 +280,11 @@ mod tests {
     fn a_game_with_no_rom_gets_no_step_of_a_port() {
         let port = hint("model check").unwrap();
         assert!(port.contains("of 13"), "{port}");
-        let own = hint_for("model check", Some("my_hop")).unwrap();
+        let hop = Own {
+            name: "my_hop".into(),
+            by: "--copy",
+        };
+        let own = hint_for("model check", Some(&hop)).unwrap();
         assert!(!own.contains("of 13"), "{own}");
         assert!(own.contains("level design"), "{own}");
         // One with rows of a port alone says where the game's own steps are.
@@ -247,12 +292,51 @@ mod tests {
             .iter()
             .find(|r| of_a_port(r) && HINTS.iter().filter(|o| o.cmd == r.cmd).all(of_a_port))
             .unwrap();
-        let said = hint_for(only.cmd, Some("my_hop")).unwrap();
+        let said = hint_for(only.cmd, Some(&hop)).unwrap();
         assert!(said.contains("--copy my_hop"), "{said}");
         // A command with a row of the new game's own ladder keeps it.
-        let share = hint_for("game share", Some("my_hop")).unwrap();
+        let share = hint_for("game share", Some(&hop)).unwrap();
         assert!(share.contains(gp_mcp::ladders::NEW.name), "{share}");
         // A command no ladder uses stays quiet.
-        assert!(hint_for("no such command", Some("my_hop")).is_none());
+        assert!(hint_for("no such command", Some(&hop)).is_none());
+        // Making one is the new game's own first step, and a check of one
+        // ends at no clip (GitHub issue 400).
+        let new = hint_for("game new", Some(&hop)).unwrap();
+        assert!(!new.contains("of 13"), "{new}");
+        assert!(new.contains(gp_mcp::ladders::NEW.name), "{new}");
+        let check = hint_for("validate", Some(&hop)).unwrap();
+        assert!(!check.contains("clip"), "{check}");
+    }
+
+    #[test]
+    fn the_game_a_command_is_about_is_told_by_what_it_has() {
+        let t = tempfile::tempdir().unwrap();
+        let (home, games) = (t.path().join("home"), t.path().join("games"));
+        let put = |p: std::path::PathBuf| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+        };
+        put(home.join("work/mcp/my_hop/model.toml"));
+        std::fs::create_dir_all(&games).unwrap();
+        let of = |cmd: &str, line: &str| {
+            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            own_game(cmd, &args, &home, Some(&games)).map(|o| format!("{} {}", o.by, o.name))
+        };
+        let hop = Some("--copy my_hop".to_owned());
+        assert_eq!(of("validate", "validate my_hop"), hop);
+        assert_eq!(of("game new", "game new my_hop --empty"), hop);
+        assert_eq!(of("game new", "game new my_hop --rom x.nes"), None);
+        // The only game answers where none is named.
+        assert_eq!(of("progress", "progress --next"), hop);
+        // One in the games checkout, made here or from a ROM.
+        put(games.join("reef/model.toml"));
+        put(games.join("rooftop/model.toml"));
+        put(games.join("rooftop/roms.toml"));
+        let reef = Some("--template reef".to_owned());
+        assert_eq!(of("validate", "validate reef"), reef);
+        let by_path = format!("validate {}", games.join("reef").display());
+        assert_eq!(of("validate", &by_path), reef);
+        assert_eq!(of("validate", "validate rooftop"), None);
+        assert_eq!(of("progress", "progress --next"), None);
     }
 }

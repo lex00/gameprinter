@@ -332,6 +332,19 @@ pub(crate) fn find(home: &Path, games_dir: Option<&Path>, name: &str) -> Result<
     }
 }
 
+/// The new game `next` answers for when nothing names a game or a copy and
+/// none was opened last: the one touched last, when the games checkout
+/// holds no game, as the only game of a checkout answers there
+/// (crate::next::gather).
+pub(crate) fn only_new(home: &Path, games_dir: Option<&Path>) -> Option<Copy> {
+    if !games(games_dir).is_empty() {
+        return None;
+    }
+    list(home, games_dir)
+        .into_iter()
+        .find(|c| c.kind == Kind::New)
+}
+
 /// The copy opened last on the page (`$GP_HOME/work/serve/last-copy`,
 /// `KIND/NAME`), when it was opened after the last game.
 pub(crate) fn last_copy(home: &Path) -> Option<String> {

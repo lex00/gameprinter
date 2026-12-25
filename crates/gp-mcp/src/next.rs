@@ -32,7 +32,8 @@ pub struct NextArgs {
     /// under $GP_HOME/work/mcp), by its name, or theme/NAME or new/NAME.
     /// Every answer lists the copies in `copies`. Without game or copy, the
     /// copy opened last on the page answers when that was after the last
-    /// game.
+    /// game, and with no game in the games checkout the new game changed
+    /// last.
     #[serde(default)]
     pub copy: Option<String>,
     /// A theme of a game in the games checkout instead, as GAME/THEME by

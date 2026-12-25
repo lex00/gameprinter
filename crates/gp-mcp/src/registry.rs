@@ -708,7 +708,8 @@ pub fn search(config: &Config, a: SearchArgs) -> Result<Reply, String> {
                 "rom": {
                     "present": found.is_some(),
                     "path": found,
-                    "needed": !rom_ok,
+                    // A game made here is built from its own files.
+                    "needed": how.as_deref() != Some("authored") && !rom_ok,
                 },
                 "extracted": ex,
             },

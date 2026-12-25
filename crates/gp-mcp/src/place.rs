@@ -303,42 +303,38 @@ pub(crate) fn read_map(dir: &Path) -> Result<AssetMap, String> {
     AssetMap::parse(&text).map_err(|e| format!("{MAP_FILE}: {e}"))
 }
 
-/// One slot as lifted from the source.
+/// One slot as its source gives it, licensed as
+/// `catalog::original_license` says for the template the copy was forked
+/// from.
 fn original_slot(
     map: &AssetMap,
     assets: &Path,
     asset: &Asset,
-    license: &str,
+    copy: &Path,
 ) -> Result<SlotState, String> {
     Ok(SlotState {
         status: Status::Original,
         origin: Origin::Source,
-        license: license.into(),
+        license: catalog::original_license(copy).into(),
         sha256: catalog::asset_digest(assets, asset)?,
         generator: None,
         author: None,
-        note: Some(format!(
-            "lifted from {} (ROM sha256 {})",
-            map.source, map.sha256
-        )),
+        note: Some(catalog::original_note(copy, map)),
     })
 }
 
-/// Every slot as lifted from the source, licensed as
-/// `catalog::original_license` says for the template the copy was forked
-/// from.
+/// Every slot as its source gives it.
 pub fn original_state(
     model: &Model,
     map: &AssetMap,
     assets: &Path,
     copy: &Path,
 ) -> Result<State, String> {
-    let license = catalog::original_license(copy);
     let mut state = State::new(&model.model.name);
     for (slot, asset) in catalog::slot_assets(model, map)? {
         state
             .slots
-            .insert(slot.to_owned(), original_slot(map, assets, asset, license)?);
+            .insert(slot.to_owned(), original_slot(map, assets, asset, copy)?);
     }
     Ok(state)
 }
@@ -793,7 +789,7 @@ pub fn target(
     };
     let state = match State::read(&at)?.and_then(|s| s.slots.get(slot_name).cloned()) {
         Some(s) => s,
-        None => original_slot(&map, &at, &asset, catalog::original_license(&dir))?,
+        None => original_slot(&map, &at, &asset, &dir)?,
     };
     Ok(Target {
         copy: copy.to_owned(),

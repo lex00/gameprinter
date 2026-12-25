@@ -473,6 +473,17 @@ pub fn original_license(model_dir: &Path) -> &'static str {
     }
 }
 
+/// Where an asset nothing has replaced came from, for its slot's note: the
+/// game's own text when its folder is a game made here, which holds an
+/// `authored.toml`, else the ROM the map names.
+pub fn original_note(model_dir: &Path, map: &AssetMap) -> String {
+    let authored = gp_assets::authored::AUTHORED_FILE;
+    if model_dir.join(authored).is_file() {
+        return format!("built from the game's own {authored}");
+    }
+    format!("lifted from {} (ROM sha256 {})", map.source, map.sha256)
+}
+
 /// The kind's name as the model writes it (`level-grid`).
 pub fn kind_name(kind: AssetKind) -> String {
     serde_json::to_value(kind)
@@ -736,6 +747,27 @@ pub fn is_open_tier(model_dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub issue 400: a new game's build said each of its pictures was
+    /// lifted from a ROM.
+    #[test]
+    fn an_original_assets_note_says_what_it_was_made_from() {
+        let d = tempfile::tempdir().unwrap();
+        let map = AssetMap {
+            schema: 1,
+            source: "my_hop".into(),
+            title: None,
+            sha256: "ab".into(),
+            assets: Vec::new(),
+            content: Vec::new(),
+            code: None,
+        };
+        let note = original_note(d.path(), &map);
+        assert_eq!(note, "lifted from my_hop (ROM sha256 ab)");
+        std::fs::write(d.path().join("authored.toml"), "").unwrap();
+        let note = original_note(d.path(), &map);
+        assert_eq!(note, "built from the game's own authored.toml");
+    }
 
     #[test]
     fn state_round_trips_and_refuses_unknown_keys() {

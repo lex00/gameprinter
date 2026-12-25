@@ -2330,7 +2330,9 @@ pub(crate) fn published_link(home: &Path, game: &str) -> Option<String> {
 /// The answer for one of the person's copies (a theme, a new game:
 /// crate::journeys): the one `copy` names, else, when no game is named
 /// either, the copy opened last on the page if that was after the last
-/// game. None when the answer is a port's.
+/// game, else the new game touched last when the games checkout holds no
+/// game (crate::journeys::only_new). None when the answer is a game's of
+/// the checkout.
 pub(crate) fn copy_answer(
     paths: &gp_evidence::Paths,
     games: Option<&Path>,
@@ -2338,18 +2340,16 @@ pub(crate) fn copy_answer(
     copy: Option<&str>,
 ) -> Result<Option<Answer>> {
     use crate::journeys as j;
-    let name = match (copy, game) {
-        (Some(c), _) => c.to_owned(),
-        (None, None) => match j::last_copy(&paths.home) {
-            Some(c) => c,
-            None => return Ok(None),
-        },
+    let c = match (copy, game) {
+        (Some(c), _) => j::find(&paths.home, games, c)?,
+        (None, None) => {
+            let last = j::last_copy(&paths.home).and_then(|c| j::find(&paths.home, games, &c).ok());
+            match last.or_else(|| j::only_new(&paths.home, games)) {
+                Some(c) => c,
+                None => return Ok(None),
+            }
+        }
         _ => return Ok(None),
-    };
-    let c = match j::find(&paths.home, games, &name) {
-        Ok(c) => c,
-        Err(e) if copy.is_some() => return Err(e),
-        Err(_) => return Ok(None),
     };
     let all = j::list(&paths.home, games);
     let mut a = j::answer(&j::gather(paths, &all, &c), &j::around(&paths.home, &c));

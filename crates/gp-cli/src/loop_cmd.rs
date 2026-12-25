@@ -1952,6 +1952,28 @@ fn serve_games_problem(
     None
 }
 
+/// Whether the tools log or the quest log of a game the runner works has a
+/// row that isn't done.
+fn has_open_rows(
+    paths: &gp_evidence::Paths,
+    games_dir: Option<&std::path::Path>,
+    s: &gp_mcp::steps::Settings,
+) -> bool {
+    let games = crate::roms_cmd::games_dir(games_dir)
+        .map(|d| crate::next::games_in(&d))
+        .unwrap_or_default();
+    let logs = games
+        .iter()
+        .filter(|g| s.games.is_empty() || s.games.contains(g))
+        .filter_map(|g| crate::mechanic::session::queue_file(paths, g).ok())
+        .chain(crate::trouble::tools_log_file(paths));
+    logs.into_iter().any(|f| {
+        crate::mechanic::session::read_queue(&f)
+            .iter()
+            .any(|r| r["status"] != json!("done"))
+    })
+}
+
 fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Value {
     use std::fs;
     use std::time::UNIX_EPOCH;
@@ -2201,10 +2223,22 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
     {
         bad(&mut lines, &mut problems, p);
     }
-    if live == 0 {
-        bad(&mut lines, &mut problems, "No gp serve runs for this home: start one (gp serve --port 7796 --games DIR --clip-agent claude).".into());
-    }
     let s = gp_mcp::steps::settings(home);
+    // Whether the runner, and the gp serve it is part of, have anything to
+    // work: with no open row in any quest log, neither missing is a problem
+    // (GitHub issue 400: a home that held one game with none said two).
+    let has_rows = has_open_rows(paths, games_dir, &s);
+    if live == 0 {
+        if has_rows
+            || gp_mcp::asks::all(home)
+                .iter()
+                .any(|a| gp_mcp::asks::is_open(a, now))
+        {
+            bad(&mut lines, &mut problems, "No gp serve runs for this home: start one (gp serve --port 7796 --clip-agent claude, with --games DIR when the games are in no folder it finds).".into());
+        } else {
+            lines.push("NOTE     No gp serve runs for this home: gp serve --port 7796 starts the page that plays its games".into());
+        }
+    }
     if s.runner.on {
         ok(
             &mut lines,
@@ -2218,12 +2252,14 @@ fn checks(paths: &gp_evidence::Paths, games_dir: Option<&std::path::Path>) -> Va
                 }
             ),
         );
-    } else {
+    } else if has_rows {
         bad(
             &mut lines,
             &mut problems,
             "The runner is off: gp loop set --runner on.".into(),
         );
+    } else {
+        lines.push("NOTE     The runner is off, and no quest log has an open row for it: gp loop set --runner on when one has".into());
     }
     if let Some(t) = hold_text(&s) {
         lines.push(format!("HELD     {t}"));

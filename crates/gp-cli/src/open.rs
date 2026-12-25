@@ -38,7 +38,8 @@ impl<'a> RomFolder<'a> {
 
     /// The file whose headerless SHA-256 is `sha256`, or `None` if no file
     /// in the folder has it. A missing folder is an error, so a mistyped
-    /// $GP_ROM_DIR can't make every check skip.
+    /// $GP_ROM_DIR can't make every check skip; but gp's own, which the
+    /// first `gp roms add` makes, holds no ROM until it is there.
     pub fn find(&mut self, sha256: &str) -> Result<Option<&Path>> {
         self.scan()?;
         Ok(self
@@ -52,8 +53,13 @@ impl<'a> RomFolder<'a> {
     /// unreadable folder fails here rather than at the first lookup.
     pub fn scan(&mut self) -> Result<()> {
         if self.index.is_none() {
-            let index = gp_evidence::source::index_nes_roms(&self.paths.roms)
-                .with_context(|| format!("reading {}", self.paths.roms.display()))?;
+            let roms = &self.paths.roms;
+            let index = if *roms == self.paths.home.join("roms") && !roms.exists() {
+                HashMap::new()
+            } else {
+                gp_evidence::source::index_nes_roms(roms)
+                    .with_context(|| format!("reading {}", roms.display()))?
+            };
             self.index = Some(index);
         }
         Ok(())
@@ -342,7 +348,13 @@ mod tests {
     #[test]
     fn a_missing_rom_folder_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        let paths = paths_with_roms(dir.path());
+        // gp's own holds none until the first ROM is added.
+        let own = paths_with_roms(dir.path());
+        assert_eq!(RomFolder::new(&own).find(&"0".repeat(64)).unwrap(), None);
+        let paths = Paths {
+            roms: dir.path().join("mistyped"),
+            ..own
+        };
         assert!(RomFolder::new(&paths).find(&"0".repeat(64)).is_err());
         let e = rom_by_hash(&"0".repeat(64), &paths).err().unwrap();
         assert!(e.to_string().contains("no ROM folder at"), "{e}");

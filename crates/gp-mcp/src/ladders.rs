@@ -557,7 +557,7 @@ pub const HINTS: &[Hint] = &[
         &NEW,
         "start",
         "name",
-        "gp template build DIR to see it play",
+        "gp validate GAME, then BUILD IT TO PLAY on its page",
     ),
     h(
         "model check",
