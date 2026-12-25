@@ -290,10 +290,99 @@ pub struct OrientArgs {
     /// False leaves the play out (the jobs and the way only).
     #[serde(default)]
     pub play: Option<bool>,
+    /// A guide to read, in place of the rest: a doc orient names, whole
+    /// or one section of it (`docs/originals.md#tuning-it-by-playing`).
+    #[serde(default)]
+    pub guide: Option<String>,
+}
+
+/// The guides orient names, carried in gp itself: a session opened in a
+/// game's folder has no checkout to read them from.
+pub const GUIDES: &[(&str, &str)] = &[
+    ("docs/originals.md", include_str!("../../../docs/originals.md")),
+    ("docs/interpreter.md", include_str!("../../../docs/interpreter.md")),
+    ("docs/mechanics.md", include_str!("../../../docs/mechanics.md")),
+    ("docs/corpus.md", include_str!("../../../docs/corpus.md")),
+    ("docs/mcp.md", include_str!("../../../docs/mcp.md")),
+];
+
+/// A heading's anchor, as the docs link to it.
+pub fn slug(heading: &str) -> String {
+    heading
+        .trim_start_matches('#')
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            'a'..='z' | '0'..='9' | '_' | '-' => Some(c),
+            ' ' => Some('-'),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The text of the guide `name`: `docs/FILE.md`, or with `#anchor` the one
+/// section under that heading, up to the next heading of its level.
+pub fn guide(name: &str) -> Result<String, String> {
+    let (file, anchor) = match name.split_once('#') {
+        Some((f, a)) => (f, Some(a)),
+        None => (name, None),
+    };
+    let stem = file.trim_start_matches("docs/").trim_end_matches(".md");
+    let Some((path, text)) = GUIDES.iter().find(|(p, _)| *p == format!("docs/{stem}.md")) else {
+        let have: Vec<&str> = GUIDES.iter().map(|(p, _)| *p).collect();
+        return Err(format!("no guide {name}: orient carries {}", have.join(", ")));
+    };
+    let Some(anchor) = anchor.filter(|a| !a.is_empty()) else {
+        return Ok((*text).to_owned());
+    };
+    let level = |l: &str| l.chars().take_while(|c| *c == '#').count();
+    let mut out = String::new();
+    let mut depth = 0;
+    let mut fenced = false;
+    for l in text.lines() {
+        if l.starts_with("```") {
+            fenced = !fenced;
+        }
+        let heading = !fenced && l.starts_with('#');
+        if depth == 0 {
+            if heading && slug(l) == anchor {
+                depth = level(l);
+            } else {
+                continue;
+            }
+        } else if heading && level(l) <= depth {
+            break;
+        }
+        out.push_str(l);
+        out.push('\n');
+    }
+    if out.is_empty() {
+        let have: Vec<String> = text.lines().filter(|l| l.starts_with('#')).map(slug).collect();
+        return Err(format!("{path} has no section #{anchor}: its sections are {}", have.join(", ")));
+    }
+    Ok(out)
+}
+
+/// The sections a session should have read before it plans, by the kind
+/// of game: given whole with the first answer, since a guide only named
+/// was not read on 2026-12-24.
+fn guides_of(kind: Kind) -> &'static [&'static str] {
+    match kind {
+        Kind::MadeHere => &[
+            "docs/originals.md#tuning-it-by-playing",
+            "docs/originals.md#a-remake-of-an-earlier-build",
+        ],
+        Kind::Remake => &[
+            "docs/originals.md#a-remake-of-an-earlier-build",
+            "docs/originals.md#tuning-it-by-playing",
+        ],
+        Kind::Port | Kind::None => &[],
+    }
 }
 
 /// The tool `orient`'s description.
-pub const DESCRIPTION: &str = "What gp can do and how to work on the game at hand, in one reply, with the game played: call it first, before you plan or write anything. It gives the jobs gp does (play a game on scripted input, record, compare, refine, make a game, change it while the person plays, pictures, sound, share, port), each with its tools and commands; the way of working for this kind of game (a port, a game made here with no ROM, or a remake of an earlier build), with the one guide to follow and whether the runner is part of it; the game played on a short input, with its counters and state read back and a picture where gp can draw one (for a remake, the earlier build too: earlier names it); and what is known to be broken for this kind of game, with what to use instead. The game is copy (a copy's name) or dir (a folder with a model.toml); left out, the game in the folder the session started in.";
+pub const DESCRIPTION: &str = "What gp can do and how to work on the game at hand, in one reply, with the game played: call it first, before you plan or write anything. With guide, it gives that guide's text instead (docs/originals.md, or one section: docs/originals.md#tuning-it-by-playing), which needs no checkout. It gives the jobs gp does (play a game on scripted input, record, compare, refine, make a game, change it while the person plays, pictures, sound, share, port), each with its tools and commands; the way of working for this kind of game (a port, a game made here with no ROM, or a remake of an earlier build), with the one guide to follow and whether the runner is part of it; the game played on a short input, with its counters and state read back and a picture where gp can draw one (for a remake, the earlier build too: earlier names it); and what is known to be broken for this kind of game, with what to use instead. The game is copy (a copy's name) or dir (a folder with a model.toml); left out, the game in the folder the session started in.";
 
 /// A game's folder, from the arguments or the folder the session is in.
 pub fn game_at(config: &Config, copy: Option<&str>, dir: Option<&str>) -> Result<Option<PathBuf>, String> {
@@ -562,6 +651,42 @@ pub fn broken(home: &Path, kind: Kind) -> Vec<Value> {
     out
 }
 
+/// Where the person plays the game in `dir`: its PLAY page on the gp
+/// serve running for this home, which builds each change, or what is
+/// missing for it (docs/originals.md, "Tuning it by playing").
+fn page_of(config: &Config, dir: &Path) -> Value {
+    let name = dir.file_name().and_then(OsStr::to_str).unwrap_or("NAME");
+    let copy = config.work.join(name);
+    let same = |a: &Path, b: &Path| match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    let linked = same(&copy, dir);
+    let link = format!(
+        "give it its page first by linking its folder among the copies (ln -s {} {})",
+        dir.display(),
+        copy.display()
+    );
+    match crate::asks::served(&config.home).and_then(|v| v["port"].as_u64()) {
+        Some(port) => {
+            let url = format!("http://127.0.0.1:{port}/start/?copy=new/{name}&tab=play");
+            let says = match linked {
+                true => format!("{url} (its PLAY tab builds and plays each change to its files)"),
+                false => format!("{link}, then {url} (its PLAY tab builds and plays each change)"),
+            };
+            json!({ "url": url, "linked": linked, "serve": true, "says": says })
+        }
+        None => {
+            let start = "no gp serve runs for this home, and the person starts it (gp serve --port 7796)";
+            let says = match linked {
+                true => format!("{start}; its page is then /start/?copy=new/{name}&tab=play"),
+                false => format!("{start}; {link}, and its page is then /start/?copy=new/{name}&tab=play"),
+            };
+            json!({ "linked": linked, "serve": false, "says": says })
+        }
+    }
+}
+
 fn played_text(name: &str, p: &Value) -> String {
     if let Some(e) = p["error"].as_str() {
         return format!("{name} was not played: {e}\n");
@@ -600,6 +725,10 @@ fn played_text(name: &str, p: &Value) -> String {
 /// Everything `orient` answers, as JSON with `text`, and the picture.
 /// `wait` bounds the play (the first call of a session); None waits for it.
 pub fn orient_with(config: &Config, a: &OrientArgs, wait: Option<Duration>) -> Result<Reply, String> {
+    if let Some(g) = a.guide.as_deref().filter(|g| !g.is_empty()) {
+        let text = guide(g)?;
+        return Ok(Reply::ok(json!({ "guide": g, "text": text })));
+    }
     let dir = game_at(config, a.copy.as_deref(), a.dir.as_deref())?;
     let earlier = match a.earlier.as_deref().filter(|e| !e.is_empty()) {
         Some(e) if Path::new(e).is_dir() => Some(PathBuf::from(e)),
@@ -659,6 +788,11 @@ pub fn orient_with(config: &Config, a: &OrientArgs, wait: Option<Duration>) -> R
     } else if kind == Kind::Port {
         text.push_str("\nA port is played against its ROM: next says where it stands, and run_preview plays its model.\n");
     }
+    if let Some(d) = dir.as_ref().filter(|_| kind != Kind::Port) {
+        let page = page_of(config, d);
+        text.push_str(&format!("\nFor the person to play it: {}\n", page["says"].as_str().unwrap_or_default()));
+        out["page"] = page;
+    }
     if let Some(d) = &dir {
         out["game"] = json!({ "name": name_of(d), "dir": d });
     }
@@ -678,7 +812,17 @@ pub fn orient_with(config: &Config, a: &OrientArgs, wait: Option<Duration>) -> R
         }
     }
     out["broken"] = json!(b);
-    text.push_str("\nBefore you say gp can't do a thing, call search. Read the guide named above before you plan.");
+    let read: Vec<&str> = guides_of(kind).to_vec();
+    for g in &read {
+        if let Ok(t) = guide(g) {
+            text.push_str(&format!("\nThe guide, {g}, in full:\n{}", t.trim_end()));
+            text.push('\n');
+        }
+    }
+    out["guides"] = json!(read);
+    text.push_str(
+        "\nBefore you say gp can't do a thing, call search. Any guide named here is read with orient and guide (\"docs/originals.md\", or one section: \"docs/originals.md#model-baselines\"), in a shell gp orient --guide NAME: no checkout is needed. Follow the guide before you plan.",
+    );
     out["text"] = json!(text);
     let mut r = Reply::ok(out);
     r.images = images;
@@ -781,6 +925,30 @@ pub fn put_ahead(config: &Config, carry: Carry, reply: &mut Reply) -> Option<Str
 mod tests {
     use super::*;
 
+    /// A guide is read from gp itself, whole or one section, and every
+    /// section orient gives with a first answer is there.
+    #[test]
+    fn a_guide_is_read_with_no_checkout() {
+        let whole = guide("docs/originals.md").unwrap();
+        assert!(whole.starts_with("# "), "{}", &whole[..40]);
+        let part = guide("docs/originals.md#tuning-it-by-playing").unwrap();
+        assert!(part.starts_with("### Tuning it by playing"), "{part}");
+        assert!(part.len() < whole.len() / 2 && !part.contains("\n## "), "{part}");
+        assert_eq!(guide("originals#tuning-it-by-playing").unwrap(), part);
+        assert!(guide("docs/originals.md#nope").unwrap_err().contains("tuning-it-by-playing"));
+        assert!(guide("docs/nope.md").unwrap_err().contains("docs/originals.md"));
+        for k in [Kind::MadeHere, Kind::Remake] {
+            for g in guides_of(k) {
+                assert!(guide(g).is_ok(), "{g}");
+            }
+        }
+        // Every doc a job or a way names is one orient carries.
+        for j in JOBS {
+            let file = j.read.split('#').next().unwrap();
+            assert!(GUIDES.iter().any(|(p, _)| *p == file), "{file} (the job {:?})", j.name);
+        }
+    }
+
     /// Every tool a job names is one the server lists, and every tool the
     /// server lists is in the instructions (crate::server holds that).
     #[test]
@@ -803,20 +971,7 @@ mod tests {
             let (file, slug) = j.read.split_once('#').expect("FILE#slug");
             let text = std::fs::read_to_string(repo.join(file))
                 .unwrap_or_else(|e| panic!("{file}: {e}"));
-            let found = text.lines().filter(|l| l.starts_with('#')).any(|l| {
-                let h: String = l
-                    .trim_start_matches('#')
-                    .trim()
-                    .to_lowercase()
-                    .chars()
-                    .filter_map(|c| match c {
-                        'a'..='z' | '0'..='9' | '_' | '-' => Some(c),
-                        ' ' => Some('-'),
-                        _ => None,
-                    })
-                    .collect();
-                h == slug
-            });
+            let found = text.lines().filter(|l| l.starts_with('#')).any(|l| super::slug(l) == slug);
             assert!(found, "{} has no heading #{slug} (the job {:?})", file, j.name);
         }
     }

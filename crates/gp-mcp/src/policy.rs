@@ -483,6 +483,9 @@ pub const TABLE: &[Row] = &[
     r("roms diff", J, Read),
     r("roms scan", J, Read),
     r("roms sets", J, Read),
+    // Plays the game: its assets and its own code's module are built in
+    // the home's work area when they are missing.
+    r("orient", J, Write),
     // Reads the search index, rebuilding it in the home's work area when
     // stale.
     r("search", J, Read),

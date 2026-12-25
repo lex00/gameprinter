@@ -26,6 +26,11 @@ pub struct OrientArgs {
     /// Leave the play out: the jobs and the way of working only.
     #[arg(long)]
     pub no_play: bool,
+    /// Print a guide instead: a doc orient names, whole or one section
+    /// (`docs/originals.md#tuning-it-by-playing`). gp carries them, so no
+    /// checkout is needed.
+    #[arg(long, value_name = "NAME")]
+    pub guide: Option<String>,
 }
 
 fn config(paths: &Paths) -> gp_mcp::Config {
@@ -61,6 +66,7 @@ pub fn orient_cmd(a: &OrientArgs, paths: &Paths) -> Result<Outcome> {
         dir,
         earlier: a.earlier.clone(),
         play: a.no_play.then_some(false),
+        guide: a.guide.clone(),
     };
     let r = orient::orient_with(&config(paths), &args, None).map_err(anyhow::Error::msg)?;
     let text = r.json["text"].as_str().unwrap_or_default().to_owned();

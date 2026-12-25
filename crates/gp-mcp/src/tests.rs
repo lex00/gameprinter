@@ -169,6 +169,7 @@ fn every_tool_takes_an_object() {
     assert_eq!(
         names,
         [
+            "orient",
             "next",
             "host_your_own",
             "registry_search",
