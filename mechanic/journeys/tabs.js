@@ -207,8 +207,8 @@ function playPane(box, kind, name, nav) {
         box.append(el("p", "muted", "Your game, built to play in this browser from its own files. Leaving PLAY stops it."));
         box.append(...frame(link, `${title}, your new game`));
       } else {
-        box.append(el("p", "", "Your game isn't built to play yet. BUILD IT TO PLAY builds it in this browser; it takes a few minutes the first time."));
-        box.append(button("BUILD IT TO PLAY", "Builds your game to play in this browser. A few minutes the first time."));
+        box.append(el("p", "", "Your game isn't built to play yet. BUILD IT TO PLAY builds it in this browser."));
+        box.append(button("BUILD IT TO PLAY", "Builds your game to play in this browser."));
       }
     }
     if (err) box.append(el("p", "jr-err", err));
@@ -389,8 +389,8 @@ function tunePane(box, name, nav) {
     head.append(el("h2", "", `Play ${f.title ?? name}`));
     const build = jobs.build ?? { state: "never" };
     if (!files.play) {
-      head.append(el("p", "", "Your game isn't built to play yet. BUILD IT TO PLAY builds it in this browser; it takes a few minutes the first time."));
-      head.append(act("BUILD IT TO PLAY", "Builds your game to play in this browser. A few minutes the first time.", "build", "btn primary jr-btn go"));
+      head.append(el("p", "", "Your game isn't built to play yet. BUILD IT TO PLAY builds it in this browser."));
+      head.append(act("BUILD IT TO PLAY", "Builds your game to play in this browser.", "build", "btn primary jr-btn go"));
     }
     const said = el("p", "muted cp-build");
     said.id = "cp-build";

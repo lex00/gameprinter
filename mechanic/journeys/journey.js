@@ -38,7 +38,7 @@ const BUTTONS = {
   "look-play": ["SEE IT IN THE GAME", "Opens the game's screen with your theme picked, on this computer only."],
   shots: ["PICTURES OF IT IN THE GAME", "Plays the game with your theme from your copy of it and keeps pictures of each stage here. A few minutes."],
   compare: ["BESIDE THE ORIGINAL", "Plays the game's route twice from your copy of it, once in your theme and once in the game's own pictures, and keeps the two pictures of each moment side by side here. A few minutes."],
-  build: ["BUILD IT TO PLAY", "Builds your game to play in this browser. A few minutes the first time."],
+  build: ["BUILD IT TO PLAY", "Builds your game to play in this browser."],
   render: ["SHOW THE STAGE", "Draws the stage, each piece coloured by what it is."],
   verify: ["CHECK THE STAGE", "Checks the stage still follows the game's rules and can be finished. Free."],
   undo: ["UNDO THE LAST CHANGE", "Puts the stage back as it was before the last change."],

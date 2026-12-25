@@ -349,3 +349,36 @@ fn a_copy_with_no_pictures_is_told_how_its_own_are_made() {
     assert!(!said(&o).contains("template build"), "{}", said(&o));
     assert!(said(&o).contains("just mosshop"), "{}", said(&o));
 }
+
+/// A theme made in a shell knows its game, and a first build with no code
+/// to compile isn't called slow.
+#[test]
+fn a_theme_made_in_a_shell_knows_its_game() {
+    let f = Fresh::new();
+    f.ok(&["game", "new", "my_hop", "--empty"]);
+    let next = f.ok(&["progress", "--next"]);
+    assert!(said(&next).contains("BUILD IT TO PLAY"), "{}", said(&next));
+    assert!(!said(&next).contains("minutes"), "{}", said(&next));
+    let (game, theme) = (
+        f.home().join("work/mcp/my_hop"),
+        f.home().join("work/themes/dusk"),
+    );
+    f.ok(&[
+        "theme",
+        "look",
+        "new",
+        theme.to_str().unwrap(),
+        "--game",
+        game.to_str().unwrap(),
+        "--name",
+        "local/dusk",
+        "--title",
+        "Dusk",
+    ]);
+    let next = f.ok(&["progress", "--next", "--copy", "theme/dusk"]);
+    assert!(
+        said(&next).contains("Your theme Dusk is for My hop"),
+        "{}",
+        said(&next)
+    );
+}

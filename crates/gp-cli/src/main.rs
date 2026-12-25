@@ -2085,11 +2085,21 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
         Cmd::Labels { cmd } => labels::run(cmd),
         Cmd::Scene { cmd } => scene_find::run(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Sealed { cmd } => sealed::run(cmd, &gp_evidence::Paths::from_env()?),
-        Cmd::Theme { cmd } => theme::run(
-            cmd,
-            &gp_evidence::Paths::from_env()?,
-            &mut theme::RunRecorder,
-        ),
+        Cmd::Theme { cmd } => {
+            let paths = gp_evidence::Paths::from_env()?;
+            let o = theme::run(cmd, &paths, &mut theme::RunRecorder)?;
+            if let theme::ThemeCmd::Look {
+                cmd:
+                    theme_look::LookCmd::New {
+                        dir, game, title, ..
+                    },
+            } = cmd
+            {
+                let games = roms_cmd::games_dir(None);
+                journeys::theme_made(&paths.home, games.as_deref(), dir, game, title)?;
+            }
+            Ok(o)
+        }
         Cmd::Mechanic { cmd } => mechanic::run(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Serve { opts } => serve::run(opts, &gp_evidence::Paths::from_env()?),
         Cmd::Package { cmd } => match cmd {

@@ -14,7 +14,7 @@
 //!
 //! | File | What | Written by |
 //! |---|---|---|
-//! | `journey.json` | `{journey, name, from, from_kind, style?, made_ms, steps_done}`: the game or template it came from, the person's style words, and the steps the person said are done | The page, when it starts a copy or the person presses a step's DONE |
+//! | `journey.json` | `{journey, name, from, from_kind, style?, made_ms, steps_done}`: the game or template it came from, the person's style words, and the steps the person said are done | `gp theme look new` and `gp game new --empty`, and the page, when it starts a copy or the person presses a step's DONE |
 //! | `check.json` | `{at_ms, ok, problems, warnings, first, all_to_draw}`: the last `gp theme look check` of a theme copy | `gp theme look check` (and `play`, which checks first) |
 //! | `play.json` | `{at_ms, links, pid, minutes}` or `{at_ms, shots}`: the theme last seen in the game | `gp theme look play` |
 //! | `verify.json` | `{at_ms, ok, said}`: the last `gp level verify` of a new game's stage | `gp level verify` |
@@ -207,6 +207,49 @@ fn theme_from(home: &Path, gs: &[(String, PathBuf)], dir: &Path, record: &Value)
     gs.iter()
         .find(|(_, d)| title_of(d) == t)
         .and_then(|(g, _)| game(g))
+}
+
+/// The record of a theme `gp theme look new` just made in `dir` for `game`
+/// (a folder, or a name in the games checkout), so its steps know the game
+/// whoever made it. A folder that isn't one of the person's themes, or a
+/// game that is neither a new game of theirs nor one of the checkout, gets
+/// none. The page writes its own over it, with the style.
+pub(crate) fn theme_made(
+    home: &Path,
+    games_dir: Option<&Path>,
+    dir: &Path,
+    game: &Path,
+    title: &str,
+) -> Result<()> {
+    let real = |p: &Path| p.canonicalize().ok();
+    let under = |d: &Path, root: PathBuf| -> Option<String> {
+        let d = real(d)?;
+        (d.parent() == real(&root).as_deref())
+            .then(|| d.file_name().map(|n| n.to_string_lossy().into_owned()))?
+    };
+    let Some(name) = under(dir, themes_root(home)) else {
+        return Ok(());
+    };
+    let (from, kind) = match under(game, copies_root(home)) {
+        Some(n) => (n, "new"),
+        None => {
+            let g = games(games_dir)
+                .into_iter()
+                .find(|(n, d)| Path::new(n) == game || real(d) == real(game));
+            let Some((n, _)) = g else {
+                return Ok(());
+            };
+            (n, "game")
+        }
+    };
+    write(
+        home,
+        Kind::Theme,
+        &name,
+        "journey.json",
+        &json!({"journey": "theme", "name": name, "from": from, "from_kind": kind,
+                "title": title, "made_ms": now_ms(), "steps_done": []}),
+    )
 }
 
 /// Where a new game came from: the journey record, else its template.toml.
@@ -453,6 +496,8 @@ pub(crate) struct NewFacts {
     /// Its pictures and levels are there (lifted or built).
     pub assets: bool,
     pub made_from: MadeFrom,
+    /// It has code of its own (`ext/`), which a build compiles.
+    pub code: bool,
     pub changed_ms: u64,
     /// When the copy was last built to play in a browser (build_publish).
     pub built_ms: Option<u64>,
@@ -667,6 +712,11 @@ fn new_facts(home: &Path, all: &[Copy], c: &Copy) -> NewFacts {
         from: c.from.clone(),
         assets,
         made_from: MadeFrom::of(&c.dir),
+        code: c
+            .dir
+            .join(crate::game_hooks::CRATE)
+            .join("Cargo.toml")
+            .is_file(),
         changed_ms: newest(&c.dir),
         built_ms,
         edits,
@@ -1074,7 +1124,14 @@ pub(crate) fn new_answer(f: &NewFacts) -> (&'static str, String, Vec<Step>) {
         "see_play" => steps.push(
             step(
                 Who::Tools,
-                "Press BUILD IT TO PLAY. The tools build your game to play in this browser. It takes a few minutes the first time.",
+                format!(
+                    "Press BUILD IT TO PLAY. The tools build your game to play in this browser.{}",
+                    if f.code {
+                        " Its own code is compiled first, which takes a few minutes the first time."
+                    } else {
+                        ""
+                    }
+                ),
             )
             .page("BUILD IT TO PLAY")
             .act(start("build")),
