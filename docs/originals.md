@@ -38,7 +38,7 @@ just originals         # build, check and replay all three (in just check)
 | `interp reach` | `ok`, `model`, `levels`, each with `level`, `reachable`, `stands`, `goal_path`, `moves`, `envelope` (`rise`, `airtime`, `walk_distance`, `run_distance`) and, with `--record`, `recorded` (the file, or null) |
 | `interp baselines` | `ok`, `model`, `baselines`, each with `baseline`, `level`, `ok`, `problems` |
 
-`gp template check`, `extract` and `pack` take an original as they take Moss Hop ([templates](templates.md)). `extract` builds the image itself. `check` finds the image in `$GP_ROM_DIR` or takes it as `--rom` (`$GP_HOME/work/images/<id>.nes`, which `gp template build` writes).
+`gp template check`, `extract` and `pack` take an original as they take Moss Hop ([templates](templates.md)). `extract` and `check` build the image themselves from `authored.toml`, so neither needs a ROM folder or a `gp template build` first. `check` takes another image as `--rom`.
 
 ## The three templates
 

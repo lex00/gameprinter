@@ -1,5 +1,6 @@
-//! `gp template check`: a ROM held to a template's pins: the ROM's hash,
-//! the asset map's hash and the digest of what the map lifts.
+//! `gp template check`: an image held to a template's pins: its hash, the
+//! asset map's hash and the digest of what the map lifts. The image is a
+//! ROM's file, or the one the game's own files build.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -76,7 +77,29 @@ pub fn shared_lines(
     out
 }
 
+#[cfg(test)]
 pub fn check(dir: &Path, rom_path: &Path) -> Result<Outcome> {
+    check_image(dir, Image::File(rom_path))
+}
+
+/// The image a template is held to: a ROM's file, or the bytes of the
+/// image the game's own files build (`authored.toml`).
+pub(crate) enum Image<'a> {
+    File(&'a Path),
+    Built(&'a [u8]),
+}
+
+impl Image<'_> {
+    fn bytes(&self) -> Result<std::borrow::Cow<'_, [u8]>> {
+        Ok(match self {
+            Self::File(p) => fs::read(p).with_context(|| p.display().to_string())?.into(),
+            Self::Built(b) => (*b).into(),
+        })
+    }
+}
+
+/// [`check`] on an image from either place.
+pub(crate) fn check_image(dir: &Path, image: Image<'_>) -> Result<Outcome> {
     let manifest: toml::Table = fs::read_to_string(dir.join("template.toml"))
         .context("reading template.toml")?
         .parse()
@@ -112,13 +135,22 @@ pub fn check(dir: &Path, rom_path: &Path) -> Result<Outcome> {
                 text("recipe", "lifted_sha256").unwrap_or_default(),
             )
         });
-        return check_romset(dir, rom_path, &accepts, recipe);
+        let rom = match image {
+            Image::File(p) => crate::roms::Rom::read(p)?,
+            Image::Built(_) => {
+                return Err(anyhow!(
+                    "{} is an arcade template: its romset is a file, given with --rom",
+                    dir.display()
+                ));
+            }
+        };
+        return check_romset(dir, &rom, &accepts, recipe);
     }
     let map_pin = text("recipe", "asset_map_sha256")?;
     let lifted_pin = text("recipe", "lifted_sha256")?;
     let map_path = dir.join(text("recipe", "asset_map")?);
 
-    let rom = fs::read(rom_path).with_context(|| rom_path.display().to_string())?;
+    let rom = image.bytes()?;
     let layout = RomLayout::of(&rom)?;
     let map_text = fs::read_to_string(&map_path).with_context(|| map_path.display().to_string())?;
     let map = AssetMap::parse(&map_text).with_context(|| map_path.display().to_string())?;
@@ -157,11 +189,10 @@ pub fn check(dir: &Path, rom_path: &Path) -> Result<Outcome> {
 /// what it lifts from this set are the ones pinned.
 fn check_romset(
     dir: &Path,
-    rom_path: &Path,
+    rom: &crate::roms::Rom,
     accepts: &[String],
     recipe: Option<(String, String, String)>,
 ) -> Result<Outcome> {
-    let rom = crate::roms::Rom::read(rom_path)?;
     let ok_rom = accepts.contains(&rom.sha256);
     let system = rom.system.clone().unwrap_or_default();
     let mut out = format!(

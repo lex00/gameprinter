@@ -46,11 +46,19 @@ pub(crate) fn check_cmd(
     original: bool,
     paths: &Paths,
 ) -> Result<Outcome> {
-    let rom = match rom {
-        Some(r) => r.to_path_buf(),
-        None => find_rom(dir, paths)?,
+    use crate::template::{Image, check_image};
+    let mut out = match rom {
+        Some(r) => check_image(dir, Image::File(r))?,
+        // A game whose image is built from its own files is held to that
+        // image, as gp template build makes it (GitHub issue 403).
+        None if dir.join(crate::template_build::AUTHORED).is_file() => {
+            let built = gp_assets::authored::Authored::load(dir)
+                .and_then(|a| a.build())
+                .map_err(|e| anyhow!("{e}"))?;
+            check_image(dir, Image::Built(&built.image))?
+        }
+        None => check_image(dir, Image::File(&find_rom(dir, paths)?))?,
     };
-    let mut out = crate::template::check(dir, &rom)?;
     if original {
         check_original(dir, paths, &mut out)?;
     }
