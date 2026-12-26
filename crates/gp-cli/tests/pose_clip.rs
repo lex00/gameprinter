@@ -1026,6 +1026,7 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
 /// run's total the clips' own dry runs summed, and the missing made on
 /// one yes while the made one is left. A draft whose still is approved
 /// after it was made is the same figure's: not stale, and sent again.
+/// So is one whose approved still the theme then draws as another file.
 #[test]
 fn a_set_of_moves_says_what_is_made_and_makes_the_rest() {
     if Command::new("ffmpeg").arg("-version").output().is_err() {
@@ -1150,6 +1151,7 @@ fn a_set_of_moves_says_what_is_made_and_makes_the_rest() {
     };
     let c = gp_mcp::pose::add_candidate(&run, "hero-still", &still, &made).unwrap();
     gp_mcp::pose::approve(&run, "hero-still", Some(&c.sha256)).unwrap();
+    let c_still = c.sha256.clone();
     let v = json(&set("status", &[]));
     assert_eq!(v["clips"][2]["state"], "draft", "{v}");
     let o = m.clip(&["--pose", "cheer", "--redo", "--dry-run"]);
@@ -1173,4 +1175,30 @@ fn a_set_of_moves_says_what_is_made_and_makes_the_rest() {
         (&2.into(), &2.0.into(), &2.into()),
         "{c}"
     );
+
+    // The theme's picture of the still is written again, another file of
+    // the same figure, as a change of format makes it. An approved still
+    // is its approved candidate: a clip made from it since kept the
+    // picture the theme drew it as, so the cheer's draft stands and is
+    // sent again from the run's candidate, not the theme's copy. A still
+    // with no approved candidate is the theme's file, and the wave's clip
+    // is stale.
+    let encore = ["--pose", "cheer", "--name", "hero-encore", "--move", "sway"];
+    let o = m.clip(&[&encore[..], &["--api", &api, "--yes"]].concat());
+    assert!(o.status.success(), "{}", said(&o));
+    let file = m.games.join("cheer/themes/blobs/theme/art/hero.png");
+    let mut img = Rgba::load(&file).unwrap();
+    let solid = img.pixels.iter_mut().find(|p| p[3] == 255).unwrap();
+    solid[0] ^= 1;
+    std::fs::write(&file, img.png()).unwrap();
+    let v = json(&set("status", &[]));
+    assert_eq!(
+        (&v["clips"][0]["state"], &v["clips"][2]["state"]),
+        (&"stale".into(), &c["state"]),
+        "{v}"
+    );
+    let o = m.clip(&["--pose", "cheer", "--redo", "--dry-run"]);
+    assert!(o.status.success(), "{}", said(&o));
+    let sent = gp_mcp::pose::picture(&run, "hero-still", &c_still);
+    assert_eq!(json(&o)["call"]["still_file"], sent.to_str().unwrap());
 }

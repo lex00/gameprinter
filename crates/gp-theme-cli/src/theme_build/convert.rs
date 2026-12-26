@@ -7,14 +7,17 @@
 //! so a picture is made again from a PNG only: one that is already a lossy
 //! WebP would lose twice, and is refused. A picture whose hash a record
 //! keeps (an element's outputs) is left, for the hash is of the file as it
-//! was written.
+//! was written. So is one the run's records keep: a clip made from a still
+//! names the theme's picture of it by that hash, and for a still with no
+//! approved candidate that file is the only lossless copy of what a call
+//! was sent.
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use gp_mcp::layers;
+use gp_mcp::{layers, pose};
 use gp_theme::pix::{self, Rgba};
 use gp_theme_records::build::Stream;
 use gp_theme_records::element::sha_of;
@@ -52,6 +55,21 @@ fn records(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The text of the run's records, which keep a picture by its hash and
+/// are never written again: its poses' records, their candidates and its
+/// ledger.
+fn run_records(run: &Path) -> String {
+    let poses = fs::read_dir(run.join("poses"))
+        .into_iter()
+        .flatten()
+        .flatten();
+    std::iter::once(pose::ledger_file(run))
+        .chain(poses.map(|e| e.path()))
+        .filter(|p| p.is_file())
+        .filter_map(|p| fs::read_to_string(p).ok())
+        .collect()
+}
+
 /// `text` with the file name `from` now `to`, wherever it stands whole.
 fn renamed(text: &str, from: &str, to: &str) -> String {
     let part = |c: char| c.is_ascii_alphanumeric() || "_-./".contains(c);
@@ -72,7 +90,7 @@ fn kb(n: usize) -> String {
 
 pub(super) fn run(a: &BuildArgs, f: &Folders, format: &str) -> Result<Outcome> {
     let at = format!("{}/{}", a.game, a.theme);
-    let theme = layers::theme_of(&gp_mcp::pose::source_run(&f.src));
+    let theme = layers::theme_of(&pose::source_run(&f.src));
     let quality = a.quality.unwrap_or_else(|| theme.picture_quality());
     let art_file = f.dir.join(Stream::Art.file());
     let art = fs::read_to_string(&art_file).with_context(|| art_file.display().to_string())?;
@@ -88,6 +106,7 @@ pub(super) fn run(a: &BuildArgs, f: &Folders, format: &str) -> Result<Outcome> {
     let mut names: Vec<String> = rules.files();
     names.sort();
     names.dedup();
+    let run = run_records(&pose::source_run(&f.src));
     let (mut made, mut left, mut lossy) = (Vec::new(), Vec::new(), Vec::new());
     for file in names.into_iter().filter(|n| pix::names_picture(n)) {
         let Ok(bytes) = fs::read(f.dir.join(&file)) else {
@@ -103,9 +122,16 @@ pub(super) fn run(a: &BuildArgs, f: &Folders, format: &str) -> Result<Outcome> {
         if is == format && to == file {
             continue;
         }
-        if texts.iter().any(|(_, t)| t.contains(&sha_of(&bytes))) {
+        let sha = sha_of(&bytes);
+        if texts.iter().any(|(_, t)| t.contains(&sha)) {
             left.push(format!(
                 "{file}: a record keeps its hash, which is of the file as it was written"
+            ));
+            continue;
+        }
+        if run.contains(&sha) {
+            left.push(format!(
+                "{file}: the run's records keep its hash: a clip was made from it, and holds to the file as it was sent"
             ));
             continue;
         }

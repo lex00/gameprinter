@@ -251,8 +251,14 @@ struct Still {
     /// The theme's picture of it, by the sha256 of its file: the figure as
     /// the theme draws it, the same before and after its pose is approved.
     drawn: String,
+    /// That file.
+    file: PathBuf,
     /// That file's size in bytes.
     bytes: u64,
+    /// The theme's pictures the run's kept recipes say drew the approved
+    /// candidate, each by the sha256 of its file: the same figure as the
+    /// theme had it before, in another format say.
+    drew: Vec<String>,
 }
 
 impl Still {
@@ -261,14 +267,38 @@ impl Still {
     /// before its pose was approved and as the approved candidate after
     /// is one figure: the theme's picture of it tells. A recipe kept
     /// before `drawn` was has it only where the theme's picture was sent.
+    ///
+    /// An approved still is its approved candidate, which the run keeps
+    /// as it was made, and the theme's file is only how the theme draws
+    /// it: written again in another format (`gp theme build --convert`)
+    /// it is another file of the same figure. So a picture of the theme
+    /// that a kept recipe of the run says drew the approved candidate
+    /// (`drew`) is the figure too.
     fn is(&self, was: &pose::SentRef, drawn: Option<&str>) -> bool {
         let drawn = drawn.or((was.from == "outside").then_some(was.sha256.as_str()));
-        was.sha256 == self.sent.sha256 || drawn == Some(self.drawn.as_str())
+        was.sha256 == self.sent.sha256
+            || drawn.is_some_and(|d| d == self.drawn || self.drew.iter().any(|x| x == d))
     }
 
-    /// This still as a kept recipe names it: as it was sent then.
+    /// Whether a kept recipe's call sent a picture of the theme that the
+    /// theme no longer has, while the run has the still's approved
+    /// candidate: its sha256 when so. The call is then made from the
+    /// approved candidate, never from the theme's copy of it, which may
+    /// be lossy.
+    fn remade<'a>(&self, again: Option<&'a Recipe>) -> Option<&'a str> {
+        again
+            .filter(|r| r.still.from == "outside" && r.still.sha256 != self.drawn)
+            .filter(|_| self.approved.is_some())
+            .map(|r| r.still.sha256.as_str())
+    }
+
+    /// This still as a kept recipe names it: as it was sent then, or as
+    /// it is sent now where the picture sent then is gone.
     fn as_sent(&self, again: Option<&Recipe>) -> pose::SentRef {
-        again.map_or_else(|| self.sent.clone(), |r| r.still.clone())
+        match again {
+            Some(r) if self.remade(again).is_none() => r.still.clone(),
+            _ => self.sent.clone(),
+        }
     }
 
     /// Refuses a kept recipe whose still is another figure now. `with` is
@@ -584,11 +614,30 @@ fn still_of(
         name,
         img,
         at,
+        drew: match &approved {
+            Some((_, _, picked)) => drew(run, picked),
+            None => Vec::new(),
+        },
         approved: approved.map(|a| a.0),
         sent,
         drawn,
+        file: path,
         bytes: file_bytes.len() as u64,
     })
+}
+
+/// The theme's pictures that drew the approved candidate `picked`, by the
+/// run's ledger: each clip made from it kept the theme's picture of it
+/// beside it (`still_drawn`).
+fn drew(run: &Path, picked: &str) -> Vec<String> {
+    fs::read_to_string(pose::ledger_file(run))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
+        .filter_map(|e| serde_json::from_value::<Recipe>(e.recipe?).ok())
+        .filter(|r| r.still.from == "look" && r.still.sha256 == picked)
+        .filter_map(|r| r.still_drawn)
+        .collect()
 }
 
 /// All that made a clip's video, as an approved still keeps its recipe
@@ -811,10 +860,11 @@ fn figure_of(p: &Plan) -> Result<Rgba> {
 
 /// [`figure_of`], or for a kept recipe (`again`) the figure as its call
 /// found it: the theme's picture where that was sent, though the pose is
-/// approved since.
+/// approved since, while the theme still has that picture
+/// ([`Still::remade`]).
 fn figure_for(p: &Plan, again: Option<&Recipe>) -> Result<Rgba> {
     let approved = match again {
-        Some(r) if r.still.from == "outside" => None,
+        Some(r) if r.still.from == "outside" && p.still.remade(again).is_none() => None,
         _ => p.still.approved.as_ref(),
     };
     Ok(match approved {
@@ -1054,6 +1104,9 @@ struct Send {
     ground: OnGround,
     recipe: Recipe,
     went: String,
+    /// The theme's picture a kept recipe's call sent and the theme no
+    /// longer has, by its sha256 ([`Still::remade`]).
+    remade: Option<String>,
     /// The move's video as it is sent, for a call a move drives.
     driven: Option<Driven>,
 }
@@ -1154,7 +1207,9 @@ fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid>) -> Resul
         backdrop_picture: None,
         remade_from: None,
     };
+    let remade = p.still.remade(again).map(str::to_owned);
     if let Some(r) = again
+        && remade.is_none()
         && r.first_frame_sha256 != recipe.first_frame_sha256
     {
         bail!(
@@ -1162,6 +1217,7 @@ fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid>) -> Resul
         );
     }
     Ok(Send {
+        remade,
         body: call.body(&uri, looped),
         call,
         png,
@@ -1179,11 +1235,46 @@ fn data_uri(png: &[u8]) -> String {
     )
 }
 
-/// The still a call sends, in the dry run's words, up to its sha256.
-fn still_words(p: &Plan, r: &Recipe) -> String {
-    match r.still.from.as_str() {
-        "look" => format!("{} (its approved picture", p.still.name),
-        _ => format!("{} (the theme's picture of it", p.still.name),
+/// The still a call sends, in the dry run's words, up to its sha256:
+/// which picture it is, and its file.
+fn still_words(p: &Plan, s: &Send) -> String {
+    let name = &p.still.name;
+    match (&p.still.approved, s.recipe.still.from.as_str()) {
+        (Some(_), "look") => format!(
+            "{name} ({}its approved picture {}",
+            match &s.remade {
+                Some(was) => format!(
+                    "the clip's call sent the theme's picture of it, sha256 {}, which the theme no longer has: now ",
+                    pose::sha12(was)
+                ),
+                None => String::new(),
+            },
+            still_file(p, &s.recipe)
+        ),
+        (_, "look") => format!("{name} (its approved picture"),
+        _ => format!(
+            "{name} (the theme's picture of it {}",
+            p.still.file.display()
+        ),
+    }
+}
+
+/// The file of the still a call sends: the run's approved candidate, else
+/// the theme's picture.
+fn still_file(p: &Plan, r: &Recipe) -> String {
+    match (&p.still.approved, r.still.from.as_str()) {
+        (Some(f), "look") => f.display().to_string(),
+        _ => p.still.file.display().to_string(),
+    }
+}
+
+/// How a dry run says a kept recipe is sent again.
+fn again_words(s: &Send) -> &'static str {
+    match s.remade {
+        Some(_) => {
+            ", the clip's kept recipe sent again, unchanged but for its still, made again from the approved picture"
+        }
+        None => ", the clip's kept recipe sent again unchanged",
     }
 }
 
@@ -1195,7 +1286,7 @@ fn call_words(p: &Plan, s: &Send, again: bool) -> (String, Value) {
     }
     let (c, r) = (&s.call, &s.recipe);
     let (w, h) = c.size();
-    let still = still_words(p, r);
+    let still = still_words(p, s);
     let ends = r.looped && c.model.last;
     let seed = match c.seed {
         Some(n) => n.to_string(),
@@ -1206,11 +1297,7 @@ fn call_words(p: &Plan, s: &Send, again: bool) -> (String, Value) {
         "{}: a video of {}, one Runway image-to-video call{}\n  model: {}\n  length: {} seconds\n  size: {w} by {h}\n  loop: {}\n  seed: {seed}\n  starts from: {still}, sha256 {}), on flat {}{}\n  ground: {}\n",
         p.cell,
         p.raw.name,
-        if again {
-            ", the clip's kept recipe sent again unchanged"
-        } else {
-            ""
-        },
+        if again { again_words(s) } else { "" },
         c.model.id,
         c.seconds,
         if r.looped { "yes" } else { "no" },
@@ -1234,6 +1321,7 @@ fn call_words(p: &Plan, s: &Send, again: bool) -> (String, Value) {
         "cell": p.cell, "clip": p.name, "model": c.model.id, "seconds": c.seconds,
         "size": [w, h], "ratio": c.ratio, "credits": c.credits, "cost": dollars(c.credits),
         "prompt": c.prompt, "still": p.still.name, "still_approved": p.still.approved.is_some(),
+        "still_file": still_file(p, r),
         "last_frame": ends, "seed": c.seed, "loop": r.looped, "ground": s.ground.name,
         "ground_free": s.ground.free, "grounds": s.ground.fits, "ground_said": s.ground.said,
         "layers": s.went, "again": again, "recipe": r,

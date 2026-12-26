@@ -458,7 +458,7 @@ gp theme build rooftop chalk --convert webp --quality 75 --write
 |---|---|
 | Names | Each file's new name is put in art.txt and in the records of the theme's source folder that say it, so `--check` passes after |
 | From a PNG only | A picture that is already a lossy WebP is never made again from itself: it would lose twice. With nothing else to convert, or to PNG, the command is refused and says so |
-| Hashes | A picture whose sha256 a record keeps (an element's outputs) is left and listed: the hash is of the file as it was written |
+| Hashes | A picture whose sha256 a record keeps (an element's outputs) is left and listed: the hash is of the file as it was written. So is one whose sha256 the run's records keep (`NAME-src/pose-run`: a clip made from a still names the theme's picture of it), which for a still with no approved candidate is the only lossless copy of what a call was sent |
 
 The code is `crates/gp-theme-cli/src/theme_build/convert.rs` and `gp_mcp::layers::Theme`; the test is `theme_build::tests::a_theme_converted_to_webp_checks_and_paints_and_is_not_converted_twice`.
 

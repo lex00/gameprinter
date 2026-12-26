@@ -19,8 +19,9 @@ use gp_mcp::{layers, pose};
 use serde_json::{Value, json};
 
 use super::{
-    ClipArgs, DrivenBy, Paid, Pictured, Plan, Recipe, Remade, Send, Words, character_of, data_uri,
-    figure_for, first_frame, ground_of, prompt_of, run_layers, sha_of, still_words,
+    ClipArgs, DrivenBy, Paid, Pictured, Plan, Recipe, Remade, Send, Words, again_words,
+    character_of, data_uri, figure_for, first_frame, ground_of, prompt_of, run_layers, sha_of,
+    still_file, still_words,
 };
 use crate::moves::driver::{self, Driver, Ready};
 use crate::theme_generate::dollars;
@@ -428,7 +429,9 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
             })
             .or_else(|| again.and_then(|r| r.remade_from.clone())),
     };
+    let remade = p.still.remade(again).map(str::to_owned);
     if let Some(r) = again
+        && remade.is_none()
         && r.first_frame_sha256 != recipe.first_frame_sha256
     {
         bail!(
@@ -454,6 +457,7 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
         ground,
         recipe,
         went: w.went,
+        remade,
         driven: Some(Driven {
             ready,
             _dir: dir,
@@ -473,7 +477,7 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
 pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String, Value) {
     let (c, r) = (&s.call, &s.recipe);
     let (w, h) = c.size();
-    let still = still_words(p, r);
+    let still = still_words(p, s);
     let crop = &d.cropped;
     let whole = "the clip's frames are kept whole, with nothing cut away";
     let behind = match (&r.backdrop_picture, &r.backdrop) {
@@ -499,7 +503,7 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
                 ", the clip's kept recipe sent again on {} in place of {}, unchanged but for the model",
                 c.model.id, m.model
             ),
-            (_, true) => ", the clip's kept recipe sent again unchanged".to_owned(),
+            (_, true) => again_words(s).to_owned(),
             _ => String::new(),
         },
         c.model.id,
@@ -571,6 +575,7 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
         "cell": p.cell, "clip": p.name, "model": c.model.id, "seconds": c.seconds,
         "size": [w, h], "ratio": c.ratio, "credits": c.credits, "cost": dollars(c.credits),
         "prompt": c.prompt, "still": p.still.name, "still_approved": p.still.approved.is_some(),
+        "still_file": still_file(p, r),
         "seed": c.seed, "loop": r.looped, "ground": s.ground.name,
         "ground_free": s.ground.free, "grounds": s.ground.fits, "ground_said": s.ground.said,
         "layers": s.went, "again": again, "recipe": r,
