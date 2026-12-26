@@ -75,6 +75,11 @@ impl Frames {
             .args(["-v", "error", "-i"])
             .arg(video)
             .args(["-map", "0:v:0", "-fps_mode", "passthrough"])
+            // A video keeps colour at half size: it is brought to full size
+            // between its pixels, not each one doubled, before the key
+            // (GitHub issue 379).
+            .args(["-sws_flags", "lanczos+accurate_rnd+full_chroma_int"])
+            .args(["-pix_fmt", "rgb24"])
             .arg(dir.path().join("%06d.png"))
             .stdin(Stdio::null())
             .output()
