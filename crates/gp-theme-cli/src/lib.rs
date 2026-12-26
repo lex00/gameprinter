@@ -6,6 +6,7 @@
 //! through gp_cli_kit::host.
 
 pub mod cli;
+pub mod clip_key;
 pub mod ladder;
 pub mod theme;
 pub mod theme_actor;

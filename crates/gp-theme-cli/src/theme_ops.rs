@@ -153,7 +153,7 @@ fn mixed(p: [u8; 4], q: [u8; 4], bg: [u8; 3]) -> bool {
 }
 
 /// The opaque pixels' 8-connected parts.
-fn parts(img: &Rgba) -> Vec<Vec<(u32, u32)>> {
+pub(crate) fn parts(img: &Rgba) -> Vec<Vec<(u32, u32)>> {
     let (w, h) = (img.width, img.height);
     let mut seen = vec![false; (w * h) as usize];
     let mut out = Vec::new();

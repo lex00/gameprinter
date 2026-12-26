@@ -634,7 +634,7 @@ fn is_pocket(img: &Rgba, patch: &[(u32, u32)], bg: [u8; 3]) -> bool {
 /// The ground's colour in a made picture: the mean of the edge pixels
 /// within [`GROUND_NEAR`] of the edge's commonest colour, taken among the
 /// edge pixels near `sent` when enough of the edge is.
-fn ground_color(img: &Rgba, sent: Option<[u8; 3]>) -> Option<[u8; 3]> {
+pub(crate) fn ground_color(img: &Rgba, sent: Option<[u8; 3]>) -> Option<[u8; 3]> {
     let edge: Vec<[u8; 4]> = edge_of(img)
         .into_iter()
         .map(|(x, y)| img.get(x, y))
