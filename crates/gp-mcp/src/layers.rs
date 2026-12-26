@@ -167,8 +167,8 @@ pub fn ground_fits(colours: &[([u8; 3], usize)]) -> Vec<GroundFit> {
         if let Some(h) = hue_of(*c) {
             let b = &mut bins[h as usize];
             b.0 += n;
-            for k in 0..3 {
-                b.1[k] += u64::from(c[k]) * *n as u64;
+            for (to, v) in b.1.iter_mut().zip(c) {
+                *to += u64::from(*v) * *n as u64;
             }
         }
     }
@@ -187,8 +187,8 @@ pub fn ground_fits(colours: &[([u8; 3], usize)]) -> Vec<GroundFit> {
                 for h in at {
                     let b = &bins[h as usize];
                     n += b.0;
-                    for k in 0..3 {
-                        sum[k] += b.1[k];
+                    for (to, v) in sum.iter_mut().zip(b.1) {
+                        *to += v;
                     }
                 }
                 if d < HUE_CLEAR {
