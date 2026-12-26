@@ -81,7 +81,19 @@ pub enum SetCmd {
         /// a file of the theme's source, by its path from there.
         #[arg(long, value_name = "PATH")]
         backdrop_picture: Option<String>,
+        /// How many pictures a second of its video a clip keeps (default:
+        /// every frame).
+        #[arg(long, value_name = "N", conflicts_with = "count")]
+        rate: Option<String>,
+        /// How many pictures a clip keeps, in place of a rate.
+        #[arg(long, value_name = "N")]
+        count: Option<String>,
     },
+    /// Cut the set's made clips again from the videos the run keeps, at
+    /// the set's rate or --rate: no call, 0 credits. An approved clip is
+    /// cut again as --redo cuts it and stays approved; each new cut waits
+    /// on the pending page.
+    Recut(RecutArgs),
     /// Make the set's missing and stale clips, each one paid call (gp
     /// theme pose clip --move), after one yes to the whole cost. It stops
     /// at the first that fails and says what was made and what was not; a
@@ -143,6 +155,29 @@ pub struct AddArgs {
     /// The model its final is made on (default: the set's).
     #[arg(long)]
     pub model: Option<String>,
+    /// How many pictures a second of its video it keeps (default: the
+    /// set's, else every frame).
+    #[arg(long, value_name = "N", conflicts_with = "count")]
+    pub rate: Option<f64>,
+    /// How many pictures it keeps, in place of a rate.
+    #[arg(long, value_name = "N")]
+    pub count: Option<usize>,
+}
+
+#[derive(Args)]
+pub struct RecutArgs {
+    #[command(flatten)]
+    pub of: Of,
+    /// Only these clips of the set.
+    #[arg(long, value_name = "CLIP,...", value_delimiter = ',')]
+    pub only: Vec<String>,
+    /// Pictures a second for this run, in place of the set's and each
+    /// clip's own.
+    #[arg(long, value_name = "N")]
+    pub rate: Option<f64>,
+    /// Say what would be cut and write nothing.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Args)]
@@ -193,6 +228,12 @@ struct Set {
     /// source by its path from there. It goes before the set's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     backdrop_picture: Option<String>,
+    /// How many pictures a second of its video a clip keeps, or how many
+    /// pictures. With neither it keeps every frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    count: Option<usize>,
     #[serde(default, rename = "clip", skip_serializing_if = "Vec::is_empty")]
     clips: Vec<Clip>,
 }
@@ -224,6 +265,10 @@ struct Clip {
     words: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    count: Option<usize>,
 }
 
 /// A set, where it is and whose.
@@ -376,6 +421,14 @@ impl<'a> Ctx<'a> {
                 *again
             }
         };
+        // How many pictures: the clip's own, else the set's.
+        let many = |r: Option<f64>, n: Option<usize>| {
+            r.map(|r| ("rate", r.to_string()))
+                .or(n.map(|n| ("count", n.to_string())))
+        };
+        if let Some((k, n)) = many(c.rate, c.count).or(many(self.set.rate, self.set.count)) {
+            v.extend([format!("--{k}"), n]);
+        }
         if c.looped && !matches!(how, How::Final { .. }) {
             v.push("--loop".to_owned());
         }
@@ -441,6 +494,10 @@ struct Step {
     what: String,
     model: String,
     credits: u32,
+    /// About how many pictures it is cut to and their bytes on disk, for
+    /// a call not yet made.
+    pictures: Option<usize>,
+    bytes: Option<u64>,
     /// `gp theme pose clip`'s arguments.
     argv: Vec<String>,
 }
@@ -459,6 +516,11 @@ struct Row {
     /// Its move is not `mine` or `licensed`.
     trial: bool,
     approved: bool,
+    /// Its pictures in the theme: how many, their bytes on disk, and how
+    /// many a second of the game.
+    pictures: Option<usize>,
+    bytes: Option<u64>,
+    rate: Option<f64>,
     /// Why it is stale.
     why: Vec<String>,
     /// Why it can't be worked out.
@@ -549,6 +611,7 @@ impl Ctx<'_> {
                 .and_then(|from| paid_for(&p, &a, &from, &model, r.approved)),
             _ => None,
         };
+        let mut size = (None, None);
         let (what, credits) = match &kept {
             Some(k) => {
                 argv = self.argv(c, k);
@@ -563,7 +626,11 @@ impl Ctx<'_> {
                     How::Final { .. } => Some(kept_recipe(&p)?),
                     _ => None,
                 };
-                let credits = sending(&a, &p, self.paths, again.as_ref())?.call.credits;
+                let s = sending(&a, &p, self.paths, again.as_ref())?;
+                if let Some(d) = &s.driven {
+                    size = (Some(d.pictures), Some(d.bytes));
+                }
+                let credits = s.call.credits;
                 let what = match (&how, r.approved) {
                     (How::Final { .. }, _) => format!("its draft made final on {model}"),
                     (_, true) => format!("made again on {model} (it is approved)"),
@@ -577,6 +644,8 @@ impl Ctx<'_> {
             what,
             model,
             credits,
+            pictures: size.0,
+            bytes: size.1,
             argv,
         }))
     }
@@ -593,6 +662,9 @@ impl Ctx<'_> {
             rights: "?".to_owned(),
             trial: false,
             approved: false,
+            pictures: None,
+            bytes: None,
+            rate: None,
             why: Vec::new(),
             problems: Vec::new(),
             draft: None,
@@ -654,8 +726,22 @@ impl Ctx<'_> {
                 )
             })
         };
+        let sizes: Vec<u64> = fs::read_dir(p.f.dir.join("art/clips").join(&c.name))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| Some(e.metadata().ok()?.len()))
+            .collect();
+        if !sizes.is_empty() {
+            (r.pictures, r.bytes) = (Some(sizes.len()), Some(sizes.iter().sum()));
+        }
         match &made {
             Some(k) => {
+                // "N pictures, T game frames", as the cut keeps it.
+                r.rate = k.settings.get("clip").and_then(|s| {
+                    let n: Vec<f64> = s.split(' ').filter_map(|w| w.parse().ok()).collect();
+                    (n.len() == 2 && n[1] > 0.0).then(|| (n[0] * 600.0 / n[1]).round() / 10.0)
+                });
                 r.model = Some(k.model.clone());
                 r.state = if k.model == self.draft() && self.last(c) != self.draft() {
                     State::Draft
@@ -767,6 +853,22 @@ fn trials(rows: &[&Row]) -> Option<String> {
     })
 }
 
+/// A clip's pictures in a cell: those in the theme, else about what a
+/// draft of it would be cut to.
+fn pictures(r: &Row) -> String {
+    let mb = |b: Option<u64>| b.map_or(String::new(), |b| format!(", {:.1} MB", b as f64 / 1e6));
+    match (r.pictures, r.draft.as_ref().and_then(|d| d.pictures)) {
+        (Some(n), _) => format!(
+            "{n}{}{}",
+            r.rate
+                .map_or(String::new(), |x| format!(" at {x} a second")),
+            mb(r.bytes)
+        ),
+        (None, Some(n)) => format!("about {n}{}", mb(r.draft.as_ref().and_then(|d| d.bytes))),
+        (None, None) => "-".to_owned(),
+    }
+}
+
 fn price(credits: u32) -> String {
     format!("{credits} credits ({})", dollars(credits))
 }
@@ -811,7 +913,7 @@ fn status(of: &Of, paths: &Paths) -> Result<Outcome> {
     let cost = |s: &Option<Step>| s.as_ref().map_or("-".to_owned(), |s| price(s.credits));
     let mut lines = vec![
         [
-            "clip", "state", "made on", "move", "style", "rights", "a draft", "a final",
+            "clip", "state", "made on", "move", "style", "rights", "pictures", "a draft", "a final",
         ]
         .map(str::to_owned)
         .to_vec(),
@@ -824,6 +926,7 @@ fn status(of: &Of, paths: &Paths) -> Result<Outcome> {
             r.driver.clone(),
             if r.style.is_empty() { "?" } else { &r.style }.to_owned(),
             r.rights.clone(),
+            pictures(r),
             cost(&r.draft),
             cost(&r.last),
         ]);
@@ -895,6 +998,8 @@ fn add(a: &AddArgs, paths: &Paths) -> Result<Outcome> {
         backdrop: trimmed(&a.backdrop),
         words: trimmed(&a.words),
         model: a.model.clone(),
+        rate: a.rate,
+        count: a.count,
     };
     // Held to the theme as the clip's own command holds it: its name, its
     // pose or sequence, its model and its size.
@@ -962,7 +1067,7 @@ fn drop(of: &Of, clip: &str, paths: &Paths) -> Result<Outcome> {
     ))
 }
 
-fn defaults(of: &Of, said: [(&str, &Option<String>); 5], paths: &Paths) -> Result<Outcome> {
+fn defaults(of: &Of, said: [(&str, &Option<String>); 7], paths: &Paths) -> Result<Outcome> {
     let mut x = Ctx::open(of, paths, true)?;
     for (k, v) in said {
         let Some(v) = v.as_deref().map(str::trim) else {
@@ -974,6 +1079,23 @@ fn defaults(of: &Of, said: [(&str, &Option<String>); 5], paths: &Paths) -> Resul
             "draft_model" => x.set.draft_model = v,
             "ratio" => x.set.ratio = v,
             "backdrop_picture" => x.set.backdrop_picture = v,
+            // A rate takes the count's place, and a count the rate's.
+            "rate" => {
+                let n = v.map(|v| v.parse::<f64>().ok().filter(|r| *r > 0.0));
+                (x.set.rate, x.set.count) = match n {
+                    Some(None) => bail!("--rate: a number above 0, or empty to take it off"),
+                    Some(r) => (r, None),
+                    None => (None, x.set.count),
+                };
+            }
+            "count" => {
+                let n = v.map(|v| v.parse::<usize>().ok().filter(|n| *n > 0));
+                (x.set.count, x.set.rate) = match n {
+                    Some(None) => bail!("--count: a whole number above 0, or empty to take it off"),
+                    Some(n) => (n, None),
+                    None => (None, x.set.rate),
+                };
+            }
             _ => x.set.backdrop = v,
         }
     }
@@ -989,9 +1111,10 @@ fn defaults(of: &Of, said: [(&str, &Option<String>); 5], paths: &Paths) -> Resul
     let or = |v: &Option<String>, d: &str| v.clone().unwrap_or_else(|| d.to_owned());
     Ok(Outcome::ok(
         json!({"file": x.file, "model": s.model, "draft_model": s.draft_model,
-            "ratio": s.ratio, "backdrop": s.backdrop, "backdrop_picture": s.backdrop_picture}),
+            "ratio": s.ratio, "backdrop": s.backdrop, "backdrop_picture": s.backdrop_picture,
+            "rate": s.rate, "count": s.count}),
         format!(
-            "{}'s set ({}): final on {}, drafts on {}, size {}, backdrop {}\n",
+            "{}'s set ({}): final on {}, drafts on {}, size {}, backdrop {}, {}\n",
             of.actor,
             x.file.display(),
             or(&s.model, FINAL),
@@ -1000,6 +1123,11 @@ fn defaults(of: &Of, said: [(&str, &Option<String>); 5], paths: &Paths) -> Resul
             match &s.backdrop_picture {
                 Some(f) => format!("the picture {f}"),
                 None => or(&s.backdrop, "the theme's, else his flat ground"),
+            },
+            match (s.rate, s.count) {
+                (Some(r), _) => format!("{r} pictures a second"),
+                (_, Some(n)) => format!("{n} pictures a clip"),
+                _ => "every frame of a clip's video a picture".to_owned(),
             },
         ),
     ))
@@ -1139,6 +1267,110 @@ fn make(a: &MakeArgs, paths: &Paths, person: Person) -> Result<Outcome> {
     })
 }
 
+/// The video the run keeps of the call `task`, by the ledger's
+/// `downloaded` line.
+fn video_of(p: &Plan, task: &str) -> Option<PathBuf> {
+    let line = ledger_lines(p)
+        .into_iter()
+        .rev()
+        .find(|e| e.event == "downloaded" && e.task.as_deref() == Some(task))?;
+    Some(p.run.join(line.result?)).filter(|f| f.is_file())
+}
+
+fn recut(a: &RecutArgs, paths: &Paths) -> Result<Outcome> {
+    let mut x = Ctx::open(&a.of, paths, false)?;
+    if let Some(n) = a
+        .only
+        .iter()
+        .find(|n| !x.set.clips.iter().any(|c| &c.name == *n))
+    {
+        bail!("{}'s set has no clip {n} (--only)", a.of.actor);
+    }
+    // --rate is this run's, for every clip: the set's file is left.
+    if a.rate.is_some() {
+        (x.set.rate, x.set.count) = (a.rate, None);
+        for c in &mut x.set.clips {
+            (c.rate, c.count) = (None, None);
+        }
+    }
+    let mut text = format!(
+        "{}'s moves in {}/{} cut again from their videos: no call, 0 credits\n",
+        a.of.actor, a.of.game, a.of.theme
+    );
+    let (mut lines, mut cut, mut left) = (Vec::new(), Vec::new(), Vec::new());
+    for c in &x.set.clips {
+        if !a.only.is_empty() && !a.only.contains(&c.name) {
+            continue;
+        }
+        let r = x.row(c, false);
+        // The video of the clip as it stands: its picked candidate's.
+        let found = args(&x.argv(
+            c,
+            &How::Move {
+                model: x.last(c).to_owned(),
+                again: false,
+            },
+        ))
+        .and_then(|a| plan(&a, paths))
+        .ok()
+        .and_then(|p| {
+            let all = pose::candidates(&p.run, &p.cell);
+            let picked = pose::read(&p.run, &p.cell)
+                .map(|x| x.picked)
+                .unwrap_or_default();
+            let k = all.iter().rfind(|k| k.sha256 == picked).or(all.last())?;
+            video_of(&p, &k.task)
+        });
+        let Some(file) = found else {
+            lines.push(vec![
+                c.name.clone(),
+                "not cut: the run keeps no video of it".to_owned(),
+            ]);
+            left.push(c.name.clone());
+            continue;
+        };
+        let mut k = args(&x.argv(
+            c,
+            &How::Video {
+                file,
+                again: r.approved,
+            },
+        ))?;
+        k.dry_run = a.dry_run;
+        let v = run_as(&k, paths, Person::here())
+            .with_context(|| format!("cutting {} again", c.name))?
+            .json;
+        lines.push(vec![
+            c.name.clone(),
+            format!(
+                "{} pictures, {:.1} MB as PNG{}",
+                v["pictures"],
+                v["bytes"].as_f64().unwrap_or(0.0) / 1e6,
+                if r.approved {
+                    "; it stays approved"
+                } else {
+                    ""
+                }
+            ),
+        ]);
+        cut.push(
+            json!({"clip": c.name, "pictures": v["pictures"], "bytes": v["bytes"],
+            "approved": r.approved}),
+        );
+    }
+    text.push_str(&table(&lines));
+    text.push_str(if a.dry_run {
+        "dry run: nothing was written\n"
+    } else {
+        "each new cut waits on the pending page as one clip. Nothing is approved or unapproved: the owner says.\n"
+    });
+    Ok(Outcome::ok(
+        json!({"actor": a.of.actor, "cut": cut, "not_cut": left, "credits": 0,
+            "dry_run": a.dry_run}),
+        text,
+    ))
+}
+
 /// `gp theme actor check`'s line for each character of the theme with a
 /// set: how many of its clips are made and how many stale.
 pub(crate) fn summaries(
@@ -1193,6 +1425,8 @@ pub fn run(cmd: &SetCmd, paths: &Paths) -> Result<Outcome> {
             ratio,
             backdrop,
             backdrop_picture,
+            rate,
+            count,
         } => defaults(
             of,
             [
@@ -1201,9 +1435,12 @@ pub fn run(cmd: &SetCmd, paths: &Paths) -> Result<Outcome> {
                 ("ratio", ratio),
                 ("backdrop", backdrop),
                 ("backdrop_picture", backdrop_picture),
+                ("rate", rate),
+                ("count", count),
             ],
             paths,
         ),
+        SetCmd::Recut(a) => recut(a, paths),
         SetCmd::Make(a) => make(a, paths, Person::here()),
     }
 }

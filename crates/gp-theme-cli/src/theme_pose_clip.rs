@@ -154,7 +154,8 @@ pub struct ClipArgs {
     /// one, kept with the clip).
     #[arg(long, value_name = "N")]
     pub seed: Option<u64>,
-    /// How many pictures (default 12).
+    /// How many pictures (default 12; for a clip a move drives, every
+    /// frame of its video).
     #[arg(long, value_name = "N", conflicts_with = "rate")]
     pub count: Option<usize>,
     /// How many pictures a second of the video, in place of --count.
@@ -250,6 +251,8 @@ struct Still {
     /// The theme's picture of it, by the sha256 of its file: the figure as
     /// the theme draws it, the same before and after its pose is approved.
     drawn: String,
+    /// That file's size in bytes.
+    bytes: u64,
 }
 
 impl Still {
@@ -558,7 +561,8 @@ fn still_of(
         let f = Some(pose::picture(run, &c, &r.picked)).filter(|p| p.is_file())?;
         Some((f, c, r.picked))
     });
-    let drawn = sha_of(&fs::read(&path)?);
+    let file_bytes = fs::read(&path)?;
+    let drawn = sha_of(&file_bytes);
     let sent = match &approved {
         Some((_, cell, picked)) => pose::SentRef {
             tag: "still".to_owned(),
@@ -583,6 +587,7 @@ fn still_of(
         approved: approved.map(|a| a.0),
         sent,
         drawn,
+        bytes: file_bytes.len() as u64,
     })
 }
 
@@ -729,23 +734,29 @@ fn ledger_lines(p: &Plan) -> Vec<Entry> {
         .collect()
 }
 
-/// The recipe the ledger keeps of a call of this clip's: `task`'s, or
-/// with none the last one sent. None for a call made before a clip kept
-/// its recipe.
+/// The recipe the ledger keeps of a call: `task`'s, whichever clip of
+/// the run it was made for, or with none the last one sent for this
+/// clip. None for a call made before a clip kept its recipe.
 fn ledger_recipe(p: &Plan, task: Option<&str>) -> Option<Paid> {
     let call = format!("clip:{}", p.cell);
-    ledger_lines(p)
+    let mut sent: Vec<Entry> = ledger_lines(p)
         .into_iter()
         .rev()
-        .filter(|e| e.event == "submitted" && e.call == call)
-        .filter(|e| task.is_none_or(|t| e.task.as_deref() == Some(t)))
-        .find_map(|e| {
-            Some(Paid {
-                recipe: serde_json::from_value(e.recipe?).ok()?,
-                task: e.task?,
-                credits: e.credits_est,
-            })
+        .filter(|e| e.event == "submitted")
+        .filter(|e| match task {
+            Some(t) => e.task.as_deref() == Some(t),
+            None => e.call == call,
         })
+        .collect();
+    // This clip's own call first.
+    sent.sort_by_key(|e| e.call != call);
+    sent.into_iter().find_map(|e| {
+        Some(Paid {
+            recipe: serde_json::from_value(e.recipe?).ok()?,
+            task: e.task?,
+            credits: e.credits_est,
+        })
+    })
 }
 
 /// The task whose video `file` is, by the ledger's `downloaded` lines.
@@ -1377,15 +1388,21 @@ struct Made {
 
 /// Picks and cuts the clip. `made` is a video whose first frame is the
 /// still, and its key colour. `whole` keeps each frame as it is, with
-/// nothing cleared: a clip on a backdrop of its own.
-fn cut(a: &ClipArgs, p: &Plan, v: &Frames, made: bool, whole: bool) -> Result<Made> {
+/// nothing cleared: a clip on a backdrop of its own. `driven` is a video
+/// a move drove: every frame of it is a picture unless `--rate` or
+/// `--count` says fewer, and a loop is the whole of it, not cut short
+/// where it is most like its start.
+fn cut(a: &ClipArgs, p: &Plan, v: &Frames, made: bool, whole: bool, driven: bool) -> Result<Made> {
     let many = match (a.count, a.rate) {
         (_, Some(r)) if r > 0.0 => Many::Rate(r),
         (_, Some(r)) => bail!("--rate {r}: above 0"),
         (Some(0), _) => bail!("--count 0: one picture at least"),
-        (c, None) => Many::Count(c.unwrap_or(12)),
+        (Some(c), None) => Many::Count(c),
+        (None, None) if driven => Many::Rate(v.fps),
+        (None, None) => Many::Count(12),
     };
-    let picked = clip::pick(v, a.start, a.end, many, a.looped)?;
+    let end = (a.end).or(driven.then(|| v.files.len() as f64 / v.fps));
+    let picked = clip::pick(v, a.start, end, many, a.looped)?;
     let mut said = vec![picked.said.clone()];
     let first = v.load(if made { 0 } else { picked.frames[0] })?;
     let key = match &a.key {
@@ -1998,13 +2015,32 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
     let recipe = paid.as_ref().map(|k| &k.recipe);
     let driven = recipe.is_some_and(|r| r.driven_by.is_some());
     let whole = recipe.is_some_and(Recipe::whole);
-    let m = cut(a, &p, &v, (fresh || a.task.is_some()) && !driven, whole).map_err(after)?;
+    let m = cut(
+        a,
+        &p,
+        &v,
+        (fresh || a.task.is_some()) && !driven,
+        whole,
+        driven,
+    )
+    .map_err(after)?;
     let (record, art) = records(a, &mut p, &m).map_err(after)?;
     let film = clip::film(&m.pictures, &m.times, [255, 0, 255])?;
     let _ = writeln!(text, "{}:", p.name);
     for s in m.said.iter().chain(p.notes.iter().map(|n| n as _)) {
         let _ = writeln!(text, "  {s}");
     }
+    // What the clip costs to load: its pictures as the PNGs they are kept as.
+    let bytes: usize = m.pictures.iter().map(|i| i.png().len()).sum();
+    let seconds = m.times.last().map_or(0.0, |t| t.1 as f64 / 60.0);
+    let _ = writeln!(
+        text,
+        "  {} pictures, {:.1} a second, {:.1} MB as PNG",
+        m.pictures.len(),
+        m.pictures.len() as f64 / seconds.max(1.0 / 60.0),
+        bytes as f64 / 1e6
+    );
+    out["bytes"] = json!(bytes);
     out["pictures"] = json!(m.pictures.len());
     out["frames"] = json!(m.frames);
     out["placing"] = json!(m.placing);

@@ -647,7 +647,7 @@ fn the_dry_run_names_the_model_the_length_and_the_cost_and_makes_no_call() {
 type Asked = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
 
 /// A service on this machine that answers a clip's call: it takes the
-/// task, says it succeeded and hands out `video`.
+/// task (t9, then t10 and on), says it succeeded and hands out `video`.
 fn service(video: Vec<u8>) -> (String, Asked) {
     use std::io::{Read, Write};
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -655,6 +655,7 @@ fn service(video: Vec<u8>) -> (String, Asked) {
     let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let (keep, at) = (asked.clone(), api.clone());
     std::thread::spawn(move || {
+        let mut task = 8;
         for mut c in l.incoming().flatten() {
             let mut got = Vec::new();
             let mut buf = [0u8; 65536];
@@ -694,8 +695,9 @@ fn service(video: Vec<u8>) -> (String, Asked) {
             };
             let line = head.lines().next().unwrap_or_default().to_owned();
             let answer = if line.starts_with("POST /v1/video_to_video") {
-                br#"{"id":"t9","estimatedCost":{"credits":52}}"#.to_vec()
-            } else if line.starts_with("GET /v1/tasks/t9") {
+                task += 1;
+                format!(r#"{{"id":"t{task}","estimatedCost":{{"credits":52}}}}"#).into_bytes()
+            } else if line.starts_with("GET /v1/tasks/t") {
                 format!(r#"{{"status":"SUCCEEDED","output":["{at}/out"]}}"#).into_bytes()
             } else {
                 video.clone()
@@ -914,6 +916,26 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
         "{v}"
     );
     assert_eq!(v["placing"]["crop"], serde_json::json!([0, 0, 720, 1280]));
+    // Its video cut again for nothing, under another name and with no
+    // backdrop said: whole frames as its recipe has it, and every frame
+    // of the video a picture.
+    let kept = run.join("clips/clip-hero-studio-t10.mp4");
+    let again = ["--name", "hero-again", "--video", kept.to_str().unwrap()];
+    let v = json(&m.clip(&[&["--pose", "wave"][..], &again[..]].concat()));
+    assert_eq!(
+        (&v["pictures"], &v["placing"]["crop"]),
+        (&6.into(), &serde_json::json!([0, 0, 720, 1280])),
+        "{v}"
+    );
+    assert_eq!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| a.0.starts_with("POST"))
+            .count(),
+        2
+    );
 
     // The theme's own backdrop is the setting of a clip that names none.
     // A picture goes as the second reference, and the prompt speaks of
@@ -1100,7 +1122,9 @@ fn a_set_of_moves_says_what_is_made_and_makes_the_rest() {
         "{}",
         said(&o)
     );
-    // One yes makes the two and leaves the made one.
+    // One yes makes the two and leaves the made one, at the set's rate:
+    // three pictures a second of a video one second long.
+    json(&set("defaults", &["--rate", "3"]));
     let v = json(&set("make", &["--yes", "--api", &api]));
     assert_eq!(
         (&v["made"], posts()),
@@ -1109,6 +1133,7 @@ fn a_set_of_moves_says_what_is_made_and_makes_the_rest() {
     );
     let v = json(&set("status", &[]));
     assert_eq!(v["clips"][2]["state"], "draft", "{v}");
+    assert_eq!(v["clips"][2]["pictures"], 3, "{v}");
 
     // The owner approves the cheer's still: the run's candidate is the
     // same figure the theme draws, so the draft stands and its recipe is
@@ -1130,4 +1155,15 @@ fn a_set_of_moves_says_what_is_made_and_makes_the_rest() {
     let o = m.clip(&["--pose", "cheer", "--redo", "--dry-run"]);
     assert!(o.status.success(), "{}", said(&o));
     assert_eq!(json(&o)["call"]["again"], true);
+
+    // An approved clip is cut again from its kept video at another rate,
+    // for nothing, and stays approved.
+    gp_mcp::pose::approve(&run, "clip-hero-cheer", None).unwrap();
+    let v = json(&set("recut", &["--only", "hero-cheer", "--rate", "2"]));
+    assert_eq!(
+        (&v["cut"][0]["pictures"], &v["credits"], posts()),
+        (&2.into(), &0.into(), 4),
+        "{v}"
+    );
+    assert!(gp_mcp::pose::approved(&run, "clip-hero-cheer"));
 }

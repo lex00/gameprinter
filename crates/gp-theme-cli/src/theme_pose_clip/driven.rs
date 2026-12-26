@@ -37,6 +37,32 @@ pub(super) struct Driven {
     cropped: String,
     /// Where the backdrop comes from, in the dry run's words.
     behind: String,
+    /// About how many pictures the clip is cut to, and their size on disk
+    /// in bytes: an estimate, each picture taken as large as the still's
+    /// file.
+    pub pictures: usize,
+    pub bytes: u64,
+    /// How the pictures are picked, in the dry run's words.
+    cut: String,
+}
+
+/// The frames a second of the video these models give back.
+const GIVEN_RATE: f64 = 24.0;
+
+/// About how many pictures a video of `seconds` is cut to, and how they
+/// are picked, in words.
+fn pictures_of(a: &ClipArgs, seconds: u32) -> (usize, String) {
+    let s = f64::from(seconds);
+    match (a.count, a.rate) {
+        (_, Some(r)) => ((s * r).round() as usize, format!("{r} a second (--rate)")),
+        (Some(c), None) => (c, "--count".to_owned()),
+        (None, None) => (
+            (s * GIVEN_RATE).round() as usize,
+            format!(
+                "every frame of the video, {GIVEN_RATE} a second from these models (--rate N for fewer)"
+            ),
+        ),
+    }
 }
 
 /// What is behind the character of a call a move drives, when it is not
@@ -409,6 +435,7 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
             "the reference the call would send is not the one the clip's call sent (gp fits the still another way now), so its recipe can't be sent unchanged: make a new clip with --move"
         );
     }
+    let (pictures, cut) = pictures_of(a, call.seconds);
     let video = format!(
         "data:video/mp4;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(fs::read(&ready.file)?)
@@ -434,6 +461,9 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
             crop,
             cropped,
             behind: behind.said,
+            pictures,
+            bytes: pictures as u64 * p.still.bytes,
+            cut,
         }),
     })
 }
@@ -496,6 +526,14 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
         .iter()
         .find(|(x, _)| *x == c.ratio)
         .map_or(0.0, |(_, t)| f64::from(*t) / 10.0);
+    let _ = writeln!(
+        text,
+        "  cut: about {} pictures, {}; about {:.1} MB of pictures, each taken as large as the still's file ({} KB)",
+        d.pictures,
+        d.cut,
+        d.bytes as f64 / 1e6,
+        p.still.bytes / 1000
+    );
     let _ = write!(
         text,
         "  backdrop: {behind}\n  layers: {}\n  cost: {} credits ({}): {each} a second of the video, and again of the longer of it and the driver\n  prompt: {}\n",
@@ -541,7 +579,7 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
         "driver": {"seconds": d.ready.seconds, "size": d.ready.size, "bytes": d.ready.bytes},
         "backdrop": r.backdrop, "backdrop_picture": r.backdrop_picture,
         "backdrop_from": r.whole().then_some(&d.behind), "whole": r.whole(), "notice": notice,
-        "final_credits": last,
+        "final_credits": last, "pictures_est": d.pictures, "bytes_est": d.bytes,
     });
     (text, v)
 }
