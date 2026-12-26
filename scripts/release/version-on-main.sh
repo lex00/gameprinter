@@ -104,6 +104,14 @@ for try in 1 2; do
   done <<<"$changed"
   # A subject of 72 characters or fewer that ends with an issue number,
   # as the commit-msg hook asks; the detail is the body.
+  # The pre-commit hook scans with a built gp, and looks for one in the tree
+  # it commits in: this throwaway tree has none, so it is given this
+  # checkout's, or the published one.
+  if [ -z "${GP:-}" ]; then
+    for g in "$repo/target/debug/gp" "${GP_HOME:-$HOME/.gameprinter}/bin/gp"; do
+      if [ -x "$g" ]; then export GP="$g"; break; fi
+    done
+  fi
   git -C "$tree" commit -q -a -m "main carries $version, the version just released (#192)" \
     -m "chant release stamp $version: $(echo "$changed" | paste -sd, - | sed 's/,/, /g'). Claude Code's plugin marketplace reads the plugin from main (scripts/release/version-on-main.sh)."
   stamped="$(git -C "$tree" rev-parse HEAD)"
