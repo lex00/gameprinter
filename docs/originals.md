@@ -257,7 +257,19 @@ The theme road takes a game from `--empty` with no paid call as far as a dry run
 - The kit calls a body by its role and a number (`entity.enemy_206`, "foe"), not by the name its model gives it, and describes its colours as a console's three to a tile, which a large-art theme isn't held to.
 - The stage's own tiles are no slot of the kit, for this game as for Moss Hop: a theme changes them by its palette and tile rules.
 - `gp theme look sheet` is for a game drawn from an arcade board's art, and says so.
-- A pose can be a clip, its pictures cut as one from a video: `gp theme pose clip` ([theme-kit.md](theme-kit.md), "A pose's clip from a video"). It needs an actor record and a still of the actor.
+- A pose can be a clip, its pictures cut as one from a video: `gp theme pose clip` ([theme-kit.md](theme-kit.md), "A pose's clip from a video"). It needs an actor record and a still of the actor, which `gp theme actor new` makes.
+
+#### A new character from words
+
+A character of a game made here has no original sprite, so nothing is there to enhance. `gp theme actor new GAME THEME --actor NAME --describe "WORDS"` starts him from his description, with one paid call (MCP: `actor_make` with `new`). `GAME` is a game of the games checkout or a copy by its name.
+
+1. Dry run first: `--dry-run` prints what it would make, the prompt and the cost, and writes nothing. It makes what is not there: the theme and its source folder (`THEME-src`), the game's data layer (`gp theme data`'s), the version 2 actor, the theme's prompt layers (gp's own words for `global` and `lighting` where the theme keeps none; `--global "WORDS"` says the theme's own) and his own (`--describe`, `--look-features`).
+2. The pose is the first of his body in the data layer (`--body`, `--pose`). Its box is the size of the game's own picture of that pose, or `--size W,H` in game pixels: he stands on the bottom edge of the game's picture, centred on it.
+3. The prompt is composed from the layers as a clip's is: the theme's shared words, the lighting, his description, then that he stands whole in the picture on one flat ground. The ground is `--ground`, else the one he keeps, else the theme's, else magenta, and it is kept for him. No reference is sent. `--model` and `--ratio` are `gp theme generate --picture`'s (default `gen4_image`, the box's shape).
+4. The call asks first, as every paid call does. The picture's ground is cut, the figure is fitted into the box times the theme's scale, and `gp theme build GAME THEME --check` passes on what it wrote. When the figure came back with colours near its ground's hue, it says so and names the grounds that are safe.
+5. The picture waits on the pending page as a candidate of the cell `NAME-POSE`, with its recipe: the prompt as sent, the layers by hash, the model, the seed where the model takes one, the ratio and the ground. An approval keeps it (`[approved_recipe]`). `--redo` alone sends the kept recipe again unchanged; an approved pose is made again only with `--redo`.
+
+Then his clips: `gp theme pose clip GAME THEME --actor NAME --pose POSE --words "..."`.
 
 ## A remake of an earlier build
 

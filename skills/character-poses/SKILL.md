@@ -118,6 +118,8 @@ The run has one store: its records, candidates' lines, ledger and prompt layers 
 
 ## A pose that moves
 
+A character of a game made here has no original to make a pose from. Start him from words (`gp theme actor new`; docs/originals.md, "A new character from words"): `actor_make {"game": "agame", "theme": "alook", "actor": "afox", "describe": "He is ...", "new": {}}`. The dry run says what it makes, the prompt and the cost; `dry_run` false asks the owner and puts his first still on the pending page.
+
 A pose can be a clip, its pictures cut as one from a video (`gp theme pose clip`; docs/theme-kit.md, "A pose's clip from a video"). Do it after the pose's still is approved: the clip takes its size and its foot from the still, and a paid video starts from it.
 
 1. From a video or a folder of PNG frames that is here, nothing is paid. Dry run first (the default):
