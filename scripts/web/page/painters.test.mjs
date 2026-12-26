@@ -9,7 +9,10 @@
 // no pixel's red, green or blue more than `most` apart, nor the pixels
 // either paints more than `mean` apart on average. painters.json's `held`
 // lists every game of the checkout with its two numbers, and each is held. A sprite scaled about
-// its foot has its foot on the same row of game pixels at every scale. The
+// its foot has its foot on the same row of game pixels at every scale. Each
+// case is over the ground the kept file names: the turns and the radial
+// view's pieces over white, where a turned box's dark edge shows most (issue
+// 405), the rest over grey. The
 // last two cases are a frame of six bodies a camera's view placed (issue 311),
 // and the pieces of a radial view, one of them turned, each cut between the
 // bodies before and behind it (issue 342).
@@ -54,13 +57,13 @@ function measure(kept) {
       }),
     );
   const out = [];
-  const ground = kept.ground;
   for (const { scale, colours, sprite, cases } of kept.sets) {
     const n = 16 * scale;
     const side = kept.side * scale;
     const own = new OffscreenCanvas(n, n);
     own.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(pixels(sprite, colours).flat()), n, n), 0, 0);
     for (const c of cases) {
+      const ground = c.ground;
       const ctx = new OffscreenCanvas(side, side).getContext("2d");
       ctx.fillStyle = `rgb(${ground.slice(0, 3)})`;
       ctx.fillRect(0, 0, side, side);

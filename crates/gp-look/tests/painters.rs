@@ -22,6 +22,20 @@ use gp_theme::pix::Rgba;
 const SIDE: i64 = 40;
 const BOX: [i64; 4] = [12, 12, 16, 16];
 const GREY: [u8; 4] = [90, 90, 90, 255];
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+/// What a case is painted over. A turned sprite and a radial view's pieces
+/// are over white: a box's turned edge is where the two painters were an
+/// eighth of a pixel's cover apart, and the sprite's dark edge shows that
+/// most there (21 and 23 of 255, where grey showed 14 and 7; GitHub issue
+/// 405). The rest are over grey, where the sprite's light foot shows.
+fn ground(name: &str) -> [u8; 4] {
+    if name.starts_with("turn") || name == "radial" {
+        WHITE
+    } else {
+        GREY
+    }
+}
 
 /// A made-up sprite of `n` pixels a side: a disc with a dark edge, two
 /// colours a side, a light bar and a corner of single-pixel checks. No
@@ -177,18 +191,14 @@ fn radial(present: &Present, scale: i64) -> Vec<ArtDraw> {
             .count()
     };
     assert!(cut(true) > 1 && cut(false) > 1, "{list:?}");
-    // The pieces alone, over the flat ground the other turns are measured on.
+    // The pieces alone, over the flat ground the turns are measured on.
     list.into_iter().filter(|d| d.clip.is_some()).collect()
 }
 
-fn painted(dir: &Path, art: &Art, scale: i64, list: &[ArtDraw]) -> Rgba {
+fn painted(dir: &Path, art: &Art, scale: i64, list: &[ArtDraw], ground: [u8; 4]) -> Rgba {
     let side = (SIDE * scale) as u32;
     let mut img = Rgba::new(side, side);
-    for y in 0..side {
-        for x in 0..side {
-            img.set(x, y, GREY);
-        }
-    }
+    img.pixels.fill(ground);
     draws(
         &mut img,
         [0, 0],
@@ -254,7 +264,7 @@ fn held() -> String {
 #[test]
 fn the_measured_sprite_paints_as_kept_for_the_page() {
     let mut text = format!(
-        "{{\"note\": \"Written by crates/gp-look/tests/painters.rs\",\n\"side\": {SIDE}, \"foot\": {}, \"ground\": {GREY:?},\n\"held\": [{}],\n\"sets\": [",
+        "{{\"note\": \"Written by crates/gp-look/tests/painters.rs\",\n\"side\": {SIDE}, \"foot\": {},\n\"held\": [{}],\n\"sets\": [",
         BOX[1] + BOX[3] - 1,
         held()
     );
@@ -292,7 +302,8 @@ fn the_measured_sprite_paints_as_kept_for_the_page() {
         all.push(("camera".into(), camera(&art, &present)));
         all.push(("radial".into(), radial(&present, scale)));
         for (k, (name, list)) in all.into_iter().enumerate() {
-            let img = painted(d.path(), &art, scale, &list);
+            let over = ground(&name);
+            let img = painted(d.path(), &art, scale, &list, over);
             if name.starts_with("foot") {
                 assert_eq!(foot(&img, scale), BOX[1] + BOX[3] - 1, "{name} at {scale}");
             }
@@ -315,7 +326,7 @@ fn the_measured_sprite_paints_as_kept_for_the_page() {
             let r = rows(&img, &mut colours);
             let _ = write!(
                 sets,
-                "{}{{\"name\": \"{name}\", \"draws\": {boxes:?}, \"rows\": [\n{r}]}}",
+                "{}{{\"name\": \"{name}\", \"ground\": {over:?}, \"draws\": {boxes:?}, \"rows\": [\n{r}]}}",
                 if k == 0 { "" } else { ",\n" }
             );
         }

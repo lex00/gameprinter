@@ -366,14 +366,179 @@ function paintUpright(ctx, img, d, u) {
     }
 }
 
-// The canvas a leaning layer is painted level on, clear over `w` by `h`: one
-// for the page, as large as the largest asked for.
-let sheet = null;
-function sheetOf(w, h) {
-  if (!sheet || sheet.canvas.width < w || sheet.canvas.height < h) {
-    const side = (n, had) => Math.max(Math.ceil(n), had ?? 0);
-    sheet = new OffscreenCanvas(side(w, sheet?.canvas.width), side(h, sheet?.canvas.height)).getContext("2d");
+// A turned box's bounds on the canvas and the lengths its edges are smoothed
+// over. `m` puts the box, `W` by `H` from its top left, on the canvas. A
+// pixel at an edge takes the part of it the box covers, counted across the
+// box and down it by themselves, each from the pixel's middle: all of it half
+// a pixel inside the edge, none half a pixel outside, as the tools' painter
+// has it (gp_look::paint, `Turned::back`). `steps` are a canvas pixel's
+// length across the box and down it, at most.
+function turnedBox([a, b, c, d, e, f], W, H) {
+  const det = a * d - b * c;
+  const xs = [e, a * W + e, c * H + e, a * W + c * H + e];
+  const ys = [f, b * W + f, d * H + f, b * W + d * H + f];
+  return {
+    steps: [Math.hypot(d, c) / Math.abs(det), Math.hypot(b, a) / Math.abs(det)],
+    bounds: [Math.floor(Math.min(...xs)), Math.floor(Math.min(...ys)), Math.ceil(Math.max(...xs)), Math.ceil(Math.max(...ys))],
+  };
+}
+
+// A picture with its edge held past it: `pad` more pixels a side, each the
+// edge pixel nearest it. Made once for a picture and a pad.
+const held = new WeakMap();
+function heldPast(img, pad) {
+  if (!held.has(img)) held.set(img, new Map());
+  const made = held.get(img);
+  if (!made.has(pad)) {
+    const [w, h] = [img.width, img.height];
+    const c = new OffscreenCanvas(w + 2 * pad, h + 2 * pad);
+    const g = c.getContext("2d");
+    g.imageSmoothingEnabled = false;
+    const ends = (n) => [
+      [0, 1, 0, pad],
+      [0, n, pad, n],
+      [n - 1, 1, pad + n, pad],
+    ];
+    for (const [sy, sh, dy, dh] of ends(h)) for (const [sx, sw, dx, dw] of ends(w)) g.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+    made.set(pad, c);
   }
+  return made.get(pad);
+}
+
+// A picture under a transform that turns it (or flips it by a scale under
+// 0), `from.img` drawn over the box `W` by `H` that `m` puts on the canvas.
+// Its edges are not left to the canvas. One painted by the processor counts
+// a pixel's cover on four lines across it, so a box's edge that lies nearly
+// level has only quarters of a pixel there, up to an eighth of one off: 32 of
+// 255 where a dark edge is over white (GitHub issue 405). One painted by the
+// graphics card has the area. So the picture is painted on a sheet with its
+// edge held past the box, each edge is faded over the one pixel the tools'
+// painter fades it over (`turnedBox`), by a gradient, which a canvas works
+// out for each pixel's middle, and the sheet is laid on the canvas pixel for
+// pixel. `from.img` is the picture with `from.pad` of its pixels more a side,
+// its own `from.w` by `from.h`. `flip` is `[fx, fy]` and `cut` the draw's cuts
+// in the box's units, `k` to a game pixel.
+function paintTurned(ctx, from, m, W, H, flip, cut, k) {
+  const { steps, bounds } = turnedBox(m, W, H);
+  if (!steps.every(Number.isFinite)) return;
+  const [x0, y0] = [Math.max(0, bounds[0]), Math.max(0, bounds[1])];
+  const [w, h] = [Math.min(ctx.canvas.width, bounds[2]) - x0, Math.min(ctx.canvas.height, bounds[3]) - y0];
+  if (w < 1 || h < 1) return;
+  const on = sheetOf(1, w, h);
+  const [kx, ky] = [W / from.w, H / from.h];
+  // How far past the box the sheet is painted, in the box's units.
+  const [rx, ry] = [from.pad * kx, from.pad * ky];
+  // And how far its edges are cleared: past the canvas's own edge of it.
+  const [fx, fy] = [rx + 2 * steps[0], ry + 2 * steps[1]];
+  on.setTransform(m[0], m[1], m[2], m[3], m[4] - x0, m[5] - y0);
+  on.globalCompositeOperation = "source-over";
+  on.imageSmoothingEnabled = ctx.imageSmoothingEnabled;
+  on.save();
+  on.translate(flip[0] ? W : 0, flip[1] ? H : 0);
+  on.scale(flip[0] ? -1 : 1, flip[1] ? -1 : 1);
+  // Put that much back, so its samples are over.
+  on.translate(-OVER * kx, -OVER * ky);
+  on.transform(1, LEAN, LEAN, 1, 0, 0);
+  on.drawImage(from.img, 0, 0, from.w + 2 * from.pad, from.h + 2 * from.pad, -rx, -ry, W + 2 * rx, H + 2 * ry);
+  on.restore();
+  // Each edge fades what is on the sheet out, from half a step inside it to
+  // half a step outside, and takes all that is further out. A band goes on
+  // past its fade, where it takes nothing: the canvas fills a pixel at the
+  // band's own edge only in part.
+  on.globalCompositeOperation = "destination-out";
+  const [ex, ey] = [m[4] - x0, m[5] - y0];
+  for (const down of [false, true]) {
+    const [len, step, far] = down ? [H, steps[1], fy] : [W, steps[0], fx];
+    // The sheet with the edge at 0 and a step 1 long, the box toward more.
+    const edge = (end) => {
+      const [i, j, s] = [down ? 2 : 0, down ? 3 : 1, end ? -step : step];
+      const to = [m[0], m[1], m[2], m[3], ex + (end ? m[i] * len : 0), ey + (end ? m[j] * len : 0)];
+      [to[i], to[j]] = [m[i] * s, m[j] * s];
+      on.setTransform(...to);
+    };
+    const band = (lo, hi) => (down ? on.fillRect(-fx, lo, W + 2 * fx, hi - lo) : on.fillRect(lo, -fy, hi - lo, H + 2 * fy));
+    edge(false);
+    if (len < step) {
+      // A box thinner than a pixel is nowhere whole: one fade, up to its
+      // middle and down again.
+      const g = down ? on.createLinearGradient(0, -0.5, 0, len / step + 0.5) : on.createLinearGradient(-0.5, 0, len / step + 0.5, 0);
+      [1, 0.5 - len / (2 * step), 1].forEach((a, n) => g.addColorStop(n / 2, `rgba(0,0,0,${a})`));
+      on.fillStyle = g;
+      band(-far / step, (len + far) / step);
+      continue;
+    }
+    on.fillStyle = fades(on)[+down];
+    band(-far / step, 2);
+    edge(true);
+    band(-far / step, 2);
+  }
+  // The cuts are on the screen, before any flip.
+  if (cut?.length) {
+    ctx.setTransform(...m);
+    ctx.beginPath();
+    ctx.rect(-fx, -fy, W + 2 * fx, H + 2 * fy);
+    for (const [cx0, cy0, cw, ch] of cut) ctx.rect(cx0 * k, cy0 * k, cw * k, ch * k);
+    ctx.clip("evenodd");
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(on.canvas, 0, 0, w, h, x0, y0, w, h);
+}
+
+// What takes an edge out, across and down: all of what is half a pixel
+// outside 0, none of what is half a pixel inside. Made once.
+let faded = null;
+function fades(ctx) {
+  faded ??= [ctx.createLinearGradient(-0.5, 0, 0.5, 0), ctx.createLinearGradient(0, -0.5, 0, 0.5)].map((g) => {
+    g.addColorStop(0, "rgba(0,0,0,1)");
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    return g;
+  });
+  return faded;
+}
+
+// How many pixels past its edge a picture is held for `paintTurned`, where
+// `step` of the box's units are a canvas pixel and `k` one of the picture's:
+// to where the fade ends and a canvas pixel on, and half a pixel for the
+// smoothing. A power of two, so a picture has few copies, and 64 at most: a
+// picture drawn under a fortieth of its size has an edge pixel a little
+// clearer than the tools' painter has it.
+function padOf(step, k) {
+  let pad = 1;
+  while (pad < 64 && pad < (1.5 * step) / k + 0.5) pad *= 2;
+  return pad;
+}
+
+// The canvas `m` gives a draw's box `[x, y, w, h]` under its transform `t`,
+// `u` canvas pixels to a sixteenth of a game pixel: what `turn` sets.
+function turned(t, x, y, w, h, u) {
+  const [a, b, c, d] = [t[0] / ONE, t[1] / ONE, t[2] / ONE, t[3] / ONE];
+  const [W, H] = [w * u, h * u];
+  return [a, b, c, d, (x + w / 2 + t[4]) * u - (a * W + c * H) / 2, (y + h / 2 + t[5]) * u - (b * W + d * H) / 2];
+}
+
+// Whether the transform `t` leaves the box on whole canvas pixels with its
+// sides along them, a quarter turn or a flip: no edge of it covers a pixel
+// in part.
+function square(t, [x, y, w, h], u) {
+  if ((t[1] || t[2]) && (t[0] || t[3])) return false;
+  const [W, H] = [w * u, h * u];
+  const m = turned(t, x, y, w, h, u);
+  // Two corners across the box from each other.
+  return [m[4], m[5], m[0] * W + m[2] * H + m[4], m[1] * W + m[3] * H + m[5]].every((v) => Math.abs(v - Math.round(v)) < 1e-9);
+}
+
+// The canvases a turned picture is painted on before it is laid, clear over
+// `w` by `h`, each as large as the largest asked for: `n` 0 a leaning layer
+// painted level, 1 what `paintTurned` lays.
+const sheets = [null, null];
+function sheetOf(n, w, h) {
+  const had = sheets[n];
+  if (!had || had.canvas.width < w || had.canvas.height < h) {
+    const side = (v, old) => Math.max(Math.ceil(v), old ?? 0);
+    sheets[n] = new OffscreenCanvas(side(w, had?.canvas.width), side(h, had?.canvas.height)).getContext("2d");
+  }
+  const sheet = sheets[n];
   sheet.setTransform(1, 0, 0, 1, 0, 0);
   sheet.clearRect(0, 0, w, h);
   return sheet;
@@ -401,24 +566,41 @@ export function paintPicture(ctx, img, d, k, sized = (i) => i) {
       // by strip, each strip's smoothed edges would let what is behind through.
       const [W, H] = [w * u, h * u];
       const [across, down] = [Math.ceil(W), Math.ceil(H)];
-      const on = sheetOf(across + 1, down + 1);
-      on.setTransform(1, 0, 0, 1, -x * u, -y * u);
+      const m = turned(tf, x, y, w, h, u);
+      const { steps } = turnedBox(m, W, H);
+      const pad = Math.max(padOf(steps[0], 1), padOf(steps[1], 1));
+      const [wide, high] = [across + 2 * pad, down + 2 * pad];
+      const on = sheetOf(0, wide, high);
+      on.globalCompositeOperation = "source-over";
+      on.setTransform(1, 0, 0, 1, pad - x * u, pad - y * u);
+      on.imageSmoothingEnabled = ctx.imageSmoothingEnabled;
       paintSlants(on, img, slants, x, w, k);
-      // Its last row and column once more past them: a canvas smooths in what
-      // lies beside the part it is given, and the sheet is kept from one layer
-      // to the next, so an older layer showed at this one's edge (GitHub issue
-      // 401). The tools' painter holds the edge too (`smooth`).
+      // Its edge rows and columns once more past them: a canvas smooths in
+      // what lies beside the part it is given, and the sheet is kept from one
+      // layer to the next, so an older layer showed at this one's edge
+      // (GitHub issue 401). The tools' painter holds the edge too (`smooth`).
       on.setTransform(1, 0, 0, 1, 0, 0);
-      on.drawImage(on.canvas, 0, down - 1, across, 1, 0, down, across, 1);
-      on.drawImage(on.canvas, across - 1, 0, 1, down + 1, across, 0, 1, down + 1);
-      turn(ctx, tf, x, y, w, h, u);
-      ctx.drawImage(on.canvas, 0, 0, W, H, -OVER, -OVER, W, H);
+      on.imageSmoothingEnabled = false;
+      on.drawImage(on.canvas, 0, pad, wide, 1, 0, 0, wide, pad);
+      on.drawImage(on.canvas, 0, pad + down - 1, wide, 1, 0, pad + down, wide, pad);
+      on.drawImage(on.canvas, pad, 0, 1, high, 0, 0, pad, high);
+      on.drawImage(on.canvas, pad + across - 1, 0, 1, high, pad + across, 0, pad, high);
+      paintTurned(ctx, { img: on.canvas, pad, w: W, h: H }, m, W, H, [false, false], null, k);
     } else paintSlants(ctx, img, slants, x, w, k);
     ctx.restore();
     return;
   }
   if (tf && upright(tf) && !still(tf, [x, y, w, h], u)) {
     paintUpright(ctx, sized(img), d, u);
+    ctx.restore();
+    return;
+  }
+  if (tf && !still(tf, [x, y, w, h], u) && !square(tf, [x, y, w, h], u)) {
+    const own = sized(img);
+    const m = turned(tf, x, y, w, h, u);
+    const { steps } = turnedBox(m, w * u, h * u);
+    const pad = Math.max(padOf(steps[0], (w * u) / own.width), padOf(steps[1], (h * u) / own.height));
+    paintTurned(ctx, { img: heldPast(own, pad), pad, w: own.width, h: own.height }, m, w * u, h * u, [fx, fy], cut, k);
     ctx.restore();
     return;
   }
@@ -434,7 +616,7 @@ export function paintPicture(ctx, img, d, k, sized = (i) => i) {
   ctx.translate(fx ? w * u : 0, fy ? h * u : 0);
   ctx.scale(fx ? -1 : 1, fy ? -1 : 1);
   const own = sized(img);
-  // A turned one is put that much back, so its samples are over.
+  // A quarter turn is put that much back, so its samples are over.
   if (tf && !still(tf, [x, y, w, h], u)) {
     ctx.translate((-OVER * w * u) / own.width, (-OVER * h * u) / own.height);
     ctx.transform(1, LEAN, LEAN, 1, 0, 0);
