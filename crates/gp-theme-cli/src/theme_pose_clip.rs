@@ -263,7 +263,7 @@ fn sha_of(bytes: &[u8]) -> String {
 }
 
 fn plan(a: &ClipArgs, paths: &Paths) -> Result<Plan> {
-    let games = gp_cli_kit::games::games_dir(a.games.as_deref()).ok_or_else(|| {
+    let games = gp_cli_kit::games::games_of(a.games.as_deref(), &a.game).ok_or_else(|| {
         anyhow!(
             "no games checkout found: give it with --games ({})",
             gp_cli_kit::games::games_looked(a.games.as_deref())
@@ -1673,11 +1673,14 @@ fn review(
         )
         .map_err(anyhow::Error::msg)?;
     }
+    let frame = pose::frame_path(&p.run, &p.cell);
+    for at in [pose::original_path(&p.run, &p.cell), frame.clone()] {
+        if let Some(dir) = at.parent() {
+            fs::create_dir_all(dir)?;
+        }
+    }
     fs::write(pose::original_path(&p.run, &p.cell), beside(p, m).png())?;
-    fs::write(
-        pose::frame_path(&p.run, &p.cell),
-        json!({"size": m.placing.size}).to_string(),
-    )?;
+    fs::write(frame, json!({"size": m.placing.size}).to_string())?;
     let mut tmp = tempfile::NamedTempFile::new()?;
     std::io::Write::write_all(&mut tmp, film)?;
     let total = m.times.last().map_or(0, |t| t.1);
