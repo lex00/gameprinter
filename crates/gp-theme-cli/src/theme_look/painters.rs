@@ -8,9 +8,12 @@
 //! and takes frames of them. Each frame is worked out once, by the painter
 //! the page runs as wasm (`gp_present::art::Painter`), and its draws are
 //! handed to both. A picture the contract holds (one scaled, turned or
-//! drawn by lines: docs/formats/contract.md, "The painters") is painted
+//! drawn by lines, and one drawn with no transform that is made at its box
+//! times the scale: docs/formats/contract.md, "The painters") is painted
 //! alone by each and held to the contract's two numbers; the whole frame is
-//! measured too, and what else is apart in it is said and not held.
+//! measured too, and what else is apart in it is said and not held. A
+//! picture drawn with no transform at another size than its own is the
+//! theme's fault and `gp theme build --check` holds it (GitHub issue 404).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -95,6 +98,8 @@ struct Shown {
     anim: Animator,
     viewer: Viewer,
     painter: Painter,
+    /// The size of each of the theme's files, by its number.
+    sizes: Vec<Option<(u32, u32)>>,
 }
 
 impl Shown {
@@ -143,7 +148,13 @@ impl Shown {
         art.canvas = Some(k);
         let mut viewer = Viewer::default();
         viewer.options.sprite_limit &= art.rules.limit;
+        let sizes = art
+            .files
+            .iter()
+            .map(|f| Rgba::size_of(&dir.join(f)).ok())
+            .collect();
         Ok(Self {
+            sizes,
             present,
             art,
             own,
@@ -217,8 +228,37 @@ impl Shown {
         }
     }
 
+    /// Whether `d` is a picture of the theme's drawn with no transform at
+    /// another size than its own: the page smooths it and the tools take
+    /// the nearest pixel, so it is to be made at its box times the scale
+    /// (GitHub issue 404).
+    fn off_size(&self, d: &ArtDraw) -> bool {
+        let Src::Art(n) = d.src else {
+            return false;
+        };
+        let k = i64::from(self.scale());
+        let px = |v: i64| u32::try_from(v * k / ART_SUB).unwrap_or(0);
+        let size = self.sizes.get(n as usize).copied().flatten();
+        d.lines.is_empty()
+            && d.slants.is_empty()
+            && !self.turned(d)
+            && size.is_some_and(|s| s != (px(d.w), px(d.h)))
+    }
+
+    /// Whether `d` has a transform that is one: not the identity on whole
+    /// pixels, which is painted as a draw with none.
+    fn turned(&self, d: &ArtDraw) -> bool {
+        let k = i64::from(self.scale());
+        let whole = |v: i64| v * k % ART_SUB == 0;
+        let still = |t: [i64; 6]| {
+            t == gp_present::place::IDENTITY && [d.x, d.y, d.w, d.h].into_iter().all(whole)
+        };
+        d.transform.is_some_and(|t| !still(t))
+    }
+
     /// Whether the contract holds the painters on `d`: a picture of the
-    /// theme's scaled, turned or drawn by lines
+    /// theme's scaled, turned or drawn by lines, and one drawn with no
+    /// transform at its own size, the look's pixels one to one
     /// (docs/formats/contract.md, "The painters"). One a look drawn under
     /// its own scale has the page make smaller first isn't: the tools have
     /// no such copy (gp_look::shown).
@@ -229,12 +269,7 @@ impl Shown {
         if !d.lines.is_empty() || !d.slants.is_empty() {
             return true;
         }
-        let k = i64::from(self.scale());
-        let whole = |v: i64| v * k % ART_SUB == 0;
-        let still = |t: [i64; 6]| {
-            t == gp_present::place::IDENTITY && [d.x, d.y, d.w, d.h].into_iter().all(whole)
-        };
-        d.transform.is_some_and(|t| !still(t)) && self.scale() == self.art.rules.scale
+        self.scale() == self.art.rules.scale && !self.off_size(d)
     }
 }
 
@@ -555,6 +590,8 @@ struct Off {
     /// Its place in game pixels: `[x, y, w, h]`.
     box_: [f64; 4],
     apart: Apart,
+    /// Drawn with no transform at another size than its own.
+    off_size: bool,
 }
 
 impl Off {
@@ -568,10 +605,15 @@ impl Off {
     fn said(&self) -> String {
         let [x, y, w, h] = self.box_;
         format!(
-            "{}, {} ({w:.0} by {h:.0} at {x:.0},{y:.0}): {}",
+            "{}, {} ({w:.0} by {h:.0} at {x:.0},{y:.0}): {}{}",
             self.name,
             self.at,
-            self.apart.said()
+            self.apart.said(),
+            if self.off_size {
+                "; it isn't made at its box times the scale (gp theme build --check names each such picture)"
+            } else {
+                ""
+            }
         )
     }
 }
@@ -683,6 +725,7 @@ pub(super) fn run(a: &PaintersArgs, paths: &Paths) -> Result<Outcome> {
                         at: at.clone(),
                         box_: [d.x, d.y, d.w, d.h].map(|v| v as f64 / ART_SUB as f64),
                         apart: m,
+                        off_size: shown.off_size(d),
                     };
                     if is_held { &mut off } else { &mut rest }.push(o);
                 }
@@ -722,12 +765,12 @@ pub(super) fn run(a: &PaintersArgs, paths: &Paths) -> Result<Outcome> {
         format!("FAIL: {} couldn't be read", missing.join(", "))
     } else if held == 0 {
         format!(
-            "PASS: nothing to hold in {}: no picture of the theme is scaled, turned or drawn by lines there",
+            "PASS: nothing to hold in {}: no picture of the theme is drawn there at its own size, scaled, turned or by lines",
             count(frames.len(), "frame")
         )
     } else {
         format!(
-            "PASS: {} of the theme's pictures, scaled, turned or drawn by lines, in {} are within the contract's {allowed} in both painters",
+            "PASS: {} of the theme's pictures, at their own size, scaled, turned or drawn by lines, in {} are within the contract's {allowed} in both painters",
             count(held, "showing"),
             count(frames.len(), "frame")
         )
@@ -856,6 +899,7 @@ mod tests {
         let (log, _) =
             gp_interp::baseline::read_input(&r.game.join("baselines/main.toml")).unwrap();
         let mut held = 0;
+        let mut any = None;
         for (i, f) in gp_cli_kit::frames::frames(&log)
             .iter()
             .enumerate()
@@ -870,6 +914,7 @@ mod tests {
             let list: Vec<Value> = ours.draws.iter().map(page_draw).collect();
             assert_eq!(json!(list), theirs["draws"], "frame {i}");
             held += ours.draws.iter().filter(|d| shown.held(d)).count();
+            any = ours.draws.first().cloned();
             if i % 40 == 39 {
                 let k = shown.scale();
                 let mut img = Rgba::new(ours.size[0] * k, ours.size[1] * k);
@@ -888,6 +933,20 @@ mod tests {
             }
         }
         assert!(held > 120, "{held}");
+        // A picture drawn with no transform is held where it is made at its
+        // box times the scale (front.png is 96 by 192, the scale 4), and
+        // one that isn't is the theme's to make so (GitHub issue 404).
+        let front = shown.art.files.iter().position(|f| f == "art/front.png");
+        let plain = |w: i64| ArtDraw {
+            src: Src::Art(front.unwrap() as u32),
+            w: w * ART_SUB,
+            h: 48 * ART_SUB,
+            transform: None,
+            slants: Vec::new(),
+            ..any.clone().unwrap()
+        };
+        assert!(shown.held(&plain(24)) && !shown.off_size(&plain(24)));
+        assert!(!shown.held(&plain(25)) && shown.off_size(&plain(25)));
     }
 
     #[test]

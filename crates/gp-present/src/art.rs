@@ -1428,9 +1428,9 @@ impl ArtRules {
     /// the file and the box's size in game pixels, each pair once: such a
     /// draw is smoothed by the page and sampled at the nearest pixel by the
     /// tools, so its picture is made at the box times [`ArtRules::scale`]
-    /// (GitHub issue 404). A draw with a transform, a layer, a plane, a
-    /// panel, a stage's piece and a particle are sampled alike by both and
-    /// are not here.
+    /// (GitHub issue 404). A draw with a transform, a layer, a plane and a
+    /// panel are smoothed alike by both and are not here, nor a stage's
+    /// piece, a drifting picture and a particle, which have no one size.
     #[must_use]
     pub fn boxes(&self) -> Vec<(String, [i64; 2])> {
         let turned = |build: &str| self.depth.transforms.iter().any(|(b, _)| b == build);
@@ -1471,6 +1471,8 @@ impl ArtRules {
         let pieces = pieces
             .filter(|p| p.transform.is_none() && !p.turned)
             .map(|p| (p.art.clone(), p.size));
+        let far = self.depth.far.iter().filter(|f| f.turn.is_none());
+        let pieces = pieces.chain(far.map(|f| (f.art.clone(), f.size)));
         let mut out: Vec<(String, [i64; 2])> = Vec::new();
         for b in rules.chain(props).chain(pieces) {
             if !out.contains(&b) {

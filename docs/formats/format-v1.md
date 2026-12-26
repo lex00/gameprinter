@@ -414,9 +414,11 @@ The checks above paint pictures made up here, since the tools repo reads no game
 
 | Measured | Held |
 |---|---|
-| Each of the theme's pictures that is scaled, turned or drawn by lines, painted alone | To the game's `[painters]` ([contract](contract.md#the-painters)); one over it is named with its frame, its box and how far apart it is, and the command exits 1 |
+| Each of the theme's pictures that is scaled, turned or drawn by lines, and each drawn with no transform that is made at its box times the scale, painted alone | To the game's `[painters]` ([contract](contract.md#the-painters)); one over it is named with its frame, its box and how far apart it is, and the command exits 1 |
 | The whole frame | No: said for each frame |
-| In a frame over the contract's numbers, every other draw | No: said as `apart, not held` |
+| In a frame over the contract's numbers, every other draw | No: said as `apart, not held`. One of the theme's drawn with no transform at another size than its own is said to be so: the page smooths it and the tools take the nearest pixel, and `gp theme build --check` is what fails on it ([theme-build.md](theme-build.md), GitHub issue 404) |
+
+A whole frame is not held, since a picture alone is painted on a grey ground (90 of 255) and a frame has it over whatever is behind. The two painters differ at a scaled or turned picture's edge by how much of a pixel it covers, about an eighth of one where it was measured, and that shows as far apart as the picture and the ground differ there: one sprite 3.3 times its size was 10 apart alone on the grey, 6 on black, 26 on a bright sky and 29 on white, and its frame over that sky 22. A theme whose pictures are all at their size and the look's own pixels had frames 11 apart at most and 0.12 on average.
 
 A theme that asks to be drawn under its own scale (`#+ draw_scale`) has the page make its pictures smaller first, which the tools' painter doesn't, so there only its planes and its layers drawn by lines are held; `--scale` with the theme's own scale holds the rest. An arcade game drawn by its board's art is refused. The command writes nothing. A game's own checks run it, and so does gp serve's runner after a landing that changed a theme ([landing](../landing.md#the-themes-a-landing-changed)).
 
