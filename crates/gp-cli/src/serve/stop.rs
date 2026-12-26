@@ -95,6 +95,14 @@ mod tests {
         false
     }
 
+    /// Whether the record is there once the watcher has had `secs` to
+    /// act. Not a poll: the watcher moves a record aside to read it and
+    /// puts back one that is not its own, so it is briefly absent.
+    fn left_after(f: &Path, secs: u64) -> bool {
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+        f.exists()
+    }
+
     fn now_ms() -> u64 {
         gp_mcp::asks::now_ms()
     }
@@ -131,7 +139,7 @@ mod tests {
         watch(pid, &f);
         server.kill().unwrap();
         server.wait().unwrap();
-        assert!(!gone_within(&f, 3));
+        assert!(left_after(&f, 3));
         assert_eq!(std::fs::read_to_string(&f).unwrap(), other);
 
         // A record of its pid from before it started (a pid used again).
@@ -142,7 +150,7 @@ mod tests {
         watch(pid, &f);
         server.kill().unwrap();
         server.wait().unwrap();
-        assert!(!gone_within(&f, 3));
+        assert!(left_after(&f, 3));
         assert_eq!(std::fs::read_to_string(&f).unwrap(), old);
         let left: Vec<_> = std::fs::read_dir(d.path()).unwrap().collect();
         assert_eq!(left.len(), 1, "nothing left aside");
