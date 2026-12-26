@@ -20,6 +20,9 @@ fn repo() -> PathBuf {
 
 fn gp(home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_gp"))
+        // A key for the tests' own service, and no keychain.
+        .env("RUNWAY_API_KEY", "key_abcdef0123456789")
+        .env("GP_RUNWAY_KEYCHAIN", "0")
         .env("GP_HOME", home)
         .env("GP_ROM_DIR", home.join("roms"))
         .env_remove("GP_STORE")
@@ -638,4 +641,296 @@ fn the_dry_run_names_the_model_the_length_and_the_cost_and_makes_no_call() {
     assert_eq!((&again["again"], &again["recipe"]), (&true.into(), &recipe));
     assert!(l.accept().is_err(), "something was asked of the service");
     assert!(!m.theme.join("theme/art/clips").exists());
+}
+
+/// What a service was asked: each request's first line with its body.
+type Asked = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+/// A service on this machine that answers a clip's call: it takes the
+/// task, says it succeeded and hands out `video`.
+fn service(video: Vec<u8>) -> (String, Asked) {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = format!("http://{}", l.local_addr().unwrap());
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (keep, at) = (asked.clone(), api.clone());
+    std::thread::spawn(move || {
+        for mut c in l.incoming().flatten() {
+            let mut got = Vec::new();
+            let mut buf = [0u8; 65536];
+            let (head, body) = loop {
+                let n = c.read(&mut buf).unwrap_or(0);
+                got.extend(&buf[..n]);
+                let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    if n == 0 {
+                        break (String::new(), Vec::new());
+                    }
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&got[..end]).to_lowercase();
+                let long = head
+                    .lines()
+                    .find_map(|h| {
+                        h.strip_prefix("content-length:")?
+                            .trim()
+                            .parse::<usize>()
+                            .ok()
+                    })
+                    .unwrap_or(0);
+                if head.contains("100-continue") && got.len() == end + 4 {
+                    let _ = c.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+                }
+                while got.len() < end + 4 + long {
+                    let n = c.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    got.extend(&buf[..n]);
+                }
+                break (
+                    String::from_utf8_lossy(&got[..end]).into_owned(),
+                    got[end + 4..].to_vec(),
+                );
+            };
+            let line = head.lines().next().unwrap_or_default().to_owned();
+            let answer = if line.starts_with("POST /v1/video_to_video") {
+                br#"{"id":"t9","estimatedCost":{"credits":52}}"#.to_vec()
+            } else if line.starts_with("GET /v1/tasks/t9") {
+                format!(r#"{{"status":"SUCCEEDED","output":["{at}/out"]}}"#).into_bytes()
+            } else {
+                video.clone()
+            };
+            keep.lock()
+                .unwrap()
+                .push((line, String::from_utf8_lossy(&body).into_owned()));
+            let _ = c.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    answer.len()
+                )
+                .as_bytes(),
+            );
+            let _ = c.write_all(&answer);
+        }
+    });
+    (api, asked)
+}
+
+/// A clip a move drives (docs/moves.md, "Driving a clip"): the dry run,
+/// the call as the service gets it, the video it gives back cut at the
+/// still's size, a backdrop of words kept whole, and the recipe sent
+/// again on another model, or refused once the move has changed.
+#[test]
+fn a_move_drives_a_clip_and_its_recipe_is_kept() {
+    if Command::new("ffmpeg").arg("-version").output().is_err() {
+        eprintln!("no ffmpeg here: a move is not tried");
+        return;
+    }
+    let m = made();
+    let ffmpeg = |args: &[&str], to: &Path| {
+        let o = Command::new("ffmpeg")
+            .args(["-v", "error", "-y"])
+            .args(args)
+            .arg(to)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", said(&o));
+    };
+    // Two moves: four seconds of a test card with its sound, and two.
+    for (name, seconds) in [("sway", "4"), ("short", "2")] {
+        let file = m.d.path().join(format!("{name}.mp4"));
+        let card = format!("testsrc=duration={seconds}:size=320x240:rate=60");
+        let tone = format!("sine=duration={seconds}");
+        ffmpeg(
+            &[
+                "-f", "lavfi", "-i", &card, "-f", "lavfi", "-i", &tone, "-pix_fmt", "yuv420p",
+            ],
+            &file,
+        );
+        let o = gp(
+            &m.home,
+            &["move", "add", file.to_str().unwrap(), "--name", name],
+        );
+        assert!(o.status.success(), "{}", said(&o));
+    }
+    // What the service gives back: a tall figure on flat magenta that
+    // leans, 720 by 1280.
+    let back = m.d.path().join("back");
+    std::fs::create_dir_all(&back).unwrap();
+    for k in 0..6u32 {
+        let f = blob([720, 1280], KEY, 360 + 10 * k, 1100, 300, 800);
+        std::fs::write(back.join(format!("{k:03}.png")), f.png()).unwrap();
+    }
+    let video = m.d.path().join("back.mkv");
+    ffmpeg(
+        &[
+            "-framerate",
+            "6",
+            "-i",
+            back.join("%03d.png").to_str().unwrap(),
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "bgr0",
+        ],
+        &video,
+    );
+    let (api, asked) = service(std::fs::read(&video).unwrap());
+
+    // A move under three seconds drives nothing.
+    let o = m.clip(&["--pose", "wave", "--move", "short", "--dry-run"]);
+    assert!(
+        !o.status.success() && said(&o).contains("pick a longer span"),
+        "{}",
+        said(&o)
+    );
+    // The dry run: the move's whole seconds, upright, the driver made
+    // small, the price by the second of both, and the rights' notice.
+    let flash = [
+        "--pose",
+        "wave",
+        "--move",
+        "sway",
+        "--model",
+        "kling_4_flash",
+        "--api",
+        &api,
+    ];
+    let c = json(&m.clip(&[&flash[..], &["--dry-run"]].concat()))["call"].clone();
+    assert_eq!(
+        (
+            &c["seconds"],
+            &c["ratio"],
+            &c["credits"],
+            &c["final_credits"]
+        ),
+        (&4.into(), &"720:1280".into(), &51.into(), &76.into())
+    );
+    assert_eq!(c["driver"]["size"], serde_json::json!([720, 1280]));
+    assert!(c["driver"]["bytes"].as_u64().unwrap() < 2_000_000, "{c}");
+    assert_eq!(
+        c["notice"],
+        "this move's rights are unknown: a clip driven by it is for trials"
+    );
+    let prompt = c["prompt"].as_str().unwrap();
+    for w in [
+        "Replace the performer in the video with the character from the reference image",
+        "not a person in a costume",
+        "one flat, even magenta (#FF00FF)",
+    ] {
+        assert!(prompt.contains(w), "{prompt}");
+    }
+    assert!(asked.lock().unwrap().is_empty());
+
+    // The call: what the service is sent, and the video it gives cut to
+    // the still, 16 game pixels tall on its foot.
+    let v = json(&m.clip(&[&flash[..], &["--count", "3", "--yes"]].concat()));
+    let sent = asked.lock().unwrap().clone();
+    assert!(sent[0].0.starts_with("POST /v1/video_to_video"), "{sent:?}");
+    let body: Value = serde_json::from_str(&sent[0].1).unwrap();
+    let mut keys: Vec<&str> = body
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "duration",
+            "model",
+            "promptText",
+            "ratio",
+            "references",
+            "videoUri"
+        ]
+    );
+    assert_eq!(
+        (
+            &body["model"],
+            &body["duration"],
+            &body["ratio"],
+            &body["promptText"]
+        ),
+        (
+            &"kling_4_flash".into(),
+            &4.into(),
+            &"720:1280".into(),
+            &c["prompt"]
+        )
+    );
+    let uri = |v: &Value, kind: &str| {
+        v.as_str()
+            .unwrap()
+            .starts_with(&format!("data:{kind};base64,"))
+    };
+    assert!(uri(&body["videoUri"], "video/mp4") && uri(&body["references"][0]["uri"], "image/png"));
+    assert!(Path::new(v["driver"].as_str().unwrap()).is_file(), "{v}");
+    let p = &v["placing"];
+    assert_eq!(p["size"][1], 16, "{p}");
+    assert_eq!(p["foot"][1], 1100.0, "{p}");
+    assert_eq!(m.art().matches("clips/hero-wave/").count(), 3);
+    // The ledger keeps the service's own estimate and the recipe.
+    let run = m.home.join("work/theme-runs/cheer/blobs");
+    let ledger = std::fs::read_to_string(run.join("ledger.jsonl")).unwrap();
+    let line: Value = ledger
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|l| l["event"] == "submitted")
+        .unwrap();
+    assert_eq!(
+        (&line["credits_est"], &line["task"]),
+        (&52.into(), &"t9".into())
+    );
+    assert_eq!(line["recipe"]["driven_by"]["name"], "sway");
+
+    // A backdrop of words: the frames are kept whole.
+    let studio = [
+        "--backdrop",
+        "a plain grey studio",
+        "--name",
+        "hero-studio",
+        "--count",
+        "2",
+        "--yes",
+    ];
+    let v = json(&m.clip(&[&flash[..], &studio[..]].concat()));
+    assert_eq!(v["call"]["whole"], true);
+    assert!(
+        v["call"]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Replace the setting with a plain grey studio."),
+        "{v}"
+    );
+    assert_eq!(v["placing"]["crop"], serde_json::json!([0, 0, 720, 1280]));
+
+    // The draft's recipe sent again on the dearer model, unchanged but
+    // for it; once the move's video has changed it is refused.
+    let redo = ["--pose", "wave", "--redo", "--dry-run", "--api", &api];
+    let again = json(&m.clip(&[&redo[..], &["--model", "kling_4"]].concat()))["call"].clone();
+    assert_eq!(
+        (&again["again"], &again["credits"]),
+        (&true.into(), &76.into())
+    );
+    let (was, now) = (&line["recipe"], &again["recipe"]);
+    assert_eq!(
+        now["remade_from"],
+        serde_json::json!({"model": "kling_4_flash", "task": "t9"})
+    );
+    assert_eq!(
+        (&now["model"], &now["prompt"], &now["driven_by"]),
+        (&"kling_4".into(), &was["prompt"], &was["driven_by"])
+    );
+    let source = m.home.join("moves/sway/source.mp4");
+    let mut bytes = std::fs::read(&source).unwrap();
+    bytes.push(0);
+    std::fs::write(&source, bytes).unwrap();
+    let o = m.clip(&redo);
+    assert!(
+        !o.status.success() && said(&o).contains("is not the one the clip was made from"),
+        "{}",
+        said(&o)
+    );
 }

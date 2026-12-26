@@ -1,6 +1,6 @@
 # Moves
 
-A move is a video of a performer, a dancer or anyone else, kept to drive a character later through a motion-transfer model (GitHub issue 379). `gp move` keeps the library: it adds a video, measures it, takes a reviewer's answers, and ranks the moves by how well each would drive a character. The call that drives a character from a move is not built yet. A clip's recipe has a place for the move that drove it ([theme-kit.md](theme-kit.md#a-poses-clip-from-a-video)).
+A move is a video of a performer, a dancer or anyone else, kept to drive a character later through a motion-transfer model (GitHub issue 379). `gp move` keeps the library: it adds a video, measures it, takes a reviewer's answers, and ranks the moves by how well each would drive a character. `gp theme pose clip --move NAME` drives a character's clip from a move ("Driving a clip"), and the clip's recipe keeps the move that drove it ([theme-kit.md](theme-kit.md#a-poses-clip-from-a-video)).
 
 ## The library
 
@@ -82,4 +82,30 @@ A reviewer's field not yet set shows as `?` and neither adds nor takes points.
 
 Each move says who may use it: `mine`, `licensed`, `asked` or `unknown`. A new move is `unknown`.
 
-A move marked `unknown` or `asked` is for trials only. A released game's clips are driven only from moves marked `mine` or `licensed`. gp does not check this yet: the field is there for the rule, and `gp move list --rights mine,licensed` lists the moves a release may use.
+A move marked `unknown` or `asked` is for trials only. A released game's clips are driven only from moves marked `mine` or `licensed`. gp does not refuse on this: a clip driven by a move that is not `mine` or `licensed` prints a notice, in its dry run and its run, and `gp move list --rights mine,licensed` lists the moves a release may use.
+
+## Driving a clip
+
+`gp theme pose clip GAME THEME --actor ACTOR --pose POSE --move NAME` makes a character's clip from a move. It is one paid call to Runway, `POST /v1/video_to_video`. The call sends the move's video, the character's still as its reference, and a prompt. The character takes the performer's place and does the same movements with the same timing.
+
+| Flag | What |
+|---|---|
+| `--move NAME` | The move. Not with `--video`, `--frames-dir` or `--task` |
+| `--model` | `kling_4` (the default) or `kling_4_flash` |
+| `--seconds N` | The clip's length. Default: the move's length in whole seconds, within the model's range. A longer move is cut to it |
+| `--ratio W:H` | Default `720:1280`. Also `1280:720` and `940:940`, and on `kling_4` `1080:1920`, `1920:1080` and `1440:1440` |
+| `--move-crop X,Y,W,H` | Crops the move's video to its performer first, in the video's own pixels |
+| `--backdrop "WORDS"` | What is behind the character, in place of his flat ground |
+| `--words "TEXT"` | More words for the prompt, if any |
+
+**The driver.** ffmpeg makes the move's video ready: cropped when a crop is given, fitted whole inside the call's size at 720p, its sound dropped, 30 frames a second at most, cut to the seconds. Three seconds are under a megabyte. It goes in the call as a data URI, as the still does, and stays in the run's `clips/` beside the video that comes back. A move under 3 seconds is refused: trim a longer span.
+
+**The prompt** is composed from the theme's prompt layers as any clip's is: the theme's `global`, its `lighting`, the character's description, your words, then the clip's own sentences. They say to replace the performer with the character from the reference image, that the character keeps its own body, proportions and look features and is not a person in a costume, the same movements and timing, the backdrop, no text and no other people or objects, a locked camera, and the whole figure in the frame with its feet on the floor.
+
+**The backdrop** is the character's ground, one flat colour chosen as for any clip, and the cut keys it away by its hue. With `--backdrop` it is the words given, a plain studio say, and the clip's frames are kept whole: nothing is cut away, and each frame is drawn as tall as the still unless `--height` says another size. Words that ask for light of the ground's colour are refused either way.
+
+**The cost.** `kling_4` at 720p is 9.4 credits for each second of the clip, and 9.4 again for each second of the longer of the clip and the driver. At 1080p it is 14.1 and 14.1. `kling_4_flash` is 6.3 and 6.3, 29 credits at least, and gp asks it for 720p alone. The sum is rounded up: 3 seconds on `kling_4` are 57 credits, $0.57. The dry run prints the model, the seconds, the size, the move, the crop, the driver's length and size, the layers, the prompt and the cost, and makes no call. A real call asks first unless `--yes`, and the run's ledger keeps its lines with the service's own estimate.
+
+**The recipe** keeps the move's name and its video's sha256 (`driven_by`), the model, the seconds, the size, the ground, the backdrop, the crop, the prompt and its layers. `--redo` alone sends it again, and refuses when the move's video or the still has changed. Neither model takes a seed, so a remake is a new take. `--redo --model MODEL` sends the same recipe on another model: a draft made on `kling_4_flash` is made final on `kling_4`, and the new recipe keeps the model and task it was remade from (`remade_from`). A flash clip's dry run says what its final costs.
+
+The video that comes back starts where the move does, not on the still. So the figure of the clip's first picture is drawn as tall as the still, with its foot where the still's is.

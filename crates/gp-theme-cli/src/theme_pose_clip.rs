@@ -12,7 +12,10 @@
 //!    dry run and takes a yes, as `gp theme pose make` does. `--task` takes
 //!    up a call already paid for. The call's recipe ([`Recipe`]) is kept on
 //!    its line in the run's ledger and with the clip's candidate, and
-//!    `--redo` alone sends it again unchanged.
+//!    `--redo` alone sends it again unchanged. `--move` makes the video
+//!    another way: one Runway video-to-video call that puts the character
+//!    of the still in place of the performer of a move's video
+//!    ([`crate::moves::driver`]; docs/moves.md, "Driving a clip").
 //! 2. Frames are picked and cut as one ([`crate::theme_clip`]): one crop
 //!    box, one scale and one foot point, the still's own foot.
 //! 3. The pictures go into `theme/art/clips/CLIP`, and the clip's timing on
@@ -48,6 +51,9 @@ use crate::theme_build::{self, Folders, Loaded};
 use crate::theme_clip::{self as clip, Frames, Many, Placing};
 use crate::theme_generate::{Entry, Ledger, Person, dollars};
 use crate::theme_runway::{self as rw, Client, VideoCall};
+
+mod driven;
+use driven::Driven;
 
 /// How long a clip that stays on its last picture shows it: ten minutes.
 const STAY: u64 = 36_000;
@@ -92,21 +98,48 @@ pub struct ClipArgs {
     pub fps: f64,
     /// Make the video with one paid Runway call from the still: what the
     /// actor does, in a sentence or two. gp adds the flat background, the
-    /// locked camera and that the character stays as he is drawn.
+    /// locked camera and that the character stays as he is drawn. With
+    /// --move: more words for the prompt, if any.
     #[arg(long, value_name = "TEXT")]
     pub words: Option<String>,
+    /// Make the video with one paid Runway call that a move of the
+    /// library drives (gp move): the character of the still does what the
+    /// move's performer does, with the same timing.
+    #[arg(long = "move", value_name = "NAME", conflicts_with_all = ["video", "frames_dir", "task"])]
+    pub driver: Option<String>,
+    /// With --move: crop the move's video to its performer first, in the
+    /// video's own pixels.
+    #[arg(
+        long,
+        value_name = "X,Y,W,H",
+        value_delimiter = ',',
+        num_args = 4,
+        requires = "driver"
+    )]
+    pub move_crop: Option<Vec<u32>>,
+    /// With --move: what is behind the character, in words, in place of
+    /// the flat ground. The clip's frames are then kept whole, with
+    /// nothing cut away.
+    #[arg(long, value_name = "WORDS", requires = "driver")]
+    pub backdrop: Option<String>,
     /// Take up a call already paid for by its task (the run's ledger has
     /// it), with no new one.
     #[arg(long, value_name = "ID")]
     pub task: Option<String>,
     /// With --words: the model. Default gen4_turbo, and with --loop
     /// kling3.0_standard, which takes the still as its last frame too.
+    /// With --move: kling_4 (the default) or kling_4_flash. With --redo
+    /// alone, for a clip a move drives: the kept recipe sent on this
+    /// model, a draft made on kling_4_flash made final on kling_4.
     #[arg(long, value_parser = rw::VIDEO_IDS)]
     pub model: Option<String>,
     /// With --words: the video's length (default: the model's shortest).
+    /// With --move: default the move's length in whole seconds, and a
+    /// longer move is cut to it.
     #[arg(long, value_name = "N")]
     pub seconds: Option<u32>,
-    /// With --words: the video's size, W:H (default: a square).
+    /// With --words: the video's size, W:H (default: a square; with
+    /// --move 720:1280).
     #[arg(long, value_name = "W:H")]
     pub ratio: Option<String>,
     /// With --words: the seed, for a model that takes one (default: a new
@@ -163,8 +196,9 @@ pub struct ClipArgs {
     #[arg(long, value_name = "FILE")]
     pub preview: Option<PathBuf>,
     /// The owner said to make this approved clip again. With no --video,
-    /// --frames-dir, --words or --task: send the clip's kept recipe again
-    /// unchanged, one paid call (its dry run prints the recipe).
+    /// --frames-dir, --words, --move or --task: send the clip's kept
+    /// recipe again unchanged, one paid call (its dry run prints the
+    /// recipe).
     #[arg(long)]
     pub redo: bool,
     /// The games checkout (default: $GP_GAMES_DIR, else one found at,
@@ -174,8 +208,9 @@ pub struct ClipArgs {
     /// The service's address.
     #[arg(long, default_value = rw::API, hide = true)]
     pub api: String,
-    /// With --words, print the model, the length, the size, the prompt and
-    /// the cost and make no call; with a video, say what would be written.
+    /// With --words or --move, print the model, the length, the size, the
+    /// prompt and the cost and make no call; with a video, say what would
+    /// be written.
     /// Writes nothing but --preview.
     #[arg(long)]
     pub dry_run: bool,
@@ -537,6 +572,25 @@ pub(crate) struct Recipe {
     /// The move that drove the clip (`gp move`), for a clip a move drives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub driven_by: Option<DrivenBy>,
+    /// The part of the move's video that was sent, `x, y, w, h` in its
+    /// pixels (`--move-crop`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_crop: Option<[u32; 4]>,
+    /// What is behind the character in place of the flat ground, in
+    /// words (`--backdrop`): the clip's frames are kept whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<String>,
+    /// The call this one is a remake of on another model (`--redo --model`):
+    /// the same recipe but for the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remade_from: Option<Remade>,
+}
+
+/// The earlier call a remake's recipe came from.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Remade {
+    pub model: String,
+    pub task: String,
 }
 
 /// A move of the library, as a clip's recipe names it.
@@ -561,6 +615,19 @@ impl Recipe {
         ];
         if let Some(s) = self.seed {
             out.push(("seed", s.to_string()));
+        }
+        if let Some(d) = &self.driven_by {
+            out.push(("move", d.name.clone()));
+            out.push(("move_sha256", d.sha256.clone()));
+        }
+        if let Some(c) = self.move_crop {
+            out.push(("move_crop", c.map(|n| n.to_string()).join(",")));
+        }
+        if let Some(b) = &self.backdrop {
+            out.push(("backdrop", b.clone()));
+        }
+        if let Some(m) = &self.remade_from {
+            out.push(("remade_from", format!("{} (task {})", m.model, m.task)));
         }
         out
     }
@@ -613,7 +680,7 @@ fn task_of_video(p: &Plan, file: &Path) -> Option<String> {
 
 /// The recipe `--redo` sends again: the one of the clip's picked
 /// candidate, else of its newest, else the last the ledger has.
-fn kept_recipe(p: &Plan) -> Result<Recipe> {
+fn kept_recipe(p: &Plan) -> Result<Paid> {
     let cands = pose::candidates(&p.run, &p.cell);
     let picked = pose::read(&p.run, &p.cell)
         .map(|r| r.picked)
@@ -626,10 +693,9 @@ fn kept_recipe(p: &Plan) -> Result<Recipe> {
         .filter(|t| !t.is_empty());
     ledger_recipe(p, task.as_deref())
         .or_else(|| ledger_recipe(p, None))
-        .map(|k| k.recipe)
         .ok_or_else(|| {
             anyhow!(
-                "the clip {} keeps no recipe of a paid call (it was cut from a video of your own, or made before a clip kept one): make it with --words",
+                "the clip {} keeps no recipe of a paid call (it was cut from a video of your own, or made before a clip kept one): make it with --words or --move",
                 p.name
             )
         })
@@ -824,23 +890,24 @@ struct Words {
 
 /// The prompt. With prompt layers it is composed from them as the
 /// character's stills are ([`layers::compose_clip`]): the theme's shared
-/// words and lighting, the character's, the move's words, then the
-/// clip's own sentences. A theme with none sends the words and the
-/// clip's sentences.
+/// words and lighting, the character's, the words said, then the clip's
+/// own sentences (`fixed`, given what stays of the character). A theme
+/// with none sends the words and the clip's sentences.
 fn prompt_of(
     p: &Plan,
     l: Option<&layers::Layers>,
     words: &str,
     g: &OnGround,
-    looped: bool,
+    fixed: &dyn Fn(&str) -> String,
 ) -> Words {
     let Some(l) = l else {
+        let said = Some(words.trim().trim_end_matches('.')).filter(|w| !w.is_empty());
         return Words {
-            prompt: format!(
-                "{}. {}",
-                words.trim().trim_end_matches('.'),
-                fixed_words("face, clothes, colours", g.rgb, g.name, looped)
-            ),
+            prompt: said
+                .map(|w| format!("{w}. "))
+                .into_iter()
+                .chain([fixed("face, clothes, colours")])
+                .collect(),
             layers: Vec::new(),
             own: None,
             went:
@@ -853,13 +920,13 @@ fn prompt_of(
         &character_of(p),
         g.name,
         words,
-        &fixed_words(layers::LOOK_FEATURES, g.rgb, g.name, looped),
+        &fixed(layers::LOOK_FEATURES),
     );
     let went = c
         .parts
         .iter()
         .map(|x| match x.slot.as_str() {
-            "pose" => "the move's words".to_owned(),
+            "pose" => "your words".to_owned(),
             "extra" => "the clip's own sentences".to_owned(),
             "lighting" if l.theme.lighting.trim().is_empty() => {
                 "lighting (gp's own words: the theme keeps none)".to_owned()
@@ -885,11 +952,17 @@ struct Send {
     ground: OnGround,
     recipe: Recipe,
     went: String,
+    /// The move's video as it is sent, for a call a move drives.
+    driven: Option<Driven>,
 }
 
-/// Works the call out: from `--words`, or from a kept recipe (`again`),
-/// which is sent as it was.
-fn sending(a: &ClipArgs, p: &Plan, again: Option<&Recipe>) -> Result<Send> {
+/// Works the call out: from `--words` or `--move`, or from a kept recipe
+/// (`again`), which is sent as it was.
+fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid>) -> Result<Send> {
+    if a.driver.is_some() || again.is_some_and(|k| k.recipe.driven_by.is_some()) {
+        return driven::sending(a, p, paths, again);
+    }
+    let again = again.map(|k| &k.recipe);
     let words = a.words.as_deref().unwrap_or_default();
     if again.is_none() && words.trim().is_empty() {
         bail!("--words: say what the actor does");
@@ -931,7 +1004,9 @@ fn sending(a: &ClipArgs, p: &Plan, again: Option<&Recipe>) -> Result<Send> {
             own: r.own.clone(),
             went: "as the kept recipe has them".to_owned(),
         },
-        None => prompt_of(p, l.as_ref(), words, &ground, looped),
+        None => prompt_of(p, l.as_ref(), words, &ground, &|f| {
+            fixed_words(f, ground.rgb, ground.name, looped)
+        }),
     };
     // A light of the ground's own colour is cut away with the ground.
     if again.is_none()
@@ -968,6 +1043,9 @@ fn sending(a: &ClipArgs, p: &Plan, again: Option<&Recipe>) -> Result<Send> {
         layers: w.layers,
         own: w.own,
         driven_by: None,
+        move_crop: None,
+        backdrop: None,
+        remade_from: None,
     };
     if let Some(r) = again {
         if r.still.sha256 != recipe.still.sha256 {
@@ -991,6 +1069,7 @@ fn sending(a: &ClipArgs, p: &Plan, again: Option<&Recipe>) -> Result<Send> {
         ground,
         recipe,
         went: w.went,
+        driven: None,
     })
 }
 
@@ -1004,6 +1083,9 @@ fn data_uri(png: &[u8]) -> String {
 /// The call's plan in words and as JSON: what the dry run prints and the
 /// person says yes to, the whole recipe.
 fn call_words(p: &Plan, s: &Send, again: bool) -> (String, Value) {
+    if let Some(d) = &s.driven {
+        return driven::call_words(p, s, d, again);
+    }
     let (c, r) = (&s.call, &s.recipe);
     let (w, h) = c.size();
     let still = match &p.still.approved {
@@ -1065,9 +1147,11 @@ fn make_video(
     task: Option<&str>,
 ) -> Result<(String, PathBuf)> {
     let recipe = send.map(|s| &s.recipe);
+    let driven = send.and_then(|s| s.driven.as_ref());
     let send = send.map(|s| (&s.call, &s.body));
     let mut ledger = Ledger::open(&pose::ledger_file(&p.run))?;
-    let est = send.map_or(0, |(c, _)| c.credits);
+    // gp's own estimate, then the service's where its answer gives one.
+    let est = std::cell::Cell::new(send.map_or(0, |(c, _)| c.credits));
     let entry = |event: &str| Entry {
         event: event.into(),
         call: format!("clip:{}", p.cell),
@@ -1080,18 +1164,18 @@ fn make_video(
         }),
         model: send.map_or_else(String::new, |(c, _)| c.model.id.to_owned()),
         prompt_sha256: send.map_or_else(String::new, |(c, _)| sha_of(c.prompt.as_bytes())),
-        credits_est: est,
+        credits_est: est.get(),
         ..Default::default()
     };
     let task = match (task, send) {
         (Some(t), _) => t.to_owned(),
-        (None, Some((_, body))) => {
+        (None, Some((call, body))) => {
             let file = p
                 .run
                 .join(format!(".clip-body-{}.json", std::process::id()));
             fs::write(&file, body.to_string())?;
             ledger.record(entry("submitting"))?;
-            let r = client.request("POST", "/v1/image_to_video", Some(&file));
+            let r = client.request("POST", call.path(), Some(&file));
             let _ = fs::remove_file(&file);
             let r = r?;
             if r.status != 200 {
@@ -1105,6 +1189,15 @@ fn make_video(
                 .as_str()
                 .ok_or_else(|| anyhow!("the service gave no task: {}", r.body))?
                 .to_owned();
+            if let Some(c) = r.json()["estimatedCost"]["credits"].as_f64() {
+                est.set(c.ceil() as u32);
+            }
+            // The driver as it was sent stays beside the video.
+            if let Some(d) = driven {
+                let to = driver_file(p, &t);
+                fs::create_dir_all(p.run.join("clips"))?;
+                fs::copy(&d.ready.file, &to).with_context(|| to.display().to_string())?;
+            }
             // The submitted line keeps the whole recipe, so a later run
             // that takes the task up, or cuts its video again, has it.
             let mut x = entry("submitted");
@@ -1138,7 +1231,7 @@ fn make_video(
         x.task = Some(task.clone());
         x.credits = Some(match v["cost"]["credits"].as_u64() {
             Some(c) => c as u32,
-            None if status == "SUCCEEDED" || rw::failure_charged(code.as_deref()) => est,
+            None if status == "SUCCEEDED" || rw::failure_charged(code.as_deref()) => est.get(),
             None => 0,
         });
         x.status = Some(status.clone());
@@ -1173,6 +1266,13 @@ fn make_video(
     Ok((task, to))
 }
 
+/// Where the driver a call sent is kept: beside the call's video.
+fn driver_file(p: &Plan, task: &str) -> PathBuf {
+    p.run
+        .join("clips")
+        .join(format!("{}-{}.driver.mp4", p.cell, pose::safe(task)))
+}
+
 /// The clip, cut and timed.
 struct Made {
     pictures: Vec<Rgba>,
@@ -1183,8 +1283,9 @@ struct Made {
 }
 
 /// Picks and cuts the clip. `made` is a video whose first frame is the
-/// still, and its key colour.
-fn cut(a: &ClipArgs, p: &Plan, v: &Frames, made: bool) -> Result<Made> {
+/// still, and its key colour. `whole` keeps each frame as it is, with
+/// nothing cleared: a clip on a backdrop of its own.
+fn cut(a: &ClipArgs, p: &Plan, v: &Frames, made: bool, whole: bool) -> Result<Made> {
     let many = match (a.count, a.rate) {
         (_, Some(r)) if r > 0.0 => Many::Rate(r),
         (_, Some(r)) => bail!("--rate {r}: above 0"),
@@ -1195,6 +1296,7 @@ fn cut(a: &ClipArgs, p: &Plan, v: &Frames, made: bool) -> Result<Made> {
     let mut said = vec![picked.said.clone()];
     let first = v.load(if made { 0 } else { picked.frames[0] })?;
     let key = match &a.key {
+        _ if whole => None,
         Some(k) => {
             let c = crate::theme_ops::color(k.trim_start_matches('#')).map_err(|e| anyhow!(e))?;
             Some([c[0], c[1], c[2]])
@@ -1229,10 +1331,12 @@ fn cut(a: &ClipArgs, p: &Plan, v: &Frames, made: bool) -> Result<Made> {
             )
             .map(|k| k.img)
             .map_err(anyhow::Error::msg),
+            None if whole => Ok(img.clone()),
             None => Ok(clip::clear(img, key, a.near)),
         }
     };
     said.push(match (hued, key) {
+        _ if whole => "background: the clip's own backdrop, so each frame is kept whole and drawn as tall as the still (--height N for another size)".to_owned(),
         (Some(k), _) => format!(
             "background #{:02X}{:02X}{:02X}, keyed by its hue with a part-clear edge{}",
             k[0],
@@ -1265,7 +1369,7 @@ fn cut(a: &ClipArgs, p: &Plan, v: &Frames, made: bool) -> Result<Made> {
         cleared.push(c);
         boxes.push(b);
     }
-    if !touches.is_empty() {
+    if !touches.is_empty() && !whole {
         said.push(format!(
             "the figure touches the video's edge, so it may be cut off or the background is not clear: frame {}",
             touches.join(", ")
@@ -1657,21 +1761,22 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
     let mut text = String::new();
     let mut out = json!({"clip": p.name, "cell": p.cell, "actor": p.raw.name});
     let given = a.video.is_some() || a.frames_dir.is_some() || a.task.is_some();
+    let asked = a.words.is_some() || a.driver.is_some();
     // --redo alone: the clip's kept recipe, sent again as it was.
-    let again = match (&a.words, given, a.redo) {
-        (None, false, true) => Some(kept_recipe(&p)?),
-        (None, false, false) => bail!(
-            "say where the video comes from: --video, --frames-dir, --words or --task, or --redo alone to send the clip's kept recipe again"
+    let again = match (asked, given, a.redo) {
+        (false, false, true) => Some(kept_recipe(&p)?),
+        (false, false, false) => bail!(
+            "say where the video comes from: --video, --frames-dir, --words, --move or --task, or --redo alone to send the clip's kept recipe again"
         ),
         _ => None,
     };
     let mut a = a.clone();
-    if let Some(r) = &again {
+    if let Some(r) = again.as_ref().map(|k| &k.recipe) {
         (a.looped, a.stay) = (r.looped, a.stay && !r.looped);
     }
     let a = &a;
-    let call = if a.words.is_some() || again.is_some() {
-        let s = sending(a, &p, again.as_ref())?;
+    let call = if !given && (asked || again.is_some()) {
+        let s = sending(a, &p, paths, again.as_ref())?;
         let (t, v) = call_words(&p, &s, again.is_some());
         text.push_str(&t);
         out["call"] = v;
@@ -1684,7 +1789,11 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
     if a.dry_run && (call.is_some() || a.task.is_some()) {
         if let (Some(f), Some(s)) = (&a.preview, &call) {
             fs::write(f, &s.png).with_context(|| format!("writing {}", f.display()))?;
-            let _ = writeln!(text, "  the frame it starts from: {}", f.display());
+            let what = match s.driven {
+                Some(_) => "the reference it sends",
+                None => "the frame it starts from",
+            };
+            let _ = writeln!(text, "  {what}: {}", f.display());
         }
         for n in &p.notes {
             let _ = writeln!(text, "  note: {n}");
@@ -1731,6 +1840,11 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
                 file.display()
             );
             out["task"] = json!(task);
+            if call.as_ref().is_some_and(|s| s.driven.is_some()) {
+                let kept = driver_file(&p, &task);
+                let _ = writeln!(text, "the driver as it was sent: {}", kept.display());
+                out["driver"] = json!(kept);
+            }
             paid = match &call {
                 Some(s) => {
                     // The ground the person named is the character's now.
@@ -1783,7 +1897,12 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
         )),
         _ => e,
     };
-    let m = cut(a, &p, &v, fresh || a.task.is_some()).map_err(after)?;
+    // A move's video starts where the move does, not on the still, and a
+    // clip on a backdrop of its own has no ground to cut away.
+    let recipe = paid.as_ref().map(|k| &k.recipe);
+    let driven = recipe.is_some_and(|r| r.driven_by.is_some());
+    let whole = recipe.is_some_and(|r| r.backdrop.is_some());
+    let m = cut(a, &p, &v, (fresh || a.task.is_some()) && !driven, whole).map_err(after)?;
     let (record, art) = records(a, &mut p, &m).map_err(after)?;
     let film = clip::film(&m.pictures, &m.times, [255, 0, 255])?;
     let _ = writeln!(text, "{}:", p.name);

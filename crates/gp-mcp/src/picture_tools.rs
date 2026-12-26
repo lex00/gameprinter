@@ -507,9 +507,9 @@ fn yes() -> bool {
 
 /// `actor_make`'s `clip`: `gp theme pose clip`'s flags. What it is shown
 /// for is one of pose, play and sprite, and what it is made from one of
-/// video, frames_dir, words and task. Only words pays for a call, and
-/// `redo` with none of the four, which sends the clip's kept recipe again
-/// unchanged.
+/// video, frames_dir, words and task, or of `move`. Only words and move
+/// pay for a call, and `redo` with none of them, which sends the clip's
+/// kept recipe again unchanged.
 #[derive(Debug, Deserialize, serde::Serialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all(serialize = "kebab-case"))]
 pub struct ClipSpec {
@@ -539,10 +539,26 @@ pub struct ClipSpec {
     /// Make the video with one paid Runway call: what the actor does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub words: Option<String>,
+    /// Make the video with one paid Runway call a move of the library
+    /// drives (gp move): the character does what its performer does.
+    /// `words` are then more words for the prompt, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#move: Option<String>,
+    /// With move: the part of the move's video its performer is in,
+    /// "X,Y,W,H" in the video's pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_crop: Option<String>,
+    /// With move: what is behind the character, in words, in place of the
+    /// flat ground. The clip's frames are then kept whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<String>,
     /// Take up a call already paid for, by its task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
-    /// With words: the model, the video's seconds, its W:H and its seed.
+    /// With words or move: the model, the video's seconds, its W:H and,
+    /// with words, its seed. With move the model is kling_4 or
+    /// kling_4_flash, and with `redo` alone it sends the kept recipe on
+    /// that model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -606,6 +622,7 @@ pub fn clip_command(a: &MakeArgs, c: &ClipSpec) -> Result<RunArgs, String> {
     if a.dry_run {
         set(&mut m, "dry-run", true);
     } else if c.words.is_some()
+        || c.r#move.is_some()
         || (a.redo && c.video.is_none() && c.frames_dir.is_none() && c.task.is_none())
     {
         set(&mut m, "yes", true);
@@ -1342,6 +1359,11 @@ mod tests {
         let c = clip(false, json!({"video": "/v.mp4"}));
         assert!(c.args.get("yes").is_none() && c.args.get("dry-run").is_none());
         assert_eq!(clip(false, json!({"words": "he waves"})).args["yes"], true);
+        let c = clip(false, json!({"move": "sway", "move_crop": "1,2,3,4"}));
+        assert_eq!(
+            (&c.args["yes"], &c.args["move-crop"]),
+            (&json!(true), &json!("1,2,3,4"))
+        );
         let e: EditArgs = serde_json::from_value(json!({
             "game": "agame", "theme": "alook", "cell": "R01",
             "boxes": [[1, 2, 3, 4]], "parts": ["2"], "words": "a closed hand"
