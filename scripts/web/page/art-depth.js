@@ -28,7 +28,7 @@ const THIN = 1 / 512;
 // graphics card does. There it also takes a smaller copy of its own making
 // once `sx` times `sy` is under a half, which the graphics card's canvas does
 // not: so a picture drawn small is halved here first (`halvings`, `copyOf`),
-// and what is still under a half, as a ground's strip far off is, stays at
+// and what is still under a half, as a picture one pixel long is, stays at
 // "low". The tools' painter weighs by how near (`between_pixels`).
 function exact(ctx, sx, sy) {
   ctx.imageSmoothingQuality = sx * sy > 0.505 ? "medium" : "low";
