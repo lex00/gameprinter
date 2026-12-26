@@ -2,6 +2,30 @@
 
 Each release of gp has a section here, `## gp VERSION` (a date may follow), and its GitHub release's notes are that section. A release is refused before it is cut when its section is missing ([docs/release.md](docs/release.md)). Add the next one in a commit to main before `just release`.
 
+## gp 0.1.40
+
+gp makes original games with no ROM as well as ports: views with depth, a pointer and a stick, a game's own code, and a page that plays each change.
+
+Original games. A game with no ROM is an ordinary kind of game. `gp game new NAME --empty` starts one with no games folder, and it is named by its name from any folder. It gets an original's steps and its own baselines hold it: `gp validate`, a landing's checks, `run_preview` and the runner take it like any other. `gp template check` holds it to its own built image. A remake's numbers are fitted to its earlier build with `gp game compare`, which plays two gp games on one input and says where they part.
+
+Tuning by playing. The page builds and plays each change to a game's files, going on from the person's place when a save fits. KEEP lands the change as one commit, DROP puts the game back, and the page says what differs. A setting can have a range on the settings screen.
+
+A game's own code. `gp game hooks` adds a hook crate, with fixed-point sines, a divide, a slide, a spring and a bounce. A game has a block of state of its own in the world, up to 256 KiB. `gp game share` builds and ships a hooked game's module. A hook starts a pose sequence by name.
+
+Views. A view places what it draws: oblique, radial with lanes at any angle, and perspective from a camera that stands, moves or turns, with a floor, a ceiling, sky and a plane that turns. Far layers slide with the level's camera, and a theme says where a level is sky. Words are drawn in a theme's own typeface, a box of any size comes from one small picture, and an event starts bursts of particles.
+
+Input. A game reads a pointer and an analog stick. Recorded input holds them, a search and `gp clip feasible` know them, and the page reads them the same at any size.
+
+The two painters. The page's painter and the tools' agree on scaled, turned and leaning pictures, per-line layers, panels and far layers. `gp theme look painters THEME --game GAME` compares them on a game's own theme and holds each picture and each whole frame to 16 at most and 2 on average. It runs in the headless shell; installed Chrome's canvas is a little over on some scaled cases (issue 407).
+
+Themes. `gp theme build --check` names a picture drawn with no transform that is not made at its box times the scale, and `--resize --write` remakes it by the nearest pixel. A data layer's pose names its picture in the model. `gp theme pose clip` makes a pose's clip from a video. The theme kit lists the poses a machine's states set, and `gp theme data` lists a data layer's names.
+
+Sessions. gp's MCP server shows what gp can do before a session's first answer (`orient`), with the link that plays the game. `search` answers what gp can do and how. A folder's own `.mcp.json` gives any session there gp, and `gp loop health` lists each account with none. `gp_run` ends a stalled command.
+
+The mechanic page. A session clip has a strip under its bar that shows where the game state differs from the original, with the measures and both values. A clip's review keeps no pictures and has one route; `review.json` is gone.
+
+The loop. A row's brief is chosen by what its game has. A landing verifies the stages it changed. `gp loop clean` takes old hashed copies too. The play build uses the published gp's own pieces.
+
 ## gp 0.1.39
 
 The public page's release check passes again, and the page shows what an install found.
