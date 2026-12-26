@@ -5,9 +5,15 @@
 //!   theme's own lines, and look.txt from the package and the sound
 //!   files there, and says what would change; `--write` writes them. The art folders are not made:
 //!   each file art.txt draws must be there, and the build names one that
-//!   is not.
+//!   is not. A picture art.txt draws with no transform must be made at its
+//!   box times the look's scale, since the page smooths one that is not and
+//!   the tools take its nearest pixel (GitHub issue 404): the build names
+//!   each that is not, with its size and the size it must be, and
+//!   `--resize` makes it that size by the nearest pixel, as the tools
+//!   already paint it (`--write` writes it).
 //! - `--check` makes them and compares them with the theme's, and exits 1
-//!   when one differs, a drawn file is missing, or a side file
+//!   when one differs, a drawn file is missing or not at its size, or a
+//!   side file
 //!   (made-from.txt, frame-checks.txt) is back. The games repo's commit
 //!   hook runs it on each theme a commit touches. A theme with no build
 //!   plan passes: nothing builds it yet.
@@ -52,10 +58,17 @@ pub struct BuildArgs {
     #[arg(long, value_name = "DIR")]
     pub games: Option<PathBuf>,
     /// Make the built files and compare them with the theme's: exit 1
-    /// when one differs, a file art.txt draws is missing, or
-    /// made-from.txt or frame-checks.txt is there. Writes nothing.
+    /// when one differs, a file art.txt draws is missing, a picture drawn
+    /// with no transform is not its box times the scale, or made-from.txt
+    /// or frame-checks.txt is there. Writes nothing.
     #[arg(long, conflicts_with_all = ["take", "write"])]
     pub check: bool,
+    /// Make each picture art.txt draws with no transform its box times the
+    /// scale, by the nearest pixel, as the tools paint it now (the page
+    /// smoothed it). Without --write it says which and to what size. A
+    /// picture drawn at two sizes is left: it needs a picture for each.
+    #[arg(long, conflicts_with_all = ["take", "check"])]
+    pub resize: bool,
     /// Cut the theme's art.txt, made-from.txt and frame-checks.txt onto
     /// its records (actors, rooms, the theme's settings), refused unless
     /// the records make the same bytes again. Without --write it says
@@ -503,6 +516,96 @@ fn missing_files(dir: &Path, art: &str) -> Vec<String> {
         .collect()
 }
 
+/// A picture art.txt draws with no transform that isn't made at its box
+/// times the look's scale (GitHub issue 404).
+struct OffSize {
+    file: String,
+    is: [u32; 2],
+    /// The sizes it is drawn at, in the look's pixels: one, or one for
+    /// each box where the rules draw it in several.
+    drawn: Vec<[u32; 2]>,
+}
+
+impl OffSize {
+    /// The one size it must be made at; None when it is drawn at several.
+    fn want(&self) -> Option<[u32; 2]> {
+        match self.drawn[..] {
+            [one] => Some(one),
+            _ => None,
+        }
+    }
+
+    fn said(&self, a: &BuildArgs) -> String {
+        let Self { file, is, .. } = self;
+        let sizes: Vec<String> = self
+            .drawn
+            .iter()
+            .map(|d| format!("{} by {}", d[0], d[1]))
+            .collect();
+        let head = format!(
+            "{file} is {} by {}, and art.txt draws it with no transform at",
+            is[0], is[1]
+        );
+        match self.want() {
+            Some(_) => format!(
+                "{head} {}: a picture is made at its box times the scale (gp theme build {} {} --resize --write makes it so by the nearest pixel)",
+                sizes[0], a.game, a.theme
+            ),
+            None => format!(
+                "{head} {} sizes, {}: each needs a picture of its own, made at its box times the scale",
+                sizes.len(),
+                sizes.join(" and ")
+            ),
+        }
+    }
+
+    /// The picture made its size by the nearest pixel, as
+    /// `gp_look::paint` samples a draw with no transform.
+    fn resized(&self, dir: &Path, to: [u32; 2]) -> Result<()> {
+        let at = dir.join(&self.file);
+        let p = gp_theme::pix::Rgba::load(&at).map_err(anyhow::Error::msg)?;
+        let mut out = gp_theme::pix::Rgba::new(to[0], to[1]);
+        let from = |v: u32, of: u32, to: u32| (u64::from(v) * u64::from(of) / u64::from(to)) as u32;
+        for y in 0..to[1] {
+            for x in 0..to[0] {
+                let c = p.get(from(x, p.width, to[0]), from(y, p.height, to[1]));
+                out.set(x, y, c);
+            }
+        }
+        fs::write(&at, out.png()).with_context(|| format!("writing {}", at.display()))
+    }
+}
+
+/// The pictures art.txt draws with no transform that aren't their box
+/// times its scale, in the order it names them. A file that is missing or
+/// no PNG is not measured.
+fn off_size(dir: &Path, art: &str) -> Vec<OffSize> {
+    let Ok(rules) = gp_present::art::ArtRules::read(art) else {
+        return Vec::new();
+    };
+    let k = i64::from(rules.scale.max(1));
+    let mut out: Vec<OffSize> = Vec::new();
+    for (file, size) in rules.boxes() {
+        let drawn = [size[0] * k, size[1] * k].map(|v| u32::try_from(v).unwrap_or(0));
+        if drawn.contains(&0) {
+            continue;
+        }
+        if let Some(o) = out.iter_mut().find(|o| o.file == file) {
+            o.drawn.push(drawn);
+            continue;
+        }
+        if let Ok((w, h)) = gp_theme::pix::Rgba::size_of(&dir.join(&file)) {
+            out.push(OffSize {
+                file,
+                is: [w, h],
+                drawn: vec![drawn],
+            });
+        }
+    }
+    out.retain(|o| o.drawn.iter().any(|d| *d != o.is));
+    out
+}
+
 fn places(a: &BuildArgs) -> Result<Folders> {
     let games = gp_cli_kit::games::games_dir(a.games.as_deref()).ok_or_else(|| {
         anyhow!(
@@ -612,6 +715,27 @@ pub fn run(a: &BuildArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> {
         problems.push(format!("art.txt draws {m}, which the theme does not have"));
     }
     let wrote = a.write && !a.check;
+    let mut off = off_size(&f.dir, &art);
+    let mut resized = Vec::new();
+    if a.resize {
+        for (o, to) in off.iter().filter_map(|o| Some((o, o.want()?))) {
+            if wrote {
+                o.resized(&f.dir, to)?;
+            }
+            resized.push(format!(
+                "{} {} {} by {} by the nearest pixel (it {} {} by {})",
+                if wrote { "made" } else { "would make" },
+                o.file,
+                to[0],
+                to[1],
+                if wrote { "was" } else { "is" },
+                o.is[0],
+                o.is[1]
+            ));
+        }
+        off.retain(|o| o.want().is_none());
+    }
+    problems.extend(off.iter().map(|o| o.said(a)));
     if wrote {
         for file in &changes {
             let made = if file == Stream::Art.file() {
@@ -639,12 +763,12 @@ pub fn run(a: &BuildArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> {
     } else {
         format!("{at}: would write {} (give --write)", changes.join(" and "))
     };
-    for p in &problems {
+    for p in problems.iter().chain(&resized) {
         let _ = write!(text, "\n  {p}");
     }
     let failed = a.check && !problems.is_empty();
     Ok(Outcome {
-        json: json!({"theme": at, "plan": true, "changes": changes, "problems": problems, "written": wrote, "exceptions": exceptions}),
+        json: json!({"theme": at, "plan": true, "changes": changes, "problems": problems, "resized": resized, "written": wrote, "exceptions": exceptions}),
         text,
         exit: u8::from(failed),
     })
@@ -663,7 +787,9 @@ mod tests {
         fs::create_dir_all(dir.join("art")).unwrap();
         fs::create_dir_all(&src).unwrap();
         fs::write(d.join("mosshop").join("roms.toml"), "").unwrap();
-        fs::write(dir.join("art/hop.png"), b"png").unwrap();
+        for file in ["art/hop.png", "art/a.png"] {
+            fs::write(dir.join(file), b"png").unwrap();
+        }
         fs::write(
             root.join("package.toml"),
             "[package]\nname = \"me/dusk\"\ntitle = \"Dusk\"\n",
@@ -676,7 +802,7 @@ mod tests {
         .unwrap();
         fs::write(
             dir.join("art.txt"),
-            "gp-art 1\nscale 4\n# the frog\npic sprite-frog-01 art/hop.png 32 32 0 0\npic letter-A art/hop.png 16 16 0 0\n#+ room screen_pond\n#+ room_cells t01 tile=0x01\n",
+            "gp-art 1\nscale 4\n# the frog\npic sprite-frog-01 art/hop.png 32 32 0 0\npic letter-A art/a.png 16 16 0 0\n#+ room screen_pond\n#+ room_cells t01 tile=0x01\n",
         )
         .unwrap();
         fs::write(
@@ -739,6 +865,7 @@ mod tests {
             check,
             take,
             write,
+            resize: false,
         };
         let paths = gp_evidence::Paths::resolve(Some(d.path().join("home")), None, None).unwrap();
         // No plan yet: the check passes, nothing builds the theme.
@@ -767,6 +894,31 @@ mod tests {
             side_text(&f.dir, "frame-checks.txt").unwrap(),
             "gp-frame-checks 1\nsprite-frog-01 F01 abc ok\n"
         );
+        // GitHub issue 404: a picture drawn with no transform is its box
+        // times the scale. One that is not fails the check by name, and
+        // --resize makes it so by the nearest pixel, only with --write.
+        let hop = f.dir.join("art/hop.png");
+        let mut small = gp_theme::pix::Rgba::new(2, 2);
+        small.set(1, 0, [200, 0, 0, 255]);
+        fs::write(&hop, small.png()).unwrap();
+        let bad = run(&args(true, false, false), &paths).unwrap();
+        assert_eq!(bad.exit, 1);
+        let said = "art/hop.png is 2 by 2, and art.txt draws it with no transform at 128 by 128";
+        assert!(bad.text.contains(said), "{}", bad.text);
+        assert!(bad.text.contains("--resize --write"), "{}", bad.text);
+        let resize = |write: bool| BuildArgs {
+            resize: true,
+            ..args(false, false, write)
+        };
+        let dry = run(&resize(false), &paths).unwrap();
+        assert!(dry.text.contains("would make art/hop.png 128 by 128"));
+        assert_eq!(fs::read(&hop).unwrap(), small.png());
+        run(&resize(true), &paths).unwrap();
+        let made = gp_theme::pix::Rgba::load(&hop).unwrap();
+        assert_eq!((made.width, made.height), (128, 128));
+        assert_eq!(made.get(63, 127), [0, 0, 0, 0]);
+        assert_eq!(made.get(64, 0), [200, 0, 0, 255]);
+        assert_eq!(run(&args(true, false, false), &paths).unwrap().exit, 0);
     }
 
     /// GitHub issue 378: the look's sounds, its roles' files and their
@@ -782,6 +934,7 @@ mod tests {
             check,
             take,
             write,
+            resize: false,
         };
         let paths = gp_evidence::Paths::resolve(Some(d.path().join("home")), None, None).unwrap();
         run(&args(false, true, true), &paths).unwrap();
@@ -823,6 +976,7 @@ mod tests {
             check: false,
             take,
             write,
+            resize: false,
         };
         let paths = gp_evidence::Paths::resolve(Some(d.path().join("home")), None, None).unwrap();
         run(&args(true, true), &paths).unwrap();

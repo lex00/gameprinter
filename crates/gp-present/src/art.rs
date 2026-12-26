@@ -551,10 +551,14 @@ impl OnRule {
     }
 
     fn art(&self) -> &str {
+        &self.sized().art
+    }
+
+    fn sized(&self) -> &Sized {
         match self {
-            OnRule::Pic(p) => &p.art.art,
-            OnRule::Also(a) => &a.art.art,
-            OnRule::Timed(t) => &t.art.art,
+            OnRule::Pic(p) => &p.art,
+            OnRule::Also(a) => &a.art,
+            OnRule::Timed(t) => &t.art,
         }
     }
 }
@@ -1417,6 +1421,62 @@ impl ArtRules {
         self.emitter_files().for_each(&mut add);
         // Last again: the panels' pictures.
         self.panels.files().for_each(&mut add);
+        out
+    }
+
+    /// Each box a rule draws a picture in with no transform of the rule's,
+    /// the file and the box's size in game pixels, each pair once: such a
+    /// draw is smoothed by the page and sampled at the nearest pixel by the
+    /// tools, so its picture is made at the box times [`ArtRules::scale`]
+    /// (GitHub issue 404). A draw with a transform, a layer, a plane, a
+    /// panel, a stage's piece and a particle are sampled alike by both and
+    /// are not here.
+    #[must_use]
+    pub fn boxes(&self) -> Vec<(String, [i64; 2])> {
+        let turned = |build: &str| self.depth.transforms.iter().any(|(b, _)| b == build);
+        // A rule's picture by the game's picture it is drawn for ("" where
+        // it is drawn for none).
+        let mut rules: Vec<(&str, &Sized)> = Vec::new();
+        rules.extend(self.pics.iter().map(|p| (p.build.as_str(), &p.art)));
+        rules.extend(self.timed.iter().map(|t| (t.build.as_str(), &t.art)));
+        rules.extend(self.also.iter().map(|a| (a.build.as_str(), &a.art)));
+        rules.extend(self.near.iter().map(|n| ("", &n.art)));
+        rules.extend(
+            self.region_pics
+                .iter()
+                .map(|(_, p)| (p.build.as_str(), &p.art)),
+        );
+        rules.extend(
+            self.region_timed
+                .iter()
+                .map(|(_, t)| (t.build.as_str(), &t.art)),
+        );
+        let on = self.on_screen.iter().map(|o| &o.rule);
+        let on = on.chain(self.with_figure.iter().map(|o| &o.rule));
+        let on = on.chain(self.when_counters.iter().map(|o| &o.rule));
+        rules.extend(on.map(|r| (r.build(), r.sized())));
+        for s in &self.sprites {
+            rules.extend(s.frames.iter().chain(&s.lefts).map(|(_, a)| ("", a)));
+        }
+        rules.extend(self.plays.iter().map(|r| ("", &r.art)));
+        let rules = rules
+            .into_iter()
+            .filter(|(b, s)| s.transform.is_none() && !turned(b))
+            .map(|(_, s)| (s.art.clone(), s.size));
+        let props = self
+            .props
+            .iter()
+            .map(|p| (p.art.clone(), [p.rect[2], p.rect[3]]));
+        let pieces = self.depth.pieces.iter();
+        let pieces = pieces
+            .filter(|p| p.transform.is_none() && !p.turned)
+            .map(|p| (p.art.clone(), p.size));
+        let mut out: Vec<(String, [i64; 2])> = Vec::new();
+        for b in rules.chain(props).chain(pieces) {
+            if !out.contains(&b) {
+                out.push(b);
+            }
+        }
         out
     }
 
