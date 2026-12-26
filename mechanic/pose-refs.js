@@ -342,6 +342,18 @@ export function sentWhy(tag) {
   return `@${tag} is sent: REMOVE under its picture takes it off`;
 }
 
+/** The reasons SEND BACK offers at one press, beside the box for the
+ *  person's own words (GitHub issue 409). Each is kept as plain words. */
+export const BACK_REASONS = ["wrong pose", "wrong proportions", "background not flat", "cut fault", "not the same character"];
+
+/** The words in SEND BACK's box with `reason` added: after what is there,
+ *  and once. */
+export function withReason(words, reason) {
+  const had = String(words ?? "").trim();
+  if (had.split(/\s*[,;]\s*/).includes(reason)) return had;
+  return had ? `${had}, ${reason}` : reason;
+}
+
 /** The word on the answer that declines a question the page asks before it
  *  does something (a reference's sentence, an anchor's GENERATE, making an
  *  approved pose again, halting the loop): nothing is sent and nothing

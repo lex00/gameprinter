@@ -39,7 +39,7 @@
 // bands are (pose-layers.js, fold).
 // The routes are gp serve's (mechanic/server.rs, poses_route).
 
-import { REMAKE_OPEN, references, tagsNamed, danglingWords, cutSentences, anchorParts, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, buttonClass, sentWhy, LEAVE, paidLabel, labelInto, poseAddress, poseRoute, poseStatus, actorTag, inFilter, stageFit, POSE_FILTERS, MODELS, defaultModel, railParts, railWords, otherHead, sharedPictures, prunedHead, keptParts, keptTitle, builtParts } from "./pose-refs.js";
+import { REMAKE_OPEN, references, tagsNamed, danglingWords, cutSentences, anchorParts, anchorAsk, approveWhy, withPicture, candidateWords, boxOnPreview, typedBox, ownControl, recipeOf, buttonClass, sentWhy, LEAVE, paidLabel, labelInto, poseAddress, poseRoute, poseStatus, actorTag, inFilter, stageFit, POSE_FILTERS, MODELS, defaultModel, railParts, railWords, otherHead, sharedPictures, prunedHead, keptParts, keptTitle, builtParts, BACK_REASONS, withReason } from "./pose-refs.js";
 import { compose, words as partsWords } from "./pose-parts.js";
 import * as layers from "./pose-layers.js";
 import * as remake from "./pose-remake.js";
@@ -1534,6 +1534,20 @@ for (const k of ["keydown", "keyup", "keypress"]) {
   $("pose-back-words").addEventListener(k, (ev) => ev.stopPropagation());
 }
 $("pose-back-words").addEventListener("input", backable);
+// The reasons at one press: each adds its words to the box, where the
+// person may say more before SEND BACK.
+for (const reason of BACK_REASONS) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "btn s quiet";
+  b.textContent = reason.toUpperCase();
+  b.title = `Adds "${reason}" to the words SEND BACK keeps. Nothing is sent until SEND BACK`;
+  b.addEventListener("click", () => {
+    $("pose-back-words").value = withReason($("pose-back-words").value, reason);
+    backable();
+  });
+  $("pose-back-reasons").append(b);
+}
 $("pose-send-back").addEventListener("click", async () => {
   const cell = open, sha = chosen(), words = $("pose-back-words").value.trim();
   if (!cell || !sha || !words || shown?.approved) return;

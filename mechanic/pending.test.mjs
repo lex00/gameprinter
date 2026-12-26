@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { pendingRoute, pendingAddress, countWords, whyWords, cutWords, gameSize, groupHead, groupKey, groupParts, EVERY_MS,
   APPROVE_SAYS, CUT_CAPTION, approveBody, refusedWords, notWrittenWords, judgedParts, judgedHead, saidWords,
-  keepBody, keptMark, notBuiltWords, notBuiltOldWords, unshippedWords, stamp, agentNoteWords, earlierHead, bankParts, fitParts, refitParts, refitBody } from "./pending.js";
+  keepBody, keptMark, notBuiltWords, notBuiltOldWords, unshippedWords, stamp, agentNoteWords, earlierHead, bankParts, fitParts, refitParts, refitBody, roundParts } from "./pending.js";
+import { BACK_REASONS, withReason } from "./pose-refs.js";
 
 import { clipClock, pictureAt, largeZoom, recipeWords, SPEEDS } from "./clip-play.js";
 
@@ -541,4 +542,34 @@ test("a clip's take draws its first picture and goes to the next on the clock, a
   assert.equal(pictureAt(frames, 8), 1);
   assert.equal(largeZoom(46, 44), 7, "a whole multiple");
   assert.equal(recipeWords({ move: "a-step", model: "a-model", seconds: "5", credits: 50, dollars: "$0.50" }), "MOVE a-step · MODEL a-model · 5 S · 50 CREDITS ($0.50)", "what is there, and no more");
+});
+
+test("a pose of two rounds shows both prompts side by side, the newest first, with the changed line marked and the words it was sent back with", () => {
+  const g = structuredClone(reply.groups[0]);
+  const now = Date.UTC(2026, 11, 8, 19, 24);
+  g.poses[0].rounds = [
+    { label: "Y01 R2", round: 2, sha256: SHA("2"), made_ms: 2, model: "model-b", credits: 2, there: true, approved: true, picture: "p2",
+      prompt: "A figure.\nIt stands upright.",
+      lines: [{ mark: " ", text: "A figure." }, { mark: "-", text: "It sits." }, { mark: "+", text: "It stands upright." }] },
+    { label: "Y01 R1", round: 1, sha256: SHA("1"), made_ms: 1, model: "model-a", there: true, picture: "p1",
+      prompt: "A figure.\nIt sits.", lines: [{ mark: " ", text: "A figure." }, { mark: " ", text: "It sits." }],
+      sent_back: { at_ms: now, words: "wrong pose", by: "page" } },
+  ];
+  const [y01, y02] = groupParts(g, "alook", now).poses;
+  assert.deepEqual(y01.prompts.map((r) => [r.label, r.prompt]), [["Y01 R2 · APPROVED", "A figure.\nIt stands upright."], ["Y01 R1", "A figure.\nIt sits."]]);
+  assert.deepEqual(y01.prompts[0].lines, [
+    { text: "  A figure.", added: false, removed: false },
+    { text: "- It sits.", added: false, removed: true },
+    { text: "+ It stands upright.", added: true, removed: false },
+  ]);
+  assert.match(y01.prompts[0].made, /^model-b · 2 CREDITS · MADE /);
+  assert.match(y01.prompts[1].made, /^model-a · MADE /, "no cost where the round's line keeps none");
+  assert.match(y01.prompts[1].sentBack, /^SENT BACK \d\d:\d\d ON THE PAGE: "wrong pose"$/);
+  assert.equal(y02.prompts, null, "a pose the route gives no rounds for shows none");
+  assert.equal(roundParts([g.poses[0].rounds[0]]), null, "nor does a pose of one round");
+  const src = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
+  assert.match(src, /navigator\.clipboard\.writeText\(r\.prompt\)/, "COPY PROMPT copies the prompt as it was sent");
+  // The reasons SEND BACK offers are added to its words, once each.
+  assert.equal(withReason(withReason("", BACK_REASONS[0]), BACK_REASONS[0]), "wrong pose");
+  assert.equal(withReason("his hat", "cut fault"), "his hat, cut fault");
 });

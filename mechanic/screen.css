@@ -532,6 +532,7 @@ body:not(.pose-open) #pose-list .rail-element { width: 260px; }
 /* SEND BACK and its words: not on an approved pose, which UNLOCK opens. */
 #pose-back { display: inline-flex; align-items: center; gap: 4px; }
 #pose-back-words { width: 22ch; }
+#pose-back-reasons { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 #pose-bar.locked #pose-back { display: none; }
 #pose-nudge, #pose-mark-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 8px 0; }
 #pose-nudge[hidden], #pose-mark-panel[hidden] { display: none; }
@@ -762,6 +763,16 @@ body.pending-page main > :not(#pending) { display: none; }
 .pend-earlier { align-self: flex-start; }
 .pend-earlier summary { cursor: pointer; font: bold var(--f-s) var(--mono); }
 .pend-agent { font-style: italic; }
+/* A pose's rounds side by side with the prompt each sent (GitHub issue 409). */
+.pend-prompts { margin: 8px 0 0; }
+.pend-prompts-head { max-width: none; }
+.pend-prompt { width: 340px; }
+.pend-prompt .pend-said, .pend-prompt .pend-mark { max-width: 340px; }
+.pend-row .pend-prompt img.on-key { width: 140px; height: 140px; }
+.pend-prompt-text { width: 100%; max-height: 260px; overflow-y: auto; box-sizing: border-box; padding: 6px; border: 1px solid var(--muted); background: var(--bg); font: 12px var(--mono); user-select: text; }
+.pend-prompt-text p { margin: 0 0 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pend-added { color: var(--ok); font-weight: bold; }
+.pend-removed { color: var(--bad); text-decoration: line-through; }
 .pend-fitted { width: 96px; image-rendering: pixelated; }
 /* A handed-off clip that doesn't show its row's goal (GitHub issue 155). */
 .clip-missed { font: bold var(--f-xs) var(--mono); color: var(--bad); }

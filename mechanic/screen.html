@@ -175,6 +175,9 @@
                down with the person's words, a sent_back line in the run's
                verdicts.jsonl through the pending page's route. -->
           <span id="pose-back">
+            <!-- The reasons at one press (pose-refs.js, BACK_REASONS):
+                 each adds its words to the box. -->
+            <span id="pose-back-reasons"></span>
             <input type="text" id="pose-back-words" class="field" placeholder="what is wrong with it" aria-label="What is wrong with the picked candidate: SEND BACK keeps these words">
             <button type="button" id="pose-send-back" class="btn" disabled title="Sends the picked candidate back with your words: kept as your verdict in the run's verdicts.jsonl, for your agent to read. No call is made">SEND BACK</button>
           </span>

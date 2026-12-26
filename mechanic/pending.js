@@ -73,6 +73,12 @@
 // under it, marked YOUR AGENT SAYS: it is the agent's claim, not a verdict
 // (GitHub issue 247).
 //
+// A pose with more than one round shows them side by side under its
+// pictures, the newest first and the approved one marked (GitHub issue
+// 409): each round's picture, its model, its cost in credits, your words
+// where you sent it back, and the prompt it sent with the lines that differ
+// from the round before marked. COPY PROMPT copies a round's prompt.
+//
 // What it decides is in the exported functions, tested on made-up replies in
 // pending.test.mjs; start() is the page.
 
@@ -403,6 +409,29 @@ export function earlierHead(rounds) {
   return `${plural(folded.length, "EARLIER ROUND")}, FOLDED UNDER ${newest?.label ?? "THE NEWEST"}`;
 }
 
+/** What the rounds side by side say above them. */
+export const PROMPTS_HEAD = "EVERY ROUND, THE NEWEST FIRST, WITH THE PROMPT IT SENT. + IS A LINE THE ROUND BEFORE DID NOT SEND, - ONE THIS ROUND DROPPED.";
+
+/** A pose's rounds side by side (the route's `rounds`, the newest first):
+ *  each with its label, the approved one marked, its picture, its model
+ *  and cost, the words it was sent back with, and its prompt's lines, each
+ *  marked where it differs from the round before. Null for a pose of
+ *  fewer than two rounds. */
+export function roundParts(rounds, now = Date.now()) {
+  if ((rounds ?? []).length < 2) return null;
+  return rounds.map((r) => ({
+    label: `${r.label}${r.approved ? " · APPROVED" : ""}`,
+    approved: r.approved === true,
+    sha256: r.sha256,
+    picture: r.picture,
+    there: r.there !== false,
+    made: [r.model || "NO MODEL KEPT", r.credits == null ? null : plural(r.credits, "CREDIT"), r.made_ms ? `MADE ${stamp(r.made_ms, now)}` : null].filter(Boolean).join(" · "),
+    sentBack: sentBackOf(r.sent_back, now),
+    prompt: r.prompt ?? "",
+    lines: (r.lines ?? []).map((l) => ({ text: `${l.mark} ${l.text}`, added: l.mark === "+", removed: l.mark === "-" })),
+  }));
+}
+
 /** What a remade pose's newest round answers. */
 function beforeOf(s, now) {
   if (!s) return null;
@@ -455,6 +484,7 @@ export function groupParts(g, theme, now = Date.now()) {
       banks: bankParts(p.banks, theme),
       keep: p.why === "remade" && p.approved?.sha256 ? keepRoute : null,
       before: beforeOf(p.sent_back_before, now),
+      prompts: roundParts(p.rounds, now),
     })),
     elements: (g.elements ?? []).map((e) => ({
       id: e.id,
@@ -708,6 +738,35 @@ function drawFit(f, fit) {
   }
 }
 
+/** A pose's rounds side by side with what each sent, and COPY PROMPT on
+ *  each. It is no verdict, so it stays on while one is in flight. */
+function drawPrompts(p) {
+  const wrap = el("div", "pend-prompts");
+  wrap.append(el("p", "pend-said pend-prompts-head", PROMPTS_HEAD));
+  const row = el("div", "pend-row");
+  for (const r of p.prompts) {
+    const f = figure(`pend-prompt${r.approved ? " pend-approved" : ""}`, r.label);
+    f.append(r.there ? picture(r.picture, r.label, "on-key") : el("p", "pend-gone", "ITS PICTURE IS NOT HERE"));
+    f.append(el("p", "pend-said", r.made));
+    if (r.sentBack) f.append(el("p", "pend-mark pend-bad", r.sentBack));
+    const text = el("div", "pend-prompt-text");
+    for (const l of r.lines) text.append(el("p", l.added ? "pend-added" : l.removed ? "pend-removed" : null, l.text));
+    const copy = el("button", "btn s pend-copy", "COPY PROMPT");
+    copy.type = "button";
+    copy.title = `Copies the prompt ${r.label} sent, as it was sent. It changes nothing`;
+    copy.addEventListener("click", async () => {
+      let ok = true;
+      try { await navigator.clipboard.writeText(r.prompt); } catch { ok = false; }
+      copy.textContent = ok ? "COPIED" : "COULDN'T COPY: SELECT THE TEXT";
+      setTimeout(() => { copy.textContent = "COPY PROMPT"; }, 1500);
+    });
+    f.append(text, copy);
+    row.append(f);
+  }
+  wrap.append(row);
+  return wrap;
+}
+
 function drawItem(p, kind) {
   const key = `${kind}:${p.cell ?? p.id}`;
   const box = el("div", kind === "pose" ? "pend-pose" : "pend-pose pend-element");
@@ -800,6 +859,7 @@ function drawItem(p, kind) {
     row.append(figure("pend-approved pend-bank-of", b.label, a));
   }
   box.append(row);
+  if (p.prompts) box.append(drawPrompts(p));
   return box;
 }
 
