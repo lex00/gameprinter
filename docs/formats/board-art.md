@@ -536,7 +536,7 @@ Each of `picture` and `flags` is `{ word = W, byte = B }`, byte B (0 the lowest,
 
 The body's position gives the entry's x and y. With the mapping's `board_units = true` (feature `platform.board_units`) the position is the board's own units, from the screen's top left with y down, and the board draws the 32 by 32 picture with its top left there, each unit two screen pixels: the entry holds the bytes that draw it there, `(x + 3, 241 - y)` (`gp_arcade::video::sprite_bytes`). Without it the position is the sprite RAM's own bytes, as the mapping reads them from the game's object slots (Tapper's model today), the entry holds them as they are, and the board draws the picture with its top left at `(x - 3, 241 - y)` units (`gp_arcade::video::sprite_place`). The two draw the same picture of the same frame, and a theme's picture of a sprite lands in the same place either way. An entity with a `board_sprite` is drawn only by the board; a body of an entity without one is still drawn by tile kind over the board's picture, placed the board's way.
 
-A model that names none of this draws as before: an arcade model's bodies as boxes by tile kind, and the page's REVIEW REBUILD says so beside it.
+A model that names none of this draws as before: an arcade model's bodies as boxes by tile kind.
 
 ## Themes
 

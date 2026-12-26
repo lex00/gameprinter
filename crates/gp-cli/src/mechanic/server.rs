@@ -24,8 +24,7 @@
 //! | `POST /api/talk` | The person's turn |
 //! | `POST /api/pick` | Opens another mechanic of the quest log; nothing goes to the agent |
 //! | `POST /api/handoff` | Hands a quest log row to the agent: its "Let's do" turn |
-//! | `GET /api/clips/N/review.json`, `/api/clips/N/review/NAME.png` | A clip on the model beside the original ([`super::review`]) |
-//! | `GET /api/clips/N.rebuild.json` | The same review as REVIEW REBUILD reads it: the pictures' addresses with the entities, what differs and the draws |
+//! | `GET /api/clips/N.rebuild.json` | A session's clip on the model beside the original ([`super::review`]): each compared frame's original frame, whether the mapped state agrees there and the measures that differ, for the screen page's strip |
 //! | `GET /api/screen/sprite-runs?id=CLIP` | A corpus clip's sprite runs for the screen page ([`super::sprite_runs`]): `scanning` while the scan runs off the page's thread, then its runs, kept by the clip and the model's version |
 //! | `GET /api/clips/N.measure.json` | A clip's measurements, when `gp mechanic contacts` wrote them |
 //! | `POST /api/clips/stage` | Whether a clip about to be handed off spans a stage |
@@ -461,9 +460,6 @@ pub(crate) fn exec(c: std::process::Command) -> anyhow::Error {
     )
 }
 
-/// What the page says beside an arcade game's model on review.
-const ARCADE_ART: &str = "For now an arcade game's model is drawn by tile kind, as blocks of color where the original shows the game's art.";
-
 /// The page's server for a game, ready to answer at `port` (its own, or
 /// `gp serve`'s, which mounts it at /mechanic/GAME/), with the mechanic
 /// `a` asks for open: its session made when new.
@@ -815,27 +811,6 @@ impl Server {
                 "no games checkout, so no model to play: start the page with --games",
             )
         })
-    }
-
-    /// A review on the model with, on an arcade game whose model names
-    /// none of its board's art, the sentence the page shows beside it
-    /// (`art`): the model's side is drawn by tile kind, so no one reads
-    /// its blocks as the model's art gone wrong.
-    fn art_said(&self, mut v: Value) -> Value {
-        if self.platform == Platform::Arcade && !self.board_art() {
-            v["art"] = json!(ARCADE_ART);
-        }
-        v
-    }
-
-    /// Whether the game's model names its board's own art (a level's
-    /// `present.board` or an entity's `board_sprite`,
-    /// docs/formats/board-art.md), so its side isn't drawn by tile kind.
-    fn board_art(&self) -> bool {
-        self.rebuild
-            .as_ref()
-            .and_then(|r| gp_model::parts::read(&r.game).ok())
-            .is_some_and(|m| gp_look::board::names_board(&m))
     }
 
     /// A point-and-tell request (the person paused, boxed part of the
@@ -1368,39 +1343,6 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
                 .collect();
             Ok(Response::json(&json!({"lines": lines})))
         }
-        // A clip played on the model beside the original ([`super::review`]):
-        // made on first ask, which takes as long as scoring the clip.
-        ("GET" | "HEAD", p) if clip_number(p, "/api/clips/", "/review.json").is_some() => {
-            let n = clip_number(p, "/api/clips/", "/review.json").unwrap_or(0);
-            let session = s.target(req.param("mechanic"))?;
-            if !session.dir.join(format!("clips/{n:03}.toml")).is_file() {
-                return Ok(Response::error(404, "no such clip"));
-            }
-            let Some(r) = &s.rebuild else {
-                return Ok(Response::error(
-                    404,
-                    "no games checkout, so no model to review on: start the page with --games",
-                ));
-            };
-            match super::review::review(&s.paths, r, &session.dir, n) {
-                Ok(v) => Ok(Response::json(&s.art_said(v))),
-                Err(e) => Ok(Response::error(409, &format!("{e:#}"))),
-            }
-        }
-        ("GET" | "HEAD", p) if p.starts_with("/api/clips/") && p.contains("/review/") => {
-            let rest = &p["/api/clips/".len()..];
-            let Some((n, name)) = rest
-                .split_once("/review/")
-                .and_then(|(n, name)| Some((n.parse::<u64>().ok()?, name)))
-            else {
-                return Ok(Response::error(404, "no such picture"));
-            };
-            let session = s.target(req.param("mechanic"))?;
-            match super::review::picture(&session.dir, n, name) {
-                Some(b) => Ok(Response::bytes("image/png", b)),
-                None => Ok(Response::error(404, "no such picture")),
-            }
-        }
         // What the agents are doing in every topic of the game, for the
         // watch panel ([`super::watch::game_view`]); `?mechanic=` is the one
         // open in the page.
@@ -1575,6 +1517,8 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
             *s.session.lock().expect("session lock") = Some(session);
             Ok(Response::json(&json!({"mechanic": m})))
         }
+        // A clip played on the model beside the original ([`super::review`]):
+        // made on first ask, which takes as long as scoring the clip.
         ("GET" | "HEAD", p) if clip_number(p, "/api/clips/", ".rebuild.json").is_some() => {
             let n = clip_number(p, "/api/clips/", ".rebuild.json").unwrap_or(0);
             let session = s.target(req.param("mechanic"))?;
@@ -1586,11 +1530,11 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
                 Err(r) => return Ok(r),
             };
             match super::review::review(&s.paths, rb, &session.dir, n) {
-                Ok(v) => Ok(Response::json(&s.art_said(super::review::as_rebuild(
+                Ok(v) => Ok(Response::json(&super::review::as_rebuild(
                     &v,
                     n,
                     session.mechanic(),
-                )))),
+                ))),
                 Err(e) => Ok(Response::error(409, &format!("{e:#}"))),
             }
         }
@@ -1652,10 +1596,6 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
                 "log" => Ok(Response::bytes(
                     "text/plain; charset=utf-8",
                     sealed_log(&s.paths.home, &toml)?.into_bytes(),
-                )),
-                "rebuild.json" => Ok(Response::error(
-                    409,
-                    "a sealed run on the model waits for gp sealed (being ported in gameprinter-wt-port1): the review keeps its pictures beside the clip, and nothing of a sealed run may be kept",
                 )),
                 _ => Ok(Response::error(404, "a sealed run has .log")),
             }
@@ -7715,9 +7655,6 @@ pub(crate) mod tests {
         let (s, full) = get(&srv, "/api/sealed/sealed-run-001.log");
         assert_eq!(s, 200);
         assert_eq!(full.lines().count(), 2 + 5, "{full}");
-        let (s, body) = get(&srv, "/api/sealed/sealed-run-001.rebuild.json");
-        assert_eq!(s, 409);
-        assert!(body.contains("gp sealed"), "{body}");
         let row = Session::open(&srv.paths, "mosshop", SEALED_ROW).unwrap();
         assert_eq!(
             row.turns().unwrap().last().unwrap()["sealed"],
@@ -7859,9 +7796,8 @@ pub(crate) mod tests {
     }
 
     /// An arcade game's page: the player's absence names the arcade build,
-    /// and ON THE MODEL reviews a clip as on the NES (here, with no games
-    /// checkout, it says so), its review saying the model is drawn by tile
-    /// kind.
+    /// and a clip's review on the model is asked as on the NES (here, with
+    /// no games checkout, it says so).
     #[test]
     fn an_arcade_page_names_its_player_and_reviews_on_the_model() {
         let d = tempfile::tempdir().unwrap();
@@ -7890,43 +7826,14 @@ pub(crate) mod tests {
             "/api/clips",
             json!({"path": path, "start": 1, "inputs": inputs, "mechanic": "walk"}),
         );
-        for route in ["/api/clips/1/review.json", "/api/clips/1.rebuild.json"] {
-            let (s, body) = get(&srv, route);
-            assert_eq!(s, 404, "{route}: {body}");
-            assert!(body.contains("--games"), "{route}: {body}");
-        }
-        assert_eq!(srv.art_said(json!({}))["art"], json!(ARCADE_ART));
-        // A model that names its board's art isn't drawn by tile kind.
-        let game = d.path().join("cab");
-        std::fs::create_dir_all(&game).unwrap();
-        let model = "[model]\nschema = \"0.4\"\nname = \"cab\"\ntitle = \"Cab\"\nsource = \"cab\"\n\
-                     view = \"side\"\nframe_rate = \"30\"\nsystems = []\n\n\
-                     [input]\ndevice = \"arcade\"\n\n[input.actions]\nleft = \"left\"\n\n\
-                     [entities.player]\nrole = \"player\"\nsize = [16, 16]\n\n\
-                     [entities.player.hitbox]\nx = 0\ny = 0\nw = 16\nh = 16\n";
-        std::fs::write(game.join("model.toml"), model).unwrap();
-        srv.rebuild = Some(super::super::review::Rebuild {
-            game: game.clone(),
-            module: None,
-            follows: false,
-            rom: None,
-            assets: None,
-        });
-        assert!(gp_model::Model::parse(model).is_ok());
-        assert_eq!(srv.art_said(json!({}))["art"], json!(ARCADE_ART));
-        let board = format!(
-            "{model}\n[entities.player.board_sprite]\nslot = \"sprites\"\npicture = {{ number = 1 }}\n"
-        );
-        assert!(gp_model::Model::parse(&board).is_ok());
-        std::fs::write(game.join("model.toml"), board).unwrap();
-        assert_eq!(srv.art_said(json!({})), json!({}));
-        srv.platform = Platform::Nes;
-        assert_eq!(srv.art_said(json!({})), json!({}));
+        let (s, body) = get(&srv, "/api/clips/1.rebuild.json");
+        assert_eq!(s, 404, "{body}");
+        assert!(body.contains("--games"), "{body}");
         assert!(wasm_path(Path::new("/r"), Platform::Arcade).ends_with("gp_arcade_play.wasm"));
     }
 
     /// A clip's review on a game whose hook keeps a block of state, which
-    /// gp can't read, says its size and hash on both of the review's routes
+    /// gp can't read, says its size and hash in the review's notes
     /// (crate::clip_score::block_game: no ROM).
     #[test]
     fn a_clips_review_says_the_size_and_hash_of_the_games_own_block() {
@@ -7960,7 +7867,8 @@ pub(crate) mod tests {
             bytes.len(),
             &blake3::hash(&bytes).to_hex()[..16]
         );
-        for route in ["/api/clips/1/review.json", "/api/clips/1.rebuild.json"] {
+        {
+            let route = "/api/clips/1.rebuild.json";
             let (s, body) = get(&srv, route);
             assert_eq!(s, 200, "{route}: {body}");
             let v: Value = serde_json::from_str(&body).unwrap();
@@ -8032,7 +7940,7 @@ pub(crate) mod tests {
             rom: None,
             assets: None,
         });
-        let (s, body) = get(&srv, "/api/clips/1/review.json");
+        let (s, body) = get(&srv, "/api/clips/1.rebuild.json");
         assert_eq!(s, 409, "{body}");
         assert!(body.contains("no ROM with hash"), "{body}");
         assert!(!body.contains("module"), "{body}");
@@ -8041,10 +7949,14 @@ pub(crate) mod tests {
         rb.rom = Some((Arc::new(other), now));
         rb.assets = Some(d.path().join("assets-two"));
         srv.rebuild = Some(rb);
-        let (s, body) = get(&srv, "/api/clips/1/review.json");
+        let (s, body) = get(&srv, "/api/clips/1.rebuild.json");
         assert_eq!(s, 200, "{body}");
         let v: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["together_count"], v["frames"], "{body}");
+        let frames = v["frames"].as_array().unwrap();
+        assert_eq!(v["together_count"], frames.len(), "{body}");
+        // Each compared frame, from the clip's start (frame 10 of its path):
+        // the original's frame, agreeing, nothing differing.
+        assert_eq!(frames[0], json!({"f": 10, "together": true, "diffs": []}));
     }
 
     /// The screen's routes: the agent's ask as the tool wrote it, the
@@ -8361,19 +8273,17 @@ pub(crate) mod tests {
     }
 
     /// A review asks for a clip the session has and a games checkout to
-    /// play it on; its pictures are only its own.
+    /// play it on.
     #[test]
     fn a_review_needs_the_clip_and_the_game() {
         let d = tempfile::tempdir().unwrap();
         let srv = server(d.path());
-        assert_eq!(get(&srv, "/api/clips/9/review.json").0, 404);
+        assert_eq!(get(&srv, "/api/clips/9.rebuild.json").0, 404);
         let dir = srv.open_session().unwrap().dir.clone();
         fs::write(dir.join("clips/001.toml"), "start = 0\n").unwrap();
-        let (status, body) = get(&srv, "/api/clips/1/review.json");
+        let (status, body) = get(&srv, "/api/clips/1.rebuild.json");
         assert_eq!(status, 404);
         assert!(body.contains("no games checkout"), "{body}");
-        assert_eq!(get(&srv, "/api/clips/1/review/meta.json").0, 404);
-        assert_eq!(get(&srv, "/api/clips/1/review/../001.log").0, 404);
     }
 
     /// A request sent under another name (DNS rebinding: a page elsewhere
