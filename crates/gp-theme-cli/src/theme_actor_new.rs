@@ -1032,9 +1032,13 @@ pub fn run(a: &NewArgs, paths: &Paths) -> Result<Outcome> {
     // asked for one flat colour still draws a floor and a shadow in darker
     // shades of it, which a cut by nearness to one colour leaves standing.
     let sent = layers::ground_rgb(s.ground);
+    // A figure of its ground's own hue goes with the ground: then the cut
+    // by nearness stands, and the check below says the clash.
+    let by_colour = crate::theme_ops::key(&raw, None, crate::theme_ops::KEY_NEAR, true, None);
+    let solid = |i: &Rgba| i.pixels.iter().filter(|c| c[3] >= 128).count();
     let figure = match crate::clip_key::key(&raw, sent, crate::clip_key::Options::default()) {
-        Ok(k) => k.img,
-        Err(_) => crate::theme_ops::key(&raw, None, crate::theme_ops::KEY_NEAR, true, None),
+        Ok(k) if solid(&k.img) * 2 >= solid(&by_colour) => k.img,
+        _ => by_colour,
     };
     if !figure.pixels.iter().any(|c| c[3] >= 128) {
         bail!(
