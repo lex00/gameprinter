@@ -236,19 +236,19 @@ fn times(frames: &[usize], rate: f64) -> String {
 }
 
 /// What ffprobe says of a video.
-struct Probe {
-    seconds: f64,
-    width: u32,
-    height: u32,
-    fps: f64,
-    audio: bool,
+pub(crate) struct Probe {
+    pub seconds: f64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub audio: bool,
 }
 
 fn need(e: &std::io::Error, tool: &str) -> anyhow::Error {
     anyhow!("{tool} can't be run ({e}): a move is measured with ffmpeg and ffprobe. Install ffmpeg")
 }
 
-fn probe(file: &Path) -> Result<Probe> {
+pub(crate) fn probe(file: &Path) -> Result<Probe> {
     let o = Command::new("ffprobe")
         .args(["-v", "error", "-of", "json", "-show_entries"])
         .arg("format=duration:stream=codec_type,width,height,avg_frame_rate:stream_side_data=rotation")

@@ -545,9 +545,13 @@ pub struct VideoModel {
     /// Takes `audio`, which is on, and dearer or not, unless it is said.
     pub audio: bool,
     pub seed: bool,
+    /// Driven by a video (`POST /v1/video_to_video`, `--move`): its
+    /// ratios' numbers are tenths of a credit a second, and this is the
+    /// fewest credits a call is charged ([`driven_credits`]).
+    pub driven: Option<u32>,
 }
 
-pub const VIDEO_MODELS: [VideoModel; 4] = [
+pub const VIDEO_MODELS: [VideoModel; 6] = [
     VideoModel {
         id: "gen4_turbo",
         seconds: (2, 10),
@@ -563,6 +567,7 @@ pub const VIDEO_MODELS: [VideoModel; 4] = [
         last: false,
         audio: false,
         seed: true,
+        driven: None,
     },
     VideoModel {
         id: "gen4.5",
@@ -579,6 +584,7 @@ pub const VIDEO_MODELS: [VideoModel; 4] = [
         last: false,
         audio: false,
         seed: true,
+        driven: None,
     },
     VideoModel {
         id: "kling3.0_standard",
@@ -588,6 +594,7 @@ pub const VIDEO_MODELS: [VideoModel; 4] = [
         last: true,
         audio: true,
         seed: false,
+        driven: None,
     },
     VideoModel {
         id: "seedance2_mini",
@@ -608,18 +615,67 @@ pub const VIDEO_MODELS: [VideoModel; 4] = [
         last: true,
         audio: true,
         seed: true,
+        driven: None,
+    },
+    // The two a move drives (`POST /v1/video_to_video`), from the API's
+    // docs read 2026-12-26: neither takes a seed. The prompt's limit is
+    // not known, so kling3.0_standard's is held to.
+    VideoModel {
+        id: "kling_4",
+        seconds: (3, 30),
+        ratios: &[
+            ("720:1280", 94),
+            ("1280:720", 94),
+            ("940:940", 94),
+            ("1080:1920", 141),
+            ("1920:1080", 141),
+            ("1440:1440", 141),
+        ],
+        prompt: 2500,
+        last: false,
+        audio: false,
+        seed: false,
+        driven: Some(0),
+    },
+    // Its price at 1080p is not known, so gp asks for 720p alone.
+    VideoModel {
+        id: "kling_4_flash",
+        seconds: (3, 20),
+        ratios: &[("720:1280", 63), ("1280:720", 63), ("940:940", 63)],
+        prompt: 2500,
+        last: false,
+        audio: false,
+        seed: false,
+        driven: Some(29),
     },
 ];
 
+/// What a call a video drives costs in credits (the pricing guide, read
+/// 2026-12-26): `tenths` of a credit for each second of the output, and
+/// the same again for each second of the longer of the driver and the
+/// output, rounded up to a whole credit, and `least` at the least.
+/// kling_4 at 720p is 9.4 and 9.4, so 3 seconds from a 3 second driver
+/// are 57: what the first such call was estimated at and charged.
+#[must_use]
+pub fn driven_credits(tenths: u32, least: u32, seconds: u32, driver: f64) -> u32 {
+    let out = f64::from(seconds);
+    let all = f64::from(tenths) * (out + driver.max(out)) / 10.0;
+    // A hair over a whole credit is arithmetic, not a charge.
+    ((all - 1e-6).ceil() as u32).max(least)
+}
+
 /// The ids of [`VIDEO_MODELS`], as the command's choices.
-pub const VIDEO_IDS: [&str; 4] = [
+pub const VIDEO_IDS: [&str; 6] = [
     VIDEO_MODELS[0].id,
     VIDEO_MODELS[1].id,
     VIDEO_MODELS[2].id,
     VIDEO_MODELS[3].id,
+    VIDEO_MODELS[4].id,
+    VIDEO_MODELS[5].id,
 ];
 
-/// One image-to-video call, worked out and not sent.
+/// One video call, worked out and not sent: from a still
+/// (image-to-video), or driven by a move's video (video-to-video).
 #[derive(Debug, Clone)]
 pub struct VideoCall {
     pub model: &'static VideoModel,
@@ -640,9 +696,48 @@ impl VideoCall {
         prompt: String,
         seed: Option<u64>,
     ) -> Result<Self> {
+        Self::checked(model, ratio, seconds, prompt, seed, None)
+    }
+
+    /// [`Self::new`] for a call a move drives: `driver` is the length in
+    /// seconds of the video sent with it.
+    pub fn driven(
+        model: &str,
+        ratio: Option<&str>,
+        seconds: Option<u32>,
+        prompt: String,
+        driver: f64,
+    ) -> Result<Self> {
+        Self::checked(model, ratio, seconds, prompt, None, Some(driver))
+    }
+
+    fn checked(
+        model: &str,
+        ratio: Option<&str>,
+        seconds: Option<u32>,
+        prompt: String,
+        seed: Option<u64>,
+        driver: Option<f64>,
+    ) -> Result<Self> {
         let Some(m) = VIDEO_MODELS.iter().find(|m| m.id == model) else {
             bail!("no video model `{model}`: {}", VIDEO_IDS.join(", "));
         };
+        let by = |d: bool| {
+            VIDEO_MODELS
+                .iter()
+                .filter(|m| m.driven.is_some() == d)
+                .map(|m| m.id)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match (m.driven, driver) {
+            (Some(_), None) => bail!(
+                "{model} is driven by a move's video (--move NAME): a call from words alone is one of {}",
+                by(false)
+            ),
+            (None, Some(_)) => bail!("{model} takes no video to drive it: one of {}", by(true)),
+            _ => {}
+        }
         let Some((ratio, each)) = m
             .ratios
             .iter()
@@ -683,7 +778,10 @@ impl VideoCall {
             seconds,
             prompt,
             seed,
-            credits: each * seconds,
+            credits: match (m.driven, driver) {
+                (Some(least), Some(d)) => driven_credits(each, least, seconds, d),
+                _ => each * seconds,
+            },
         })
     }
 
@@ -714,6 +812,30 @@ impl VideoCall {
             b["seed"] = s.into();
         }
         b
+    }
+
+    /// The path the call is posted to.
+    #[must_use]
+    pub fn path(&self) -> &'static str {
+        if self.model.driven.is_some() {
+            "/v1/video_to_video"
+        } else {
+            "/v1/image_to_video"
+        }
+    }
+
+    /// The request's body of a call a move drives: `video` is the driver
+    /// and `still` the character's picture, each a data URI.
+    #[must_use]
+    pub fn driven_body(&self, video: &str, still: &str) -> Value {
+        serde_json::json!({
+            "model": self.model.id,
+            "videoUri": video,
+            "promptText": self.prompt,
+            "references": [{"uri": still}],
+            "ratio": self.ratio,
+            "duration": self.seconds,
+        })
     }
 }
 
@@ -902,6 +1024,18 @@ mod tests {
         assert!(c("gen4_turbo", Some("640:640"), None).is_err());
         assert!(c("gen4_image", None, None).is_err());
         assert!(VideoCall::new("gen4_turbo", None, None, "x".repeat(1001), None).is_err());
+        // A call a move drives: 9.4 credits a second of the output and of
+        // the longer of the two, rounded up, and a model's least.
+        let d = VideoCall::driven("kling_4", None, Some(3), "he waves".into(), 3.0).unwrap();
+        assert_eq!(
+            (d.credits, d.ratio, d.path()),
+            (57, "720:1280", "/v1/video_to_video")
+        );
+        assert_eq!(driven_credits(141, 0, 3, 5.0), 113);
+        assert_eq!(driven_credits(63, 29, 2, 2.0), 29);
+        assert!(c("kling_4", None, None).is_err());
+        assert!(VideoCall::driven("gen4_turbo", None, None, String::new(), 3.0).is_err());
+        assert!(VideoCall::driven("kling_4_flash", None, Some(21), String::new(), 3.0).is_err());
         let b = k.body("data:x", true);
         assert_eq!(
             b,

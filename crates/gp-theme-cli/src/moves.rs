@@ -8,7 +8,8 @@
 //! The record keeps where the video came from, who may use it
 //! ([`Rights`]), what gp measured of it ([`measure`]) and what a reviewer
 //! said of it ([`Review`]). `gp move list` ranks the moves by how well
-//! each would drive a character ([`score`]).
+//! each would drive a character ([`score`]). A move drives a character's
+//! clip through [`driver`] (`gp theme pose clip --move`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,7 @@ use serde_json::json;
 
 use crate::Outcome;
 
+pub(crate) mod driver;
 pub(crate) mod measure;
 #[cfg(test)]
 mod tests;
