@@ -74,8 +74,36 @@ const FAINT: f32 = 0.1;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
     /// The figure has nothing of the ground's hue, so that hue is taken out
-    /// of every pixel of it.
+    /// of every pixel of it, down to [`Options::own`].
     pub free_of_hue: bool,
+    /// The most of the ground's hue the figure's own colours have
+    /// ([`most_of_hue`] of its still). A yellow has some of green's hue and
+    /// an orange some of magenta's: taking all of it out turns them toward
+    /// the opposite hue, so only what is over the figure's own goes.
+    pub own: u16,
+}
+
+/// The most of `ground`'s hue a figure's own colours have: what all but one
+/// in a hundred of its whole pixels are at or under. 0 for a ground with no
+/// hue.
+pub fn most_of_hue(still: &Rgba, ground: [u8; 3]) -> u16 {
+    let Some(hue) = Hue::of(ground) else { return 0 };
+    let mut has: Vec<u16> = still
+        .pixels
+        .iter()
+        .filter(|p| p[3] == 255)
+        .map(|p| {
+            hue.along([p[0], p[1], p[2]].map(f32::from))
+                .0
+                .max(0.0)
+                .round() as u16
+        })
+        .collect();
+    if has.is_empty() {
+        return 0;
+    }
+    has.sort_unstable();
+    has[(has.len() - 1) * 99 / 100]
 }
 
 /// A keyed frame.
@@ -146,10 +174,10 @@ impl Hue {
         ]
     }
 
-    /// The colour with the ground's hue taken out of it.
-    fn without(&self, c: [f32; 3]) -> [f32; 3] {
+    /// The colour with the ground's hue taken out of it, down to `own`.
+    fn without(&self, c: [f32; 3], own: f32) -> [f32; 3] {
         let (p, _) = self.along(c);
-        if p > 0.0 { self.more(c, -p) } else { c }
+        if p > own { self.more(c, own - p) } else { c }
     }
 
     /// The colour with the hue opposite the ground's taken out of it.
@@ -176,6 +204,48 @@ fn spread(a: &[u8], w: usize, h: usize, reach: usize, least: bool) -> Vec<u8> {
         let (lo, hi) = (y.saturating_sub(reach), (y + reach).min(h - 1));
         for x in 0..w {
             out[y * w + x] = (lo..=hi).map(|n| rows[n * w + x]).reduce(pick).unwrap_or(0);
+        }
+    }
+    out
+}
+
+/// For each pixel, the mean colour of the clear pixels within twice
+/// [`REACH`] of it, or none where there is no clear pixel that near.
+fn beside(frame: &Rgba, by_hue: &[u8], w: usize, h: usize) -> Vec<Option<[f32; 3]>> {
+    // Sums over the rectangle from the corner to each pixel, a row and a
+    // column of noughts before them.
+    let (sw, sh) = (w + 1, h + 1);
+    let mut sums = vec![[0u64; 4]; sw * sh];
+    for y in 0..h {
+        let mut row = [0u64; 4];
+        for x in 0..w {
+            let p = frame.pixels[y * w + x];
+            if by_hue[y * w + x] < CLEAR && p[3] == 255 {
+                for n in 0..3 {
+                    row[n] += u64::from(p[n]);
+                }
+                row[3] += 1;
+            }
+            let above = sums[y * sw + x + 1];
+            sums[(y + 1) * sw + x + 1] = [0, 1, 2, 3].map(|n| above[n] + row[n]);
+        }
+    }
+    let reach = 2 * REACH as usize;
+    let mut out = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let (top, bottom) = (y.saturating_sub(reach), (y + reach + 1).min(h));
+        for x in 0..w {
+            let (left, right) = (x.saturating_sub(reach), (x + reach + 1).min(w));
+            let at = |yy: usize, xx: usize| sums[yy * sw + xx];
+            let (a, b, c, d) = (
+                at(bottom, right),
+                at(top, right),
+                at(bottom, left),
+                at(top, left),
+            );
+            let of = |n: usize| a[n] + d[n] - b[n] - c[n];
+            let count = of(3);
+            out.push((count > 0).then(|| [0, 1, 2].map(|n| of(n) as f32 / count as f32)));
         }
     }
     out
@@ -244,6 +314,27 @@ pub fn key(frame: &Rgba, ground: Option<[u8; 3]>, o: Options) -> Result<Keyed, S
     // Pulled in by under a pixel.
     let pulled = soften(&spread(&matte, w, h, 1, true), w, h);
     let k = ground.map(f32::from);
+    // The ground as it is beside each pixel: the mean of the clear pixels
+    // within reach. A model draws a paler glow of the ground round a
+    // figure, and an edge pixel is a mix with that glow, not with the flat
+    // colour: taking the flat colour out of it leaves the opposite hue.
+    let beside = beside(frame, &by_hue, w, h);
+    // The most of the hue opposite the ground's that the whole pixels near
+    // each pixel have, as a byte (128 is none, less is more of it; 255
+    // where no whole pixel is near).
+    let whole: Vec<u8> = frame
+        .pixels
+        .iter()
+        .zip(&matte)
+        .map(|(p, m)| {
+            if *m < 255 || p[3] < 255 {
+                return 255;
+            }
+            let (along, _) = hue.along([p[0], p[1], p[2]].map(f32::from));
+            (128.0 + along.min(0.0) / 2.0).round().clamp(0.0, 254.0) as u8
+        })
+        .collect();
+    let near_whole = spread(&whole, w, h, REACH as usize, true);
     let mut img = Rgba::new(frame.width, frame.height);
     for (i, to) in img.pixels.iter_mut().enumerate() {
         let alpha = matte[i].min(pulled[i]);
@@ -259,6 +350,7 @@ pub fn key(frame: &Rgba, ground: Option<[u8; 3]>, o: Options) -> Result<Keyed, S
             continue;
         }
         if own < 1.0 {
+            let k = beside[i].unwrap_or(k);
             let mixed = [0, 1, 2].map(|n| (c[n] - (1.0 - own) * k[n]) / own);
             // A colour no picture has was no such mix: more of the ground
             // was taken out than was in it, which leaves the opposite hue.
@@ -267,9 +359,21 @@ pub fn key(frame: &Rgba, ground: Option<[u8; 3]>, o: Options) -> Result<Keyed, S
             if out {
                 c = hue.without_opposite(c);
             }
+            // The ground round a figure is often a paler glow of itself,
+            // so the mix takes out more of the ground than was there and
+            // leaves a speck of the opposite hue. An edge pixel has no
+            // more of that hue than the whole pixels beside it.
+            let floor = match near_whole[i] {
+                255 => 0.0,
+                b => (f32::from(b) - 128.0) * 2.0,
+            };
+            let (along, _) = hue.along(c);
+            if along < floor {
+                c = hue.more(c, floor - along);
+            }
         }
         if o.free_of_hue {
-            c = hue.without(c.map(|v| v.clamp(0.0, 255.0)));
+            c = hue.without(c.map(|v| v.clamp(0.0, 255.0)), f32::from(o.own));
         }
         let c = c.map(|v| v.round().clamp(0.0, 255.0) as u8);
         *to = [c[0], c[1], c[2], alpha];
@@ -484,6 +588,25 @@ mod tests {
         assert!(crate::theme_fit::near_color(mid, purple, 8), "{mid:?}");
     }
 
+    /// A yellow has some of green's hue: with it named as the figure's own
+    /// it stays, and without it turns toward pink.
+    #[test]
+    fn the_figures_own_share_of_the_grounds_hue_stays() {
+        let hue = Hue::of([0, 255, 0]).unwrap();
+        let yellow = [220.0, 180.0, 90.0];
+        let (own, _) = hue.along(yellow);
+        assert!(own > 5.0, "{own}");
+        assert_eq!(hue.without(yellow, own), yellow);
+        let all_out = hue.without(yellow, 0.0);
+        assert!(
+            all_out[0] > yellow[0] && all_out[1] < yellow[1],
+            "{all_out:?}"
+        );
+        let mut still = Rgba::new(4, 4);
+        still.pixels.fill([220, 180, 90, 255]);
+        assert_eq!(f32::from(most_of_hue(&still, [0, 255, 0])), own.round());
+    }
+
     #[test]
     fn free_of_hue_takes_a_cast_out_and_leaves_a_grey_and_a_far_hue() {
         let ground = [0, 255, 0];
@@ -496,7 +619,15 @@ mod tests {
             }),
         );
         let hue = Hue::of(ground).unwrap();
-        let k = key(&frame, Some(ground), Options { free_of_hue: true }).unwrap();
+        let k = key(
+            &frame,
+            Some(ground),
+            Options {
+                free_of_hue: true,
+                own: 0,
+            },
+        )
+        .unwrap();
         // The cast is whole, no hole in the figure, and a grey as bright.
         let c = k.img.get(48, 66);
         assert_eq!(c[3], 255);
@@ -531,7 +662,15 @@ mod tests {
         assert_eq!(k.img.get(48, 34), [leaf[0], leaf[1], leaf[2], 255]);
         assert_eq!(k.img.get(48, 62)[3], 0);
         // Said to have none of that hue, the band is ground.
-        let k = key(&frame, Some(ground), Options { free_of_hue: true }).unwrap();
+        let k = key(
+            &frame,
+            Some(ground),
+            Options {
+                free_of_hue: true,
+                own: 0,
+            },
+        )
+        .unwrap();
         assert_eq!(k.img.get(48, 34)[3], 0);
     }
 }

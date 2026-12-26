@@ -1194,17 +1194,28 @@ fn cut(a: &ClipArgs, p: &Plan, v: &Frames, made: bool) -> Result<Made> {
     // whole figure only when the still has nothing near it: the check a
     // ground is chosen by.
     let hued = key.filter(|k| layers::hue_of(*k).is_some());
-    let free = match hued {
-        Some(k) => free_of(&figure_of(p)?, k),
-        None => false,
+    let (free, own) = match hued {
+        Some(k) => {
+            let figure = figure_of(p)?;
+            (
+                free_of(&figure, k),
+                crate::clip_key::most_of_hue(&figure, k),
+            )
+        }
+        None => (false, 0),
     };
     let clear = |img: &Rgba| -> Result<Rgba> {
         match hued {
-            Some(k) => {
-                crate::clip_key::key(img, Some(k), crate::clip_key::Options { free_of_hue: free })
-                    .map(|k| k.img)
-                    .map_err(anyhow::Error::msg)
-            }
+            Some(k) => crate::clip_key::key(
+                img,
+                Some(k),
+                crate::clip_key::Options {
+                    free_of_hue: free,
+                    own,
+                },
+            )
+            .map(|k| k.img)
+            .map_err(anyhow::Error::msg),
             None => Ok(clip::clear(img, key, a.near)),
         }
     };
