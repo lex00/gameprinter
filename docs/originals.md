@@ -269,7 +269,7 @@ A character of a game made here has no original sprite, so nothing is there to e
 4. The call asks first, as every paid call does. The picture's ground is cut, the figure is fitted into the box times the theme's scale, and `gp theme build GAME THEME --check` passes on what it wrote. When the figure came back with colours near its ground's hue, it says so and names the grounds that are safe.
 5. The picture waits on the pending page as a candidate of the cell `NAME-POSE`, with its recipe: the prompt as sent, the layers by hash, the model, the seed where the model takes one, the ratio and the ground. An approval keeps it (`[approved_recipe]`). `--redo` alone sends the kept recipe again unchanged; an approved pose is made again only with `--redo`.
 
-Then his clips: `gp theme pose clip GAME THEME --actor NAME --pose POSE --words "..."`.
+Then his clips: `gp theme pose clip GAME THEME --actor NAME --pose POSE --words "..."`. The moves he does are said once in his set, and `gp theme actor moves make` makes the clips that are missing ([moves.md](moves.md#a-characters-set)).
 
 ## A remake of an earlier build
 

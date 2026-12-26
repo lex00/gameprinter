@@ -1,6 +1,6 @@
 # Moves
 
-A move is a video of a performer, a dancer or anyone else, kept to drive a character later through a motion-transfer model (GitHub issue 379). `gp move` keeps the library: it adds a video, measures it, takes a reviewer's answers, and ranks the moves by how well each would drive a character. `gp theme pose clip --move NAME` drives a character's clip from a move ("Driving a clip"), and the clip's recipe keeps the move that drove it ([theme-kit.md](theme-kit.md#a-poses-clip-from-a-video)).
+A move is a video of a performer, a dancer or anyone else, kept to drive a character later through a motion-transfer model (GitHub issue 379). `gp move` keeps the library: it adds a video, measures it, takes a reviewer's answers, and ranks the moves by how well each would drive a character. `gp theme pose clip --move NAME` drives a character's clip from a move ("Driving a clip"), and the clip's recipe keeps the move that drove it ([theme-kit.md](theme-kit.md#a-poses-clip-from-a-video)). `gp theme actor moves` keeps the moves one character does and makes his clips from them ("A character's set").
 
 ## The library
 
@@ -109,3 +109,64 @@ A move marked `unknown` or `asked` is for trials only. A released game's clips a
 **The recipe** keeps the move's name and its video's sha256 (`driven_by`), the model, the seconds, the size, the ground, the backdrop, the crop, the prompt and its layers. `--redo` alone sends it again, and refuses when the move's video or the still has changed. Neither model takes a seed, so a remake is a new take. `--redo --model MODEL` sends the same recipe on another model: a draft made on `kling_4_flash` is made final on `kling_4`, and the new recipe keeps the model and task it was remade from (`remade_from`). A flash clip's dry run says what its final costs.
 
 The video that comes back starts where the move does, not on the still. So the figure of the clip's first picture is drawn as tall as the still, with its foot where the still's is.
+
+## A character's set
+
+A character's set says once which moves he does. `gp theme actor moves` shows what is made, what is missing and what the rest costs, and makes the missing clips on one yes.
+
+```sh
+gp theme actor moves add mygame paper fox-spin --actor fox --move spin --pose spin --loop
+gp theme actor moves defaults mygame paper --actor fox --backdrop "a plain grey studio"
+gp theme actor moves status mygame paper --actor fox
+gp theme actor moves make mygame paper --actor fox --dry-run
+gp theme actor moves make mygame paper --actor fox --final
+```
+
+The set is `THEME-src/moves/ACTOR.toml`, in a folder of its own beside `actors/`. Every file of `actors/` is read as an actor, and an actor's record takes no table it does not know. So the set stays out of both, and nothing that reads an actor changed.
+
+```toml
+format = "gp-moves 1"
+actor = "fox"
+model = "kling_4"
+draft_model = "kling_4_flash"
+ratio = "720:1280"
+backdrop = "a plain grey studio"
+
+[[clip]]
+name = "fox-spin"
+move = "spin"
+sha256 = "5f2c..."
+pose = "spin"
+loop = true
+crop = [40, 0, 240, 240]
+seconds = 4
+```
+
+| Key | What |
+|---|---|
+| `model`, `draft_model` | The models a final and a draft are made on. Default `kling_4` and `kling_4_flash` |
+| `ratio`, `backdrop` | The videos' size and what is behind the character, for every clip |
+| `clip.name` | The clip's name, its folder under `theme/art/clips` |
+| `clip.move` | The move's name in the library |
+| `clip.sha256` | The move's video the clip was last made from. `make` writes it |
+| `clip.pose`, `clip.play` | What the clip is shown for: a pose, or a sequence the game starts by name (`ENTITY.NAME`) |
+| `clip.loop`, `clip.crop`, `clip.seconds`, `clip.words` | `gp theme pose clip`'s `--loop`, `--move-crop`, `--seconds` and `--words` |
+| `clip.backdrop`, `clip.model` | The clip's own, in place of the set's |
+
+| Command | What it does |
+|---|---|
+| `add CLIP --move NAME --pose POSE` | Puts a clip in the set, or changes the one of that name. `--play ENTITY.NAME` in place of `--pose`. It refuses a move the library has not got and a pose the game has not got, and prints the move's rights |
+| `drop CLIP` | Takes a clip out of the set. Its pictures stay in the theme |
+| `defaults` | Sets `--model`, `--draft-model`, `--ratio` and `--backdrop`. An empty value takes one off |
+| `status` | One line a clip: its state, the model it was made on, its move's style and rights, and what a draft and a final of it cost. Then the clips of his the set does not name, and the totals. `--json` gives the same |
+| `make` | Makes each missing and stale clip. `--draft` (the default) makes them on the draft model. `--final` makes them on the final model and sends each draft's recipe again on it (`--redo --model`). `--only CLIP,...` names the clips, `--budget CREDITS` stops before a call would pass it, and `--dry-run` prints each call and the total |
+
+A clip is `made`, a `draft` (made on the draft model), `missing` or `stale`. It is stale when the move's video or the still is not the one it was made from, or when another move drove it.
+
+Each clip is one `gp theme pose clip --move` with the entry's flags, run in the same process. So a cost in `status` is the cost that clip's own dry run prints. `make` asks once for the whole cost, or takes `--yes`. It stops at the first clip that fails and says what was made and what was not. The same command goes on from there: a video the ledger has paid for is cut, or its task taken up, with no new call. An approved clip that is stale is made again with `--redo`, and its line says so.
+
+`status` and `make` print how many clips are driven by a move that is not `mine` or `licensed`. Those are for trials. Neither refuses.
+
+`gp theme actor check` has a line for each character with a set: how many of its clips are made and how many are stale. It is no problem of the theme's.
+
+Over MCP, `actor_make` with `moves` runs `make`, a dry run unless `dry_run` is false. `status` runs through `gp_run`.
