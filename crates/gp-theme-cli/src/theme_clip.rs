@@ -19,7 +19,6 @@ use anyhow::{Context, Result, anyhow, bail};
 use gp_theme::pix::Rgba;
 
 use crate::theme_fit::drop_lone;
-use crate::theme_fit_large::footprint;
 
 /// A video's frames, one PNG each, in order.
 pub(crate) struct Frames {
@@ -356,6 +355,42 @@ pub(crate) fn placing(
     }
 }
 
+/// The mean of a square of a frame `step` pixels wide from (x0, y0), each
+/// source pixel weighted by the area of it the square covers and by how
+/// opaque it is: as opaque as the square is figure, so a part-clear edge
+/// stays part clear at the theme's size
+/// ([`crate::theme_fit_large::footprint`] is solid or nothing).
+fn soft_footprint(src: &Rgba, x0: f64, y0: f64, step: f64) -> Option<[u8; 4]> {
+    let (x1, y1) = (x0 + step, y0 + step);
+    if x1 <= 0.0 || y1 <= 0.0 || x0 >= f64::from(src.width) || y0 >= f64::from(src.height) {
+        return None;
+    }
+    let (mut sum, mut cover) = ([0f64; 3], 0f64);
+    let ys = y0.floor().max(0.0) as u32..(y1.ceil() as u32).min(src.height);
+    for sy in ys {
+        let hy = (y1.min(f64::from(sy + 1)) - y0.max(f64::from(sy))).max(0.0);
+        let xs = x0.floor().max(0.0) as u32..(x1.ceil() as u32).min(src.width);
+        for sx in xs {
+            let wx = (x1.min(f64::from(sx + 1)) - x0.max(f64::from(sx))).max(0.0);
+            let p = src.get(sx, sy);
+            let a = wx * hy * f64::from(p[3]) / 255.0;
+            cover += a;
+            for c in 0..3 {
+                sum[c] += a * f64::from(p[c]);
+            }
+        }
+    }
+    let alpha = (cover / (step * step) * 255.0).round().min(255.0) as u8;
+    (alpha > 0).then(|| {
+        [
+            (sum[0] / cover).round() as u8,
+            (sum[1] / cover).round() as u8,
+            (sum[2] / cover).round() as u8,
+            alpha,
+        ]
+    })
+}
+
 /// One cleared frame drawn by the clip's placing.
 pub(crate) fn draw(frame: &Rgba, p: &Placing) -> Rgba {
     let s = i64::from(p.pixels);
@@ -365,7 +400,7 @@ pub(crate) fn draw(frame: &Rgba, p: &Placing) -> Rgba {
     };
     for y in 0..out.height {
         for x in 0..out.width {
-            if let Some(c) = footprint(frame, from(0, x), from(1, y), p.scale) {
+            if let Some(c) = soft_footprint(frame, from(0, x), from(1, y), p.scale) {
                 out.set(x, y, c);
             }
         }
@@ -435,11 +470,10 @@ pub(crate) fn film(pictures: &[Rgba], times: &[(u64, u64)], ground: [u8; 3]) -> 
             .pixels
             .iter()
             .flat_map(|p| {
-                if p[3] >= 128 {
-                    [p[0], p[1], p[2]]
-                } else {
-                    ground
-                }
+                // A part-clear pixel over the ground, as a page shows it.
+                let a = u32::from(p[3]);
+                [0, 1, 2]
+                    .map(|k| ((u32::from(p[k]) * a + u32::from(ground[k]) * (255 - a)) / 255) as u8)
             })
             .collect();
         wr.write_image_data(&rgb)?;

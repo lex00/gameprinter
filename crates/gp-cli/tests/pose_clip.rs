@@ -271,7 +271,9 @@ fn a_blob_from_a_video_is_a_loop_of_the_poses_cut_as_one() {
             let c = e % 2;
             let want = num(&p["foot_at"][c]) - num(&p["at"][c]) * pixels
                 + (from[e] as f64 - num(&p["foot"][c])) / scale;
-            assert!((got[e] as f64 - want).abs() <= 1.0, "{f}: {got:?}, {want}");
+            // The key pulls the edge in by under a pixel of the video and
+            // leaves it part clear, so the solid box is a little inside.
+            assert!((got[e] as f64 - want).abs() <= 1.5, "{f}: {got:?}, {want}");
         }
     }
     // Its lines: 24 frames at 24 a second is 60 game frames, round and

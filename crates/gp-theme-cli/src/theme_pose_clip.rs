@@ -646,6 +646,24 @@ fn figure_of(p: &Plan) -> Result<Rgba> {
     })
 }
 
+/// Whether `figure` keeps clear of the hue of `key`, a video's
+/// background: of the ground whose hue it is, by the check a ground is
+/// chosen by ([`layers::ground_fits`]). Not for a background that is no
+/// ground's hue.
+fn free_of(figure: &Rgba, key: [u8; 3]) -> bool {
+    let Some(h) = layers::hue_of(key) else {
+        return false;
+    };
+    let apart = |g: [u8; 3]| {
+        let d = layers::hue_of(g).unwrap_or(0).abs_diff(h);
+        d.min(360 - d)
+    };
+    layers::ground_fits_of(&figure.pixels)
+        .iter()
+        .find(|f| apart(f.rgb) <= 30)
+        .is_some_and(|f| f.safe)
+}
+
 /// The ground a call's video is on, and why.
 struct OnGround {
     name: &'static str,
@@ -1170,19 +1188,52 @@ fn cut(a: &ClipArgs, p: &Plan, v: &Frames, made: bool) -> Result<Made> {
         }
         None => crate::theme_ops::backdrop_of(&first),
     };
-    said.push(match key {
-        Some(k) => format!(
+    // A background with a hue is keyed by it, its edge part clear
+    // ([`crate::clip_key`]); a grey one, and a frame's own clear pixels,
+    // are cleared as before. The background's hue is taken out of the
+    // whole figure only when the still has nothing near it: the check a
+    // ground is chosen by.
+    let hued = key.filter(|k| layers::hue_of(*k).is_some());
+    let free = match hued {
+        Some(k) => free_of(&figure_of(p)?, k),
+        None => false,
+    };
+    let clear = |img: &Rgba| -> Result<Rgba> {
+        match hued {
+            Some(k) => {
+                crate::clip_key::key(img, Some(k), crate::clip_key::Options { free_of_hue: free })
+                    .map(|k| k.img)
+                    .map_err(anyhow::Error::msg)
+            }
+            None => Ok(clip::clear(img, key, a.near)),
+        }
+    };
+    said.push(match (hued, key) {
+        (Some(k), _) => format!(
+            "background #{:02X}{:02X}{:02X}, keyed by its hue with a part-clear edge{}",
+            k[0],
+            k[1],
+            k[2],
+            if free {
+                "; the still has nothing near that hue, so it is taken out of the whole figure"
+            } else {
+                "; the still has colours near that hue, so the figure's own are left"
+            }
+        ),
+        (None, Some(k)) => format!(
             "background #{:02X}{:02X}{:02X}, cleared within {}",
             k[0], k[1], k[2], a.near
         ),
-        None => "background: the frames' own clear pixels".to_owned(),
+        (None, None) => "background: the frames' own clear pixels".to_owned(),
     });
     let mut cleared = Vec::new();
     let mut boxes = Vec::new();
     let mut touches = Vec::new();
     for i in &picked.frames {
-        let c = clip::clear(&v.load(*i)?, key, a.near);
-        let b = clip::solid(&c)
+        let c = clear(&v.load(*i)?)?;
+        // The crop box holds the part-clear edge too.
+        let b = crate::clip_key::figure(&c, 1)
+            .filter(|_| clip::solid(&c).is_some())
             .ok_or_else(|| anyhow!("frame {i} holds nothing once its background is clear"))?;
         if b[0] == 0 || b[1] == 0 || b[2] == c.width || b[3] == c.height {
             touches.push(i.to_string());
@@ -1198,7 +1249,13 @@ fn cut(a: &ClipArgs, p: &Plan, v: &Frames, made: bool) -> Result<Made> {
     }
     // The figure that is the still: the video's first frame when gp asked
     // for it to start there, else the clip's first picture.
-    let of = clip::solid(&clip::clear(&first, key, a.near)).unwrap_or(boxes[0]);
+    // A keyed frame's edge is pulled in and part clear: its figure's box
+    // is of every pixel that is more than a trace.
+    let of = match hued {
+        Some(_) => crate::clip_key::figure(&clear(&first)?, 32),
+        None => clip::solid(&clear(&first)?),
+    }
+    .unwrap_or(boxes[0]);
     let s = f64::from(p.pixels);
     let sb = clip::solid(&p.still.img).ok_or_else(|| anyhow!("the still has no solid pixel"))?;
     let sf = clip::foot(sb);
