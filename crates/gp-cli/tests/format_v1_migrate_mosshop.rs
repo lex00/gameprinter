@@ -39,16 +39,16 @@ fn ok(o: &std::process::Output) {
     assert!(o.status.success(), "{}", text(o));
 }
 
-/// A square picture of one opaque colour, `side` pixels a side.
-fn square(path: &Path, side: u32) {
+/// A picture of one opaque colour, `w` by `h` pixels.
+fn square(path: &Path, w: u32, h: u32) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let file = std::fs::File::create(path).unwrap();
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), side, side);
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
-    let mut w = enc.write_header().unwrap();
-    let px = [240u8, 0, 200, 255].repeat((side * side) as usize);
-    w.write_image_data(&px).unwrap();
+    let px = [240u8, 0, 200, 255].repeat((w * h) as usize);
+    let mut out = enc.write_header().unwrap();
+    out.write_image_data(&px).unwrap();
 }
 
 /// Every string of the look check's report.
@@ -223,7 +223,9 @@ fn a_version_1_theme_migrates_builds_and_passes_the_look_check() {
         "slug-angry",
         "slug-flat",
     ] {
-        square(&theme.join(format!("theme/art/{pic}.png")), 16 * 6);
+        // Each at its box times the scale: the trail's box is 16 by 8.
+        let h = if pic == "slug-trail" { 8 } else { 16 };
+        square(&theme.join(format!("theme/art/{pic}.png")), 16 * 6, h * 6);
     }
     let g = games.to_str().unwrap();
     let build = |more: &[&str]| {
