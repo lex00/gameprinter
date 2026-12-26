@@ -464,7 +464,7 @@ fn paid_for(p: &Plan, c: &Clip, sha: &str, model: &str, again: bool) -> Option<H
     let r: Recipe = serde_json::from_value(sent.recipe.clone()?).ok()?;
     let same = r.model == model
         && r.driven_by.as_ref().is_some_and(|d| d.sha256 == sha)
-        && r.still.sha256 == p.still.sent.sha256
+        && p.still.is(&r.still, r.still_drawn.as_deref())
         && r.move_crop == c.crop;
     if !same
         || pose::candidates(&p.run, &p.cell)
@@ -636,8 +636,9 @@ impl Ctx<'_> {
                         .why
                         .extend(was.or(c.sha256.as_ref()).and_then(|w| changed(w.as_str()))),
                 }
+                let drawn = k.settings.get("still_drawn").map(String::as_str);
                 if let Some(s) = k.references.first()
-                    && s.sha256 != p.still.sent.sha256
+                    && !p.still.is(s, drawn)
                 {
                     r.why.push(format!(
                         "the still {} has changed ({} then, {} now)",

@@ -947,7 +947,8 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
 /// A character's set of moves (docs/moves.md, "A character's set"): its
 /// clips as made, missing and stale with what the rest costs, the dry
 /// run's total the clips' own dry runs summed, and the missing made on
-/// one yes while the made one is left.
+/// one yes while the made one is left. A draft whose still is approved
+/// after it was made is the same figure's: not stale, and sent again.
 #[test]
 fn a_set_of_moves_says_what_is_made_and_makes_the_rest() {
     if Command::new("ffmpeg").arg("-version").output().is_err() {
@@ -955,6 +956,15 @@ fn a_set_of_moves_says_what_is_made_and_makes_the_rest() {
         return;
     }
     let m = made();
+    // The cheer's still is a picture of the run's, not yet made there.
+    let hero = m.games.join("cheer/themes/blobs-src/actors/hero.toml");
+    let text = std::fs::read_to_string(&hero).unwrap();
+    let named = "name = \"cheer\"\n";
+    std::fs::write(
+        &hero,
+        text.replace(named, &format!("{named}picture = \"hero-still\"\n")),
+    )
+    .unwrap();
     add_move(&m, "sway", "4");
     add_move(&m, "bob", "3");
     let (api, asked) = service(given_back(&m));
@@ -1044,4 +1054,25 @@ fn a_set_of_moves_says_what_is_made_and_makes_the_rest() {
     );
     let v = json(&set("status", &[]));
     assert_eq!(v["clips"][2]["state"], "draft", "{v}");
+
+    // The owner approves the cheer's still: the run's candidate is the
+    // same figure the theme draws, so the draft stands and its recipe is
+    // sent again.
+    let run = m.home.join("work/theme-runs/cheer/blobs");
+    let still = m.d.path().join("still.png");
+    std::fs::write(&still, blob([64, 64], KEY, 32, 64, 56, 64).png()).unwrap();
+    let made = gp_mcp::pose::Made {
+        model: "test",
+        credits: 0,
+        outline: None,
+        prompt: "",
+        refs: Vec::new(),
+    };
+    let c = gp_mcp::pose::add_candidate(&run, "hero-still", &still, &made).unwrap();
+    gp_mcp::pose::approve(&run, "hero-still", Some(&c.sha256)).unwrap();
+    let v = json(&set("status", &[]));
+    assert_eq!(v["clips"][2]["state"], "draft", "{v}");
+    let o = m.clip(&["--pose", "cheer", "--redo", "--dry-run"]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(json(&o)["call"]["again"], true);
 }

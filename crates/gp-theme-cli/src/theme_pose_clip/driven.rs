@@ -17,8 +17,8 @@ use gp_mcp::{layers, pose};
 use serde_json::{Value, json};
 
 use super::{
-    ClipArgs, DrivenBy, Paid, Plan, Recipe, Remade, Send, Words, data_uri, figure_of, first_frame,
-    ground_of, prompt_of, run_layers, sha_of,
+    ClipArgs, DrivenBy, Paid, Plan, Recipe, Remade, Send, Words, data_uri, figure_for, first_frame,
+    ground_of, prompt_of, run_layers, sha_of, still_words,
 };
 use crate::moves::driver::{self, Driver, Ready};
 use crate::theme_generate::dollars;
@@ -110,8 +110,11 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
     if backdrop.as_deref() == Some("") {
         bail!("--backdrop: say what is behind the character");
     }
+    if let Some(r) = again {
+        p.still.held(r, "--move")?;
+    }
     let l = run_layers(p);
-    let figure = figure_of(p)?;
+    let figure = figure_for(p, again)?;
     let ground = ground_of(
         p,
         &figure,
@@ -151,7 +154,8 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
         seconds: call.seconds,
         ratio: call.ratio.to_owned(),
         looped,
-        still: p.still.sent.clone(),
+        still: p.still.as_sent(again),
+        still_drawn: Some(p.still.drawn.clone()),
         first_frame_sha256: sha_of(&png),
         words: again.map_or_else(|| words.trim().to_owned(), |r| r.words.clone()),
         layers: w.layers,
@@ -170,20 +174,12 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
             })
             .or_else(|| again.and_then(|r| r.remade_from.clone())),
     };
-    if let Some(r) = again {
-        if r.still.sha256 != recipe.still.sha256 {
-            bail!(
-                "the still {} is not the picture the clip was made from ({} then, {} now), so its recipe can't be sent unchanged: make a new clip with --move",
-                p.still.name,
-                pose::sha12(&r.still.sha256),
-                pose::sha12(&recipe.still.sha256)
-            );
-        }
-        if r.first_frame_sha256 != recipe.first_frame_sha256 {
-            bail!(
-                "the reference the call would send is not the one the clip's call sent (gp fits the still another way now), so its recipe can't be sent unchanged: make a new clip with --move"
-            );
-        }
+    if let Some(r) = again
+        && r.first_frame_sha256 != recipe.first_frame_sha256
+    {
+        bail!(
+            "the reference the call would send is not the one the clip's call sent (gp fits the still another way now), so its recipe can't be sent unchanged: make a new clip with --move"
+        );
     }
     let video = format!(
         "data:video/mp4;base64,{}",
@@ -210,10 +206,7 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
 pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String, Value) {
     let (c, r) = (&s.call, &s.recipe);
     let (w, h) = c.size();
-    let still = match &p.still.approved {
-        Some(_) => format!("{} (its approved picture", p.still.name),
-        None => format!("{} (the theme's picture of it", p.still.name),
-    };
+    let still = still_words(p, r);
     let crop = match d.crop {
         Some([x, y, w, h]) => format!("{x},{y},{w},{h} of the move's video"),
         None => "none, the whole of the move's video (--move-crop X,Y,W,H for its performer alone)"

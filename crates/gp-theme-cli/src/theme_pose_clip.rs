@@ -240,6 +240,40 @@ struct Still {
     /// What a recipe says of it: its pose's cell and picked candidate when
     /// approved, else the theme's picture file, by the sha256 of its bytes.
     sent: pose::SentRef,
+    /// The theme's picture of it, by the sha256 of its file: the figure as
+    /// the theme draws it, the same before and after its pose is approved.
+    drawn: String,
+}
+
+impl Still {
+    /// Whether this is the figure a call sent as `was`, whose picture in
+    /// the theme was `drawn` then. A still found as the theme's picture
+    /// before its pose was approved and as the approved candidate after
+    /// is one figure: the theme's picture of it tells. A recipe kept
+    /// before `drawn` was has it only where the theme's picture was sent.
+    fn is(&self, was: &pose::SentRef, drawn: Option<&str>) -> bool {
+        let drawn = drawn.or((was.from == "outside").then_some(was.sha256.as_str()));
+        was.sha256 == self.sent.sha256 || drawn == Some(self.drawn.as_str())
+    }
+
+    /// This still as a kept recipe names it: as it was sent then.
+    fn as_sent(&self, again: Option<&Recipe>) -> pose::SentRef {
+        again.map_or_else(|| self.sent.clone(), |r| r.still.clone())
+    }
+
+    /// Refuses a kept recipe whose still is another figure now. `with` is
+    /// the flag a new clip is made with.
+    fn held(&self, r: &Recipe, with: &str) -> Result<()> {
+        if !self.is(&r.still, r.still_drawn.as_deref()) {
+            bail!(
+                "the still {} is not the picture the clip was made from ({} then, {} now), so its recipe can't be sent unchanged: make a new clip with {with}",
+                self.name,
+                pose::sha12(&r.still.sha256),
+                pose::sha12(&self.sent.sha256)
+            );
+        }
+        Ok(())
+    }
 }
 
 /// All a clip is written with, found before anything is paid or written.
@@ -517,6 +551,7 @@ fn still_of(
         let f = Some(pose::picture(run, &c, &r.picked)).filter(|p| p.is_file())?;
         Some((f, c, r.picked))
     });
+    let drawn = sha_of(&fs::read(&path)?);
     let sent = match &approved {
         Some((_, cell, picked)) => pose::SentRef {
             tag: "still".to_owned(),
@@ -528,7 +563,7 @@ fn still_of(
         },
         None => pose::SentRef {
             tag: "still".to_owned(),
-            sha256: sha_of(&fs::read(&path)?),
+            sha256: drawn.clone(),
             from: "outside".to_owned(),
             file: format!("theme/{file}"),
             ..pose::SentRef::default()
@@ -540,6 +575,7 @@ fn still_of(
         at,
         approved: approved.map(|a| a.0),
         sent,
+        drawn,
     })
 }
 
@@ -563,6 +599,11 @@ pub(crate) struct Recipe {
     pub looped: bool,
     /// The still the video started from, by the sha256 of its picture.
     pub still: pose::SentRef,
+    /// The theme's picture of that still when the call was made, by the
+    /// sha256 of its file: what tells the same figure once its pose is
+    /// approved ([`Still::is`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub still_drawn: Option<String>,
     /// The frame sent, the still on its ground: its PNG's sha256.
     pub first_frame_sha256: String,
     /// What the character does, as `--words` said it.
@@ -621,6 +662,9 @@ impl Recipe {
         ];
         if let Some(s) = self.seed {
             out.push(("seed", s.to_string()));
+        }
+        if let Some(d) = &self.still_drawn {
+            out.push(("still_drawn", d.clone()));
         }
         if let Some(d) = &self.driven_by {
             out.push(("move", d.name.clone()));
@@ -721,7 +765,18 @@ fn run_layers(p: &Plan) -> Option<layers::Layers> {
 /// The figure a call starts from: the approved picture with its ground
 /// cleared, else the theme's picture.
 fn figure_of(p: &Plan) -> Result<Rgba> {
-    Ok(match &p.still.approved {
+    figure_for(p, None)
+}
+
+/// [`figure_of`], or for a kept recipe (`again`) the figure as its call
+/// found it: the theme's picture where that was sent, though the pose is
+/// approved since.
+fn figure_for(p: &Plan, again: Option<&Recipe>) -> Result<Rgba> {
+    let approved = match again {
+        Some(r) if r.still.from == "outside" => None,
+        _ => p.still.approved.as_ref(),
+    };
+    Ok(match approved {
         Some(f) => {
             let img = Rgba::load(f).map_err(anyhow::Error::msg)?;
             crate::theme_ops::key(&img, None, crate::theme_ops::KEY_NEAR, true, None)
@@ -973,8 +1028,11 @@ fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid>) -> Resul
     if again.is_none() && words.trim().is_empty() {
         bail!("--words: say what the actor does");
     }
+    if let Some(r) = again {
+        p.still.held(r, "--words")?;
+    }
     let l = run_layers(p);
-    let figure = figure_of(p)?;
+    let figure = figure_for(p, again)?;
     let (model, ratio, seconds, looped) = match again {
         Some(r) => (
             r.model.as_str(),
@@ -1043,7 +1101,8 @@ fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid>) -> Resul
         seconds: call.seconds,
         ratio: call.ratio.to_owned(),
         looped,
-        still: p.still.sent.clone(),
+        still: p.still.as_sent(again),
+        still_drawn: Some(p.still.drawn.clone()),
         first_frame_sha256: sha_of(&png),
         words: again.map_or_else(|| words.trim().to_owned(), |r| r.words.clone()),
         layers: w.layers,
@@ -1053,20 +1112,12 @@ fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid>) -> Resul
         backdrop: None,
         remade_from: None,
     };
-    if let Some(r) = again {
-        if r.still.sha256 != recipe.still.sha256 {
-            bail!(
-                "the still {} is not the picture the clip was made from ({} then, {} now), so its recipe can't be sent unchanged: make a new clip with --words",
-                p.still.name,
-                pose::sha12(&r.still.sha256),
-                pose::sha12(&recipe.still.sha256)
-            );
-        }
-        if r.first_frame_sha256 != recipe.first_frame_sha256 {
-            bail!(
-                "the frame the call would start from is not the one the clip's call sent (gp fits the still another way now), so its recipe can't be sent unchanged: make a new clip with --words"
-            );
-        }
+    if let Some(r) = again
+        && r.first_frame_sha256 != recipe.first_frame_sha256
+    {
+        bail!(
+            "the frame the call would start from is not the one the clip's call sent (gp fits the still another way now), so its recipe can't be sent unchanged: make a new clip with --words"
+        );
     }
     Ok(Send {
         body: call.body(&uri, looped),
@@ -1086,6 +1137,14 @@ fn data_uri(png: &[u8]) -> String {
     )
 }
 
+/// The still a call sends, in the dry run's words, up to its sha256.
+fn still_words(p: &Plan, r: &Recipe) -> String {
+    match r.still.from.as_str() {
+        "look" => format!("{} (its approved picture", p.still.name),
+        _ => format!("{} (the theme's picture of it", p.still.name),
+    }
+}
+
 /// The call's plan in words and as JSON: what the dry run prints and the
 /// person says yes to, the whole recipe.
 fn call_words(p: &Plan, s: &Send, again: bool) -> (String, Value) {
@@ -1094,10 +1153,7 @@ fn call_words(p: &Plan, s: &Send, again: bool) -> (String, Value) {
     }
     let (c, r) = (&s.call, &s.recipe);
     let (w, h) = c.size();
-    let still = match &p.still.approved {
-        Some(_) => format!("{} (its approved picture", p.still.name),
-        None => format!("{} (the theme's picture of it", p.still.name),
-    };
+    let still = still_words(p, r);
     let ends = r.looped && c.model.last;
     let seed = match c.seed {
         Some(n) => n.to_string(),
