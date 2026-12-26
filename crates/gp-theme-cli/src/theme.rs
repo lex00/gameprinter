@@ -644,6 +644,11 @@ pub enum ThemeCmd {
         /// List only the verdicts the agent acts on.
         #[arg(long)]
         verdicts: bool,
+        /// List each waiting pose's rounds, the newest first, with the
+        /// model, the cost, the owner's send-back and the prompt each
+        /// sent, its lines marked against the round before.
+        #[arg(long, conflicts_with = "verdicts")]
+        prompts: bool,
     },
     /// Make a theme's art with Runway's API (docs/theme-kit.md, "Generating
     /// with Runway"). It makes the style board and turnarounds on gen4_image
@@ -1018,6 +1023,7 @@ pub fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Result<Outco
             run,
             src,
             verdicts,
+            prompts,
         } => crate::theme_pending::run(
             paths,
             game.as_deref().unwrap_or_default(),
@@ -1025,6 +1031,7 @@ pub fn run(cmd: &ThemeCmd, paths: &Paths, rec: &mut RunRecorder) -> Result<Outco
             run.as_ref(),
             src.as_ref(),
             *verdicts,
+            *prompts,
         ),
         ThemeCmd::Generate(a) => crate::theme_generate::run(a, paths),
         ThemeCmd::Recheck(a) => crate::cli::cli().registry_recheck(a),

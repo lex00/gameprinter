@@ -358,6 +358,173 @@ pub struct Pose {
     /// cells of its sprite codes, each in its bank (GitHub issue 247).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub banks: Vec<BankVersion>,
+    /// Every round made of it, the newest first, each with what it sent
+    /// ([`with_rounds`]); empty until asked for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rounds: Vec<Round>,
+}
+
+/// One round of a pose with what made it: the model, the cost, and the
+/// prompt as sent, each line marked against the round before (GitHub
+/// issue 409).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Round {
+    pub label: String,
+    pub round: u32,
+    pub sha256: String,
+    pub made_ms: u64,
+    pub model: String,
+    /// The call's cost in credits, where its line keeps it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credits: Option<u32>,
+    pub prompt: String,
+    /// The prompt's lines and the lines the round before sent that this
+    /// one dropped, in order.
+    pub lines: Vec<Line>,
+    pub there: bool,
+    /// The pose is approved with this picture.
+    #[serde(skip_serializing_if = "is_false")]
+    pub approved: bool,
+    /// The owner's last send-back of it, with their words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_back: Option<Said>,
+}
+
+/// A line of a round's prompt against the round before: `+` the round
+/// before did not send it, `-` it sent it and this round does not, and a
+/// space for a line both send.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Line {
+    pub mark: char,
+    pub text: String,
+}
+
+/// `now` against `before`, line by line: the longest run of lines both
+/// hold stays, the rest is added or removed.
+pub fn line_diff(before: &str, now: &str) -> Vec<Line> {
+    let (a, b): (Vec<&str>, Vec<&str>) = (before.lines().collect(), now.lines().collect());
+    // keep[i][j]: the most lines a[i..] and b[j..] share in order.
+    let mut keep = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            keep[i][j] = if a[i] == b[j] {
+                keep[i + 1][j + 1] + 1
+            } else {
+                keep[i + 1][j].max(keep[i][j + 1])
+            };
+        }
+    }
+    let line = |mark, t: &str| Line {
+        mark,
+        text: t.to_owned(),
+    };
+    let (mut i, mut j, mut out) = (0, 0, Vec::new());
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] {
+            out.push(line(' ', b[j]));
+            (i, j) = (i + 1, j + 1);
+        } else if i < a.len() && (j == b.len() || keep[i + 1][j] >= keep[i][j + 1]) {
+            out.push(line('-', a[i]));
+            i += 1;
+        } else {
+            out.push(line('+', b[j]));
+            j += 1;
+        }
+    }
+    out
+}
+
+/// Gives each waiting pose its rounds ([`Pose::rounds`]): every picture
+/// made of it, the newest first, with the owner's last send-back of each.
+pub fn with_rounds(p: &mut Pending) {
+    let verdicts = theme_verdicts::read_with_rejections(&p.run, p.src.as_deref());
+    for x in p.groups.iter_mut().flat_map(|g| g.poses.iter_mut()) {
+        let mut all: Vec<pose::Candidate> = pose::candidates(&p.run, &x.cell)
+            .into_iter()
+            .filter(pose::Candidate::is_made)
+            .collect();
+        all.sort_by_key(|c| c.round);
+        let picked = pose::read(&p.run, &x.cell)
+            .filter(|r| r.approved)
+            .map(|r| r.picked);
+        x.rounds = all
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(k, c)| Round {
+                label: format!("{} R{}", x.cell, c.round),
+                round: c.round,
+                sha256: c.sha256.clone(),
+                made_ms: c.made_ms,
+                model: c.model.clone(),
+                credits: Some(c.credits).filter(|n| *n > 0),
+                lines: line_diff(
+                    if k == 0 {
+                        &c.prompt
+                    } else {
+                        &all[k - 1].prompt
+                    },
+                    &c.prompt,
+                ),
+                prompt: c.prompt.clone(),
+                there: !c.pruned && pose::picture(&p.run, &x.cell, &c.sha256).is_file(),
+                approved: picked.as_deref() == Some(&c.sha256),
+                sent_back: verdicts
+                    .iter()
+                    .rev()
+                    .find(|v| v.cell == x.cell && sends_back(v.kind) && v.covers(&c.sha256))
+                    .map(Said::of),
+            })
+            .collect();
+    }
+}
+
+/// `--prompts`: each waiting pose's rounds with what each sent.
+pub(crate) fn prompts_text(p: &Pending, game: &str, theme: &str) -> String {
+    let mut t = format!(
+        "{theme} ({game}): the rounds of each pose that waits, the newest first, with the prompt each sent. `+` is a line the round before did not send, `-` one it sent and this round dropped.\n"
+    );
+    for x in p.groups.iter().flat_map(|g| &g.poses) {
+        t.push_str(&format!("\n{}\n", x.cell));
+        for r in &x.rounds {
+            t.push_str(&format!(
+                "  {}{}  {}{}  made {}\n",
+                r.label,
+                if r.approved { " (approved)" } else { "" },
+                if r.model.is_empty() {
+                    "no model kept"
+                } else {
+                    &r.model
+                },
+                r.credits
+                    .map(|n| format!("  {n} credit{}", if n == 1 { "" } else { "s" }))
+                    .unwrap_or_default(),
+                when(r.made_ms),
+            ));
+            if let Some(b) = &r.sent_back {
+                t.push_str(&format!(
+                    "    {} {}{}\n",
+                    if b.taken_off {
+                        "approval taken off"
+                    } else if b.rejected {
+                        "rejected"
+                    } else {
+                        "sent back"
+                    },
+                    said(b),
+                    quoted(&b.words)
+                ));
+            }
+            t.push_str("    prompt:\n");
+            for l in &r.lines {
+                t.push_str(&format!("    {} {}\n", l.mark, l.text));
+            }
+        }
+    }
+    if p.groups.iter().all(|g| g.poses.is_empty()) {
+        t.push_str("no pose waits\n");
+    }
+    t
 }
 
 /// One colour bank's version of a pose: its own cell of the run's sheets.
@@ -1307,6 +1474,7 @@ pub(crate) fn list_at(run: &Path, src: Option<&Path>, now: u64) -> Pending {
             approved,
             items,
             sent_back_before,
+            rounds: Vec::new(),
         });
     }
     for p in waiting {
@@ -2075,6 +2243,7 @@ pub(crate) fn run(
     run: Option<&PathBuf>,
     src: Option<&PathBuf>,
     verdicts: bool,
+    prompts: bool,
 ) -> Result<Outcome> {
     let run = run
         .cloned()
@@ -2087,7 +2256,10 @@ pub(crate) fn run(
     if let Some(into) = crate::theme_pose_editor::approve_target(paths, game, theme).0 {
         with_fits(&mut p, &crate::theme_pose_editor::art_dir(&into));
     }
-    let t = if verdicts {
+    let t = if prompts {
+        with_rounds(&mut p);
+        prompts_text(&p, game, theme)
+    } else if verdicts {
         verdicts_text(&p, game, theme)
     } else {
         text(&p, game, theme)

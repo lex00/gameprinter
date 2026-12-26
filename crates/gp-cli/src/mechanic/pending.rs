@@ -167,6 +167,7 @@ pub(crate) fn view(
     theme: &str,
 ) -> Value {
     let mut p = crate::theme_pending::list(run, src);
+    crate::theme_pending::with_rounds(&mut p);
     if let Some(art) = art {
         crate::theme_pending::with_fits(&mut p, art);
     }
@@ -214,6 +215,18 @@ pub(crate) fn view(
                     x["approved"]["clip"] = json!(address(&cell, &sha, &q)(""));
                 }
                 fit_urls(&mut x["approved"]);
+            }
+            // Its rounds side by side: shown for a pose with more than one.
+            match x.get_mut("rounds").and_then(Value::as_array_mut) {
+                Some(rounds) if rounds.len() > 1 => {
+                    for r in rounds {
+                        let sha = part(r["sha256"].as_str().unwrap_or_default());
+                        r["picture"] = json!(pose_url(&cell, &format!("{sha}.png")));
+                    }
+                }
+                _ => {
+                    x.as_object_mut().map(|o| o.remove("rounds"));
+                }
             }
             for i in x["items"].as_array_mut().into_iter().flatten() {
                 fit_urls(i);

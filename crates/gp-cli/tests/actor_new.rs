@@ -4,7 +4,9 @@
 //! writes nothing; the call writes the theme, the actor, the layers and a
 //! candidate with its recipe, the picture at the pose's box times the
 //! scale, and the build's check passes; `--redo` sends the same words
-//! again; a figure of its ground's hue is said.
+//! again; a figure of its ground's hue is said. A theme whose stills are
+//! photographs composes the photo sentences and keeps its model, and the
+//! owner's words on a round sent back are said in the next dry run.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -206,6 +208,20 @@ fn a_character_from_words_is_an_actor_a_picture_and_a_candidate_with_its_recipe(
     let lines = read("pose-run/poses/fox-base.candidates.jsonl");
     let c: Value = serde_json::from_str(lines.lines().last().unwrap()).unwrap();
     assert_eq!(c["prompt"], sent["promptText"]);
+    // A theme that says no kind of picture composes as it always did.
+    assert_eq!(
+        sent["promptText"],
+        "A character of a 2D game, drawn as crisp pixel art: a dark outline round the whole figure, flat readable colours and a little shading.\n\
+         Flat, even light, the same in every picture and on every frame of a video. No light, reflection, tint, glow or rim of the magenta background falls on the figure.\n\
+         He is a small orange fox in a long coat.\n\
+         The whole figure from head to feet, standing upright and facing the viewer, arms at the sides.\n\
+         One figure alone, whole inside the picture, with a clear margin of background on every side. The background is one flat, even magenta (#FF00FF) with no floor, shadow, gradient, text or border."
+    );
+    let theme = read("pose-run/prompts/theme.toml");
+    assert!(
+        !theme.contains("picture =") && !theme.contains("still_model"),
+        "{theme}"
+    );
     assert_eq!(
         (&c["model"], &c["origin"]),
         (&"gen4_image".into(), &"actor".into())
@@ -259,5 +275,108 @@ fn a_character_from_words_is_an_actor_a_picture_and_a_candidate_with_its_recipe(
     assert!(
         check.contains("green clashes") && check.contains("safe: magenta"),
         "{check}"
+    );
+}
+
+#[test]
+fn a_photo_theme_composes_photo_sentences_keeps_its_model_and_says_a_send_back() {
+    let d = tempfile::tempdir().unwrap();
+    let (home, games) = (d.path().join("home"), d.path().join("games"));
+    std::fs::create_dir_all(&home).unwrap();
+    copy_dir(
+        &repo().join("crates/gp-exts/scratch/cheer"),
+        &games.join("cheer"),
+    );
+    let g = games.to_str().unwrap();
+    let (api, asked) = service(vec![figure([255, 0, 255], [120, 80, 40], 60, 120)]);
+    let new = |more: &[&str]| {
+        let mut args = vec!["--json", "theme", "actor", "new", "cheer", "studio"];
+        args.extend(["--actor", "cub", "--games", g, "--api", &api]);
+        args.extend(["--poll-ms", "1", "--size", "16,24"]);
+        args.extend(more);
+        gp(&home, &args)
+    };
+    let words = ["--describe", "A brown bear cub with thick fur."];
+
+    // The first character says the theme's kind of picture and its model.
+    let first = ["--picture", "photo", "--model", "seedream5.5", "--yes"];
+    let v = json(&new(&[&words[..], &first].concat()));
+    assert_eq!(v["call"]["model_from"], "--model");
+    let sent = asked.lock().unwrap()[0].clone();
+    let prompt = sent["promptText"].as_str().unwrap();
+    for w in [
+        "A photograph of",
+        "from the top of its head to its feet",
+        "facing the camera, limbs relaxed at its sides",
+        "seamless studio backdrop of magenta (#FF00FF)",
+        "no visible horizon line and no cast shadow",
+    ] {
+        assert!(prompt.contains(w), "{w}: {prompt}");
+    }
+    assert!(
+        !prompt.contains("arms") && !prompt.contains("pixel art"),
+        "{prompt}"
+    );
+    let theme =
+        std::fs::read_to_string(games.join("cheer/themes/studio-src/pose-run/prompts/theme.toml"))
+            .unwrap();
+    assert!(
+        theme.contains("picture = \"photo\"") && theme.contains("still_model = \"seedream5.5\""),
+        "{theme}"
+    );
+    let shown = gp(&home, &["theme", "prompts", "show", "cheer", "studio"]);
+    assert!(
+        said(&shown).contains("stills are: photo") && said(&shown).contains("goes to: seedream5.5"),
+        "{}",
+        said(&shown)
+    );
+
+    // The owner sends the round back: the next dry run says their words,
+    // and takes the theme's model and its sentences with nothing said.
+    let back = ["theme", "pending", "say", "cheer", "studio"];
+    let o = gp(
+        &home,
+        &[&back[..], &["--sent-back", "cub-base", "wrong pose"]].concat(),
+    );
+    assert!(o.status.success(), "{}", said(&o));
+    let again = ["--describe", "A brown bear cub, upright.", "--dry-run"];
+    let v = json(&new(&again));
+    assert_eq!(v["sent_back_for"], serde_json::json!(["wrong pose"]));
+    assert_eq!(
+        (&v["call"]["model"], &v["call"]["model_from"]),
+        (&"seedream5.5".into(), &"the theme's".into())
+    );
+    assert!(
+        v["call"]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("facing the camera")
+    );
+    let plain: Vec<&str> = ["theme", "actor", "new", "cheer", "studio", "--actor", "cub"].to_vec();
+    let o = gp(
+        &home,
+        &[&plain[..], &["--games", g, "--size", "16,24"], &again].concat(),
+    );
+    assert!(
+        said(&o).contains("last round was sent back for: wrong pose"),
+        "{}",
+        said(&o)
+    );
+    // Its kind of picture is not changed by the way.
+    let o = new(&[&again[..], &["--picture", "sprite"]].concat());
+    assert!(
+        !o.status.success() && said(&o).contains("picture = \"sprite\""),
+        "{}",
+        said(&o)
+    );
+
+    // The rounds with what each sent.
+    let o = gp(&home, &["theme", "pending", "cheer", "studio", "--prompts"]);
+    let t = said(&o);
+    assert!(
+        t.contains("cub-base R1  seedream5.5  2 credits")
+            && t.contains("\"wrong pose\"")
+            && t.contains("      A photograph of"),
+        "{t}"
     );
 }
