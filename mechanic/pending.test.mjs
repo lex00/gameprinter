@@ -10,6 +10,8 @@ import { pendingRoute, pendingAddress, countWords, whyWords, cutWords, gameSize,
   APPROVE_SAYS, CUT_CAPTION, approveBody, refusedWords, notWrittenWords, judgedParts, judgedHead, saidWords,
   keepBody, keptMark, notBuiltWords, notBuiltOldWords, unshippedWords, stamp, agentNoteWords, earlierHead, bankParts, fitParts, refitParts, refitBody } from "./pending.js";
 
+import { clipClock, pictureAt, largeZoom, recipeWords, SPEEDS } from "./clip-play.js";
+
 const SHA = (c) => c.repeat(64);
 
 // A made-up reply of api/pending?look=alook: the guest's group, newest,
@@ -505,4 +507,38 @@ test("a refit round shows the theme's picture beside the new one, with APPROVE, 
   assert.equal(j.state, "WRITTEN INTO THE THEME HERE: YOUR AGENT LANDS IT IN THE GAMES REPO AND COMMITS");
   const src = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
   assert.match(src, /for \(const r of parts\.refits\) poses\.append\(drawRefit\(r\)\)/, "the page draws each round");
+});
+
+test("a clip's take draws its first picture and goes to the next on the clock, at the speed set, and steps a picture when stopped", () => {
+  // The list gives each take's address, and the page plays it from there.
+  const g = { kind: "character", name: "guest", poses: [{ cell: "clip-wave", why: "open", clip: true, original: "o", game_size: [8, 8],
+    items: [{ label: "clip-wave R1", round: 1, sha256: SHA("1"), there: true, picture: "p1", clip: "api/pending/clip/clip-wave/1?look=alook" }] }] };
+  assert.equal(groupParts(g, "alook").poses[0].rounds[0].clip, "api/pending/clip/clip-wave/1?look=alook");
+  // Two pictures, for 6 and 3 game frames: 100 ms and 50 ms.
+  const frames = [6, 3];
+  const drawn = [];
+  let ms = 0;
+  const clock = clipClock({ frames, show: (k) => drawn.push(k), now: () => ms });
+  assert.deepEqual(drawn, [0], "the first picture at once");
+  ms = 90; clock.tick();
+  assert.deepEqual(drawn, [0], "still the first before its time is up");
+  ms = 110; clock.tick();
+  assert.deepEqual(drawn, [0, 1], "the next on the clock");
+  ms = 160; clock.tick();
+  assert.deepEqual(drawn, [0, 1, 0], "and round again");
+  // A quarter of the speed: the first picture lasts 400 ms.
+  clock.setSpeed(SPEEDS[2]);
+  ms = 500; clock.tick();
+  assert.equal(clock.picture, 0);
+  ms = 580; clock.tick();
+  assert.equal(clock.picture, 1);
+  // A step stops it on the picture before, and the clock leaves it there.
+  clock.step(-1);
+  ms = 5000; clock.tick();
+  assert.deepEqual([clock.playing, clock.picture], [false, 0]);
+  clock.step(-1);
+  assert.equal(clock.picture, 1, "back from the first is the last");
+  assert.equal(pictureAt(frames, 8), 1);
+  assert.equal(largeZoom(46, 44), 7, "a whole multiple");
+  assert.equal(recipeWords({ move: "a-step", model: "a-model", seconds: "5", credits: 50, dollars: "$0.50" }), "MOVE a-step · MODEL a-model · 5 S · 50 CREDITS ($0.50)", "what is there, and no more");
 });

@@ -57,6 +57,12 @@
 // the pictures that fit made and its frame checks' faults are under it
 // (GitHub issue 247).
 //
+// A clip's candidate (`gp theme pose clip`; GitHub issue 379) plays: each
+// take is drawn from its own pictures and their times (clip-play.js), at
+// the game's size and larger, with play and pause, a picture back and on,
+// the speed and the ground behind it, beside the still it started from.
+// Its APPROVE is the pose's own.
+//
 // A pose drawn in several colour banks shows each other bank's version of it
 // (its own cell) beside its candidates (GitHub issue 247).
 //
@@ -73,6 +79,7 @@
 import { poseAddress } from "./pose-refs.js";
 import { elementAddress } from "./pose-elements.js";
 import { openRegionTool } from "./pose-region.js";
+import { clipFigure } from "./clip-play.js";
 
 /** How often the page asks the route again, in ms. */
 export const EVERY_MS = 3000;
@@ -413,7 +420,7 @@ function beforeOf(s, now) {
  */
 export function groupParts(g, theme, now = Date.now()) {
   const keepRoute = `api/pending/keep-approved?look=${encodeURIComponent(theme)}`;
-  const approvedOf = (a, label) => a?.picture ? { label: a.round ? `${label} APPROVED (R${a.round})` : `${label} APPROVED`, picture: a.picture, ...(a.fit?.length ? { fit: fitParts(a.fit) } : {}) } : null;
+  const approvedOf = (a, label) => a?.picture ? { label: a.round ? `${label} APPROVED (R${a.round})` : `${label} APPROVED`, picture: a.picture, ...(a.clip ? { clip: a.clip } : {}), ...(a.fit?.length ? { fit: fitParts(a.fit) } : {}) } : null;
   const parts = {
     key: groupKey(g),
     head: groupHead(g, now),
@@ -429,6 +436,7 @@ export function groupParts(g, theme, now = Date.now()) {
         label: i.label,
         sha256: i.sha256,
         picture: i.picture,
+        ...(i.clip ? { clip: i.clip } : {}),
         there: i.there !== false,
         made: stamp(i.made_ms, now),
         outline: typeof i.outline === "number" ? `OUTLINE ${i.outline.toFixed(2)}` : "",
@@ -505,6 +513,15 @@ function figure(cls, label, ...kids) {
   const f = el("figure", cls);
   f.append(el("figcaption", "pend-label", label), ...kids);
   return f;
+}
+
+/** A clip's take, played from its own pictures (clip-play.js); where they
+ *  can't be read, the animated picture as it is and at the game's size. */
+function clipTake(p, src, picked, label, original) {
+  return clipFigure(src, {
+    label, zoom: GAME_ZOOM,
+    fallback: () => [picture(picked, label, "on-key"), atGameSize(picked, p.gameSize, original, true)],
+  });
 }
 
 /** The candidate drawn at the game's size, `GAME_ZOOM` times as large,
@@ -711,8 +728,8 @@ function drawItem(p, kind) {
   const row = el("div", "pend-row");
   let original = null;
   if (kind === "pose") {
-    original = picture(p.original, `${p.cell}, the original`, "on-key");
-    row.append(figure("pend-original", `${p.cell} ORIGINAL`, original));
+    original = picture(p.original, `${p.cell}, ${p.clip ? "the still it started from" : "the original"}`, "on-key");
+    row.append(figure("pend-original", `${p.cell} ${p.clip ? "STILL" : "ORIGINAL"}`, original));
   }
   // The earlier rounds fold under the newest, opened by the owner.
   const fold = el("details", "pend-earlier");
@@ -726,10 +743,12 @@ function drawItem(p, kind) {
     const f = figure("pend-round", r.label);
     f.dataset.sha = r.sha256;
     if (r.sentBack) f.classList.add("pend-sent");
-    f.append(r.there ? picture(r.picture, r.label, "on-key") : el("p", "pend-gone", "ITS PICTURE IS NOT HERE"));
+    const plays = kind === "pose" && r.there && r.clip;
+    if (plays) f.append(clipTake(p, r.clip, r.picture, r.label, original));
+    else f.append(r.there ? picture(r.picture, r.label, "on-key") : el("p", "pend-gone", "ITS PICTURE IS NOT HERE"));
     const said = [r.made && `MADE ${r.made}`, r.outline].filter(Boolean).join(" · ");
     if (said) f.append(el("p", "pend-said", said));
-    if (kind === "pose" && r.there) f.append(atGameSize(r.picture, p.gameSize, original, p.clip));
+    if (kind === "pose" && r.there && !plays) f.append(atGameSize(r.picture, p.gameSize, original, p.clip));
     if (kind === "element") {
       const built = picture(r.built, `${r.label} as its steps build it`, "pend-built");
       built.onerror = () => built.remove();
@@ -760,7 +779,9 @@ function drawItem(p, kind) {
   if (p.approved) {
     const img = picture(p.approved.picture, p.approved.label, "on-key");
     const f = figure("pend-approved", p.approved.label, img);
-    if (kind === "pose") {
+    if (kind === "pose" && p.approved.clip) {
+      img.replaceWith(clipTake(p, p.approved.clip, p.approved.picture, p.approved.label, original));
+    } else if (kind === "pose") {
       const small = atGameSize(p.approved.picture, p.gameSize, original, p.clip);
       const edit = regionButton(p, p.seenApproved, p.approved.picture, p.approved.label);
       img.onerror = () => { img.replaceWith(el("p", "pend-gone", "THE APPROVED PICTURE IS NOT IN THIS RUN")); small.remove(); edit.remove(); };

@@ -9,6 +9,7 @@
 //! | `GET api/pending/cut/CELL/SHA.png` | What the paste would cut from a candidate: the figure on grey with the pixels it clears inside the figure in yellow |
 //! | `GET api/pending/refit/SHA.png` | A refit round's picture, old or new, as the run keeps it |
 //! | `POST api/pending/refit` | `{"id", "kind": "approved" or "sent_back", "words"}`: the owner's verdict on a refit round (crate::theme_pending::refits); an approval writes its new pictures into the theme, refused with nothing written when the theme's picture changed since |
+//! | `GET api/pending/clip/CELL/SHA` and under it | A clip's candidate as the page plays it: its pictures and their times (super::pending_clip) |
 //! | `GET api/pending/fit/CELL/K.png` | The K-th picture the theme's fit made from CELL's picked candidate (a candidate's `fit`) |
 //! | `POST api/pending/sent-back` | `{"cell" or "element", "sha256s", "words"}`: the owner sends the pictures back with their words, a line in `RUN/verdicts.jsonl` (crate::theme_verdicts); no call is made |
 //! | `POST api/pending/keep-approved` | `{"cell" or "element", "sha256s", "seen_approved", "words"}`: KEEP APPROVED, the owner keeps what is approved and turns down the rounds made since that the page showed: a `[[turned_down]]` table in the record (the home's pose record and the source's copy with the same approval; an element's record in the games checkout) and a `kept_approved` line in `RUN/verdicts.jsonl`. It approves nothing and changes no picture. Refused, with nothing written, when the approved picture is not the one the page showed or a picture shown no longer waits |
@@ -60,6 +61,19 @@ fn part(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// The address of a pose's `what` on the pose routes; `q` is the page's
+/// `?look=THEME`.
+pub(super) fn pose_address(cell: &str, what: &str, q: &str) -> String {
+    format!("api/poses/{}/{what}{q}", part(cell))
+}
+
+/// The addresses under a clip candidate's own (super::pending_clip): the
+/// take's with "", a picture's or a video's with `/FILE`.
+pub(super) fn address<'a>(cell: &str, sha: &str, q: &'a str) -> impl Fn(&str) -> String + 'a {
+    let at = format!("api/pending/clip/{}/{}", part(cell), part(sha));
+    move |more| format!("{at}{more}{q}")
 }
 
 /// The ground a pose is sent on, as the paste reads it.
@@ -158,7 +172,7 @@ pub(crate) fn view(
     }
     let mut v = crate::theme_pending::to_json(&p, game, theme);
     let q = format!("?look={}", part(theme));
-    let pose_url = |cell: &str, what: &str| format!("api/poses/{}/{what}{q}", part(cell));
+    let pose_url = |cell: &str, what: &str| pose_address(cell, what, &q);
     for g in v["groups"].as_array_mut().into_iter().flatten() {
         let context: Vec<Value> = g["approved"]
             .as_array()
@@ -173,8 +187,10 @@ pub(crate) fn view(
             x["original"] = json!(pose_url(&cell, "original.png"));
             x["approve"] = json!(pose_url(&cell, "approve"));
             x["game_size"] = json!(pose::original_size(run, &cell).map(|[w, h]| [w / 4, h / 4]));
-            // A pose's clip (gp theme pose clip): its picture moves.
-            if cell.starts_with("clip-") {
+            // A pose's clip (gp theme pose clip): its picture moves, and
+            // each take plays from its own pictures (super::pending_clip).
+            let clip = cell.starts_with("clip-");
+            if clip {
                 x["clip"] = json!(true);
             }
             // The pose in the other colour banks, as the game draws each
@@ -194,12 +210,18 @@ pub(crate) fn view(
             };
             if let Some(sha) = x["approved"]["sha256"].as_str().map(str::to_owned) {
                 x["approved"]["picture"] = json!(pose_url(&cell, &format!("{}.png", part(&sha))));
+                if clip {
+                    x["approved"]["clip"] = json!(address(&cell, &sha, &q)(""));
+                }
                 fit_urls(&mut x["approved"]);
             }
             for i in x["items"].as_array_mut().into_iter().flatten() {
                 fit_urls(i);
                 let sha = i["sha256"].as_str().unwrap_or_default().to_owned();
                 i["picture"] = json!(pose_url(&cell, &format!("{}.png", part(&sha))));
+                if clip {
+                    i["clip"] = json!(address(&cell, &sha, &q)(""));
+                }
                 if let Some(c) = cut_of(run, &cell, &sha) {
                     let mut cut = c.json();
                     cut["large"] = json!(c.large());
@@ -389,6 +411,14 @@ pub(crate) fn route_in(
                 Err(_) => Response::error(404, &format!("no refit picture {sha}")),
             }
         }
+        ["clip", ref rest @ ..] => {
+            // The theme's folder, beside its source's.
+            let dir = src
+                .and_then(Path::parent)
+                .map(|d| crate::theme_pose_editor::art_dir(&d.join(theme)));
+            let q = format!("?look={}", part(theme));
+            super::pending_clip::route(run, dir.as_deref(), rest, &q)
+        }
         ["cut", cell, file] if file.ends_with(".png") => {
             let sha = file.trim_end_matches(".png");
             if sha.is_empty() || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -553,6 +583,92 @@ mod tests {
             404
         );
         assert_eq!(get(&run, &src, "/other").0, 404);
+    }
+
+    /// GitHub issue 379: a clip's candidate gives the page its pictures
+    /// and the game frames each is shown for, read from its film; the
+    /// pictures are the theme's own, with the ground cut, while they are
+    /// that film's; and what its recipe keeps is beside them.
+    #[test]
+    fn a_clip_candidate_gives_its_pictures_and_their_times() {
+        let d = tempfile::tempdir().unwrap();
+        let run = pose::run_dir(d.path(), "agame", "alook");
+        let src = d.path().join("themes/alook-src");
+        let art = d.path().join("themes/alook/art/clips/wave");
+        std::fs::create_dir_all(&art).unwrap();
+        // Two pictures, each a figure on a cut ground, for 5 and 7 frames.
+        let mut film = Vec::new();
+        let mut enc = png::Encoder::new(&mut film, 4, 4);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_animated(2, 0).unwrap();
+        let mut wr = enc.write_header().unwrap();
+        for (k, frames) in [(1u8, 5), (2, 7)] {
+            let mut img = Rgba::new(4, 4);
+            img.set(1, 1, [k * 40, 90, 20, 255]);
+            std::fs::write(art.join(format!("{k:02}.png")), img.png()).unwrap();
+            wr.set_frame_delay(frames, 60).unwrap();
+            let rgb: Vec<u8> = img
+                .pixels
+                .iter()
+                .flat_map(|p| {
+                    if p[3] == 0 {
+                        [255, 0, 255]
+                    } else {
+                        [p[0], p[1], p[2]]
+                    }
+                })
+                .collect();
+            wr.write_image_data(&rgb).unwrap();
+        }
+        wr.finish().unwrap();
+        let file = d.path().join("film.png");
+        std::fs::write(&file, &film).unwrap();
+        let made = pose::Made {
+            model: "a-model",
+            credits: 50,
+            outline: None,
+            prompt: "",
+            refs: Vec::new(),
+        };
+        let settings = [("move", "a-step"), ("seconds", "5")]
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .into();
+        let sent = pose::Sent {
+            settings,
+            task: "t1".to_owned(),
+            ..pose::Sent::default()
+        };
+        crate::theme_pending::tests::record(&run, "clip-wave", "guest", None);
+        let sha = pose::add_candidate_sent(&run, "clip-wave", &file, &made, Some(&sent))
+            .unwrap()
+            .sha256;
+        let at = format!("/clip/clip-wave/{sha}");
+        let (st, body) = get(&run, &src, &at);
+        assert_eq!(st, 200, "{}", String::from_utf8_lossy(&body));
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["clear"], true);
+        assert_eq!(
+            v["pictures"],
+            json!([
+                {"picture": format!("api/pending{at}/0.png?look=alook"), "frames": 5},
+                {"picture": format!("api/pending{at}/1.png?look=alook"), "frames": 7},
+            ])
+        );
+        assert_eq!(
+            v["recipe"],
+            json!({"move": "a-step", "seconds": "5", "model": "a-model", "credits": 50, "dollars": "$0.50"})
+        );
+        assert_eq!(v["videos"], json!([]));
+        let (st, body) = get(&run, &src, &format!("{at}/1.png"));
+        assert_eq!(st, 200);
+        assert_eq!(body, std::fs::read(art.join("02.png")).unwrap());
+        // The list names the take's address on its candidate.
+        let (_, body) = get(&run, &src, "");
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            v["groups"][0]["poses"][0]["items"][0]["clip"],
+            format!("api/pending{at}?look=alook")
+        );
     }
 
     /// A candidate the theme holds a fit of carries each fitted picture

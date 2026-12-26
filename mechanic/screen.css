@@ -698,6 +698,22 @@ body.pending-page main > :not(#pending) { display: none; }
 .pend-said, .pend-gone, .pend-cut { margin: 0; max-width: 220px; font-size: 12px; color: var(--muted); }
 .pend-cut { color: var(--warn); }
 .pend-game { background: var(--key); image-rendering: pixelated; }
+/* A clip's take, played (clip-play.js): the canvases on the ground the
+   owner picks, the page's own to start with. */
+.clip-play { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.clip-stage { display: flex; align-items: flex-end; gap: 12px; }
+.clip-stage.clip-on-key canvas { background: var(--key); }
+.clip-stage.clip-on-grey canvas { background: #808080; }
+.clip-stage.clip-on-black canvas { background: #000; }
+.clip-stage.clip-on-white canvas { background: #fff; }
+.clip-stage.clip-on-checker canvas { background: repeating-conic-gradient(#999 0% 25%, #666 0% 50%) 0 0 / 16px 16px; }
+.clip-still { max-height: 220px; }
+.clip-controls { display: flex; align-items: center; gap: 6px; }
+.clip-controls .clip-toggle { min-width: 7ch; }
+.clip-play .pend-said { max-width: none; }
+.clip-videos { display: flex; gap: 12px; }
+.clip-video { margin: 0; }
+.clip-video video { display: block; max-width: 260px; max-height: 260px; background: #000; }
 .pend-context { flex: none; width: 200px; display: flex; flex-wrap: wrap; gap: 6px; align-content: flex-start; }
 .pend-context h4 { flex-basis: 100%; margin: 0; font: bold var(--f-s) var(--mono); }
 .pend-context-pose { display: flex; flex-direction: column; align-items: center; font: bold 11px var(--mono); color: var(--fg); text-decoration: none; }

@@ -1185,6 +1185,8 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
             Ok(super::pending::route(&s.paths, &s.game, req))
         }
         ("GET" | "HEAD", "/pending.js") => page("pending.js", "text/javascript; charset=utf-8"),
+        // A clip's candidate played on it (GitHub issue 379).
+        ("GET" | "HEAD", "/clip-play.js") => page("clip-play.js", "text/javascript; charset=utf-8"),
         ("GET" | "HEAD", "/pose-region.js") => {
             page("pose-region.js", "text/javascript; charset=utf-8")
         }
