@@ -57,6 +57,7 @@ fn game_rom(
         return Ok((dir, r.bytes, id));
     }
     let (r, id, _) = super::server::game_rom(paths, None, game)?;
+    let r = r.with_context(|| format!("{game} names no ROM to play a clip on"))?;
     Ok((dir, r.bytes, id))
 }
 

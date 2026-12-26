@@ -716,19 +716,20 @@ pub(crate) fn opened(paths: &Paths, rb: &Rebuild, rom: &[u8]) -> Result<Opened> 
 /// so a theme's edit shows on the next load ([`themes_of`] with the game's
 /// folder).
 pub(crate) fn own_themes(paths: &Paths, game: &str) -> Vec<(String, PathBuf)> {
-    themes_of(paths, game, game_folder(game).as_deref())
+    themes_of(paths, game, game_folder(paths, game).as_deref())
 }
 
-/// The game's folder, `GAME` in the games checkout or in gameprinter's
-/// own templates/, looked up without reading any template (the screen asks
-/// every second).
-fn game_folder(game: &str) -> Option<PathBuf> {
+/// The game's folder, `GAME` in the games checkout, in gameprinter's own
+/// templates/ or among the person's copies (GitHub issue 409), looked up
+/// without reading any template (the screen asks every second).
+fn game_folder(paths: &Paths, game: &str) -> Option<PathBuf> {
     if !super::name_ok(game) {
         return None;
     }
     [
         crate::theme_template::games_root(),
         Some(crate::serve::repo_root().join("templates")),
+        Some(paths.home.join("work").join("mcp")),
     ]
     .into_iter()
     .flatten()

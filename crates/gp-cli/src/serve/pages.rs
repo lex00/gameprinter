@@ -122,11 +122,15 @@ fn state(ctx: &Ctx, game: &str, again: bool) -> Result<State, Fail> {
             // gp serve follows no build of its own for a page it mounts.
             follow: false,
         };
-        let made = mserver::prepare(&paths, &start, port);
+        // The mechanic open last, or the quest log's first not done, is
+        // opened when there is one: a game with no row has its page too.
+        let made = mserver::made(&paths, &start, port).inspect(|s| {
+            let _ = s.open_mechanic(None, None);
+        });
         // The server goes in before the mark comes out, so no request in
         // between starts a second one.
         let failed = match made {
-            Ok((s, _)) => {
+            Ok(s) => {
                 MECHANIC
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())

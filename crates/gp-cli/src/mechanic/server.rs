@@ -99,9 +99,23 @@ fn controls_wasm_path(player: &Path) -> PathBuf {
         .map_or_else(|| player.with_file_name("gp_controls.wasm"), PathBuf::from)
 }
 
+/// The folder a game's folder is in: the games checkout, else the folder
+/// of the person's copies when the checkout has no such game and a copy
+/// has that name (gp_cli_kit::games::copy_named; GitHub issue 409).
+fn games_with(paths: &Paths, games: Option<&Path>, game: &str) -> Result<PathBuf> {
+    let games = crate::roms_cmd::games_or_own(games, paths)?;
+    if games.join(game).is_dir() {
+        return Ok(games);
+    }
+    Ok(gp_cli_kit::games::copy_named(&paths.home, Path::new(game))
+        .and_then(|c| c.parent().map(Path::to_path_buf))
+        .unwrap_or(games))
+}
+
 /// A game's ROM sets: its roms.toml's sources, the package's scored set
 /// (package.toml's `role = "scored"`, the one the clips are of) first, then
-/// the rest in roms.toml's order; and the file.
+/// the rest in roms.toml's order; and the file. A game made here has no
+/// roms.toml and no set.
 fn sets_of(
     paths: &Paths,
     games: Option<&Path>,
@@ -111,8 +125,11 @@ fn sets_of(
     Vec<gp_evidence::registry::KnownSource>,
     Vec<String>,
 )> {
-    let games = crate::roms_cmd::games_or_own(games, paths)?;
+    let games = games_with(paths, games, game)?;
     let file = games.join(game).join("roms.toml");
+    if !file.is_file() && gp_model::parts::exists(&games.join(game)) {
+        return Ok((file, Vec::new(), Vec::new()));
+    }
     let text = fs::read_to_string(&file).with_context(|| {
         format!(
             "no {}: is {game} a game in {}?",
@@ -200,13 +217,17 @@ pub(crate) fn choose_rom(
 /// The game's ROM: the set chosen for it (see [`choose_rom`]) when it is in
 /// $GP_ROM_DIR, else the scored set, else the rest in roms.toml's order,
 /// found by hash. The ROM, its set's id, and every set with whether it is
-/// here (for the page's picker).
+/// here (for the page's picker). No ROM for a game that names no set, one
+/// made here: its page is made as any game's is.
 pub(super) fn game_rom(
     paths: &Paths,
     games: Option<&Path>,
     game: &str,
-) -> Result<(crate::roms::Rom, String, Vec<Value>)> {
+) -> Result<(Option<crate::roms::Rom>, String, Vec<Value>)> {
     let (file, mut sources, scored) = sets_of(paths, games, game)?;
+    if sources.is_empty() {
+        return Ok((None, String::new(), Vec::new()));
+    }
     let picked = chosen(paths, game);
     if let Some(id) = &picked {
         sources.sort_by_key(|s| &s.id != id);
@@ -229,7 +250,7 @@ pub(super) fn game_rom(
         .collect();
     for s in &sources {
         if let Some(r) = found.remove(&s.sha256) {
-            return Ok((r, s.id.clone(), list));
+            return Ok((Some(r), s.id.clone(), list));
         }
     }
     bail!(
@@ -464,18 +485,27 @@ pub(crate) fn exec(c: std::process::Command) -> anyhow::Error {
 /// `gp serve`'s, which mounts it at /mechanic/GAME/), with the mechanic
 /// `a` asks for open: its session made when new.
 pub(crate) fn prepare(paths: &Paths, a: &Start, port: u16) -> Result<(Arc<Server>, String)> {
+    let server = made(paths, a, port)?;
+    let mechanic = server.open_mechanic(a.mechanic, a.prompt)?;
+    Ok((server, mechanic))
+}
+
+/// [`prepare`]'s server with no mechanic open yet: a game with no quest
+/// log row has none to open, and its page is made all the same.
+pub(crate) fn made(paths: &Paths, a: &Start, port: u16) -> Result<Arc<Server>> {
     let repo = repo_root()?;
     let (rom, set, sets) = game_rom(paths, a.games, a.game)?;
-    let platform = rom.platform;
+    let platform = rom.as_ref().map_or(Platform::Nes, |r| r.platform);
     let scored = sets
         .iter()
         .any(|s| s["id"] == json!(set) && s["scored"] == json!(true));
-    let mut server = Server::new(paths.clone(), a.game, &repo, rom.bytes, &rom.sha256, port);
+    let (bytes, sha) = rom.map(|r| (r.bytes, r.sha256)).unwrap_or_default();
+    let mut server = Server::new(paths.clone(), a.game, &repo, bytes, &sha, port);
     server.platform = platform;
     server.wasm = wasm_path(&repo, platform);
     server.set = set.clone();
     server.sets = sets;
-    if let Some(games) = crate::roms_cmd::games_dir(a.games) {
+    if let Ok(games) = games_with(paths, a.games, a.game) {
         server.games = games.clone();
         let game_dir = games.join(a.game);
         let mut rb = super::review::Rebuild::new(paths, &game_dir, a.game, a.module);
@@ -511,8 +541,7 @@ pub(crate) fn prepare(paths: &Paths, a: &Start, port: u16) -> Result<(Arc<Server
             }
         });
     }
-    let mechanic = server.open_mechanic(a.mechanic, a.prompt)?;
-    Ok((server, mechanic))
+    Ok(server)
 }
 
 /// A request to a prepared server, answered as its own server answers it.
@@ -6635,6 +6664,39 @@ pub(crate) mod tests {
         assert_eq!(status, 200, "{body}");
         let v: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["groups"], json!([]));
+    }
+
+    /// GitHub issue 409: a game with no ROM, in the games checkout or a
+    /// person's copy, has its page made as any game has, with no roms.toml
+    /// and no quest log row, and the pending route lists what waits.
+    #[test]
+    fn a_game_with_no_rom_and_a_copy_have_the_pending_page() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let games = d.path().join("games");
+        for dir in [games.join("agame"), p.home.join("work/mcp/acopy")] {
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("model.toml"), "").unwrap();
+        }
+        for game in ["agame", "acopy"] {
+            let run = gp_mcp::pose::run_dir(&p.home, game, "chalk");
+            crate::theme_pending::tests::record(&run, "R01", "baker", None);
+            crate::theme_pending::tests::made(&run, "R01", 1000);
+            let start = Start {
+                game,
+                mechanic: None,
+                prompt: None,
+                port: 7710,
+                games: Some(&games),
+                module: None,
+                follow: false,
+            };
+            let srv = made(&p, &start, 7710).unwrap();
+            let (status, _, body) = call(&srv, "GET", "/api/pending?look=chalk", None);
+            assert_eq!(status, 200, "{game}: {body}");
+            let v: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(v["counts"]["poses"], 1, "{game}: {body}");
+        }
     }
 
     /// GitHub issue 244: the pose editor's APPROVE (`by: "editor"`) keeps
