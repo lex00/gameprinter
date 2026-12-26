@@ -226,7 +226,7 @@ A line of hook code took 26 s until 2026-12-22, 24.5 of them spent optimizing th
 |---|---|
 | Kept apart | It has its own cargo output (`target-tuning`) and its own name (`$GP_HOME/work/modules/KEY.tuning.wasm`). Scoring, `gp game share`, `gp game build` without the flag and every other tool take the published kind |
 | Said | The build's `manifest.json` has `module`: `make` (`tuning` or `release`) and the `seconds` it took. `build_publish` refuses a module of the other kind than it asked for, and `tuning` with `share` |
-| Held | `scripts/check-tuning.sh`, in `just scratch`: the baseline's digest is the same through both modules, and a changed line of hook code is built within 10 s, so a tuning build that fell back to the slow way fails |
+| Held | `scripts/check-tuning.sh`, in `just scratch`: the baseline's digest is the same through both modules, and a changed line of hook code is built within 10 s of the build's own processor time (the clock's time failed under the check's other lanes), so a tuning build that fell back to the slow way fails |
 
 ### The scratch game
 
