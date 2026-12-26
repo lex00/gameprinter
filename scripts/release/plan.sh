@@ -18,6 +18,9 @@ label="${1:-auto}"
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$repo"
 
+# First, and with no word from GitHub: the version's section in CHANGELOG.md.
+bash scripts/release/changelog-first.sh "$label"
+
 # The targets of chant.config.ts's builds, the commented-out ones left out.
 targets=()
 while IFS= read -r t; do targets+=("$t"); done < <(

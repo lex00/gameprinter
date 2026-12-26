@@ -114,6 +114,8 @@ release label="auto":
     echo "release: the preflight runs in a throwaway worktree of origin's main at ${commit:0:12}"
     (
       cd "$tree"
+      # The CHANGELOG section first: it needs no build and no green commit.
+      bash "$src/scripts/release/changelog-first.sh" "$label"
       just --no-deps build
       mkdir -p "$CARGO_TARGET_DIR/preflight-bin"
       cp "$(just --evaluate gp)" "$CARGO_TARGET_DIR/preflight-bin/gp"
