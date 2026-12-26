@@ -1436,7 +1436,10 @@ The page is exactly one window tall and never scrolls
   (`#pose-making`), where the anchor's question also stands. SEND BACK
   posts the candidate shown and the words to the pending page's route
   (`api/pending/sent-back`): a `sent_back` line in the run's
-  verdicts.jsonl, no call made. It is off with no words, and not shown on
+  verdicts.jsonl, no call made. Beside the box are five reasons at one
+  press (`#pose-back-reasons`: WRONG POSE, WRONG PROPORTIONS, BACKGROUND
+  NOT FLAT, CUT FAULT, NOT THE SAME CHARACTER): each adds its words to
+  the box, kept as plain words like any others. It is off with no words, and not shown on
   an approved pose, which UNLOCK opens (its record's `approved = false`).
 - The right (`#pose-right`): the prompt (the box or the bands, each shut
   to one line, the layer editor under them) and the references.
@@ -1966,6 +1969,15 @@ APPROVAL WAS TAKEN OFF BEFORE, 18:41 IN CHAT: "why". An element's approval
 whose outputs went under the theme's source (`elements/unshipped`, GitHub
 issue 241) says so in the JUDGED strip, with the files, in place of
 WRITTEN INTO THE GAMES REPO'S THEME.
+
+A pose with more than one round shows them side by side under its
+pictures, the newest first and the approved one marked (api/pending's
+`rounds`; GitHub issue 409). Each has its picture, its model, its cost in
+credits where its candidate's line keeps one, the owner's words where it
+was sent back, and the prompt as it was sent: a line the round before did
+not send is marked `+`, one this round dropped `-`. COPY PROMPT copies a
+round's prompt. `gp theme pending GAME THEME --prompts` prints the same.
+It adds no way to approve.
 
 There is no SEND BACK and no APPROVE ALL SHOWN: corrections and remakes
 stay in the editor (OPEN IN THE EDITOR) or in chat. An element's APPROVE
@@ -2663,7 +2675,7 @@ page's do not yet.
 | `POST /api/poses/CELL/pixel-back?look=THEME` | `{dir}`, a folder under `$GP_HOME/work/picture-edits`: `gp theme picture edited --write`, a new candidate (origin `edited`) |
 | `POST /api/poses/CELL/marks?look=THEME` | `{sha256, marks: [{at: [X, Y]} or {box: [X, Y, W, H]}, with note], words}` or `{clear: true}`: `gp theme picture mark --write`; the pose's reply has the open request as `mark_request` |
 | `POST /api/elements/ID/approve?look=THEME` | `{sha256}` (default the newest built): `gp theme element approve --write`, written into the games checkout; the reply has `landed` and `card: null`. 409 with no candidate. The pending page adds `"by": "page"` and `seen_approved`: 409 with nothing changed for a picture that is no candidate, can't be built, is approved already, or an element approved meanwhile with another; a press that goes through is kept as a `RUN/verdicts.jsonl` line naming the element (`verdict` in the reply) |
-| `GET /api/pending?look=THEME` | [The pending page](#the-pending-page)'s list: `gp theme pending`'s JSON (`counts`; `groups`, the newest first, each with `kind`, `name`, `bank`, `newest_ms`, `poses`, `elements` and `approved`, the character's approved cells), with each pose's `original` and `game_size`, each item's `picture` and `cut` (`figure`, `pockets`, `pocket_share`, `ground_left`, `large`, and the cut's `picture` when large), the approved picture's address, each element item's `built`, each element's `approve` route, each group's `context` (each approved pose's cell and `thumb.png`), each pose's `approve` route, the owner's verdicts (an item's `sent_back` and `approved_said`, a pose's `sent_back_before`, each group's `judged` with each one's `picture`, `entered` and `landed`, the counts' `sent_back` and `approved_not_landed`, and `verdicts`, what the agent acts on). Reads only |
+| `GET /api/pending?look=THEME` | [The pending page](#the-pending-page)'s list: `gp theme pending`'s JSON (`counts`; `groups`, the newest first, each with `kind`, `name`, `bank`, `newest_ms`, `poses`, `elements` and `approved`, the character's approved cells), with each pose's `original` and `game_size`, each item's `picture` and `cut` (`figure`, `pockets`, `pocket_share`, `ground_left`, `large`, and the cut's `picture` when large), the approved picture's address, each element item's `built`, each element's `approve` route, each group's `context` (each approved pose's cell and `thumb.png`), each pose's `approve` route, each pose's `rounds` when it has more than one (the newest first, each with `picture`, `model`, `credits`, `prompt`, its `lines` marked against the round before, `approved` and `sent_back`), the owner's verdicts (an item's `sent_back` and `approved_said`, a pose's `sent_back_before`, each group's `judged` with each one's `picture`, `entered` and `landed`, the counts' `sent_back` and `approved_not_landed`, and `verdicts`, what the agent acts on). Reads only |
 | `GET /api/pending/cut/CELL/SHA.png?look=THEME` | What an approval's paste would cut from a candidate: the figure on grey with the pixels cleared inside it in yellow |
 | `GET /api/pending/clip/CELL/SHA?look=THEME` | A clip's candidate as the page plays it: its `pictures`, each with its address (`.../K.png`) and the game `frames` it is shown for, `clear`, `size`, the `still`, the `recipe` and the `videos` (`.../video.mp4`, `.../driver.mp4`, where the run keeps them) |
 | `POST /api/pending/keep-approved?look=THEME` | KEEP: `{"cell" or "element", "sha256s", "seen_approved", "words"}`, the owner keeps what is approved and turns down those rounds made since: a `[[turned_down]]` table in the record and a `kept_approved` line of `RUN/verdicts.jsonl` with `by: "page"`; refused with nothing written when the approved picture is not `seen_approved`, a round named no longer waits, or nothing is named. Approves nothing |
