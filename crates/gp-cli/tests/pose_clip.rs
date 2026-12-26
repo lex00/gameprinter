@@ -1157,7 +1157,8 @@ fn a_set_of_moves_says_what_is_made_and_makes_the_rest() {
     assert_eq!(json(&o)["call"]["again"], true);
 
     // An approved clip is cut again from its kept video at another rate,
-    // for nothing, and stays approved.
+    // for nothing. Its approval stays on the earlier cut, and status says
+    // the theme plays one not judged, at its own rate.
     gp_mcp::pose::approve(&run, "clip-hero-cheer", None).unwrap();
     let v = json(&set("recut", &["--only", "hero-cheer", "--rate", "2"]));
     assert_eq!(
@@ -1166,4 +1167,10 @@ fn a_set_of_moves_says_what_is_made_and_makes_the_rest() {
         "{v}"
     );
     assert!(gp_mcp::pose::approved(&run, "clip-hero-cheer"));
+    let c = json(&set("status", &[]))["clips"][2].clone();
+    assert_eq!(
+        (&c["pictures"], &c["rate"], &c["unjudged"]),
+        (&2.into(), &2.0.into(), &2.into()),
+        "{c}"
+    );
 }

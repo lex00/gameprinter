@@ -90,9 +90,10 @@ pub enum SetCmd {
         count: Option<String>,
     },
     /// Cut the set's made clips again from the videos the run keeps, at
-    /// the set's rate or --rate: no call, 0 credits. An approved clip is
-    /// cut again as --redo cuts it and stays approved; each new cut waits
-    /// on the pending page.
+    /// the set's rate or --rate: no call, 0 credits. The theme plays each
+    /// new cut at once and it waits on the pending page. An approved
+    /// clip's approval stays on its earlier cut until the owner judges
+    /// the new one, and status says so.
     Recut(RecutArgs),
     /// Make the set's missing and stale clips, each one paid call (gp
     /// theme pose clip --move), after one yes to the whole cost. It stops
@@ -521,6 +522,9 @@ struct Row {
     pictures: Option<usize>,
     bytes: Option<u64>,
     rate: Option<f64>,
+    /// The theme plays a cut newer than the approved one, which no
+    /// verdict covers yet: that cut's round.
+    unjudged: Option<u32>,
     /// Why it is stale.
     why: Vec<String>,
     /// Why it can't be worked out.
@@ -665,6 +669,7 @@ impl Ctx<'_> {
             pictures: None,
             bytes: None,
             rate: None,
+            unjudged: None,
             why: Vec::new(),
             problems: Vec::new(),
             draft: None,
@@ -735,13 +740,27 @@ impl Ctx<'_> {
         if !sizes.is_empty() {
             (r.pictures, r.bytes) = (Some(sizes.len()), Some(sizes.iter().sum()));
         }
+        // The cut the theme's pictures are: the newest with as many. Each
+        // keeps "N pictures, T game frames".
+        let cut_of = |k: &pose::Candidate| {
+            let n: Vec<f64> = (k.settings.get("clip")?.split(' '))
+                .filter_map(|w| w.parse().ok())
+                .collect();
+            (n.len() == 2 && n[1] > 0.0).then(|| (n[0] as usize, n[0] * 60.0 / n[1]))
+        };
+        let shown = run.as_ref().and_then(|run| {
+            pose::candidates(run, &p.cell)
+                .into_iter()
+                .rev()
+                .find(|k| cut_of(k).map(|c| c.0) == r.pictures)
+        });
+        if let Some(k) = &shown {
+            r.rate = cut_of(k).map(|c| (c.1 * 10.0).round() / 10.0);
+            let judged = made.as_ref().is_some_and(|m| m.sha256 == k.sha256);
+            r.unjudged = (r.approved && !judged).then_some(k.round);
+        }
         match &made {
             Some(k) => {
-                // "N pictures, T game frames", as the cut keeps it.
-                r.rate = k.settings.get("clip").and_then(|s| {
-                    let n: Vec<f64> = s.split(' ').filter_map(|w| w.parse().ok()).collect();
-                    (n.len() == 2 && n[1] > 0.0).then(|| (n[0] * 600.0 / n[1]).round() / 10.0)
-                });
                 r.model = Some(k.model.clone());
                 r.state = if k.model == self.draft() && self.last(c) != self.draft() {
                     State::Draft
@@ -942,6 +961,12 @@ fn status(of: &Of, paths: &Paths) -> Result<Outcome> {
             why.chain(r.problems.iter().map(|w| ("problem", w)))
         }) {
             let _ = writeln!(text, "      {word}: {said}");
+        }
+        if let Some(round) = r.and_then(|r| r.unjudged) {
+            let _ = writeln!(
+                text,
+                "      not judged: the theme plays round {round}, a cut newer than the approved one; it waits on the pending page"
+            );
         }
     }
     if !others.is_empty() {
@@ -1347,7 +1372,7 @@ fn recut(a: &RecutArgs, paths: &Paths) -> Result<Outcome> {
                 v["pictures"],
                 v["bytes"].as_f64().unwrap_or(0.0) / 1e6,
                 if r.approved {
-                    "; it stays approved"
+                    "; the approval is of its earlier cut, and this one is not judged"
                 } else {
                     ""
                 }
@@ -1362,7 +1387,7 @@ fn recut(a: &RecutArgs, paths: &Paths) -> Result<Outcome> {
     text.push_str(if a.dry_run {
         "dry run: nothing was written\n"
     } else {
-        "each new cut waits on the pending page as one clip. Nothing is approved or unapproved: the owner says.\n"
+        "the theme plays each new cut now, and each waits on the pending page as one clip. An approved clip's approval stays on its earlier cut until the owner judges the new one.\n"
     });
     Ok(Outcome::ok(
         json!({"actor": a.of.actor, "cut": cut, "not_cut": left, "credits": 0,
