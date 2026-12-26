@@ -822,6 +822,14 @@ async function load(url, init) {
 // Original Edition) asked for at once left some unanswered and the page
 // held for 30 s and more (2026-11-07). Where createImageBitmap is missing,
 // a URL is used.
+// A theme keeps its pictures as PNG or as WebP (docs/theme-kit.md): which
+// one a file is, by its first bytes.
+function pictureType(b) {
+  if (!ArrayBuffer.isView(b) && !(b instanceof ArrayBuffer)) return "image/png";
+  const h = new Uint8Array(b.buffer ?? b, b.byteOffset ?? 0, Math.min(12, b.byteLength));
+  const webp = h.length === 12 && String.fromCharCode(...h.subarray(0, 4), ...h.subarray(8)) === "RIFFWEBP";
+  return webp ? "image/webp" : "image/png";
+}
 const blobs = new Map();
 async function image(src) {
   let blob = blobs.get(src);
@@ -829,7 +837,7 @@ async function image(src) {
     // By its name alone where the files are stored; fetched as asked.
     const b = await (await stored).get(HERE ? src : src.split("?")[0]);
     if (!b) throw new Error(`${src}: not stored`);
-    blob = new Blob([b], { type: "image/png" });
+    blob = new Blob([b], { type: pictureType(b) });
   }
   if (blob && typeof createImageBitmap === "function") return createImageBitmap(blob);
   const url = blob && !src.startsWith("blob:") ? URL.createObjectURL(blob) : src;

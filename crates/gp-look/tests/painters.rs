@@ -5,7 +5,8 @@
 //! made up here. The file also names how far apart each game of the
 //! checkout lets the two painters be, from its contract (`[painters]` in
 //! `fidelity.toml`; GitHub issue 328), and the page's test holds the
-//! painters to every one. After a change of the painter write the file again:
+//! painters to every one. A last set is a theme's lossy WebP, which each
+//! painter reads with its own decoder (GitHub issue 379). After a change of the painter write the file again:
 //! `GP_WRITE_PAINTERS=1 cargo test -p gp-look --test painters`.
 
 use std::fmt::Write as _;
@@ -261,6 +262,43 @@ fn held() -> String {
     out.join(", ")
 }
 
+/// The set of a theme's lossy WebP (GitHub issue 379): a made-up figure
+/// with a soft edge and a grain, as a photo has, kept as `photo.webp.hex` at
+/// its box times the scale. Each painter reads the file with its own
+/// decoder, so the two are held to one picture of it.
+fn lossy() -> String {
+    const SCALE: i64 = 2;
+    // The file as hex, for the repo keeps no binary file.
+    let hex: String = include_str!("photo.webp.hex").split_whitespace().collect();
+    let bytes: Vec<u8> = (0..hex.len() / 2)
+        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+        .collect();
+    assert!(Rgba::is_lossy(&bytes));
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("s.webp"), bytes).unwrap();
+    let present = Present {
+        pictures: vec![Picture {
+            file: "s".into(),
+            size: [16, 16],
+        }],
+        ..Present::default()
+    };
+    let rules = ArtRules::read(&format!(
+        "gp-art 1\nscale {SCALE}\npic s s.webp 16 16 0 0\n"
+    ));
+    let art = Art::new(rules.unwrap(), &present).unwrap();
+    let list = [one(IDENTITY)];
+    let img = painted(d.path(), &art, SCALE, &list, GREY);
+    assert!(img.pixels.iter().any(|p| *p != GREY), "nothing painted");
+    let mut colours = Vec::new();
+    let r = rows(&img, &mut colours);
+    let [x, y, w, h] = BOX.map(|v| v * ART_SUB);
+    format!(
+        ",\n{{\"scale\": {SCALE}, \"colours\": {colours:?},\n\"file\": \"{hex}\",\n\"cases\": [\n{{\"name\": \"webp\", \"ground\": {GREY:?}, \"draws\": [{:?}], \"rows\": [\n{r}]}}]}}",
+        [[x, y, w, h].as_slice(), &IDENTITY].concat()
+    )
+}
+
 #[test]
 fn the_measured_sprite_paints_as_kept_for_the_page() {
     let mut text = format!(
@@ -336,6 +374,7 @@ fn the_measured_sprite_paints_as_kept_for_the_page() {
             if i == 0 { "\n" } else { ",\n" }
         );
     }
+    text.push_str(&lossy());
     text.push_str("]}\n");
     let file: PathBuf =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/web/page/painters.json");

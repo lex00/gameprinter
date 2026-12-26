@@ -15,7 +15,9 @@
 // 405), the rest over grey. The
 // last two cases are a frame of six bodies a camera's view placed (issue 311),
 // and the pieces of a radial view, one of them turned, each cut between the
-// bodies before and behind it (issue 342).
+// bodies before and behind it (issue 342). The last set is a theme's lossy
+// WebP (issue 379): the file itself, which the browser decodes here and the
+// tools decoded for the kept rows.
 //
 // Needs scripts/web/node_modules (playwright-core) and a Chromium: the one
 // GP_CHROME names, else the headless shell in $GP_HOME/work. Skipped, and
@@ -48,7 +50,7 @@ function playwright() {
 }
 
 // Runs in the page: each case painted on a canvas, against the kept rows.
-function measure(kept) {
+async function measure(kept) {
   const pixels = (rows, colours) =>
     rows.flatMap((r) =>
       r.split(" ").flatMap((w) => {
@@ -57,11 +59,18 @@ function measure(kept) {
       }),
     );
   const out = [];
-  for (const { scale, colours, sprite, cases } of kept.sets) {
+  for (const { scale, colours, sprite, file, cases } of kept.sets) {
     const n = 16 * scale;
     const side = kept.side * scale;
-    const own = new OffscreenCanvas(n, n);
-    own.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(pixels(sprite, colours).flat()), n, n), 0, 0);
+    let own;
+    if (file) {
+      // A theme's file, decoded as the page decodes one (preview.js, image).
+      const bytes = Uint8Array.from(file.match(/../g), (h) => parseInt(h, 16));
+      own = await createImageBitmap(new Blob([bytes], { type: "image/webp" }));
+    } else {
+      own = new OffscreenCanvas(n, n);
+      own.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(pixels(sprite, colours).flat()), n, n), 0, 0);
+    }
     for (const c of cases) {
       const ground = c.ground;
       const ctx = new OffscreenCanvas(side, side).getContext("2d");

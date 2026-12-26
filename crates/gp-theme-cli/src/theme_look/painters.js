@@ -53,7 +53,9 @@ const gpPainters = (() => {
 
   return {
     async picture(kind, n, b64) {
-      pics[kind][n] = await createImageBitmap(new Blob([bytes(b64)], { type: "image/png" }));
+      // A PNG, or a theme's WebP (UklGR is "RIFF" in base64).
+      const type = b64.startsWith("UklGR") ? "image/webp" : "image/png";
+      pics[kind][n] = await createImageBitmap(new Blob([bytes(b64)], { type }));
     },
     // A stage the look built, once its pieces are here.
     stage(n, st) {
