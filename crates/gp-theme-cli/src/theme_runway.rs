@@ -825,14 +825,19 @@ impl VideoCall {
     }
 
     /// The request's body of a call a move drives: `video` is the driver
-    /// and `still` the character's picture, each a data URI.
+    /// and `references` its pictures in order, the character's still
+    /// first, each a data URI.
     #[must_use]
-    pub fn driven_body(&self, video: &str, still: &str) -> Value {
+    pub fn driven_body(&self, video: &str, references: &[&str]) -> Value {
+        let references: Vec<Value> = references
+            .iter()
+            .map(|uri| serde_json::json!({"uri": uri}))
+            .collect();
         serde_json::json!({
             "model": self.model.id,
             "videoUri": video,
             "promptText": self.prompt,
-            "references": [{"uri": still}],
+            "references": references,
             "ratio": self.ratio,
             "duration": self.seconds,
         })

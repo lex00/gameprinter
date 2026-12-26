@@ -119,6 +119,17 @@ pub struct ClipArgs {
     /// nothing cut away.
     #[arg(long, value_name = "WORDS", requires = "driver")]
     pub backdrop: Option<String>,
+    /// With --move: a picture of what is behind the character, in place
+    /// of words. It is sent as the call's second reference, and the
+    /// setting is that picture in every frame. The clip's frames are
+    /// kept whole.
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "driver",
+        conflicts_with = "backdrop"
+    )]
+    pub backdrop_picture: Option<PathBuf>,
     /// Take up a call already paid for by its task (the run's ledger has
     /// it), with no new one.
     #[arg(long, value_name = "ID")]
@@ -623,6 +634,10 @@ pub(crate) struct Recipe {
     /// words (`--backdrop`): the clip's frames are kept whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backdrop: Option<String>,
+    /// The picture of what is behind the character, sent as the second
+    /// reference (`--backdrop-picture`): the clip's frames are kept whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop_picture: Option<Pictured>,
     /// The call this one is a remake of on another model (`--redo --model`):
     /// the same recipe but for the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -636,6 +651,15 @@ pub(crate) struct Remade {
     pub task: String,
 }
 
+/// A backdrop's picture, as a clip's recipe names it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Pictured {
+    /// Its file: by its path from the theme's source when it is in there,
+    /// else whole.
+    pub file: String,
+    pub sha256: String,
+}
+
 /// A move of the library, as a clip's recipe names it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct DrivenBy {
@@ -646,6 +670,12 @@ pub(crate) struct DrivenBy {
 }
 
 impl Recipe {
+    /// Whether the clip's frames are kept whole: it has a backdrop of its
+    /// own, in words or as a picture, and no ground to cut away.
+    fn whole(&self) -> bool {
+        self.backdrop.is_some() || self.backdrop_picture.is_some()
+    }
+
     /// What a candidate's settings keep of it, beside the cut's.
     fn settings(&self) -> Vec<(&'static str, String)> {
         let mut out = vec![
@@ -671,6 +701,10 @@ impl Recipe {
         }
         if let Some(b) = &self.backdrop {
             out.push(("backdrop", b.clone()));
+        }
+        if let Some(b) = &self.backdrop_picture {
+            out.push(("backdrop_picture", b.file.clone()));
+            out.push(("backdrop_picture_sha256", b.sha256.clone()));
         }
         if let Some(m) = &self.remade_from {
             out.push(("remade_from", format!("{} (task {})", m.model, m.task)));
@@ -1106,6 +1140,7 @@ fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid>) -> Resul
         driven_by: None,
         move_crop: None,
         backdrop: None,
+        backdrop_picture: None,
         remade_from: None,
     };
     if let Some(r) = again
@@ -1962,7 +1997,7 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
     // clip on a backdrop of its own has no ground to cut away.
     let recipe = paid.as_ref().map(|k| &k.recipe);
     let driven = recipe.is_some_and(|r| r.driven_by.is_some());
-    let whole = recipe.is_some_and(|r| r.backdrop.is_some());
+    let whole = recipe.is_some_and(Recipe::whole);
     let m = cut(a, &p, &v, (fresh || a.task.is_some()) && !driven, whole).map_err(after)?;
     let (record, art) = records(a, &mut p, &m).map_err(after)?;
     let film = clip::film(&m.pictures, &m.times, [255, 0, 255])?;

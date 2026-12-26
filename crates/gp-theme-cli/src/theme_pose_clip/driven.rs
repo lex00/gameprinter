@@ -4,11 +4,13 @@
 //! character's still as its reference, and asks for the character in the
 //! performer's place. Its prompt is composed from the theme's prompt
 //! layers as any clip's is. What is behind the character is his flat
-//! ground, which the cut keys away, or with `--backdrop` the words given,
-//! and then the clip's frames are kept whole.
+//! ground, which the cut keys away, or a backdrop ([`behind_of`]): words,
+//! or a picture sent as the second reference. Then the clip's frames are
+//! kept whole.
 
 use std::fmt::Write as _;
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
 use base64::Engine;
@@ -17,8 +19,8 @@ use gp_mcp::{layers, pose};
 use serde_json::{Value, json};
 
 use super::{
-    ClipArgs, DrivenBy, Paid, Plan, Recipe, Remade, Send, Words, data_uri, figure_for, first_frame,
-    ground_of, prompt_of, run_layers, sha_of, still_words,
+    ClipArgs, DrivenBy, Paid, Pictured, Plan, Recipe, Remade, Send, Words, character_of, data_uri,
+    figure_for, first_frame, ground_of, prompt_of, run_layers, sha_of, still_words,
 };
 use crate::moves::driver::{self, Driver, Ready};
 use crate::theme_generate::dollars;
@@ -33,6 +35,130 @@ pub(super) struct Driven {
     crop: Option<[u32; 4]>,
     /// The crop and where it comes from, in the dry run's words.
     cropped: String,
+    /// Where the backdrop comes from, in the dry run's words.
+    behind: String,
+}
+
+/// What is behind the character of a call a move drives, when it is not
+/// his flat ground.
+#[derive(Default)]
+pub(super) struct Behind {
+    /// The setting in words.
+    pub words: Option<String>,
+    /// The setting as a picture, and its file's bytes.
+    pub picture: Option<(Pictured, Vec<u8>)>,
+    /// Where it comes from, in the dry run's words.
+    said: String,
+}
+
+/// A backdrop's picture read: `file` as a recipe names it, by its path
+/// from the theme's source `src` when it is in there.
+fn pictured(file: &Path, src: &Path) -> Result<(Pictured, Vec<u8>)> {
+    let at = if file.is_relative() && !file.is_file() {
+        src.join(file)
+    } else {
+        file.to_owned()
+    };
+    let bytes = fs::read(&at).map_err(|e| anyhow!("the backdrop picture {}: {e}", at.display()))?;
+    let whole = at.canonicalize().unwrap_or(at);
+    let inside = src
+        .canonicalize()
+        .ok()
+        .and_then(|s| whole.strip_prefix(s).ok().map(Path::to_owned));
+    Ok((
+        Pictured {
+            file: inside.unwrap_or(whole).display().to_string(),
+            sha256: sha_of(&bytes),
+        },
+        bytes,
+    ))
+}
+
+/// A picture of the theme's source by its path from there, as a set or
+/// the theme's prompt layers name a backdrop's.
+pub(super) fn in_source(rel: &str, src: &Path) -> Result<PathBuf> {
+    let p = Path::new(rel);
+    let inside = p.is_relative() && !p.components().any(|c| c.as_os_str() == "..");
+    if !inside || !src.join(p).is_file() {
+        bail!(
+            "the backdrop picture {rel} is no file of the theme's source ({}): it is kept there, so it travels with the theme",
+            src.display()
+        );
+    }
+    Ok(src.join(p))
+}
+
+/// What is behind the character: the picture `--backdrop-picture` names,
+/// else the words `--backdrop` gives, else the theme's own backdrop
+/// (`backdrop_picture`, else `backdrop`, in its prompt layers), else
+/// nothing, and it is his flat ground.
+pub(super) fn behind_of(a: &ClipArgs, p: &Plan, l: Option<&layers::Layers>) -> Result<Behind> {
+    let src = &p.f.src;
+    let own = |t: &str| Some(t.trim().trim_end_matches('.').to_owned()).filter(|t| !t.is_empty());
+    let theme = |f: fn(&layers::Theme) -> &String| l.and_then(|l| own(f(&l.theme)));
+    Ok(if let Some(f) = &a.backdrop_picture {
+        Behind {
+            picture: Some(pictured(f, src)?),
+            said: "--backdrop-picture".to_owned(),
+            ..Behind::default()
+        }
+    } else if let Some(b) = &a.backdrop {
+        Behind {
+            words: Some(
+                own(b).ok_or_else(|| anyhow!("--backdrop: say what is behind the character"))?,
+            ),
+            said: "--backdrop".to_owned(),
+            ..Behind::default()
+        }
+    } else if let Some(rel) = theme(|t| &t.backdrop_picture) {
+        Behind {
+            picture: Some(pictured(&in_source(&rel, src)?, src)?),
+            said: "the theme's backdrop picture, in its prompt layers".to_owned(),
+            ..Behind::default()
+        }
+    } else {
+        Behind {
+            words: theme(|t| &t.backdrop),
+            said: "the theme's backdrop, in its prompt layers".to_owned(),
+            ..Behind::default()
+        }
+    })
+}
+
+/// A picture as a data URI, by what its first bytes say it is.
+fn picture_uri(file: &str, bytes: &[u8]) -> Result<String> {
+    let kind = match bytes {
+        [0x89, b'P', b'N', b'G', ..] => "png",
+        [0xFF, 0xD8, ..] => "jpeg",
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => "webp",
+        _ => bail!("the backdrop picture {file} is no PNG, JPEG or WebP"),
+    };
+    let uri = format!(
+        "data:image/{kind};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    );
+    // What a clip's first frame is held to.
+    if uri.len() > 5_000_000 {
+        bail!(
+            "the backdrop picture {file} is {} bytes as it is sent and a call takes 5 MB: a smaller picture",
+            uri.len()
+        );
+    }
+    Ok(uri)
 }
 
 /// The part of the move's video a call `size` pixels wide and high sends
@@ -79,10 +205,18 @@ pub(super) fn crop_of(
 }
 
 /// The clip's own sentences of a call a move drives. `features` is what
-/// stays of the character and `backdrop` what is behind him.
-fn fixed_words(features: &str, backdrop: &str) -> String {
+/// stays of the character and `backdrop` what is behind him in words;
+/// with none it is the picture sent as the second reference.
+fn fixed_words(features: &str, backdrop: Option<&str>) -> String {
+    let (first, setting) = match backdrop {
+        Some(b) => ("", format!("Replace the setting with {b}.")),
+        None => (
+            "first ",
+            "The setting is exactly the second reference image, unchanged, in every frame, and the character stands on its floor.".to_owned(),
+        ),
+    };
     format!(
-        "Replace the performer in the video with the character from the reference image. The character keeps its own body, proportions and {features} as in the reference image: it is not a person in a costume. It performs the same movements with the same timing. Replace the setting with {backdrop}. No text, and no other people or objects. Locked camera: no pan, zoom, shake or cut. The whole figure stays inside the frame, its feet in view on the floor."
+        "Replace the performer in the video with the character from the {first}reference image. The character keeps its own body, proportions and {features} as in the {first}reference image: it is not a person in a costume. It performs the same movements with the same timing. {setting} No text, and no other people or objects. Locked camera: no pan, zoom, shake or cut. The whole figure stays inside the frame, its feet in view on the floor."
     )
 }
 
@@ -151,20 +285,39 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
     };
     let dir = tempfile::tempdir()?;
     let ready = from.ready(crop, size, seconds, &dir.path().join("driver.mp4"))?;
-    let backdrop = match again {
-        Some(r) => r.backdrop.clone(),
-        None => a
-            .backdrop
-            .as_deref()
-            .map(|b| b.trim().trim_end_matches('.').to_owned()),
-    };
-    if backdrop.as_deref() == Some("") {
-        bail!("--backdrop: say what is behind the character");
-    }
     if let Some(r) = again {
         p.still.held(r, "--move")?;
     }
     let l = run_layers(p);
+    let behind = match again {
+        // The kept recipe's backdrop, its picture read again.
+        Some(r) => Behind {
+            words: r.backdrop.clone(),
+            picture: match &r.backdrop_picture {
+                Some(was) => {
+                    let now = pictured(Path::new(&was.file), &p.f.src)?;
+                    if now.0.sha256 != was.sha256 {
+                        bail!(
+                            "the backdrop picture {} is not the one the clip was made from ({} then, {} now), so its recipe can't be sent unchanged: make a new clip with --move",
+                            was.file,
+                            pose::sha12(&was.sha256),
+                            pose::sha12(&now.0.sha256)
+                        );
+                    }
+                    Some(now)
+                }
+                None => None,
+            },
+            said: "the kept recipe's".to_owned(),
+        },
+        None => behind_of(a, p, l.as_ref())?,
+    };
+    let backdrop = behind.words.clone();
+    let picture = match &behind.picture {
+        Some((f, bytes)) => Some(picture_uri(&f.file, bytes)?),
+        None => None,
+    };
+    let whole = backdrop.is_some() || picture.is_some();
     let figure = figure_for(p, again)?;
     let ground = ground_of(
         p,
@@ -175,12 +328,14 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
     )?;
     let png = first_frame(&figure, &sized, ground.rgb).png();
     let words = a.words.as_deref().unwrap_or_default();
-    let behind = backdrop.clone().unwrap_or_else(|| {
-        format!(
-            "one flat, even {} (#{:02X}{:02X}{:02X}) in every frame, the floor the same colour, with no shadow, gradient or light",
-            ground.name, ground.rgb[0], ground.rgb[1], ground.rgb[2]
-        )
-    });
+    let flat = format!(
+        "one flat, even {} (#{:02X}{:02X}{:02X}) in every frame, the floor the same colour, with no shadow, gradient or light",
+        ground.name, ground.rgb[0], ground.rgb[1], ground.rgb[2]
+    );
+    let fixed = |f: &str| match (&backdrop, &picture) {
+        (_, Some(_)) => fixed_words(f, None),
+        (b, None) => fixed_words(f, Some(b.as_deref().unwrap_or(&flat))),
+    };
     let w = match again {
         Some(r) => Words {
             prompt: r.prompt.clone(),
@@ -188,10 +343,31 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
             own: r.own.clone(),
             went: "as the kept recipe has them".to_owned(),
         },
-        None => prompt_of(p, l.as_ref(), words, &ground, &|f| fixed_words(f, &behind)),
+        // On a backdrop of its own the prompt names the setting, and the
+        // ground the still was made on nowhere.
+        None => match (&l, whole) {
+            (Some(l), true) => {
+                let (c, versions, own) = layers::compose_clip_on(
+                    l,
+                    &character_of(p),
+                    ground.name,
+                    words,
+                    &fixed(layers::LOOK_FEATURES),
+                    true,
+                );
+                Words {
+                    prompt: c.text,
+                    layers: versions,
+                    own: Some(own),
+                    went: "the theme's, the lighting said of the setting, then the clip's own sentences".to_owned(),
+                }
+            }
+            _ => prompt_of(p, l.as_ref(), words, &ground, &fixed),
+        },
     };
     // A light of the ground's own colour is cut away with the ground.
     if again.is_none()
+        && !whole
         && let Some(why) = layers::ground_light_problem(&w.prompt, ground.name)
     {
         bail!("{}: {why}", p.cell);
@@ -217,6 +393,7 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
         }),
         move_crop: crop,
         backdrop,
+        backdrop_picture: behind.picture.as_ref().map(|b| b.0.clone()),
         remade_from: earlier
             .filter(|k| k.recipe.model != call.model.id)
             .map(|k| Remade {
@@ -237,7 +414,14 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
         base64::engine::general_purpose::STANDARD.encode(fs::read(&ready.file)?)
     );
     Ok(Send {
-        body: call.driven_body(&video, &data_uri(&png)),
+        body: call.driven_body(
+            &video,
+            &[Some(data_uri(&png)), picture]
+                .iter()
+                .flatten()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        ),
         call,
         png,
         ground,
@@ -249,6 +433,7 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
             from,
             crop,
             cropped,
+            behind: behind.said,
         }),
     })
 }
@@ -260,9 +445,19 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
     let (w, h) = c.size();
     let still = still_words(p, r);
     let crop = &d.cropped;
-    let behind = match &r.backdrop {
-        Some(b) => format!("{b}; the clip's frames are kept whole, with nothing cut away"),
-        None => format!("flat {}, cut away by its hue", s.ground.name),
+    let whole = "the clip's frames are kept whole, with nothing cut away";
+    let behind = match (&r.backdrop_picture, &r.backdrop) {
+        (Some(b), _) => format!(
+            "the picture {}, sha256 {} ({}), sent as the second reference; {whole}",
+            b.file,
+            pose::sha12(&b.sha256),
+            d.behind
+        ),
+        (None, Some(b)) => format!("{b} ({}); {whole}", d.behind),
+        (None, None) => format!(
+            "flat {}, cut away by its hue (--backdrop or --backdrop-picture for a setting, or the theme's backdrop in its prompt layers)",
+            s.ground.name
+        ),
     };
     let mb = d.ready.bytes as f64 / 1e6;
     let mut text = format!(
@@ -344,7 +539,8 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
         "move": {"name": d.from.name, "sha256": d.from.sha256, "seconds": d.from.seconds,
             "size": d.from.size, "crop": d.crop, "crop_said": d.cropped},
         "driver": {"seconds": d.ready.seconds, "size": d.ready.size, "bytes": d.ready.bytes},
-        "backdrop": r.backdrop, "whole": r.backdrop.is_some(), "notice": notice,
+        "backdrop": r.backdrop, "backdrop_picture": r.backdrop_picture,
+        "backdrop_from": r.whole().then_some(&d.behind), "whole": r.whole(), "notice": notice,
         "final_credits": last,
     });
     (text, v)

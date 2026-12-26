@@ -77,6 +77,10 @@ pub enum SetCmd {
         /// ground.
         #[arg(long, value_name = "WORDS")]
         backdrop: Option<String>,
+        /// A picture of what is behind the character, in place of words:
+        /// a file of the theme's source, by its path from there.
+        #[arg(long, value_name = "PATH")]
+        backdrop_picture: Option<String>,
     },
     /// Make the set's missing and stale clips, each one paid call (gp
     /// theme pose clip --move), after one yes to the whole cost. It stops
@@ -130,7 +134,7 @@ pub struct AddArgs {
     #[arg(long, value_name = "N")]
     pub seconds: Option<u32>,
     /// What is behind the character, in words (default: the set's, else
-    /// his flat ground).
+    /// the theme's, else his flat ground).
     #[arg(long, value_name = "WORDS")]
     pub backdrop: Option<String>,
     /// More words for the prompt.
@@ -185,6 +189,10 @@ struct Set {
     ratio: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     backdrop: Option<String>,
+    /// A picture of what is behind the character, a file of the theme's
+    /// source by its path from there. It goes before the set's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backdrop_picture: Option<String>,
     #[serde(default, rename = "clip", skip_serializing_if = "Vec::is_empty")]
     clips: Vec<Clip>,
 }
@@ -302,8 +310,21 @@ impl<'a> Ctx<'a> {
             .unwrap_or(FINAL)
     }
 
-    fn backdrop<'c>(&'c self, c: &'c Clip) -> Option<&'c str> {
-        c.backdrop.as_deref().or(self.set.backdrop.as_deref())
+    /// What is behind `c` as its flag and value: the clip's own words,
+    /// else the set's picture, else the set's words. None leaves it to
+    /// the theme.
+    fn backdrop(&self, c: &Clip) -> Option<(&'static str, String)> {
+        let picture = || {
+            let rel = self.set.backdrop_picture.as_ref()?;
+            Some((
+                "backdrop-picture",
+                self.f.src.join(rel).display().to_string(),
+            ))
+        };
+        let words = |b: &String| ("backdrop", b.clone());
+        (c.backdrop.as_ref().map(words))
+            .or_else(picture)
+            .or_else(|| self.set.backdrop.as_ref().map(words))
     }
 
     /// `gp theme pose clip`'s arguments for `c`, made as `how` says.
@@ -328,8 +349,8 @@ impl<'a> Ctx<'a> {
                 if let Some(x) = c.crop {
                     flag("move-crop", &x.map(|n| n.to_string()).join(","));
                 }
-                if let Some(b) = self.backdrop(c) {
-                    flag("backdrop", b);
+                if let Some((k, b)) = self.backdrop(c) {
+                    flag(k, &b);
                 }
                 if let Some(w) = &c.words {
                     flag("words", w);
@@ -451,6 +472,12 @@ struct Row {
     sha256: Option<String>,
 }
 
+/// The sha256 of the backdrop picture a call of `a` would send now.
+fn picture_now(p: &Plan, a: &ClipArgs) -> Option<String> {
+    let behind = super::driven::behind_of(a, p, super::run_layers(p).as_ref()).ok()?;
+    Some(behind.picture?.0.sha256)
+}
+
 /// The call of this clip the ledger has paid for and no candidate was cut
 /// from: its video, or its task. Only one made as it would be made now.
 fn paid_for(p: &Plan, a: &ClipArgs, from: &Driver, model: &str, again: bool) -> Option<How> {
@@ -472,7 +499,8 @@ fn paid_for(p: &Plan, a: &ClipArgs, from: &Driver, model: &str, again: bool) -> 
             .as_ref()
             .is_some_and(|d| d.sha256 == from.sha256)
         && p.still.is(&r.still, r.still_drawn.as_deref())
-        && r.move_crop == crop;
+        && r.move_crop == crop
+        && r.backdrop_picture.as_ref().map(|b| &b.sha256) == picture_now(p, a).as_ref();
     if !same
         || pose::candidates(&p.run, &p.cell)
             .iter()
@@ -585,14 +613,14 @@ impl Ctx<'_> {
             r.sha256 = Some(d.sha256.clone());
         }
         let model = self.last(c).to_owned();
-        let p = match args(&self.argv(
+        let (p, a) = match args(&self.argv(
             c,
             &How::Move {
                 model,
                 again: false,
             },
         ))
-        .and_then(|a| plan(&a, self.paths))
+        .and_then(|a| Ok((plan(&a, self.paths)?, a)))
         {
             Ok(p) => p,
             Err(e) => {
@@ -651,6 +679,15 @@ impl Ctx<'_> {
                         p.still.name,
                         pose::sha12(&s.sha256),
                         pose::sha12(&p.still.sent.sha256)
+                    ));
+                }
+                if let Some(was) = k.settings.get("backdrop_picture_sha256")
+                    && let Some(now) = picture_now(&p, &a).filter(|n| n != was)
+                {
+                    r.why.push(format!(
+                        "the backdrop picture has changed ({} then, {} now)",
+                        pose::sha12(was),
+                        pose::sha12(&now)
                     ));
                 }
             }
@@ -925,7 +962,7 @@ fn drop(of: &Of, clip: &str, paths: &Paths) -> Result<Outcome> {
     ))
 }
 
-fn defaults(of: &Of, said: [(&str, &Option<String>); 4], paths: &Paths) -> Result<Outcome> {
+fn defaults(of: &Of, said: [(&str, &Option<String>); 5], paths: &Paths) -> Result<Outcome> {
     let mut x = Ctx::open(of, paths, true)?;
     for (k, v) in said {
         let Some(v) = v.as_deref().map(str::trim) else {
@@ -936,8 +973,12 @@ fn defaults(of: &Of, said: [(&str, &Option<String>); 4], paths: &Paths) -> Resul
             "model" => x.set.model = v,
             "draft_model" => x.set.draft_model = v,
             "ratio" => x.set.ratio = v,
+            "backdrop_picture" => x.set.backdrop_picture = v,
             _ => x.set.backdrop = v,
         }
+    }
+    if let Some(rel) = &x.set.backdrop_picture {
+        super::driven::in_source(rel, &x.f.src)?;
     }
     // Both models take the size, as a clip's own call is held to it.
     for m in [x.set.model.as_deref().unwrap_or(FINAL), x.draft()] {
@@ -948,7 +989,7 @@ fn defaults(of: &Of, said: [(&str, &Option<String>); 4], paths: &Paths) -> Resul
     let or = |v: &Option<String>, d: &str| v.clone().unwrap_or_else(|| d.to_owned());
     Ok(Outcome::ok(
         json!({"file": x.file, "model": s.model, "draft_model": s.draft_model,
-            "ratio": s.ratio, "backdrop": s.backdrop}),
+            "ratio": s.ratio, "backdrop": s.backdrop, "backdrop_picture": s.backdrop_picture}),
         format!(
             "{}'s set ({}): final on {}, drafts on {}, size {}, backdrop {}\n",
             of.actor,
@@ -956,7 +997,10 @@ fn defaults(of: &Of, said: [(&str, &Option<String>); 4], paths: &Paths) -> Resul
             or(&s.model, FINAL),
             or(&s.draft_model, DRAFT),
             or(&s.ratio, "the model's own"),
-            or(&s.backdrop, "his flat ground"),
+            match &s.backdrop_picture {
+                Some(f) => format!("the picture {f}"),
+                None => or(&s.backdrop, "the theme's, else his flat ground"),
+            },
         ),
     ))
 }
@@ -1148,6 +1192,7 @@ pub fn run(cmd: &SetCmd, paths: &Paths) -> Result<Outcome> {
             draft_model,
             ratio,
             backdrop,
+            backdrop_picture,
         } => defaults(
             of,
             [
@@ -1155,6 +1200,7 @@ pub fn run(cmd: &SetCmd, paths: &Paths) -> Result<Outcome> {
                 ("draft_model", draft_model),
                 ("ratio", ratio),
                 ("backdrop", backdrop),
+                ("backdrop_picture", backdrop_picture),
             ],
             paths,
         ),

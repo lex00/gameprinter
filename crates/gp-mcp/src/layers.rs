@@ -310,6 +310,16 @@ pub struct Theme {
     /// its poses, and then a clip sends gp's own ([`LIGHTING`]).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lighting: String,
+    /// What is behind a character in a clip a move drives, in words, for
+    /// a clip that says no other (GitHub issue 379): one setting for all
+    /// of the theme's clips. Empty for the character's flat ground.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub backdrop: String,
+    /// A picture of that setting, a file of the theme's source by its
+    /// path from there, sent with the call in place of the words. Empty
+    /// for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub backdrop_picture: String,
     /// The ground the theme prefers for its characters, one of [`GROUNDS`]
     /// by name: a character that keeps none takes it unless its own
     /// colours are near its hue ([`proposed_ground`]). Empty for none.
@@ -745,6 +755,8 @@ pub fn text_of(l: &Layers, key: &str) -> Option<String> {
     match parts.as_slice() {
         ["global"] => Some(l.theme.global.clone()),
         ["lighting"] => Some(l.theme.lighting.clone()),
+        ["backdrop"] => Some(l.theme.backdrop.clone()),
+        ["backdrop_picture"] => Some(l.theme.backdrop_picture.clone()),
         ["look"] => Some(l.theme.look.clone()),
         ["game_draws"] => Some(l.theme.game_draws.clone()),
         ["ref", "own"] => Some(ref_text(l, "own")),
@@ -770,6 +782,8 @@ pub fn with_text(l: &Layers, key: &str, text: &str) -> Result<Layers, String> {
     match parts.as_slice() {
         ["global"] => l.theme.global = text,
         ["lighting"] => l.theme.lighting = text,
+        ["backdrop"] => l.theme.backdrop = text,
+        ["backdrop_picture"] => l.theme.backdrop_picture = text,
         ["look"] => l.theme.look = text,
         ["game_draws"] => l.theme.game_draws = text,
         ["ref", tag] if !tag.is_empty() => {
@@ -1286,6 +1300,23 @@ pub fn ground_light_problem(prompt: &str, ground: &str) -> Option<String> {
 /// `text` without its sentences that name a reference picture (`@orig`,
 /// `@outline`, `@look`): what a call that sends none of them says.
 fn without_ref_sentences(text: &str) -> String {
+    without_sentences(text, "@")
+}
+
+/// `text` for a clip whose background is a setting of its own, not the
+/// character's flat ground: "the {ground} background" is "the setting",
+/// and a sentence that still names the ground is left out, so the
+/// ground's colour is nowhere in the prompt.
+fn on_setting(text: &str) -> String {
+    let mut t = text.to_owned();
+    for was in ["background", "backdrop", "ground"] {
+        t = t.replace(&format!("{GROUND} {was}"), "setting");
+    }
+    without_sentences(&t, GROUND)
+}
+
+/// `text` without its sentences that hold `word`.
+fn without_sentences(text: &str, word: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     let mut start = 0;
     let b = text.as_bytes();
@@ -1301,7 +1332,7 @@ fn without_ref_sentences(text: &str) -> String {
     out.push(&text[start..]);
     out.into_iter()
         .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.contains('@'))
+        .filter(|s| !s.is_empty() && !s.contains(word))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -1322,6 +1353,21 @@ pub fn compose_clip(
     ground: &str,
     words: &str,
     fixed: &str,
+) -> (Composed, Vec<LayerVersion>, PoseLayers) {
+    compose_clip_on(l, character, ground, words, fixed, false)
+}
+
+/// [`compose_clip`], and with `setting` for a clip whose background is a
+/// setting of its own (a move-driven clip's backdrop): the lighting
+/// speaks of "the setting" where it names the ground's background, and
+/// no shared sentence names the ground.
+pub fn compose_clip_on(
+    l: &Layers,
+    character: &str,
+    ground: &str,
+    words: &str,
+    fixed: &str,
+    setting: bool,
 ) -> (Composed, Vec<LayerVersion>, PoseLayers) {
     let mut l = l.clone();
     if l.theme.lighting.trim().is_empty() {
@@ -1351,10 +1397,14 @@ pub fn compose_clip(
             sha256: pose::sha_of(t.trim()),
         });
     }
-    l.theme.global = without_ref_sentences(&l.theme.global);
-    l.theme.lighting = without_ref_sentences(&l.theme.lighting);
+    let said = |t: &str| {
+        let t = without_ref_sentences(t);
+        if setting { on_setting(&t) } else { t }
+    };
+    l.theme.global = said(&l.theme.global);
+    l.theme.lighting = said(&l.theme.lighting);
     if let Some(c) = l.characters.get_mut(character) {
-        c.description = without_ref_sentences(&c.description);
+        c.description = said(&c.description);
     }
     (compose(&l, &own, &[]), vs, own)
 }

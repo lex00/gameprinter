@@ -915,6 +915,61 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
     );
     assert_eq!(v["placing"]["crop"], serde_json::json!([0, 0, 720, 1280]));
 
+    // The theme's own backdrop is the setting of a clip that names none.
+    // A picture goes as the second reference, and the prompt speaks of
+    // the setting and names the still's ground nowhere.
+    let prompts = m.home.join("work/theme-runs/cheer/blobs/prompts");
+    std::fs::create_dir_all(&prompts).unwrap();
+    std::fs::write(
+        prompts.join("theme.toml"),
+        "global = \"Cut paper.\"\nbackdrop = \"a quiet paper stage\"\n",
+    )
+    .unwrap();
+    let c = json(&m.clip(&[&flash[..], &["--dry-run"]].concat()))["call"].clone();
+    let prompt = c["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("Replace the setting with a quiet paper stage."),
+        "{prompt}"
+    );
+    assert!(
+        c["backdrop_from"].as_str().unwrap().contains("the theme's"),
+        "{c}"
+    );
+    let tile = m.d.path().join("tile.png");
+    std::fs::write(&tile, blob([64, 64], [90, 90, 90, 255], 32, 64, 8, 8).png()).unwrap();
+    let pictured = [
+        "--backdrop-picture",
+        tile.to_str().unwrap(),
+        "--name",
+        "hero-tile",
+        "--count",
+        "2",
+        "--yes",
+    ];
+    let v = json(&m.clip(&[&flash[..], &pictured[..]].concat()));
+    let sent = asked.lock().unwrap().clone();
+    let post = sent.iter().rfind(|a| a.0.starts_with("POST")).unwrap();
+    let body: Value = serde_json::from_str(&post.1).unwrap();
+    let refs = body["references"].as_array().unwrap();
+    use base64::Engine as _;
+    let tile_uri = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(std::fs::read(&tile).unwrap())
+    );
+    assert_eq!(refs.len(), 2);
+    assert!(uri(&refs[0]["uri"], "image/png") && refs[1]["uri"] == tile_uri);
+    let prompt = body["promptText"].as_str().unwrap();
+    for w in [
+        "the character from the first reference image",
+        "The setting is exactly the second reference image, unchanged, in every frame",
+        "of the setting falls on the figure",
+    ] {
+        assert!(prompt.contains(w), "{prompt}");
+    }
+    let ground = v["call"]["ground"].as_str().unwrap();
+    assert!(!prompt.to_lowercase().contains(ground), "{prompt}");
+    assert_eq!(v["call"]["whole"], true);
+
     // The draft's recipe sent again on the dearer model, unchanged but
     // for it; once the move's video has changed it is refused.
     let redo = ["--pose", "wave", "--redo", "--dry-run", "--api", &api];
