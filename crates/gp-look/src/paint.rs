@@ -161,26 +161,18 @@ fn blend(img: &mut Rgba, x: i64, y: i64, c: [u8; 3], alpha: u32) {
 
 /// How a point one way across a picture (in its pixels) lies between the
 /// middles of two of them: the first one's number, and how much of the next
-/// one there is, in 256ths.
+/// one there is, in 256ths, to the nearest.
 ///
-/// A browser's canvas has one of two rules. One painted by the processor
-/// weighs in sixteenths, rounded down; one painted by the graphics card weighs
-/// as near as it can. Under the first the page was past the tolerance in a
-/// browser with the second (GitHub issue 360). This is three eighths of the way
-/// from the first to the second, so it is within a 24th of a pixel of both, and
-/// at a whole sixteenth, a pixel's middle with it, all three are one.
-///
-/// A point a 512th of a pixel under a whole sixteenth, or nearer, is that
-/// sixteenth, for the page samples that far over (`OVER` in art-depth.js) and
-/// the processor's canvas rounds down from there. Taken to the nearest 128th
-/// instead, a point between a 256th and a 512th under was a sixteenth more
-/// here than there: 23 of 255 on a picture's sharpest pixels (GitHub issue
-/// 402).
+/// That is how a browser's canvas weighs them when the page asks it to
+/// (`exact` in art-depth.js): one painted by the graphics card always, and one
+/// painted by the processor at the quality the page sets. Left to itself the
+/// second weighs in sixteenths, rounded down, and until GitHub issue 407 this
+/// was three eighths of the way from that to the point. The two canvases were
+/// then up to 26 of 255 apart on a picture's sharpest pixels, and no one rule
+/// here was within the tolerance of both.
 fn between_pixels(v: f64) -> (i64, u32) {
-    // In 128ths, a quarter of one over: rounded down, as a cast is not under 0.
-    let n = ((v - 0.5) * 128.0 + 0.25).floor() as i64;
-    let part = (n & 127) as u32;
-    (n >> 7, part / 8 * 16 + part % 8 * 3 / 4)
+    let n = ((v - 0.5) * 256.0).round() as i64;
+    (n >> 8, (n & 255) as u32)
 }
 
 /// The picture's colour at a point of it (in its pixels), its four nearest
@@ -214,8 +206,9 @@ fn smooth(p: &Rgba, at: [f64; 2]) -> [f64; 4] {
 }
 
 /// The most of a picture's pixels one of the image's goes over before a copy
-/// half the size is sampled. The page's painter has the same (`STEP`).
-const STEP: f64 = 1.5;
+/// half the size is sampled. The page's painter has the same (`STEP`), and
+/// says why it is under the square root of 2.
+const STEP: f64 = 1.4;
 
 /// How many times a picture `size` pixels one way is halved that way, so that
 /// one of the image's pixels, which goes over `step` of the picture's, goes
@@ -478,9 +471,18 @@ pub fn draws(
             whole,
         } = d.src
         {
+            let mut copies = pics.copies.remove(&file).unwrap_or_default();
             if let Some(p) = pics.file(art, file) {
-                part(img, origin, scale, d, p, (from, whole));
+                // Drawn small, a smaller copy of the picture is sampled, as
+                // the page has it (`paintPart`).
+                let by = [0, 1].map(|k| {
+                    let own = [p.width, p.height][k];
+                    let len = from[k + 2] as f64 * f64::from(own) / whole[k] as f64;
+                    halvings(len / px([d.w, d.h][k]).max(1) as f64, own)
+                });
+                part(img, origin, scale, d, copies.of(p, by), (from, whole));
             }
+            pics.copies.insert(file, copies);
             continue;
         }
         let mut b = [origin[0] + px(d.x), origin[1] + px(d.y), px(d.w), px(d.h)];
@@ -529,7 +531,9 @@ pub fn draws(
             _ => {}
         }
         let mut copies = match d.src {
-            Src::Art(n) if !d.slants.is_empty() => pics.copies.remove(&n).unwrap_or_default(),
+            Src::Art(n) if !d.slants.is_empty() || !d.lines.is_empty() || d.transform.is_some() => {
+                pics.copies.remove(&n).unwrap_or_default()
+            }
             _ => Copies::default(),
         };
         let pic = match d.src {
@@ -551,6 +555,10 @@ pub fn draws(
         let sheet;
         let (p, slants) = if d.transform.is_some() && !d.slants.is_empty() {
             sheet = level_sheet(p, d, scale, &mut copies);
+            // The picture's copies are kept, and the sheet has its own.
+            if let Src::Art(n) = d.src {
+                pics.copies.insert(n, std::mem::take(&mut copies));
+            }
             (&sheet, &[][..])
         } else {
             (p, &d.slants[..])
@@ -567,17 +575,29 @@ pub fn draws(
                     scale,
                     [pw, ph],
                 );
+                // A line drawn narrow samples a copy halved across, as the
+                // page has it (`paintStrip`).
+                let sized = copies.of(p, [halvings(1.0 / span.wide.abs(), p.width), 0]);
+                let sw = i64::from(sized.width);
+                let by = sw as f64 / pw as f64;
                 let cols = span.x0.max(x0)..span.x1.min(x1);
                 for y in span.y0.max(y0)..span.y1.min(y1) {
                     let (v, fy) = between_pixels(span.down(y));
                     let ys = [v, v + 1].map(|v| v.clamp(0, ph - 1));
                     for x in cols.clone() {
-                        let (u, fx) = between_pixels(span.across(x));
-                        let xs = [u, u + 1].map(|u| u.clamp(0, pw - 1));
+                        let (u, fx) = between_pixels(span.across(x) * by);
+                        let xs = [u, u + 1].map(|u| u.clamp(0, sw - 1));
                         let at = (y * iw + x) as usize;
-                        lay_four(&mut img.pixels[at], four(p, xs, ys, [fx, fy]), Some(alpha));
+                        lay_four(
+                            &mut img.pixels[at],
+                            four(sized, xs, ys, [fx, fy]),
+                            Some(alpha),
+                        );
                     }
                 }
+            }
+            if let Src::Art(n) = d.src {
+                pics.copies.insert(n, copies);
             }
             continue;
         }
@@ -623,6 +643,20 @@ pub fn draws(
                 continue;
             };
             let [bx0, by0, bx1, by1] = t.bounds();
+            // Drawn small, a smaller copy of the picture is sampled, as the
+            // page has it (`paintUpright`, `paintPicture`).
+            let sized = if game {
+                p
+            } else {
+                copies.of(
+                    p,
+                    [0, 1].map(|k| {
+                        let size = [p.width, p.height][k];
+                        halvings(t.step[k] * f64::from(size) / (2.0 * t.half[k]), size)
+                    }),
+                )
+            };
+            let (pw, ph) = (sized.width, sized.height);
             // Its clip is on the window, as the page has it, and its own box
             // is where it was before the turn: no bound on it.
             let (cx0, cy0, cx1, cy1) = match d.clip {
@@ -637,13 +671,20 @@ pub fn draws(
                     let ([u, v], part) = t.back(x, y);
                     if part > 0.0 {
                         let at = [
-                            if d.flip_x { 1.0 - u } else { u } * pw as f64,
-                            if d.flip_y { 1.0 - v } else { v } * ph as f64,
+                            if d.flip_x { 1.0 - u } else { u } * f64::from(pw),
+                            if d.flip_y { 1.0 - v } else { v } * f64::from(ph),
                         ];
-                        let c = if game { nearest(p, at) } else { smooth(p, at) };
+                        let c = if game {
+                            nearest(sized, at)
+                        } else {
+                            smooth(sized, at)
+                        };
                         lay(img, x, y, c, part * f64::from(alpha) / 255.0);
                     }
                 }
+            }
+            if let (Src::Art(n), true) = (d.src, d.slants.is_empty()) {
+                pics.copies.insert(n, copies);
             }
             continue;
         }
@@ -1480,31 +1521,20 @@ mod tests {
         // 50 and one that is clear.
         assert_eq!(across.get(0, 0), [80, 80, 80, 255]);
         assert_eq!(across.get(1, 0), [100, 100, 100, 153]);
-        assert_eq!([halvings(1.5, 64), halvings(1.6, 64)], [0, 1]);
+        assert_eq!([halvings(1.4, 64), halvings(1.5, 64)], [0, 1]);
         assert_eq!([halvings(1e9, 64), halvings(1e9, 1)], [6, 0]);
     }
 
-    /// A point between two pixels: a whole sixteenth is itself, under 0 as
-    /// over it, and what is past one is within a 24th of both a sixteenth
-    /// rounded down and the point.
+    /// A point between two pixels is where it is, to a 512th of a pixel,
+    /// under 0 as over it.
     #[test]
-    fn a_point_is_weighed_between_the_two_canvas_rules() {
-        for whole in [-3i64, -1, 0, 2, 4095] {
-            for n in 0..16u32 {
-                let v = whole as f64 + 0.5 + f64::from(n) / 16.0;
-                assert_eq!(between_pixels(v), (whole, n * 16), "{v}");
-            }
-        }
+    fn a_point_is_weighed_where_it_is() {
         for n in -5000..5000i64 {
             let v = n as f64 / 1000.0;
             let (low, part) = between_pixels(v);
+            assert!(part < 256, "{v}: {part}");
             let at = low as f64 + f64::from(part) / 256.0;
-            let true_at = v - 0.5;
-            // A point within a 512th of the next sixteenth is it, as on the
-            // page (`OVER`).
-            let down = ((true_at + 1.0 / 512.0) * 16.0).floor() / 16.0;
-            assert!((at - true_at).abs() < 0.042, "{v}: {at}");
-            assert!((0.0..0.04).contains(&(at - down)), "{v}: {at}");
+            assert!((at - (v - 0.5)).abs() <= 1.0 / 512.0, "{v}: {at}");
         }
     }
 

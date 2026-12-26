@@ -16,21 +16,23 @@
 // line's scale (gp_present::place::ONE).
 export const ONE = 1024;
 
-// How far over, in a picture's pixels, a sample is taken. A canvas painted by
-// the processor weighs two pixels in sixteenths, rounded down, so one that
-// lies on a whole sixteenth is a whole sixteenth off when the browser's own
-// rounding puts it a hair under (GitHub issue 364). The tools' painter takes
-// a point this near a sixteenth for the sixteenth (`between_pixels`).
-const OVER = 1 / 512;
+// How wide, in a picture's pixels, a part of it that shows one point is.
+const THIN = 1 / 512;
 
-// Hardly a lean at all: a hundredth of a pixel at the most. A canvas painted by
-// the processor gives an upright box that starts between two pixels whole
-// pixels at its edges, where one painted by the graphics card gives a pixel
-// the part of it the box covers. With this the first does as the second
-// (GitHub issue 360), and as the tools' painter does. It also has the
-// processor weigh a picture's pixels as it does for a turned one, which
-// `OVER` is for; an upright box's own edges are `paintUpright`'s.
-const LEAN = -1 / (1 << 20);
+// Has `ctx` weigh the four pixels nearest a point of a picture by how near
+// each is, for a picture drawn `sx` by `sy` canvas pixels to each of its own.
+// A canvas painted by the graphics card does. One painted by the processor
+// weighs in sixteenths of a pixel, rounded down, at the quality a canvas
+// starts with, "low": up to 26 of 255 from the other on a picture's sharpest
+// pixels, 3.7 on average (GitHub issue 407). At "medium" it weighs as the
+// graphics card does. There it also takes a smaller copy of its own making
+// once `sx` times `sy` is under a half, which the graphics card's canvas does
+// not: so a picture drawn small is halved here first (`halvings`, `copyOf`),
+// and what is still under a half, as a ground's strip far off is, stays at
+// "low". The tools' painter weighs by how near (`between_pixels`).
+function exact(ctx, sx, sy) {
+  ctx.imageSmoothingQuality = sx * sy > 0.505 ? "medium" : "low";
+}
 
 // Whether the transform `t` leaves a box on whole canvas pixels as it is: it is
 // painted as one with none.
@@ -73,28 +75,32 @@ export function lineStrips(lines, x, w, k, pw, ph) {
 // pictures side by side would show what is behind them there (GitHub issue
 // 347). So the pixels it covers whole are one image, and one it covers in part
 // at an end is an image of its own, of the one point it shows. The canvas
-// smooths the picture's row into the rows beside it.
-function paintStrip(ctx, img, { sy, dx, dy, dw, dh }) {
+// smooths the picture's row into the rows beside it. A line drawn narrow shows
+// a copy of the picture halved across (`halvings`).
+function paintStrip(ctx, whole, { sy, dx, dy, dw, dh }) {
+  const img = copyOf(whole, [halvings(whole.width / dw, whole.width), 0]);
   const wide = dw / img.width;
   const [first, last] = [Math.round(dx), Math.round(dx + dw)];
   const [a, b] = [Math.max(first, Math.ceil(dx - 1e-6)), Math.min(last, Math.floor(dx + dw + 1e-6))];
-  const [y, high] = [sy + OVER, 1 - OVER];
   const point = (x) => {
-    const u = (x + 0.5 - dx) / wide + OVER;
-    ctx.drawImage(img, Math.max(0, Math.min(img.width - OVER, u)), y, OVER, high, x, dy, 1, dh);
+    const u = (x + 0.5 - dx) / wide - THIN / 2;
+    ctx.drawImage(img, Math.max(0, Math.min(img.width - THIN, u)), sy, THIN, 1, x, dy, 1, dh);
   };
+  exact(ctx, wide, dh);
   for (let x = first; x < Math.min(a, last); x++) point(x);
   if (b > a) {
-    const from = Math.max(0, (a - dx) / wide + OVER);
-    ctx.drawImage(img, from, y, Math.min(img.width - from, (b - a) / wide), high, a, dy, b - a, dh);
+    const from = Math.max(0, (a - dx) / wide);
+    ctx.drawImage(img, from, sy, Math.min(img.width - from, (b - a) / wide), 1, a, dy, b - a, dh);
   }
   for (let x = Math.max(a, b); x < last; x++) point(x);
 }
 
 // The most of a picture's pixels a canvas pixel goes over before a copy half
 // the size is shown, and how many halvings bring `step` of a picture `size`
-// pixels long under it: the tools' painter's (`halvings`).
-const STEP = 1.5;
+// pixels long under it: the tools' painter's (`halvings`). It is under the
+// square root of 2, where a canvas painted by the processor starts on a
+// smaller copy of its own (`exact`).
+const STEP = 1.4;
 function halvings(step, size) {
   let n = 0;
   for (; step > STEP && size >> n > 1; n++) step /= 2;
@@ -195,7 +201,7 @@ export function slantStrips(slants, x0, w, k, [pw, ph] = [1, 1]) {
     const det = a * d - b * c;
     if (det === 0) return;
     const m = { a: d / det, b: -b / det, c: -c / det, d: a / det, e: 0, f: 0 };
-    const [px, py] = [(x / 65536) * u + OVER, (y / 65536) * v + OVER];
+    const [px, py] = [(x / 65536) * u, (y / 65536) * v];
     m.e = left - (m.a * px + m.c * py);
     m.f = top + high / 2 - (m.b * px + m.d * py);
     out.push({ box: [left, top, wide, high], m, by });
@@ -268,20 +274,25 @@ export function paintLetter(ctx, img, d, k) {
 // `img` may be the picture at any size. One way it is drawn larger than it
 // is, it starts and ends at the middle of its edge pixels where the picture
 // goes on past them: a canvas may smooth in what lies beside the box it is
-// given. The tools' painter (gp_look::paint, `part`) takes the same.
-export function paintPart(ctx, img, d, k) {
+// given. Drawn small it is a part of a smaller copy (`halvings`). The tools'
+// painter (gp_look::paint, `part`) takes the same.
+export function paintPart(ctx, whole, d, k) {
   const [src, ...rest] = d;
   const [x, y, w, h] = rest.slice(0, 4).map((v) => Math.floor((v * k) / 16));
   if (w < 1 || h < 1) return;
+  const step = (i, own, to) => halvings((src[2][i + 2] * own) / src[3][i] / to, own);
+  const img = copyOf(whole, [step(0, whole.width, w), step(1, whole.height, h)]);
   const taken = (i, own, to) => {
     const [at, len] = [src[2][i], src[2][i + 2]].map((v) => (v * own) / src[3][i]);
     if (to <= len) return [at, len];
     const [a, b] = [at > 0 ? 0.5 : 0, at + len < own ? 0.5 : 0];
-    return [at + a + OVER, Math.max(len - a - b - OVER, 1 / 1024)];
+    return [at + a, Math.max(len - a - b, 1 / 1024)];
   };
   const [[sx, sw], [sy, sh]] = [taken(0, img.width, w), taken(1, img.height, h)];
   ctx.imageSmoothingEnabled = true;
+  exact(ctx, w / sw, h / sh);
   ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+  ctx.imageSmoothingQuality = "low";
 }
 
 // A turned layer's strips: the picture repeated without end, a strip of it
@@ -293,6 +304,7 @@ function paintSlants(ctx, img, slants, x, w, k) {
     if (!all.has(key)) all.set(key, ctx.createPattern(copyOf(img, s.by), "repeat"));
     const own = all.get(key);
     own.setTransform(s.m);
+    exact(ctx, Math.hypot(s.m.a, s.m.b), Math.hypot(s.m.c, s.m.d));
     ctx.fillStyle = own;
     ctx.fillRect(...s.box);
   }
@@ -334,10 +346,13 @@ function parts(lo, len, own) {
 // box covers whole are painted cut to themselves, and each row, column and
 // corner it covers in part is painted alone, cut to its whole pixels and as
 // strong as the part covered, as the tools' painter has it (gp_look::paint,
-// `Turned::back`).
-function paintUpright(ctx, img, d, u) {
+// `Turned::back`). Drawn small, a smaller copy of the picture is shown
+// (`halvings`).
+function paintUpright(ctx, whole, d, u) {
   const [, x, y, w, h, fx, fy, , cut, , tf] = d;
   const [W, H] = [(w * u * tf[0]) / ONE, (h * u * tf[3]) / ONE];
+  const img = ctx.imageSmoothingEnabled ? copyOf(whole, [halvings(whole.width / W, whole.width), halvings(whole.height / H, whole.height)]) : whole;
+  exact(ctx, W / img.width, H / img.height);
   const [X, Y] = [(x + w / 2 + tf[4]) * u - W / 2, (y + h / 2 + tf[5]) * u - H / 2];
   // The cuts are on the screen, before any flip.
   if (cut?.length) {
@@ -358,9 +373,6 @@ function paintUpright(ctx, img, d, u) {
       ctx.globalAlpha = strong * row.cover * col.cover;
       ctx.translate(col.lo + (fx ? col.len : 0), row.lo + (fy ? row.len : 0));
       ctx.scale(fx ? -1 : 1, fy ? -1 : 1);
-      // Put that much back, so its samples are over.
-      ctx.translate((-OVER * col.len) / img.width, (-OVER * row.len) / img.height);
-      ctx.transform(1, LEAN, LEAN, 1, 0, 0);
       ctx.drawImage(img, 0, 0, col.len, row.len);
       ctx.restore();
     }
@@ -433,12 +445,10 @@ function paintTurned(ctx, from, m, W, H, flip, cut, k) {
   on.setTransform(m[0], m[1], m[2], m[3], m[4] - x0, m[5] - y0);
   on.globalCompositeOperation = "source-over";
   on.imageSmoothingEnabled = ctx.imageSmoothingEnabled;
+  exact(on, Math.hypot(m[0], m[1]) * kx, Math.hypot(m[2], m[3]) * ky);
   on.save();
   on.translate(flip[0] ? W : 0, flip[1] ? H : 0);
   on.scale(flip[0] ? -1 : 1, flip[1] ? -1 : 1);
-  // Put that much back, so its samples are over.
-  on.translate(-OVER * kx, -OVER * ky);
-  on.transform(1, LEAN, LEAN, 1, 0, 0);
   on.drawImage(from.img, 0, 0, from.w + 2 * from.pad, from.h + 2 * from.pad, -rx, -ry, W + 2 * rx, H + 2 * ry);
   on.restore();
   // Each edge fades what is on the sheet out, from half a step inside it to
@@ -596,9 +606,11 @@ export function paintPicture(ctx, img, d, k, sized = (i) => i) {
     return;
   }
   if (tf && !still(tf, [x, y, w, h], u) && !square(tf, [x, y, w, h], u)) {
-    const own = sized(img);
     const m = turned(tf, x, y, w, h, u);
     const { steps } = turnedBox(m, w * u, h * u);
+    const whole = sized(img);
+    const by = [(steps[0] * whole.width) / (w * u), (steps[1] * whole.height) / (h * u)];
+    const own = ctx.imageSmoothingEnabled ? copyOf(whole, [halvings(by[0], whole.width), halvings(by[1], whole.height)]) : whole;
     const pad = Math.max(padOf(steps[0], (w * u) / own.width), padOf(steps[1], (h * u) / own.height));
     paintTurned(ctx, { img: heldPast(own, pad), pad, w: own.width, h: own.height }, m, w * u, h * u, [fx, fy], cut, k);
     ctx.restore();
@@ -616,11 +628,7 @@ export function paintPicture(ctx, img, d, k, sized = (i) => i) {
   ctx.translate(fx ? w * u : 0, fy ? h * u : 0);
   ctx.scale(fx ? -1 : 1, fy ? -1 : 1);
   const own = sized(img);
-  // A quarter turn is put that much back, so its samples are over.
-  if (tf && !still(tf, [x, y, w, h], u)) {
-    ctx.translate((-OVER * w * u) / own.width, (-OVER * h * u) / own.height);
-    ctx.transform(1, LEAN, LEAN, 1, 0, 0);
-  }
+  if (tf && !still(tf, [x, y, w, h], u)) exact(ctx, (w * u) / own.width, (h * u) / own.height);
   ctx.drawImage(own, 0, 0, w * u, h * u);
   ctx.restore();
 }
