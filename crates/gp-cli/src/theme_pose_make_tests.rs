@@ -1497,8 +1497,9 @@ fn look_first_takes_off_what_a_pose_kept_from_older_work() {
 }
 
 /// GitHub issue 223's leftover: a dry run for a character who keeps no
-/// ground says in one line the ground farthest from his originals'
-/// colours, and says nothing of it once he keeps one or one is given.
+/// ground says the ground farthest from his originals' colours, by hue
+/// (GitHub issue 379), and which grounds are safe for him, and says
+/// nothing of it once he keeps one or one is given.
 #[test]
 fn a_dry_run_proposes_the_ground_farthest_from_his_colours() {
     let d = tempfile::tempdir().unwrap();
@@ -1509,7 +1510,7 @@ fn a_dry_run_proposes_the_ground_farthest_from_his_colours() {
     let s = spec(&["Y01"]);
     let o = run_on(&run, &make(&s), None);
     assert!(
-        o.text.contains("aguest keeps no ground, so his poses go on magenta; of the grounds, green is the farthest from the 1 colour of his originals: --ground green keeps it\n"),
+        o.text.contains("aguest keeps no ground, so his poses go on magenta; by the hues of his originals gp proposes green (green: the figure's nearest hue is 180° away): --ground green keeps it\n  magenta clashes: 576 of the figure's 576 pixels are within 45° of its hue, the nearest 0° away; safe: green, blue, cyan, yellow\n"),
         "{}",
         o.text
     );
@@ -1527,4 +1528,29 @@ fn a_dry_run_proposes_the_ground_farthest_from_his_colours() {
     let o = run_on(&run, &make(&s), None);
     assert!(!o.text.contains("keeps no ground"), "{}", o.text);
     assert!(o.json.get("proposed_ground").is_none());
+    assert_eq!(o.json["saves_lighting"], false);
+    // GitHub issue 379: the first character of a theme that keeps no
+    // lighting is given gp's own words as the theme's lighting layer,
+    // with his ground named in them. A theme with characters, as above,
+    // is left as it is.
+    std::fs::remove_dir_all(run.join("prompts/characters")).unwrap();
+    let o = run_on(
+        &run,
+        &Make {
+            describe: Some(DESCRIBE),
+            ground: Some("green"),
+            ..make(&s)
+        },
+        None,
+    );
+    assert!(
+        o.text.contains("would give the theme gp's lighting words"),
+        "{}",
+        o.text
+    );
+    let prompt = o.json["first_prompt"]["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("Flat, even light") && prompt.contains("rim of the green background"),
+        "{prompt}"
+    );
 }

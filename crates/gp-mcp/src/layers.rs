@@ -3,7 +3,8 @@
 //! once each in the run folder (`$GP_HOME/work/theme-runs/GAME/THEME`):
 //!
 //! - `prompts/theme.toml`: the order of the parts, the `global` words every
-//!   pose sends, and one text per reference (`[refs]`: `face`, `outline`,
+//!   pose sends, the `lighting` words every pose and every clip sends, and
+//!   one text per reference (`[refs]`: `face`, `outline`,
 //!   `look`, `own`), sent only when the call sends that reference, and
 //!   `game_draws`, the words for a thing the game draws itself, sent by
 //!   each pose that names such a thing;
@@ -31,8 +32,9 @@ pub use gp_theme_records::pose::{LayerVersion, PoseLayers};
 
 /// The parts of a composed prompt, in the order a theme sends them unless
 /// its file says another.
-pub const SLOTS: [&str; 11] = [
+pub const SLOTS: [&str; 12] = [
     "global",
+    "lighting",
     "character",
     "ref.face",
     "ref.outline",
@@ -49,7 +51,11 @@ pub const SLOTS: [&str; 11] = [
 /// before they were parts, each with the part it follows: it goes right
 /// after that one, where the usual order has it, and not after the pose's
 /// additions.
-const LATER_SLOTS: [(&str, &str); 2] = [("ref.own", "ref.look"), ("game_draws", "pose")];
+const LATER_SLOTS: [(&str, &str); 3] = [
+    ("lighting", "global"),
+    ("ref.own", "ref.look"),
+    ("game_draws", "pose"),
+];
 
 /// The parts a pose owns: a worker's call may change these and no other.
 pub const POSE_SLOTS: [&str; 2] = ["pose", "extra"];
@@ -87,22 +93,188 @@ pub fn ground_rgb(name: &str) -> Option<[u8; 3]> {
     GROUNDS.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
 }
 
-/// The ground farthest from every colour of `pens` (a character's own
-/// colours): the one whose nearest pen is farthest, by the sum of the
-/// channels' differences. Magenta when there are no pens.
-pub fn farthest_ground(pens: &[[u8; 3]]) -> &'static str {
-    let far = |g: [u8; 3]| nearest_pen(pens, g);
-    let mut best = GROUNDS[0];
-    for g in GROUNDS {
-        if far(g.1) > far(best.1) {
-            best = g;
-        }
+/// A colour's hue in degrees, 0 to 359. None for a near-grey colour, which
+/// has none: its strongest channel is less than [`GREY`] over its weakest.
+pub fn hue_of(c: [u8; 3]) -> Option<u32> {
+    let (r, g, b) = (f64::from(c[0]), f64::from(c[1]), f64::from(c[2]));
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let d = max - min;
+    if d < f64::from(GREY) {
+        return None;
     }
-    best.0
+    let h = if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    Some((h * 60.0).round() as u32 % 360)
 }
 
-/// How far two colours are apart as [`farthest_ground`] measures it: the
-/// sum of the channels' differences.
+/// The least a colour's strongest channel is over its weakest for it to
+/// have a hue ([`hue_of`]).
+pub const GREY: u8 = 24;
+
+/// How many degrees of hue a figure's colours keep from a ground for the
+/// ground to be safe for it ([`ground_fits`]): the grounds are 60 apart.
+pub const HUE_CLEAR: u32 = 45;
+
+/// How a ground suits a figure, by hue ([`ground_fits`]).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GroundFit {
+    pub name: &'static str,
+    pub rgb: [u8; 3],
+    /// How many degrees of hue the figure's nearest colour is from the
+    /// ground. None for a figure with no hue at all.
+    pub away: Option<u32>,
+    /// That nearest colour: the mean of the pixels no farther in hue.
+    pub nearest: Option<[u8; 3]>,
+    /// The figure's pixels within [`HUE_CLEAR`] degrees of the ground.
+    pub near: usize,
+    /// The figure's pixels in all, the near-grey ones too.
+    pub of: usize,
+    /// Whether the figure keeps clear of the ground: `away` is
+    /// [`HUE_CLEAR`] or more, or the figure has no hue.
+    pub safe: bool,
+}
+
+impl GroundFit {
+    /// The fit in a line's words.
+    pub fn words(&self) -> String {
+        match (self.away, self.nearest) {
+            (Some(a), Some(c)) if !self.safe => format!(
+                "{}: {a}° (#{:02X}{:02X}{:02X}; {} of {} pixels within {HUE_CLEAR}°)",
+                self.name, c[0], c[1], c[2], self.near, self.of
+            ),
+            (Some(a), _) => format!("{}: the figure's nearest hue is {a}° away", self.name),
+            _ => format!("{}: the figure has no hue", self.name),
+        }
+    }
+}
+
+/// How each of [`GROUNDS`] suits a figure, by hue, the outline and the
+/// shading counted like any other pixel: `colours` is every colour the
+/// figure has with how many pixels have it. A ground's distance is to the
+/// nearest hue that one pixel in 200 of the figure has, so a stray pixel
+/// rules nothing out; a near-grey pixel has no hue ([`hue_of`]) and rules
+/// nothing out either. The stills and the clips both choose by this.
+pub fn ground_fits(colours: &[([u8; 3], usize)]) -> Vec<GroundFit> {
+    let mut bins = vec![(0usize, [0u64; 3]); 360];
+    let mut of = 0usize;
+    for (c, n) in colours {
+        of += n;
+        if let Some(h) = hue_of(*c) {
+            let b = &mut bins[h as usize];
+            b.0 += n;
+            for k in 0..3 {
+                b.1[k] += u64::from(c[k]) * *n as u64;
+            }
+        }
+    }
+    let floor = (of / 200).max(1);
+    GROUNDS
+        .iter()
+        .map(|(name, rgb)| {
+            let gh = hue_of(*rgb).unwrap_or(0);
+            let (mut n, mut sum, mut near) = (0usize, [0u64; 3], 0usize);
+            let (mut away, mut nearest) = (None, None);
+            for d in 0..=180u32 {
+                let mut at = vec![(gh + d) % 360];
+                if d != 0 && d != 180 {
+                    at.push((gh + 360 - d) % 360);
+                }
+                for h in at {
+                    let b = &bins[h as usize];
+                    n += b.0;
+                    for k in 0..3 {
+                        sum[k] += b.1[k];
+                    }
+                }
+                if d < HUE_CLEAR {
+                    near = n;
+                }
+                if away.is_none() && n >= floor {
+                    away = Some(d);
+                    nearest = Some(sum.map(|v| (v / n as u64) as u8));
+                }
+            }
+            GroundFit {
+                name,
+                rgb: *rgb,
+                away,
+                nearest,
+                near,
+                of,
+                safe: away.is_none_or(|a| a >= HUE_CLEAR),
+            }
+        })
+        .collect()
+}
+
+/// [`ground_fits`] of a picture's solid pixels.
+pub fn ground_fits_of(pixels: &[[u8; 4]]) -> Vec<GroundFit> {
+    let mut count: BTreeMap<[u8; 3], usize> = BTreeMap::new();
+    for p in pixels.iter().filter(|p| p[3] >= 128) {
+        *count.entry([p[0], p[1], p[2]]).or_default() += 1;
+    }
+    ground_fits(&count.into_iter().collect::<Vec<_>>())
+}
+
+/// The ground gp proposes of `fits`: `prefer` (a theme's own, by name)
+/// when it is safe for the figure, else the one farthest from the
+/// figure's hues, the first of [`GROUNDS`] among equals.
+pub fn proposed_ground<'a>(fits: &'a [GroundFit], prefer: Option<&str>) -> &'a GroundFit {
+    if let Some(f) = fits.iter().find(|f| Some(f.name) == prefer && f.safe) {
+        return f;
+    }
+    let far = |f: &GroundFit| f.away.unwrap_or(u32::MAX);
+    let mut best = &fits[0];
+    for f in fits {
+        if far(f) > far(best) {
+            best = f;
+        }
+    }
+    best
+}
+
+/// What the fits say of the figure and `ground`, the ground it is on or
+/// would be: how many of its pixels are near that ground's hue, and which
+/// grounds are safe. When none is, it says so.
+pub fn ground_check(fits: &[GroundFit], ground: &str) -> String {
+    let safe: Vec<&str> = fits.iter().filter(|f| f.safe).map(|f| f.name).collect();
+    let on = fits.iter().find(|f| f.name == ground);
+    let mut out = match on {
+        Some(f) if f.safe => format!(
+            "{ground} is safe: {} of the figure's {} pixels are within {HUE_CLEAR}° of its hue",
+            f.near, f.of
+        ),
+        Some(f) => format!(
+            "{ground} clashes: {} of the figure's {} pixels are within {HUE_CLEAR}° of its hue, the nearest {}° away",
+            f.near,
+            f.of,
+            f.away.unwrap_or(0)
+        ),
+        None => format!("{ground} is no ground"),
+    };
+    if safe.is_empty() {
+        out.push_str("; no ground is safe for this figure: change its design to keep one hue clear, or accept a harder cut");
+    } else {
+        out.push_str(&format!("; safe: {}", safe.join(", ")));
+    }
+    out
+}
+
+/// The ground farthest from every colour of `pens` (a character's own
+/// colours), by hue: [`ground_fits`] with each pen counted once. Magenta
+/// when there are no pens.
+pub fn farthest_ground(pens: &[[u8; 3]]) -> &'static str {
+    let colours: Vec<([u8; 3], usize)> = pens.iter().map(|p| (*p, 1)).collect();
+    proposed_ground(&ground_fits(&colours), None).name
+}
+
+/// How far two colours are apart in RGB: the sum of the channels'
+/// differences.
 pub fn pen_distance(a: [u8; 3], b: [u8; 3]) -> u32 {
     (0..3).map(|i| u32::from(a[i].abs_diff(b[i]))).sum()
 }
@@ -131,6 +303,18 @@ pub struct Theme {
     /// The words every pose sends.
     #[serde(default)]
     pub global: String,
+    /// The lighting, in words every pose and every clip of the theme
+    /// sends, right after `global` (GitHub issue 379): one layer, so the
+    /// light is read and changed as one thing. `{ground}` names the
+    /// character's ground. Empty for a theme whose `global` words light
+    /// its poses, and then a clip sends gp's own ([`LIGHTING`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lighting: String,
+    /// The ground the theme prefers for its characters, one of [`GROUNDS`]
+    /// by name: a character that keeps none takes it unless its own
+    /// colours are near its hue ([`proposed_ground`]). Empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ground: String,
     /// The words of the theme's look that a picture which is no character
     /// sends too (an element of a scene: [`compose_element`]). `global`
     /// stays the poses' own.
@@ -258,6 +442,7 @@ pub fn plain(s: &str) -> String {
 pub fn layer_of(slot: &str, p: &PoseLayers) -> String {
     match slot {
         "global" => "global".into(),
+        "lighting" => "lighting".into(),
         "character" => format!("character:{}", p.character),
         "scene.proportions" | "scene.only" => format!("scene:{}", p.scene),
         "game_draws" => "game_draws".into(),
@@ -284,6 +469,7 @@ fn shared_words(l: &Layers, p: &PoseLayers, slot: &str) -> String {
     let ch = l.characters.get(&p.character);
     match slot {
         "global" => l.theme.global.clone(),
+        "lighting" => l.theme.lighting.clone(),
         "character" => ch.map(|c| c.description.clone()).unwrap_or_default(),
         "scene.proportions" => scene.map(|s| s.proportions.clone()).unwrap_or_default(),
         "scene.only" => scene.map(|s| s.only.clone()).unwrap_or_default(),
@@ -534,6 +720,7 @@ pub fn text_of(l: &Layers, key: &str) -> Option<String> {
     let parts: Vec<&str> = key.splitn(3, ':').collect();
     match parts.as_slice() {
         ["global"] => Some(l.theme.global.clone()),
+        ["lighting"] => Some(l.theme.lighting.clone()),
         ["look"] => Some(l.theme.look.clone()),
         ["game_draws"] => Some(l.theme.game_draws.clone()),
         ["ref", "own"] => Some(ref_text(l, "own")),
@@ -558,6 +745,7 @@ pub fn with_text(l: &Layers, key: &str, text: &str) -> Result<Layers, String> {
     let parts: Vec<&str> = key.splitn(3, ':').collect();
     match parts.as_slice() {
         ["global"] => l.theme.global = text,
+        ["lighting"] => l.theme.lighting = text,
         ["look"] => l.theme.look = text,
         ["game_draws"] => l.theme.game_draws = text,
         ["ref", tag] if !tag.is_empty() => {
@@ -675,11 +863,9 @@ pub fn set_ground(run: &Path, character: &str, ground: &str) -> Result<(), Strin
         .characters
         .get_mut(character)
         .ok_or_else(|| format!("the theme keeps no character {character}"))?;
-    c.ground = if ground == GROUNDS[0].0 {
-        String::new()
-    } else {
-        ground.to_owned()
-    };
+    // Magenta is kept by its name too: a ground kept is the character's,
+    // and no other is proposed for him.
+    ground.clone_into(&mut c.ground);
     write(run, &l)
 }
 
@@ -870,7 +1056,11 @@ pub fn with_draft(l: &Layers, run: &Path, key: &str) -> Result<Layers, String> {
 /// game draws itself, its references' texts, its character's and its
 /// scene's.
 pub fn keys_of(l: &Layers, p: &PoseLayers) -> Vec<String> {
-    let mut out = vec!["global".to_owned(), "game_draws".to_owned()];
+    let mut out = vec![
+        "global".to_owned(),
+        "lighting".to_owned(),
+        "game_draws".to_owned(),
+    ];
     out.extend(l.theme.refs.keys().map(|t| format!("ref:{t}")));
     if !l.theme.refs.contains_key("own") {
         out.push("ref:own".to_owned());
@@ -893,6 +1083,7 @@ pub fn uses(p: &PoseLayers, key: &str) -> bool {
     let slot_free = |s: &str| !p.off.iter().any(|o| o == s) && !p.replace.contains_key(s);
     match parts.as_slice() {
         ["global"] => slot_free("global"),
+        ["lighting"] => slot_free("lighting"),
         // Only a pose that names a thing takes the words about it.
         ["game_draws"] => slot_free("game_draws") && !p.game_draws.trim().is_empty(),
         ["ref", tag] => slot_free(&format!("ref.{tag}")),
@@ -976,6 +1167,151 @@ pub fn made_from(
         None => l,
     };
     (plain(&compose(&l, &p, sent).text) == plain(prompt)).then(|| (versions(&l, &p, sent), p))
+}
+
+// ---------------------------------------------------------------------
+// Lighting, and a clip's prompt.
+
+/// gp's own lighting words, for a theme that keeps none (`lighting` in
+/// `prompts/theme.toml`): what a clip sends, and what the first character
+/// of a theme is given. They ask for no light of any colour.
+pub const LIGHTING: &str = "Flat, even light, the same in every picture and on every frame of a video. No light, reflection, tint, glow or rim of the {ground} background falls on the figure.";
+
+/// The words about light that [`ground_light`] reads after a ground's
+/// name.
+const LIGHT_WORDS: [&str; 17] = [
+    "light",
+    "lights",
+    "lighting",
+    "glow",
+    "tint",
+    "tinted",
+    "tinge",
+    "rim",
+    "reflection",
+    "reflections",
+    "backlight",
+    "highlight",
+    "highlights",
+    "sheen",
+    "shine",
+    "halo",
+    "cast",
+];
+
+/// The words of `prompt` that ask for light of the ground's own colour:
+/// the ground's name right before a word about light ("green glow",
+/// "magenta rim light", "green-tinted"), each as the prompt has it. Such a
+/// light on the figure is what the cut takes for ground. It is exact and
+/// no more: the colour by another name, a light word that comes first
+/// ("lit in green") and a hue beside the ground's are not found.
+pub fn ground_light(prompt: &str, ground: &str) -> Vec<String> {
+    let low = prompt.to_lowercase();
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    for w in words.windows(2) {
+        if w[0] == ground && LIGHT_WORDS.contains(&w[1]) {
+            let said = format!("{} {}", w[0], w[1]);
+            if !out.contains(&said) {
+                out.push(said);
+            }
+        }
+    }
+    out
+}
+
+/// The refusal of a prompt that asks for light of its character's ground
+/// ([`ground_light`]), in words; None for a prompt that asks for none.
+pub fn ground_light_problem(prompt: &str, ground: &str) -> Option<String> {
+    let said = ground_light(prompt, ground);
+    (!said.is_empty()).then(|| {
+        format!(
+            "its prompt asks for light of the ground's own colour ({}) and the ground is {ground}: a {ground} light on the figure is cut away with the ground. Take the words out, or give the light another colour",
+            said.iter()
+                .map(|s| format!("\"{s}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
+}
+
+/// `text` without its sentences that name a reference picture (`@orig`,
+/// `@outline`, `@look`): what a call that sends none of them says.
+fn without_ref_sentences(text: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut start = 0;
+    let b = text.as_bytes();
+    for (i, c) in text.char_indices() {
+        let ends = c == '\n'
+            || (matches!(c, '.' | '!' | '?')
+                && b.get(i + 1).is_none_or(|n| n.is_ascii_whitespace()));
+        if ends {
+            out.push(&text[start..=i]);
+            start = i + 1;
+        }
+    }
+    out.push(&text[start..]);
+    out.into_iter()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains('@'))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A clip's prompt, composed as a still's is ([`compose`]) from the same
+/// layers (GitHub issue 379): the theme's `global`, its lighting (gp's
+/// [`LIGHTING`] for a theme that keeps none), the character's
+/// description, then `words` (what the character does) as the pose's own,
+/// then `fixed`, the clip's own sentences, last. A clip sends its first
+/// frame and no reference, so no reference's text goes and the shared
+/// words' sentences that name one are left out. `{ground}` is `ground`,
+/// in `fixed` too, and `{look_features}` in `fixed` is the character's.
+/// With it come the versions of the shared layers it took words from and
+/// the clip's own parts, as a candidate keeps them.
+pub fn compose_clip(
+    l: &Layers,
+    character: &str,
+    ground: &str,
+    words: &str,
+    fixed: &str,
+) -> (Composed, Vec<LayerVersion>, PoseLayers) {
+    let mut l = l.clone();
+    if l.theme.lighting.trim().is_empty() {
+        l.theme.lighting = LIGHTING.to_owned();
+    }
+    let c = l.characters.entry(character.to_owned()).or_default();
+    c.ground = ground.to_owned();
+    let features = Some(c.look_features.trim())
+        .filter(|f| !f.is_empty())
+        .unwrap_or(NO_LOOK_FEATURES)
+        .to_owned();
+    let own = PoseLayers {
+        character: character.to_owned(),
+        pose: words.trim().to_owned(),
+        extra: fixed
+            .replace(LOOK_FEATURES, &features)
+            .replace(GROUND, ground),
+        ..PoseLayers::default()
+    };
+    let mut vs = versions(&l, &own, &[]);
+    if fixed.contains(LOOK_FEATURES)
+        && let Some(t) = text_of(&l, &format!("character:{character}:look_features"))
+        && !t.trim().is_empty()
+    {
+        vs.push(LayerVersion {
+            layer: format!("character:{character}:look_features"),
+            sha256: pose::sha_of(t.trim()),
+        });
+    }
+    l.theme.global = without_ref_sentences(&l.theme.global);
+    l.theme.lighting = without_ref_sentences(&l.theme.lighting);
+    if let Some(c) = l.characters.get_mut(character) {
+        c.description = without_ref_sentences(&c.description);
+    }
+    (compose(&l, &own, &[]), vs, own)
 }
 
 // ---------------------------------------------------------------------
@@ -1754,6 +2090,7 @@ pub fn prompt_trying(
 pub fn key_of(slot: &str, p: &PoseLayers) -> Option<String> {
     match slot {
         "global" => Some("global".into()),
+        "lighting" => Some("lighting".into()),
         "game_draws" => Some("game_draws".into()),
         "character" if !p.character.is_empty() => Some(format!("character:{}", p.character)),
         "scene.proportions" | "scene.only" if !p.scene.is_empty() => {
@@ -2041,6 +2378,10 @@ pub fn overview(run: &Path, sent_of: &dyn Fn(&str) -> Vec<String>) -> Option<ser
         .collect();
     let d = drafts(run);
     let mut keys = vec!["global".to_owned(), "game_draws".to_owned()];
+    // The lighting, for a theme that keeps it as a layer of its own.
+    if !l.theme.lighting.trim().is_empty() {
+        keys.insert(1, "lighting".to_owned());
+    }
     keys.extend(l.theme.refs.keys().map(|t| format!("ref:{t}")));
     // The text for a pose's own picture, kept by the theme or not, once a
     // pose sends its own.
@@ -2286,6 +2627,35 @@ mod tests {
             "green"
         );
         assert_eq!(farthest_ground(&[]), "magenta");
+        // GitHub issue 379: the choice is by hue over the whole figure,
+        // its outline counted. A brown figure with a dark purple outline:
+        // magenta and yellow clash, a grey and one stray green pixel rule
+        // nothing out, and cyan is proposed; a theme's preferred ground
+        // is taken when it is safe and passed over when it is not.
+        let figure = [
+            ([150, 90, 40], 700),
+            ([60, 20, 70], 200),
+            ([128, 128, 128], 300),
+            ([0, 250, 0], 1),
+        ];
+        let fits = ground_fits(&figure);
+        let fit = |n: &str| fits.iter().find(|f| f.name == n).unwrap();
+        assert_eq!((fit("magenta").safe, fit("magenta").near), (false, 200));
+        assert_eq!(fit("magenta").away, Some(12));
+        assert!(!fit("yellow").safe && fit("green").safe && fit("cyan").safe);
+        assert_eq!(fit("green").of, 1201);
+        assert_eq!(proposed_ground(&fits, None).name, "cyan");
+        assert_eq!(proposed_ground(&fits, Some("green")).name, "green");
+        assert_eq!(proposed_ground(&fits, Some("magenta")).name, "cyan");
+        let said = ground_check(&fits, "magenta");
+        assert!(
+            said.contains("magenta clashes: 200 of the figure's 1201 pixels")
+                && said.ends_with("safe: green, blue, cyan"),
+            "{said}"
+        );
+        // A figure of every hue has no safe ground, and the check says so.
+        let rainbow: Vec<([u8; 3], usize)> = GROUNDS.iter().map(|g| (g.1, 10)).collect();
+        assert!(ground_check(&ground_fits(&rainbow), "green").contains("no ground is safe"));
     }
 
     fn tags(t: &[&str]) -> Vec<String> {
@@ -2669,6 +3039,80 @@ mod tests {
             ]
         );
         assert!(c.text.starts_with(&pose));
+        // GitHub issue 379: the lighting is a part of its own, right after
+        // the global words, in an order written before it was a part too.
+        // A theme that keeps none sends none, as above.
+        l.theme.lighting = "Flat light, and none of the {ground} ground's on him.".into();
+        let c = compose(&l, &p, &sent());
+        assert_eq!(
+            (c.parts[2].slot.as_str(), c.parts[2].layer.as_str()),
+            ("lighting", "lighting")
+        );
+        assert_eq!(
+            c.parts[2].text,
+            "Flat light, and none of the magenta ground's on him."
+        );
+        assert!(
+            versions(&l, &p, &sent())
+                .iter()
+                .any(|v| v.layer == "lighting")
+        );
+    }
+
+    /// GitHub issue 379: a clip's prompt is composed from the layers its
+    /// character's stills are: the global words, the lighting, the
+    /// character's description, the move's words, then the clip's own
+    /// sentences, with the character's look features. A clip sends no
+    /// reference, so no reference's text goes and a shared sentence that
+    /// names one is left out. A theme with no lighting sends gp's own. A
+    /// prompt that asks for light of the ground's colour is refused.
+    #[test]
+    fn a_clip_composes_from_its_characters_layers_and_asks_no_light_of_its_ground() {
+        let mut l = chalk();
+        let fixed = "He stays as drawn: the same {look_features}. Flat {ground} behind him.";
+        let (c, vs, own) = compose_clip(&l, "baker", "cyan", "He waves.", fixed);
+        let lit = LIGHTING.replace(GROUND, "cyan");
+        assert_eq!(
+            c.text,
+            [
+                "Keep the green ground.",
+                lit.as_str(),
+                BAKER,
+                "He waves.",
+                "He stays as drawn: the same hat, apron and face. Flat cyan behind him.",
+            ]
+            .join("\n")
+        );
+        assert_eq!(own.character, "baker");
+        let kept: Vec<&str> = vs.iter().map(|v| v.layer.as_str()).collect();
+        assert_eq!(
+            kept,
+            [
+                "global",
+                "lighting",
+                "character:baker",
+                "character:baker:look_features"
+            ]
+        );
+        assert_eq!(vs[1].sha256, pose::sha_of(LIGHTING));
+        // The theme's own lighting, when it keeps one.
+        l.theme.lighting = "One lamp above.".into();
+        let (c, ..) = compose_clip(&l, "baker", "cyan", "He waves.", fixed);
+        assert!(c.text.contains("One lamp above.") && !c.text.contains("Flat, even light"));
+        // gp's own words ask for no light of the ground, and are not
+        // refused; words that do are, by the words.
+        assert_eq!(ground_light(&lit, "cyan"), Vec::<String>::new());
+        assert_eq!(
+            ground_light("A cyan glow, a Cyan-tinted hat, a green light.", "cyan"),
+            ["cyan glow", "cyan tinted"]
+        );
+        let why = ground_light_problem("He stands in a cyan glow.", "cyan").unwrap();
+        assert!(
+            why.contains("\"cyan glow\"") && why.contains("the ground is cyan"),
+            "{why}"
+        );
+        // It reads the ground's name before a light word and no more.
+        assert!(ground_light_problem("He is lit in cyan, with a teal glow.", "cyan").is_none());
     }
 
     /// A reference's words go exactly when the call sends that reference,

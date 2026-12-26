@@ -335,6 +335,10 @@ pub struct Plan {
     pub saves_bank: Option<u8>,
     /// The ground that would be kept for the character.
     pub saves_ground: Option<String>,
+    /// Whether the theme would be given gp's lighting words
+    /// (`layers::LIGHTING`): it keeps none and this is its first
+    /// character.
+    pub saves_lighting: bool,
 }
 
 impl Plan {
@@ -516,6 +520,15 @@ pub fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan {
         .unwrap_or_else(|| magenta.to_owned());
     let mut saves_ground = None;
     let mut l = l;
+    // A theme's first character, in a theme that keeps no lighting: gp's
+    // own words are its lighting layer from here on. A theme that has
+    // characters already is left as it is.
+    let saves_lighting = had.characters.is_empty()
+        && had.theme.lighting.trim().is_empty()
+        && !had.theme.global.trim().is_empty();
+    if saves_lighting {
+        l.theme.lighting = layers::LIGHTING.to_owned();
+    }
     // A --look-first run's look. Before the first pose the character's
     // kept look goes, and the looks other poses' own references take
     // from the first pose, which would refuse its call. For the others
@@ -875,6 +888,8 @@ pub fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan {
                         m.character
                     ));
                 }
+                p.problems
+                    .extend(layers::ground_light_problem(&p.prompt, &ground));
                 if p.prompt_chars > limit {
                     p.problems.push(format!(
                         "its prompt is {} characters and {model} takes {limit}",
@@ -909,6 +924,7 @@ pub fn plan(run: &Path, m: &Make, making: &dyn Fn(&str) -> bool) -> Plan {
         clears,
         saves_bank,
         saves_ground,
+        saves_lighting,
     }
 }
 
@@ -940,6 +956,9 @@ pub fn write(run: &Path, m: &Make, plan: &Plan) -> Result<(), String> {
     }
     if let Some(g) = &plan.saves_ground {
         layers::set_ground(run, m.character, g)?;
+    }
+    if plan.saves_lighting {
+        layers::save(run, "lighting", layers::LIGHTING, "gp")?;
     }
     for c in &plan.cells {
         if m.redo
@@ -1301,6 +1320,7 @@ fn plan_json(m: &Make, run: &Path, plan: &Plan) -> Value {
         "clears": plan.clears,
         "saves_bank": plan.saves_bank,
         "saves_ground": plan.saves_ground,
+        "saves_lighting": plan.saves_lighting,
         "to_make": plan.cells.len(),
         "credits": total,
         "dollars": f64::from(total) * rw::DOLLARS_PER_CREDIT,
@@ -1371,38 +1391,42 @@ pub struct Paid<'a> {
     pub patience: Duration,
 }
 
-/// The ground farthest from a character's own colours
-/// ([`layers::farthest_ground`]) and how many colours it was read from:
-/// those of the originals the run keeps of the poses planned. None when
-/// the character keeps a ground or no original is there.
-fn proposed_ground(run: &Path, character: &str, plan: &Plan) -> Option<(&'static str, usize)> {
-    let kept = layers::read(run)
-        .and_then(|l| {
-            l.characters
-                .get(character)
-                .map(|c| c.ground.trim().to_owned())
-        })
+/// How each ground suits a character, by hue (`layers::ground_fits`),
+/// read from the originals the run keeps of the poses planned, and the
+/// ground the theme prefers. None when the character keeps a ground or no
+/// original is there.
+fn ground_fits(
+    run: &Path,
+    character: &str,
+    plan: &Plan,
+) -> Option<(Vec<layers::GroundFit>, String)> {
+    let l = layers::read(run)?;
+    let kept = l
+        .characters
+        .get(character)
+        .map(|c| c.ground.trim().to_owned())
         .unwrap_or_default();
     if !kept.is_empty() {
         return None;
     }
-    let mut pens: BTreeSet<[u8; 3]> = BTreeSet::new();
+    let mut pixels: Vec<[u8; 4]> = Vec::new();
     for c in &plan.cells {
         let Ok(img) = gp_theme::pix::Rgba::load(&pose::original_path(run, &c.cell)) else {
             continue;
         };
-        pens.extend(
+        pixels.extend(
             img.pixels
                 .iter()
-                .filter(|p| p[3] >= 128 && p[..3] != [255, 0, 255])
-                .map(|p| [p[0], p[1], p[2]]),
+                .filter(|p| p[3] >= 128 && p[..3] != [255, 0, 255]),
         );
     }
-    if pens.is_empty() {
+    if pixels.is_empty() {
         return None;
     }
-    let pens: Vec<[u8; 3]> = pens.into_iter().collect();
-    Some((layers::farthest_ground(&pens), pens.len()))
+    Some((
+        layers::ground_fits_of(&pixels),
+        l.theme.ground.trim().to_owned(),
+    ))
 }
 
 /// The whole command on a run folder. With no `paid` it is a dry run:
@@ -1469,23 +1493,44 @@ pub fn run_on(run: &Path, m: &Make, paid: Option<&Paid>) -> Outcome {
                 m.character
             ));
         }
-        // A character with no ground kept and none given: the ground
-        // farthest from his own colours, proposed (GitHub issue 223's
-        // leftover: layers::farthest_ground had no caller).
-        if m.ground.is_none()
-            && let Some((g, n)) = proposed_ground(run, m.character, &plan)
-        {
+        if plan.saves_lighting {
             text.push_str(&format!(
-                "{} keeps no ground, so his poses go on magenta; of the grounds, {g} is the farthest from the {n} colour{} of his originals{}\n",
+                "would give the theme gp's lighting words as its layer `lighting`, since it keeps none and {} is its first character: {}\n",
                 m.character,
-                if n == 1 { "" } else { "s" },
-                if g == layers::GROUNDS[0].0 {
+                layers::LIGHTING
+            ));
+        }
+        // A character with no ground kept and none given: the ground the
+        // theme prefers when his colours allow it, else the one farthest
+        // from them in hue, proposed (GitHub issues 223 and 379).
+        if m.ground.is_none()
+            && let Some((fits, prefer)) = ground_fits(run, m.character, &plan)
+        {
+            let g = layers::proposed_ground(&fits, Some(prefer.as_str()).filter(|p| !p.is_empty()));
+            let ruled_out = (!prefer.is_empty() && prefer != g.name).then(|| {
+                format!(
+                    "; the theme prefers {prefer}, which his colours rule out ({})",
+                    fits.iter()
+                        .find(|f| f.name == prefer)
+                        .map(layers::GroundFit::words)
+                        .unwrap_or_default()
+                )
+            });
+            text.push_str(&format!(
+                "{} keeps no ground, so his poses go on magenta; by the hues of his originals gp proposes {} ({}){}{}\n  {}\n",
+                m.character,
+                g.name,
+                g.words(),
+                ruled_out.unwrap_or_default(),
+                if g.name == layers::GROUNDS[0].0 {
                     ", so magenta stays".to_owned()
                 } else {
-                    format!(": --ground {g} keeps it")
-                }
+                    format!(": --ground {} keeps it", g.name)
+                },
+                layers::ground_check(&fits, layers::GROUNDS[0].0)
             ));
-            json["proposed_ground"] = json!(g);
+            json["proposed_ground"] = json!(g.name);
+            json["grounds"] = json!(fits);
         }
         if let Some(c) = plan.cells.iter().find(|c| !c.prompt.is_empty()) {
             text.push_str(&format!(

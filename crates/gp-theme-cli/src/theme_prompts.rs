@@ -309,6 +309,23 @@ fn show_layers(run: &Path) -> Result<Outcome> {
         order.join(", "),
         l.theme.global
     );
+    if l.theme.lighting.trim().is_empty() {
+        text.push_str(&format!(
+            "\nLIGHTING (the theme keeps none, so its poses send none and a clip sends gp's own words):\n  {}\n",
+            layers::LIGHTING
+        ));
+    } else {
+        text.push_str(&format!(
+            "\nLIGHTING (every pose and every clip):\n  {}\n",
+            l.theme.lighting
+        ));
+    }
+    if !l.theme.ground.trim().is_empty() {
+        text.push_str(&format!(
+            "\nGROUND the theme prefers for a character that keeps none: {}\n",
+            l.theme.ground.trim()
+        ));
+    }
     if !l.theme.game_draws.is_empty() {
         text.push_str(&format!(
             "\nWHAT THE GAME DRAWS ITSELF (sent by a pose that names such a thing, in place of {}):\n  {}\n",
