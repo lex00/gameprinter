@@ -434,6 +434,34 @@ An approval made after the theme is at the new scale fits at it: APPROVE and `gp
 
 The tests are `theme_refit::tests`: a made-up run whose two approved poses are fitted under their banks at scale 4 with the run, the theme and its source byte for byte as they were, a pose that is not approved, each refusal, the dry run, a record's sizes, and an approval's fit of a pose from a sheet at 1 into a theme at 4.
 
+### A picture's format
+
+A theme's pictures are PNG, or lossy WebP with the alpha kept exactly. Sprites stay PNG. Whole-frame photos don't fit a browser as PNG: a clip of 12 pictures at 456 by 800 measured 2.9 MB as PNG and 87 KB as WebP at quality 80, so a theme of photos keeps WebP (GitHub issue 379).
+
+| Setting in `prompts/theme.toml` | What |
+|---|---|
+| `picture_format` | `png` or `webp`. Where it says none: `webp` for a theme whose `picture` is `photo`, `png` for any other |
+| `picture_quality` | The quality a WebP is written at, 0 to 100. Where it says none: 80 |
+
+`gp theme pose clip` and `gp theme actor new` write the theme's format, and art.txt and the records name the file as written (`art/clips/CLIP/01.webp`). A pose made again keeps the file it has. A WebP is written by `cwebp` (libwebp's tools: `brew install webp`, `apt install webp`), so a theme that keeps WebP needs it to write a picture; reading needs nothing.
+
+Every reader tells the two apart by the file's first bytes, not its name: `gp theme build --check` and its size rule, `gp theme look check`, the tools' painter, the page, the pending page and its clip player. Both painters decode a WebP to the same pixels (`gp_theme::pix::Rgba::from_webp` gives libwebp's own), so the two-painter tolerance holds for it as for a PNG: the kept case is 1 of 255 apart at most (`scripts/web/page/painters.test.mjs`).
+
+`gp theme build GAME THEME --convert webp` writes the pictures art.txt draws again as WebP, and `--convert png` as PNG. Without `--write` it lists each file's size before and after and the total. `--quality N` is the quality for this run.
+
+```sh
+gp theme build rooftop chalk --convert webp
+gp theme build rooftop chalk --convert webp --quality 75 --write
+```
+
+| Rule | What |
+|---|---|
+| Names | Each file's new name is put in art.txt and in the records of the theme's source folder that say it, so `--check` passes after |
+| From a PNG only | A picture that is already a lossy WebP is never made again from itself: it would lose twice. With nothing else to convert, or to PNG, the command is refused and says so |
+| Hashes | A picture whose sha256 a record keeps (an element's outputs) is left and listed: the hash is of the file as it was written |
+
+The code is `crates/gp-theme-cli/src/theme_build/convert.rs` and `gp_mcp::layers::Theme`; the test is `theme_build::tests::a_theme_converted_to_webp_checks_and_paints_and_is_not_converted_twice`.
+
 ### An item held in a figure
 
 A board often draws an item and the figure holding it as one sprite, and the same item in several (a mug in a hand and at a mouth, a lever in each pose of a pull). `gp theme look item THEME --game GAME --sprite NAME[:DX,DY]...` draws the theme's one approved picture of the item into each of them, where a theme would otherwise need a script of its own. The code is `crates/gp-theme-cli/src/theme_look_item.rs`.
