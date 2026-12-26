@@ -11,7 +11,12 @@
 //!    game's data layer where there is none (`gp theme data`'s), the
 //!    version 2 actor with the pose's box and where it stands on its
 //!    body, the theme's prompt layers (gp's own words where the theme
-//!    keeps none) and the character's, and the ground.
+//!    keeps none, by its kind of picture: `--picture sprite` or `photo`,
+//!    kept as `picture` in `prompts/theme.toml`) and the character's, and
+//!    the ground. The model is `--model`, else the theme's `still_model`,
+//!    else gp's default; a first character's `--model` is kept as the
+//!    theme's. The owner's words on the cell's last round, where they
+//!    sent it back, are printed for whoever writes the next.
 //! 2. It composes the prompt as a clip's is ([`layers::compose_clip`]):
 //!    the theme's `global` and lighting, the character's description,
 //!    the standing pose, then the still's own sentences. No reference is
@@ -58,6 +63,28 @@ const STANDS: &str = "The whole figure from head to feet, standing upright and f
 
 /// The still's own sentences, sent last.
 const FIXED: &str = "One figure alone, whole inside the picture, with a clear margin of background on every side. The background is one flat, even {ground} with no floor, shadow, gradient, text or border.";
+
+/// The same for a theme whose stills are photographs (`picture =
+/// "photo"`): the first run for a photo-real animal showed the sprite
+/// sentences speak of arms and of a flat colour the model does not draw.
+const PHOTO_GLOBAL: &str = "A photograph of a real animal or figure in a studio: sharp focus, natural colours and texture.";
+
+const PHOTO_LIGHTING: &str = "Soft, even studio light from the front, the same in every picture and on every frame of a video. No light, reflection, tint, glow or rim of the {ground} background falls on the figure.";
+
+const PHOTO_STANDS: &str = "The whole figure from the top of its head to its feet inside the picture with a margin, standing upright and facing the camera, limbs relaxed at its sides.";
+
+const PHOTO_FIXED: &str = "One figure alone. It stands on a plain seamless studio backdrop of {ground}, lit evenly: the floor is the same colour as the wall, with no visible horizon line and no cast shadow.";
+
+/// gp's words for a theme's kind of picture: its `global` and lighting
+/// where the theme keeps none, the pose of a first still and the still's
+/// own sentences.
+fn sentences(picture: &str) -> [&'static str; 4] {
+    if picture == "photo" {
+        [PHOTO_GLOBAL, PHOTO_LIGHTING, PHOTO_STANDS, PHOTO_FIXED]
+    } else {
+        [GLOBAL, layers::LIGHTING, STANDS, FIXED]
+    }
+}
 
 /// How many pixels of a new theme's pictures a game pixel is, as `gp
 /// theme look new` has it.
@@ -109,9 +136,15 @@ pub struct NewArgs {
     /// for him.
     #[arg(long, value_name = "NAME")]
     pub ground: Option<String>,
-    /// The model (default gen4_image).
+    /// The model (default: the theme's `still_model`, else gen4_image).
+    /// Kept as the theme's for its first character.
     #[arg(long, value_parser = MODELS)]
     pub model: Option<String>,
+    /// The kind of picture the theme's stills are, for a theme with no
+    /// prompt layers yet: sprite (the default) or photo. It chooses gp's
+    /// fixed sentences and is kept in the theme's prompts/theme.toml.
+    #[arg(long, value_parser = layers::PICTURES)]
+    pub picture: Option<String>,
     /// The picture's width to height (default: the box's, as near as the
     /// model has).
     #[arg(long, value_name = "W:H")]
@@ -162,6 +195,12 @@ struct Send {
     ground: &'static str,
     layers: Vec<layers::LayerVersion>,
     own: Option<layers::PoseLayers>,
+    /// Where the model came from: `--model`, `the theme's`, `gp's
+    /// default` or `the kept recipe`.
+    model_from: &'static str,
+    /// The theme's kind of picture and its still model to keep, each when
+    /// it changes.
+    keep: (Option<String>, Option<String>),
 }
 
 /// All the command writes, found before anything is paid or written.
@@ -258,6 +297,8 @@ fn kept_recipe(run: &Path, cell: &str) -> Result<Send> {
         ground,
         layers: c.layers.clone(),
         own: c.own.clone(),
+        model_from: "the kept recipe",
+        keep: (None, None),
     })
 }
 
@@ -565,6 +606,7 @@ fn plan(a: &NewArgs, paths: &Paths) -> Result<Plan> {
             ("--model", a.model.is_some()),
             ("--ratio", a.ratio.is_some()),
             ("--global", a.global.is_some()),
+            ("--picture", a.picture.is_some()),
         ] {
             if on {
                 bail!(
@@ -585,6 +627,12 @@ fn plan(a: &NewArgs, paths: &Paths) -> Result<Plan> {
                 ""
             }
         ));
+    }
+    if let Some(p) = &send.keep.0 {
+        makes.push(format!("the theme's kind of picture, {p}"));
+    }
+    if let Some(m) = &send.keep.1 {
+        makes.push(format!("the theme's model for stills, {m}"));
     }
     Ok(Plan {
         game_dir,
@@ -621,6 +669,19 @@ fn words(
         .or_else(|| layers::read(&pose::source_run(src)))
         .unwrap_or_default();
     let mut l = had.clone();
+    // The kind of picture: the theme's, said only for a theme with no
+    // layers yet.
+    let new_theme = had.theme.global.trim().is_empty();
+    let picture = match &a.picture {
+        Some(p) if !new_theme && p != had.theme.picture() => bail!(
+            "the theme's stills are {} and its shared words are written for that: --picture is for a theme with no prompt layers yet. To change it, set `picture = \"{p}\"` in {} and its `global` and `lighting` words with it",
+            had.theme.picture(),
+            pose::source_run(src).join("prompts/theme.toml").display()
+        ),
+        Some(p) => p.clone(),
+        None => had.theme.picture().to_owned(),
+    };
+    let [global, lighting, stands, fixed] = sentences(&picture);
     let mut saves: Vec<Save> = Vec::new();
     let mut save = |l: &mut layers::Layers, key: String, text: &str, who| -> Result<()> {
         if layers::text_of(l, &key).is_some_and(|t| t.trim() == text.trim()) {
@@ -635,11 +696,11 @@ fn words(
         (Some(_), false) => bail!(
             "the theme keeps its shared words already (gp theme prompts show): --global is for a theme with none"
         ),
-        (_, true) => save(&mut l, "global".into(), GLOBAL, "gp")?,
+        (_, true) => save(&mut l, "global".into(), global, "gp")?,
         (None, false) => {}
     }
     if had.theme.lighting.trim().is_empty() {
-        save(&mut l, "lighting".into(), layers::LIGHTING, "gp")?;
+        save(&mut l, "lighting".into(), lighting, "gp")?;
     }
     let who = format!("character:{}", a.actor);
     match (&a.describe, had.characters.get(&a.actor)) {
@@ -674,7 +735,7 @@ fn words(
         );
     };
     let rgb = layers::ground_rgb(ground).unwrap_or_default();
-    let fixed = FIXED.replace(
+    let fixed = fixed.replace(
         layers::GROUND,
         &format!(
             "{} (#{:02X}{:02X}{:02X})",
@@ -684,14 +745,29 @@ fn words(
             rgb[2]
         ),
     );
-    let (composed, versions, own) = layers::compose_clip(&l, &a.actor, ground, STANDS, &fixed);
+    let (composed, versions, own) = layers::compose_clip(&l, &a.actor, ground, stands, &fixed);
     if let Some(p) = layers::ground_light_problem(&composed.text, ground) {
         bail!("{p}");
     }
     notes.push(format!(
         "the ground is checked against the picture once it is made: keep {ground} out of his colours, outline and shading"
     ));
-    let model = a.model.clone().unwrap_or_else(|| MODELS[0].to_owned());
+    let theirs = Some(had.theme.still_model.trim()).filter(|m| !m.is_empty());
+    let (model, model_from) = match (&a.model, theirs) {
+        (Some(m), _) => (m.clone(), "--model"),
+        (None, Some(m)) if MODELS.contains(&m) => (m.to_owned(), "the theme's"),
+        (None, Some(m)) => bail!(
+            "the theme's model for stills, {m}, is none gp sends a still to: one is {}",
+            MODELS.join(", ")
+        ),
+        (None, None) => (MODELS[0].to_owned(), "gp's default"),
+    };
+    // A first character's --model is the theme's from then on.
+    let keep_model = a
+        .model
+        .clone()
+        .filter(|_| theirs.is_none() && had.characters.is_empty());
+    let keep_picture = Some(picture).filter(|p| p != had.theme.picture());
     let ratio = ratio_of(&model, a.ratio.as_deref(), size)?;
     Ok((
         Send {
@@ -703,6 +779,8 @@ fn words(
             ground,
             layers: versions,
             own: Some(own),
+            model_from,
+            keep: (keep_picture, keep_model),
         },
         saves,
         kept.as_deref() != Some(ground),
@@ -858,6 +936,11 @@ fn write(a: &NewArgs, p: &Plan, shown: &Rgba) -> Result<Vec<PathBuf>> {
     if p.keep_ground {
         layers::set_ground(&p.run, &p.actor.name, p.send.ground).map_err(anyhow::Error::msg)?;
     }
+    let (picture, model) = &p.send.keep;
+    if picture.is_some() || model.is_some() {
+        layers::set_still(&p.run, picture.as_deref(), model.as_deref())
+            .map_err(anyhow::Error::msg)?;
+    }
     let dir = p.root.join("theme");
     if !dir.is_dir() {
         let name = crate::theme_look::fixed_theme_name(&a.theme);
@@ -930,6 +1013,13 @@ pub fn run(a: &NewArgs, paths: &Paths) -> Result<Outcome> {
     for n in &p.notes {
         let _ = writeln!(text, "  note: {n}");
     }
+    let _ = writeln!(text, "  model: {} ({})", s.model, s.model_from);
+    // What the owner said of the round this one answers, for whoever
+    // writes its words.
+    let back = crate::theme_verdicts::last_sent_back(&p.run, Some(&p.src), &p.cell);
+    if !back.is_empty() {
+        let _ = writeln!(text, "  last round was sent back for: {}", back.join("; "));
+    }
     let _ = writeln!(
         text,
         "  prompt ({} characters{}):\n    {}",
@@ -991,12 +1081,13 @@ pub fn run(a: &NewArgs, paths: &Paths) -> Result<Outcome> {
         "size": p.size, "at": p.at, "scale": p.scale, "file": p.file,
         "makes": p.makes, "notes": p.notes,
         "call": {
-            "model": s.model, "ratio": s.ratio, "quality": s.quality, "seed": s.seed,
+            "model": s.model, "model_from": s.model_from, "ratio": s.ratio, "quality": s.quality, "seed": s.seed,
             "ground": s.ground, "prompt": s.prompt, "layers": s.layers, "again": again,
             "credits": call.credits, "cost": dollars(call.credits),
         },
         "dollars": f64::from(call.credits) * rw::DOLLARS_PER_CREDIT,
         "problems": ran.problems,
+        "sent_back_for": back,
         "dry_run": a.dry_run,
     });
     let Some(pass) = &ran.pass else {

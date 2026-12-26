@@ -182,6 +182,26 @@ pub fn read_with_rejections(run: &Path, src: Option<&Path>) -> Vec<Verdict> {
     out
 }
 
+/// The owner's words on the newest round of a pose, where they sent it
+/// back, rejected it or took its approval off: each verdict's words, the
+/// oldest first. Empty when the newest round has none.
+pub fn last_sent_back(run: &Path, src: Option<&Path>, cell: &str) -> Vec<String> {
+    let Some(newest) = pose::candidates(run, cell)
+        .into_iter()
+        .filter(pose::Candidate::is_made)
+        .max_by_key(|c| c.round)
+    else {
+        return Vec::new();
+    };
+    read_with_rejections(run, src)
+        .iter()
+        .filter(|v| v.cell == cell && v.covers(&newest.sha256))
+        .filter(|v| matches!(v.kind, Kind::SentBack | Kind::Unapproved | Kind::Rejected))
+        .map(|v| v.words.trim().to_owned())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
 /// Adds a verdict at the end of the file, made when it is not there, and
 /// the same as the one verdict type (GitHub issue 209) in the theme's
 /// source, `THEME-src/verdicts.jsonl`, when the run has one on this

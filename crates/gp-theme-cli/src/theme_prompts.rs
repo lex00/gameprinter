@@ -326,6 +326,14 @@ fn show_layers(run: &Path) -> Result<Outcome> {
             l.theme.ground.trim()
         ));
     }
+    text.push_str(&format!(
+        "\nPICTURE the theme's stills are: {}\nMODEL a still made from words goes to: {}\n",
+        l.theme.picture(),
+        match l.theme.still_model.trim() {
+            "" => "gp's default (the theme keeps none)",
+            m => m,
+        }
+    ));
     if !l.theme.game_draws.is_empty() {
         text.push_str(&format!(
             "\nWHAT THE GAME DRAWS ITSELF (sent by a pose that names such a thing, in place of {}):\n  {}\n",

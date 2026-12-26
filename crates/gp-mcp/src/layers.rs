@@ -350,6 +350,30 @@ pub struct Theme {
     /// less of its pose travels) or `colours` (nothing: swatches alone).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub look_sheet_form: String,
+    /// The kind of picture the theme's stills are, one of [`PICTURES`]:
+    /// `sprite` (and what an empty value means) or `photo`. A character's
+    /// first still takes its fixed sentences by it (`gp theme actor new`;
+    /// GitHub issue 409).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub picture: String,
+    /// The image model a still made from words goes to when the call
+    /// names none. Empty for gp's default.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub still_model: String,
+}
+
+/// The kinds of picture a theme's stills are ([`Theme::picture`]), the
+/// default first.
+pub const PICTURES: [&str; 2] = ["sprite", "photo"];
+
+impl Theme {
+    /// The kind of picture its stills are: `sprite` where it says none.
+    pub fn picture(&self) -> &str {
+        match self.picture.trim() {
+            "" => PICTURES[0],
+            p => p,
+        }
+    }
 }
 
 /// `prompts/scenes/NAME.toml`: a scene's framing.
@@ -845,6 +869,27 @@ pub fn set_bank(run: &Path, character: &str, bank: u8) -> Result<(), String> {
         .get_mut(character)
         .ok_or_else(|| format!("the theme keeps no character {character}"))?;
     c.bank = Some(bank);
+    write(run, &l)
+}
+
+/// Keeps the theme's settings for a still made from words: the kind of
+/// picture ([`Theme::picture`]) and the image model
+/// ([`Theme::still_model`]), each where one is given. Like a ground they
+/// are no layer of a prompt and have no history.
+pub fn set_still(run: &Path, picture: Option<&str>, model: Option<&str>) -> Result<(), String> {
+    let mut l = read(run).ok_or("this theme has no prompt layers yet")?;
+    if let Some(p) = picture {
+        if !PICTURES.contains(&p) {
+            return Err(format!(
+                "{p} is no kind of picture: one is {}",
+                PICTURES.join(", ")
+            ));
+        }
+        p.clone_into(&mut l.theme.picture);
+    }
+    if let Some(m) = model {
+        m.clone_into(&mut l.theme.still_model);
+    }
     write(run, &l)
 }
 
