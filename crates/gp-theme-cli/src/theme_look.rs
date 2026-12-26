@@ -1537,13 +1537,13 @@ fn report_with(
                 );
                 continue;
             }
-            if !f.to_ascii_lowercase().ends_with(".png") {
+            if !gp_theme::pix::names_picture(&f.to_ascii_lowercase()) {
                 r.add(
                     Group::Files,
                     Level::Note,
                     Some(&folder.theme_rel(&f)),
                     None,
-                    "not a PNG: a browser loads it, but this check can't measure it. PNG is what the other themes use",
+                    "not a PNG or a WebP: a browser loads it, but this check can't measure it. PNG is what the other themes use",
                 );
                 continue;
             }

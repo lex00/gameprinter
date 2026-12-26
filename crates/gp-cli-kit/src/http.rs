@@ -57,6 +57,7 @@ fn content_type(path: &Path) -> &'static str {
         Some("json") => "application/json",
         Some("wasm") => "application/wasm",
         Some("png") => "image/png",
+        Some("webp") => "image/webp",
         Some("toml" | "txt") => "text/plain",
         _ => "application/octet-stream",
     }

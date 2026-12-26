@@ -936,6 +936,7 @@ pub(crate) fn file_in(
         let f = dir.join(file);
         let kind = match f.extension().and_then(|x| x.to_str()) {
             Some("png") => "image/png",
+            Some("webp") => "image/webp",
             Some("wav") => "audio/wav",
             _ => "text/plain; charset=utf-8",
         };
@@ -957,6 +958,7 @@ pub(crate) fn file_in(
         Some("json") => "application/json",
         Some("wasm") => "application/wasm",
         Some("png") => "image/png",
+        Some("webp") => "image/webp",
         _ => "text/plain; charset=utf-8",
     };
     match std::fs::read(&f) {

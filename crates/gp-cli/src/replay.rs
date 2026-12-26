@@ -221,7 +221,8 @@ fn left_out(
     } else {
         "games"
     };
-    let picture = |f: &String| f.contains("/themes/") && f.to_lowercase().ends_with(".png");
+    let picture =
+        |f: &String| f.contains("/themes/") && gp_theme::pix::names_picture(&f.to_lowercase());
     if repo == "games" && r["target"].is_null() && files.iter().any(picture) {
         return Some("its landing put a picture into a theme, judged by a look on its card".into());
     }

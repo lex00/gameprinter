@@ -63,8 +63,14 @@ impl Rgba {
         out
     }
 
-    /// Reads an 8-bit RGBA or RGB PNG.
+    /// Reads an 8-bit RGBA or RGB PNG. A theme may keep its pictures as
+    /// WebP ([`Rgba::webp`]), so bytes that begin as one are read as one:
+    /// every reader of a theme's picture reads either.
     pub fn from_png(bytes: &[u8]) -> Result<Self, String> {
+        Self::read(bytes)
+    }
+
+    fn png_only(bytes: &[u8]) -> Result<Self, String> {
         let dec = png::Decoder::new(std::io::Cursor::new(bytes));
         let mut r = dec.read_info().map_err(|e| e.to_string())?;
         let mut buf = vec![0; r.output_buffer_size().ok_or("PNG too large")?];
@@ -89,7 +95,89 @@ impl Rgba {
         })
     }
 
-    /// Reads a `.pix` or `.png` file by its extension.
+    /// Whether the bytes are a WebP file, by their first twelve.
+    pub fn is_webp(bytes: &[u8]) -> bool {
+        bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
+    }
+
+    /// Whether the bytes are a WebP file whose colour is lossy: one made
+    /// again from it would lose twice.
+    pub fn is_lossy(bytes: &[u8]) -> bool {
+        Self::is_webp(bytes)
+            && image_webp::WebPDecoder::new(std::io::Cursor::new(bytes))
+                .is_ok_and(|mut d| d.is_lossy())
+    }
+
+    /// Reads a still WebP, lossy or lossless, with or without alpha. The
+    /// decoder gives libwebp's own pixels (its fancy upsampling), which is
+    /// what a browser's gives: the two painters see one picture.
+    pub fn from_webp(bytes: &[u8]) -> Result<Self, String> {
+        let mut d =
+            image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+        if d.is_animated() {
+            return Err("a theme's WebP is one still picture".into());
+        }
+        let (width, height) = d.dimensions();
+        let mut buf = vec![0; d.output_buffer_size().ok_or("WebP too large")?];
+        d.read_image(&mut buf).map_err(|e| e.to_string())?;
+        let pixels = if d.has_alpha() {
+            buf.as_chunks::<4>().0.to_vec()
+        } else {
+            buf.as_chunks::<3>()
+                .0
+                .iter()
+                .map(|c| [c[0], c[1], c[2], 255])
+                .collect()
+        };
+        Ok(Self {
+            width,
+            height,
+            pixels,
+        })
+    }
+
+    /// Reads a theme's picture, a PNG or a WebP, by its first bytes.
+    pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        if Self::is_webp(bytes) {
+            Self::from_webp(bytes)
+        } else {
+            Self::png_only(bytes)
+        }
+    }
+
+    /// The picture as a lossy WebP at `quality` (0 to 100), its alpha kept
+    /// exactly. `cwebp` (libwebp's own encoder) makes it, so it must be
+    /// installed.
+    pub fn webp(&self, quality: u8) -> Result<Vec<u8>, String> {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("cwebp")
+            .args(["-quiet", "-q", &quality.min(100).to_string()])
+            .args(["-alpha_q", "100", "-o", "-", "--", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| {
+                format!("cwebp, which makes a WebP picture, could not be run ({e}): install libwebp's tools (brew install webp, apt install webp)")
+            })?;
+        let png = self.png();
+        let mut stdin = child.stdin.take().expect("piped");
+        let feed = std::thread::spawn(move || stdin.write_all(&png));
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        let fed = feed.join().map_err(|_| "cwebp's input stopped")?;
+        if !out.status.success() || !Self::is_webp(&out.stdout) {
+            return Err(format!(
+                "cwebp made no picture: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        fed.map_err(|e| e.to_string())?;
+        Ok(out.stdout)
+    }
+
+    /// Reads a `.pix` file by its extension, and any other as a PNG or a
+    /// WebP by its first bytes.
     pub fn load(path: &std::path::Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let r = if path.extension().is_some_and(|e| e == "pix") {
@@ -97,20 +185,29 @@ impl Rgba {
                 .map_err(|e| e.to_string())
                 .and_then(parse)
         } else {
-            Self::from_png(&bytes)
+            Self::read(&bytes)
         };
         r.map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// The width and height of a `.pix` or `.png` file that [`Rgba::load`]
-    /// would read, from a PNG's header alone: no pixel is decoded, so a
-    /// PNG whose header is good and whose data is not still has a size.
+    /// The width and height of a file that [`Rgba::load`] would read, from
+    /// a PNG's or a WebP's header alone: no pixel is decoded, so a PNG
+    /// whose header is good and whose data is not still has a size.
     pub fn size_of(path: &std::path::Path) -> Result<(u32, u32), String> {
+        use std::io::{Read as _, Seek as _};
         if path.extension().is_some_and(|e| e == "pix") {
             return Self::load(path).map(|i| (i.width, i.height));
         }
         let at = |e: String| format!("{}: {e}", path.display());
-        let file = std::fs::File::open(path).map_err(|e| at(e.to_string()))?;
+        let mut file = std::fs::File::open(path).map_err(|e| at(e.to_string()))?;
+        let mut head = [0; 12];
+        let n = file.read(&mut head).map_err(|e| at(e.to_string()))?;
+        file.rewind().map_err(|e| at(e.to_string()))?;
+        if Self::is_webp(&head[..n]) {
+            return image_webp::WebPDecoder::new(std::io::BufReader::new(file))
+                .map(|d| d.dimensions())
+                .map_err(|e| at(e.to_string()));
+        }
         let r = png::Decoder::new(std::io::BufReader::new(file))
             .read_info()
             .map_err(|e| at(e.to_string()))?;
@@ -123,6 +220,21 @@ impl Rgba {
         }
         let i = r.info();
         Ok((i.width, i.height))
+    }
+}
+
+/// Whether a file's name is a theme picture's that [`Rgba::load`] reads by
+/// its bytes: a `.png` or a `.webp`.
+pub fn names_picture(file: &str) -> bool {
+    file.ends_with(".png") || file.ends_with(".webp")
+}
+
+/// The media type of a theme picture's bytes, by their first ones.
+pub fn media_type(bytes: &[u8]) -> &'static str {
+    if Rgba::is_webp(bytes) {
+        "image/webp"
+    } else {
+        "image/png"
     }
 }
 

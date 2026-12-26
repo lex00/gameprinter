@@ -108,6 +108,7 @@ pub fn content_type(path: &Path) -> &'static str {
         Some("wasm") => "application/wasm",
         Some("json") => "application/json",
         Some("png") => "image/png",
+        Some("webp") => "image/webp",
         Some("css") => "text/css; charset=utf-8",
         Some("toml" | "txt") => "text/plain; charset=utf-8",
         Some("br") => "application/octet-stream",

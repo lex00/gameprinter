@@ -120,7 +120,7 @@ pub(super) fn checks(
                     Some(line),
                     format!("names {f}, which isn't a picture a browser loads. Save it as PNG"),
                 );
-            } else if f.to_ascii_lowercase().ends_with(".png")
+            } else if gp_theme::pix::names_picture(&f.to_ascii_lowercase())
                 && let Err(e) = Rgba::load(&p)
             {
                 r.add(

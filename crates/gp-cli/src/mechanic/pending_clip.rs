@@ -6,7 +6,7 @@
 //! | Route (`?look=THEME`) | What |
 //! |---|---|
 //! | `GET api/pending/clip/CELL/SHA` | The take: its `pictures`, each with its address and the game `frames` it is shown for; `clear`, whether they are the theme's own pictures with the ground cut; its `size` in game pixels; the `still` it started from; its `recipe` (what the candidate keeps of `move`, `style`, `rights`, `model`, `seconds`, `credits` and `dollars`); and its `videos` |
-//! | `GET api/pending/clip/CELL/SHA/K.png` | The K-th picture, from 0 |
+//! | `GET api/pending/clip/CELL/SHA/K.png` | The K-th picture, from 0: a PNG, or the theme's own WebP where it keeps its pictures so |
 //! | `GET api/pending/clip/CELL/SHA/video.mp4`, `driver.mp4` | The video the model returned and the driver it was sent, as the run keeps them: for looking, not what an approval approves |
 //!
 //! A candidate is the take as one animated picture on the key colour
@@ -28,7 +28,8 @@ use super::http::Response;
 /// The key colour a candidate's film is on (`gp theme pose clip`).
 const KEY: [u8; 3] = [255, 0, 255];
 
-/// A take: each picture as a PNG with the game frames it is shown for.
+/// A take: each picture as a PNG, or the theme's own WebP, with the game
+/// frames it is shown for.
 struct Take {
     pictures: Vec<(Vec<u8>, u64)>,
     clear: bool,
@@ -65,27 +66,51 @@ fn film(bytes: &[u8]) -> Option<Vec<(Rgba, u64)>> {
     Some(out)
 }
 
-/// Whether `img` over the key colour is the film's `frame`.
-fn is_frame(img: &Rgba, frame: &Rgba) -> bool {
-    (img.width, img.height) == (frame.width, frame.height)
-        && img.pixels.iter().zip(&frame.pixels).all(|(p, f)| {
-            let a = u32::from(p[3]);
-            (0..3).all(|k| {
-                (u32::from(p[k]) * a + u32::from(KEY[k]) * (255 - a)) / 255 == u32::from(f[k])
+/// How far a lossy picture (a theme's WebP) may be from the film's frame
+/// it was made from and still be it: the mean over its pixels, of 255.
+const LOSSY_MEAN: u64 = 6;
+
+/// Whether `img` over the key colour is the film's `frame`: to the pixel,
+/// or for a `lossy` picture near it on average.
+fn is_frame(img: &Rgba, frame: &Rgba, lossy: bool) -> bool {
+    if (img.width, img.height) != (frame.width, frame.height) {
+        return false;
+    }
+    let apart = |p: &[u8; 4], f: &[u8; 4]| {
+        let a = u32::from(p[3]);
+        (0..3)
+            .map(|k| {
+                ((u32::from(p[k]) * a + u32::from(KEY[k]) * (255 - a)) / 255)
+                    .abs_diff(u32::from(f[k]))
             })
-        })
+            .max()
+            .unwrap_or(0)
+    };
+    let mut each = img
+        .pixels
+        .iter()
+        .zip(&frame.pixels)
+        .map(|(p, f)| apart(p, f));
+    if lossy {
+        let sum: u64 = each.map(u64::from).sum();
+        sum <= LOSSY_MEAN * img.pixels.len() as u64
+    } else {
+        each.all(|d| d == 0)
+    }
 }
 
-/// The theme's pictures of the clip, `art/clips/CLIP/NN.png`, when they
-/// are the film's frames.
+/// The theme's pictures of the clip, `art/clips/CLIP/NN.png` or
+/// `NN.webp`, when they are the film's frames.
 fn own(theme: &Path, cell: &str, film: &[(Rgba, u64)]) -> Option<Vec<Vec<u8>>> {
     let name = cell.strip_prefix("clip-").filter(|n| super::name_ok(n))?;
     let dir = theme.join("art/clips").join(name);
     (1..=film.len())
         .zip(film)
         .map(|(k, (frame, _))| {
-            let bytes = std::fs::read(dir.join(format!("{k:02}.png"))).ok()?;
-            is_frame(&Rgba::from_png(&bytes).ok()?, frame).then_some(bytes)
+            let bytes = ["png", "webp"]
+                .iter()
+                .find_map(|e| std::fs::read(dir.join(format!("{k:02}.{e}"))).ok())?;
+            is_frame(&Rgba::read(&bytes).ok()?, frame, Rgba::is_lossy(&bytes)).then_some(bytes)
         })
         .collect()
 }
@@ -203,7 +228,7 @@ pub(super) fn route(run: &Path, theme: Option<&Path>, rest: &[&str], q: &str) ->
             .and_then(|k| k.parse::<usize>().ok())
             .and_then(|k| t.pictures.get(k))
         {
-            Some((png, _)) => Response::bytes("image/png", png.clone()),
+            Some((b, _)) => Response::bytes(gp_theme::pix::media_type(b), b.clone()),
             None => none(),
         },
     }

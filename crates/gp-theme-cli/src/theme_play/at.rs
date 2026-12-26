@@ -383,8 +383,8 @@ pub(crate) fn painted_copy(
     let mut sought = Vec::new();
     for (i, n) in names.iter().enumerate() {
         let file = look_file(&look, &l.files, n)?;
-        if !file.ends_with(".png") {
-            bail!("--find {n}: {file} isn't a PNG, the only pictures --find paints");
+        if !gp_theme::pix::names_picture(&file) {
+            bail!("--find {n}: {file} isn't a PNG or a WebP, the only pictures --find paints");
         }
         let at = into.join(&rel).join(&file);
         let mut img = Rgba::load(&at).map_err(|e| anyhow!("{}: {e}", at.display()))?;

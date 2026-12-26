@@ -1006,7 +1006,7 @@ impl<'a> Who<'a> {
 fn files_of(l: &str) -> impl Iterator<Item = &str> {
     l.split_whitespace()
         .map(|x| x.split_once('=').map_or(x, |(_, v)| v))
-        .filter(|x| x.ends_with(".png"))
+        .filter(|x| gp_theme::pix::names_picture(x))
 }
 
 /// The owner of each rule line of art.txt (None for a note), and the name

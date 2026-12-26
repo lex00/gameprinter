@@ -938,6 +938,7 @@ fn file(ctx: &Ctx, _req: &Request, params: &Params) -> Result<Response, Fail> {
     };
     let kind = match Path::new(f).extension().and_then(|x| x.to_str()) {
         Some("png") => "image/png",
+        Some("webp") => "image/webp",
         Some("html") => "text/html; charset=utf-8",
         Some("js") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
@@ -983,6 +984,7 @@ fn shared(ctx: &Ctx, _req: &Request, params: &Params) -> Result<Response, Fail> 
     };
     let kind = match Path::new(f).extension().and_then(|x| x.to_str()) {
         Some("png") => "image/png",
+        Some("webp") => "image/webp",
         Some("html") => "text/html; charset=utf-8",
         Some("js") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",

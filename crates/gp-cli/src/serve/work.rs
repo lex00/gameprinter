@@ -1329,6 +1329,7 @@ fn preview(ctx: &Ctx, _req: &Request, params: &Params) -> Result<Response, Fail>
         Some("json") => "application/json",
         Some("wasm") => "application/wasm",
         Some("png") => "image/png",
+        Some("webp") => "image/webp",
         _ => "application/octet-stream",
     };
     match fs::read(&file) {

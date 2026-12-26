@@ -550,7 +550,7 @@ impl Room {
             let Some(w) = rule_words(l) else { continue };
             for x in w {
                 let file = x.split_once('=').map_or(x, |(_, v)| v);
-                if file.ends_with(".png") && seen.insert(file.to_owned()) {
+                if gp_theme::pix::names_picture(file) && seen.insert(file.to_owned()) {
                     out.push(file.to_owned());
                 }
             }
