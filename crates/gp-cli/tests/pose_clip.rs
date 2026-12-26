@@ -716,45 +716,37 @@ fn service(video: Vec<u8>) -> (String, Asked) {
     (api, asked)
 }
 
-/// A clip a move drives (docs/moves.md, "Driving a clip"): the dry run,
-/// the call as the service gets it, the video it gives back cut at the
-/// still's size, a backdrop of words kept whole, and the recipe sent
-/// again on another model, or refused once the move has changed.
-#[test]
-fn a_move_drives_a_clip_and_its_recipe_is_kept() {
-    if Command::new("ffmpeg").arg("-version").output().is_err() {
-        eprintln!("no ffmpeg here: a move is not tried");
-        return;
-    }
-    let m = made();
-    let ffmpeg = |args: &[&str], to: &Path| {
-        let o = Command::new("ffmpeg")
-            .args(["-v", "error", "-y"])
-            .args(args)
-            .arg(to)
-            .output()
-            .unwrap();
-        assert!(o.status.success(), "{}", said(&o));
-    };
-    // Two moves: four seconds of a test card with its sound, and two.
-    for (name, seconds) in [("sway", "4"), ("short", "2")] {
-        let file = m.d.path().join(format!("{name}.mp4"));
-        let card = format!("testsrc=duration={seconds}:size=320x240:rate=60");
-        let tone = format!("sine=duration={seconds}");
-        ffmpeg(
-            &[
-                "-f", "lavfi", "-i", &card, "-f", "lavfi", "-i", &tone, "-pix_fmt", "yuv420p",
-            ],
-            &file,
-        );
-        let o = gp(
-            &m.home,
-            &["move", "add", file.to_str().unwrap(), "--name", name],
-        );
-        assert!(o.status.success(), "{}", said(&o));
-    }
-    // What the service gives back: a tall figure on flat magenta that
-    // leans, 720 by 1280.
+fn ffmpeg(args: &[&str], to: &Path) {
+    let o = Command::new("ffmpeg")
+        .args(["-v", "error", "-y"])
+        .args(args)
+        .arg(to)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", said(&o));
+}
+
+/// A move of the home's library: `seconds` of a test card with its sound.
+fn add_move(m: &Made, name: &str, seconds: &str) {
+    let file = m.d.path().join(format!("{name}.mp4"));
+    let card = format!("testsrc=duration={seconds}:size=320x240:rate=60");
+    let tone = format!("sine=duration={seconds}");
+    ffmpeg(
+        &[
+            "-f", "lavfi", "-i", &card, "-f", "lavfi", "-i", &tone, "-pix_fmt", "yuv420p",
+        ],
+        &file,
+    );
+    let o = gp(
+        &m.home,
+        &["move", "add", file.to_str().unwrap(), "--name", name],
+    );
+    assert!(o.status.success(), "{}", said(&o));
+}
+
+/// What the service gives back: a tall figure on flat magenta that leans,
+/// 720 by 1280.
+fn given_back(m: &Made) -> Vec<u8> {
     let back = m.d.path().join("back");
     std::fs::create_dir_all(&back).unwrap();
     for k in 0..6u32 {
@@ -775,7 +767,24 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
         ],
         &video,
     );
-    let (api, asked) = service(std::fs::read(&video).unwrap());
+    std::fs::read(&video).unwrap()
+}
+
+/// A clip a move drives (docs/moves.md, "Driving a clip"): the dry run,
+/// the call as the service gets it, the video it gives back cut at the
+/// still's size, a backdrop of words kept whole, and the recipe sent
+/// again on another model, or refused once the move has changed.
+#[test]
+fn a_move_drives_a_clip_and_its_recipe_is_kept() {
+    if Command::new("ffmpeg").arg("-version").output().is_err() {
+        eprintln!("no ffmpeg here: a move is not tried");
+        return;
+    }
+    let m = made();
+    // Two moves: four seconds and two.
+    add_move(&m, "sway", "4");
+    add_move(&m, "short", "2");
+    let (api, asked) = service(given_back(&m));
 
     // A move under three seconds drives nothing.
     let o = m.clip(&["--pose", "wave", "--move", "short", "--dry-run"]);
@@ -933,4 +942,106 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
         "{}",
         said(&o)
     );
+}
+
+/// A character's set of moves (docs/moves.md, "A character's set"): its
+/// clips as made, missing and stale with what the rest costs, the dry
+/// run's total the clips' own dry runs summed, and the missing made on
+/// one yes while the made one is left.
+#[test]
+fn a_set_of_moves_says_what_is_made_and_makes_the_rest() {
+    if Command::new("ffmpeg").arg("-version").output().is_err() {
+        eprintln!("no ffmpeg here: a set of moves is not tried");
+        return;
+    }
+    let m = made();
+    add_move(&m, "sway", "4");
+    add_move(&m, "bob", "3");
+    let (api, asked) = service(given_back(&m));
+    let posts = || {
+        let all = asked.lock().unwrap();
+        all.iter().filter(|a| a.0.starts_with("POST")).count()
+    };
+    let set = |verb: &str, more: &[&str]| {
+        let mut args = vec!["--json", "theme", "actor", "moves", verb, "cheer", "blobs"];
+        args.extend(["--actor", "hero", "--games", m.games.to_str().unwrap()]);
+        args.extend(more);
+        gp(&m.home, &args)
+    };
+    for (clip, by, pose) in [
+        ("hero-wave", "sway", "wave"),
+        ("hero-step", "bob", "step"),
+        ("hero-cheer", "sway", "cheer"),
+    ] {
+        let v = json(&set("add", &[clip, "--move", by, "--pose", pose]));
+        assert_eq!(v["rights"], "unknown");
+    }
+    // A move the library has not got is not put in.
+    let o = set("add", &["hero-bow", "--move", "bow", "--pose", "stand"]);
+    assert!(!o.status.success(), "{}", said(&o));
+    // Two are made on the final model; then one's move changes. A clip
+    // of his own video is no clip of the set.
+    let two = ["--only", "hero-wave,hero-step", "--final", "--api", &api];
+    let v = json(&set("make", &[&two[..], &["--yes"]].concat()));
+    assert_eq!(
+        (v["made"].as_array().unwrap().len(), posts()),
+        (2, 2),
+        "{v}"
+    );
+    let source = m.home.join("moves/bob/source.mp4");
+    let mut bytes = std::fs::read(&source).unwrap();
+    bytes.push(0);
+    std::fs::write(&source, bytes).unwrap();
+    let frames = m.frames.to_str().unwrap();
+    json(&m.clip(&["--pose", "stand", "--frames-dir", frames, "--count", "3"]));
+
+    let v = json(&set("status", &[]));
+    let states: Vec<(&str, &str)> = v["clips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["clip"].as_str().unwrap(), c["state"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("hero-wave", "made"),
+            ("hero-step", "stale"),
+            ("hero-cheer", "missing")
+        ]
+    );
+    assert_eq!(v["clips"][0]["model"], "kling_4");
+    assert_eq!(v["not_in_set"], serde_json::json!(["hero-stand"]));
+    assert!(v["notice"].as_str().unwrap().starts_with("3 of 3"), "{v}");
+    // The costs are the clips' own dry runs'.
+    let own = |pose: &str, by: &str| {
+        let dry = ["--move", by, "--model", "kling_4_flash", "--dry-run"];
+        json(&m.clip(&[&["--pose", pose][..], &dry[..]].concat()))["call"]["credits"]
+            .as_u64()
+            .unwrap()
+    };
+    let sum = own("step", "bob") + own("cheer", "sway");
+    assert_eq!(v["drafts_credits"], sum);
+    let dry = json(&set("make", &["--dry-run", "--api", &api]));
+    assert_eq!((&dry["credits"], posts()), (&sum.into(), 2), "{dry}");
+    // The check's line, which is no problem of the theme's.
+    let g = m.games.to_str().unwrap();
+    let o = gp(
+        &m.home,
+        &["theme", "actor", "check", "cheer", "blobs", "--games", g],
+    );
+    assert!(
+        o.status.success() && said(&o).contains("hero: 1 of 3 made, 1 stale"),
+        "{}",
+        said(&o)
+    );
+    // One yes makes the two and leaves the made one.
+    let v = json(&set("make", &["--yes", "--api", &api]));
+    assert_eq!(
+        (&v["made"], posts()),
+        (&serde_json::json!(["hero-step", "hero-cheer"]), 4),
+        "{v}"
+    );
+    let v = json(&set("status", &[]));
+    assert_eq!(v["clips"][2]["state"], "draft", "{v}");
 }

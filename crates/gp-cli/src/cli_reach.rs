@@ -489,6 +489,23 @@ pub(crate) const REACH: &[Reach] = &[
     ),
     r("theme actor new", Mcp, "crates/gp-mcp/src/picture_tools.rs"),
     r("theme actor check", Doc, "docs/formats/actor.md"),
+    r(
+        "theme actor moves status",
+        Mcp,
+        "crates/gp-mcp/src/orient.rs",
+    ),
+    r("theme actor moves add", Mcp, "crates/gp-mcp/src/orient.rs"),
+    r("theme actor moves drop", Mcp, "crates/gp-mcp/src/orient.rs"),
+    r(
+        "theme actor moves defaults",
+        Mcp,
+        "crates/gp-mcp/src/orient.rs",
+    ),
+    r(
+        "theme actor moves make",
+        Mcp,
+        "crates/gp-mcp/src/picture_tools.rs",
+    ),
     r("theme actor skin", Doc, "docs/formats/actor.md"),
     r("theme build", Gp, "crates/gp-theme-cli/src/theme_actor.rs"),
     r("theme data", Gp, "crates/gp-theme-cli/src/theme_data.rs"),

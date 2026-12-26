@@ -53,6 +53,7 @@ use crate::theme_generate::{Entry, Ledger, Person, dollars};
 use crate::theme_runway::{self as rw, Client, VideoCall};
 
 mod driven;
+pub(crate) mod set;
 use driven::Driven;
 
 /// How long a clip that stays on its last picture shows it: ten minutes.
@@ -262,25 +263,30 @@ fn sha_of(bytes: &[u8]) -> String {
     gp_theme::format::sha256_hex(bytes)
 }
 
-fn plan(a: &ClipArgs, paths: &Paths) -> Result<Plan> {
-    let games = gp_cli_kit::games::games_of(a.games.as_deref(), &a.game).ok_or_else(|| {
+/// The game's folder and the theme's, of a games checkout or a copy.
+fn folders(game: &str, theme: &str, games: Option<&Path>) -> Result<(PathBuf, Folders)> {
+    let games = gp_cli_kit::games::games_of(games, game).ok_or_else(|| {
         anyhow!(
             "no games checkout found: give it with --games ({})",
-            gp_cli_kit::games::games_looked(a.games.as_deref())
+            gp_cli_kit::games::games_looked(games)
         )
     })?;
-    let game_dir = games.join(&a.game);
-    let dir = game_dir.join("themes").join(&a.theme).join("theme");
+    let game_dir = games.join(game);
+    let dir = game_dir.join("themes").join(theme).join("theme");
     if !dir.is_dir() {
         bail!("{} is not there", dir.display());
     }
     let f = theme_build::folders_of(&dir).ok_or_else(|| {
         anyhow!(
-            "{} has no source folder {}-src beside it, where its actors are",
-            dir.display(),
-            a.theme
+            "{} has no source folder {theme}-src beside it, where its actors are",
+            dir.display()
         )
     })?;
+    Ok((game_dir, f))
+}
+
+fn plan(a: &ClipArgs, paths: &Paths) -> Result<Plan> {
+    let (game_dir, f) = folders(&a.game, &a.theme, a.games.as_deref())?;
     let loaded = theme_build::load(&f.src)?;
     let (raws, _) = actor::read_all(&f.src);
     let raw = raws

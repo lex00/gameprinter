@@ -27,6 +27,8 @@ pub(crate) struct Driver {
     pub size: [u32; 2],
     fps: f64,
     rights: Rights,
+    /// Its style, as the library sorts by it; empty when none is said.
+    pub style: String,
 }
 
 /// A driver made ready: its file, its length and its size.
@@ -50,6 +52,7 @@ pub(crate) fn find(paths: &Paths, name: &str) -> Result<Driver> {
         size: [m.measures.width, m.measures.height],
         fps: m.measures.fps,
         rights: m.rights,
+        style: m.style,
     })
 }
 
@@ -70,9 +73,19 @@ impl Driver {
         Ok(asked.unwrap_or(whole.min(most)))
     }
 
+    /// Who may use it, in the library's word.
+    pub fn rights(&self) -> &'static str {
+        self.rights.word()
+    }
+
+    /// Whether a released game's clip may be driven by it.
+    pub fn released(&self) -> bool {
+        matches!(self.rights, Rights::Mine | Rights::Licensed)
+    }
+
     /// The notice of a move that is not the person's to release with.
     pub fn trial(&self) -> Option<String> {
-        (!matches!(self.rights, Rights::Mine | Rights::Licensed)).then(|| {
+        (!self.released()).then(|| {
             format!(
                 "this move's rights are {}: a clip driven by it is for trials",
                 self.rights.word()

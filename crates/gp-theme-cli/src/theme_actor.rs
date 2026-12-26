@@ -18,6 +18,8 @@
 //!   on its record. Without `--write` it lists them.
 //! - `new GAME THEME --actor NAME --describe WORDS`: a new character
 //!   started from words (crate::theme_actor_new).
+//! - `moves status|add|drop|defaults|make GAME THEME --actor NAME`: a
+//!   character's set of moves (crate::theme_pose_clip::set).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -72,6 +74,13 @@ pub enum ActorCmd {
     /// Example: gp theme actor new mygame paper --actor fox --describe
     /// "He is a small red fox in a blue coat." --dry-run
     New(Box<crate::theme_actor_new::NewArgs>),
+    /// A character's set of moves: the clips he has, each driven by a
+    /// move of the library (gp move), said once in
+    /// THEME-src/moves/ACTOR.toml and made from there.
+    Moves {
+        #[command(subcommand)]
+        cmd: crate::theme_pose_clip::set::SetCmd,
+    },
 }
 
 #[derive(Args)]
@@ -296,6 +305,7 @@ pub(crate) fn import(src: &Path, art: &str) -> Result<Vec<Actor>> {
 pub fn run(cmd: &ActorCmd, paths: &gp_evidence::Paths) -> Result<Outcome> {
     match cmd {
         ActorCmd::New(a) => crate::theme_actor_new::run(a, paths),
+        ActorCmd::Moves { cmd } => crate::theme_pose_clip::set::run(cmd, paths),
         ActorCmd::Import(w) => {
             let p = places(w)?;
             let art = fs::read_to_string(&p.art)
@@ -404,8 +414,21 @@ pub fn run(cmd: &ActorCmd, paths: &gp_evidence::Paths) -> Result<Outcome> {
                     let _ = write!(text, "\n  {}", g["said"].as_str().unwrap_or_default());
                 }
             }
+            // Each character's set of moves: how much of it is made.
+            let moves = crate::theme_pose_clip::set::summaries(
+                paths,
+                &w.game,
+                &w.theme,
+                w.games.as_deref(),
+            );
+            if !moves.is_empty() {
+                text.push_str("\nmoves, by each character's set:");
+                for m in &moves {
+                    let _ = write!(text, "\n  {}", m["said"].as_str().unwrap_or_default());
+                }
+            }
             Ok(Outcome {
-                json: json!({"actors": actors.len(), "problems": problems, "grounds": grounds}),
+                json: json!({"actors": actors.len(), "problems": problems, "grounds": grounds, "moves": moves}),
                 text,
                 exit: u8::from(!problems.is_empty()),
             })

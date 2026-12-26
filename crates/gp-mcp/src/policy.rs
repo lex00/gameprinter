@@ -508,6 +508,16 @@ pub const TABLE: &[Row] = &[
     // paid path, key and ledger: the rule theme element generate has.
     // --dry-run prints what it would write, the prompt and the credits.
     r("theme actor new", J, Rule::Ask(Ask::Spend, DRY_RUN)),
+    // A character's set of moves (GitHub issue 379): status reads the
+    // set, the theme and the library and prints each clip's state and
+    // cost; add, drop and defaults write THEME-src/moves/ACTOR.toml; make
+    // is one paid video-to-video call a missing or stale clip, asked
+    // once for the lot, and --dry-run prints each call and the total.
+    r("theme actor moves add", J, Write),
+    r("theme actor moves defaults", J, Write),
+    r("theme actor moves drop", J, Write),
+    r("theme actor moves make", J, Rule::Ask(Ask::Spend, DRY_RUN)),
+    r("theme actor moves status", J, Read),
     // Writes the theme's art.txt and look.txt from its records only with
     // --write (and the records with --take --write); else says what
     // would change.
@@ -1131,6 +1141,8 @@ pub const LONG: &[(&str, u64)] = &[
     ("agent score", 1800),
     // An image service's video, waited for up to 20 minutes, then cut.
     ("theme pose clip", 1800),
+    // A clip's call for each missing clip of a set, one after another.
+    ("theme actor moves make", 3600),
     // The model's stages, clip by clip against the original.
     ("model refine", 1800),
     ("model static", 1800),

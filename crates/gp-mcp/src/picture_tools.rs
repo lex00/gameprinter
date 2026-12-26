@@ -8,7 +8,7 @@
 //! | `picture_show` (`pose_show`) | One picture's record with the three pictures the pose workspace's stage draws: the original, the picked candidate, and the picked candidate as drawn at the game's size |
 //! | `candidate_show` | One candidate's line with its picture, its raw output when gp snapped it (issue 181), and the picture's original and outline |
 //! | `actor_sheet` | `gp theme pose sheet` as a picture: originals over candidates for an actor or named poses |
-//! | `actor_make` | `gp theme pose make`, a paid call: a dry run unless `dry_run` is false, and then it asks the person first (policy `Ask::Spend`). With `clip`, `gp theme pose clip`; with `new`, `gp theme actor new` |
+//! | `actor_make` | `gp theme pose make`, a paid call: a dry run unless `dry_run` is false, and then it asks the person first (policy `Ask::Spend`). With `clip`, `gp theme pose clip`; with `new`, `gp theme actor new`; with `moves`, `gp theme actor moves make` |
 //! | `picture_edit` | `gp theme pose edit`, one region of a picture, a paid call the same way, with the region tinted on the picture |
 //! | `candidate_propose` | The agent's proposed candidate, for the person's review: Approve, Request changes (with a note) or Reject |
 //! | `candidate_review` | The person's answer to a review, entered through the verdict path (`gp theme pending say`, `RUN/verdicts.jsonl`); a reject as a refuse verdict alone (`gp theme verdict give`, `THEME-src/verdicts.jsonl`) |
@@ -468,6 +468,11 @@ pub struct MakeArgs {
     /// sprite (gp theme actor new). It needs `actor`.
     #[serde(default)]
     pub new: Option<NewSpec>,
+    /// In place of spec: make the missing and stale clips of the actor's
+    /// set of moves, each one paid call, after one yes to the lot (gp
+    /// theme actor moves make). It needs `actor`.
+    #[serde(default)]
+    pub moves: Option<MovesSpec>,
     /// What the character is, features and colours, in a sentence.
     #[serde(default)]
     pub describe: Option<String>,
@@ -646,6 +651,42 @@ pub struct NewSpec {
     pub scale: Option<u32>,
 }
 
+/// `actor_make`'s `moves`: `gp theme actor moves make`'s flags. `{}`
+/// makes a draft of each missing or stale clip of the set.
+#[derive(Debug, Default, Deserialize, serde::Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MovesSpec {
+    /// Only these clips of the set, by name with commas between.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<String>,
+    /// Make each on its final model, and each draft final (default: a
+    /// draft of each, on the set's draft model).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub r#final: bool,
+    /// Stop before a call would take the run past this many credits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<u32>,
+}
+
+/// The command `actor_make` runs for a character's set of moves.
+pub fn moves_command(a: &MakeArgs, s: &MovesSpec) -> Result<RunArgs, String> {
+    let Some(actor) = &a.actor else {
+        return Err("a set of moves is an actor's: say `actor`".to_owned());
+    };
+    let Value::Object(mut m) = serde_json::to_value(s).map_err(|e| e.to_string())? else {
+        return Err("moves is an object".to_owned());
+    };
+    set(&mut m, "game", a.game.clone());
+    set(&mut m, "theme", a.theme.clone());
+    set(&mut m, "actor", actor.clone());
+    set(&mut m, if a.dry_run { "dry-run" } else { "yes" }, true);
+    Ok(RunArgs {
+        confirmed_by_person: a.confirmed_by_person,
+        ask_id: a.ask_id.clone(),
+        ..run_args("theme actor moves make", m)
+    })
+}
+
 /// The command `actor_make` runs for a new character. `redo` with no
 /// `describe` sends the pose's kept recipe again.
 pub fn new_command(a: &MakeArgs, n: &NewSpec) -> Result<RunArgs, String> {
@@ -737,13 +778,17 @@ pub fn make_command(a: &MakeArgs, spec_file: &Path) -> RunArgs {
 
 /// `actor_make`: the spec kept as a file named by its words (so the same
 /// call asks the same question), then `gp theme pose make` through gp_run.
-/// With `clip`, `gp theme pose clip`; with `new`, `gp theme actor new`.
+/// With `clip`, `gp theme pose clip`; with `new`, `gp theme actor new`;
+/// with `moves`, `gp theme actor moves make`.
 pub fn make(config: &Config, a: MakeArgs) -> Result<Reply, String> {
     if let Some(c) = &a.clip {
         return crate::run::run(config, clip_command(&a, c)?);
     }
     if let Some(n) = &a.new {
         return crate::run::run(config, new_command(&a, n)?);
+    }
+    if let Some(s) = &a.moves {
+        return crate::run::run(config, moves_command(&a, s)?);
     }
     if !a.spec.is_object() {
         return Err("spec is an object of cells: {\"Y01\": {\"pose\": \"...\"}}".to_owned());
@@ -1443,6 +1488,17 @@ mod tests {
                 "describe": "He is a fox.", "look-features": "a red scarf", "dry-run": true})
         );
         assert_eq!(new(false).args["yes"], true);
+        // And a character's set of moves (GitHub issue 379).
+        let a: MakeArgs = serde_json::from_value(json!({"game": "agame", "theme": "alook",
+            "actor": "fox", "moves": {"only": "fox-wave", "final": true}}))
+        .unwrap();
+        let c = moves_command(&a, a.moves.as_ref().unwrap()).unwrap();
+        assert_eq!(c.command, "theme actor moves make");
+        assert_eq!(
+            Value::Object(c.args),
+            json!({"game": "agame", "theme": "alook", "actor": "fox", "only": "fox-wave",
+                "final": true, "dry-run": true})
+        );
         let c = clip(false, json!({"move": "sway", "move_crop": "1,2,3,4"}));
         assert_eq!(
             (&c.args["yes"], &c.args["move-crop"]),
