@@ -1,0 +1,85 @@
+# Moves
+
+A move is a video of a performer, a dancer or anyone else, kept to drive a character later through a motion-transfer model (GitHub issue 379). `gp move` keeps the library: it adds a video, measures it, takes a reviewer's answers, and ranks the moves by how well each would drive a character. The call that drives a character from a move is not built yet. A clip's recipe has a place for the move that drove it ([theme-kit.md](theme-kit.md#a-poses-clip-from-a-video)).
+
+## The library
+
+The library is `$GP_HOME/moves/`, one folder a move:
+
+| File | What |
+|---|---|
+| `source.EXT` | The video as it came |
+| `move.toml` | The record (`gp-move 1`) |
+| `info.json` | yt-dlp's info, for a move fetched from a link |
+| `sheet.png` | The contact sheet, once drawn |
+
+Nothing of the library goes in a repo. `--library DIR` names another folder, and one inside a git work tree is refused. So is a sheet written into one.
+
+## The commands
+
+```sh
+gp move add clip.mp4 --name spin --style footwork --rights mine
+gp move add LINK --name spin-2 --style footwork --dry-run
+gp move set spin --people 1 --whole-body yes --face yes
+gp move sheet spin
+gp move list --rights mine,licensed --style footwork
+gp move show spin
+gp move trim spin --best 6 --as spin-best
+gp move measure spin
+gp move drop spin-2 --yes
+```
+
+| Command | What it does |
+|---|---|
+| `gp move add LINK_OR_FILE --name NAME` | Adds a move and measures it. A file is copied in. A link (http or https) is fetched with `yt-dlp`, one video at a time: a playlist, a channel or a search is refused. The record takes the poster, the day it was posted, the platform and the title from yt-dlp's info. `--style`, `--dance`, `--kind original` or `remake`, `--rights`, `--note` and `--tag` say what it is. `--dry-run` prints what would be fetched and written and does neither |
+| `gp move measure NAME` | Measures it again and writes the record |
+| `gp move set NAME` | Sets what a reviewer sees: `--people N`, `--whole-body yes` or `no`, `--face yes` or `no`. It takes `--style`, `--dance`, `--kind`, `--rights`, `--note` and `--tag` too |
+| `gp move sheet NAME` | Draws 16 frames, evenly spaced, each with its time, as `sheet.png` in the move's folder (`--out FILE` for another place) |
+| `gp move list` | One line a move, the best driver first, with why it loses points. `--rights`, `--style` and `--tag` keep only some |
+| `gp move show NAME` | The whole record |
+| `gp move trim NAME --from S --to S --as NEW` | Cuts the span out as a new move, encoded again with its sound. The new move keeps which move and span it came from, takes the parent's link, poster, style, dance, kind, rights and tags, and is measured afresh. `--best SECONDS` picks the span of that length with no cut, the steadiest camera and the sharpest frames, and says which it chose |
+| `gp move drop NAME` | Lists the move's files. With `--yes` it removes the folder |
+
+`--json` gives each command's answer as JSON. A link needs `yt-dlp` and every command but `set`, `list`, `show` and `drop` needs `ffmpeg` and `ffprobe`.
+
+The style is the kind of dance, a genre, and the library is sorted by it. The dance is the one named dance, when it has a name.
+
+## The measures
+
+gp measures a move with ffprobe, ffmpeg and arithmetic on the frames. No detector is used. The frames are read grey, 320 pixels on the long side, at most 15 a second. A change is in grey levels, 0 to 255, between one measured frame and the next.
+
+| Measure | What it is | What it means |
+|---|---|---|
+| `seconds`, `width`, `height`, `fps`, `audio` | From ffprobe | A driver is 3 to 30 seconds long |
+| `cuts` | The times where the whole frame changes by 30 or more and by 3 times the usual change | A cut breaks the motion. A driver has none |
+| `camera.border` | The usual change of the frame's outer tenth, cuts left out | Under 2 the camera is `steady`. Over it the camera moves, or the ground does |
+| `blur.median` | The median frame's sharpness: the variance of its Laplacian | Under 40 the video is soft |
+| `blur.soft_share` | The share of frames under half the median | Over a quarter, many frames are blurred, mostly by fast motion |
+| `motion` | The change of the frame's middle half: its mean, its most and when, and the mean of each half second | The fast passages are where it is high |
+| `beats` | From the sound: when a sound starts (`onsets`), beats a minute (`tempo`) and the beats' times | An estimate. The tempo is the one from 50 to 200 that the loudness most repeats at, those near 120 preferred, so it may be half or double the real one |
+
+A reviewer sets what gp can't measure: `people`, `whole_body` and `face_visible`. The sheet shows them at a glance.
+
+## The score
+
+`gp move list` gives each move a score. It starts at 70.
+
+| What | Points |
+|---|---|
+| Each cut, three at most | 15 off |
+| A moving camera | 20 off |
+| Soft | 10 off |
+| Over a quarter of the frames blurred | 10 off |
+| Under 3 seconds | 20 off |
+| Over 30 seconds | 10 off |
+| One person | 10 on. Any other count, 30 off |
+| The whole body | 10 on. Cut off, 30 off |
+| The face shows | 10 on. Hidden, 10 off |
+
+A reviewer's field not yet set shows as `?` and neither adds nor takes points.
+
+## Rights
+
+Each move says who may use it: `mine`, `licensed`, `asked` or `unknown`. A new move is `unknown`.
+
+A move marked `unknown` or `asked` is for trials only. A released game's clips are driven only from moves marked `mine` or `licensed`. gp does not check this yet: the field is there for the rule, and `gp move list --rights mine,licensed` lists the moves a release may use.

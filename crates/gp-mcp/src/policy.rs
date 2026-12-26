@@ -277,6 +277,7 @@ pub const READS_WITH: &[(&str, &[&str])] = &[
     ("loop set-aside", DRY_RUN),
     ("mechanic triage", DRY_RUN),
     ("model fmt", &["check"]),
+    ("move add", DRY_RUN),
     // gp progress SUBJECT (a game, or GAME/THEME for a theme's ladder)
     // takes none of the command's writing flags: clap refuses it with
     // --measure, --write-ignore and --propose-mapping.
@@ -326,6 +327,8 @@ pub const WRITES_WITH: &[(&str, &[&str])] = &[
     ("theme picture nudge", &["write"]),
     ("theme picture snap", &["write"]),
     ("theme picture upload", &["write"]),
+    // Without --yes it lists the move's files and removes nothing.
+    ("move drop", &["yes"]),
     // Without --write it names the copies that disagree and writes nothing.
     ("package check-sources", &["write"]),
 ];
@@ -984,6 +987,18 @@ pub const TABLE: &[Row] = &[
         D,
         Rule::Refuse("it runs any program it is given. Run the gp command itself with gp_run."),
     ),
+    // The moves library is in the home, outside any repo. A link is
+    // fetched with yt-dlp: a download is a write, as roms fetch is, and
+    // --dry-run fetches nothing (READS_WITH). drop removes a folder of
+    // the home only with --yes (WRITES_WITH).
+    r("move add", J, Write),
+    r("move drop", J, Write),
+    r("move list", J, Read),
+    r("move measure", J, Write),
+    r("move set", J, Write),
+    r("move sheet", J, Write),
+    r("move show", J, Read),
+    r("move trim", J, Write),
     r("movie diagnose", J, Read),
     r("movie hashes", D, Read),
     r("movie import", J, Write),

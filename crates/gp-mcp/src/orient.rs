@@ -97,6 +97,22 @@ pub const JOBS: &[Job] = &[
         read: "docs/originals.md#its-pictures",
     },
     Job {
+        name: "Moves",
+        says: "videos of a performer that later drive a character, kept in the home with their measures and who may use each",
+        tools: &[],
+        commands: &[
+            "move add",
+            "move measure",
+            "move set",
+            "move sheet",
+            "move list",
+            "move show",
+            "move trim",
+            "move drop",
+        ],
+        read: "docs/moves.md#the-commands",
+    },
+    Job {
         name: "Sound",
         says: "a game's sounds described, edited and heard",
         tools: &["sound_describe", "sound_edit", "sound_preview"],
@@ -323,6 +339,7 @@ pub const GUIDES: &[(&str, &str)] = &[
     ),
     ("docs/corpus.md", include_str!("../../../docs/corpus.md")),
     ("docs/mcp.md", include_str!("../../../docs/mcp.md")),
+    ("docs/moves.md", include_str!("../../../docs/moves.md")),
 ];
 
 /// A heading's anchor, as the docs link to it.
