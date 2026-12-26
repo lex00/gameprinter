@@ -418,6 +418,54 @@ fn a_video_file_gives_the_same_pictures_as_its_frames() {
         films.push(std::fs::read(film).unwrap());
     }
     assert!(films[0] == films[1]);
+    // A video the run's ledger knows as a paid call's is cut with that
+    // call's recipe kept on the clip's candidate, and nothing paid.
+    let run = m.home.join("work/theme-runs/cheer/blobs");
+    let recipe = serde_json::json!({
+        "model": "gen4_turbo", "prompt": "He hops, on flat cyan.", "seed": 7, "ground": "cyan",
+        "seconds": 5, "ratio": "960:960", "looped": true, "first_frame_sha256": "f1",
+        "words": "He hops.", "layers": [{"layer": "global", "sha256": "a1"}],
+        "still": {"tag": "still", "sha256": "b2", "from": "outside", "file": "theme/art/hero.png"},
+    });
+    let line = |event: &str, more: Value| {
+        let mut v = serde_json::json!({"format": "gp-ledger 1", "event": event,
+            "call": "clip:clip-hero-wave", "task": "t1", "credits_est": 25});
+        v.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        v.to_string()
+    };
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(
+        run.join("ledger.jsonl"),
+        format!(
+            "{}\n{}\n",
+            line("submitted", serde_json::json!({"recipe": recipe})),
+            line("downloaded", serde_json::json!({"result": "clips/hop.mkv"}))
+        ),
+    )
+    .unwrap();
+    let cut = ["--pose", "wave", "--loop", "--count", "6", "--video"];
+    let mut args = cut.to_vec();
+    args.push(video.to_str().unwrap());
+    json(&m.clip(&args));
+    let kept = std::fs::read_to_string(run.join("poses/clip-hero-wave.candidates.jsonl")).unwrap();
+    let c: Value = serde_json::from_str(kept.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        (&c["model"], &c["prompt"], &c["task"], &c["credits"]),
+        (&recipe["model"], &recipe["prompt"], &"t1".into(), &0.into())
+    );
+    for (k, v) in [
+        ("seed", "7"),
+        ("ground", "cyan"),
+        ("seconds", "5"),
+        ("loop", "true"),
+    ] {
+        assert_eq!(c["settings"][k], v, "{k}: {c}");
+    }
+    assert!(c["settings"]["crop"].is_string());
+    assert_eq!(c["references"][0], recipe["still"]);
+    assert_eq!(c["layers"], recipe["layers"]);
 }
 
 /// The dry run of a paid call says what it would ask for and what it
@@ -456,6 +504,8 @@ fn the_dry_run_names_the_model_the_length_and_the_cost_and_makes_no_call() {
     for w in ["He waves one hand", "Locked camera", "magenta (#FF00FF)"] {
         assert!(prompt.contains(w), "{prompt}");
     }
+    // The theme has no prompt layers, so none went in.
+    assert!(c["layers"].as_str().unwrap().starts_with("none"), "{c}");
     // The frame it would start from: the still, on the key colour.
     let img = Rgba::load(&first).unwrap();
     assert_eq!((img.width, img.height, img.get(0, 0)), (960, 960, KEY));
@@ -476,6 +526,114 @@ fn the_dry_run_names_the_model_the_length_and_the_cost_and_makes_no_call() {
     // Without a yes nothing is sent either.
     let o = m.clip(&words);
     assert!(!o.status.success(), "{}", said(&o));
+    // With prompt layers the prompt is composed from them, as the hero's
+    // stills are: the shared words less the sentence about a picture a
+    // clip does not send, gp's lighting, his description, the move, then
+    // the clip's own sentences. The theme prefers green, which the green
+    // hero rules out, and the ground named is one of the five.
+    let prompts = m.home.join("work/theme-runs/cheer/blobs/prompts");
+    std::fs::create_dir_all(prompts.join("characters")).unwrap();
+    std::fs::write(
+        prompts.join("theme.toml"),
+        "global = \"Redraw @orig as a paper cutout. Soft paper grain. Keep the flat {ground} ground.\"\nground = \"green\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        prompts.join("characters/hero.toml"),
+        "name = \"hero\"\ndescription = \"He is a round blob.\"\nlook_features = \"two tones\"\n",
+    )
+    .unwrap();
+    let mut layered = words.to_vec();
+    layered.extend(["--seed", "7", "--dry-run"]);
+    let c = json(&m.clip(&layered))["call"].clone();
+    assert_eq!(c["ground"], "magenta");
+    assert!(
+        c["ground_said"][0]
+            .as_str()
+            .unwrap()
+            .contains("the theme prefers green, which the figure's colours rule out"),
+        "{c}"
+    );
+    let mut cyan = layered.clone();
+    cyan.extend(["--ground", "cyan"]);
+    let c = json(&m.clip(&cyan))["call"].clone();
+    assert_eq!(
+        c["prompt"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .take(4)
+            .collect::<Vec<_>>(),
+        [
+            "Soft paper grain. Keep the flat cyan ground.",
+            "Flat, even light, the same in every picture and on every frame of a video. No light, reflection, tint, glow or rim of the cyan background falls on the figure.",
+            "He is a round blob.",
+            "He waves one hand.",
+        ]
+    );
+    let prompt = c["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("the same two tones, outline and size")
+            && prompt.contains("cyan (#00FFFF)")
+    );
+    let recipe = c["recipe"].clone();
+    assert_eq!(
+        (&recipe["seed"], &recipe["ground"]),
+        (&7.into(), &"cyan".into())
+    );
+    assert_eq!(recipe["layers"][1]["layer"], "lighting");
+    // Words that ask for light of the ground's own colour are refused.
+    let o = m.clip(&[
+        "--pose",
+        "wave",
+        "--words",
+        "He waves in a cyan glow.",
+        "--ground",
+        "cyan",
+        "--dry-run",
+    ]);
+    assert!(
+        !o.status.success() && said(&o).contains("\"cyan glow\""),
+        "{}",
+        said(&o)
+    );
+    // The check of the still, before any call: gp theme actor check says
+    // which grounds are safe for him.
+    let o = gp(
+        &m.home,
+        &[
+            "theme",
+            "actor",
+            "check",
+            "cheer",
+            "blobs",
+            "--games",
+            m.games.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        said(&o).contains("hero: keeps none; magenta is safe"),
+        "{}",
+        said(&o)
+    );
+    assert!(
+        said(&o).contains("safe: magenta, blue, cyan"),
+        "{}",
+        said(&o)
+    );
+    // A recipe the ledger keeps is sent again unchanged by --redo alone,
+    // and its dry run prints it.
+    std::fs::write(
+        m.home.join("work/theme-runs/cheer/blobs/ledger.jsonl"),
+        serde_json::json!({"format": "gp-ledger 1", "event": "submitted", "call": "clip:clip-hero-wave",
+            "task": "t1", "credits_est": 10, "recipe": recipe})
+        .to_string()
+            + "\n",
+    )
+    .unwrap();
+    let o = m.clip(&["--pose", "wave", "--redo", "--dry-run", "--api", &api]);
+    let again = json(&o)["call"].clone();
+    assert_eq!((&again["again"], &again["recipe"]), (&true.into(), &recipe));
     assert!(l.accept().is_err(), "something was asked of the service");
     assert!(!m.theme.join("theme/art/clips").exists());
 }

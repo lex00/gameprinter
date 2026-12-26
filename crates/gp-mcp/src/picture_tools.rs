@@ -507,7 +507,9 @@ fn yes() -> bool {
 
 /// `actor_make`'s `clip`: `gp theme pose clip`'s flags. What it is shown
 /// for is one of pose, play and sprite, and what it is made from one of
-/// video, frames_dir, words and task. Only words pays for a call.
+/// video, frames_dir, words and task. Only words pays for a call, and
+/// `redo` with none of the four, which sends the clip's kept recipe again
+/// unchanged.
 #[derive(Debug, Deserialize, serde::Serialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all(serialize = "kebab-case"))]
 pub struct ClipSpec {
@@ -549,6 +551,12 @@ pub struct ClipSpec {
     pub ratio: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    /// With words: the ground, the flat colour behind the figure: magenta,
+    /// green, blue, cyan or yellow (default: the character's kept one,
+    /// else the one farthest from the figure's hues). Kept for the
+    /// character when the clip is made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground: Option<String>,
     /// How many pictures (default 12), or how many a second of the video.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
@@ -597,7 +605,9 @@ pub fn clip_command(a: &MakeArgs, c: &ClipSpec) -> Result<RunArgs, String> {
     }
     if a.dry_run {
         set(&mut m, "dry-run", true);
-    } else if c.words.is_some() {
+    } else if c.words.is_some()
+        || (a.redo && c.video.is_none() && c.frames_dir.is_none() && c.task.is_none())
+    {
         set(&mut m, "yes", true);
     }
     Ok(RunArgs {

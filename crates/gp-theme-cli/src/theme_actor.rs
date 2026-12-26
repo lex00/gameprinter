@@ -278,7 +278,7 @@ pub(crate) fn import(src: &Path, art: &str) -> Result<Vec<Actor>> {
     Ok(actors)
 }
 
-pub fn run(cmd: &ActorCmd, _paths: &gp_evidence::Paths) -> Result<Outcome> {
+pub fn run(cmd: &ActorCmd, paths: &gp_evidence::Paths) -> Result<Outcome> {
     match cmd {
         ActorCmd::Import(w) => {
             let p = places(w)?;
@@ -373,18 +373,77 @@ pub fn run(cmd: &ActorCmd, _paths: &gp_evidence::Paths) -> Result<Outcome> {
             let (bs, bad) = behaviour::read_all(&p.src);
             problems.extend(bad);
             problems.extend(behaviour::problems(&bs, &actors));
-            let text = if problems.is_empty() {
+            let mut text = if problems.is_empty() {
                 format!("{} actors, no problem", actors.len())
             } else {
                 format!("{} actors:\n  {}", actors.len(), problems.join("\n  "))
             };
+            // Each character's ground against the hues of its pictures,
+            // before any video is paid for (GitHub issue 379).
+            let run = gp_mcp::pose::run_dir(&paths.home, &w.game, &w.theme);
+            let grounds = grounds(&raw, &p, &run);
+            if !grounds.is_empty() {
+                text.push_str("\ngrounds, by the hues of each actor's pictures:");
+                for g in &grounds {
+                    let _ = write!(text, "\n  {}", g["said"].as_str().unwrap_or_default());
+                }
+            }
             Ok(Outcome {
-                json: json!({"actors": actors.len(), "problems": problems}),
+                json: json!({"actors": actors.len(), "problems": problems, "grounds": grounds}),
                 text,
                 exit: u8::from(!problems.is_empty()),
             })
         }
     }
+}
+
+/// For each actor with a picture of a pose: the ground its character
+/// keeps in the theme's prompt layers (magenta when it keeps none),
+/// whether its pictures have pixels near that ground's hue and how many,
+/// and which grounds are safe for it (`gp_mcp::layers::ground_fits`, the
+/// rule the stills and the clips choose a ground by). It is no problem of
+/// the theme's records: a clash says what a cut of a video would meet.
+fn grounds(raw: &[Actor], p: &Places, run: &Path) -> Vec<serde_json::Value> {
+    use gp_mcp::layers;
+    let l = layers::read(run).or_else(|| layers::read(&gp_mcp::pose::source_run(&p.src)));
+    let Some(theme) = p.art.parent() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for a in raw {
+        let mut pixels: Vec<[u8; 4]> = Vec::new();
+        let mut seen: Vec<&str> = Vec::new();
+        // A clip's pictures are frames of a video, cut already: the
+        // stills say what the figure is.
+        for pose in a.poses.iter().filter(|x| !x.art.is_empty()) {
+            if seen.contains(&pose.art.as_str()) || pose.art.starts_with("art/clips/") {
+                continue;
+            }
+            seen.push(&pose.art);
+            if let Ok(img) = gp_theme::pix::Rgba::load(&theme.join(&pose.art)) {
+                pixels.extend(img.pixels);
+            }
+        }
+        if pixels.is_empty() {
+            continue;
+        }
+        let who = a.identity.as_deref().unwrap_or(&a.name);
+        let kept = l
+            .as_ref()
+            .and_then(|l| l.characters.get(who))
+            .map(|c| c.ground.trim().to_owned())
+            .filter(|g| !g.is_empty());
+        let on = kept.as_deref().unwrap_or(layers::GROUNDS[0].0);
+        let fits = layers::ground_fits_of(&pixels);
+        let said = format!(
+            "{}: {}{}",
+            a.name,
+            if kept.is_some() { "" } else { "keeps none; " },
+            layers::ground_check(&fits, on)
+        );
+        out.push(json!({"actor": a.name, "ground": on, "kept": kept.is_some(), "said": said, "grounds": fits}));
+    }
+    out
 }
 
 /// Whether a chunk of an actor's art lines is its skin's: every rule line

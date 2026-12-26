@@ -2048,6 +2048,12 @@ pub struct Entry {
     /// seed, not one it picked itself. A line from before has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    /// All that made a clip's video, on its `submitted` line
+    /// (crate::theme_pose_clip::Recipe; GitHub issue 379): the prompt as
+    /// sent, the layers by version, the still by its hash, the ground and
+    /// the rest. Only a clip's call has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<serde_json::Value>,
 }
 
 /// The service a ledger line's call went to when the line says none.

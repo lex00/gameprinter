@@ -733,11 +733,12 @@ pub const TABLE: &[Row] = &[
     // video already on this machine: a write. With --words the video is
     // one paid image-to-video call, which asks first as the still-image
     // calls do; --dry-run prints its model, length and cost and sends
-    // nothing (GitHub issue 379).
+    // nothing (GitHub issue 379). --redo with no video sends the clip's
+    // kept recipe again, a paid call too, so --redo asks as --words does.
     r(
         "theme pose clip",
         J,
-        Rule::AskWith(Ask::Spend, &["words"], Base::Write),
+        Rule::AskWith(Ask::Spend, &["words", "redo"], Base::Write),
     ),
     // Writes the hint sheet's picture to the file named, and with --keep
     // or --drop the character's look in the home's theme run (and takes
@@ -1630,6 +1631,8 @@ mod tests {
         for (flags, want) in [
             (&["words"][..], Decision::NeedsYes(Ask::Spend)),
             (&["words", "dry-run"], Decision::Run { writes: false }),
+            (&["redo"], Decision::NeedsYes(Ask::Spend)),
+            (&["redo", "dry-run"], Decision::Run { writes: false }),
             (&["video"], Decision::Run { writes: true }),
             (&["video", "dry-run"], Decision::Run { writes: false }),
         ] {
