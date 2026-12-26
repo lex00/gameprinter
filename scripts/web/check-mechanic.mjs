@@ -420,6 +420,35 @@ async function spriteRuns(page, base, open) {
   }
 }
 
+/** A session clip's strip by game state (api/clips/N.rebuild.json, GitHub
+ * issue 396), on the clip just recorded with a made-up review: frames 3 to
+ * 5 differ. The agent's ask stands the clip at frame 3; the strip is under
+ * its bar, the line names the measure that differs there with both values,
+ * and a click at the strip's left end stands the clip at frame 0. */
+async function stateStrip(page, base, open) {
+  const api = `${base}mechanic/${GAME}/api/`;
+  const meta = await (await fetch(`${api}screen/clip?n=${recorded}&mechanic=${MECH}`)).json();
+  const frames = Array.from({ length: meta.frames + 1 }, (_, k) => {
+    const differs = k >= 4 && k <= 6;
+    return { f: meta.start + k, together: !differs, diffs: differs ? [["player.x", String(120 + k), "118"]] : [] };
+  });
+  const url = /\/api\/clips\/\d+\.rebuild\.json/;
+  await page.route(url, (r) => r.fulfill({ json: { clip: recorded, mechanic: MECH, start: meta.start, frames } }));
+  try {
+    gpRun(["mechanic", "screen", GAME, "--clip", String(recorded), "--mechanic", MECH, "--frame", "3"]);
+    const says = await until("the strip's line at frame 3", async () => { const t = await text(page, "#clip-strip-says"); return /Frame 3: /.test(t) && t; }, 60000);
+    if (says !== `3 of ${meta.frames} frames differ on game state, first at frame 3. Frame 3: player.x is 124 on the original and 118 on the model.`) fail(`the strip's line at frame 3 reads: ${says}`);
+    if (await page.isHidden("#clip-strip") || await page.isHidden("#clip-diff-next")) fail("a session clip has no strip or no NEXT DIFF");
+    const box = await page.locator("#clip-strip").boundingBox();
+    await page.mouse.click(box.x + 1, box.y + box.height / 2);
+    const first = await until("the clip at frame 0 after a click on the strip", async () => { const t = await text(page, "#clip-strip-says"); return /Frame 0 agrees\.$/.test(t) && t; }, 15000);
+    return `a session clip has the strip by game state: at frame 3 its line reads "${says}", and a click at its left end stands the clip at frame 0 ("${first.slice(first.indexOf("Frame"))}")`;
+  } finally {
+    await page.unroute(url);
+    await open();
+  }
+}
+
 /** The older page's list on the screen page, on Moss Hop under gp serve
  * (after main(): the game made, its walk row in the quest log). */
 async function onTheScreenPage() {
@@ -460,6 +489,7 @@ async function onTheScreenPage() {
   });
 
   ok(await spriteRuns(page, base, open));
+  ok(await stateStrip(page, base, open));
   if (errors.length) fail(`the screen page threw: ${errors.join("; ")}`);
 
   await older("REVIEW REBUILD", "the screen page has no REVIEW REBUILD: a clip clicked under CLIPS, or a card's LOOK AT IT, plays on both screens, the original beside the model");

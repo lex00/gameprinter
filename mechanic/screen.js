@@ -53,7 +53,7 @@ import { answerBody, answeredNote, argOf, boxHint, boxKey, canSend, cardAge, car
 import { watch as themeWatch, changed as themeChanged, reset as themeReset } from "./theme-change.js";
 // One level's clips side by side, and a corpus clip's strip of where the
 // original and the model differ (GitHub issues 199 and 156).
-import { reviewRoute, reviewAddress, levelsOf, levelPick, clipsOfLevel, stripOf, jumpTo, frameAt, stripWords, clipWords, showBlock } from "./clip-review.js";
+import { reviewRoute, reviewAddress, levelsOf, levelPick, clipsOfLevel, stripOf, jumpTo, frameAt, stripWords, stateRuns, stateWords, clipWords, showBlock } from "./clip-review.js";
 // The controls are read as the public page reads them: controls.js hands
 // the keys and gamepads to gp_controls.wasm (crates/gp-controls), which
 // decides the buttons each game frame reads (docs/controls.md). The server
@@ -810,6 +810,7 @@ async function loadModel(why, place = null) {
   model.ready = false;
   model.on = false;
   model.at = model.of = model.error = null;
+  stateFor();
   const base = modelBase();
   try {
     const st = await ensureBuilt();
@@ -1389,6 +1390,7 @@ function backToClipless() {
   clip = null;
   model.on = false;
   spriteRunsFor();
+  stateFor();
 }
 
 // A corpus clip's sprite runs ------------------------------------------
@@ -1516,14 +1518,51 @@ function drawSpriteBoxes() {
 // mark where the clip stands; PREVIOUS DIFF and NEXT DIFF jump between the
 // runs (GitHub issue 156). ?review=LEVEL opens one level's clips from the
 // scoreboard, each side by side with its strip (GitHub issue 199).
+//
+// A session's clip has the strip too, by game state (GitHub issue 396):
+// its review (api/clips/N.rebuild.json, the clip played on the model as
+// gp clip score plays it) says each frame where the mapped state differs,
+// and the line under the strip names the measures that differ at the
+// frame shown, with both values.
 
-/** The strip of the clip shown, or none when no corpus clip is up. */
+// `key`, the session clip the review is of (clip.key); `runs` and `diffs`
+// (stateRuns) once it came, or `error` with why it didn't.
+const state = { key: null, runs: null, diffs: null, error: null };
+
+/** The review of the session clip shown, asked again as the model loads
+ *  (the server keeps it until the model changes). A gate card's change
+ *  has none: the review is of main's model. */
+function stateFor() {
+  const c = clip && !clip.work && clip.n != null && !model.ask ? clip : null;
+  const key = c?.key ?? null;
+  // The same clip asked again keeps its strip until the new one comes.
+  if (state.key !== key) Object.assign(state, { key, runs: null, diffs: null, error: null });
+  drawStrip();
+  if (!c) return;
+  const mine = () => state.key === key && clip === c;
+  api(`api/clips/${c.n}.rebuild.json?mechanic=${encodeURIComponent(c.mechanic)}`).then(
+    (v) => { if (mine()) Object.assign(state, { error: null }, stateRuns(v, c.frameDraws.map((d) => d[0]))); },
+    (e) => { if (mine()) Object.assign(state, { runs: null, diffs: null, error: e.message ?? String(e) }); },
+  ).then(drawStrip);
+}
+
+/** The runs the strip shows and the DIFF buttons jump between: a corpus
+ *  clip's sprite runs, a session clip's frames that differ on game state;
+ *  null while neither has come. */
+function stripRuns() {
+  if (!clip) return null;
+  if (clip.work) return sprites.id === clip.work ? sprites.runs : null;
+  return state.key === clip.key ? state.runs : null;
+}
+
+/** The strip of the clip shown, or none when no clip with one is up. */
 function drawStrip() {
-  const on = mode === "clip" && !!clip?.work && sprites.id === clip.work;
+  const work = !!clip?.work && sprites.id === clip.work;
+  const on = mode === "clip" && !!clip && (work || (!clip.work && state.key === clip.key));
   $("clip-strip-box").hidden = !on;
   for (const id of ["clip-diff-prev", "clip-diff-next"]) $(id).hidden = !on;
   if (!on) return;
-  const runs = sprites.runs;
+  const runs = stripRuns();
   $("clip-diff-prev").disabled = !runs || jumpTo(runs, clip.f, -1) === null;
   $("clip-diff-next").disabled = !runs || jumpTo(runs, clip.f, 1) === null;
   const c = $("clip-strip");
@@ -1544,14 +1583,15 @@ function drawStrip() {
   }
   g.fillStyle = colour("--fg");
   g.fillRect(Math.min(c.width - 2, x(clip.f)), 0, 2, c.height);
-  const says = stripWords(n, runs);
+  const says = work ? stripWords(n, runs) : stateWords(n, state, clip.f);
   if ($("clip-strip-says").textContent !== says) $("clip-strip-says").textContent = says;
 }
 
 /** Stands the clip at the next difference (`dir` 1) or the one before. */
 function jumpDiff(dir) {
-  if (!clip || !sprites.runs || clip.work !== sprites.id) return;
-  const f = jumpTo(sprites.runs, clip.f, dir);
+  const runs = stripRuns();
+  if (!runs) return;
+  const f = jumpTo(runs, clip.f, dir);
   if (f === null) return;
   holdClip(f);
   markSpriteRun();

@@ -993,7 +993,22 @@ followed refine's loop doesn't take it back, nor does the model's load
 ending when the click came while the model was still loading (the clip
 shows before its model is up). Stepping the clip with the arrow keys or the
 scrub bar holds it the same way.
-A clip with no runs says so. `api/screen/sprite-runs?id=ID` runs the scan
+A clip with no runs says so.
+
+A clip of the session on the screens (one clicked under CLIPS) has the same
+strip by game state (GitHub issue 396): green where the mapped state of the
+original and the model agree, red where it differs, with the click and
+PREVIOUS DIFF and NEXT DIFF as above. The line under it says how many
+frames differ and the first that does, and at the frame shown names the
+measures that differ with both values (`player.x is 120 on the original
+and 118 on the model`). It comes from the clip's review
+(`api/clips/N.rebuild.json`): the clip played on the model straight
+through as `gp clip score` plays it, kept beside the clip
+(`clips/NNN.review/meta.json`) until the model, the mapping or the module
+changes, and asked again each time the model loads. A gate card's change
+has no strip: the review is of main's model.
+
+`api/screen/sprite-runs?id=ID` runs the scan
 off the page's thread (it plays the clip on the package's scored set and
 the model as it is): it answers `scanning` until the scan ends, then the
 runs. The scan's lines are kept in
@@ -2620,8 +2635,7 @@ page's do not yet.
 | `GET`, `POST /api/journeys/KIND/NAME/do/WHICH` | A button's last run, or starts it: `look-check`, `look-play`, `shots`; `build`, `render`, `verify`, `undo`. `verify` (CHECK THE STAGE) runs `gp level verify` on the copy's stage, a girder or tile stage alike (Moss Hop's is one); when it refused a stage, the page says what the tools said and keeps the button, so a later gp can check it |
 | `GET /api/journeys/theme/NAME/look/...` | The theme's game as SEE IT IN THE GAME serves it, passed through for PLAY's frame: the public page's headers let only its own origin hold it in a frame |
 | `GET /api/journeys/KIND/NAME/file/...` | `stage.png`, `shots/...`, and `play/...` (the new game built to play) |
-| `GET /api/clips/N.rebuild.json` | REVIEW REBUILD's clip: each compared frame's pictures, agreement, entities and differing measures, and the draws, played on the ROM set chosen on the page |
-| `GET /api/clips/N/review.json`, `/api/clips/N/review/NAME.png` | The same review as kept |
+| `GET /api/clips/N.rebuild.json` | A session clip's review on the model, for the screen page's strip: each compared frame's original frame, whether the mapped state agrees there and the measures that differ with both values, played on the ROM set chosen on the page |
 | `GET /api/rebuild/scores` | No score: gp serve's background store has the scores, and `gp progress --next` reads them |
 | `GET /api/rebuild/status`, `/profiles`, `POST /build`, `/start`, `GET /rebuild/*` | The rebuild played live |
 | `POST /api/clips/stage` | Whether a clip spans a stage |

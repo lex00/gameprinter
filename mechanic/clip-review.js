@@ -5,7 +5,10 @@
 // with a strip under the clip's frames, green where the two agree on
 // sprites and red where they differ (the clip's sprite runs,
 // api/screen/sprite-runs), and PREVIOUS DIFF and NEXT DIFF jumping
-// between the runs. Everything here is pure: screen.js draws it.
+// between the runs. A session's clip has the same strip, coloured by where
+// the game state agrees (the clip's review, api/clips/N.rebuild.json), and
+// its line names the measures that differ at the frame shown (GitHub issue
+// 396). Everything here is pure: screen.js draws it.
 
 /** The level a screen page's address reviews (`?review=LEVEL`), or null. */
 export function reviewRoute(search) {
@@ -129,6 +132,41 @@ export function stripWords(frames, runs) {
   const d = differing(frames, runs);
   if (!d) return `All ${frames} frames agree on sprites: the strip is green.`;
   return `${d} of ${frames} frames differ on sprites, in ${runs.length} run${runs.length === 1 ? "" : "s"}: red on the strip. PREVIOUS DIFF and NEXT DIFF jump between them.`;
+}
+
+/** A session clip's review (api/clips/N.rebuild.json) laid on the clip's
+ *  frames: `frameOf[i]` is the original's frame at the clip's frame i, and
+ *  each of the review's frames says the original's frame it compared
+ *  (`f`), whether the game state agrees there (`together`) and the
+ *  measures that differ (`diffs`: `[measure, original, model]`). Gives the
+ *  runs of frames that differ, for the strip and the DIFF jumps, and each
+ *  frame's differing measures (null on a frame that agrees or wasn't
+ *  compared). */
+export function stateRuns(review, frameOf) {
+  const at = new Map((review?.frames ?? []).map((r) => [r.f, r]));
+  const diffs = frameOf.map((f) => { const r = at.get(f); return r && r.together === false ? r.diffs ?? [] : null; });
+  const runs = [];
+  diffs.forEach((d, i) => {
+    if (!d) return;
+    const last = runs[runs.length - 1];
+    if (last && last.to === i - 1) last.to = i;
+    else runs.push({ from: i, to: i });
+  });
+  return { runs, diffs };
+}
+
+/** The line under a session clip's strip: how much of the clip differs on
+ *  game state and where it first does, then what differs at frame `f`. */
+export function stateWords(frames, state, f) {
+  if (state?.error) return `The clip couldn't be compared on the model: ${state.error}`;
+  if (!state?.runs) return "Playing the clip on the model to compare the game state: the strip comes when it ends.";
+  const d = differing(frames, state.runs);
+  if (!d) return `All ${frames} frames agree on game state: the strip is green.`;
+  const here = state.diffs[f];
+  const shown = (here ?? []).slice(0, 4).map(([m, o, mine]) => `${m} is ${o} on the original and ${mine} on the model`);
+  const more = here && here.length > shown.length ? `, and ${here.length - shown.length} more` : "";
+  const now = !here ? `Frame ${f} agrees.` : shown.length ? `Frame ${f}: ${shown.join("; ")}${more}.` : `Frame ${f} differs.`;
+  return `${d} of ${frames} frames differ on game state, first at frame ${state.runs[0].from}. ${now}`;
 }
 
 /** A clip's button words on a level's review: its name and what the

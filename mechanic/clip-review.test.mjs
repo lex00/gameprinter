@@ -7,7 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { reviewRoute, reviewAddress, levelsOf, levelOf, levelPick, clipsOfLevel, stripOf, differing, jumpTo, frameAt, stripWords, clipWords, showBlock } from "./clip-review.js";
+import { reviewRoute, reviewAddress, levelsOf, levelOf, levelPick, clipsOfLevel, stripOf, differing, jumpTo, frameAt, stripWords, stateRuns, stateWords, clipWords, showBlock } from "./clip-review.js";
 
 const read = (name) => readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
 
@@ -93,6 +93,27 @@ test("the strip is green where they agree and red on the runs", () => {
   assert.match(stripWords(12, runs), /^8 of 12 frames differ on sprites, in 3 runs/);
   assert.match(stripWords(12, []), /All 12 frames agree/);
   assert.match(stripWords(12, null), /Scanning/);
+});
+
+test("a session clip's strip is red where the game state differs, and its line names what differs at the frame", () => {
+  // The clip's frames 0 to 5 are the original's 101 to 106; the review
+  // compared 100 (the start, no frame of the clip) to 105.
+  const review = { frames: [
+    { f: 100, together: true, diffs: [] },
+    { f: 101, together: true, diffs: [] },
+    { f: 102, together: false, diffs: [["player.x", "120", "118"]] },
+    { f: 103, together: false, diffs: [["player.x", "121", "118"], ["player.vy", "-2", "0"]] },
+    { f: 104, together: true, diffs: [] },
+    { f: 105, together: false, diffs: [] },
+  ] };
+  const st = stateRuns(review, [101, 102, 103, 104, 105, 106]);
+  assert.deepEqual(st.runs, [{ from: 1, to: 2 }, { from: 4, to: 4 }]);
+  assert.equal(stateWords(6, st, 0), "3 of 6 frames differ on game state, first at frame 1. Frame 0 agrees.");
+  assert.match(stateWords(6, st, 2), /Frame 2: player\.x is 121 on the original and 118 on the model; player\.vy is -2 on the original and 0 on the model\.$/);
+  assert.match(stateWords(6, st, 4), /Frame 4 differs\.$/);
+  assert.match(stateWords(6, stateRuns({ frames: [] }, [1, 2]), 0), /All 6 frames agree on game state/);
+  assert.match(stateWords(6, { runs: null }, 0), /^Playing the clip on the model/);
+  assert.match(stateWords(6, { error: "no ROM" }, 0), /couldn't be compared on the model: no ROM/);
 });
 
 test("DIFF jumps go from run to run, and a click on the strip is a frame", () => {
