@@ -69,6 +69,8 @@ What worked:
 - On an original game, gen4_image_turbo, about 2 credits a cell, with the approved cell as the only character reference, keeps a character on-model. A pose far from the reference goes to gpt_image_2 at medium (5 credits); a grid on gpt_image_2 is 20 at high.
 - On a ported game, seedream5.5 enhancing the original's piece, sent unpadded at its own shape (auto_1k), keeps the pose and outline best; `--character` from an approved frame keeps the figure from drifting.
 - Turbo ignores "flat magenta background" and paints a backdrop with a floor. A plain pale blue backdrop keys better.
+- Design each character with his ground in mind: keep him, outline and shading too, clear of one ground's hue (magenta, green, blue, cyan or yellow). `gp theme pose make --dry-run` and `gp theme actor check` say which grounds are safe for him, by hue; a theme may name the one it prefers (`ground` in `prompts/theme.toml`). A dark purple outline rules magenta out as surely as a purple coat.
+- Keep the light in the theme's `lighting` layer (`prompts/theme.toml`), not in each pose's words: flat, even light, the same in every picture, and no light, reflection, tint, glow or rim of the `{ground}` background on the figure. A prompt that asks for light of the character's own ground colour is refused.
 - Small things read at game size only with chunky shapes and a dark rim. Painterly or photo-real detail turns to mud at 16 to 32 game pixels.
 - Frames made apart differ in proportions; set one scale per character from the widest pose.
 - A sprite the game draws in parts (strips, a top half and legs) gets one whole figure, cut by the rules at the game's own seam.

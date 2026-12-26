@@ -127,11 +127,14 @@ A pose can be a clip, its pictures cut as one from a video (`gp theme pose clip`
    ```
 
    `play` (`ENTITY.NAME`) in place of `pose` is for a sequence the game's code starts by name.
-2. To have the video made, give `words` in place of `video`: one or two sentences of what the character does, and nothing of the background or the camera, which gp adds. The dry run gives the model, the length, the size, the prompt and the credits. Tell the owner the credits. `dry_run` false asks them, as a pose's call does.
+2. To have the video made, give `words` in place of `video`: one or two sentences of what the character does, and nothing of the style, the light, the background or the camera. gp composes the prompt from the theme's prompt layers as it does for his stills (the shared words, the lighting, his description), then your words, then the clip's own sentences. The dry run gives the model, the length, the size, the seed, the ground and why, the layers that went in, the prompt and the credits. Words that ask for light of the ground's own colour ("a green glow" on green) are refused.
+   The ground is the one the character keeps, else the one farthest from the hues of his still, outline and shading counted. Read the ground lines: when his ground clashes, or no ground is safe, say so to the owner before any call. `"ground": "green"` in `clip` says another and keeps it for him. `gp theme actor check` says the same for every actor. Tell the owner the credits. `dry_run` false asks them, as a pose's call does.
 3. Read what it says: the frames it took, whether the loop will be seen to jump, whether the figure touches the video's edge, and how far its height and colour drift. Pick again with `start`, `end` and `count` from the same video for nothing. A paid video is kept, and the reply names its file.
 4. With `dry_run` false it writes the clip into the theme and proposes it. It waits on the pending page as one moving picture. Run `gp theme actor check` and `gp theme look check`, and commit on the owner's yes.
 
-No video call has been paid for yet, so how well a character holds over one is not known. Make one short clip and show it before you plan more.
+A made clip keeps its recipe (prompt, layers, model, seed, still, ground, length, size, loop). To make it again unchanged, call `actor_make` with `redo` and a `clip` that names only what it is shown for: it is one paid call and asks first.
+
+Design a character with his ground in mind: keep him, outline and shading too, clear of one ground's hue, so the cut can take that hue out of the whole figure. Three paid calls have been made, on one made-up character. A model that takes the still as its last frame too held him far better. Make one short clip and show it before you plan more.
 
 ## Making a character again
 
