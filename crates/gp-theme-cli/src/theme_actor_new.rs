@@ -1028,7 +1028,14 @@ pub fn run(a: &NewArgs, paths: &Paths) -> Result<Outcome> {
     }
     // The result: its ground cut, and the figure in the pose's box.
     let raw = Rgba::load(&call.out).map_err(anyhow::Error::msg)?;
-    let figure = crate::theme_ops::key(&raw, None, crate::theme_ops::KEY_NEAR, true, None);
+    // A ground with a hue is keyed by it, as a clip's frames are: a model
+    // asked for one flat colour still draws a floor and a shadow in darker
+    // shades of it, which a cut by nearness to one colour leaves standing.
+    let sent = layers::ground_rgb(s.ground);
+    let figure = match crate::clip_key::key(&raw, sent, crate::clip_key::Options::default()) {
+        Ok(k) => k.img,
+        Err(_) => crate::theme_ops::key(&raw, None, crate::theme_ops::KEY_NEAR, true, None),
+    };
     if !figure.pixels.iter().any(|c| c[3] >= 128) {
         bail!(
             "the picture has no figure on its ground; it is kept at {} and nothing was written to the theme",
