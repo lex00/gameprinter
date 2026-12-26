@@ -504,6 +504,10 @@ pub const TABLE: &[Row] = &[
     r("theme actor check", J, Read),
     r("theme actor import", J, Write),
     r("theme actor skin", J, Write),
+    // One paid call for a new character's first still, through an item's
+    // paid path, key and ledger: the rule theme element generate has.
+    // --dry-run prints what it would write, the prompt and the credits.
+    r("theme actor new", J, Rule::Ask(Ask::Spend, DRY_RUN)),
     // Writes the theme's art.txt and look.txt from its records only with
     // --write (and the records with --take --write); else says what
     // would change.
@@ -1625,6 +1629,7 @@ mod tests {
         for p in [
             "theme generate",
             "theme element generate",
+            "theme actor new",
             "theme pose make",
             "theme pose edit",
         ] {
@@ -1634,7 +1639,12 @@ mod tests {
                 "{p}"
             );
         }
-        for p in ["registry publish", "theme generate", "theme pose make"] {
+        for p in [
+            "registry publish",
+            "theme generate",
+            "theme actor new",
+            "theme pose make",
+        ] {
             assert_eq!(
                 decide(row(p).unwrap(), &given(&["dry-run"]), &[]),
                 Decision::Run { writes: false },

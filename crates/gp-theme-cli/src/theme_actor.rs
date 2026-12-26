@@ -16,6 +16,8 @@
 //!   other's pictures recoloured by its `recolour`, written into
 //!   `theme/art/skins/ACTOR`, and a `pic` line each for its own sprites
 //!   on its record. Without `--write` it lists them.
+//! - `new GAME THEME --actor NAME --describe WORDS`: a new character
+//!   started from words (crate::theme_actor_new).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -57,6 +59,19 @@ pub enum ActorCmd {
         #[arg(long)]
         actor: String,
     },
+    /// Start a new character from words, with one paid call: his first
+    /// still, standing, made from his description alone, for a character
+    /// with no original sprite (a game made here). It makes what is not
+    /// there: the theme and its source folder, the game's data layer, the
+    /// version 2 actor with the pose's box, the theme's prompt layers and
+    /// his own. The picture's ground is cut, it is written at the box
+    /// times the theme's scale, and it waits on the pending page as a
+    /// candidate that keeps its recipe. --dry-run prints all of it and
+    /// the cost. --redo alone sends the kept recipe again.
+    ///
+    /// Example: gp theme actor new mygame paper --actor fox --describe
+    /// "He is a small red fox in a blue coat." --dry-run
+    New(Box<crate::theme_actor_new::NewArgs>),
 }
 
 #[derive(Args)]
@@ -80,7 +95,7 @@ struct Places {
 }
 
 fn places(w: &Where) -> Result<Places> {
-    let games = gp_cli_kit::games::games_dir(w.games.as_deref()).ok_or_else(|| {
+    let games = gp_cli_kit::games::games_of(w.games.as_deref(), &w.game).ok_or_else(|| {
         anyhow!(
             "no games checkout found: give it with --games ({})",
             gp_cli_kit::games::games_looked(w.games.as_deref())
@@ -280,6 +295,7 @@ pub(crate) fn import(src: &Path, art: &str) -> Result<Vec<Actor>> {
 
 pub fn run(cmd: &ActorCmd, paths: &gp_evidence::Paths) -> Result<Outcome> {
     match cmd {
+        ActorCmd::New(a) => crate::theme_actor_new::run(a, paths),
         ActorCmd::Import(w) => {
             let p = places(w)?;
             let art = fs::read_to_string(&p.art)

@@ -1075,7 +1075,8 @@ fn run_of(paths: &Paths, game: &str, theme: &str, copy: Option<&PathBuf>) -> Res
 /// in the games checkout, when one is found.
 pub fn src_of(game: &str, theme: &str, named: Option<&PathBuf>) -> Option<PathBuf> {
     named.cloned().or_else(|| {
-        let games = crate::theme_template::games_root()?;
+        // A copy by its name too (GitHub issue 409).
+        let games = gp_cli_kit::games::games_of(None, &pose::safe(game))?;
         Some(
             games
                 .join(pose::safe(game))
@@ -1745,7 +1746,7 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             let the_actor = match actor {
                 Some(n) => Some(actors.iter().find(|a| &a.name == n).ok_or_else(|| {
                     anyhow!(
-                        "the theme has no actor {n} (its record would be {game}/themes/{theme}-src/actors/{n}.toml): gp theme actor import {game} {theme} makes them"
+                        "the theme has no actor {n} (its record would be {game}/themes/{theme}-src/actors/{n}.toml): gp theme actor import {game} {theme} makes them from the theme's poses, and gp theme actor new starts a character that has no original sprite"
                     )
                 })?),
                 None => None,
