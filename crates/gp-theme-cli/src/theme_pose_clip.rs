@@ -108,16 +108,12 @@ pub struct ClipArgs {
     /// move's performer does, with the same timing.
     #[arg(long = "move", value_name = "NAME", conflicts_with_all = ["video", "frames_dir", "task"])]
     pub driver: Option<String>,
-    /// With --move: crop the move's video to its performer first, in the
-    /// video's own pixels.
-    #[arg(
-        long,
-        value_name = "X,Y,W,H",
-        value_delimiter = ',',
-        num_args = 4,
-        requires = "driver"
-    )]
-    pub move_crop: Option<Vec<u32>>,
+    /// With --move: the part of the move's video that is sent, in the
+    /// video's own pixels, or `none` for the whole frame. Default: the
+    /// move's performer box (gp move measure), grown to the call's shape,
+    /// else the whole frame.
+    #[arg(long, value_name = "X,Y,W,H|none", requires = "driver")]
+    pub move_crop: Option<String>,
     /// With --move: what is behind the character, in words, in place of
     /// the flat ground. The clip's frames are then kept whole, with
     /// nothing cut away.

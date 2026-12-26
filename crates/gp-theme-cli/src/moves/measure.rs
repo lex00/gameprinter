@@ -22,6 +22,13 @@ pub(crate) const CUT_TIMES: f64 = 3.0;
 pub(crate) const STEADY: f64 = 2.0;
 /// A blurred frame: its sharpness is under this share of the median.
 pub(crate) const SOFT: f64 = 0.5;
+/// A pixel the performer passes over: its grey level ranges by this much
+/// over the move, and by [`MOVES_TIMES`] the usual pixel's range.
+pub(crate) const MOVES: f64 = 24.0;
+pub(crate) const MOVES_TIMES: f64 = 3.0;
+/// The performer's box has this share of its longer side added on every
+/// side.
+pub(crate) const MARGIN: f64 = 0.1;
 /// The sound's samples a second, as it is read.
 const PCM_RATE: u32 = 8000;
 
@@ -40,6 +47,11 @@ pub(crate) struct Measures {
     pub camera: Camera,
     pub blur: Blur,
     pub motion: Motion,
+    /// The performer's box, `x, y, w, h` in the video's own pixels: the
+    /// largest region that moves under a steady camera, with a margin.
+    /// None when the camera moves or no one region does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub performer: Option<[u32; 4]>,
     /// From the sound, when there is some: an estimate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beats: Option<Beats>,
@@ -99,6 +111,11 @@ pub(crate) struct Series {
     pub border: Vec<f64>,
     pub middle: Vec<f64>,
     pub sharp: Vec<f64>,
+    /// The measured frame's size, and each pixel's least and most grey
+    /// level over the move.
+    size: [usize; 2],
+    least: Vec<u8>,
+    most: Vec<u8>,
 }
 
 fn round2(x: f64) -> f64 {
@@ -125,6 +142,13 @@ fn mean(v: &[f64]) -> f64 {
 impl Series {
     /// Takes the next frame, `w` by `h` grey bytes, with the one before.
     fn push(&mut self, f: &[u8], before: Option<&[u8]>, w: usize, h: usize) {
+        if self.least.is_empty() {
+            (self.size, self.least, self.most) = ([w, h], f.to_vec(), f.to_vec());
+        }
+        for (k, v) in f.iter().enumerate() {
+            self.least[k] = self.least[k].min(*v);
+            self.most[k] = self.most[k].max(*v);
+        }
         let (bx, by) = ((w / 10).max(1), (h / 10).max(1));
         let (mut whole, mut border, mut middle) = ([0u64; 2], [0u64; 2], [0u64; 2]);
         if let Some(b) = before {
@@ -169,6 +193,81 @@ impl Series {
         } else {
             sq / n - (sum / n) * (sum / n)
         });
+    }
+
+    /// The performer's box in a video `source` pixels wide and high: the
+    /// pixels whose grey level ranges most over the move, the largest
+    /// region of them that hangs together, and a margin round it. None
+    /// when no region is clear: too little moves, or the whole frame does.
+    pub fn performer(&self, source: [u32; 2]) -> Option<[u32; 4]> {
+        let [w, h] = self.size;
+        let range: Vec<f64> = (self.least.iter().zip(&self.most))
+            .map(|(a, b)| f64::from(b - a))
+            .collect();
+        let over = MOVES.max(MOVES_TIMES * median(&range));
+        let moves: Vec<bool> = range.iter().map(|r| *r >= over).collect();
+        // Limbs that move apart from the body are joined to it: each
+        // moving pixel reaches a little way round itself.
+        let reach = (w.max(h) / 80).max(1);
+        let mut near = vec![false; w * h];
+        for (k, _) in moves.iter().enumerate().filter(|(_, m)| **m) {
+            let (x, y) = (k % w, k / w);
+            for ny in y.saturating_sub(reach)..(y + reach + 1).min(h) {
+                for nx in x.saturating_sub(reach)..(x + reach + 1).min(w) {
+                    near[ny * w + nx] = true;
+                }
+            }
+        }
+        // The largest region, by the moving pixels in it, and their box.
+        let mut best: Option<(usize, [usize; 4])> = None;
+        let mut seen = vec![false; w * h];
+        for start in 0..w * h {
+            if !near[start] || seen[start] {
+                continue;
+            }
+            let (mut n, mut b) = (0, [w, h, 0, 0]);
+            let mut todo = vec![start];
+            seen[start] = true;
+            while let Some(k) = todo.pop() {
+                let (x, y) = (k % w, k / w);
+                if moves[k] {
+                    n += 1;
+                    b = [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)];
+                }
+                let mut go = |there: bool, to: usize| {
+                    if there && near[to] && !seen[to] {
+                        seen[to] = true;
+                        todo.push(to);
+                    }
+                };
+                go(x > 0, k.wrapping_sub(1));
+                go(x + 1 < w, k + 1);
+                go(y > 0, k.wrapping_sub(w));
+                go(y + 1 < h, k + w);
+            }
+            if best.is_none_or(|(most, _)| n > most) {
+                best = Some((n, b));
+            }
+        }
+        let (n, b) = best?;
+        let whole = (b[2] - b[0]) * 20 >= w * 19 && (b[3] - b[1]) * 20 >= h * 19;
+        if n * 200 < w * h || whole {
+            return None;
+        }
+        let pad = (MARGIN * (b[2] - b[0]).max(b[3] - b[1]) as f64).ceil() as usize;
+        let b = [
+            b[0].saturating_sub(pad),
+            b[1].saturating_sub(pad),
+            (b[2] + pad).min(w),
+            (b[3] + pad).min(h),
+        ];
+        let to = |v: usize, of: usize, side: u32, up: bool| {
+            let x = v as f64 * f64::from(side) / of as f64;
+            (if up { x.ceil() } else { x.floor() } as u32).min(side)
+        };
+        let (x0, y0) = (to(b[0], w, source[0], false), to(b[1], h, source[1], false));
+        let (x1, y1) = (to(b[2], w, source[0], true), to(b[3], h, source[1], true));
+        Some([x0, y0, x1 - x0, y1 - y0])
     }
 
     /// The frames a cut lands on: each is the first frame after it.
@@ -514,6 +613,10 @@ pub(crate) fn measure(file: &Path) -> Result<(Measures, Series)> {
             step,
             by_step: s.middle.chunks(per).map(|c| round2(mean(c))).collect(),
         },
+        // A camera that moves makes the whole frame move.
+        performer: (border < STEADY)
+            .then(|| s.performer([p.width, p.height]))
+            .flatten(),
         beats: if p.audio {
             Some(beats(&pcm(file)?, PCM_RATE))
         } else {

@@ -453,7 +453,7 @@ struct Row {
 
 /// The call of this clip the ledger has paid for and no candidate was cut
 /// from: its video, or its task. Only one made as it would be made now.
-fn paid_for(p: &Plan, c: &Clip, sha: &str, model: &str, again: bool) -> Option<How> {
+fn paid_for(p: &Plan, a: &ClipArgs, from: &Driver, model: &str, again: bool) -> Option<How> {
     let lines = ledger_lines(p);
     let call = format!("clip:{}", p.cell);
     let sent = lines
@@ -462,10 +462,17 @@ fn paid_for(p: &Plan, c: &Clip, sha: &str, model: &str, again: bool) -> Option<H
         .find(|e| e.event == "submitted" && e.call == call)?;
     let id = sent.task.clone()?;
     let r: Recipe = serde_json::from_value(sent.recipe.clone()?).ok()?;
+    // The crop a call would send now, the move's performer box by default.
+    let (w, h) = VideoCall::driven(model, a.ratio.as_deref(), None, String::new(), 0.0)
+        .ok()?
+        .size();
+    let crop = super::driven::crop_of(a, from, [w, h]).ok()?.0;
     let same = r.model == model
-        && r.driven_by.as_ref().is_some_and(|d| d.sha256 == sha)
+        && r.driven_by
+            .as_ref()
+            .is_some_and(|d| d.sha256 == from.sha256)
         && p.still.is(&r.still, r.still_drawn.as_deref())
-        && r.move_crop == c.crop;
+        && r.move_crop == crop;
     if !same
         || pose::candidates(&p.run, &p.cell)
             .iter()
@@ -509,10 +516,9 @@ impl Ctx<'_> {
         let a = args(&argv)?;
         let p = plan(&a, self.paths)?;
         let kept = match &how {
-            How::Move { .. } => r
-                .sha256
-                .as_deref()
-                .and_then(|sha| paid_for(&p, c, sha, &model, r.approved)),
+            How::Move { .. } => driver::find(self.paths, &c.driver)
+                .ok()
+                .and_then(|from| paid_for(&p, &a, &from, &model, r.approved)),
             _ => None,
         };
         let (what, credits) = match &kept {

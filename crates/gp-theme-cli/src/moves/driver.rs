@@ -29,6 +29,10 @@ pub(crate) struct Driver {
     rights: Rights,
     /// Its style, as the library sorts by it; empty when none is said.
     pub style: String,
+    /// Its performer's box (`x, y, w, h` in its pixels), when it has one,
+    /// and whether its camera is steady.
+    pub performer: Option<[u32; 4]>,
+    pub steady: bool,
 }
 
 /// A driver made ready: its file, its length and its size.
@@ -53,6 +57,8 @@ pub(crate) fn find(paths: &Paths, name: &str) -> Result<Driver> {
         fps: m.measures.fps,
         rights: m.rights,
         style: m.style,
+        performer: m.measures.performer,
+        steady: m.measures.camera.steady,
     })
 }
 
@@ -71,6 +77,33 @@ impl Driver {
             );
         }
         Ok(asked.unwrap_or(whole.min(most)))
+    }
+
+    /// Its performer's box fitted to a call `size` pixels wide and high:
+    /// grown, never squeezed, to the call's shape about its own middle,
+    /// and kept inside the video. A side the video is too small for stays
+    /// the video's.
+    pub fn performer_for(&self, size: [u32; 2]) -> Option<[u32; 4]> {
+        let [x, y, w, h] = self.performer?;
+        let (fw, fh) = (f64::from(self.size[0]), f64::from(self.size[1]));
+        let shape = f64::from(size[0]) / f64::from(size[1].max(1));
+        let (mut bw, mut bh) = (f64::from(w), f64::from(h));
+        if bw < bh * shape {
+            bw = (bh * shape).min(fw);
+        } else {
+            bh = (bw / shape).min(fh);
+        }
+        let (bw, bh) = (bw.round() as u32, bh.round() as u32);
+        let place = |at: u32, was: u32, now: u32, most: u32| {
+            let to = f64::from(at) + (f64::from(was) - f64::from(now)) / 2.0;
+            (to.max(0.0).round() as u32).min(most - now)
+        };
+        Some([
+            place(x, w, bw, self.size[0]),
+            place(y, h, bh, self.size[1]),
+            bw,
+            bh,
+        ])
     }
 
     /// Who may use it, in the library's word.

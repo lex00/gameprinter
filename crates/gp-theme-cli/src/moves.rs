@@ -137,7 +137,7 @@ pub enum MoveCmd {
         dry_run: bool,
     },
     /// Measure a move again and write its record: length, size, rate,
-    /// sound, cuts, camera, blur, motion and beats.
+    /// sound, cuts, camera, blur, motion, the performer's box and beats.
     Measure { name: String },
     /// Set what a reviewer sees and gp can't measure (people, whole body,
     /// face) and what the move is about.
@@ -155,8 +155,9 @@ pub enum MoveCmd {
         #[command(flatten)]
         about: About,
     },
-    /// Draw a move's contact sheet, 16 frames with their times, for
-    /// judging people, whole body and face at a glance.
+    /// Draw a move's contact sheet, 16 frames with their times and the
+    /// performer's box, for judging people, whole body and face at a
+    /// glance.
     Sheet {
         name: String,
         /// The PNG to write (default: sheet.png in the move's folder),
@@ -689,6 +690,21 @@ fn shown(m: &Move, dir: &Path, first: &str) -> Outcome {
             s.motion.mean, s.motion.peak, s.motion.peak_at
         ),
     );
+    line(
+        "performer",
+        match s.performer {
+            Some([x, y, w, h]) => format!(
+                "{x},{y},{w},{h}: what moves, with a margin, in the video's pixels. A clip it drives is cropped to it"
+            ),
+            None if !s.camera.steady => {
+                "no box: the camera moves. A clip it drives takes the whole frame".to_owned()
+            }
+            None => format!(
+                "no box: no one region moves, or it was measured before gp looked (gp move measure {}). A clip it drives takes the whole frame",
+                m.name
+            ),
+        },
+    );
     if let Some(b) = &s.beats {
         line(
             "beats",
@@ -944,6 +960,28 @@ fn sheet(m: &Move, dir: &Path, out: &Path) -> Result<()> {
         for y in 0..tile.height {
             for x in 0..tile.width.min(WIDE) {
                 img.set(x0 + x, y0 + y, tile.get(x, y));
+            }
+        }
+        // The performer's box, at the tile's size.
+        if let Some(b) = m.measures.performer {
+            let to = |v: u32, side: u32, of: u32| {
+                (u64::from(v) * u64::from(side) / u64::from(of.max(1))) as u32
+            };
+            let (wide, high) = (tile.width.min(WIDE), tile.height);
+            let (bx0, bx1) = (
+                to(b[0], wide, m.measures.width),
+                to(b[0] + b[2], wide, m.measures.width).clamp(1, wide) - 1,
+            );
+            let (by0, by1) = (
+                to(b[1], high, m.measures.height),
+                to(b[1] + b[3], high, m.measures.height).clamp(1, high) - 1,
+            );
+            for y in by0..=by1 {
+                for x in bx0..=bx1 {
+                    if x == bx0 || x == bx1 || y == by0 || y == by1 {
+                        img.set(x0 + x, y0 + y, [255, 220, 0, 255]);
+                    }
+                }
             }
         }
         for (i, ch) in format!("{at:.2} S").chars().enumerate() {

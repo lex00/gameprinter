@@ -151,6 +151,11 @@ fn a_file_is_copied_in_with_its_record_and_measures() {
     assert!(s.cuts.is_empty() && s.camera.steady, "{s:?}");
     assert!(s.motion.mean > 0.0 && s.blur.median > 0.0, "{s:?}");
     assert!(s.beats.is_none());
+    // The performer's box holds all the box slides over, and not the
+    // whole frame.
+    let [x, y, w, h] = s.performer.expect("a box");
+    assert!(x <= 60 && y <= 40 && x + w >= 120 && y + h >= 80, "{s:?}");
+    assert!(w <= 100 && h <= 80, "{s:?}");
 }
 
 #[test]
@@ -184,6 +189,7 @@ fn a_ground_that_slides_is_a_moving_camera() {
         "{still:?}"
     );
     assert!(!pan.camera.steady && pan.cuts.is_empty(), "{pan:?}");
+    assert!(still.performer.is_some() && pan.performer.is_none());
 }
 
 #[test]

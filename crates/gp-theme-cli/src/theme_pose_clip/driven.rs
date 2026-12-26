@@ -31,6 +31,51 @@ pub(super) struct Driven {
     _dir: tempfile::TempDir,
     from: Driver,
     crop: Option<[u32; 4]>,
+    /// The crop and where it comes from, in the dry run's words.
+    cropped: String,
+}
+
+/// The part of the move's video a call `size` pixels wide and high sends
+/// (`x, y, w, h` in the video's pixels; None for the whole frame), and
+/// that in words: `--move-crop`'s, else the move's performer box grown
+/// to the call's shape, else the whole frame.
+pub(super) fn crop_of(
+    a: &ClipArgs,
+    from: &Driver,
+    size: [u32; 2],
+) -> Result<(Option<[u32; 4]>, String)> {
+    let whole = "none, the whole of the move's video";
+    let said = a.move_crop.as_deref().map(str::trim);
+    Ok(match (said, from.performer_for(size)) {
+        (Some("none"), _) => (None, format!("{whole} (--move-crop none)")),
+        (Some(c), _) => {
+            let n: Vec<u32> = c.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+            let Ok([x, y, w, h]) = <[u32; 4]>::try_from(n) else {
+                bail!("--move-crop {c}: X,Y,W,H in the move's pixels, or none");
+            };
+            (
+                Some([x, y, w, h]),
+                format!("{x},{y},{w},{h} of the move's video (--move-crop)"),
+            )
+        }
+        (None, Some([x, y, w, h])) => (
+            Some([x, y, w, h]),
+            format!(
+                "the move's performer box {x},{y},{w},{h} (--move-crop to change, --move-crop none for the whole frame)"
+            ),
+        ),
+        (None, None) => (
+            None,
+            format!(
+                "{whole}: the move has no performer box, {} (--move-crop X,Y,W,H for its performer alone)",
+                if from.steady {
+                    format!("gp move measure {} looks for one", from.name)
+                } else {
+                    "its camera moves".to_owned()
+                }
+            ),
+        ),
+    })
 }
 
 /// The clip's own sentences of a call a move drives. `features` is what
@@ -84,19 +129,25 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
         sized.model.seconds.0,
         sized.model.seconds.1,
     )?;
-    let crop = match again {
-        Some(r) => r.move_crop,
-        None => a
-            .move_crop
-            .as_ref()
-            .and_then(|c| <[u32; 4]>::try_from(c.as_slice()).ok()),
-    };
     // The driver is sent no larger than 720p, whatever the video asked for.
     let (w, h) = sized.size();
     let size = if w.min(h) > 940 {
         [w * 2 / 3, h * 2 / 3]
     } else {
         [w, h]
+    };
+    let (crop, cropped) = match again {
+        Some(r) => (
+            r.move_crop,
+            match r.move_crop {
+                Some(c) => format!(
+                    "{} of the move's video, as the kept recipe has it",
+                    c.map(|n| n.to_string()).join(",")
+                ),
+                None => "none, the whole of the move's video, as the kept recipe has it".to_owned(),
+            },
+        ),
+        None => crop_of(a, &from, size)?,
     };
     let dir = tempfile::tempdir()?;
     let ready = from.ready(crop, size, seconds, &dir.path().join("driver.mp4"))?;
@@ -197,6 +248,7 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
             _dir: dir,
             from,
             crop,
+            cropped,
         }),
     })
 }
@@ -207,11 +259,7 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
     let (c, r) = (&s.call, &s.recipe);
     let (w, h) = c.size();
     let still = still_words(p, r);
-    let crop = match d.crop {
-        Some([x, y, w, h]) => format!("{x},{y},{w},{h} of the move's video"),
-        None => "none, the whole of the move's video (--move-crop X,Y,W,H for its performer alone)"
-            .to_owned(),
-    };
+    let crop = &d.cropped;
     let behind = match &r.backdrop {
         Some(b) => format!("{b}; the clip's frames are kept whole, with nothing cut away"),
         None => format!("flat {}, cut away by its hue", s.ground.name),
@@ -294,7 +342,7 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
         "ground_free": s.ground.free, "grounds": s.ground.fits, "ground_said": s.ground.said,
         "layers": s.went, "again": again, "recipe": r,
         "move": {"name": d.from.name, "sha256": d.from.sha256, "seconds": d.from.seconds,
-            "size": d.from.size, "crop": d.crop},
+            "size": d.from.size, "crop": d.crop, "crop_said": d.cropped},
         "driver": {"seconds": d.ready.seconds, "size": d.ready.size, "bytes": d.ready.bytes},
         "backdrop": r.backdrop, "whole": r.backdrop.is_some(), "notice": notice,
         "final_credits": last,
