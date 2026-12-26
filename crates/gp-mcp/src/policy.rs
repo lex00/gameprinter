@@ -517,6 +517,9 @@ pub const TABLE: &[Row] = &[
     r("theme actor moves defaults", J, Write),
     r("theme actor moves drop", J, Write),
     r("theme actor moves make", J, Rule::Ask(Ask::Spend, DRY_RUN)),
+    // No call: cuts made clips again from their kept videos, and writes
+    // the theme's pictures unless --dry-run.
+    r("theme actor moves recut", J, Write),
     r("theme actor moves status", J, Read),
     // Writes the theme's art.txt and look.txt from its records only with
     // --write (and the records with --take --write); else says what
