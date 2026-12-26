@@ -102,12 +102,13 @@ pub enum LookCmd {
     /// The two painters held to each other on a game's own theme: the page's,
     /// in a real browser, and the tools', which draws every picture gp makes
     /// with no page. It plays the game's baselines, paints frames of each
-    /// with both, and measures how far apart they are. A picture of the
-    /// theme's that is scaled, turned or drawn by lines is held to the
-    /// game's contract (`[painters]` in fidelity.toml: 16 of 255 at most and
-    /// 2 on average when it says nothing). Says which picture is apart, on
-    /// which frame, where and by how much, and exits 1 when one is. What
-    /// else is apart in a frame is said and not held. Writes nothing.
+    /// with both, and measures how far apart they are. Each whole frame is
+    /// held to the game's contract (`[painters]` in fidelity.toml: 16 of 255
+    /// at most and 2 on average when it says nothing), and so is each
+    /// picture of the theme's in it that is at its own size, scaled, turned
+    /// or drawn by lines, painted alone. Says which frame or picture is
+    /// apart, where and by how much, and exits 1 when one is. Writes
+    /// nothing.
     ///
     /// Example: gp theme look painters my_game/themes/neon --game my_game
     Painters(painters::PaintersArgs),

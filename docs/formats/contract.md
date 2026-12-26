@@ -79,7 +79,7 @@ longest_stretch = "10s"
 | `painters.mean` | The most the painted pixels may be apart on average, a whole number from 0 to 255 and no more than `most` | 2 |
 | `painters.note` | Optional, for people | |
 
-The measure: a pixel is as far apart as the largest of its red, green and blue, and the average is over the pixels either painter paints. It is held on a draw with a transform (scaled or turned), a plane and a per-line layer, and on a theme's picture drawn with none of these at its own size, its box times the scale, where the two painters put down the same pixels. A picture drawn with no transform at another size is not held: the theme is to make it at its size, and `gp theme build --check` says so ([theme-build.md](theme-build.md), GitHub issue 404). The defaults are what GitHub issue 321 measured, and a contract with no `[painters]` has them.
+The measure: a pixel is as far apart as the largest of its red, green and blue, and the average is over the pixels either painter paints. It is held on a draw with a transform (scaled or turned), a plane and a per-line layer, and on a theme's picture drawn with none of these at its own size, its box times the scale, where the two painters put down the same pixels, and on a whole frame of a game's own theme (`gp theme look painters`, GitHub issue 405). A picture drawn with no transform at another size is not held, nor a frame that has one: the theme is to make it at its size, and `gp theme build --check` says so ([theme-build.md](theme-build.md), GitHub issue 404). The defaults are what GitHub issue 321 measured, and a contract with no `[painters]` has them.
 
 ```toml
 [painters]

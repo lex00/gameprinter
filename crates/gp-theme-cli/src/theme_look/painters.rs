@@ -10,10 +10,11 @@
 //! handed to both. A picture the contract holds (one scaled, turned or
 //! drawn by lines, and one drawn with no transform that is made at its box
 //! times the scale: docs/formats/contract.md, "The painters") is painted
-//! alone by each and held to the contract's two numbers; the whole frame is
-//! measured too, and what else is apart in it is said and not held. A
-//! picture drawn with no transform at another size than its own is the
-//! theme's fault and `gp theme build --check` holds it (GitHub issue 404).
+//! alone by each and held to the contract's two numbers, and so is the whole
+//! frame (GitHub issue 405). In a frame over them every draw is painted
+//! alone, and what else is apart is said. A picture drawn with no transform
+//! at another size than its own is the theme's fault and `gp theme build
+//! --check` holds it (GitHub issue 404): a frame with one is not held.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -270,6 +271,13 @@ impl Shown {
             return true;
         }
         self.scale() == self.art.rules.scale && !self.off_size(d)
+    }
+
+    /// Whether the contract holds the painters on the whole of `f`: at the
+    /// look's own scale, where the page makes no picture smaller first, with
+    /// no picture of the theme's at another size than its own.
+    fn held_whole(&self, f: &ArtFrame) -> bool {
+        self.scale() == self.art.rules.scale && !f.draws.iter().any(|d| self.off_size(d))
     }
 }
 
@@ -668,6 +676,8 @@ pub(super) fn run(a: &PaintersArgs, paths: &Paths) -> Result<Outcome> {
     // Each held picture alone, once for each way it is placed.
     let mut alone: BTreeMap<String, Apart> = BTreeMap::new();
     let (mut held, mut off, mut rest) = (0usize, Vec::new(), Vec::new());
+    // The frames held, and those of them over the contract.
+    let (mut whole_held, mut whole_off) = (0usize, Vec::new());
     let mut frames = Vec::new();
     let mut lines = Vec::new();
     for (name, log, level) in &plays {
@@ -730,10 +740,20 @@ pub(super) fn run(a: &PaintersArgs, paths: &Paths) -> Result<Outcome> {
                     if is_held { &mut off } else { &mut rest }.push(o);
                 }
             }
-            lines.push(format!("{at}: {}", whole.said()));
+            let is_held = shown.held_whole(&f);
+            whole_held += usize::from(is_held);
+            lines.push(match (is_held, whole_over) {
+                (true, true) => {
+                    whole_off.push(format!("{at}: {}", whole.said()));
+                    format!("APART {at}: {}", whole.said())
+                }
+                (false, _) => format!("{at}: {}, not held", whole.said()),
+                (true, false) => format!("{at}: {}", whole.said()),
+            });
             let mut j = whole.json();
             j["run"] = json!(name);
             j["frame"] = json!(i + 1);
+            j["held"] = json!(is_held);
             frames.push(j);
         }
     }
@@ -743,7 +763,7 @@ pub(super) fn run(a: &PaintersArgs, paths: &Paths) -> Result<Outcome> {
         bail!("no frame was painted: --at names none a run has");
     }
     let (off, rest) = (worst(off), worst(rest));
-    let ok = off.is_empty() && missing.is_empty();
+    let ok = off.is_empty() && whole_off.is_empty() && missing.is_empty();
     for f in &missing {
         lines.push(format!("MISSING {f}: the theme's file couldn't be read"));
     }
@@ -761,25 +781,31 @@ pub(super) fn run(a: &PaintersArgs, paths: &Paths) -> Result<Outcome> {
             count(off.len(), "picture"),
             off.iter().map(Off::said).next().unwrap_or_default()
         )
+    } else if let Some(first) = whole_off.first() {
+        format!(
+            "FAIL: the two painters have {} further apart than the contract's {allowed}: {first}",
+            count(whole_off.len(), "frame"),
+        )
     } else if !missing.is_empty() {
         format!("FAIL: {} couldn't be read", missing.join(", "))
-    } else if held == 0 {
+    } else if held == 0 && whole_held == 0 {
         format!(
             "PASS: nothing to hold in {}: no picture of the theme is drawn there at its own size, scaled, turned or by lines",
             count(frames.len(), "frame")
         )
     } else {
         format!(
-            "PASS: {} of the theme's pictures, at their own size, scaled, turned or drawn by lines, in {} are within the contract's {allowed} in both painters",
+            "PASS: {} of {} whole, and {} of the theme's pictures in them, at their own size, scaled, turned or drawn by lines, are within the contract's {allowed} in both painters",
+            whole_held,
+            count(frames.len(), "frame"),
             count(held, "showing"),
-            count(frames.len(), "frame")
         )
     });
     Ok(Outcome {
         json: json!({
             "ok": ok, "theme": look, "game": game.dir, "scale": shown.scale(),
             "allowed": {"most": contract.most, "mean": contract.mean},
-            "held": held, "frames": frames, "missing": missing,
+            "held": held, "frames_held": whole_held, "frames": frames, "missing": missing,
             "apart": off.iter().map(Off::json).collect::<Vec<_>>(),
             "not_held": rest.iter().map(Off::json).collect::<Vec<_>>(),
         }),
@@ -900,6 +926,7 @@ mod tests {
             gp_interp::baseline::read_input(&r.game.join("baselines/main.toml")).unwrap();
         let mut held = 0;
         let mut any = None;
+        let mut last = None;
         for (i, f) in gp_cli_kit::frames::frames(&log)
             .iter()
             .enumerate()
@@ -931,6 +958,7 @@ mod tests {
                 );
                 assert!(img == tools.frame(rt.spec(), rt.world()), "frame {i}");
             }
+            last = Some(ours);
         }
         assert!(held > 120, "{held}");
         // A picture drawn with no transform is held where it is made at its
@@ -947,6 +975,11 @@ mod tests {
         };
         assert!(shown.held(&plain(24)) && !shown.off_size(&plain(24)));
         assert!(!shown.held(&plain(25)) && shown.off_size(&plain(25)));
+        // And a whole frame is held but for one with such a picture.
+        let mut whole = last.unwrap();
+        assert!(shown.held_whole(&whole));
+        whole.draws.push(plain(25));
+        assert!(!shown.held_whole(&whole));
     }
 
     #[test]
@@ -979,9 +1012,10 @@ mod tests {
     }
 
     /// The whole command in a real browser, where one is here
-    /// (`GP_CHROME`, else the person's home's): the theme is within its
-    /// contract, and with a contract that allows nothing the pictures apart
-    /// are named, each with its frame and how far.
+    /// (`GP_CHROME`, else the person's home's): the theme's frames and
+    /// pictures are within its contract, and with a contract that allows
+    /// nothing the frame and the pictures apart are named, each with how
+    /// far.
     #[test]
     fn a_games_own_theme_is_painted_by_both_painters() {
         let home = std::env::var_os("HOME").map(|h| Path::new(&h).join(".gameprinter"));
@@ -1008,6 +1042,10 @@ mod tests {
         println!("{}", o.text);
         assert_eq!(o.exit, 0, "{}", o.text);
         assert_eq!(o.json["frames"].as_array().unwrap().len(), 3);
+        // Every frame is held whole: its last has a post three times its
+        // size over the sky, whose top edge was 22 of 255 apart (GitHub
+        // issue 405).
+        assert_eq!(o.json["frames_held"], 3, "{}", o.text);
         assert!(o.json["held"].as_u64().unwrap() > 6, "{}", o.text);
 
         let contract = r.game.join("fidelity.toml");
@@ -1025,6 +1063,7 @@ mod tests {
         assert!(apart[0]["most"].as_u64().unwrap() > 0);
         assert!(apart[0]["picture"].as_str().unwrap().starts_with("art/"));
         assert!(o.text.contains("APART art/"), "{}", o.text);
+        assert!(o.text.contains("APART frame 600 of main"), "{}", o.text);
 
         // A folder that is no large-art theme is refused in words.
         let mut none = ask(1);

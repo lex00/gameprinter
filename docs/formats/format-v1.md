@@ -366,6 +366,12 @@ Those are the defaults. A game says its own in its contract, `[painters]` in `fi
 
 A canvas has one of two rules for how near a pixel is, and a page can't choose. One painted by the processor, as the headless shell's is, weighs in sixteenths of a pixel, rounded down. One painted by the graphics card, as an installed Chrome's is, weighs as near as it can. Until GitHub issue 360 the tools had the first rule, and installed Chrome was past the tolerance: up to 35 apart on a pixel and 2.96 on average. The tools now weigh three eighths of the way from the first rule to the second (`gp_look::paint`, `between_pixels`), and both are within it. The page leans an upright box by less than a pixel can show, since the processor's canvas would else give its edges whole pixels.
 
+The two kinds of canvas also differ at a box's edge, so the page leaves no edge of a scaled or turned picture to the canvas. A pixel at an edge takes the part of it the box covers, counted across the box and down it by themselves, each from the pixel's middle: all of it half a pixel inside the edge and none half a pixel outside (`Turned::back` in the tools). The page paints an upright box's partly covered rows, columns and corners alone at their cover (`paintUpright`, GitHub issue 402). A turned one it paints on a sheet with the picture's edge held past the box, fades each edge over that one pixel with a gradient, which a canvas works out at each pixel's middle, and lays the sheet pixel for pixel (`paintTurned`, GitHub issue 405). A quarter turn that leaves the box on whole pixels is drawn as it was.
+
+Until then a turned box's edge was the canvas's own. The processor's canvas counts a pixel's cover on four lines across it, so an edge that lies nearly level, as every sprite's top and bottom do under a camera that leans a little, had quarters of a pixel there, up to an eighth of one from the tools' (0.124 measured, 32 of 255 where white is over black); an edge that stands nearly upright was within a 32nd. The graphics card's canvas has the area, which at a corner, and along an edge turned further, is not the tools' count either: up to 61 of 255 on a white box's corner pixel. It showed by what was behind: a sprite 3.3 times its size, leaning by a sixth of a degree, was 10 of 255 apart on grey, 6 on black, 26 on a bright sky and 29 on white, and the measured sprite turned 45 degrees 14 on grey and 21 on white. Now a white box over black, scaled from a 50th to 3.3 times and turned from a sixth of a degree to 45, is within 2 of 255 of the tools' count on every pixel, on both kinds of canvas.
+
+The sheet costs the page time on a turned picture and on no other. In the shell at scale 4, a frame of 60 sprites of 24 by 48 game pixels under a camera that leans took 3.2 ms before and 4.3 after, at three fifths of their size 1.3 and 2.3, and turned 15 degrees 3.3 and 8.2. 60 scaled and not turned took 1.9 before and after.
+
 Measured on 2026-12-24 on a Mac in Chrome Headless Shell 156.0.8078.4 and in installed Chrome 159.0.8154.113 ("Chrome" in the table). The art is a made-up sprite in a box of 16 by 16 game pixels on a flat ground: a disc with a dark edge, four flat colours and a quarter of single-pixel checks. At scale 1 its picture is 16 by 16, at scale 6 it is 96 by 96. A pixel counts when either painter paints it. It differs by the largest of its red, green and blue. "Before" is the tools' painter taking the nearest pixel, as it did until GitHub issue 321, against the shell on 2026-12-22.
 
 | Scale | Transform | Pixels | Before: differ | Before: most | Before: mean | Shell: differ | Shell: most | Shell: mean | Chrome: differ | Chrome: most | Chrome: mean |
@@ -374,22 +380,24 @@ Measured on 2026-12-24 on a Mac in Chrome Headless Shell 156.0.8078.4 and in ins
 | 1 | scale 1/2 | 62 | 45 | 173 | 51.4 | 30 | 2 | 0.52 | 3 | 1 | 0.05 |
 | 1 | scale 3/4 | 136 | 96 | 158 | 31.6 | 82 | 4 | 0.94 | 77 | 9 | 1.66 |
 | 1 | scale 3/2 | 512 | 337 | 173 | 32.1 | 264 | 5 | 0.76 | 281 | 10 | 1.51 |
-| 1 | turn 15 | 236 | 171 | 132 | 30.9 | 156 | 13 | 1.42 | 154 | 10 | 1.97 |
-| 1 | turn 45 | 248 | 192 | 108 | 27.1 | 173 | 5 | 1.40 | 166 | 9 | 1.99 |
-| 1 | turn 90 | 208 | 0 | 0 | 0 | 0 | 0 | 0.00 | 100 | 2 | 0.49 |
+| 1 | turn 15 | 236 | 171 | 132 | 30.9 | 139 | 6 | 1.19 | 156 | 13 | 2.73 |
+| 1 | turn 45 | 248 | 192 | 108 | 27.1 | 168 | 5 | 1.22 | 184 | 9 | 2.60 |
+| 1 | turn 90 | 208 | 0 | 0 | 0 | 0 | 0 | 0.00 | 134 | 2 | 0.61 |
 | 6 | scale 1/4 | 472 | 153 | 151 | 26.0 | 58 | 1 | 0.12 | 22 | 1 | 0.05 |
 | 6 | scale 1/2 | 1858 | 490 | 173 | 21.3 | 53 | 1 | 0.03 | 8 | 1 | 0.00 |
 | 6 | scale 3/4 | 4186 | 1173 | 151 | 17.1 | 654 | 4 | 0.24 | 660 | 12 | 0.45 |
 | 6 | scale 3/2 | 16652 | 4876 | 173 | 16.2 | 2988 | 5 | 0.28 | 3667 | 11 | 0.66 |
-| 6 | turn 15 | 7430 | 2122 | 173 | 15.6 | 1871 | 14 | 0.50 | 1936 | 13 | 0.81 |
-| 6 | turn 45 | 7404 | 2163 | 144 | 15.6 | 1871 | 13 | 0.53 | 2023 | 13 | 0.83 |
-| 6 | turn 90 | 7232 | 0 | 0 | 0 | 0 | 0 | 0.00 | 1691 | 2 | 0.23 |
+| 6 | turn 15 | 7439 | 2122 | 173 | 15.6 | 1872 | 8 | 0.47 | 2007 | 18 | 1.01 |
+| 6 | turn 45 | 7412 | 2163 | 144 | 15.6 | 1869 | 7 | 0.48 | 2051 | 14 | 1.04 |
+| 6 | turn 90 | 7242 | 0 | 0 | 0 | 0 | 0 | 0.00 | 1903 | 2 | 0.26 |
 | 1 | a camera's frame | 549 |   |   |   | 222 | 8 | 0.92 | 201 | 8 | 1.07 |
 | 6 | a camera's frame | 17321 |   |   |   | 3447 | 13 | 0.42 | 3532 | 15 | 0.77 |
-| 1 | a radial view's cut pieces | 353 |   |   |   | 88 | 14 | 0.50 | 81 | 9 | 0.68 |
-| 6 | a radial view's cut pieces | 11675 |   |   |   | 493 | 12 | 0.08 | 478 | 9 | 0.12 |
+| 1 | a radial view's cut pieces | 351 |   |   |   | 82 | 5 | 0.46 | 90 | 10 | 1.03 |
+| 6 | a radial view's cut pieces | 11691 |   |   |   | 488 | 10 | 0.08 | 526 | 14 | 0.18 |
 
 The four scales are about the middle of the box. About its foot, as the checks now keep them, each is the same picture a whole number of game pixels lower or higher and gives the same numbers. The camera's frame is six bodies on two lanes of a perspective view, at scales from about 1/5 to 4 and standing between pixels. The radial view's pieces are two that stand on a line, one of them turned by 70 degrees, each painted in its clipped parts (GitHub issue 342).
+
+The three turns and the radial view's pieces were measured again on 2026-12-25, in the same two browsers, over white and not the grey of the other rows: the sprite's dark edge shows a turned box's edge most there (GitHub issue 405). "Before" in those rows is still over grey. In installed Chrome the turns at scale 1 are over the average, 2.73 and 2.60, and turn 15 at scale 6 has a pixel 18 apart. That is not the box's edge, which is the tools' in both browsers. It is how a picture's own pixels are weighed, and it is over grey too since GitHub issue 402 moved the tools' sample point: 2.24 on turn 15 at scale 1 there, and 2.62 and 17 on the two upright cases the checks keep now. The other rows' Chrome numbers are from before that. The checks run in the shell, where every case is within the tolerance.
 
 A letter of a theme's font ([theme](theme.md#fonts), GitHub issue 335) is one picture both painters put down one pixel to one, at a whole canvas pixel, so none is sampled: `scripts/web/page/letters.test.mjs` holds the page to the tools' painter on three lines of words, two of them placed by a camera at two sizes, at scales 1 and 3. A pixel a letter covers whole is the same in both. One it covers in part is at most 1 of 255 apart, since the canvas keeps a colour multiplied by its alpha in 8 bits.
 
@@ -404,7 +412,7 @@ Two other ways were measured and not taken:
 - The page with smoothing off, against the old nearest pixel. At scale 6 the four scales differed on 56, 130, 508 and 1762 pixels by up to 230: the two break a tie between two pixels different ways. With the tie broken as the canvas breaks it, the scales are equal and the turns differ on 55 and 62 pixels by up to 190. It would make the page's art jagged for the sake of the tools.
 - One Rust painter for both, as wasm in the page. The trial module was 28 KB (12 KB compressed), so its size is no bar. A frame of a room and 60 turned sprites took it 15.3 ms at scale 4 and 34.6 ms at scale 6, where the canvas took 1.9 and 3.7 ms. A frame at 60 a second has 16.7 ms.
 
-`crates/gp-look/tests/painters.rs` writes and holds the tools' pictures of the 22 cases (`scripts/web/page/painters.json`), and `scripts/web/page/painters.test.mjs` paints them on a real browser's canvas and holds them to the tolerance. `GP_CHROME` names another browser for the page's tests: run them so with an installed Chrome after a change of either painter, since the shell alone has only one of the two rules.
+`crates/gp-look/tests/painters.rs` writes and holds the tools' pictures of the 22 cases (`scripts/web/page/painters.json`), each over the ground it names, and `scripts/web/page/painters.test.mjs` paints them on a real browser's canvas and holds them to the tolerance. `GP_CHROME` names another browser for the page's tests: run them so with an installed Chrome after a change of either painter, since the shell alone has only one of the two rules.
 
 A draw with no transform, or the identity, is painted as it always was in both. There the tools take the nearest pixel and the page smooths, so their pixels are not held to each other.
 
@@ -415,10 +423,10 @@ The checks above paint pictures made up here, since the tools repo reads no game
 | Measured | Held |
 |---|---|
 | Each of the theme's pictures that is scaled, turned or drawn by lines, and each drawn with no transform that is made at its box times the scale, painted alone | To the game's `[painters]` ([contract](contract.md#the-painters)); one over it is named with its frame, its box and how far apart it is, and the command exits 1 |
-| The whole frame | No: said for each frame |
+| The whole frame | To the same two numbers (GitHub issue 405); one over them is named with how far apart it is, and the command exits 1. A frame with a picture of the theme's drawn with no transform at another size than its own is said as `not held` |
 | In a frame over the contract's numbers, every other draw | No: said as `apart, not held`. One of the theme's drawn with no transform at another size than its own is said to be so: the page smooths it and the tools take the nearest pixel, and `gp theme build --check` is what fails on it ([theme-build.md](theme-build.md), GitHub issue 404) |
 
-A whole frame is not held, since a picture alone is painted on a grey ground (90 of 255) and a frame has it over whatever is behind. The two painters differ at a scaled or turned picture's edge by how much of a pixel it covers, about an eighth of one where it was measured, and that shows as far apart as the picture and the ground differ there: one sprite 3.3 times its size was 10 apart alone on the grey, 6 on black, 26 on a bright sky and 29 on white, and its frame over that sky 22. A theme whose pictures are all at their size and the look's own pixels had frames 11 apart at most and 0.12 on average.
+A picture alone is painted on a grey ground (90 of 255) and a frame has it over whatever is behind, so a frame shows what the grey does not: a dark edge over a bright sky. A picture alone is still held, since its average is over its own pixels and a frame's is over the whole window. Until GitHub issue 405 a frame was only said, for the two painters had a turned box's edge an eighth of a pixel's cover apart ("The two painters"): a made-up theme's post, 3.3 times its size under a camera that leans, was 10 apart alone and its frame over the sky 22. With the edge the same in both, that theme's frames are 3, 4 and 3 apart at most (13, 15 and 22 before) and 0.84 to 0.87 on average. A theme whose pictures are all at their size and the look's own pixels has frames 11 apart at most and 0.13 on average, before and after.
 
 A theme that asks to be drawn under its own scale (`#+ draw_scale`) has the page make its pictures smaller first, which the tools' painter doesn't, so there only its planes and its layers drawn by lines are held; `--scale` with the theme's own scale holds the rest. An arcade game drawn by its board's art is refused. The command writes nothing. A game's own checks run it, and so does gp serve's runner after a landing that changed a theme ([landing](../landing.md#the-themes-a-landing-changed)).
 
