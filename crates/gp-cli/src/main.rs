@@ -246,7 +246,7 @@ use clap::{Parser, Subcommand};
 pub use gp_cli_kit::Outcome;
 // The theme commands, at their old paths (crates/gp-theme-cli).
 use gp_theme_cli::{
-    ladder, theme, theme_actor, theme_apng, theme_build, theme_catalogue, theme_coverage,
+    ladder, moves, theme, theme_actor, theme_apng, theme_build, theme_catalogue, theme_coverage,
     theme_element, theme_element_grow, theme_element_item, theme_element_original,
     theme_element_place, theme_fit, theme_fit_large, theme_frame_checks, theme_generate,
     theme_hint, theme_kit, theme_ladder, theme_look, theme_pending, theme_picture_hand, theme_play,
@@ -538,6 +538,10 @@ enum Cmd {
         #[command(subcommand)]
         cmd: theme::ThemeCmd,
     },
+    /// Moves: videos of a performer that later drive a character, kept in
+    /// a library in the home with what gp measured of each and who may
+    /// use it (docs/moves.md).
+    Move(moves::MoveArgs),
     /// Make, publish to and test registries.
     Registry {
         #[command(subcommand)]
@@ -2109,6 +2113,7 @@ fn dispatch(cmd: &Cmd) -> Result<Outcome> {
             }
             Ok(o)
         }
+        Cmd::Move(a) => moves::run(a, &gp_evidence::Paths::from_env()?),
         Cmd::Mechanic { cmd } => mechanic::run(cmd, &gp_evidence::Paths::from_env()?),
         Cmd::Serve { opts } => serve::run(opts, &gp_evidence::Paths::from_env()?),
         Cmd::Package { cmd } => match cmd {

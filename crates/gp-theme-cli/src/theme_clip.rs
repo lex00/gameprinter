@@ -113,7 +113,7 @@ fn pngs(dir: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// ffprobe's `24000/1001`.
-fn rate(s: &str) -> Option<f64> {
+pub(crate) fn rate(s: &str) -> Option<f64> {
     let (a, b) = s.split_once('/').unwrap_or((s, "1"));
     let f = a.trim().parse::<f64>().ok()? / b.trim().parse::<f64>().ok()?;
     (f.is_finite() && f > 0.0).then_some(f)

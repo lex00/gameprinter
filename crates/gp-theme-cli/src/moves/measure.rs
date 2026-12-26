@@ -1,0 +1,524 @@
+//! A move's measures (docs/moves.md, "The measures"): what ffprobe says of
+//! the file, and numbers worked out from its frames and its sound with no
+//! detector. The frames are read small and grey, at most [`RATE`] a
+//! second, from ffmpeg's pipe; the sound as mono samples.
+
+use std::io::Read as _;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+
+/// The long side of a frame as it is measured, in pixels.
+pub(crate) const SIDE: u32 = 320;
+/// The most frames a second that are measured.
+pub(crate) const RATE: f64 = 15.0;
+/// A cut: the whole frame changes by this much (grey levels, 0 to 255)
+/// from one measured frame to the next, and by [`CUT_TIMES`] the usual.
+pub(crate) const CUT: f64 = 30.0;
+pub(crate) const CUT_TIMES: f64 = 3.0;
+/// A steady camera: the frame's border changes by less than this.
+pub(crate) const STEADY: f64 = 2.0;
+/// A blurred frame: its sharpness is under this share of the median.
+pub(crate) const SOFT: f64 = 0.5;
+/// The sound's samples a second, as it is read.
+const PCM_RATE: u32 = 8000;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Measures {
+    /// Its length in seconds.
+    pub seconds: f64,
+    pub width: u32,
+    pub height: u32,
+    /// Frames a second.
+    pub fps: f64,
+    pub audio: bool,
+    /// The times of its cuts, in seconds.
+    #[serde(default)]
+    pub cuts: Vec<f64>,
+    pub camera: Camera,
+    pub blur: Blur,
+    pub motion: Motion,
+    /// From the sound, when there is some: an estimate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beats: Option<Beats>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Camera {
+    /// The usual change of the frame's outer tenth between measured
+    /// frames, in grey levels.
+    pub border: f64,
+    /// Under [`STEADY`].
+    pub steady: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Blur {
+    /// The median frame's sharpness: the variance of its Laplacian.
+    pub median: f64,
+    /// The share of frames under [`SOFT`] of that.
+    pub soft_share: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Motion {
+    /// The change of the frame's middle between measured frames, in grey
+    /// levels: its mean, its most and when.
+    pub mean: f64,
+    pub peak: f64,
+    pub peak_at: f64,
+    /// The mean of each stretch of `step` seconds, from the start.
+    pub step: f64,
+    pub by_step: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Beats {
+    /// Beats a minute, when the sound has a pulse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo: Option<f64>,
+    /// The beats' times at that tempo, in seconds.
+    #[serde(default)]
+    pub beats: Vec<f64>,
+    /// When a sound starts, in seconds.
+    #[serde(default)]
+    pub onsets: Vec<f64>,
+}
+
+/// What each measured frame gave, for picking a span (`gp move trim
+/// --best`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Series {
+    /// Measured frames a second.
+    pub rate: f64,
+    /// Each frame's change from the one before: the whole frame, its
+    /// border and its middle. The first frame's is 0.
+    pub whole: Vec<f64>,
+    pub border: Vec<f64>,
+    pub middle: Vec<f64>,
+    pub sharp: Vec<f64>,
+}
+
+fn round2(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
+}
+
+fn median(v: &[f64]) -> f64 {
+    let mut s: Vec<f64> = v.iter().copied().filter(|x| x.is_finite()).collect();
+    if s.is_empty() {
+        return 0.0;
+    }
+    s.sort_by(f64::total_cmp);
+    s[s.len() / 2]
+}
+
+fn mean(v: &[f64]) -> f64 {
+    if v.is_empty() {
+        0.0
+    } else {
+        v.iter().sum::<f64>() / v.len() as f64
+    }
+}
+
+impl Series {
+    /// Takes the next frame, `w` by `h` grey bytes, with the one before.
+    fn push(&mut self, f: &[u8], before: Option<&[u8]>, w: usize, h: usize) {
+        let (bx, by) = ((w / 10).max(1), (h / 10).max(1));
+        let (mut whole, mut border, mut middle) = ([0u64; 2], [0u64; 2], [0u64; 2]);
+        if let Some(b) = before {
+            for y in 0..h {
+                for x in 0..w {
+                    let d = u64::from(f[y * w + x].abs_diff(b[y * w + x]));
+                    whole[0] += d;
+                    whole[1] += 1;
+                    if x < bx || x >= w - bx || y < by || y >= h - by {
+                        border[0] += d;
+                        border[1] += 1;
+                    } else if (w / 4..w - w / 4).contains(&x) && (h / 4..h - h / 4).contains(&y) {
+                        middle[0] += d;
+                        middle[1] += 1;
+                    }
+                }
+            }
+        }
+        let of = |s: [u64; 2]| {
+            if s[1] == 0 {
+                0.0
+            } else {
+                s[0] as f64 / s[1] as f64
+            }
+        };
+        self.whole.push(of(whole));
+        self.border.push(of(border));
+        self.middle.push(of(middle));
+        // The variance of the Laplacian: high where edges are crisp.
+        let (mut sum, mut sq, mut n) = (0.0, 0.0, 0.0);
+        for y in 1..h.saturating_sub(1) {
+            for x in 1..w.saturating_sub(1) {
+                let p = |x: usize, y: usize| f64::from(f[y * w + x]);
+                let l = 4.0 * p(x, y) - p(x - 1, y) - p(x + 1, y) - p(x, y - 1) - p(x, y + 1);
+                sum += l;
+                sq += l * l;
+                n += 1.0;
+            }
+        }
+        self.sharp.push(if n == 0.0 {
+            0.0
+        } else {
+            sq / n - (sum / n) * (sum / n)
+        });
+    }
+
+    /// The frames a cut lands on: each is the first frame after it.
+    pub fn cuts(&self) -> Vec<usize> {
+        let moving: Vec<f64> = self.whole.iter().skip(1).copied().collect();
+        let usual = median(&moving);
+        let mut out: Vec<usize> = Vec::new();
+        for (i, d) in self.whole.iter().enumerate() {
+            if *d < CUT || *d < CUT_TIMES * usual {
+                continue;
+            }
+            // A flash is one cut, not one a frame.
+            if out
+                .last()
+                .is_some_and(|l| ((i - l) as f64) < 0.2 * self.rate)
+            {
+                continue;
+            }
+            out.push(i);
+        }
+        out
+    }
+
+    /// The span of `seconds` with no cut, the steadiest border and the
+    /// sharpest frames: its start and end in seconds.
+    pub fn best(&self, seconds: f64) -> Result<(f64, f64)> {
+        let n = (seconds * self.rate).round() as usize;
+        let len = self.whole.len();
+        if n < 2 || n > len {
+            bail!(
+                "no span of {seconds} s: the move is {:.2} s long",
+                len as f64 / self.rate
+            );
+        }
+        let cuts = self.cuts();
+        let sharp = median(&self.sharp).max(1e-9);
+        let mut best: Option<(f64, usize)> = None;
+        for s in 0..=len - n {
+            if cuts.iter().any(|c| *c > s && *c < s + n) {
+                continue;
+            }
+            let cost =
+                mean(&self.border[s + 1..s + n]) / STEADY - mean(&self.sharp[s..s + n]) / sharp;
+            if best.is_none_or(|(b, _)| cost < b) {
+                best = Some((cost, s));
+            }
+        }
+        let Some((_, s)) = best else {
+            bail!(
+                "no span of {seconds} s without a cut: the cuts are at {}",
+                times(&cuts, self.rate)
+            );
+        };
+        let start = round2(s as f64 / self.rate);
+        Ok((start, round2(start + seconds)))
+    }
+}
+
+fn times(frames: &[usize], rate: f64) -> String {
+    frames
+        .iter()
+        .map(|c| format!("{:.2} s", *c as f64 / rate))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What ffprobe says of a video.
+struct Probe {
+    seconds: f64,
+    width: u32,
+    height: u32,
+    fps: f64,
+    audio: bool,
+}
+
+fn need(e: &std::io::Error, tool: &str) -> anyhow::Error {
+    anyhow!("{tool} can't be run ({e}): a move is measured with ffmpeg and ffprobe. Install ffmpeg")
+}
+
+fn probe(file: &Path) -> Result<Probe> {
+    let o = Command::new("ffprobe")
+        .args(["-v", "error", "-of", "json", "-show_entries"])
+        .arg("format=duration:stream=codec_type,width,height,avg_frame_rate:stream_side_data=rotation")
+        .arg(file)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| need(&e, "ffprobe"))?;
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
+    let streams = v["streams"].as_array().cloned().unwrap_or_default();
+    let kind = |k: &str| streams.iter().find(|s| s["codec_type"] == k);
+    let video = kind("video").ok_or_else(|| {
+        anyhow!(
+            "{}: ffprobe finds no video in it. {}",
+            file.display(),
+            String::from_utf8_lossy(&o.stderr).trim()
+        )
+    })?;
+    let fps = video["avg_frame_rate"]
+        .as_str()
+        .and_then(crate::theme_clip::rate)
+        .ok_or_else(|| anyhow!("{}: its video has no frame rate", file.display()))?;
+    let side = |k: &str| video[k].as_u64().unwrap_or(0) as u32;
+    // A phone's upright video is stored on its side with a turn.
+    let turned = video["side_data_list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["rotation"].as_i64())
+        .any(|r| r.rem_euclid(180) == 90);
+    let (width, height) = if turned {
+        (side("height"), side("width"))
+    } else {
+        (side("width"), side("height"))
+    };
+    if width == 0 || height == 0 {
+        bail!("{}: its video has no size", file.display());
+    }
+    Ok(Probe {
+        seconds: v["format"]["duration"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0.0),
+        width,
+        height,
+        fps,
+        audio: kind("audio").is_some(),
+    })
+}
+
+/// The video's frames, small and grey, each measured as it comes.
+fn series(file: &Path, p: &Probe) -> Result<Series> {
+    let long = f64::from(p.width.max(p.height));
+    let even = |s: u32| ((f64::from(s) * f64::from(SIDE) / long / 2.0).round() as usize * 2).max(2);
+    let (w, h) = (even(p.width), even(p.height));
+    let rate = p.fps.min(RATE);
+    let mut filter = format!("scale={w}:{h}:flags=area,format=gray");
+    if p.fps > RATE {
+        filter = format!("fps={RATE},{filter}");
+    }
+    let mut child = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(file)
+        .args(["-map", "0:v:0", "-vf", &filter])
+        .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| need(&e, "ffmpeg"))?;
+    let mut err = child.stderr.take().context("ffmpeg's errors")?;
+    let said = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = err.read_to_string(&mut s);
+        s
+    });
+    let mut out = child.stdout.take().context("ffmpeg's frames")?;
+    let mut s = Series {
+        rate,
+        ..Series::default()
+    };
+    let (mut frame, mut before) = (vec![0u8; w * h], Vec::new());
+    while out.read_exact(&mut frame).is_ok() {
+        s.push(&frame, (!before.is_empty()).then_some(&before[..]), w, h);
+        std::mem::swap(&mut frame, &mut before);
+        frame.resize(w * h, 0);
+    }
+    let status = child.wait()?;
+    let said = said.join().unwrap_or_default();
+    if !status.success() || s.whole.is_empty() {
+        bail!("ffmpeg can't decode {}: {}", file.display(), said.trim());
+    }
+    Ok(s)
+}
+
+/// The sound as mono samples, [`PCM_RATE`] a second.
+fn pcm(file: &Path) -> Result<Vec<i16>> {
+    let o = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(file)
+        .args(["-vn", "-map", "0:a:0", "-ac", "1"])
+        .args(["-ar", &PCM_RATE.to_string(), "-f", "s16le", "-"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| need(&e, "ffmpeg"))?;
+    if !o.status.success() {
+        bail!(
+            "ffmpeg can't decode the sound of {}: {}",
+            file.display(),
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
+    }
+    Ok(o.stdout
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
+        .collect())
+}
+
+/// Onsets, a tempo and its beats from mono samples: how much louder each
+/// 10 ms is than the one before, its peaks, the lag at which that curve
+/// most repeats (50 to 200 beats a minute, those near 120 preferred), and
+/// the grid at that tempo that lands on the most of it. An estimate.
+pub(crate) fn beats(pcm: &[i16], rate: u32) -> Beats {
+    let hop = (rate / 100).max(1) as usize;
+    let at = |i: usize| i as f64 * hop as f64 / f64::from(rate);
+    let loud: Vec<f64> = pcm
+        .chunks(hop)
+        .map(|c| {
+            let e: f64 = c.iter().map(|s| (f64::from(*s) / 32768.0).powi(2)).sum();
+            (e / c.len() as f64 + 1e-6).ln()
+        })
+        .collect();
+    let mut rise = vec![0.0; loud.len()];
+    for i in 1..loud.len() {
+        rise[i] = (loud[i] - loud[i - 1]).max(0.0);
+    }
+    let m = mean(&rise);
+    let sd = mean(&rise.iter().map(|r| (r - m).powi(2)).collect::<Vec<_>>()).sqrt();
+    if sd < 1e-6 {
+        return Beats::default();
+    }
+    // A peak well over the usual rise, the larger of two within 80 ms.
+    let mut onsets: Vec<usize> = Vec::new();
+    for i in 1..rise.len().saturating_sub(1) {
+        if rise[i] < m + sd || rise[i] <= rise[i - 1] || rise[i] < rise[i + 1] {
+            continue;
+        }
+        match onsets.last().copied() {
+            Some(l) if at(i) - at(l) < 0.08 => {
+                if rise[i] > rise[l] {
+                    *onsets.last_mut().expect("one") = i;
+                }
+            }
+            _ => onsets.push(i),
+        }
+    }
+    let lag_of = |bpm: f64| 60.0 / bpm * f64::from(rate) / hop as f64;
+    let (lo, hi) = (lag_of(200.0).floor() as usize, lag_of(50.0).ceil() as usize);
+    let again = |lag: usize| {
+        let n = rise.len() - lag;
+        (0..n).map(|i| rise[i] * rise[i + lag]).sum::<f64>() / n as f64
+    };
+    let mut out = Beats {
+        tempo: None,
+        beats: Vec::new(),
+        onsets: onsets.iter().map(|i| round2(at(*i))).collect(),
+    };
+    // Under two of the slowest beats there is no pulse to find.
+    if rise.len() < 2 * hi + 2 || onsets.len() < 3 {
+        return out;
+    }
+    let near = |lag: f64| {
+        let octaves = (60.0 / (lag * hop as f64 / f64::from(rate)) / 120.0).log2();
+        (-0.5 * octaves * octaves).exp()
+    };
+    let Some(lag) = (lo.max(1)..=hi)
+        .max_by(|a, b| (again(*a) * near(*a as f64)).total_cmp(&(again(*b) * near(*b as f64))))
+    else {
+        return out;
+    };
+    // The peak between the steps, by the curve through its neighbours.
+    let (a, b, c) = (again(lag - 1), again(lag), again(lag + 1));
+    let bend = a - 2.0 * b + c;
+    let lag = lag as f64
+        + if bend < 0.0 {
+            (0.5 * (a - c) / bend).clamp(-0.5, 0.5)
+        } else {
+            0.0
+        };
+    out.tempo = Some(round2(60.0 / (lag * hop as f64 / f64::from(rate))));
+    let hit = |i: f64| {
+        let i = i.round() as usize;
+        (i.saturating_sub(1)..=i + 1)
+            .filter_map(|k| rise.get(k))
+            .fold(0.0, |m: f64, r| m.max(*r))
+    };
+    let on = |phase: usize| {
+        let mut t = phase as f64;
+        let mut sum = 0.0;
+        while t < rise.len() as f64 {
+            sum += hit(t);
+            t += lag;
+        }
+        sum
+    };
+    let phase = (0..lag.ceil() as usize)
+        .max_by(|a, b| on(*a).total_cmp(&on(*b)))
+        .unwrap_or(0);
+    let mut t = phase as f64;
+    while t < rise.len() as f64 {
+        out.beats.push(round2(t * hop as f64 / f64::from(rate)));
+        t += lag;
+    }
+    out
+}
+
+/// A video's measures, and what each measured frame gave.
+pub(crate) fn measure(file: &Path) -> Result<(Measures, Series)> {
+    if !file.is_file() {
+        bail!("{} is not there", file.display());
+    }
+    let p = probe(file)?;
+    let s = series(file, &p)?;
+    let cuts = s.cuts();
+    let calm: Vec<f64> = (1..s.border.len())
+        .filter(|i| !cuts.contains(i))
+        .map(|i| s.border[i])
+        .collect();
+    let border = median(&calm);
+    let sharp = median(&s.sharp);
+    let soft = s.sharp.iter().filter(|x| **x < SOFT * sharp).count();
+    let step = 0.5;
+    let per = ((step * s.rate).round() as usize).max(1);
+    let moving = &s.middle[1.min(s.middle.len())..];
+    let peak = (1..s.middle.len())
+        .max_by(|a, b| s.middle[*a].total_cmp(&s.middle[*b]))
+        .unwrap_or(0);
+    let seconds = if p.seconds > 0.0 {
+        p.seconds
+    } else {
+        s.whole.len() as f64 / s.rate
+    };
+    let m = Measures {
+        seconds: round2(seconds),
+        width: p.width,
+        height: p.height,
+        fps: round2(p.fps),
+        audio: p.audio,
+        cuts: cuts.iter().map(|c| round2(*c as f64 / s.rate)).collect(),
+        camera: Camera {
+            border: round2(border),
+            steady: border < STEADY,
+        },
+        blur: Blur {
+            median: round2(sharp),
+            soft_share: round2(soft as f64 / s.sharp.len() as f64),
+        },
+        motion: Motion {
+            mean: round2(mean(moving)),
+            peak: round2(s.middle.get(peak).copied().unwrap_or(0.0)),
+            peak_at: round2(peak as f64 / s.rate),
+            step,
+            by_step: s.middle.chunks(per).map(|c| round2(mean(c))).collect(),
+        },
+        beats: if p.audio {
+            Some(beats(&pcm(file)?, PCM_RATE))
+        } else {
+            None
+        },
+    };
+    Ok((m, s))
+}

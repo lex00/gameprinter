@@ -8,6 +8,7 @@
 pub mod cli;
 pub mod clip_key;
 pub mod ladder;
+pub mod moves;
 pub mod theme;
 pub mod theme_actor;
 pub mod theme_apng;

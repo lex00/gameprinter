@@ -1,0 +1,1060 @@
+//! `gp move` (docs/moves.md; GitHub issue 379): a library of moves, the
+//! videos of a performer that later drive a character. Each move is a
+//! folder of the library, `$GP_HOME/moves/NAME/`: the video as it came
+//! (`source.EXT`), its record (`move.toml`) and, for one fetched from a
+//! link, yt-dlp's `info.json`. The library is never inside a git work
+//! tree: nothing of it goes in a repo.
+//!
+//! The record keeps where the video came from, who may use it
+//! ([`Rights`]), what gp measured of it ([`measure`]) and what a reviewer
+//! said of it ([`Review`]). `gp move list` ranks the moves by how well
+//! each would drive a character ([`score`]).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use clap::{Args, Subcommand, ValueEnum};
+use gp_evidence::Paths;
+use gp_theme::pix::Rgba;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::Outcome;
+
+pub(crate) mod measure;
+#[cfg(test)]
+mod tests;
+
+use measure::Measures;
+
+/// The record's format line.
+pub const FORMAT: &str = "gp-move 1";
+/// The record's file in a move's folder.
+pub const RECORD: &str = "move.toml";
+/// The downloader a link is fetched with.
+const YT_DLP: &str = "yt-dlp";
+/// The length a driver should have, in seconds.
+const SHORTEST: f64 = 3.0;
+const LONGEST: f64 = 30.0;
+/// A median sharpness under this is soft.
+const SOFT_MEDIAN: f64 = 40.0;
+/// More blurred frames than this share loses points.
+const SOFT_SHARE: f64 = 0.25;
+
+#[derive(Args)]
+pub struct MoveArgs {
+    /// The library's folder (default: $GP_HOME/moves). Refused inside a
+    /// git work tree: nothing of the library goes in a repo.
+    #[arg(long, global = true)]
+    pub library: Option<PathBuf>,
+    #[command(subcommand)]
+    pub cmd: MoveCmd,
+}
+
+/// Who may use a move.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Rights {
+    /// The person's own video.
+    Mine,
+    /// Used under a licence.
+    Licensed,
+    /// Its owner was asked and hasn't answered.
+    Asked,
+    #[default]
+    Unknown,
+}
+
+impl Rights {
+    fn word(self) -> &'static str {
+        match self {
+            Rights::Mine => "mine",
+            Rights::Licensed => "licensed",
+            Rights::Asked => "asked",
+            Rights::Unknown => "unknown",
+        }
+    }
+}
+
+/// Whether a video is a dance's first, or someone's own take on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Original,
+    Remake,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum YesNo {
+    Yes,
+    No,
+}
+
+/// What a move is about, as `add` and `set` take it.
+#[derive(Args, Default)]
+pub struct About {
+    /// The style of dance, a genre: the library is sorted by it.
+    #[arg(long)]
+    pub style: Option<String>,
+    /// The one dance it is, when it has a name.
+    #[arg(long)]
+    pub dance: Option<String>,
+    /// Whether it is the dance's first video or a remake.
+    #[arg(long, value_enum)]
+    pub kind: Option<Kind>,
+    /// Who may use it (default: unknown). A move marked unknown or asked
+    /// is for trials only.
+    #[arg(long, value_enum)]
+    pub rights: Option<Rights>,
+    /// A note, added to the record's.
+    #[arg(long)]
+    pub note: Vec<String>,
+    /// A tag, added to the record's.
+    #[arg(long)]
+    pub tag: Vec<String>,
+}
+
+#[derive(Subcommand)]
+pub enum MoveCmd {
+    /// Add a video to the library as a move and measure it. A file is
+    /// copied in. A link is fetched with yt-dlp, one video at a time: a
+    /// playlist, a channel or a search is refused.
+    Add {
+        /// A video file, or a post's link (http or https).
+        source: String,
+        /// The move's name: lower-case letters, digits, - and _.
+        #[arg(long)]
+        name: String,
+        #[command(flatten)]
+        about: About,
+        /// Print what would be fetched and written. Nothing is fetched or
+        /// written.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Measure a move again and write its record: length, size, rate,
+    /// sound, cuts, camera, blur, motion and beats.
+    Measure { name: String },
+    /// Set what a reviewer sees and gp can't measure (people, whole body,
+    /// face) and what the move is about.
+    Set {
+        name: String,
+        /// How many people are in the picture.
+        #[arg(long)]
+        people: Option<u32>,
+        /// Whether the performer's whole body stays in the picture.
+        #[arg(long, value_enum)]
+        whole_body: Option<YesNo>,
+        /// Whether the performer's face shows.
+        #[arg(long, value_enum)]
+        face: Option<YesNo>,
+        #[command(flatten)]
+        about: About,
+    },
+    /// Draw a move's contact sheet, 16 frames with their times, for
+    /// judging people, whole body and face at a glance.
+    Sheet {
+        name: String,
+        /// The PNG to write (default: sheet.png in the move's folder),
+        /// outside any git work tree.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// List the moves, the best driver first, each with why it loses
+    /// points.
+    List {
+        /// Only moves with one of these rights: mine,licensed.
+        #[arg(long, value_enum, value_delimiter = ',')]
+        rights: Vec<Rights>,
+        /// Only moves of this style.
+        #[arg(long)]
+        style: Option<String>,
+        /// Only moves with this tag.
+        #[arg(long)]
+        tag: Option<String>,
+    },
+    /// Show a move's whole record.
+    Show { name: String },
+    /// Cut a span of a move out as a new move, encoded again with its
+    /// sound. The new move keeps which move and span it came from.
+    Trim {
+        name: String,
+        /// The span's start, in seconds.
+        #[arg(long, requires = "to", conflicts_with = "best")]
+        from: Option<f64>,
+        /// The span's end, in seconds.
+        #[arg(long, requires = "from")]
+        to: Option<f64>,
+        /// Pick the span of this many seconds with no cut, the steadiest
+        /// camera and the sharpest frames.
+        #[arg(long)]
+        best: Option<f64>,
+        /// The new move's name.
+        #[arg(long = "as")]
+        new: String,
+    },
+    /// Remove a move's folder. Without --yes it lists what it would
+    /// remove and removes nothing.
+    Drop {
+        name: String,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+/// The move and span a trimmed move was cut from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Parent {
+    pub name: String,
+    /// The parent's video, by its sha256.
+    pub sha256: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+/// What a reviewer says of a move. Unset is not known.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Review {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub people: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole_body: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face_visible: Option<bool>,
+}
+
+/// A move's record, `move.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Move {
+    pub format: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub link: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub platform: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub poster: String,
+    /// The day it was posted, `YYYY-MM-DD`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub posted: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub style: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dance: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Kind>,
+    #[serde(default)]
+    pub rights: Rights,
+    #[serde(default)]
+    pub notes: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// The day it was added.
+    pub added: String,
+    /// The video's file in the move's folder, and its sha256.
+    pub file: String,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Parent>,
+    #[serde(default)]
+    pub review: Review,
+    pub measures: Measures,
+}
+
+impl Move {
+    fn read(dir: &Path) -> Result<Self> {
+        let f = dir.join(RECORD);
+        let text = fs::read_to_string(&f).with_context(|| format!("reading {}", f.display()))?;
+        toml::from_str(&text).with_context(|| format!("{} is no move's record", f.display()))
+    }
+
+    fn write(&self, dir: &Path) -> Result<()> {
+        let f = dir.join(RECORD);
+        fs::write(&f, toml::to_string(self)?).with_context(|| format!("writing {}", f.display()))
+    }
+
+    fn tell(&mut self, a: &About) {
+        if let Some(s) = &a.style {
+            self.style = s.trim().to_owned();
+        }
+        if let Some(d) = &a.dance {
+            self.dance = d.trim().to_owned();
+        }
+        if a.kind.is_some() {
+            self.kind = a.kind;
+        }
+        if let Some(r) = a.rights {
+            self.rights = r;
+        }
+        self.notes.extend(a.note.iter().cloned());
+        for t in &a.tag {
+            if !self.tags.contains(t) {
+                self.tags.push(t.clone());
+            }
+        }
+    }
+}
+
+/// The library's folder: the one given, else the home's. Refused inside
+/// a git work tree.
+fn library(given: Option<&Path>, paths: &Paths) -> Result<PathBuf> {
+    let dir = given.map_or_else(|| paths.home.join("moves"), Path::to_path_buf);
+    outside_git(&dir, "the library")?;
+    Ok(dir)
+}
+
+fn outside_git(path: &Path, what: &str) -> Result<()> {
+    if let Some(repo) = gp_evidence::paths::enclosing_git_work_tree(path) {
+        bail!(
+            "{what} ({}) is inside the git work tree at {}: nothing of the moves library goes in a repo",
+            path.display(),
+            repo.display()
+        );
+    }
+    Ok(())
+}
+
+fn named(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 64
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    if !ok {
+        bail!("{name:?} is no move's name: lower-case letters, digits, - and _, 64 at most");
+    }
+    Ok(())
+}
+
+/// A move's folder, which must be there.
+fn folder(root: &Path, name: &str) -> Result<PathBuf> {
+    named(name)?;
+    let dir = root.join(name);
+    if !dir.join(RECORD).is_file() {
+        bail!(
+            "no move {name} in {}: gp move list has the moves",
+            root.display()
+        );
+    }
+    Ok(dir)
+}
+
+/// A new move's folder, which must not be there.
+fn free(root: &Path, name: &str) -> Result<PathBuf> {
+    named(name)?;
+    let dir = root.join(name);
+    if dir.exists() {
+        bail!(
+            "the move {name} is there already ({}): another name, or gp move drop {name} --yes",
+            dir.display()
+        );
+    }
+    Ok(dir)
+}
+
+fn is_link(source: &str) -> bool {
+    source.starts_with("http://") || source.starts_with("https://")
+}
+
+/// yt-dlp's arguments for asking what a link is, with no download.
+fn asks(link: &str) -> Vec<String> {
+    ["--no-playlist", "--flat-playlist", "--dump-single-json"]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .chain(["--no-warnings".to_owned(), "--".to_owned(), link.to_owned()])
+        .collect()
+}
+
+/// yt-dlp's arguments for fetching a link's one video into a folder,
+/// with its info.
+fn fetches(link: &str, into: &Path) -> Vec<String> {
+    vec![
+        "--no-playlist".to_owned(),
+        "--write-info-json".to_owned(),
+        "--no-progress".to_owned(),
+        "-o".to_owned(),
+        into.join("source.%(ext)s").display().to_string(),
+        "--".to_owned(),
+        link.to_owned(),
+    ]
+}
+
+/// A link's one video fetched into `into` as `source.EXT`, with yt-dlp's
+/// `info.json`: the video's file and the info.
+fn fetch(program: &str, link: &str, into: &Path) -> Result<(PathBuf, serde_json::Value)> {
+    let run = |args: Vec<String>| -> Result<Vec<u8>> {
+        let o = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| {
+                anyhow!(
+                    "{program} can't be run ({e}): a link is fetched with yt-dlp. Install it (brew install yt-dlp, or pipx install yt-dlp), or download the video yourself and give its file"
+                )
+            })?;
+        if !o.status.success() {
+            bail!(
+                "{program} can't fetch {link}: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            );
+        }
+        Ok(o.stdout)
+    };
+    let what: serde_json::Value = serde_json::from_slice(&run(asks(link))?)
+        .with_context(|| format!("{program}'s answer about {link}"))?;
+    if what["_type"] == "playlist" || what["entries"].is_array() {
+        bail!(
+            "{link} is a playlist, a channel or a search: a move is one video, fetched one at a time. Give one post's link"
+        );
+    }
+    run(fetches(link, into))?;
+    let info = into.join("source.info.json");
+    let text = fs::read_to_string(&info).with_context(|| format!("reading {}", info.display()))?;
+    fs::rename(&info, into.join("info.json"))?;
+    let video = fs::read_dir(into)?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("source."))
+        })
+        .ok_or_else(|| anyhow!("{program} wrote no video for {link}"))?;
+    Ok((video, serde_json::from_str(&text)?))
+}
+
+/// What the record takes from yt-dlp's info.
+fn told(m: &mut Move, info: &serde_json::Value) {
+    let s = |keys: &[&str]| {
+        keys.iter()
+            .filter_map(|k| info[*k].as_str())
+            .find(|s| !s.is_empty())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    m.platform = s(&["extractor_key", "extractor"]).to_lowercase();
+    m.poster = s(&["uploader", "channel", "uploader_id"]);
+    m.title = s(&["title"]);
+    let d = s(&["upload_date"]);
+    if d.len() == 8 && d.is_ascii() {
+        m.posted = format!("{}-{}-{}", &d[..4], &d[4..6], &d[6..]);
+    }
+}
+
+fn sha_of(file: &Path) -> Result<String> {
+    let b = fs::read(file).with_context(|| format!("reading {}", file.display()))?;
+    Ok(gp_theme::format::sha256_hex(&b))
+}
+
+/// A folder beside the moves that a new one is made in, then named: a
+/// move is whole or not there.
+fn making(root: &Path) -> Result<tempfile::TempDir> {
+    fs::create_dir_all(root).with_context(|| format!("making {}", root.display()))?;
+    Ok(tempfile::Builder::new()
+        .prefix(".making-")
+        .tempdir_in(root)?)
+}
+
+/// The move in `tmp` measured, its record written, and the folder named.
+fn land(mut m: Move, tmp: tempfile::TempDir, video: &Path, dir: &Path) -> Result<Move> {
+    m.format = FORMAT.to_owned();
+    m.added = gp_cli_kit::dates::today();
+    m.file = video
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    m.sha256 = sha_of(video)?;
+    m.measures = measure::measure(video)?.0;
+    m.write(tmp.path())?;
+    fs::rename(tmp.keep(), dir).with_context(|| format!("naming {}", dir.display()))?;
+    Ok(m)
+}
+
+fn add(
+    root: &Path,
+    source: &str,
+    name: &str,
+    about: &About,
+    dry: bool,
+    program: &str,
+) -> Result<Outcome> {
+    let dir = free(root, name)?;
+    let link = is_link(source);
+    if !link && !Path::new(source).is_file() {
+        bail!("{source} is no file here, and no http or https link");
+    }
+    if dry {
+        let mut text = String::new();
+        let mut calls = Vec::new();
+        if link {
+            for args in [asks(source), fetches(source, &dir)] {
+                calls.push(format!("{program} {}", args.join(" ")));
+            }
+            text.push_str(&format!("Would fetch {source} with yt-dlp, one video:\n"));
+            for c in &calls {
+                text.push_str(&format!("  {c}\n"));
+            }
+            text.push_str(&format!(
+                "Would write {}: source.EXT, info.json and {RECORD}.\n",
+                dir.display()
+            ));
+        } else {
+            text.push_str(&format!(
+                "Would copy {source} to {}: source.EXT and {RECORD}.\n",
+                dir.display()
+            ));
+        }
+        text.push_str("Nothing was fetched or written.\n");
+        return Ok(Outcome::ok(
+            json!({ "dry_run": true, "name": name, "dir": dir, "link": link, "calls": calls }),
+            text,
+        ));
+    }
+    let tmp = making(root)?;
+    let mut m = Move {
+        name: name.to_owned(),
+        ..Move::default()
+    };
+    let video = if link {
+        let (video, info) = fetch(program, source, tmp.path())?;
+        m.link = source.to_owned();
+        told(&mut m, &info);
+        video
+    } else {
+        let ext = Path::new(source)
+            .extension()
+            .map_or_else(|| "mp4".to_owned(), |e| e.to_string_lossy().to_lowercase());
+        let video = tmp.path().join(format!("source.{ext}"));
+        fs::copy(source, &video).with_context(|| format!("copying {source}"))?;
+        video
+    };
+    m.tell(about);
+    let m = land(m, tmp, &video, &dir)?;
+    Ok(shown(&m, &dir, &format!("Added the move {name}.\n")))
+}
+
+fn yes(b: Option<bool>) -> &'static str {
+    match b {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "?",
+    }
+}
+
+/// How well a move would drive a character, and why it loses points. A
+/// reviewer's field not yet set neither adds nor takes any.
+pub(crate) fn score(m: &Move) -> (i32, Vec<String>) {
+    let (mut score, mut loses, mut seen) = (70, Vec::new(), 0);
+    let mut lose = |n: i32, why: String| {
+        score -= n;
+        loses.push(why);
+    };
+    let s = &m.measures;
+    match s.cuts.len() {
+        0 => {}
+        1 => lose(15, "1 cut".to_owned()),
+        n => lose(15 * n.min(3) as i32, format!("{n} cuts")),
+    }
+    if !s.camera.steady {
+        lose(20, format!("camera moves ({})", s.camera.border));
+    }
+    if s.blur.median < SOFT_MEDIAN {
+        lose(10, format!("soft ({})", s.blur.median));
+    }
+    if s.blur.soft_share > SOFT_SHARE {
+        lose(
+            10,
+            format!("{:.0}% blurred frames", s.blur.soft_share * 100.0),
+        );
+    }
+    if s.seconds < SHORTEST {
+        lose(20, format!("short ({} s)", s.seconds));
+    } else if s.seconds > LONGEST {
+        lose(10, format!("long ({} s): trim it", s.seconds));
+    }
+    match m.review.people {
+        Some(1) => seen += 10,
+        Some(n) => lose(30, format!("{n} people")),
+        None => {}
+    }
+    match m.review.whole_body {
+        Some(true) => seen += 10,
+        Some(false) => lose(30, "body cut off".to_owned()),
+        None => {}
+    }
+    match m.review.face_visible {
+        Some(true) => seen += 10,
+        Some(false) => lose(10, "no face".to_owned()),
+        None => {}
+    }
+    (score + seen, loses)
+}
+
+fn value(m: &Move, dir: &Path) -> serde_json::Value {
+    let (score, loses) = score(m);
+    let mut v = serde_json::to_value(m).unwrap_or_default();
+    v["dir"] = json!(dir);
+    v["score"] = json!(score);
+    v["loses"] = json!(loses);
+    v
+}
+
+/// A move's whole record, as text and JSON, after `first`.
+fn shown(m: &Move, dir: &Path, first: &str) -> Outcome {
+    let s = &m.measures;
+    let (points, loses) = score(m);
+    let mut t = String::from(first);
+    let mut line = |k: &str, v: String| {
+        if !v.is_empty() {
+            t.push_str(&format!("  {k:<10} {v}\n"));
+        }
+    };
+    line("move", format!("{} ({})", m.name, dir.display()));
+    line("file", format!("{}, sha256 {}", m.file, m.sha256));
+    if let Some(p) = &m.from {
+        line(
+            "from",
+            format!(
+                "{} from {} s to {} s (sha256 {})",
+                p.name, p.start, p.end, p.sha256
+            ),
+        );
+    }
+    line("link", m.link.clone());
+    line("platform", m.platform.clone());
+    line("poster", m.poster.clone());
+    line("posted", m.posted.clone());
+    line("title", m.title.clone());
+    line("style", m.style.clone());
+    line("dance", m.dance.clone());
+    line(
+        "kind",
+        m.kind
+            .map_or(String::new(), |k| format!("{k:?}").to_lowercase()),
+    );
+    line("rights", m.rights.word().to_owned());
+    line("tags", m.tags.join(", "));
+    for n in &m.notes {
+        line("note", n.clone());
+    }
+    line("added", m.added.clone());
+    line(
+        "video",
+        format!(
+            "{} s, {} by {}, {} frames a second, {}",
+            s.seconds,
+            s.width,
+            s.height,
+            s.fps,
+            if s.audio { "with sound" } else { "no sound" }
+        ),
+    );
+    line(
+        "cuts",
+        if s.cuts.is_empty() {
+            "none".to_owned()
+        } else {
+            let at: Vec<String> = s.cuts.iter().map(|c| format!("{c} s")).collect();
+            format!("{} at {}", s.cuts.len(), at.join(", "))
+        },
+    );
+    line(
+        "camera",
+        format!(
+            "{} (border {}, steady under {})",
+            if s.camera.steady { "steady" } else { "moving" },
+            s.camera.border,
+            measure::STEADY
+        ),
+    );
+    line(
+        "blur",
+        format!(
+            "sharpness {} at the median, {:.0}% of frames under half of it",
+            s.blur.median,
+            s.blur.soft_share * 100.0
+        ),
+    );
+    line(
+        "motion",
+        format!(
+            "{} on average, most {} at {} s",
+            s.motion.mean, s.motion.peak, s.motion.peak_at
+        ),
+    );
+    if let Some(b) = &s.beats {
+        line(
+            "beats",
+            match b.tempo {
+                Some(tempo) => format!(
+                    "about {tempo} a minute, {} beats, {} onsets (an estimate)",
+                    b.beats.len(),
+                    b.onsets.len()
+                ),
+                None => format!("no pulse found, {} onsets", b.onsets.len()),
+            },
+        );
+    }
+    line(
+        "review",
+        format!(
+            "people {}, whole body {}, face {}",
+            m.review.people.map_or("?".to_owned(), |n| n.to_string()),
+            yes(m.review.whole_body),
+            yes(m.review.face_visible)
+        ),
+    );
+    line(
+        "score",
+        if loses.is_empty() {
+            points.to_string()
+        } else {
+            format!("{points}: {}", loses.join("; "))
+        },
+    );
+    Outcome::ok(value(m, dir), t)
+}
+
+/// Every move of the library with its folder, by name.
+fn all(root: &Path) -> Result<Vec<(Move, PathBuf)>> {
+    let Ok(read) = fs::read_dir(root) else {
+        return Ok(Vec::new());
+    };
+    let mut dirs: Vec<PathBuf> = read
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join(RECORD).is_file())
+        .collect();
+    dirs.sort();
+    dirs.into_iter().map(|d| Ok((Move::read(&d)?, d))).collect()
+}
+
+fn list(root: &Path, rights: &[Rights], style: Option<&str>, tag: Option<&str>) -> Result<Outcome> {
+    let mut rows: Vec<(i32, Vec<String>, Move, PathBuf)> = all(root)?
+        .into_iter()
+        .filter(|(m, _)| rights.is_empty() || rights.contains(&m.rights))
+        .filter(|(m, _)| style.is_none_or(|s| m.style.eq_ignore_ascii_case(s.trim())))
+        .filter(|(m, _)| tag.is_none_or(|t| m.tags.iter().any(|x| x == t)))
+        .map(|(m, d)| {
+            let (s, l) = score(&m);
+            (s, l, m, d)
+        })
+        .collect();
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.name.cmp(&b.2.name)));
+    let mut text = String::new();
+    for (points, loses, m, _) in &rows {
+        let s = &m.measures;
+        text.push_str(&format!(
+            "{points:>3}  {}  {} s, {} cut(s), camera {}, people {}, whole body {}, face {}, rights {}, style {}{}\n",
+            m.name,
+            s.seconds,
+            s.cuts.len(),
+            if s.camera.steady { "steady" } else { "moving" },
+            m.review.people.map_or("?".to_owned(), |n| n.to_string()),
+            yes(m.review.whole_body),
+            yes(m.review.face_visible),
+            m.rights.word(),
+            if m.style.is_empty() { "?" } else { &m.style },
+            if loses.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", loses.join("; "))
+            }
+        ));
+    }
+    if rows.is_empty() {
+        text = format!("No move in {}.\n", root.display());
+    }
+    let moves: Vec<serde_json::Value> = rows.iter().map(|(_, _, m, d)| value(m, d)).collect();
+    Ok(Outcome::ok(
+        json!({ "library": root, "moves": moves }),
+        text,
+    ))
+}
+
+fn ffmpeg(args: &[&std::ffi::OsStr], what: &str) -> Result<Vec<u8>> {
+    let o = Command::new("ffmpeg")
+        .args(["-v", "error", "-y"])
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| anyhow!("ffmpeg can't be run ({e}): {what} needs it. Install ffmpeg"))?;
+    if !o.status.success() {
+        bail!(
+            "ffmpeg can't {what}: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
+    }
+    Ok(o.stdout)
+}
+
+fn trim(
+    root: &Path,
+    name: &str,
+    span: Option<(f64, f64)>,
+    best: Option<f64>,
+    new: &str,
+) -> Result<Outcome> {
+    let dir = folder(root, name)?;
+    let to = free(root, new)?;
+    let parent = Move::read(&dir)?;
+    let source = dir.join(&parent.file);
+    let (start, end, chose) = match (span, best) {
+        (Some((a, b)), _) => (a, b, String::new()),
+        (None, Some(seconds)) => {
+            let (a, b) = measure::measure(&source)?.1.best(seconds)?;
+            let b = b.min(parent.measures.seconds.max(a));
+            (
+                a,
+                b,
+                format!(
+                    "Chose {a} s to {b} s: no cut, the steadiest camera and the sharpest frames.\n"
+                ),
+            )
+        }
+        (None, None) => bail!("give the span: --from S --to S, or --best SECONDS"),
+    };
+    if !(start >= 0.0 && end > start) {
+        bail!("no span from {start} s to {end} s");
+    }
+    if start >= parent.measures.seconds {
+        bail!(
+            "{name} is {} s long: no span from {start} s",
+            parent.measures.seconds
+        );
+    }
+    let tmp = making(root)?;
+    let video = tmp.path().join("source.mp4");
+    // Encoded again, so the span starts on a frame of its own.
+    let (ss, t) = (start.to_string(), (end - start).to_string());
+    let args: Vec<&std::ffi::OsStr> = [
+        "-ss".as_ref(),
+        ss.as_ref(),
+        "-i".as_ref(),
+        source.as_os_str(),
+        "-t".as_ref(),
+        t.as_ref(),
+    ]
+    .into_iter()
+    .chain(
+        [
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-movflags",
+            "+faststart",
+        ]
+        .iter()
+        .map(|s| s.as_ref()),
+    )
+    .chain([video.as_os_str()])
+    .collect();
+    ffmpeg(&args, "cut the span")?;
+    let m = Move {
+        name: new.to_owned(),
+        link: parent.link.clone(),
+        platform: parent.platform.clone(),
+        poster: parent.poster.clone(),
+        posted: parent.posted.clone(),
+        title: parent.title.clone(),
+        style: parent.style.clone(),
+        dance: parent.dance.clone(),
+        kind: parent.kind,
+        rights: parent.rights,
+        tags: parent.tags.clone(),
+        from: Some(Parent {
+            name: parent.name.clone(),
+            sha256: parent.sha256.clone(),
+            start,
+            end,
+        }),
+        ..Move::default()
+    };
+    let m = land(m, tmp, &video, &to)?;
+    Ok(shown(
+        &m,
+        &to,
+        &format!("{chose}Cut {start} s to {end} s of {name} as the move {new}.\n"),
+    ))
+}
+
+/// The contact sheet: 16 frames, evenly spaced, each with its time.
+fn sheet(m: &Move, dir: &Path, out: &Path) -> Result<()> {
+    const COLS: u32 = 4;
+    const ROWS: u32 = 4;
+    const WIDE: u32 = 240;
+    const PAD: u32 = 4;
+    const LABEL: u32 = 11;
+    let source = dir.join(&m.file);
+    let n = COLS * ROWS;
+    let mut tiles = Vec::new();
+    for k in 0..n {
+        let at = (f64::from(k) + 0.5) / f64::from(n) * m.measures.seconds;
+        let ss = format!("{at:.3}");
+        let scale = format!("scale={WIDE}:-2");
+        let png = ffmpeg(
+            &[
+                "-ss".as_ref(),
+                ss.as_ref(),
+                "-i".as_ref(),
+                source.as_os_str(),
+                "-frames:v".as_ref(),
+                "1".as_ref(),
+                "-vf".as_ref(),
+                scale.as_ref(),
+                "-c:v".as_ref(),
+                "png".as_ref(),
+                "-f".as_ref(),
+                "image2pipe".as_ref(),
+                "-".as_ref(),
+            ],
+            "read a frame",
+        )?;
+        // A time past the last frame gives none.
+        if let Ok(img) = Rgba::from_png(&png) {
+            tiles.push((at, img));
+        }
+    }
+    let Some(high) = tiles.iter().map(|(_, t)| t.height).max() else {
+        bail!("{} gave no frame", source.display());
+    };
+    let mut img = Rgba::new(PAD + COLS * (WIDE + PAD), PAD + ROWS * (high + LABEL + PAD));
+    img.pixels.fill([24, 24, 28, 255]);
+    for (k, (at, tile)) in tiles.iter().enumerate() {
+        let x0 = PAD + (k as u32 % COLS) * (WIDE + PAD);
+        let y0 = PAD + (k as u32 / COLS) * (high + LABEL + PAD);
+        for y in 0..tile.height {
+            for x in 0..tile.width.min(WIDE) {
+                img.set(x0 + x, y0 + y, tile.get(x, y));
+            }
+        }
+        for (i, ch) in format!("{at:.2} S").chars().enumerate() {
+            for (r, bits) in gp_present::settings::glyph(ch).iter().enumerate() {
+                for col in 0..5u32 {
+                    if bits & (0x10 >> col) != 0 {
+                        img.set(
+                            x0 + i as u32 * 6 + col,
+                            y0 + high + 2 + r as u32,
+                            [255, 255, 255, 255],
+                        );
+                    }
+                }
+            }
+        }
+    }
+    fs::write(out, img.png()).with_context(|| format!("writing {}", out.display()))
+}
+
+fn drop(root: &Path, name: &str, yes: bool) -> Result<Outcome> {
+    let dir = folder(root, name)?;
+    let mut files: Vec<String> = fs::read_dir(&dir)?
+        .flatten()
+        .map(|e| {
+            format!(
+                "{} ({} bytes)",
+                e.file_name().to_string_lossy(),
+                e.metadata().map_or(0, |m| m.len())
+            )
+        })
+        .collect();
+    files.sort();
+    let mut text = format!("{}:\n", dir.display());
+    for f in &files {
+        text.push_str(&format!("  {f}\n"));
+    }
+    if yes {
+        fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
+        text.push_str(&format!("Removed the move {name}.\n"));
+    } else {
+        text.push_str("Nothing was removed: give --yes to remove it.\n");
+    }
+    Ok(Outcome {
+        json: json!({ "name": name, "dir": dir, "files": files, "removed": yes }),
+        text,
+        exit: u8::from(!yes),
+    })
+}
+
+pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
+    let root = library(a.library.as_deref(), paths)?;
+    match &a.cmd {
+        MoveCmd::Add {
+            source,
+            name,
+            about,
+            dry_run,
+        } => add(&root, source, name, about, *dry_run, YT_DLP),
+        MoveCmd::Measure { name } => {
+            let dir = folder(&root, name)?;
+            let mut m = Move::read(&dir)?;
+            let video = dir.join(&m.file);
+            m.sha256 = sha_of(&video)?;
+            m.measures = measure::measure(&video)?.0;
+            m.write(&dir)?;
+            Ok(shown(&m, &dir, &format!("Measured the move {name}.\n")))
+        }
+        MoveCmd::Set {
+            name,
+            people,
+            whole_body,
+            face,
+            about,
+        } => {
+            let dir = folder(&root, name)?;
+            let mut m = Move::read(&dir)?;
+            if people.is_some() {
+                m.review.people = *people;
+            }
+            if let Some(b) = whole_body {
+                m.review.whole_body = Some(*b == YesNo::Yes);
+            }
+            if let Some(b) = face {
+                m.review.face_visible = Some(*b == YesNo::Yes);
+            }
+            m.tell(about);
+            m.write(&dir)?;
+            Ok(shown(&m, &dir, ""))
+        }
+        MoveCmd::Sheet { name, out } => {
+            let dir = folder(&root, name)?;
+            let out = out.clone().unwrap_or_else(|| dir.join("sheet.png"));
+            outside_git(&out, "a move's sheet")?;
+            sheet(&Move::read(&dir)?, &dir, &out)?;
+            Ok(Outcome::ok(
+                json!({ "name": name, "sheet": out }),
+                format!("Wrote {}.\n", out.display()),
+            ))
+        }
+        MoveCmd::List { rights, style, tag } => {
+            list(&root, rights, style.as_deref(), tag.as_deref())
+        }
+        MoveCmd::Show { name } => {
+            let dir = folder(&root, name)?;
+            Ok(shown(&Move::read(&dir)?, &dir, ""))
+        }
+        MoveCmd::Trim {
+            name,
+            from,
+            to,
+            best,
+            new,
+        } => trim(&root, name, (*from).zip(*to), *best, new),
+        MoveCmd::Drop { name, yes } => drop(&root, name, *yes),
+    }
+}

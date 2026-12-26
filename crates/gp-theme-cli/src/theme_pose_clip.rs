@@ -534,6 +534,18 @@ pub(crate) struct Recipe {
     /// The clip's own parts of the prompt, for a theme with layers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own: Option<PoseLayers>,
+    /// The move that drove the clip (`gp move`), for a clip a move drives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driven_by: Option<DrivenBy>,
+}
+
+/// A move of the library, as a clip's recipe names it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct DrivenBy {
+    /// The move's name in the library.
+    pub name: String,
+    /// The sha256 of the move's video.
+    pub sha256: String,
 }
 
 impl Recipe {
@@ -955,6 +967,7 @@ fn sending(a: &ClipArgs, p: &Plan, again: Option<&Recipe>) -> Result<Send> {
         words: again.map_or_else(|| words.trim().to_owned(), |r| r.words.clone()),
         layers: w.layers,
         own: w.own,
+        driven_by: None,
     };
     if let Some(r) = again {
         if r.still.sha256 != recipe.still.sha256 {
