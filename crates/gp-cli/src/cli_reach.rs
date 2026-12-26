@@ -501,6 +501,7 @@ pub(crate) const REACH: &[Reach] = &[
         Mcp,
         "crates/gp-mcp/src/orient.rs",
     ),
+    r("theme actor moves recut", Mcp, "crates/gp-mcp/src/orient.rs"),
     r(
         "theme actor moves make",
         Mcp,

@@ -79,7 +79,7 @@ pub enum ActorCmd {
     /// THEME-src/moves/ACTOR.toml and made from there.
     Moves {
         #[command(subcommand)]
-        cmd: crate::theme_pose_clip::set::SetCmd,
+        cmd: Box<crate::theme_pose_clip::set::SetCmd>,
     },
 }
 

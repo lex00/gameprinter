@@ -113,6 +113,7 @@ pub const JOBS: &[Job] = &[
             "theme actor moves add",
             "theme actor moves drop",
             "theme actor moves defaults",
+            "theme actor moves recut",
         ],
         read: "docs/moves.md#the-commands",
     },

@@ -32,9 +32,9 @@ gp move drop spin-2 --yes
 | Command | What it does |
 |---|---|
 | `gp move add LINK_OR_FILE --name NAME` | Adds a move and measures it. A file is copied in. A link (http or https) is fetched with `yt-dlp`, one video at a time: a playlist, a channel or a search is refused. The record takes the poster, the day it was posted, the platform and the title from yt-dlp's info. `--style`, `--dance`, `--kind original` or `remake`, `--rights`, `--note` and `--tag` say what it is. `--dry-run` prints what would be fetched and written and does neither |
-| `gp move measure NAME` | Measures it again and writes the record |
+| `gp move measure NAME` | Measures it again and writes the record, the performer's box with it |
 | `gp move set NAME` | Sets what a reviewer sees: `--people N`, `--whole-body yes` or `no`, `--face yes` or `no`. It takes `--style`, `--dance`, `--kind`, `--rights`, `--note` and `--tag` too |
-| `gp move sheet NAME` | Draws 16 frames, evenly spaced, each with its time, as `sheet.png` in the move's folder (`--out FILE` for another place) |
+| `gp move sheet NAME` | Draws 16 frames, evenly spaced, each with its time and the performer's box, as `sheet.png` in the move's folder (`--out FILE` for another place) |
 | `gp move list` | One line a move, the best driver first, with why it loses points. `--rights`, `--style` and `--tag` keep only some |
 | `gp move show NAME` | The whole record |
 | `gp move trim NAME --from S --to S --as NEW` | Cuts the span out as a new move, encoded again with its sound. The new move keeps which move and span it came from, takes the parent's link, poster, style, dance, kind, rights and tags, and is measured afresh. `--best SECONDS` picks the span of that length with no cut, the steadiest camera and the sharpest frames, and says which it chose |
@@ -56,6 +56,7 @@ gp measures a move with ffprobe, ffmpeg and arithmetic on the frames. No detecto
 | `blur.median` | The median frame's sharpness: the variance of its Laplacian | Under 40 the video is soft |
 | `blur.soft_share` | The share of frames under half the median | Over a quarter, many frames are blurred, mostly by fast motion |
 | `motion` | The change of the frame's middle half: its mean, its most and when, and the mean of each half second | The fast passages are where it is high |
+| `performer` | The box of what moves, `x, y, w, h` in the video's pixels. A pixel moves when its grey level ranges by 24 or more over the move and by 3 times the usual pixel's range. The box is round the largest region of them that hangs together, with a tenth of its longer side added on every side | A clip the move drives is cropped to it. A move whose camera moves has none, and so has one where no one region moves or the whole frame does |
 | `beats` | From the sound: when a sound starts (`onsets`), beats a minute (`tempo`) and the beats' times | An estimate. The tempo is the one from 50 to 200 that the loudness most repeats at, those near 120 preferred, so it may be half or double the real one |
 
 A reviewer sets what gp can't measure: `people`, `whole_body` and `face_visible`. The sheet shows them at a glance.
@@ -94,21 +95,35 @@ A move marked `unknown` or `asked` is for trials only. A released game's clips a
 | `--model` | `kling_4` (the default) or `kling_4_flash` |
 | `--seconds N` | The clip's length. Default: the move's length in whole seconds, within the model's range. A longer move is cut to it |
 | `--ratio W:H` | Default `720:1280`. Also `1280:720` and `940:940`, and on `kling_4` `1080:1920`, `1920:1080` and `1440:1440` |
-| `--move-crop X,Y,W,H` | Crops the move's video to its performer first, in the video's own pixels |
+| `--move-crop X,Y,W,H` | The part of the move's video that is sent, in the video's own pixels. `none` sends the whole frame. Default: the move's performer box |
 | `--backdrop "WORDS"` | What is behind the character, in place of his flat ground |
+| `--backdrop-picture FILE` | A picture of what is behind the character, in place of words |
+| `--rate N`, `--count N` | How many pictures a second of the video the clip keeps, or how many pictures. Default: every frame |
 | `--words "TEXT"` | More words for the prompt, if any |
 
-**The driver.** ffmpeg makes the move's video ready: cropped when a crop is given, fitted whole inside the call's size at 720p, its sound dropped, 30 frames a second at most, cut to the seconds. Three seconds are under a megabyte. It goes in the call as a data URI, as the still does, and stays in the run's `clips/` beside the video that comes back. A move under 3 seconds is refused: trim a longer span.
+**The driver.** ffmpeg makes the move's video ready: cropped, fitted whole inside the call's size at 720p, its sound dropped, 30 frames a second at most, cut to the seconds. Three seconds are under a megabyte. It goes in the call as a data URI, as the still does, and stays in the run's `clips/` beside the video that comes back. A move under 3 seconds is refused: trim a longer span.
+
+**The crop** is the move's performer box, so a performer who is small in the video fills the driver. The box is grown to the call's shape about its own middle and kept inside the video. It is never squeezed. The dry run prints the crop and where it comes from. A move with no box sends the whole frame, and the dry run says why. `gp move measure NAME` finds the box of a move added before gp looked for one.
 
 **The prompt** is composed from the theme's prompt layers as any clip's is: the theme's `global`, its `lighting`, the character's description, your words, then the clip's own sentences. They say to replace the performer with the character from the reference image, that the character keeps its own body, proportions and look features and is not a person in a costume, the same movements and timing, the backdrop, no text and no other people or objects, a locked camera, and the whole figure in the frame with its feet on the floor.
 
-**The backdrop** is the character's ground, one flat colour chosen as for any clip, and the cut keys it away by its hue. With `--backdrop` it is the words given, a plain studio say, and the clip's frames are kept whole: nothing is cut away, and each frame is drawn as tall as the still unless `--height` says another size. Words that ask for light of the ground's colour are refused either way.
+**The backdrop** is the character's ground, one flat colour chosen as for any clip, and the cut keys it away by its hue. With `--backdrop` it is the words given, a plain studio say, and the clip's frames are kept whole: nothing is cut away, and each frame is drawn as tall as the still unless `--height` says another size.
 
-**The cost.** `kling_4` at 720p is 9.4 credits for each second of the clip, and 9.4 again for each second of the longer of the clip and the driver. At 1080p it is 14.1 and 14.1. `kling_4_flash` is 6.3 and 6.3, 29 credits at least, and gp asks it for 720p alone. The sum is rounded up: 3 seconds on `kling_4` are 57 credits, $0.57. The dry run prints the model, the seconds, the size, the move, the crop, the driver's length and size, the layers, the prompt and the cost, and makes no call. A real call asks first unless `--yes`, and the run's ledger keeps its lines with the service's own estimate.
+One backdrop serves all of a theme's clips. The theme's prompt layers keep it in `prompts/theme.toml`, beside `global` and `lighting`: `backdrop` is the words, and `backdrop_picture` is a picture, a file of the theme's source by its path from there. A clip that names no backdrop takes the theme's, the picture before the words. The dry run says which was used.
 
-**The recipe** keeps the move's name and its video's sha256 (`driven_by`), the model, the seconds, the size, the ground, the backdrop, the crop, the prompt and its layers. `--redo` alone sends it again, and refuses when the move's video or the still has changed. Neither model takes a seed, so a remake is a new take. `--redo --model MODEL` sends the same recipe on another model: a draft made on `kling_4_flash` is made final on `kling_4`, and the new recipe keeps the model and task it was remade from (`remade_from`). A flash clip's dry run says what its final costs.
+A picture holds the setting better than words do: two clips made from the same words can come back in two different rooms. `--backdrop-picture FILE` sends the picture as the call's second reference, after the still. The clip's own sentence then says the setting is exactly the second reference image, unchanged, in every frame, and that the character stands on its floor. A game gives its own background this way. The picture is a PNG, a JPEG or a WebP of 5 MB at most as it is sent.
+
+On a backdrop of its own the lighting speaks of "the setting" where it names the ground's background, and no shared sentence names the ground the still was made on. A clip on its flat ground keeps the refusal of words that ask for light of the ground's colour.
+
+**The pictures.** A move-driven clip keeps every frame of the whole video, 24 a second from these models, and a loop is not cut short. Its length in game frames is the video's. `--rate 12` keeps fewer. The pictures are PNGs, so their size is the clip's cost to load: the dry run prints about how many there will be and about how large, and the cut prints what they are.
+
+**The cost.** `kling_4` at 720p is 9.4 credits for each second of the clip, and 9.4 again for each second of the longer of the clip and the driver. At 1080p it is 14.1 and 14.1. `kling_4_flash` is 6.3 and 6.3, 29 credits at least, and gp asks it for 720p alone. The sum is rounded up: 3 seconds on `kling_4` are 57 credits, $0.57. The dry run prints the model, the seconds, the size, the move, the crop, the driver's length and size, the pictures, the backdrop, the layers, the prompt and the cost, and makes no call. A real call asks first unless `--yes`, and the run's ledger keeps its lines with the service's own estimate.
+
+**The recipe** keeps the move's name and its video's sha256 (`driven_by`), the model, the seconds, the size, the ground, the backdrop or its picture's sha256, the crop, the prompt and its layers. `--redo` alone sends it again, and refuses when the move's video, the still or the backdrop's picture has changed. A still is the same once its pose is approved: the recipe keeps the theme's picture of it (`still_drawn`), which an approval does not change. Neither model takes a seed, so a remake is a new take. `--redo --model MODEL` sends the same recipe on another model: a draft made on `kling_4_flash` is made final on `kling_4`, and the new recipe keeps the model and task it was remade from (`remade_from`). A flash clip's dry run says what its final costs.
 
 The video that comes back starts where the move does, not on the still. So the figure of the clip's first picture is drawn as tall as the still, with its foot where the still's is.
+
+`--video FILE` cuts a kept video again for nothing. The cut takes the recipe of the call that made the video, whichever clip it was made for: a clip on a backdrop stays whole with no `--backdrop` said again.
 
 ## A character's set
 
@@ -120,6 +135,7 @@ gp theme actor moves defaults mygame paper --actor fox --backdrop "a plain grey 
 gp theme actor moves status mygame paper --actor fox
 gp theme actor moves make mygame paper --actor fox --dry-run
 gp theme actor moves make mygame paper --actor fox --final
+gp theme actor moves recut mygame paper --actor fox --rate 12
 ```
 
 The set is `THEME-src/moves/ACTOR.toml`, in a folder of its own beside `actors/`. Every file of `actors/` is read as an actor, and an actor's record takes no table it does not know. So the set stays out of both, and nothing that reads an actor changed.
@@ -146,22 +162,25 @@ seconds = 4
 |---|---|
 | `model`, `draft_model` | The models a final and a draft are made on. Default `kling_4` and `kling_4_flash` |
 | `ratio`, `backdrop` | The videos' size and what is behind the character, for every clip |
+| `backdrop_picture` | A picture of what is behind the character, a file of the theme's source by its path from there. It goes before the set's words. With neither, a clip takes the theme's backdrop |
+| `rate`, `count` | How many pictures a second a clip keeps, or how many pictures. With neither it keeps every frame |
 | `clip.name` | The clip's name, its folder under `theme/art/clips` |
 | `clip.move` | The move's name in the library |
 | `clip.sha256` | The move's video the clip was last made from. `make` writes it |
 | `clip.pose`, `clip.play` | What the clip is shown for: a pose, or a sequence the game starts by name (`ENTITY.NAME`) |
 | `clip.loop`, `clip.crop`, `clip.seconds`, `clip.words` | `gp theme pose clip`'s `--loop`, `--move-crop`, `--seconds` and `--words` |
-| `clip.backdrop`, `clip.model` | The clip's own, in place of the set's |
+| `clip.backdrop`, `clip.model`, `clip.rate`, `clip.count` | The clip's own, in place of the set's |
 
 | Command | What it does |
 |---|---|
-| `add CLIP --move NAME --pose POSE` | Puts a clip in the set, or changes the one of that name. `--play ENTITY.NAME` in place of `--pose`. It refuses a move the library has not got and a pose the game has not got, and prints the move's rights |
+| `add CLIP --move NAME --pose POSE` | Puts a clip in the set, or changes the one of that name. `--play ENTITY.NAME` in place of `--pose`. `--rate` or `--count` says how many pictures it keeps. It refuses a move the library has not got and a pose the game has not got, and prints the move's rights |
 | `drop CLIP` | Takes a clip out of the set. Its pictures stay in the theme |
-| `defaults` | Sets `--model`, `--draft-model`, `--ratio` and `--backdrop`. An empty value takes one off |
-| `status` | One line a clip: its state, the model it was made on, its move's style and rights, and what a draft and a final of it cost. Then the clips of his the set does not name, and the totals. `--json` gives the same |
+| `defaults` | Sets `--model`, `--draft-model`, `--ratio`, `--backdrop`, `--backdrop-picture`, `--rate` and `--count`. An empty value takes one off |
+| `status` | One line a clip: its state, the model it was made on, its move's style and rights, its pictures with how many a second and their size on disk, and what a draft and a final of it cost. A clip not yet made shows about how many pictures it would have. Then the clips of his the set does not name, and the totals. `--json` gives the same |
 | `make` | Makes each missing and stale clip. `--draft` (the default) makes them on the draft model. `--final` makes them on the final model and sends each draft's recipe again on it (`--redo --model`). `--only CLIP,...` names the clips, `--budget CREDITS` stops before a call would pass it, and `--dry-run` prints each call and the total |
+| `recut` | Cuts each made clip again from the video the run keeps, at the set's rate or `--rate N`: no call and no credits. `--only CLIP,...` names the clips and `--dry-run` writes nothing. An approved clip stays approved, and each new cut waits on the pending page |
 
-A clip is `made`, a `draft` (made on the draft model), `missing` or `stale`. It is stale when the move's video or the still is not the one it was made from, or when another move drove it.
+A clip is `made`, a `draft` (made on the draft model), `missing` or `stale`. It is stale when the move's video, the still or the backdrop's picture is not the one it was made from, or when another move drove it. Approving the still does not make its clips stale.
 
 Each clip is one `gp theme pose clip --move` with the entry's flags, run in the same process. So a cost in `status` is the cost that clip's own dry run prints. `make` asks once for the whole cost, or takes `--yes`. It stops at the first clip that fails and says what was made and what was not. The same command goes on from there: a video the ledger has paid for is cut, or its task taken up, with no new call. An approved clip that is stale is made again with `--redo`, and its line says so.
 
