@@ -56,21 +56,19 @@ fn sprite(n: u32) -> Rgba {
     p
 }
 
-/// The transforms measured, by name: four scales and three turns about the
-/// middle of the box, the four scales about its foot
-/// ([`gp_present::place::about`]), and two scales that leave its foot between
-/// two pixels.
+/// The transforms measured, by name: four scales about the box's foot
+/// ([`gp_present::place::about`]), which stays on its row (about the middle
+/// each is the same picture a whole number of pixels higher or lower, so
+/// those are not kept; GitHub issue 404), three turns about its middle, and
+/// two scales that leave its foot between two pixels.
 fn cases() -> Vec<(String, [i64; 6])> {
     let mut out = Vec::new();
     for (n, s) in [("1/4", 256), ("1/2", 512), ("3/4", 768), ("3/2", 1536)] {
-        out.push((format!("scale {n}"), [s, 0, 0, s, 0, 0]));
+        let t = about([s, 0, 0, s, 0, 0], [0, BOX[3] * ART_SUB / 2]);
+        out.push((format!("foot {n}"), t));
     }
     for (deg, cos, sin) in [(15, 989, 265), (45, 724, 724), (90, 0, ONE)] {
         out.push((format!("turn {deg}"), [cos, sin, -sin, cos, 0, 0]));
-    }
-    for (n, s) in [("1/4", 256), ("1/2", 512), ("3/4", 768), ("3/2", 1536)] {
-        let t = about([s, 0, 0, s, 0, 0], [0, BOX[3] * ART_SUB / 2]);
-        out.push((format!("foot {n}"), t));
     }
     // A little larger and moved, as a view has a body that comes nearer: the
     // foot's edge is between two pixels, three eighths past a pixel's top at

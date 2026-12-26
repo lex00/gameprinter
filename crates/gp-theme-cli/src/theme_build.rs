@@ -535,28 +535,23 @@ impl OffSize {
         }
     }
 
-    fn said(&self, a: &BuildArgs) -> String {
-        let Self { file, is, .. } = self;
+    fn said(&self) -> String {
         let sizes: Vec<String> = self
             .drawn
             .iter()
             .map(|d| format!("{} by {}", d[0], d[1]))
             .collect();
-        let head = format!(
-            "{file} is {} by {}, and art.txt draws it with no transform at",
-            is[0], is[1]
-        );
-        match self.want() {
-            Some(_) => format!(
-                "{head} {}: a picture is made at its box times the scale (gp theme build {} {} --resize --write makes it so by the nearest pixel)",
-                sizes[0], a.game, a.theme
-            ),
-            None => format!(
-                "{head} {} sizes, {}: each needs a picture of its own, made at its box times the scale",
-                sizes.len(),
-                sizes.join(" and ")
-            ),
-        }
+        format!(
+            "  {} is {} by {}, drawn {}{}",
+            self.file,
+            self.is[0],
+            self.is[1],
+            sizes.join(" and "),
+            match self.want() {
+                Some(_) => "",
+                None => ": no one size is right, so each needs a picture of its own",
+            }
+        )
     }
 
     /// The picture made its size by the nearest pixel, as
@@ -723,19 +718,39 @@ pub fn run(a: &BuildArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> {
                 o.resized(&f.dir, to)?;
             }
             resized.push(format!(
-                "{} {} {} by {} by the nearest pixel (it {} {} by {})",
+                "{} {} {} by {} by the nearest pixel (it {} {} by {}{})",
                 if wrote { "made" } else { "would make" },
                 o.file,
                 to[0],
                 to[1],
                 if wrote { "was" } else { "is" },
                 o.is[0],
-                o.is[1]
+                o.is[1],
+                if wrote { "" } else { "; give --write" }
             ));
         }
         off.retain(|o| o.want().is_none());
     }
-    problems.extend(off.iter().map(|o| o.said(a)));
+    if !off.is_empty() {
+        problems.push(format!(
+            "{} art.txt draws with no transform {} not made at the box times the scale{}:",
+            if off.len() == 1 {
+                "1 picture".to_owned()
+            } else {
+                format!("{} pictures", off.len())
+            },
+            if off.len() == 1 { "is" } else { "are" },
+            if off.iter().any(|o| o.want().is_some()) {
+                format!(
+                    " (gp theme build {} {} --resize --write makes each its size by the nearest pixel)",
+                    a.game, a.theme
+                )
+            } else {
+                String::new()
+            }
+        ));
+        problems.extend(off.iter().map(OffSize::said));
+    }
     if wrote {
         for file in &changes {
             let made = if file == Stream::Art.file() {
@@ -903,7 +918,7 @@ mod tests {
         fs::write(&hop, small.png()).unwrap();
         let bad = run(&args(true, false, false), &paths).unwrap();
         assert_eq!(bad.exit, 1);
-        let said = "art/hop.png is 2 by 2, and art.txt draws it with no transform at 128 by 128";
+        let said = "art/hop.png is 2 by 2, drawn 128 by 128";
         assert!(bad.text.contains(said), "{}", bad.text);
         assert!(bad.text.contains("--resize --write"), "{}", bad.text);
         let resize = |write: bool| BuildArgs {
