@@ -288,6 +288,15 @@ fn a_photo_theme_composes_photo_sentences_keeps_its_model_and_says_a_send_back()
         &games.join("cheer"),
     );
     let g = games.to_str().unwrap();
+    // A theme of photos writes WebP, which cwebp makes.
+    if std::process::Command::new("cwebp")
+        .arg("-version")
+        .output()
+        .is_err()
+    {
+        eprintln!("no cwebp here: a theme of photos is not tried");
+        return;
+    }
     let (api, asked) = service(vec![figure([255, 0, 255], [120, 80, 40], 60, 120)]);
     let new = |more: &[&str]| {
         let mut args = vec!["--json", "theme", "actor", "new", "cheer", "studio"];
@@ -323,6 +332,13 @@ fn a_photo_theme_composes_photo_sentences_keeps_its_model_and_says_a_send_back()
     assert!(
         theme.contains("picture = \"photo\"") && theme.contains("still_model = \"seedream5.5\""),
         "{theme}"
+    );
+    // A theme of photos keeps its pictures as lossy WebP (GitHub issue 379).
+    let file = v["file"].as_str().unwrap();
+    let picture = std::fs::read(games.join("cheer/themes/studio/theme").join(file)).unwrap();
+    assert!(
+        file.ends_with(".webp") && gp_theme::pix::Rgba::is_lossy(&picture),
+        "{file}"
     );
     let shown = gp(&home, &["theme", "prompts", "show", "cheer", "studio"]);
     assert!(

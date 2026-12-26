@@ -499,7 +499,26 @@ fn plan(a: &NewArgs, paths: &Paths) -> Result<Plan> {
     if !pose::cell_ok(&cell) {
         bail!("{cell:?} can't name the pose's record");
     }
-    let file = format!("art/actors/{}/{pose_name}.png", a.actor);
+    // The picture's file, in the theme's format (a theme of photos keeps
+    // WebP unless it says PNG); a pose made again keeps the file it has.
+    let theirs = layers::theme_of(&run);
+    let photo = a.picture.as_deref().unwrap_or(theirs.picture()) == "photo";
+    let ext = match theirs.picture_format.trim() {
+        "" if photo => "webp",
+        _ => theirs.picture_format(),
+    };
+    let stem = format!("art/actors/{}/{pose_name}", a.actor);
+    let file = was
+        .iter()
+        .flat_map(|w| &w.poses)
+        .find(|p| p.name == pose_name)
+        .map(|p| p.art.clone())
+        .filter(|f| {
+            layers::PICTURE_FORMATS
+                .iter()
+                .any(|e| *f == format!("{stem}.{e}"))
+        })
+        .unwrap_or_else(|| format!("{stem}.{ext}"));
     let mut record = was.clone().unwrap_or_else(|| Actor {
         name: a.actor.clone(),
         body: Some(body.clone()),
@@ -969,7 +988,14 @@ fn write(a: &NewArgs, p: &Plan, shown: &Rgba) -> Result<Vec<PathBuf>> {
         out.push(theme::path(&p.src));
     }
     out.push(actor::write(&p.src, &p.actor).map_err(anyhow::Error::msg)?);
-    out.push(put(&dir.join(&p.file), &shown.png())?);
+    let format = if p.file.ends_with(".webp") {
+        "webp"
+    } else {
+        "png"
+    };
+    let quality = layers::theme_of(&p.run).picture_quality();
+    let bytes = layers::encoded(shown, format, quality).map_err(anyhow::Error::msg)?;
+    out.push(put(&dir.join(&p.file), &bytes)?);
     let art = theme_build::load(&p.src)?
         .built(Stream::Art)?
         .ok_or_else(|| anyhow!("the theme's build plan makes no art.txt"))?;

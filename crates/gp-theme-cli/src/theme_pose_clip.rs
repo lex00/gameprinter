@@ -1563,9 +1563,17 @@ fn cut(a: &ClipArgs, p: &Plan, v: &Frames, made: bool, whole: bool, driven: bool
 
 /// The clip's picture files, as art.txt names them.
 fn files(p: &Plan, n: usize) -> Vec<String> {
+    let theme = theme_of(p);
+    let ext = theme.picture_format();
     (1..=n)
-        .map(|k| format!("art/clips/{}/{k:02}.png", p.name))
+        .map(|k| format!("art/clips/{}/{k:02}.{ext}", p.name))
         .collect()
+}
+
+/// The theme's settings: the format and quality its pictures are written
+/// in among them (`picture_format`, `picture_quality`).
+fn theme_of(p: &Plan) -> layers::Theme {
+    run_layers(p).map(|l| l.theme).unwrap_or_default()
 }
 
 /// Puts the clip on a version 2 actor's pose, in place of the one it had
@@ -1716,9 +1724,11 @@ fn write(p: &Plan, m: &Made, record: &Record, art: &str) -> Result<Vec<PathBuf>>
     }
     fs::create_dir_all(&dir)?;
     let mut out = Vec::new();
+    let theme = theme_of(p);
     for (img, file) in m.pictures.iter().zip(files(p, m.pictures.len())) {
         let to = p.f.dir.join(file);
-        fs::write(&to, img.png()).with_context(|| format!("writing {}", to.display()))?;
+        let bytes = theme.encoded(img).map_err(anyhow::Error::msg)?;
+        fs::write(&to, bytes).with_context(|| format!("writing {}", to.display()))?;
         out.push(to);
     }
     out.push(

@@ -370,11 +370,28 @@ pub struct Theme {
     /// names none. Empty for gp's default.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub still_model: String,
+    /// The file format the theme's pictures are written in, one of
+    /// [`PICTURE_FORMATS`]: `png`, or `webp` (lossy, alpha kept), which is
+    /// what an empty value means for a theme of photos. Whole-frame photos
+    /// as PNG are too large for a browser (GitHub issue 379).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub picture_format: String,
+    /// The quality a WebP picture is written at, 0 to 100: 80 where it
+    /// says none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture_quality: Option<u8>,
 }
 
 /// The kinds of picture a theme's stills are ([`Theme::picture`]), the
 /// default first.
 pub const PICTURES: [&str; 2] = ["sprite", "photo"];
+
+/// The file formats a theme's pictures are written in
+/// ([`Theme::picture_format`]).
+pub const PICTURE_FORMATS: [&str; 2] = ["png", "webp"];
+
+/// The quality a theme's WebP pictures are written at where it says none.
+pub const PICTURE_QUALITY: u8 = 80;
 
 impl Theme {
     /// The kind of picture its stills are: `sprite` where it says none.
@@ -384,6 +401,44 @@ impl Theme {
             p => p,
         }
     }
+
+    /// The format its pictures are written in: where it says none, `webp`
+    /// for a theme of photos and `png` for any other.
+    pub fn picture_format(&self) -> &str {
+        match self.picture_format.trim() {
+            "" if self.picture() == "photo" => PICTURE_FORMATS[1],
+            "" => PICTURE_FORMATS[0],
+            f => f,
+        }
+    }
+
+    /// The quality its WebP pictures are written at.
+    pub fn picture_quality(&self) -> u8 {
+        self.picture_quality.unwrap_or(PICTURE_QUALITY).min(100)
+    }
+
+    /// A picture as the theme keeps its files: the bytes to write.
+    pub fn encoded(&self, img: &gp_theme::pix::Rgba) -> Result<Vec<u8>, String> {
+        encoded(img, self.picture_format(), self.picture_quality())
+    }
+}
+
+/// A picture's bytes in one of [`PICTURE_FORMATS`].
+pub fn encoded(img: &gp_theme::pix::Rgba, format: &str, quality: u8) -> Result<Vec<u8>, String> {
+    match format {
+        "png" => Ok(img.png()),
+        "webp" => img.webp(quality),
+        f => Err(format!(
+            "{f} is no picture format: one is {}",
+            PICTURE_FORMATS.join(", ")
+        )),
+    }
+}
+
+/// The theme's settings of the run at `run`, or the defaults where it has
+/// no prompt layers.
+pub fn theme_of(run: &Path) -> Theme {
+    read(run).map(|l| l.theme).unwrap_or_default()
 }
 
 /// `prompts/scenes/NAME.toml`: a scene's framing.
