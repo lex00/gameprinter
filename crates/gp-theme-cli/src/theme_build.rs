@@ -17,6 +17,9 @@
 //!   (made-from.txt, frame-checks.txt) is back. The games repo's commit
 //!   hook runs it on each theme a commit touches. A theme with no build
 //!   plan passes: nothing builds it yet.
+//! - `--convert webp` or `png` writes the pictures art.txt draws again in
+//!   that format and changes their names where art.txt and the records say
+//!   them ([`convert`]; GitHub issue 379).
 //! - `--take` cuts the theme's art.txt and side files onto its records:
 //!   each line on the record it is about, the plan keeping their order,
 //!   refused unless the records make the same bytes again. With `--write`
@@ -47,6 +50,8 @@ use serde_json::json;
 
 use crate::Outcome;
 
+mod convert;
+
 #[derive(Args)]
 pub struct BuildArgs {
     /// The game, by its folder's name in the games checkout.
@@ -75,8 +80,19 @@ pub struct BuildArgs {
     /// what it would put where.
     #[arg(long)]
     pub take: bool,
-    /// Write: the built art.txt and look.txt, or with --take the records
-    /// (and the side files taken away).
+    /// Write the pictures art.txt draws again as `webp` (lossy, alpha
+    /// kept) or `png`, and change their names in art.txt and the theme's
+    /// records. Without --write it lists each file's size before and after
+    /// and the total. Made from a PNG only: a picture that is already a
+    /// lossy WebP is refused. A picture whose hash a record keeps is left.
+    #[arg(long, value_name = "FORMAT", value_parser = ["webp", "png"], conflicts_with_all = ["take", "check", "resize"])]
+    pub convert: Option<String>,
+    /// With --convert webp: the quality, 0 to 100 (default: the theme's
+    /// `picture_quality`, else 80).
+    #[arg(long, requires = "convert", value_parser = clap::value_parser!(u8).range(0..=100))]
+    pub quality: Option<u8>,
+    /// Write: the built art.txt and look.txt, with --take the records
+    /// (and the side files taken away), or with --convert the pictures.
     #[arg(long)]
     pub write: bool,
 }
@@ -672,6 +688,9 @@ pub fn run(a: &BuildArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> {
             text,
         ));
     }
+    if let Some(format) = &a.convert {
+        return convert::run(a, &f, format);
+    }
     let l = load(&f.src)?;
     plane_sizes(&l.layers, &f.dir)?;
     let Some(art) = l.built(Stream::Art)? else {
@@ -837,6 +856,113 @@ mod tests {
         folders_of(&dir).unwrap()
     }
 
+    /// GitHub issue 379: a theme's pictures written as lossy WebP are
+    /// named so in art.txt and the records, pass the check (their size
+    /// rule too) and are what the tools' painter paints. One made so is
+    /// never made again from itself.
+    #[test]
+    fn a_theme_converted_to_webp_checks_and_paints_and_is_not_converted_twice() {
+        use gp_present::art::{ART_SUB, Art, ArtDraw, ArtRules, Of, Src};
+        use gp_theme::pix::Rgba;
+        if Rgba::new(1, 1).webp(80).is_err() {
+            eprintln!("skipped: cwebp, which writes a WebP, is not installed");
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let f = theme(d.path());
+        // A figure with a soft edge and a grain, at its box times the scale.
+        let mut hop = Rgba::new(128, 128);
+        for (i, p) in hop.pixels.iter_mut().enumerate() {
+            let (x, y) = ((i % 128) as i32 - 64, (i / 128) as i32 - 64);
+            let grain = (i as u32).wrapping_mul(2_654_435_761) >> 27;
+            let a = (60 * 60 - x * x - y * y).clamp(0, 255) as u8;
+            *p = [(150 + x) as u8, (110 + y + grain as i32) as u8, 90, a];
+        }
+        fs::write(f.dir.join("art/hop.png"), hop.png()).unwrap();
+        fs::write(f.dir.join("art/a.png"), Rgba::new(64, 64).png()).unwrap();
+        let games = d.path().to_path_buf();
+        let args = |check: bool, take: bool, convert: bool| BuildArgs {
+            game: "mosshop".into(),
+            theme: "dusk".into(),
+            games: Some(games.clone()),
+            check,
+            take,
+            write: !check,
+            resize: false,
+            convert: convert.then(|| "webp".to_owned()),
+            quality: None,
+        };
+        let paths = gp_evidence::Paths::resolve(Some(d.path().join("home")), None, None).unwrap();
+        run(&args(false, true, false), &paths).unwrap();
+        let made = run(&args(false, false, true), &paths).unwrap();
+        assert!(made.text.contains("art/hop.png"), "{}", made.text);
+        assert!(!f.dir.join("art/hop.png").exists());
+        let bytes = fs::read(f.dir.join("art/hop.webp")).unwrap();
+        assert!(Rgba::is_lossy(&bytes) && bytes.len() < hop.png().len());
+        let ok = run(&args(true, false, false), &paths).unwrap();
+        assert_eq!(ok.exit, 0, "{}", ok.text);
+        // The tools' painter paints the file, near the picture it was made
+        // from.
+        let art = fs::read_to_string(f.dir.join("art.txt")).unwrap();
+        let rules = ArtRules::read(&art).unwrap();
+        let n = rules.files().iter().position(|x| x == "art/hop.webp");
+        let present = gp_present::Present {
+            pictures: vec![gp_present::Picture {
+                file: "sprite-frog-01".into(),
+                size: [32, 32],
+            }],
+            ..Default::default()
+        };
+        let art = Art::new(rules, &present).unwrap();
+        let draw = ArtDraw {
+            src: Src::Art(n.unwrap() as u32),
+            x: 0,
+            y: 0,
+            w: 32 * ART_SUB,
+            h: 32 * ART_SUB,
+            flip_x: false,
+            flip_y: false,
+            alpha: 255,
+            cut: Vec::new(),
+            clip: None,
+            transform: None,
+            lines: Vec::new(),
+            slants: Vec::new(),
+            of: Of::Other,
+            by: None,
+        };
+        let mut img = Rgba::new(128, 128);
+        img.pixels.fill([90, 90, 90, 255]);
+        let mut pics = gp_look::paint::Pictures::new(&f.dir);
+        gp_look::paint::draws(&mut img, [0, 0], 4, &[draw], &art, None, &mut pics);
+        let over = |h: &[u8; 4], k: usize| {
+            let a = u32::from(h[3]);
+            (u32::from(h[k]) * a + 90 * (255 - a)) / 255
+        };
+        let apart: u32 = img
+            .pixels
+            .iter()
+            .zip(&hop.pixels)
+            .map(|(p, h)| {
+                (0..3)
+                    .map(|k| u32::from(p[k]).abs_diff(over(h, k)))
+                    .max()
+                    .unwrap()
+            })
+            .sum();
+        assert!(img.pixels.iter().any(|p| p[0] != 90), "nothing painted");
+        assert!(apart / (128 * 128) < 8, "{apart}");
+        // Again, to any format: refused, for the source is lossy now.
+        let e = run(&args(false, false, true), &paths)
+            .err()
+            .map(|e| e.to_string());
+        assert!(
+            e.as_ref()
+                .is_some_and(|e| e.contains("already a lossy WebP")),
+            "{e:?}"
+        );
+    }
+
     #[test]
     fn a_take_puts_the_lines_on_the_records_and_the_side_facts_read_the_same_after() {
         let d = tempfile::tempdir().unwrap();
@@ -881,6 +1007,8 @@ mod tests {
             take,
             write,
             resize: false,
+            convert: None,
+            quality: None,
         };
         let paths = gp_evidence::Paths::resolve(Some(d.path().join("home")), None, None).unwrap();
         // No plan yet: the check passes, nothing builds the theme.
@@ -923,6 +1051,8 @@ mod tests {
         assert!(bad.text.contains("--resize --write"), "{}", bad.text);
         let resize = |write: bool| BuildArgs {
             resize: true,
+            convert: None,
+            quality: None,
             ..args(false, false, write)
         };
         let dry = run(&resize(false), &paths).unwrap();
@@ -950,6 +1080,8 @@ mod tests {
             take,
             write,
             resize: false,
+            convert: None,
+            quality: None,
         };
         let paths = gp_evidence::Paths::resolve(Some(d.path().join("home")), None, None).unwrap();
         run(&args(false, true, true), &paths).unwrap();
@@ -992,6 +1124,8 @@ mod tests {
             take,
             write,
             resize: false,
+            convert: None,
+            quality: None,
         };
         let paths = gp_evidence::Paths::resolve(Some(d.path().join("home")), None, None).unwrap();
         run(&args(true, true), &paths).unwrap();
