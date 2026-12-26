@@ -602,7 +602,7 @@ fn off_size(dir: &Path, art: &str) -> Vec<OffSize> {
 }
 
 fn places(a: &BuildArgs) -> Result<Folders> {
-    let games = gp_cli_kit::games::games_dir(a.games.as_deref()).ok_or_else(|| {
+    let games = gp_cli_kit::games::games_of(a.games.as_deref(), &a.game).ok_or_else(|| {
         anyhow!(
             "no games checkout found: give it with --games ({})",
             gp_cli_kit::games::games_looked(a.games.as_deref())

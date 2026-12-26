@@ -75,6 +75,11 @@ pub fn names(spec: &gp_sim::spec::Spec, present: &gp_present::Present) -> Names 
 /// The names of the pictures of the game in `game`, built as its page
 /// builds it.
 pub fn names_of_game(game: &Path) -> Result<Names> {
+    Ok(pictures_of_game(game)?.0)
+}
+
+/// [`names_of_game`], with each picture file's size in game pixels.
+pub fn pictures_of_game(game: &Path) -> Result<(Names, BTreeMap<String, [u32; 2]>)> {
     let paths = gp_evidence::Paths::from_env().map_err(|e| anyhow!("{e}"))?;
     let (model, _) = crate::theme::read_model(game)?;
     let t = gp_cli_kit::templates::Template::load(game)?;
@@ -84,7 +89,13 @@ pub fn names_of_game(game: &Path) -> Result<Names> {
     let bundle = gp_look::bundle(&model, lifted.path()).map_err(|e| anyhow!("{e}"))?;
     let spec = gp_interp::compile::compile(&model, &bundle.assets).map_err(|e| anyhow!("{e}"))?;
     let art = gp_look::present::art(&model, &spec, lifted.path()).map_err(|e| anyhow!("{e}"))?;
-    Ok(names(&spec, &art.present))
+    let sizes = art
+        .present
+        .pictures
+        .iter()
+        .map(|p| (p.file.clone(), p.size))
+        .collect();
+    Ok((names(&spec, &art.present), sizes))
 }
 
 /// The entity a body of the layer is: its `entity`, else its name.
@@ -244,7 +255,7 @@ pub struct DataArgs {
 }
 
 pub fn run(a: &DataArgs) -> Result<Outcome> {
-    let games = gp_cli_kit::games::games_dir(a.games.as_deref()).ok_or_else(|| {
+    let games = gp_cli_kit::games::games_of(a.games.as_deref(), &a.game).ok_or_else(|| {
         anyhow!(
             "no games checkout found: give it with --games ({})",
             gp_cli_kit::games::games_looked(a.games.as_deref())

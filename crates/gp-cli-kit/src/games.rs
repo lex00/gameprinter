@@ -56,6 +56,23 @@ pub fn copy_named(home: &Path, name: &Path) -> Option<PathBuf> {
     gp_model::parts::exists(&copy).then_some(copy)
 }
 
+/// The folder a game named `game` is in: the games checkout named
+/// (`given`), else the one found when it holds the game, else the folder
+/// of the person's copies when a copy has that name ([`copy_named`]), so a
+/// command finds a copy by its name as it finds a game (GitHub issue 409).
+/// With no copy of the name it is [`games_dir`]'s answer.
+pub fn games_of(given: Option<&Path>, game: &str) -> Option<PathBuf> {
+    let found = games_dir(given);
+    if given.is_some() || found.as_ref().is_some_and(|d| d.join(game).is_dir()) {
+        return found;
+    }
+    Paths::from_env()
+        .ok()
+        .and_then(|p| copy_named(&p.home, Path::new(game)))
+        .and_then(|c| c.parent().map(Path::to_path_buf))
+        .or(found)
+}
+
 /// gp's own games folder, in its home.
 fn own_games(home: &Path) -> PathBuf {
     home.join("games")
