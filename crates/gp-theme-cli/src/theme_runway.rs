@@ -53,16 +53,21 @@ impl Key {
     /// A key from its text, checked to be one line of printable ASCII
     /// with no quote or backslash, so it can sit in curl's config.
     pub fn new(secret: &str, source: &str) -> Result<Self> {
+        Self::of("Runway", secret, source)
+    }
+
+    /// [`Self::new`] for the key of another `service`, by its name.
+    pub(crate) fn of(service: &str, secret: &str, source: &str) -> Result<Self> {
         let s = secret.trim();
         if s.len() < 8 {
-            bail!("the Runway key from {source} is too short to be a key");
+            bail!("the {service} key from {source} is too short to be a key");
         }
         if !s
             .bytes()
             .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
         {
             bail!(
-                "the Runway key from {source} holds a character a key doesn't (a space, a quote, a backslash or a control character)"
+                "the {service} key from {source} holds a character a key doesn't (a space, a quote, a backslash or a control character)"
             );
         }
         Ok(Self {
@@ -124,7 +129,7 @@ pub fn load_key(home: &Path) -> Result<Key> {
     }
     let file = secrets_file(home);
     if file.is_file() {
-        return key_file(&file);
+        return key_file("Runway", &file);
     }
     bail!(
         "no Runway API key: set RUNWAY_API_KEY, or add it to the keychain (security add-generic-password -s {KEYCHAIN_SERVICE} -a \"$USER\" -w), or write it to {} with mode 600 (docs/theme-kit.md, \"The key\")",
@@ -132,8 +137,9 @@ pub fn load_key(home: &Path) -> Result<Key> {
     )
 }
 
-/// The key in a secrets file, refused when others can read it.
-fn key_file(file: &Path) -> Result<Key> {
+/// The key of `service` in a secrets file, refused when others can read
+/// it.
+pub(crate) fn key_file(service: &str, file: &Path) -> Result<Key> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -148,7 +154,7 @@ fn key_file(file: &Path) -> Result<Key> {
         }
     }
     let k = std::fs::read_to_string(file)?;
-    Key::new(&k, &file.display().to_string())
+    Key::of(service, &k, &file.display().to_string())
 }
 
 /// `$GP_HOME/secrets/runway`.
@@ -883,61 +889,57 @@ impl Client {
     /// goes to curl on its standard input, never in its arguments.
     pub fn request(&self, method: &str, path: &str, body: Option<&Path>) -> Result<Reply> {
         let url = format!("{}{}", self.api, path);
-        let mut config = format!(
-            "header = \"Authorization: Bearer {}\"\nheader = \"X-Runway-Version: {VERSION}\"\n",
-            self.key.secret
-        );
+        let mut more = format!("header = \"X-Runway-Version: {VERSION}\"\n");
         if let Some(b) = body {
-            config.push_str("header = \"Content-Type: application/json\"\n");
-            config.push_str(&format!("data-binary = \"@{}\"\n", curl_quote(b)));
+            more.push_str("header = \"Content-Type: application/json\"\n");
+            more.push_str(&format!("data-binary = \"@{}\"\n", curl_quote(b)));
         }
-        let mut child = Command::new("curl")
-            .args([
-                "-sS",
-                "--max-time",
-                "120",
-                "--connect-timeout",
-                "20",
-                "-X",
-                method,
-                "--config",
-                "-",
-                "-w",
-                "\n%{http_code}",
-                &url,
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| anyhow::anyhow!("running curl: {e}"))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(config.as_bytes());
-        }
-        let out = child.wait_with_output()?;
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let (body, code) = match text.rfind('\n') {
-            Some(i) => (text[..i].to_owned(), text[i + 1..].trim().to_owned()),
-            None => (String::new(), text.trim().to_owned()),
-        };
-        let status = code.parse::<u16>().unwrap_or(0);
-        if status == 0 {
-            // curl couldn't reach the API: a retryable reply with its words.
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-            return Ok(Reply {
-                status: 0,
-                body: self.redact(&err),
-            });
-        }
-        Ok(Reply {
-            status,
-            body: self.redact(&body),
-        })
+        send(&self.key, method, &url, &more, 120)
     }
 }
 
+/// One request with `key` as its bearer token, made with curl in at most
+/// `seconds`. `more` is further lines of curl's config: headers, a body,
+/// a form's fields. The key goes to curl on its standard input with
+/// them, never in its arguments, and the reply's text passes
+/// [`Key::redact`].
+pub(crate) fn send(key: &Key, method: &str, url: &str, more: &str, seconds: u32) -> Result<Reply> {
+    let config = format!("header = \"Authorization: Bearer {}\"\n{more}", key.secret);
+    let mut child = Command::new("curl")
+        .args(["-sS", "--max-time", &seconds.to_string()])
+        .args(["--connect-timeout", "20", "-X", method, "--config", "-"])
+        .args(["-w", "\n%{http_code}", url])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("running curl: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(config.as_bytes());
+    }
+    let out = child.wait_with_output()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let (body, code) = match text.rfind('\n') {
+        Some(i) => (text[..i].to_owned(), text[i + 1..].trim().to_owned()),
+        None => (String::new(), text.trim().to_owned()),
+    };
+    let status = code.parse::<u16>().unwrap_or(0);
+    if status == 0 {
+        // curl couldn't reach the API: a retryable reply with its words.
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Ok(Reply {
+            status: 0,
+            body: key.redact(&err),
+        });
+    }
+    Ok(Reply {
+        status,
+        body: key.redact(&body),
+    })
+}
+
 /// A path as curl's config quotes it.
-fn curl_quote(p: &Path) -> String {
+pub(crate) fn curl_quote(p: &Path) -> String {
     p.display()
         .to_string()
         .replace('\\', "\\\\")
@@ -1086,10 +1088,10 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
-            let e = key_file(&f).unwrap_err().to_string();
+            let e = key_file("Runway", &f).unwrap_err().to_string();
             assert!(e.contains("chmod 600"), "{e}");
             std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
-            let k = key_file(&f).unwrap();
+            let k = key_file("Runway", &f).unwrap();
             assert!(k.source.ends_with("runway"));
             assert!(!format!("{k:?}").contains("key_from_file"));
         }

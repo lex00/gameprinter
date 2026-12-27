@@ -1,6 +1,7 @@
 //! A move as the driver of a character's clip (`gp theme pose clip
 //! --move`; docs/moves.md, "Driving a clip"): the move found in the
-//! library, and its video made ready to send, small.
+//! library, and its video made ready to send, small. A move with a
+//! current rig ([`super::rig`]) drives from that plain render of itself.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -9,6 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use gp_evidence::Paths;
 
+use super::rig::State;
 use super::{Move, Rights, ffmpeg, folder, library, measure, sha_of};
 
 /// The fewest seconds of a video a call takes to drive it.
@@ -19,10 +21,18 @@ const RATE: f64 = 30.0;
 /// A move of the library, as a clip is driven by it.
 pub(crate) struct Driver {
     pub name: String,
-    /// Its video, and the sha256 of that file as it is now.
+    /// The video it drives with: its rig when it has a current one,
+    /// else its source.
     pub video: PathBuf,
+    /// The sha256 of its source video as it is now.
     pub sha256: String,
-    /// Its length in seconds, its size and its frames a second.
+    /// The sha256 of its rig's file, when it drives from its rig.
+    pub rig: Option<String>,
+    /// With no rig driving: why, when the move has one or `--raw` said
+    /// so.
+    pub why_source: Option<String>,
+    /// The driving video's length in seconds, its size and its frames a
+    /// second.
     pub seconds: f64,
     pub size: [u32; 2],
     fps: f64,
@@ -42,6 +52,8 @@ pub(crate) struct Driver {
 pub(crate) enum Length {
     /// Its first whole seconds.
     Seconds(u32),
+    /// The whole of it.
+    Whole,
     /// The whole of it played this many times, one turn after another.
     Turns(u32),
 }
@@ -54,27 +66,64 @@ pub(crate) struct Ready {
     pub bytes: u64,
 }
 
-/// The move `name` of the home's library.
-pub(crate) fn find(paths: &Paths, name: &str) -> Result<Driver> {
+/// The move `name` of the home's library. It drives from its rig when
+/// it has a current one, unless `raw` asks for its source video.
+pub(crate) fn find(paths: &Paths, name: &str, raw: bool) -> Result<Driver> {
     let dir = folder(&library(None, paths)?, name)?;
-    let m = Move::read(&dir)?;
-    let video = dir.join(&m.file);
-    Ok(Driver {
-        sha256: sha_of(&video)?,
-        video,
-        name: m.name,
-        seconds: m.measures.seconds,
-        size: [m.measures.width, m.measures.height],
-        fps: m.measures.fps,
-        rights: m.rights,
-        style: m.style,
-        performer: m.measures.performer,
-        steady: m.measures.camera.steady,
-        is_loop: m.from.is_some_and(|p| p.loop_seam.is_some()),
-    })
+    Driver::of(Move::read(&dir)?, &dir, raw)
 }
 
 impl Driver {
+    /// The move `m` of the folder `dir` as a driver ([`find`]).
+    pub(super) fn of(m: Move, dir: &Path, raw: bool) -> Result<Self> {
+        let source = dir.join(&m.file);
+        let sha256 = sha_of(&source)?;
+        let mut d = Driver {
+            video: source,
+            rig: None,
+            why_source: None,
+            seconds: m.measures.seconds,
+            size: [m.measures.width, m.measures.height],
+            fps: m.measures.fps,
+            rights: m.rights,
+            performer: m.measures.performer,
+            steady: m.measures.camera.steady,
+            is_loop: m.from.as_ref().is_some_and(|p| p.loop_seam.is_some()),
+            name: m.name.clone(),
+            style: m.style.clone(),
+            sha256,
+        };
+        match m.rig_state(dir, &d.sha256) {
+            State::None => {}
+            State::Current(_) if raw => d.why_source = Some("--raw".to_owned()),
+            State::Current(r) => {
+                d.video = dir.join(&r.file);
+                d.rig = Some(sha_of(&d.video)?);
+                (d.seconds, d.size, d.fps) = (r.seconds, r.size, r.fps);
+                (d.performer, d.steady) = (r.performer, true);
+            }
+            State::Stale(_, why) => {
+                d.why_source = Some(format!(
+                    "the move's rig is stale, {why}: gp move rig {} makes it again",
+                    d.name
+                ));
+            }
+        }
+        Ok(d)
+    }
+
+    /// Which video drives, in the dry run's words; nothing for a move
+    /// with no rig.
+    pub fn driving(&self) -> String {
+        match (&self.rig, &self.why_source) {
+            (Some(_), _) => {
+                "the move's rig (a plain render of it), --raw for the source video; ".to_owned()
+            }
+            (None, Some(why)) => format!("the move's source video ({why}); "),
+            (None, None) => String::new(),
+        }
+    }
+
     /// The whole seconds of it a call of `least` to `most` seconds takes:
     /// `asked`, else its length rounded down.
     pub fn span(&self, asked: Option<u32>, least: u32, most: u32) -> Result<u32> {
@@ -93,11 +142,17 @@ impl Driver {
 
     /// How many times it is played for a driver of `least` seconds or
     /// more: a loop under that length, for a clip that is to loop
-    /// (`looped`). None for any other move.
-    pub fn turns(&self, looped: bool, least: u32) -> Option<u32> {
+    /// (`looped`). The turns are enough that one whole turn lies after
+    /// the `settle` seconds a model takes to settle, and no more than a
+    /// call of `most` seconds holds. None for any other move.
+    pub fn turns(&self, looped: bool, least: u32, most: u32, settle: f64) -> Option<u32> {
         let least = f64::from(least.max(SHORTEST));
-        (looped && self.is_loop && self.seconds > 0.0 && self.seconds + 0.05 < least)
-            .then(|| ((least - 0.05) / self.seconds).ceil() as u32)
+        (looped && self.is_loop && self.seconds > 0.0 && self.seconds + 0.05 < least).then(|| {
+            let long = ((least - 0.05) / self.seconds).ceil() as u32;
+            let settled = (settle.max(0.0) / self.seconds).ceil() as u32 + 1;
+            let fits = (f64::from(most) / self.seconds).floor() as u32;
+            long.max(settled).min(fits.max(1))
+        })
     }
 
     /// Its performer's box fitted to a call `size` pixels wide and high:
@@ -148,14 +203,15 @@ impl Driver {
     }
 
     /// Its video made ready as `to`: cropped to `crop` (`x, y, w, h` in
-    /// its own pixels) when one is given, fitted whole inside `size` with
-    /// black round it, its sound dropped, 30 frames a second at most, and
-    /// as long as `length` says.
+    /// its own pixels) when one is given, fitted whole inside `size`, with
+    /// black round it when `pad` says so, its sound dropped, 30 frames a
+    /// second at most, and as long as `length` says.
     pub fn ready(
         &self,
         crop: Option<[u32; 4]>,
         size: [u32; 2],
         length: Length,
+        pad: bool,
         to: &Path,
     ) -> Result<Ready> {
         let mut vf = String::new();
@@ -171,7 +227,12 @@ impl Driver {
         }
         let [w, h] = size;
         vf.push_str(&format!(
-            "scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+            "scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,{}setsar=1",
+            if pad {
+                format!("pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,")
+            } else {
+                String::new()
+            }
         ));
         if self.fps > RATE {
             vf.push_str(&format!(",fps={RATE}"));
@@ -180,6 +241,7 @@ impl Driver {
         // for each and the readings joined.
         let (times, t, graph) = match length {
             Length::Seconds(s) => (1, s.to_string(), String::new()),
+            Length::Whole => (1, String::new(), String::new()),
             Length::Turns(n) => {
                 let ins: String = (0..n).map(|k| format!("[{k}:v:0]")).collect();
                 (n, String::new(), format!("{ins}concat=n={n}:v=1:a=0,{vf}"))
@@ -187,6 +249,7 @@ impl Driver {
         };
         let cut: Vec<&OsStr> = match length {
             Length::Seconds(_) => vec!["-t".as_ref(), t.as_ref(), "-vf".as_ref(), vf.as_ref()],
+            Length::Whole => vec!["-vf".as_ref(), vf.as_ref()],
             Length::Turns(_) => vec!["-filter_complex".as_ref(), graph.as_ref()],
         };
         let args: Vec<&OsStr> = (0..times)

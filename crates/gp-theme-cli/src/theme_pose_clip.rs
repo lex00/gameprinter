@@ -114,6 +114,15 @@ pub struct ClipArgs {
     /// else the whole frame.
     #[arg(long, value_name = "X,Y,W,H|none", requires = "driver")]
     pub move_crop: Option<String>,
+    /// With --move: drive from the move's own video though it has a
+    /// rig, a plain render of it (gp move rig), which drives by default.
+    #[arg(long, requires = "driver")]
+    pub raw: bool,
+    /// For a clip a move drives that loops: the seconds a video model
+    /// takes to settle. A short loop is played enough turns that a whole
+    /// one lies after them, and the cut looks for the loop after them.
+    #[arg(long, value_name = "SECONDS", default_value_t = crate::moves::measure::SETTLE)]
+    pub settle: f64,
     /// With --move: what is behind the character, in words, in place of
     /// the flat ground. The clip's frames are then kept whole, with
     /// nothing cut away.
@@ -709,10 +718,6 @@ pub(crate) struct Turns {
     pub seconds: f64,
     /// How many turns the driver played.
     pub played: u32,
-    /// The turn of the video the clip was cut to, from 1: on the
-    /// candidate, once the video is cut.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kept: Option<u32>,
 }
 
 /// The earlier call a remake's recipe came from.
@@ -738,6 +743,10 @@ pub(crate) struct DrivenBy {
     pub name: String,
     /// The sha256 of the move's video.
     pub sha256: String,
+    /// The sha256 of the move's rig, a plain render of it, when that
+    /// drove the clip in place of the move's video.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rig: Option<String>,
 }
 
 impl Recipe {
@@ -766,6 +775,9 @@ impl Recipe {
         if let Some(d) = &self.driven_by {
             out.push(("move", d.name.clone()));
             out.push(("move_sha256", d.sha256.clone()));
+            if let Some(r) = &d.rig {
+                out.push(("move_rig_sha256", r.clone()));
+            }
         }
         if let Some(c) = self.move_crop {
             out.push(("move_crop", c.map(|n| n.to_string()).join(",")));
@@ -782,9 +794,6 @@ impl Recipe {
         }
         if let Some(t) = &self.turns {
             out.push(("turns", format!("{} of {} s", t.played, t.seconds)));
-            if let Some(k) = t.kept {
-                out.push(("turn", k.to_string()));
-            }
         }
         out
     }
@@ -795,6 +804,10 @@ struct Paid {
     recipe: Recipe,
     task: String,
     credits: u32,
+    /// The span a clip that loops was cut to, its first frame and how
+    /// many: kept with the candidate, so the video cut again gives the
+    /// same pictures.
+    loop_cut: Option<[usize; 2]>,
 }
 
 /// The lines of the run's ledger.
@@ -827,6 +840,7 @@ fn ledger_recipe(p: &Plan, task: Option<&str>) -> Option<Paid> {
             recipe: serde_json::from_value(e.recipe?).ok()?,
             task: e.task?,
             credits: e.credits_est,
+            loop_cut: None,
         })
     })
 }
@@ -1939,6 +1953,9 @@ fn review(
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v))
     .collect();
+    if let Some([start, frames]) = paid.and_then(|k| k.loop_cut) {
+        settings.insert("loop_cut".to_owned(), format!("{start},{frames}"));
+    }
     // The call's recipe, where the clip's video is a paid call's.
     let recipe = paid.map(|k| &k.recipe);
     settings.extend(
@@ -2096,6 +2113,7 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
                         recipe: s.recipe.clone(),
                         task,
                         credits: s.call.credits,
+                        loop_cut: None,
                     })
                 }
                 // A call taken up: its recipe is the ledger's.
@@ -2132,14 +2150,13 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
         )),
         _ => e,
     };
-    // A move's video starts where the move does, not on the still, and a
-    // clip on a backdrop of its own has no ground to cut away.
-    // A driver that played a short loop more than once: one turn of the
-    // video is the clip, the one a cut of this call's video kept before,
-    // else the one that comes round best.
+    // A clip that loops is cut where the video comes round, about one
+    // turn long: the span a cut of this call's video kept before, else
+    // the one whose last frame is nearest its first.
     let mut turned = a.clone();
     if let Some(k) = paid.as_mut()
-        && let Some(t) = k.recipe.turns.as_mut()
+        && k.recipe.driven_by.is_some()
+        && a.looped
         && let Some(f) = &video
         && a.start.is_none()
         && a.end.is_none()
@@ -2148,15 +2165,22 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
             .iter()
             .rev()
             .filter(|c| c.task == k.task)
-            .find_map(|c| c.settings.get("turn")?.parse().ok());
-        let turn = driven::turn(t, f, before).map_err(after)?;
-        (turned.start, turned.end) = (Some(turn.from), Some(turn.to));
-        t.kept = turn.kept;
-        p.notes.push(turn.said);
-        out["turn"] =
-            json!({"kept": turn.kept, "seams": turn.seams, "from": turn.from, "to": turn.to});
+            .find_map(|c| {
+                let (s, n) = c.settings.get("loop_cut")?.split_once(',')?;
+                Some([s.parse().ok()?, n.parse().ok()?])
+            });
+        if let Some(l) = driven::loop_cut(&k.recipe, f, a.settle, before).map_err(after)? {
+            (turned.start, turned.end) = (Some(l.from), Some(l.to));
+            k.loop_cut = Some([l.cut.start, l.cut.frames]);
+            out["loop"] = json!({"start": l.cut.start, "frames": l.cut.frames, "of": l.cut.of,
+                "seam": l.cut.seam, "first": l.cut.first, "again": l.cut.again,
+                "from": l.from, "to": l.to});
+            p.notes.push(l.said);
+        }
     }
     let a = &turned;
+    // A move's video starts where the move does, not on the still, and a
+    // clip on a backdrop of its own has no ground to cut away.
     let recipe = paid.as_ref().map(|k| &k.recipe);
     let driven = recipe.is_some_and(|r| r.driven_by.is_some());
     let whole = recipe.is_some_and(Recipe::whole);

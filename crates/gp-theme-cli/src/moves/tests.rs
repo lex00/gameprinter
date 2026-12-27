@@ -344,6 +344,16 @@ fn a_loop_is_one_turn_of_what_comes_round() {
         (best.from, best.to, Some(best.seam))
     );
     assert!(o.text.starts_with("Chose loop 1, "), "{}", o.text);
+    // A loop under a call's three seconds drives a clip that loops in
+    // whole turns: enough to reach three seconds, and enough that one
+    // whole turn lies after the 0.75 s a model takes to settle.
+    let dir = d.path().join("moves/turn");
+    let mut by = driver::Driver::of(Move::read(&dir).unwrap(), &dir, false).unwrap();
+    for (seconds, turns) in [(1.84, 2), (0.9, 4), (0.6, 5)] {
+        by.seconds = seconds;
+        assert_eq!(by.turns(true, 3, 30, measure::SETTLE), Some(turns));
+    }
+    assert_eq!(by.turns(false, 3, 30, measure::SETTLE), None);
 }
 
 /// Three spans of a box that slides: the first ends a frame before the

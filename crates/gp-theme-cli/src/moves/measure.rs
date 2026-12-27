@@ -38,6 +38,11 @@ const LOOP_LONGEST: f64 = 30.0;
 pub(crate) const SEAM: f64 = 1.5;
 /// The most loops a record keeps.
 const LOOPS: usize = 3;
+/// How long a video model takes to settle, in seconds: a loop is cut
+/// from the video after it, when the video is long enough.
+pub(crate) const SETTLE: f64 = 0.75;
+/// A loop cut from a video is within this share of one turn's length.
+const NEAR_TURN: f64 = 0.1;
 /// The long side of the small copy two frames are compared by.
 const THUMB: usize = 48;
 /// The small copy an end of a move is compared by, wide and high: the
@@ -491,21 +496,60 @@ impl Series {
         (thumbs.len() > 2).then(|| round2(apart(&thumbs[thumbs.len() - 1], &thumbs[0]) / usual))
     }
 
-    /// The seam of each whole turn of a video that plays a loop of `one`
-    /// seconds `played` times: from the turn's last frame back to its
-    /// first, in times the usual step. A turn the video ends before is
-    /// left out.
-    pub fn turns(&self, one: f64, played: u32) -> Vec<f64> {
-        let (thumbs, usual) = self.thumbs(None, [1, 1], None);
+    /// Where a video that plays a move of `one` seconds comes round: of
+    /// every start after `settle` seconds and every length within a
+    /// tenth of one turn, the span whose last frame is nearest its
+    /// first, less that frame when it is the first one again. The
+    /// video's first `settle` seconds are searched too when it is too
+    /// short to leave a span after them. The frames are
+    /// compared over what moves in the video, the figure, or whole when
+    /// no one region does. `kept` is a span an earlier cut chose, which
+    /// is taken again. None for a video shorter than a span.
+    pub fn cut(&self, one: f64, settle: f64, kept: Option<[usize; 2]>) -> Option<Cut> {
+        let size = [self.size[0] as u32, self.size[1] as u32];
+        let area = self.performer(size);
+        let (thumbs, usual) = self.thumbs(area, size, None);
         let n = thumbs.len();
-        let at = |turn: u32| (f64::from(turn) * one * self.rate).round() as usize;
-        (0..played)
-            .map_while(|k| {
-                let (a, b) = (at(k), at(k + 1));
-                (b <= n + 1 && b.min(n) > a + 1)
-                    .then(|| round2(apart(&thumbs[b.min(n) - 1], &thumbs[a]) / usual))
-            })
-            .collect()
+        let turn = one * self.rate;
+        let near = (turn.round() as usize).max(2);
+        let lo = ((turn * (1.0 - NEAR_TURN)).ceil() as usize).clamp(2, near);
+        let hi = ((turn * (1.0 + NEAR_TURN)).floor() as usize).max(near);
+        if n < lo {
+            return None;
+        }
+        let seam = |s: usize, l: usize| apart(&thumbs[s + l - 1], &thumbs[s]) / usual;
+        let wait = (settle.max(0.0) * self.rate).ceil() as usize;
+        let settled = wait > 0 && wait + lo <= n;
+        let from = if settled { wait } else { 0 };
+        let again = kept.filter(|[s, l]| *l >= 2 && s + l <= n);
+        let [start, mut frames] = again.or_else(|| {
+            (from..=n - lo)
+                .flat_map(|s| (lo..=hi.min(n - s)).map(move |l| [s, l]))
+                .min_by(|a, b| {
+                    seam(a[0], a[1])
+                        .total_cmp(&seam(b[0], b[1]))
+                        // Of two as near, the one nearest a turn's
+                        // length, then the later.
+                        .then(a[1].abs_diff(near).cmp(&b[1].abs_diff(near)))
+                        .then(b[0].cmp(&a[0]))
+                })
+        })?;
+        // A last frame that is the first one again is left out: the
+        // span is then one turn, with no frame shown twice.
+        if again.is_none() && frames > 2 && seam(start, frames) * 2.0 <= 1.0 {
+            frames -= 1;
+        }
+        Some(Cut {
+            start,
+            frames,
+            of: n,
+            rate: self.rate,
+            seam: round2(seam(start, frames)),
+            first: (n >= near && [start, frames] != [0, near]).then(|| round2(seam(0, near))),
+            figure: area.is_some(),
+            settled,
+            again: again.is_some(),
+        })
     }
 
     /// The move's two ends: its first and its last frame, each a small
@@ -650,6 +694,29 @@ impl Series {
     }
 }
 
+/// The span of a video a clip that loops is cut to ([`Series::cut`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Cut {
+    /// Its first frame, how many frames it has, and how many the video
+    /// has.
+    pub start: usize,
+    pub frames: usize,
+    pub of: usize,
+    /// The video's frames a second.
+    pub rate: f64,
+    /// From its last frame back to its first, in times the usual step.
+    pub seam: f64,
+    /// The seam of one turn from the video's first frame, when the span
+    /// is another.
+    pub first: Option<f64>,
+    /// The frames were compared over the figure's region.
+    pub figure: bool,
+    /// The video's first frames, where a model settles, were left out.
+    pub settled: bool,
+    /// The span is the one an earlier cut kept.
+    pub again: bool,
+}
+
 /// A move's first and last frame, small, and its usual step between
 /// two frames at that size ([`Series::ends`]).
 pub(crate) struct Ends {
@@ -785,12 +852,18 @@ pub(crate) fn apart(a: &[f32], b: &[f32]) -> f64 {
 
 /// A video's frames as they are measured.
 pub(crate) fn frames(file: &Path) -> Result<Series> {
-    series(file, &probe(file)?)
+    series(file, &probe(file)?, RATE)
+}
+
+/// Every frame of a video, small and grey: what a cut is chosen from
+/// frame by frame.
+pub(crate) fn every_frame(file: &Path) -> Result<Series> {
+    series(file, &probe(file)?, f64::INFINITY)
 }
 
 /// A video's seam as a loop of the whole of it ([`Series::seam`]).
 pub(crate) fn seam(file: &Path) -> Result<Option<f64>> {
-    Ok(series(file, &probe(file)?)?.seam())
+    Ok(frames(file)?.seam())
 }
 
 fn times(frames: &[usize], rate: f64) -> String {
@@ -864,15 +937,16 @@ pub(crate) fn probe(file: &Path) -> Result<Probe> {
     })
 }
 
-/// The video's frames, small and grey, each measured as it comes.
-fn series(file: &Path, p: &Probe) -> Result<Series> {
+/// The video's frames, small and grey, each measured as it comes, `most`
+/// a second at most.
+fn series(file: &Path, p: &Probe, most: f64) -> Result<Series> {
     let long = f64::from(p.width.max(p.height));
     let even = |s: u32| ((f64::from(s) * f64::from(SIDE) / long / 2.0).round() as usize * 2).max(2);
     let (w, h) = (even(p.width), even(p.height));
-    let rate = p.fps.min(RATE);
+    let rate = p.fps.min(most);
     let mut filter = format!("scale={w}:{h}:flags=area,format=gray");
-    if p.fps > RATE {
-        filter = format!("fps={RATE},{filter}");
+    if p.fps > most {
+        filter = format!("fps={most},{filter}");
     }
     let mut child = Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
@@ -1038,7 +1112,7 @@ pub(crate) fn measure(file: &Path) -> Result<(Measures, Series)> {
         bail!("{} is not there", file.display());
     }
     let p = probe(file)?;
-    let s = series(file, &p)?;
+    let s = series(file, &p, RATE)?;
     let cuts = s.cuts();
     let calm: Vec<f64> = (1..s.border.len())
         .filter(|i| !cuts.contains(i))

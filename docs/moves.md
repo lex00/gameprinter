@@ -12,6 +12,9 @@ The library is `$GP_HOME/moves/`, one folder a move:
 | `move.toml` | The record (`gp-move 1`) |
 | `info.json` | yt-dlp's info, for a move fetched from a link |
 | `sheet.png` | The contact sheet, once drawn |
+| `rig.mp4` | The rig, a plain render of the move, once made ("The rig") |
+
+Beside the moves the library keeps `figure.png`, the figure every rig is rendered on, and `ledger.jsonl`, a line for each step of a rig's paid call.
 
 Nothing of the library goes in a repo. `--library DIR` names another folder, and one inside a git work tree is refused. So is a sheet written into one.
 
@@ -29,22 +32,42 @@ gp move trim spin --loop --as spin-loop
 gp move measure spin
 gp move ends --style footwork --sheet ~/ends.png
 gp move trim spin --to-pose A --as spin-home
+gp move figure ~/figure.png
+gp move rig spin --dry-run
 gp move drop spin-2 --yes
 ```
 
 | Command | What it does |
 |---|---|
 | `gp move add LINK_OR_FILE --name NAME` | Adds a move and measures it. A file is copied in. A link (http or https) is fetched with `yt-dlp`, one video at a time: a playlist, a channel or a search is refused. The record takes the poster, the day it was posted, the platform and the title from yt-dlp's info. `--style`, `--dance`, `--kind original` or `remake`, `--rights`, `--note` and `--tag` say what it is. `--dry-run` prints what would be fetched and written and does neither |
-| `gp move measure NAME` | Measures it again and writes the record, the performer's box and the loops with it. `--min SECONDS` is the shortest loop it looks for, 1 by default |
+| `gp move measure NAME` | Measures it again and writes the record, the performer's box and the loops with it. `--min SECONDS` is the shortest loop it looks for, 1 by default. A move with a rig has its rig measured too, and says so |
 | `gp move set NAME` | Sets what a reviewer sees: `--people N`, `--whole-body yes` or `no`, `--face yes` or `no`. It takes `--style`, `--dance`, `--kind`, `--rights`, `--note` and `--tag` too |
 | `gp move sheet NAME` | Draws 16 frames, evenly spaced, each with its time, the performer's box and a bar and `LOOP N` for each loop it is in, as `sheet.png` in the move's folder (`--out FILE` for another place) |
 | `gp move list` | One line a move, the best driver first, with why it loses points. `--rights`, `--style` and `--tag` keep only some |
 | `gp move show NAME` | The whole record |
-| `gp move trim NAME --from S --to S --as NEW` | Cuts the span out as a new move, encoded again with its sound. The new move keeps which move and span it came from, takes the parent's link, poster, style, dance, kind, rights and tags, and is measured afresh. `--best SECONDS` picks the span of that length with no cut, the steadiest camera and the sharpest frames, and says which it chose. `--loop [N]` cuts the Nth best loop the measure found, the best by default, and the new move keeps that it is a loop of its parent and its seam. With no loop under a seam of 1.5 it cuts nothing: "no loop found; the best seam is X". `--to-pose [GROUP]` cuts from and to the moments where the figure is in a kept group's pose ("The ends"), within `--reach SECONDS` of each end |
+| `gp move trim NAME --from S --to S --as NEW` | Cuts the span out as a new move, encoded again with its sound. The new move keeps which move and span it came from, takes the parent's link, poster, style, dance, kind, rights and tags, and is measured afresh. `--best SECONDS` picks the span of that length with no cut, the steadiest camera and the sharpest frames, and says which it chose. `--loop [N]` cuts the Nth best loop the measure found, the best by default, and the new move keeps that it is a loop of its parent and its seam. With no loop under a seam of 1.5 it cuts nothing: "no loop found; the best seam is X". `--to-pose [GROUP]` cuts from and to the moments where the figure is in a kept group's pose ("The ends"), within `--reach SECONDS` of each end. A move with a current rig has its loops and its poses read from the rig, and its rig is cut with it at the same times, so the new move has a rig for no new call |
+| `gp move rig NAME` | Renders the move on a plain figure over white, one paid call, and keeps the render as the move's rig ("The rig"). `--dry-run` prints the call and makes none |
+| `gp move figure [FILE]` | Keeps a PNG as the library's figure. With no file it says which the library has |
 | `gp move ends [NAME...]` | Compares the pose each move starts in with the pose each ends in, and says which moves can follow which ("The ends"). `--style` keeps only some, `--within N` says how alike, `--reach SECONDS` how far from an end a group's pose is looked for, and `--sheet FILE` draws the groups |
 | `gp move drop NAME` | Lists the move's files. With `--yes` it removes the folder |
 
-`--json` gives each command's answer as JSON. A link needs `yt-dlp` and every command but `set`, `list`, `show` and `drop` needs `ffmpeg` and `ffprobe`.
+`--json` gives each command's answer as JSON. A link needs `yt-dlp` and every command but `set`, `list`, `show`, `figure` and `drop` needs `ffmpeg` and `ffprobe`. `rig` needs `curl` too.
+
+## The rig
+
+Found footage has a busy background, a small performer and clothes. Measured, it gives a rough box and rough loops. Sent as a driver, it gives a small character. A rig is the same move done by a plain figure over white: one neutral render a move, which serves every character.
+
+`gp move rig NAME` makes it. It is one paid call to Viggle, a motion-transfer service: `POST /v1/renders` with the figure's picture, the move's video and a solid background. The video is the move's own, cropped to its performer box as a clip's driver is, with no sound. It is sent to that service, and the dry run says so with the move's rights. The cost is 1 Viggle credit a second of the video, rounded up. The dry run prints the seconds, the credits, the crop and the figure, and makes no call. A real call asks first unless `--yes`. gp waits for the render and fetches it at once, since the service deletes a result after 24 hours. `--render ID` takes up a render already paid for.
+
+The key is read from the first of `VIGGLE_API_KEY`, the keychain item `game-printer-viggle`, `$GP_HOME/secrets/viggle` with mode 600, and `~/.viggle`. gp never prints it: curl reads it on its standard input.
+
+The render is `rig.mp4` in the move's folder, and the record keeps a `[rig]` table: the service, the render's id, the day, the credits, the figure's sha256, the sha256 of the move's video it was made from, and the rig's own measure, its figure's box and its loops.
+
+**The figure.** gp ships no picture of one. `gp move figure FILE` keeps a PNG as the library's, `figure.png`, and `--figure FILE` names another for one rig. With neither, `gp move rig` refuses and says how to make one. These words made a good one, on a flat ground: "A plain matte light-grey human mannequin with no face, no hair and no clothes: a smooth egg-shaped head, simple jointed limbs, mitten hands and plain feet. Adult human proportions, standing upright facing the camera, feet slightly apart, arms hanging relaxed at its sides."
+
+**Current or stale.** A rig is current while the move's video and the library's figure are the ones it was made from. Otherwise it is stale: `gp move show` says why and `gp move list` marks it. A move with a current rig is not rendered twice unless `--again` says so.
+
+**What a current rig changes.** `gp move measure`, `gp move ends`, `gp move trim --loop` and `--to-pose` read the rig, and say so. Its background is plain, so the ends are compared as figures. A clip is driven from the rig ("Driving a clip"). A stale rig changes nothing: the move's own video is measured and drives.
 
 ## The ends
 
@@ -129,20 +152,26 @@ A move marked `unknown` or `asked` is for trials only. A released game's clips a
 | `--seconds N` | The clip's length. Default: the move's length in whole seconds, within the model's range. A longer move is cut to it |
 | `--ratio W:H` | Default `720:1280`. Also `1280:720` and `940:940`, and on `kling_4` `1080:1920`, `1920:1080` and `1440:1440` |
 | `--move-crop X,Y,W,H` | The part of the move's video that is sent, in the video's own pixels. `none` sends the whole frame. Default: the move's performer box |
+| `--raw` | Drive from the move's own video though it has a rig |
+| `--settle SECONDS` | How long a video model takes to settle, for a clip that loops. Default 0.75 |
 | `--backdrop "WORDS"` | What is behind the character, in place of his flat ground |
 | `--backdrop-picture FILE` | A picture of what is behind the character, in place of words |
 | `--rate N`, `--count N` | How many pictures a second of the video the clip keeps, or how many pictures. Default: every frame |
 | `--words "TEXT"` | More words for the prompt, if any |
 
-**The driver.** ffmpeg makes the move's video ready: cropped, fitted whole inside the call's size at 720p, its sound dropped, 30 frames a second at most, cut to the seconds. Three seconds are under a megabyte. It goes in the call as a data URI, as the still does, and stays in the run's `clips/` beside the video that comes back. A move under 3 seconds is refused: trim a longer span.
+**The driver.** A move with a current rig drives from it, and the dry run says "driver: the move's rig (a plain render of it), --raw for the source video". The crop is then the rig's own figure box. ffmpeg makes the driving video ready: cropped, fitted whole inside the call's size at 720p, its sound dropped, 30 frames a second at most, cut to the seconds. Three seconds are under a megabyte. It goes in the call as a data URI, as the still does, and stays in the run's `clips/` beside the video that comes back. A move under 3 seconds is refused: trim a longer span.
 
-**A short loop.** Most loops are under 3 seconds. A move cut with `gp move trim --loop` that is shorter than the call's least length, driving a clip that is to loop, is played whole turns until it is long enough: "driver: the 1.87 s loop played 2 times, 3.74 s". The call's seconds are the driver's rounded up, 4 here, and the cost is of that length. The cut keeps one turn of the video that comes back, the whole turn whose last frame is nearest its first, since a model settles after its first frames. It says which and each turn's seam. So the game's loop is one turn. The recipe keeps the turn's length and how many were played (`turns`), and the clip's candidate keeps the turn that was cut (`turn`): the video cut again keeps the same turn. `--start` or `--end` cuts another span.
+**A short loop.** Most loops are under 3 seconds. A move cut with `gp move trim --loop` that is shorter than the call's least length, driving a clip that is to loop, is played whole turns: enough to reach that length, and enough that one whole turn lies after the model has settled. A 1.84 s loop is played 2 times and a 0.9 s loop 4, within the model's longest call. The dry run says the turns: "driver: the 1.84 s loop played 2 times, 3.68 s". The call's seconds are the driver's rounded up, 4 here, and the cost is of that length. The recipe keeps the turn's length and how many were played (`turns`).
+
+**The loop cut.** A clip that is to loop is cut where the video that comes back repeats itself, not at a turn's own times. A model takes about a second to settle, so the first turn comes round worst. The cut tries every start after the settle time, the first 0.75 s when the video is long enough to leave a span after it, and every length within a tenth of one turn. It takes the span whose last frame is nearest its first, and leaves that frame out when it is the first one again. The frames are compared over what moves in the video, the figure, or whole when no one region does. It says what it chose: "loop: frames 37 to 81 of 97 (1.88 s), seam 0.55 times the usual step; the first turn's was 3.2". Nothing is blended. The clip's candidate keeps the span's start and length (`loop_cut`), so the video cut again, by `--video` or the set's `recut`, gives the same pictures. For a move that is no loop one turn is the whole driver: the cut then only trims a video longer than it, and no shorter loop is looked for. `--start` or `--end` cuts another span.
 
 **The seam.** A clip that is to loop (`--loop`) ends where its driver ends, so the driver decides whether the loop jumps. The dry run and the run print the driver's own seam, from its last frame back to its first: "driver seam: 4.4 times its usual step; `gp move trim NAME --loop` cuts one that returns to its start". Under 1.5 it prints the number alone. The set's `make` prints the same line for each clip that loops. Nothing is refused.
 
 **The crop** is the move's performer box, so a performer who is small in the video fills the driver. The box is grown to the call's shape about its own middle and kept inside the video. It is never squeezed. The dry run prints the crop and where it comes from. A move with no box sends the whole frame, and the dry run says why. `gp move measure NAME` finds the box of a move added before gp looked for one.
 
-**The prompt** is composed from the theme's prompt layers as any clip's is: the theme's `global`, its `lighting`, the character's description, your words, then the clip's own sentences. They say to replace the performer with the character from the reference image, that the character keeps its own body, proportions and look features and is not a person in a costume, the same movements and timing, the backdrop, no text and no other people or objects, a locked camera, and the whole figure in the frame with its feet on the floor.
+**The prompt** is composed from the theme's prompt layers as any clip's is: the theme's `global`, its `lighting`, the character's description, your words, then the clip's own sentences. They say to replace the performer with the character from the reference image, that the character keeps its own body, proportions and look features and is not a person in a costume, the same movements and timing, how large it is, the backdrop, no text and no other people or objects, a locked camera, and the whole figure in the frame with its feet on the floor.
+
+**The size** is said in those sentences, since a model left to itself draws the character small. The character is exactly as tall in the frame as the performer in the video and stands in the same place, its head where the performer's head is and its feet where the performer's feet are. So it fills the frame from top to bottom with a small margin above its head, close to the camera. With the same driver, still and backdrop a figure came back a third of the frame tall without these words and about three quarters with them. They are part of the recipe, as the other sentences are. A clip no move drives does not have them.
 
 **The backdrop** is the character's ground, one flat colour chosen as for any clip, and the cut keys it away by its hue. With `--backdrop` it is the words given, a plain studio say, and the clip's frames are kept whole: nothing is cut away, and each frame is drawn as tall as the still unless `--height` says another size.
 
@@ -156,7 +185,7 @@ On a backdrop of its own the lighting speaks of "the setting" where it names the
 
 **The cost.** `kling_4` at 720p is 9.4 credits for each second of the clip, and 9.4 again for each second of the longer of the clip and the driver. At 1080p it is 14.1 and 14.1. `kling_4_flash` is 6.3 and 6.3, 29 credits at least, and gp asks it for 720p alone. The sum is rounded up: 3 seconds on `kling_4` are 57 credits, $0.57. The dry run prints the model, the seconds, the size, the move, the crop, the driver's length and size, the pictures, the backdrop, the layers, the prompt and the cost, and makes no call. A real call asks first unless `--yes`, and the run's ledger keeps its lines with the service's own estimate.
 
-**The recipe** keeps the move's name and its video's sha256 (`driven_by`), the model, the seconds, the size, the ground, the backdrop or its picture's sha256, the crop, the prompt and its layers. `--redo` alone sends it again, and refuses when the move's video, the still or the backdrop's picture has changed. A still is the same once its pose is approved: the recipe keeps the theme's picture of it (`still_drawn`), which an approval does not change. An approved still is its approved candidate, kept in the run as it was made, and the theme's file is only how the theme draws it: a picture of the theme that a kept recipe of the run says drew that candidate is the same still, though the theme's file has since been written again (in another format, say). A recipe whose call sent a picture the theme no longer has is sent again from the approved candidate, never from the theme's copy, and the dry run names the file. Neither model takes a seed, so a remake is a new take. `--redo --model MODEL` sends the same recipe on another model: a draft made on `kling_4_flash` is made final on `kling_4`, and the new recipe keeps the model and task it was remade from (`remade_from`). A flash clip's dry run says what its final costs.
+**The recipe** keeps the move's name and its video's sha256 (`driven_by`), with its rig's sha256 when the rig drove, the model, the seconds, the size, the ground, the backdrop or its picture's sha256, the crop, the prompt and its layers. `--redo` alone sends it again, and refuses when the move's video, its rig, the still or the backdrop's picture has changed. A still is the same once its pose is approved: the recipe keeps the theme's picture of it (`still_drawn`), which an approval does not change. An approved still is its approved candidate, kept in the run as it was made, and the theme's file is only how the theme draws it: a picture of the theme that a kept recipe of the run says drew that candidate is the same still, though the theme's file has since been written again (in another format, say). A recipe whose call sent a picture the theme no longer has is sent again from the approved candidate, never from the theme's copy, and the dry run names the file. Neither model takes a seed, so a remake is a new take. `--redo --model MODEL` sends the same recipe on another model: a draft made on `kling_4_flash` is made final on `kling_4`, and the new recipe keeps the model and task it was remade from (`remade_from`). A flash clip's dry run says what its final costs.
 
 The video that comes back starts where the move does, not on the still. So the figure of the clip's first picture is drawn as tall as the still, with its foot where the still's is.
 
@@ -217,7 +246,7 @@ seconds = 4
 | `make` | Makes each missing and stale clip. `--draft` (the default) makes them on the draft model. `--final` makes them on the final model and sends each draft's recipe again on it (`--redo --model`). `--only CLIP,...` names the clips, `--budget CREDITS` stops before a call would pass it, and `--dry-run` prints each call and the total |
 | `recut` | Cuts each made clip again from the video the run keeps, at the set's rate or `--rate N`: no call and no credits. `--only CLIP,...` names the clips and `--dry-run` writes nothing. The theme plays each new cut at once, and it waits on the pending page. An approved clip's approval stays on its earlier cut until the owner judges the new one, and `status` says `not judged` under it |
 
-A clip is `made`, a `draft` (made on the draft model), `missing` or `stale`. It is stale when the move's video, the still or the backdrop's picture is not the one it was made from, or when another move drove it. Approving the still does not make its clips stale.
+A clip is `made`, a `draft` (made on the draft model), `missing` or `stale`. It is stale when the move's video, the rig that drove it, the still or the backdrop's picture is not the one it was made from, or when another move drove it. Approving the still does not make its clips stale.
 
 Each clip is one `gp theme pose clip --move` with the entry's flags, run in the same process. So a cost in `status` is the cost that clip's own dry run prints. `make` asks once for the whole cost, or takes `--yes`. It stops at the first clip that fails and says what was made and what was not. The same command goes on from there: a video the ledger has paid for is cut, or its task taken up, with no new call. An approved clip that is stale is made again with `--redo`, and its line says so.
 

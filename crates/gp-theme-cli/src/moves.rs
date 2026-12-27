@@ -9,7 +9,9 @@
 //! ([`Rights`]), what gp measured of it ([`measure`]) and what a reviewer
 //! said of it ([`Review`]). `gp move list` ranks the moves by how well
 //! each would drive a character ([`score`]). A move drives a character's
-//! clip through [`driver`] (`gp theme pose clip --move`).
+//! clip through [`driver`] (`gp theme pose clip --move`). A move may keep
+//! a plain render of itself, its rig ([`rig`]), which is then what is
+//! measured and what drives.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -28,6 +30,7 @@ use crate::Outcome;
 pub(crate) mod driver;
 mod ends;
 pub(crate) mod measure;
+pub(crate) mod rig;
 #[cfg(test)]
 mod tests;
 
@@ -254,6 +257,36 @@ pub enum MoveCmd {
         #[arg(long)]
         sheet: Option<PathBuf>,
     },
+    /// Render a move on a plain figure over white, one paid call to
+    /// Viggle that the move's video is sent to, and keep the render in
+    /// the move's folder as its rig: what the move is then measured and
+    /// driven from.
+    Rig {
+        name: String,
+        /// The figure's picture (default: the library's own figure.png,
+        /// which gp move figure keeps).
+        #[arg(long, value_name = "FILE")]
+        figure: Option<PathBuf>,
+        /// Take up a render already paid for by its id, with no new call.
+        #[arg(long, value_name = "ID")]
+        render: Option<String>,
+        /// Make the rig anew though the move has a current one.
+        #[arg(long)]
+        again: bool,
+        /// Print the seconds, the credits, what is sent and the move's
+        /// rights, and make no call.
+        #[arg(long)]
+        dry_run: bool,
+        /// Yes to the cost and to sending the video.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Keep a picture as the library's figure, the plain figure every
+    /// rig is rendered on. With no file, say which it has.
+    Figure {
+        /// A PNG of the figure.
+        file: Option<PathBuf>,
+    },
     /// Remove a move's folder. Without --yes it lists what it would
     /// remove and removes nothing.
     Drop {
@@ -334,6 +367,9 @@ pub(crate) struct Move {
     /// The groups its two ends are in, as `gp move ends` last found them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends: Option<ends::Kept>,
+    /// Its rig: a plain render of it, kept in its folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rig: Option<rig::Rig>,
 }
 
 impl Move {
@@ -348,12 +384,24 @@ impl Move {
         fs::write(&f, toml::to_string(self)?).with_context(|| format!("writing {}", f.display()))
     }
 
-    /// Measures its `video`, the loops of `min` seconds or more with it.
-    fn measured(&mut self, video: &Path, min: f64) -> Result<()> {
-        let (m, s) = measure::measure(video)?;
+    /// Measures its video in its folder `dir`, the loops of `min`
+    /// seconds or more with it, and its rig when it has one.
+    fn measured(&mut self, dir: &Path, min: f64) -> Result<()> {
+        let (m, s) = measure::measure(&dir.join(&self.file))?;
         self.loops = s.loops(&m, min);
         self.measures = m;
+        if let Some(r) = self.rig.as_mut().filter(|r| dir.join(&r.file).is_file()) {
+            r.measured(dir, min)?;
+        }
         Ok(())
+    }
+
+    /// The loops a cut is chosen from: its current rig's, else its own.
+    fn loops_seen(&self, dir: &Path) -> (&[measure::Loop], bool) {
+        match self.rigged(dir) {
+            Some(r) => (&r.loops, true),
+            None => (&self.loops, false),
+        }
     }
 
     fn tell(&mut self, a: &About) {
@@ -548,7 +596,11 @@ fn land(mut m: Move, tmp: tempfile::TempDir, video: &Path, dir: &Path) -> Result
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     m.sha256 = sha_of(video)?;
-    m.measured(video, measure::LOOP_MIN)?;
+    // A rig cut with the move is of the move's new video.
+    if let Some(r) = &mut m.rig {
+        r.source.clone_from(&m.sha256);
+    }
+    m.measured(tmp.path(), measure::LOOP_MIN)?;
     m.write(tmp.path())?;
     fs::rename(tmp.keep(), dir).with_context(|| format!("naming {}", dir.display()))?;
     Ok(m)
@@ -803,7 +855,39 @@ fn shown(m: &Move, dir: &Path, first: &str) -> Outcome {
             },
         );
     }
-    for (k, l) in m.loops.iter().enumerate() {
+    let state = m.rig_now(dir);
+    match &state {
+        rig::State::None => {}
+        rig::State::Current(r) | rig::State::Stale(r, _) => line(
+            "rig",
+            format!(
+                "{}, a plain render of it by {} on {}{}, {} by {}, {} s, figure {}: {}",
+                r.file,
+                r.service,
+                r.made,
+                match &r.cut_from {
+                    Some(p) => format!(", cut from {p}'s for nothing"),
+                    None => format!(", {} credits, render {}", r.credits, r.render),
+                },
+                r.size[0],
+                r.size[1],
+                r.seconds,
+                gp_mcp::pose::sha12(&r.figure),
+                match &state {
+                    rig::State::Stale(_, why) => format!(
+                        "stale, {why}. The move is measured and driven from its own video: gp move rig {} --again makes the rig anew",
+                        m.name
+                    ),
+                    _ => "current. The loops below are measured on it, and a clip is driven from it (--raw for the move's own video)".to_owned(),
+                }
+            ),
+        ),
+    }
+    let loops = match &state {
+        rig::State::Current(r) => &r.loops,
+        _ => &m.loops,
+    };
+    for (k, l) in loops.iter().enumerate() {
         line(
             "loop",
             format!(
@@ -821,7 +905,7 @@ fn shown(m: &Move, dir: &Path, first: &str) -> Outcome {
             ),
         );
     }
-    match m.loops.first() {
+    match loops.first() {
         Some(l) if l.seam < measure::SEAM => line(
             "",
             format!("gp move trim {} --loop --as NEW cuts the best", m.name),
@@ -894,10 +978,10 @@ fn list(root: &Path, rights: &[Rights], style: Option<&str>, tag: Option<&str>) 
         .collect();
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.name.cmp(&b.2.name)));
     let mut text = String::new();
-    for (points, loses, m, _) in &rows {
+    for (points, loses, m, d) in &rows {
         let s = &m.measures;
         text.push_str(&format!(
-            "{points:>3}  {}  {} s, {} cut(s), camera {}, people {}, whole body {}, face {}, rights {}, style {}{}\n",
+            "{points:>3}  {}  {} s, {} cut(s), camera {}, people {}, whole body {}, face {}, rights {}, style {}{}{}\n",
             m.name,
             s.seconds,
             s.cuts.len(),
@@ -907,6 +991,11 @@ fn list(root: &Path, rights: &[Rights], style: Option<&str>, tag: Option<&str>) 
             yes(m.review.face_visible),
             m.rights.word(),
             if m.style.is_empty() { "?" } else { &m.style },
+            match m.rig_now(d) {
+                rig::State::None => "",
+                rig::State::Current(_) => ", rig",
+                rig::State::Stale(..) => ", rig stale",
+            },
             if loses.is_empty() {
                 String::new()
             } else {
@@ -966,11 +1055,12 @@ fn trim(
         (None, None) if looped.is_some() => {
             let nth = looped.unwrap_or(1);
             // A record from before gp looked for loops has none.
-            let loops = if parent.loops.is_empty() {
+            let (seen, rigged) = parent.loops_seen(&dir);
+            let loops = if seen.is_empty() && !rigged {
                 let (m, s) = measure::measure(&source)?;
                 s.loops(&m, measure::LOOP_MIN)
             } else {
-                parent.loops.clone()
+                seen.to_vec()
             };
             let Some(best) = loops.first() else {
                 bail!(
@@ -996,9 +1086,14 @@ fn trim(
                 l.from,
                 l.to,
                 format!(
-                    "Chose loop {nth}, {} s to {} s: its last frame is {} times the usual step from its first.\n{}",
+                    "Chose loop {nth}, {} s to {} s{}: its last frame is {} times the usual step from its first.\n{}",
                     l.from,
                     l.to,
+                    if rigged {
+                        ", measured on the move's rig"
+                    } else {
+                        ""
+                    },
                     l.seam,
                     if l.to - l.from < f64::from(driver::SHORTEST) {
                         format!(
@@ -1073,6 +1168,21 @@ fn trim(
     .chain([video.as_os_str()])
     .collect();
     ffmpeg(&args, "cut the span")?;
+    // A rigged move's rig is cut with it, at the same times.
+    let rigged = match parent.rigged(&dir) {
+        Some(r) => Some(rig::cut(&parent, r, &dir, tmp.path(), start, end - start)?),
+        None => None,
+    };
+    let with_rig = if rigged.is_some() {
+        format!(
+            "Its rig is cut with it, at the same times, for no new call: {}.\n",
+            to.join(rig::FILE).display()
+        )
+    } else if parent.rig.is_some() {
+        format!("{name}'s rig is stale and was not cut with it: gp move rig {new} makes one.\n")
+    } else {
+        String::new()
+    };
     let m = Move {
         name: new.to_owned(),
         link: parent.link.clone(),
@@ -1093,13 +1203,14 @@ fn trim(
             loop_seam,
             pose: posed,
         }),
+        rig: rigged,
         ..Move::default()
     };
     let m = land(m, tmp, &video, &to)?;
     Ok(shown(
         &m,
         &to,
-        &format!("{chose}Cut {start} s to {end} s of {name} as the move {new}.\n"),
+        &format!("{chose}Cut {start} s to {end} s of {name} as the move {new}.\n{with_rig}"),
     ))
 }
 
@@ -1249,11 +1360,16 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
         MoveCmd::Measure { name, min } => {
             let dir = folder(&root, name)?;
             let mut m = Move::read(&dir)?;
-            let video = dir.join(&m.file);
-            m.sha256 = sha_of(&video)?;
-            m.measured(&video, *min)?;
+            m.sha256 = sha_of(&dir.join(&m.file))?;
+            m.measured(&dir, *min)?;
             m.write(&dir)?;
-            Ok(shown(&m, &dir, &format!("Measured the move {name}.\n")))
+            let first = match m.rigged(&dir) {
+                Some(_) => format!(
+                    "Measured the move {name} and its rig: the loops are the rig's, a plain render of it.\n"
+                ),
+                None => format!("Measured the move {name}.\n"),
+            };
+            Ok(shown(&m, &dir, &first))
         }
         MoveCmd::Set {
             name,
@@ -1326,6 +1442,26 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             *reach,
             sheet.as_deref(),
         ),
+        MoveCmd::Rig {
+            name,
+            figure,
+            render,
+            again,
+            dry_run,
+            yes,
+        } => rig::rig(
+            &root,
+            paths,
+            &rig::Asked {
+                name,
+                figure: figure.as_deref(),
+                render: render.as_deref(),
+                again: *again,
+                dry_run: *dry_run,
+                yes: *yes,
+            },
+        ),
+        MoveCmd::Figure { file } => rig::figure(&root, file.as_deref()),
         MoveCmd::Drop { name, yes } => drop(&root, name, *yes),
     }
 }

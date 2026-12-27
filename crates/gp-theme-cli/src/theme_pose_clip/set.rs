@@ -613,7 +613,7 @@ impl Ctx<'_> {
         let a = args(&argv)?;
         let p = plan(&a, self.paths)?;
         let kept = match &how {
-            How::Move { .. } => driver::find(self.paths, &c.driver)
+            How::Move { .. } => driver::find(self.paths, &c.driver, false)
                 .ok()
                 .and_then(|from| paid_for(&p, &a, &from, &model, r.approved)),
             _ => None,
@@ -683,7 +683,7 @@ impl Ctx<'_> {
             last: None,
             sha256: None,
         };
-        let from: Option<Driver> = match driver::find(self.paths, &c.driver) {
+        let from: Option<Driver> = match driver::find(self.paths, &c.driver, false) {
             Ok(d) => Some(d),
             Err(e) => {
                 r.problems.push(format!("{e:#}"));
@@ -781,6 +781,18 @@ impl Ctx<'_> {
                     (_, was) => r
                         .why
                         .extend(was.or(c.sha256.as_ref()).and_then(|w| changed(w.as_str()))),
+                }
+                // A clip the move's rig drove is of that rig.
+                if let Some(was) = k.settings.get("move_rig_sha256")
+                    && let Some(d) = &from
+                    && d.rig.as_ref() != Some(was)
+                {
+                    r.why.push(format!(
+                        "the move {}'s rig is not the one that drove it ({} then, {} now)",
+                        c.driver,
+                        pose::sha12(was),
+                        d.rig.as_deref().map_or("none", pose::sha12)
+                    ));
                 }
                 let drawn = k.settings.get("still_drawn").map(String::as_str);
                 if let Some(s) = k.references.first()
@@ -1008,7 +1020,7 @@ fn status(of: &Of, paths: &Paths) -> Result<Outcome> {
 
 fn add(a: &AddArgs, paths: &Paths) -> Result<Outcome> {
     let mut x = Ctx::open(&a.of, paths, true)?;
-    let from = driver::find(paths, &a.driver)?;
+    let from = driver::find(paths, &a.driver, false)?;
     let old = x.set.clips.iter().position(|c| c.name == a.clip);
     let trimmed = |s: &Option<String>| s.as_deref().map(str::trim).map(str::to_owned);
     let c = Clip {

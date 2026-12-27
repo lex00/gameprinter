@@ -51,63 +51,90 @@ pub(super) struct Driven {
     seam: Option<f64>,
     /// A loop under the least length, played whole turns.
     turns: Option<Turns>,
+    /// The seconds a model is given to settle (`--settle`).
+    settle: f64,
 }
 
-/// The turn of a video a clip is cut to ([`turn`]).
-pub(super) struct Turn {
-    /// From 1. None when the video holds no whole turn.
-    pub kept: Option<u32>,
-    /// Each whole turn's seam, in times the usual step.
-    pub seams: Vec<f64>,
-    /// The span that is cut, in seconds.
+/// The span of a video a clip that loops is cut to ([`loop_cut`]).
+pub(super) struct Looped {
+    pub cut: measure::Cut,
+    /// The span, in seconds of the video.
     pub from: f64,
     pub to: f64,
     pub said: String,
 }
 
-/// The one turn of `video` a clip is cut to, for a driver that played a
-/// loop `t.played` times: the turn `before` when an earlier cut of the
-/// video kept one, else the whole turn whose last frame is nearest its
-/// first. A model settles after its first frames, so that is seldom the
-/// first.
-pub(super) fn turn(t: &Turns, video: &Path, before: Option<u32>) -> Result<Turn> {
-    let seams = measure::frames(video)?.turns(t.seconds, t.played);
-    let best = (0..seams.len()).min_by(|a, b| seams[*a].total_cmp(&seams[*b]));
-    let kept = before
-        .and_then(|k| (k as usize).checked_sub(1))
-        .filter(|k| *k < seams.len());
-    let Some(k) = kept.or(best) else {
-        let length = measure::probe(video)?.seconds;
-        return Ok(Turn {
-            kept: None,
-            seams,
-            from: 0.0,
-            to: length,
-            said: format!(
-                "turn: the video is {length:.2} s, under one turn of {:.2} s, so the whole of it is kept",
-                t.seconds
-            ),
-        });
+/// Where the video a move drove is cut for a clip that loops: the span
+/// about one turn long whose last frame is nearest its first, after the
+/// `settle` seconds a model takes to settle ([`measure::Series::cut`]).
+/// One turn is the loop's for a driver that played a short loop more
+/// than once, else the whole driver. `kept` is the span an earlier cut
+/// of the video chose, which is cut again. None when the video is
+/// shorter than a span: the whole of it is the clip.
+pub(super) fn loop_cut(
+    r: &Recipe,
+    video: &Path,
+    settle: f64,
+    kept: Option<[usize; 2]>,
+) -> Result<Option<Looped>> {
+    let one = r.turns.as_ref().map_or(f64::from(r.seconds), |t| t.seconds);
+    let Some(c) = measure::every_frame(video)?.cut(one, settle, kept) else {
+        return Ok(None);
     };
-    let list: Vec<String> = seams.iter().map(|s| format!("{s:.1}")).collect();
-    Ok(Turn {
-        kept: Some(k as u32 + 1),
-        from: k as f64 * t.seconds,
-        to: (k + 1) as f64 * t.seconds,
-        said: format!(
-            "turn: kept turn {} of the {} whole turns of {:.2} s in the video, {}: the turns' seams are {} times the usual step",
-            k + 1,
-            seams.len(),
-            t.seconds,
-            if kept.is_some() {
-                "as the clip's earlier cut kept it"
+    let mut said = format!(
+        "loop: frames {} to {} of {} ({:.2} s), seam {} times the usual step",
+        c.start,
+        c.start + c.frames - 1,
+        c.of,
+        c.frames as f64 / c.rate,
+        c.seam
+    );
+    if c.seam >= measure::SEAM {
+        said.push_str(", which will be seen to jump");
+    }
+    if let Some(first) = c.first {
+        let _ = write!(
+            said,
+            "; {} was {first}",
+            if r.turns.is_some() {
+                "the first turn's"
             } else {
-                "the one with the smallest seam"
-            },
-            list.join(", ")
-        ),
-        seams,
-    })
+                "from the video's first frame it"
+            }
+        );
+    }
+    let _ = write!(
+        said,
+        ". {}, compared over {}",
+        if c.again {
+            "The span is the one the clip's earlier cut kept".to_owned()
+        } else {
+            format!(
+                "The span with the smallest seam of those within a tenth of {one:.2} s{}",
+                if c.settled {
+                    format!(", the video's first {settle} s left out (--settle)")
+                } else {
+                    String::new()
+                }
+            )
+        },
+        if c.figure {
+            "what moves in the video, the figure"
+        } else {
+            "the whole frame"
+        }
+    );
+    if r.turns.is_none() {
+        said.push_str(
+            ". No shorter loop is looked for unless the move is a loop (gp move trim --loop)",
+        );
+    }
+    Ok(Some(Looped {
+        from: c.start as f64 / c.rate,
+        to: (c.start + c.frames) as f64 / c.rate,
+        cut: c,
+        said,
+    }))
 }
 
 impl Driven {
@@ -116,8 +143,8 @@ impl Driven {
     pub fn turns_said(&self) -> Option<String> {
         let t = self.turns.as_ref()?;
         Some(format!(
-            "driver: the {:.2} s loop played {} times, {:.2} s; the cut keeps one turn of the video, the one with the smallest seam",
-            t.seconds, t.played, self.ready.seconds
+            "driver: the {:.2} s loop played {} times, {:.2} s, so a whole turn lies after the {} s a model takes to settle; the cut keeps the span about one turn long with the smallest seam",
+            t.seconds, t.played, self.ready.seconds, self.settle
         ))
     }
 
@@ -320,6 +347,11 @@ pub(super) fn crop_of(
     })
 }
 
+/// How large the character is, in the clip's own sentences: without
+/// them a figure came back a third of the frame tall, and with them
+/// about three quarters (the owner's trials of 2026-12-26).
+const SIZE_WORDS: &str = "The character is exactly as tall in the frame as the performer in the video and stands in the same place: its head is where the performer's head is and its feet are where the performer's feet are, so it fills the frame from top to bottom, with a small margin above its head. It is close to the camera, not small or far away.";
+
 /// The clip's own sentences of a call a move drives. `features` is what
 /// stays of the character and `backdrop` what is behind him in words;
 /// with none it is the picture sent as the second reference.
@@ -332,7 +364,7 @@ fn fixed_words(features: &str, backdrop: Option<&str>) -> String {
         ),
     };
     format!(
-        "Replace the performer in the video with the character from the {first}reference image. The character keeps its own body, proportions and {features} as in the {first}reference image: it is not a person in a costume. It performs the same movements with the same timing. {setting} No text, and no other people or objects. Locked camera: no pan, zoom, shake or cut. The whole figure stays inside the frame, its feet in view on the floor."
+        "Replace the performer in the video with the character from the {first}reference image. The character keeps its own body, proportions and {features} as in the {first}reference image: it is not a person in a costume. It performs the same movements with the same timing. {SIZE_WORDS} {setting} No text, and no other people or objects. Locked camera: no pan, zoom, shake or cut. The whole figure stays inside the frame, its feet in view on the floor."
     )
 }
 
@@ -346,15 +378,27 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
         .map(|d| d.name.as_str())
         .or(a.driver.as_deref())
         .ok_or_else(|| anyhow!("--move: name the move"))?;
-    let from = driver::find(paths, name)?;
-    if let Some(was) = again.and_then(|r| r.driven_by.as_ref())
-        && was.sha256 != from.sha256
-    {
-        bail!(
-            "the move {name}'s video is not the one the clip was made from ({} then, {} now), so its recipe can't be sent unchanged: make a new clip with --move",
-            pose::sha12(&was.sha256),
-            pose::sha12(&from.sha256)
-        );
+    // A kept recipe drives from what its call did: the rig or the source.
+    let raw = match again.and_then(|r| r.driven_by.as_ref()) {
+        Some(was) => was.rig.is_none(),
+        None => a.raw,
+    };
+    let from = driver::find(paths, name, raw)?;
+    if let Some(was) = again.and_then(|r| r.driven_by.as_ref()) {
+        if was.sha256 != from.sha256 {
+            bail!(
+                "the move {name}'s video is not the one the clip was made from ({} then, {} now), so its recipe can't be sent unchanged: make a new clip with --move",
+                pose::sha12(&was.sha256),
+                pose::sha12(&from.sha256)
+            );
+        }
+        if was.rig != from.rig {
+            bail!(
+                "the move {name}'s rig is not the one the clip was driven from ({} then, {} now), so its recipe can't be sent unchanged: make a new clip with --move",
+                was.rig.as_deref().map_or("none", pose::sha12),
+                from.rig.as_deref().map_or("none", pose::sha12)
+            );
+        }
     }
     if again.is_none() && a.seed.is_some() {
         bail!("--seed: a call a move drives takes none");
@@ -378,7 +422,7 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
     // A loop under the least length is played whole turns.
     let played = match again {
         Some(r) => r.turns.as_ref().map(|t| t.played),
-        None => from.turns(looped, least.max(a.seconds.unwrap_or(0))),
+        None => from.turns(looped, least.max(a.seconds.unwrap_or(0)), most, a.settle),
     };
     // The driver is sent no larger than 720p, whatever the video asked for.
     let (w, h) = sized.size();
@@ -404,19 +448,18 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
     let to = dir.path().join("driver.mp4");
     let (ready, seconds, turns) = match played {
         Some(n) => {
-            let ready = from.ready(crop, size, Length::Turns(n), &to)?;
+            let ready = from.ready(crop, size, Length::Turns(n), true, &to)?;
             // The call's whole seconds hold every turn.
             let seconds = ((ready.seconds - 0.05).ceil() as u32).max(least);
             let turns = Turns {
                 seconds: (ready.seconds / f64::from(n) * 1000.0).round() / 1000.0,
                 played: n,
-                kept: None,
             };
             (ready, seconds, Some(turns))
         }
         None => {
             let seconds = from.span(again.map(|r| r.seconds).or(a.seconds), least, most)?;
-            let ready = from.ready(crop, size, Length::Seconds(seconds), &to)?;
+            let ready = from.ready(crop, size, Length::Seconds(seconds), true, &to)?;
             (ready, seconds, None)
         }
     };
@@ -530,6 +573,7 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
         driven_by: Some(DrivenBy {
             name: from.name.clone(),
             sha256: from.sha256.clone(),
+            rig: from.rig.clone(),
         }),
         move_crop: crop,
         backdrop,
@@ -589,6 +633,7 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
             cut,
             seam,
             turns,
+            settle: a.settle,
         }),
     })
 }
@@ -616,7 +661,7 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
     };
     let mb = d.ready.bytes as f64 / 1e6;
     let mut text = format!(
-        "{}: a video of {}, one Runway video-to-video call a move drives{}\n  model: {}\n  length: {} seconds\n  size: {w} by {h}\n  seed: none ({} takes none, so a remake is a new take)\n  move: {}, sha256 {}, {} by {}, {} s\n  crop: {crop}\n  driver: {:.1} s, {} by {}, {mb:.1} MB, no sound\n  reference: {still}, sha256 {}), on flat {}\n  ground: {}\n",
+        "{}: a video of {}, one Runway video-to-video call a move drives{}\n  model: {}\n  length: {} seconds\n  size: {w} by {h}\n  seed: none ({} takes none, so a remake is a new take)\n  move: {}, sha256 {}, {} by {}, {} s\n  crop: {crop}\n  driver: {}{:.1} s, {} by {}, {mb:.1} MB, no sound\n  reference: {still}, sha256 {}), on flat {}\n  ground: {}\n",
         p.cell,
         p.raw.name,
         match (&r.remade_from, again) {
@@ -635,6 +680,7 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
         d.from.size[0],
         d.from.size[1],
         d.from.seconds,
+        d.from.driving(),
         d.ready.seconds,
         d.ready.size[0],
         d.ready.size[1],
@@ -707,7 +753,8 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
         "ground_free": s.ground.free, "grounds": s.ground.fits, "ground_said": s.ground.said,
         "layers": s.went, "again": again, "recipe": r,
         "move": {"name": d.from.name, "sha256": d.from.sha256, "seconds": d.from.seconds,
-            "size": d.from.size, "crop": d.crop, "crop_said": d.cropped},
+            "size": d.from.size, "crop": d.crop, "crop_said": d.cropped, "rig": d.from.rig,
+            "driver": if d.from.rig.is_some() { "rig" } else { "source" }},
         "driver": {"seconds": d.ready.seconds, "size": d.ready.size, "bytes": d.ready.bytes,
             "seam": d.seam, "turns": d.turns},
         "backdrop": r.backdrop, "backdrop_picture": r.backdrop_picture,

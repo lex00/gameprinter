@@ -19,10 +19,21 @@ fn repo() -> PathBuf {
 }
 
 fn gp(home: &Path, args: &[&str]) -> Output {
+    gp_with(home, args, &[])
+}
+
+/// [`gp`] with more of the environment set.
+fn gp_with(home: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_gp"))
         // A key for the tests' own service, and no keychain.
         .env("RUNWAY_API_KEY", "key_abcdef0123456789")
         .env("GP_RUNWAY_KEYCHAIN", "0")
+        .env("GP_VIGGLE_KEYCHAIN", "0")
+        .env_remove("VIGGLE_API_KEY")
+        .env_remove("GP_VIGGLE_API")
+        // No key file of the person's own is read.
+        .env("HOME", home)
+        .envs(env.iter().copied())
         .env("GP_HOME", home)
         .env("GP_ROM_DIR", home.join("roms"))
         .env_remove("GP_STORE")
@@ -562,18 +573,16 @@ fn the_dry_run_names_the_model_the_length_and_the_cost_and_makes_no_call() {
     let mut cyan = layered.clone();
     cyan.extend(["--ground", "cyan"]);
     let c = json(&m.clip(&cyan))["call"].clone();
+    // The whole prompt, the clip's own sentences last: a clip no move
+    // drives says nothing of a performer or of how large the figure is.
     assert_eq!(
-        c["prompt"]
-            .as_str()
-            .unwrap()
-            .lines()
-            .take(4)
-            .collect::<Vec<_>>(),
+        c["prompt"].as_str().unwrap().lines().collect::<Vec<_>>(),
         [
             "Soft paper grain. Keep the flat cyan ground.",
             "Flat, even light, the same in every picture and on every frame of a video. No light, reflection, tint, glow or rim of the cyan background falls on the figure.",
             "He is a round blob.",
             "He waves one hand.",
+            "The character stays exactly as drawn in the first frame: the same two tones, outline and size. Locked camera: no pan, zoom, shake or cut. The whole figure stays inside the frame. The background is one flat, even cyan (#00FFFF) in every frame, with no floor, shadow, gradient, light or other object.",
         ]
     );
     let prompt = c["prompt"].as_str().unwrap();
@@ -699,6 +708,11 @@ fn service(video: Vec<u8>) -> (String, Asked) {
                 format!(r#"{{"id":"t{task}","estimatedCost":{{"credits":52}}}}"#).into_bytes()
             } else if line.starts_with("GET /v1/tasks/t") {
                 format!(r#"{{"status":"SUCCEEDED","output":["{at}/out"]}}"#).into_bytes()
+            } else if line.starts_with("POST /v1/renders") {
+                // A rig's render: asked for, then ready with its video.
+                br#"{"id":"r1","status":"queued"}"#.to_vec()
+            } else if line.starts_with("GET /v1/videos/r1") {
+                format!(r#"{{"id":"r1","status":"ready","video_url":"{at}/out"}}"#).into_bytes()
             } else {
                 video.clone()
             };
@@ -834,6 +848,10 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
         "Replace the performer in the video with the character from the reference image",
         "not a person in a costume",
         "one flat, even magenta (#FF00FF)",
+        // How large the character is, in the clip's own sentences.
+        "exactly as tall in the frame as the performer in the video",
+        "its head is where the performer's head is",
+        "close to the camera, not small or far away",
     ] {
         assert!(prompt.contains(w), "{prompt}");
     }
@@ -1030,16 +1048,18 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
     );
 
     // A loop under three seconds, for a clip that is to loop: the driver
-    // plays it twice, and the call's seconds and its cost follow. The cut
-    // keeps one turn of the video, the one that comes round best: here
-    // the second, as the first ends far from its start. The same video
-    // cut again keeps the same turn.
+    // plays it twice, so a whole turn lies after the model settles, and
+    // the call's seconds and its cost follow. The cut searches the video
+    // for where it comes round: of the spans one turn long that start
+    // after the first 0.75 s, the one whose last frame is nearest its
+    // first. Here that is frames 4 to 9, and no whole turn. The same
+    // video cut again keeps the same span.
     let record = m.home.join("moves/short/move.toml");
     let mut text = std::fs::read_to_string(&record).unwrap();
     text.push_str("\n[from]\nname = \"sway\"\nsha256 = \"0\"\n");
     text.push_str("start = 0.0\nend = 2.0\nloop_seam = 1.0\n");
     std::fs::write(&record, text).unwrap();
-    let leans = [0, 10, 20, 30, 40, 90, 0, 10, 20, 30, 20, 10];
+    let leans = [0, 40, 80, 10, 50, 90, 0, 40, 85, 75, 20, 90];
     let (api, _) = service(video_back(&m, "turns", 3, &leans));
     let short = ["--pose", "wave", "--move", "short", "--loop", "--api", &api];
     let short = [
@@ -1060,22 +1080,166 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
         said(&o)
     );
     let v = json(&m.clip(&[&short[..], &["--yes"]].concat()));
-    let turn = serde_json::json!([6, 7, 8, 9, 10, 11]);
+    let span = serde_json::json!([4, 5, 6, 7, 8, 9]);
     assert_eq!(
-        (&v["turn"]["kept"], &v["frames"]),
-        (&2.into(), &turn),
+        (&v["loop"]["start"], &v["loop"]["frames"], &v["frames"]),
+        (&4.into(), &6.into(), &span),
         "{v}"
     );
-    assert!(v["notes"].to_string().contains("the smallest seam"), "{v}");
+    let (seam, first) = (&v["loop"]["seam"], &v["loop"]["first"]);
+    assert!(
+        seam.as_f64().unwrap() < 1.0 && first.as_f64().unwrap() > 1.5,
+        "{v}"
+    );
+    let notes = v["notes"].to_string();
+    assert!(
+        notes.contains("loop: frames 4 to 9 of 12 (2.00 s), seam")
+            && notes.contains("the first turn's was"),
+        "{v}"
+    );
     let kept = format!("clips/clip-hero-turn-{}.mp4", v["task"].as_str().unwrap());
     let again = ["--pose", "wave", "--loop", "--name", "hero-turn", "--video"];
     let v = json(&m.clip(&[&again[..], &[run.join(kept).to_str().unwrap()]].concat()));
     assert_eq!(
-        (&v["turn"]["kept"], &v["frames"]),
-        (&2.into(), &turn),
+        (&v["loop"]["again"], &v["frames"]),
+        (&true.into(), &span),
         "{v}"
     );
     assert!(v["notes"].to_string().contains("earlier cut kept"), "{v}");
+}
+
+/// A move's rig (docs/moves.md, "The rig"): one paid call to a service
+/// on this machine renders the move on the library's figure, and the
+/// render is kept in the move's folder with its record. The key shows
+/// nowhere. A rigged move drives a clip from its rig, and from its own
+/// video with `--raw`. A move trimmed from it has its rig cut with it.
+/// Once the move's video changes the rig is stale and drives nothing.
+#[test]
+fn a_move_is_rigged_and_drives_from_its_rig() {
+    if Command::new("ffmpeg").arg("-version").output().is_err() {
+        eprintln!("no ffmpeg here: a rig is not tried");
+        return;
+    }
+    let m = made();
+    add_move(&m, "sway", "4");
+    // What the service renders: four seconds, upright.
+    let render = m.d.path().join("render.mp4");
+    let card = "testsrc=duration=4:size=180x320:rate=24";
+    ffmpeg(&["-f", "lavfi", "-i", card, "-pix_fmt", "yuv420p"], &render);
+    let render = std::fs::read(&render).unwrap();
+    let (api, asked) = service(render.clone());
+    let key = "vk-0123456789abcdefghij";
+    let rig = |more: &[&str]| {
+        let args = [&["--json", "move"][..], more].concat();
+        let env = [("VIGGLE_API_KEY", key), ("GP_VIGGLE_API", api.as_str())];
+        gp_with(&m.home, &args, &env)
+    };
+    // With no figure nothing is rendered, and the refusal says how one
+    // is kept.
+    let o = rig(&["rig", "sway", "--dry-run"]);
+    assert!(
+        !o.status.success() && said(&o).contains("gp move figure FILE"),
+        "{}",
+        said(&o)
+    );
+    let figure = m.d.path().join("figure.png");
+    std::fs::write(
+        &figure,
+        blob([64, 128], [200, 200, 200, 255], 32, 120, 24, 100).png(),
+    )
+    .unwrap();
+    json(&rig(&["figure", figure.to_str().unwrap()]));
+    // The dry run: a credit a second, and that the video is sent.
+    let o = rig(&["rig", "sway", "--dry-run"]);
+    assert_eq!(json(&o)["credits"], 4, "{}", said(&o));
+    let o = gp_with(&m.home, &["move", "rig", "sway", "--dry-run"], &[]);
+    let text = said(&o);
+    assert!(
+        text.contains("is SENT to Viggle") && text.contains("the move's rights are unknown"),
+        "{text}"
+    );
+    // It asks, as every paid call does.
+    let o = rig(&["rig", "sway"]);
+    assert!(!o.status.success() && asked.lock().unwrap().is_empty());
+    // The call: the figure, the move's video and a plain background go
+    // as a form, the render is waited on and fetched, and it is kept.
+    let o = rig(&["rig", "sway", "--yes"]);
+    let v = json(&o);
+    assert!(!said(&o).contains(key), "{}", said(&o));
+    let sent = asked.lock().unwrap().clone();
+    let lines: Vec<&str> = sent.iter().map(|a| a.0.as_str()).collect();
+    assert!(
+        lines[0].starts_with("POST /v1/renders")
+            && lines[1].starts_with("GET /v1/videos/r1")
+            && lines[2].starts_with("GET /out"),
+        "{lines:?}"
+    );
+    for field in ["name=\"image\"", "name=\"motion_video\"", "solid"] {
+        assert!(sent[0].1.contains(field), "{field}");
+    }
+    let dir = m.home.join("moves/sway");
+    assert_eq!(std::fs::read(dir.join("rig.mp4")).unwrap(), render);
+    let kept = &v["move"]["rig"];
+    assert_eq!(
+        (&kept["service"], &kept["render"], &kept["credits"]),
+        (&"viggle".into(), &"r1".into(), &4.into()),
+        "{v}"
+    );
+    assert_eq!(kept["source"], v["move"]["sha256"], "{v}");
+    let ledger = std::fs::read_to_string(m.home.join("moves/ledger.jsonl")).unwrap();
+    assert!(ledger.contains("\"downloaded\"") && !ledger.contains(key));
+    // A current rig is not paid for twice.
+    let o = rig(&["rig", "sway", "--yes"]);
+    assert!(!o.status.success() && said(&o).contains("--again"));
+
+    // The rig drives a clip, and the recipe keeps it beside the move.
+    let dry = ["--pose", "wave", "--move", "sway", "--dry-run"];
+    let c = json(&m.clip(&dry))["call"].clone();
+    assert_eq!(
+        (&c["move"]["driver"], &c["recipe"]["driven_by"]["rig"]),
+        (&"rig".into(), &kept["sha256"]),
+        "{c}"
+    );
+    assert_eq!(c["recipe"]["driven_by"]["sha256"], kept["source"]);
+    let c = json(&m.clip(&[&dry[..], &["--raw"]].concat()))["call"].clone();
+    assert_eq!(
+        (&c["move"]["driver"], &c["recipe"]["driven_by"]["rig"]),
+        (&"source".into(), &Value::Null),
+        "{c}"
+    );
+    // A span cut out of the move takes the same span of its rig.
+    let cut = [
+        "trim", "sway", "--from", "0", "--to", "3", "--as", "sway-cut",
+    ];
+    let v = json(&rig(&cut));
+    assert_eq!(
+        (
+            &v["rig"]["cut_from"],
+            &v["rig"]["credits"],
+            &v["rig"]["source"]
+        ),
+        (&"sway".into(), &0.into(), &v["sha256"]),
+        "{v}"
+    );
+    assert!(m.home.join("moves/sway-cut/rig.mp4").is_file());
+    // The move's video changes: the rig is stale, and the source drives.
+    let source = dir.join("source.mp4");
+    let mut bytes = std::fs::read(&source).unwrap();
+    bytes.push(0);
+    std::fs::write(&source, bytes).unwrap();
+    let o = gp(&m.home, &["move", "show", "sway"]);
+    assert!(said(&o).contains("stale"), "{}", said(&o));
+    let c = json(&m.clip(&dry))["call"].clone();
+    assert_eq!(c["move"]["driver"], "source", "{c}");
+    assert_eq!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| a.0.starts_with("POST"))
+            .count(),
+        1
+    );
 }
 
 /// A character's set of moves (docs/moves.md, "A character's set"): its

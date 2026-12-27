@@ -227,6 +227,10 @@ struct Seen {
     /// The box it is looked at in with no figure: the one that holds
     /// the performer's box of every compared move of its source video.
     area: Option<[u32; 4]>,
+    /// The size of the video it is looked at in, and whether that is
+    /// its rig, a plain render of it.
+    size: [u32; 2],
+    rigged: bool,
     /// Its figures, or why it has none.
     figures: Result<Figures, String>,
 }
@@ -251,14 +255,21 @@ fn look(moves: &[(Move, PathBuf)]) -> Result<Vec<Seen>> {
     moves
         .iter()
         .map(|(m, dir)| {
-            let series = measure::frames(&dir.join(&m.file))?;
+            // A move with a current rig is looked at in it.
+            let rig = m.rigged(dir);
+            let series = measure::frames(&dir.join(rig.map_or(&m.file, |r| &r.file)))?;
             let figures = match series.plain() {
                 Some(ground) => Ok(series.figures(ground)),
                 None => Err("its background is not plain".to_owned()),
             };
             Ok(Seen {
                 series,
-                area: boxes[&source(m)],
+                area: match rig {
+                    Some(r) => r.performer,
+                    None => boxes[&source(m)],
+                },
+                size: rig.map_or([m.measures.width, m.measures.height], |r| r.size),
+                rigged: rig.is_some(),
                 figures,
             })
         })
@@ -376,6 +387,13 @@ pub(super) fn to_pose(
         );
     }
     let seen = look(&[(m.clone(), dir.to_owned())])?.remove(0);
+    if seen.rigged {
+        let _ = writeln!(
+            said,
+            "{} is measured on its rig, a plain render of it.",
+            m.name
+        );
+    }
     let (figures, _) = (seen.figures).map_err(|why| {
         anyhow!(
             "{} can't be cut to a pose: {why}, and a figure is told only from a plain one",
@@ -497,8 +515,7 @@ pub(super) fn ends(
     let step = steps.get(steps.len() / 2).copied().unwrap_or(1.0);
     let mut every: Vec<End> = Vec::new();
     for (k, ((m, _), s)) in moves.iter().zip(&seen).enumerate() {
-        let size = [m.measures.width, m.measures.height];
-        let (e, at) = (s.series.ends(s.area, size))
+        let (e, at) = (s.series.ends(s.area, s.size))
             .ok_or_else(|| anyhow!("the move {} has no frame", m.name))?;
         let (first, last, usual) = match &s.figures {
             Ok((f, _)) if by_figure => (
@@ -598,6 +615,17 @@ pub(super) fn ends(
             }
         )
     };
+    let rigs: Vec<&str> = (moves.iter().zip(&seen))
+        .filter(|(_, s)| s.rigged)
+        .map(|((m, _), _)| m.name.as_str())
+        .collect();
+    if !rigs.is_empty() {
+        let _ = writeln!(
+            text,
+            "Measured on its rig, a plain render of it: {}.",
+            rigs.join(", ")
+        );
+    }
     for ((sha, _, _), (count, area)) in &sources {
         if by_figure {
             break;

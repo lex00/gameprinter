@@ -1014,8 +1014,14 @@ pub const TABLE: &[Row] = &[
     // Compares the moves' first and last frames and keeps each move's
     // groups in its record in the library: free, and nothing of a game.
     r("move ends", J, Write),
+    // Keeps a picture in the library as the figure every rig is
+    // rendered on: free.
+    r("move figure", J, Write),
     r("move list", J, Read),
     r("move measure", J, Write),
+    // One paid call to Viggle, which the move's video is sent to; the
+    // render is kept in the move's folder. --dry-run makes no call.
+    r("move rig", J, Rule::Ask(Ask::Spend, DRY_RUN)),
     r("move set", J, Write),
     r("move sheet", J, Write),
     r("move show", J, Read),

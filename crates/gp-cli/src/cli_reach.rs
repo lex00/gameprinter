@@ -699,6 +699,8 @@ pub(crate) const REACH: &[Reach] = &[
     r("move show", Mcp, "crates/gp-mcp/src/orient.rs"),
     r("move trim", Mcp, "crates/gp-mcp/src/orient.rs"),
     r("move ends", Mcp, "crates/gp-mcp/src/orient.rs"),
+    r("move rig", Mcp, "crates/gp-mcp/src/orient.rs"),
+    r("move figure", Mcp, "crates/gp-mcp/src/orient.rs"),
     r("move drop", Mcp, "crates/gp-mcp/src/orient.rs"),
     r("movie import", Gp, "crates/gp-mcp/src/ladders.rs"),
     r("movie hashes", Gp, "crates/gp-cli/src/movie.rs"),
