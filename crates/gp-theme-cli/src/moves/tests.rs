@@ -317,6 +317,88 @@ fn a_loop_is_one_turn_of_what_comes_round() {
     assert!(o.text.starts_with("Chose loop 1, "), "{}", o.text);
 }
 
+/// Three spans of a box that slides: the first ends a frame before the
+/// second starts, so the two ends are one group and the second can
+/// follow the first. The third's ends are near neither.
+#[test]
+fn the_ends_that_are_alike_are_a_group_and_say_what_can_follow() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    added(
+        d.path(),
+        &video(d.path(), "plain", &Shot::default()),
+        "whole",
+        "",
+    );
+    // Each span is cut between two frames.
+    let at = |frame: f64| (frame - 0.5).max(0.0) / RATE as f64;
+    for (new, from, to) in [
+        ("one", 0.0, 20.0),
+        ("two", 20.0, 35.0),
+        ("three", 50.0, 56.0),
+    ] {
+        gp(
+            d.path(),
+            MoveCmd::Trim {
+                name: "whole".to_owned(),
+                from: Some(at(from)),
+                to: Some(at(to)),
+                best: None,
+                looped: None,
+                new: new.to_owned(),
+            },
+        )
+        .unwrap();
+    }
+    let sheet = d.path().join("ends.png");
+    let o = gp(
+        d.path(),
+        MoveCmd::Ends {
+            names: ["one", "two", "three"].map(str::to_owned).to_vec(),
+            style: None,
+            within: ends::ALIKE,
+            sheet: Some(sheet.clone()),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        o.json["moves"],
+        json!([
+            {"name": "one", "start": "", "end": "A"},
+            {"name": "two", "start": "A", "end": ""},
+            {"name": "three", "start": "", "end": ""},
+        ]),
+        "{}",
+        o.text
+    );
+    let follows = o.json["follows"].as_array().unwrap();
+    assert_eq!(follows.len(), 1, "{}", o.text);
+    assert_eq!(
+        (&follows[0]["from"], &follows[0]["to"]),
+        (&json!("one"), &json!("two"))
+    );
+    assert!(follows[0]["seam"].as_f64().unwrap() < 2.0, "{}", o.text);
+    assert!(o.text.contains("in no group: one start"), "{}", o.text);
+    assert!(Rgba::from_png(&fs::read(&sheet).unwrap()).is_ok());
+    // The record keeps them, and show prints them.
+    let shown = gp(
+        d.path(),
+        MoveCmd::Show {
+            name: "one".to_owned(),
+        },
+    )
+    .unwrap();
+    assert!(
+        shown
+            .text
+            .contains("starts in no group, ends in A, among one, two, three"),
+        "{}",
+        shown.text
+    );
+}
+
 #[test]
 fn the_list_ranks_a_clean_move_over_one_with_a_cut() {
     if !have_ffmpeg() {

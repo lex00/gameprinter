@@ -27,6 +27,7 @@ gp move show spin
 gp move trim spin --best 6 --as spin-best
 gp move trim spin --loop --as spin-loop
 gp move measure spin
+gp move ends --style footwork --sheet ~/ends.png
 gp move drop spin-2 --yes
 ```
 
@@ -39,9 +40,27 @@ gp move drop spin-2 --yes
 | `gp move list` | One line a move, the best driver first, with why it loses points. `--rights`, `--style` and `--tag` keep only some |
 | `gp move show NAME` | The whole record |
 | `gp move trim NAME --from S --to S --as NEW` | Cuts the span out as a new move, encoded again with its sound. The new move keeps which move and span it came from, takes the parent's link, poster, style, dance, kind, rights and tags, and is measured afresh. `--best SECONDS` picks the span of that length with no cut, the steadiest camera and the sharpest frames, and says which it chose. `--loop [N]` cuts the Nth best loop the measure found, the best by default, and the new move keeps that it is a loop of its parent and its seam. With no loop under a seam of 1.5 it cuts nothing: "no loop found; the best seam is X" |
+| `gp move ends [NAME...]` | Compares the pose each move starts in with the pose each ends in, and says which moves can follow which ("The ends"). `--style` keeps only some, `--within N` says how alike, and `--sheet FILE` draws the groups |
 | `gp move drop NAME` | Lists the move's files. With `--yes` it removes the folder |
 
 `--json` gives each command's answer as JSON. A link needs `yt-dlp` and every command but `set`, `list`, `show` and `drop` needs `ffmpeg` and `ffprobe`.
+
+## The ends
+
+A move can follow another when it starts in the pose the other ends in. `gp move ends` measures that over the moves named, or the whole library, or one `--style`. It pays nothing and names nothing on a character.
+
+An end is a move's first or last frame: the performer's box, grey, 32 by 48 pixels whatever the box. Facing left and facing right are two poses. Two ends are as far apart as the loop finder says two frames are, in times the usual step between two frames of the two moves. Under 3 they are alike (`--within N` for another number). That is looser than a loop's seam of 1.5: a group is a pose moves come near.
+
+Ends that are alike are one group. An end joins a group when it is alike to any one member, so a group's farthest two may be over the number: the command says how far apart each group's ends are, and says so when that is the case. The groups are named A, B, C by size. The command prints:
+
+- each move: `starts in A, ends in B`
+- each group with its ends, the least, the median and the most they are apart
+- the ends in no group, each with its nearest end
+- the moves that can follow: the first ends in the group the second starts in, with the seam between those two frames
+
+`--sheet FILE` draws one row a group, each end's frame in colour from its video, so a person sees whether a group is one pose. Each move's record keeps its two groups and the moves it was compared among (`[ends]`), and `gp move show` prints them. The names mean something only among those moves.
+
+Moves trimmed from one video are compared over one box that holds all of theirs, so the same pose is at the same place. The copy is of the box and not of the body: a performer who stands elsewhere in it reads as another pose. Between two source videos the performer, the framing and the light differ too, so a number between them is rough, and the command says how many source videos it compared.
 
 The style is the kind of dance, a genre, and the library is sorted by it. The dance is the one named dance, when it has a name.
 
@@ -58,7 +77,7 @@ gp measures a move with ffprobe, ffmpeg and arithmetic on the frames. No detecto
 | `blur.soft_share` | The share of frames under half the median | Over a quarter, many frames are blurred, mostly by fast motion |
 | `motion` | The change of the frame's middle half: its mean, its most and when, and the mean of each half second | The fast passages are where it is high |
 | `performer` | The box of what moves, `x, y, w, h` in the video's pixels. A pixel moves when its grey level ranges by 24 or more over the move and by 3 times the usual pixel's range. The box is round the largest region of them that hangs together, with a tenth of its longer side added on every side | A clip the move drives is cropped to it. A move whose camera moves has none, and so has one where no one region moves or the whole frame does |
-| `loop` | The spans that end in the pose they start in, three at most, the best first: `from` and `to` in seconds and the `seam`. Two frames a second or more apart are compared small, over the performer's box or the whole frame with none. The seam is how far the span's last frame is from its first, in times the usual step between one frame and the next: about 1 when the move comes round. Of the spans with a seam under 1.5, the best is the one whose two ends are most alike and whose next frames are too, so the motion goes on the same way and does not turn back. No two share a time, none has a cut and none is a pause. With none under 1.5 the record keeps the least seams | A clip that loops jumps at its seam when its driver does not come round. `gp move trim NAME --loop` cuts a driver that does. A driver is 3 seconds at least, so `--min 3` finds the loops a call takes |
+| `loop` | The spans that end in the pose they start in, three at most, the best first: `from` and `to` in seconds and the `seam`. Two frames a second or more apart are compared small, over the performer's box or the whole frame with none. The seam is how far the span's last frame is from its first, in times the usual step between one frame and the next: about 1 when the move comes round. Of the spans with a seam under 1.5, the best is the one whose two ends are most alike and whose next frames are too, so the motion goes on the same way and does not turn back. No two share a time, none has a cut and none is a pause. With none under 1.5 the record keeps the least seams | A clip that loops jumps at its seam when its driver does not come round. `gp move trim NAME --loop` cuts a driver that does. A shorter loop than a call's 3 seconds is played more than once ("A short loop") |
 | `beats` | From the sound: when a sound starts (`onsets`), beats a minute (`tempo`) and the beats' times | An estimate. The tempo is the one from 50 to 200 that the loudness most repeats at, those near 120 preferred, so it may be half or double the real one |
 
 A reviewer sets what gp can't measure: `people`, `whole_body` and `face_visible`. The sheet shows them at a glance.
@@ -104,6 +123,8 @@ A move marked `unknown` or `asked` is for trials only. A released game's clips a
 | `--words "TEXT"` | More words for the prompt, if any |
 
 **The driver.** ffmpeg makes the move's video ready: cropped, fitted whole inside the call's size at 720p, its sound dropped, 30 frames a second at most, cut to the seconds. Three seconds are under a megabyte. It goes in the call as a data URI, as the still does, and stays in the run's `clips/` beside the video that comes back. A move under 3 seconds is refused: trim a longer span.
+
+**A short loop.** Most loops are under 3 seconds. A move cut with `gp move trim --loop` that is shorter than the call's least length, driving a clip that is to loop, is played whole turns until it is long enough: "driver: the 1.87 s loop played 2 times, 3.74 s". The call's seconds are the driver's rounded up, 4 here, and the cost is of that length. The cut keeps one turn of the video that comes back, the whole turn whose last frame is nearest its first, since a model settles after its first frames. It says which and each turn's seam. So the game's loop is one turn. The recipe keeps the turn's length and how many were played (`turns`), and the clip's candidate keeps the turn that was cut (`turn`): the video cut again keeps the same turn. `--start` or `--end` cuts another span.
 
 **The seam.** A clip that is to loop (`--loop`) ends where its driver ends, so the driver decides whether the loop jumps. The dry run and the run print the driver's own seam, from its last frame back to its first: "driver seam: 4.4 times its usual step; `gp move trim NAME --loop` cuts one that returns to its start". Under 1.5 it prints the number alone. The set's `make` prints the same line for each clip that loops. Nothing is refused.
 

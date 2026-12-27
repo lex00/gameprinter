@@ -33,6 +33,17 @@ pub(crate) struct Driver {
     /// and whether its camera is steady.
     pub performer: Option<[u32; 4]>,
     pub steady: bool,
+    /// It is a loop of its parent's (`gp move trim --loop`).
+    pub is_loop: bool,
+}
+
+/// How much of a move a driver is made of.
+#[derive(Clone, Copy)]
+pub(crate) enum Length {
+    /// Its first whole seconds.
+    Seconds(u32),
+    /// The whole of it played this many times, one turn after another.
+    Turns(u32),
 }
 
 /// A driver made ready: its file, its length and its size.
@@ -59,6 +70,7 @@ pub(crate) fn find(paths: &Paths, name: &str) -> Result<Driver> {
         style: m.style,
         performer: m.measures.performer,
         steady: m.measures.camera.steady,
+        is_loop: m.from.is_some_and(|p| p.loop_seam.is_some()),
     })
 }
 
@@ -77,6 +89,15 @@ impl Driver {
             );
         }
         Ok(asked.unwrap_or(whole.min(most)))
+    }
+
+    /// How many times it is played for a driver of `least` seconds or
+    /// more: a loop under that length, for a clip that is to loop
+    /// (`looped`). None for any other move.
+    pub fn turns(&self, looped: bool, least: u32) -> Option<u32> {
+        let least = f64::from(least.max(SHORTEST));
+        (looped && self.is_loop && self.seconds > 0.0 && self.seconds + 0.05 < least)
+            .then(|| ((least - 0.05) / self.seconds).ceil() as u32)
     }
 
     /// Its performer's box fitted to a call `size` pixels wide and high:
@@ -129,12 +150,12 @@ impl Driver {
     /// Its video made ready as `to`: cropped to `crop` (`x, y, w, h` in
     /// its own pixels) when one is given, fitted whole inside `size` with
     /// black round it, its sound dropped, 30 frames a second at most, and
-    /// cut to `seconds`.
+    /// as long as `length` says.
     pub fn ready(
         &self,
         crop: Option<[u32; 4]>,
         size: [u32; 2],
-        seconds: u32,
+        length: Length,
         to: &Path,
     ) -> Result<Ready> {
         let mut vf = String::new();
@@ -155,25 +176,31 @@ impl Driver {
         if self.fps > RATE {
             vf.push_str(&format!(",fps={RATE}"));
         }
-        let t = seconds.to_string();
-        let args: Vec<&OsStr> = [
-            OsStr::new("-i"),
-            self.video.as_os_str(),
-            "-t".as_ref(),
-            t.as_ref(),
-            "-an".as_ref(),
-            "-vf".as_ref(),
-            vf.as_ref(),
-        ]
-        .into_iter()
-        .chain(
-            ["-c:v", "libx264", "-crf", "23", "-pix_fmt", "yuv420p"]
-                .into_iter()
-                .chain(["-movflags", "+faststart"])
-                .map(OsStr::new),
-        )
-        .chain([to.as_os_str()])
-        .collect();
+        // A turn follows a turn frame for frame: the video is read once
+        // for each and the readings joined.
+        let (times, t, graph) = match length {
+            Length::Seconds(s) => (1, s.to_string(), String::new()),
+            Length::Turns(n) => {
+                let ins: String = (0..n).map(|k| format!("[{k}:v:0]")).collect();
+                (n, String::new(), format!("{ins}concat=n={n}:v=1:a=0,{vf}"))
+            }
+        };
+        let cut: Vec<&OsStr> = match length {
+            Length::Seconds(_) => vec!["-t".as_ref(), t.as_ref(), "-vf".as_ref(), vf.as_ref()],
+            Length::Turns(_) => vec!["-filter_complex".as_ref(), graph.as_ref()],
+        };
+        let args: Vec<&OsStr> = (0..times)
+            .flat_map(|_| [OsStr::new("-i"), self.video.as_os_str()])
+            .chain(cut)
+            .chain([OsStr::new("-an")])
+            .chain(
+                ["-c:v", "libx264", "-crf", "23", "-pix_fmt", "yuv420p"]
+                    .into_iter()
+                    .chain(["-movflags", "+faststart"])
+                    .map(OsStr::new),
+            )
+            .chain([to.as_os_str()])
+            .collect();
         ffmpeg(&args, "make the move's video ready to send")?;
         let p = measure::probe(to)?;
         Ok(Ready {

@@ -108,6 +108,7 @@ pub const JOBS: &[Job] = &[
             "move list",
             "move show",
             "move trim",
+            "move ends",
             "move drop",
             "theme actor moves status",
             "theme actor moves add",

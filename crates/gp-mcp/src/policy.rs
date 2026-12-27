@@ -1011,6 +1011,9 @@ pub const TABLE: &[Row] = &[
     // the home only with --yes (WRITES_WITH).
     r("move add", J, Write),
     r("move drop", J, Write),
+    // Compares the moves' first and last frames and keeps each move's
+    // groups in its record in the library: free, and nothing of a game.
+    r("move ends", J, Write),
     r("move list", J, Read),
     r("move measure", J, Write),
     r("move set", J, Write),

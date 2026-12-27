@@ -26,6 +26,7 @@ use serde_json::json;
 use crate::Outcome;
 
 pub(crate) mod driver;
+mod ends;
 pub(crate) mod measure;
 #[cfg(test)]
 mod tests;
@@ -214,6 +215,24 @@ pub enum MoveCmd {
         #[arg(long = "as")]
         new: String,
     },
+    /// Compare the pose each move starts in and the pose it ends in
+    /// across moves: the ends that are alike as groups, the moves that
+    /// can follow each other, and each move's ends kept in its record.
+    Ends {
+        /// The moves (default: every move of the library, or of --style).
+        names: Vec<String>,
+        /// Only moves of this style.
+        #[arg(long)]
+        style: Option<String>,
+        /// Two ends are alike under this many times the usual step
+        /// between two frames.
+        #[arg(long, default_value_t = ends::ALIKE)]
+        within: f64,
+        /// A contact sheet to write, a PNG outside any git work tree: one
+        /// row a group, each end's frame from its video.
+        #[arg(long)]
+        sheet: Option<PathBuf>,
+    },
     /// Remove a move's folder. Without --yes it lists what it would
     /// remove and removes nothing.
     Drop {
@@ -288,6 +307,9 @@ pub(crate) struct Move {
     /// The spans that loop, the best first.
     #[serde(default, rename = "loop", skip_serializing_if = "Vec::is_empty")]
     pub loops: Vec<measure::Loop>,
+    /// The groups its two ends are in, as `gp move ends` last found them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<ends::Kept>,
 }
 
 impl Move {
@@ -779,6 +801,12 @@ fn shown(m: &Move, dir: &Path, first: &str) -> Outcome {
         Some(l) => line("", format!("no loop found; the best seam is {}", l.seam)),
         None => {}
     }
+    if let Some(e) = &m.ends {
+        line(
+            "ends",
+            format!("{}, among {} (gp move ends)", e.said(), e.among.join(", ")),
+        );
+    }
     line(
         "review",
         format!(
@@ -926,8 +954,7 @@ fn trim(
                     l.seam,
                     if l.to - l.from < f64::from(driver::SHORTEST) {
                         format!(
-                            "It is under the {} s a driver is at least: gp move measure {name} --min {} looks for longer ones.\n",
-                            driver::SHORTEST,
+                            "It is under the {} s a driver is at least: a clip that loops plays it more than once and keeps one turn.\n",
                             driver::SHORTEST
                         )
                     } else {
@@ -1111,21 +1138,22 @@ fn sheet(m: &Move, dir: &Path, out: &Path) -> Result<()> {
                 }
             }
         }
-        for (i, ch) in label.chars().enumerate() {
-            for (r, bits) in gp_present::settings::glyph(ch).iter().enumerate() {
-                for col in 0..5u32 {
-                    if bits & (0x10 >> col) != 0 {
-                        img.set(
-                            x0 + i as u32 * 6 + col,
-                            y0 + high + 2 + r as u32,
-                            [255, 255, 255, 255],
-                        );
-                    }
+        letters(&mut img, x0, y0 + high + 2, &label);
+    }
+    fs::write(out, img.png()).with_context(|| format!("writing {}", out.display()))
+}
+
+/// Capital letters and digits in white, from `x`, `y`: a sheet's labels.
+fn letters(img: &mut Rgba, x: u32, y: u32, text: &str) {
+    for (i, ch) in text.chars().enumerate() {
+        for (r, bits) in gp_present::settings::glyph(ch).iter().enumerate() {
+            for col in 0..5u32 {
+                if bits & (0x10 >> col) != 0 {
+                    img.set(x + i as u32 * 6 + col, y + r as u32, [255, 255, 255, 255]);
                 }
             }
         }
     }
-    fs::write(out, img.png()).with_context(|| format!("writing {}", out.display()))
 }
 
 fn drop(root: &Path, name: &str, yes: bool) -> Result<Outcome> {
@@ -1223,6 +1251,12 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             looped,
             new,
         } => trim(&root, name, (*from).zip(*to), *best, *looped, new),
+        MoveCmd::Ends {
+            names,
+            style,
+            within,
+            sheet,
+        } => ends::ends(&root, names, style.as_deref(), *within, sheet.as_deref()),
         MoveCmd::Drop { name, yes } => drop(&root, name, *yes),
     }
 }

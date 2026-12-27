@@ -696,6 +696,23 @@ pub(crate) struct Recipe {
     /// the same recipe but for the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remade_from: Option<Remade>,
+    /// The driver was a loop under the least length, played whole turns:
+    /// the clip is one turn of the video.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns: Option<Turns>,
+}
+
+/// A short loop played more than once as a call's driver.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Turns {
+    /// One turn's length in the driver, in seconds.
+    pub seconds: f64,
+    /// How many turns the driver played.
+    pub played: u32,
+    /// The turn of the video the clip was cut to, from 1: on the
+    /// candidate, once the video is cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<u32>,
 }
 
 /// The earlier call a remake's recipe came from.
@@ -762,6 +779,12 @@ impl Recipe {
         }
         if let Some(m) = &self.remade_from {
             out.push(("remade_from", format!("{} (task {})", m.model, m.task)));
+        }
+        if let Some(t) = &self.turns {
+            out.push(("turns", format!("{} of {} s", t.played, t.seconds)));
+            if let Some(k) = t.kept {
+                out.push(("turn", k.to_string()));
+            }
         }
         out
     }
@@ -1202,6 +1225,7 @@ fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid>) -> Resul
         layers: w.layers,
         own: w.own,
         driven_by: None,
+        turns: None,
         move_crop: None,
         backdrop: None,
         backdrop_picture: None,
@@ -2110,6 +2134,29 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
     };
     // A move's video starts where the move does, not on the still, and a
     // clip on a backdrop of its own has no ground to cut away.
+    // A driver that played a short loop more than once: one turn of the
+    // video is the clip, the one a cut of this call's video kept before,
+    // else the one that comes round best.
+    let mut turned = a.clone();
+    if let Some(k) = paid.as_mut()
+        && let Some(t) = k.recipe.turns.as_mut()
+        && let Some(f) = &video
+        && a.start.is_none()
+        && a.end.is_none()
+    {
+        let before = pose::candidates(&p.run, &p.cell)
+            .iter()
+            .rev()
+            .filter(|c| c.task == k.task)
+            .find_map(|c| c.settings.get("turn")?.parse().ok());
+        let turn = driven::turn(t, f, before).map_err(after)?;
+        (turned.start, turned.end) = (Some(turn.from), Some(turn.to));
+        t.kept = turn.kept;
+        p.notes.push(turn.said);
+        out["turn"] =
+            json!({"kept": turn.kept, "seams": turn.seams, "from": turn.from, "to": turn.to});
+    }
+    let a = &turned;
     let recipe = paid.as_ref().map(|k| &k.recipe);
     let driven = recipe.is_some_and(|r| r.driven_by.is_some());
     let whole = recipe.is_some_and(Recipe::whole);

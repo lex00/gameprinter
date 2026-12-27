@@ -636,7 +636,9 @@ impl Ctx<'_> {
                 let s = sending(&a, &p, self.paths, again.as_ref())?;
                 if let Some(d) = &s.driven {
                     size = (Some(d.pictures), Some(d.bytes));
-                    seam = d.seam_said();
+                    let said: Vec<String> =
+                        d.turns_said().into_iter().chain(d.seam_said()).collect();
+                    seam = (!said.is_empty()).then(|| said.join("; "));
                 }
                 let credits = s.call.credits;
                 let what = match (&how, r.approved) {

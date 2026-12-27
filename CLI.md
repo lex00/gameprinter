@@ -81,6 +81,7 @@ These are the public commands: a step of a ladder, an MCP tool, the page or a pe
 | `gp model refine` | Refine a working copy of a game's model against the original, clip by clip from its corpus, through the lockstep: the clips checked against the ROM first, numbers fitted from the original's state at each clip's start and written as facts with evidence, shape questions asked in questions.toml. Without --lockstep, the loop measures store recordings (--recording) as gp model propose does and runs gp validate between rounds: a measured fact a failing check backs is written, answered questions are written as stated facts, the rest asked |
 | `gp move add` | Add a video to the library as a move and measure it. A file is copied in. A link is fetched with yt-dlp, one video at a time: a playlist, a channel or a search is refused |
 | `gp move drop` | Remove a move's folder. Without --yes it lists what it would remove and removes nothing |
+| `gp move ends` | Compare the pose each move starts in and the pose it ends in across moves: the ends that are alike as groups, the moves that can follow each other, and each move's ends kept in its record |
 | `gp move list` | List the moves, the best driver first, each with why it loses points |
 | `gp move measure` | Measure a move again and write its record: length, size, rate, sound, cuts, camera, blur, motion, the performer's box, beats and the loops: the spans that end in the pose they start in |
 | `gp move set` | Set what a reviewer sees and gp can't measure (people, whole body, face) and what the move is about |

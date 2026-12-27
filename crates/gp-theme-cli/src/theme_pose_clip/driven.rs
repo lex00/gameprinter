@@ -19,11 +19,11 @@ use gp_mcp::{layers, pose};
 use serde_json::{Value, json};
 
 use super::{
-    ClipArgs, DrivenBy, Paid, Pictured, Plan, Recipe, Remade, Send, Words, again_words,
+    ClipArgs, DrivenBy, Paid, Pictured, Plan, Recipe, Remade, Send, Turns, Words, again_words,
     character_of, data_uri, figure_for, first_frame, ground_of, prompt_of, run_layers, sha_of,
     still_file, still_words,
 };
-use crate::moves::driver::{self, Driver, Ready};
+use crate::moves::driver::{self, Driver, Length, Ready};
 use crate::moves::measure;
 use crate::theme_generate::dollars;
 use crate::theme_runway::VideoCall;
@@ -49,9 +49,78 @@ pub(super) struct Driven {
     /// For a clip that loops: from the driver's last frame back to its
     /// first, in times its usual step between frames.
     seam: Option<f64>,
+    /// A loop under the least length, played whole turns.
+    turns: Option<Turns>,
+}
+
+/// The turn of a video a clip is cut to ([`turn`]).
+pub(super) struct Turn {
+    /// From 1. None when the video holds no whole turn.
+    pub kept: Option<u32>,
+    /// Each whole turn's seam, in times the usual step.
+    pub seams: Vec<f64>,
+    /// The span that is cut, in seconds.
+    pub from: f64,
+    pub to: f64,
+    pub said: String,
+}
+
+/// The one turn of `video` a clip is cut to, for a driver that played a
+/// loop `t.played` times: the turn `before` when an earlier cut of the
+/// video kept one, else the whole turn whose last frame is nearest its
+/// first. A model settles after its first frames, so that is seldom the
+/// first.
+pub(super) fn turn(t: &Turns, video: &Path, before: Option<u32>) -> Result<Turn> {
+    let seams = measure::frames(video)?.turns(t.seconds, t.played);
+    let best = (0..seams.len()).min_by(|a, b| seams[*a].total_cmp(&seams[*b]));
+    let kept = before
+        .and_then(|k| (k as usize).checked_sub(1))
+        .filter(|k| *k < seams.len());
+    let Some(k) = kept.or(best) else {
+        let length = measure::probe(video)?.seconds;
+        return Ok(Turn {
+            kept: None,
+            seams,
+            from: 0.0,
+            to: length,
+            said: format!(
+                "turn: the video is {length:.2} s, under one turn of {:.2} s, so the whole of it is kept",
+                t.seconds
+            ),
+        });
+    };
+    let list: Vec<String> = seams.iter().map(|s| format!("{s:.1}")).collect();
+    Ok(Turn {
+        kept: Some(k as u32 + 1),
+        from: k as f64 * t.seconds,
+        to: (k + 1) as f64 * t.seconds,
+        said: format!(
+            "turn: kept turn {} of the {} whole turns of {:.2} s in the video, {}: the turns' seams are {} times the usual step",
+            k + 1,
+            seams.len(),
+            t.seconds,
+            if kept.is_some() {
+                "as the clip's earlier cut kept it"
+            } else {
+                "the one with the smallest seam"
+            },
+            list.join(", ")
+        ),
+        seams,
+    })
 }
 
 impl Driven {
+    /// A short loop's turns in words: how the driver came to its length,
+    /// and what the cut keeps of the video.
+    pub fn turns_said(&self) -> Option<String> {
+        let t = self.turns.as_ref()?;
+        Some(format!(
+            "driver: the {:.2} s loop played {} times, {:.2} s; the cut keeps one turn of the video, the one with the smallest seam",
+            t.seconds, t.played, self.ready.seconds
+        ))
+    }
+
     /// The driver's seam in words, for a clip that loops: a loop that
     /// jumps is seen before it is paid for.
     pub fn seam_said(&self) -> Option<String> {
@@ -73,8 +142,7 @@ const GIVEN_RATE: f64 = 24.0;
 
 /// About how many pictures a video of `seconds` is cut to, and how they
 /// are picked, in words.
-fn pictures_of(a: &ClipArgs, seconds: u32) -> (usize, String) {
-    let s = f64::from(seconds);
+fn pictures_of(a: &ClipArgs, s: f64) -> (usize, String) {
     match (a.count, a.rate) {
         (_, Some(r)) => ((s * r).round() as usize, format!("{r} a second (--rate)")),
         (Some(c), None) => (c, "--count".to_owned()),
@@ -306,11 +374,12 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
     };
     // The model's lengths and the frame's size, whatever the prompt.
     let sized = VideoCall::driven(model, ratio, None, String::new(), 0.0)?;
-    let seconds = from.span(
-        again.map(|r| r.seconds).or(a.seconds),
-        sized.model.seconds.0,
-        sized.model.seconds.1,
-    )?;
+    let (least, most) = sized.model.seconds;
+    // A loop under the least length is played whole turns.
+    let played = match again {
+        Some(r) => r.turns.as_ref().map(|t| t.played),
+        None => from.turns(looped, least.max(a.seconds.unwrap_or(0))),
+    };
     // The driver is sent no larger than 720p, whatever the video asked for.
     let (w, h) = sized.size();
     let size = if w.min(h) > 940 {
@@ -332,7 +401,25 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
         None => crop_of(a, &from, size)?,
     };
     let dir = tempfile::tempdir()?;
-    let ready = from.ready(crop, size, seconds, &dir.path().join("driver.mp4"))?;
+    let to = dir.path().join("driver.mp4");
+    let (ready, seconds, turns) = match played {
+        Some(n) => {
+            let ready = from.ready(crop, size, Length::Turns(n), &to)?;
+            // The call's whole seconds hold every turn.
+            let seconds = ((ready.seconds - 0.05).ceil() as u32).max(least);
+            let turns = Turns {
+                seconds: (ready.seconds / f64::from(n) * 1000.0).round() / 1000.0,
+                played: n,
+                kept: None,
+            };
+            (ready, seconds, Some(turns))
+        }
+        None => {
+            let seconds = from.span(again.map(|r| r.seconds).or(a.seconds), least, most)?;
+            let ready = from.ready(crop, size, Length::Seconds(seconds), &to)?;
+            (ready, seconds, None)
+        }
+    };
     let seam = if looped {
         measure::seam(&ready.file)?
     } else {
@@ -454,6 +541,7 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
                 task: k.task.clone(),
             })
             .or_else(|| again.and_then(|r| r.remade_from.clone())),
+        turns: turns.clone(),
     };
     let remade = p.still.remade(again).map(str::to_owned);
     if let Some(r) = again
@@ -464,7 +552,12 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
             "the reference the call would send is not the one the clip's call sent (gp fits the still another way now), so its recipe can't be sent unchanged: make a new clip with --move"
         );
     }
-    let (pictures, cut) = pictures_of(a, call.seconds);
+    let (pictures, cut) = pictures_of(
+        a,
+        turns
+            .as_ref()
+            .map_or(f64::from(call.seconds), |t| t.seconds),
+    );
     let video = format!(
         "data:video/mp4;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(fs::read(&ready.file)?)
@@ -495,6 +588,7 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
             bytes: pictures as u64 * p.still.bytes,
             cut,
             seam,
+            turns,
         }),
     })
 }
@@ -550,6 +644,9 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
     );
     for l in &s.ground.said[1..] {
         let _ = writeln!(text, "    {l}");
+    }
+    if let Some(l) = d.turns_said() {
+        let _ = writeln!(text, "  {l}");
     }
     if let Some(l) = d.seam_said() {
         let _ = writeln!(text, "  {l}");
@@ -612,7 +709,7 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
         "move": {"name": d.from.name, "sha256": d.from.sha256, "seconds": d.from.seconds,
             "size": d.from.size, "crop": d.crop, "crop_said": d.cropped},
         "driver": {"seconds": d.ready.seconds, "size": d.ready.size, "bytes": d.ready.bytes,
-            "seam": d.seam},
+            "seam": d.seam, "turns": d.turns},
         "backdrop": r.backdrop, "backdrop_picture": r.backdrop_picture,
         "backdrop_from": r.whole().then_some(&d.behind), "whole": r.whole(), "notice": notice,
         "final_credits": last, "pictures_est": d.pictures, "bytes_est": d.bytes,

@@ -749,17 +749,22 @@ fn add_move(m: &Made, name: &str, seconds: &str) {
 /// What the service gives back: a tall figure on flat magenta that leans,
 /// 720 by 1280.
 fn given_back(m: &Made) -> Vec<u8> {
-    let back = m.d.path().join("back");
+    video_back(m, "back", 6, &[0, 10, 20, 30, 40, 50])
+}
+
+/// A video of the figure, a frame for each of `leans`, `rate` a second.
+fn video_back(m: &Made, name: &str, rate: u32, leans: &[u32]) -> Vec<u8> {
+    let back = m.d.path().join(name);
     std::fs::create_dir_all(&back).unwrap();
-    for k in 0..6u32 {
-        let f = blob([720, 1280], KEY, 360 + 10 * k, 1100, 300, 800);
+    for (k, lean) in leans.iter().enumerate() {
+        let f = blob([720, 1280], KEY, 360 + lean, 1100, 300, 800);
         std::fs::write(back.join(format!("{k:03}.png")), f.png()).unwrap();
     }
-    let video = m.d.path().join("back.mkv");
+    let video = m.d.path().join(format!("{name}.mkv"));
     ffmpeg(
         &[
             "-framerate",
-            "6",
+            &rate.to_string(),
             "-i",
             back.join("%03d.png").to_str().unwrap(),
             "-c:v",
@@ -775,7 +780,8 @@ fn given_back(m: &Made) -> Vec<u8> {
 /// A clip a move drives (docs/moves.md, "Driving a clip"): the dry run,
 /// the call as the service gets it, the video it gives back cut at the
 /// still's size, a backdrop of words kept whole, and the recipe sent
-/// again on another model, or refused once the move has changed.
+/// again on another model, or refused once the move has changed. Then a
+/// loop under three seconds, played twice and cut to one turn.
 #[test]
 fn a_move_drives_a_clip_and_its_recipe_is_kept() {
     if Command::new("ffmpeg").arg("-version").output().is_err() {
@@ -1022,6 +1028,54 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
         "{}",
         said(&o)
     );
+
+    // A loop under three seconds, for a clip that is to loop: the driver
+    // plays it twice, and the call's seconds and its cost follow. The cut
+    // keeps one turn of the video, the one that comes round best: here
+    // the second, as the first ends far from its start. The same video
+    // cut again keeps the same turn.
+    let record = m.home.join("moves/short/move.toml");
+    let mut text = std::fs::read_to_string(&record).unwrap();
+    text.push_str("\n[from]\nname = \"sway\"\nsha256 = \"0\"\n");
+    text.push_str("start = 0.0\nend = 2.0\nloop_seam = 1.0\n");
+    std::fs::write(&record, text).unwrap();
+    let leans = [0, 10, 20, 30, 40, 90, 0, 10, 20, 30, 20, 10];
+    let (api, _) = service(video_back(&m, "turns", 3, &leans));
+    let short = ["--pose", "wave", "--move", "short", "--loop", "--api", &api];
+    let short = [
+        &short[..],
+        &["--model", "kling_4_flash", "--name", "hero-turn"],
+    ]
+    .concat();
+    let o = m.clip(&[&short[..], &["--dry-run"]].concat());
+    let c = json(&o)["call"].clone();
+    assert_eq!(
+        (&c["seconds"], &c["credits"], &c["driver"]["turns"]),
+        (
+            &4.into(),
+            &51.into(),
+            &serde_json::json!({"seconds": 2.0, "played": 2})
+        ),
+        "{}",
+        said(&o)
+    );
+    let v = json(&m.clip(&[&short[..], &["--yes"]].concat()));
+    let turn = serde_json::json!([6, 7, 8, 9, 10, 11]);
+    assert_eq!(
+        (&v["turn"]["kept"], &v["frames"]),
+        (&2.into(), &turn),
+        "{v}"
+    );
+    assert!(v["notes"].to_string().contains("the smallest seam"), "{v}");
+    let kept = format!("clips/clip-hero-turn-{}.mp4", v["task"].as_str().unwrap());
+    let again = ["--pose", "wave", "--loop", "--name", "hero-turn", "--video"];
+    let v = json(&m.clip(&[&again[..], &[run.join(kept).to_str().unwrap()]].concat()));
+    assert_eq!(
+        (&v["turn"]["kept"], &v["frames"]),
+        (&2.into(), &turn),
+        "{v}"
+    );
+    assert!(v["notes"].to_string().contains("earlier cut kept"), "{v}");
 }
 
 /// A character's set of moves (docs/moves.md, "A character's set"): its
