@@ -28,6 +28,7 @@ gp move trim spin --best 6 --as spin-best
 gp move trim spin --loop --as spin-loop
 gp move measure spin
 gp move ends --style footwork --sheet ~/ends.png
+gp move trim spin --to-pose A --as spin-home
 gp move drop spin-2 --yes
 ```
 
@@ -39,8 +40,8 @@ gp move drop spin-2 --yes
 | `gp move sheet NAME` | Draws 16 frames, evenly spaced, each with its time, the performer's box and a bar and `LOOP N` for each loop it is in, as `sheet.png` in the move's folder (`--out FILE` for another place) |
 | `gp move list` | One line a move, the best driver first, with why it loses points. `--rights`, `--style` and `--tag` keep only some |
 | `gp move show NAME` | The whole record |
-| `gp move trim NAME --from S --to S --as NEW` | Cuts the span out as a new move, encoded again with its sound. The new move keeps which move and span it came from, takes the parent's link, poster, style, dance, kind, rights and tags, and is measured afresh. `--best SECONDS` picks the span of that length with no cut, the steadiest camera and the sharpest frames, and says which it chose. `--loop [N]` cuts the Nth best loop the measure found, the best by default, and the new move keeps that it is a loop of its parent and its seam. With no loop under a seam of 1.5 it cuts nothing: "no loop found; the best seam is X" |
-| `gp move ends [NAME...]` | Compares the pose each move starts in with the pose each ends in, and says which moves can follow which ("The ends"). `--style` keeps only some, `--within N` says how alike, and `--sheet FILE` draws the groups |
+| `gp move trim NAME --from S --to S --as NEW` | Cuts the span out as a new move, encoded again with its sound. The new move keeps which move and span it came from, takes the parent's link, poster, style, dance, kind, rights and tags, and is measured afresh. `--best SECONDS` picks the span of that length with no cut, the steadiest camera and the sharpest frames, and says which it chose. `--loop [N]` cuts the Nth best loop the measure found, the best by default, and the new move keeps that it is a loop of its parent and its seam. With no loop under a seam of 1.5 it cuts nothing: "no loop found; the best seam is X". `--to-pose [GROUP]` cuts from and to the moments where the figure is in a kept group's pose ("The ends"), within `--reach SECONDS` of each end |
+| `gp move ends [NAME...]` | Compares the pose each move starts in with the pose each ends in, and says which moves can follow which ("The ends"). `--style` keeps only some, `--within N` says how alike, `--reach SECONDS` how far from an end a group's pose is looked for, and `--sheet FILE` draws the groups |
 | `gp move drop NAME` | Lists the move's files. With `--yes` it removes the folder |
 
 `--json` gives each command's answer as JSON. A link needs `yt-dlp` and every command but `set`, `list`, `show` and `drop` needs `ffmpeg` and `ffprobe`.
@@ -49,18 +50,29 @@ gp move drop spin-2 --yes
 
 A move can follow another when it starts in the pose the other ends in. `gp move ends` measures that over the moves named, or the whole library, or one `--style`. It pays nothing and names nothing on a character.
 
-An end is a move's first or last frame: the performer's box, grey, 32 by 48 pixels whatever the box. Facing left and facing right are two poses. Two ends are as far apart as the loop finder says two frames are, in times the usual step between two frames of the two moves. Under 3 they are alike (`--within N` for another number). That is looser than a loop's seam of 1.5: a group is a pose moves come near.
+An end is a move's first or last frame. How it is compared depends on what is behind the performer, and the command says which it did.
+
+**On a plain background**, as in a render of the move on white, the end is the figure itself. A background is plain when nearly all of the frame's outer tenth is one grey in every frame. The figure is what is not that grey: the largest region that hangs together, with the holes it closes round filled. It is placed by its own box in a frame 48 by 48: as tall as the frame, its bottom on the last row, and the column half of it is left of in the middle. So where the performer stands in the picture and how far from the camera drop out. Facing left and facing right are two poses. Two figures are as far apart as a point of one is from the other, on average over both, in hundredths of a figure's height: a limb held out counts by how far out it is. The grey inside the figure is not compared: on one performer's moves it was as far between two ends of one standing pose as between a standing end and one cut mid-step. The number printed is in times the usual step between two frames' figures, the median of the compared moves' own. Under 3.5 two ends are alike.
+
+**On any other background** every move is compared as a small grey copy of the performer's box, 32 by 48 pixels, in times the usual step between two frames of the two moves, and under 3 two ends are alike. These groups are rough, and the command says so: the copy is of the box and not of the body, so a performer who stands elsewhere in it reads as another pose, and what is behind is compared too. Moves trimmed from one video are compared over one box that holds all of theirs. One move that is not on a plain background makes the whole comparison this one, and the command names the moves that are plain: `gp move ends` with those alone compares their figures.
+
+`--within N` is another number for either. Both are looser than a loop's seam of 1.5: a group is a pose moves come near.
 
 Ends that are alike are one group. An end joins a group when it is alike to any one member, so a group's farthest two may be over the number: the command says how far apart each group's ends are, and says so when that is the case. The groups are named A, B, C by size. The command prints:
 
 - each move: `starts in A, ends in B`
 - each group with its ends, the least, the median and the most they are apart
 - the ends in no group, each with its nearest end
+- for figures, each end in no group with the moment nearest it in the same move where the figure is in a group's pose, within `--reach` seconds (1 by default): `spin end: 0.42 s earlier it is in A (1.3)`
 - the moves that can follow: the first ends in the group the second starts in, with the seam between those two frames
 
-`--sheet FILE` draws one row a group, each end's frame in colour from its video, so a person sees whether a group is one pose. Each move's record keeps its two groups and the moves it was compared among (`[ends]`), and `gp move show` prints them. The names mean something only among those moves.
+`--sheet FILE` draws one row a group, each end's frame in colour from its video and under it the figure as it was placed and compared, so a person sees whether a group is one pose. Each move's record keeps its two groups and the moves it was compared among (`[ends]`), and `gp move show` prints them. The names mean something only among those moves.
 
-Moves trimmed from one video are compared over one box that holds all of theirs, so the same pose is at the same place. The copy is of the box and not of the body: a performer who stands elsewhere in it reads as another pose. Between two source videos the performer, the framing and the light differ too, so a number between them is rough, and the command says how many source videos it compared.
+**The kept groups.** A comparison of figures keeps its groups beside the moves, in `ends-STYLE.toml` for moves of one style and `ends.toml` otherwise (`gp-ends 1`): each group's ends, the end nearest all its others and that end's figure, with the number that was alike and the usual step. So `A` means what the sheet showed until `gp move ends` is run again. `gp move show` and the cut below say when the file is older than a move's record.
+
+**A cut to a pose.** `gp move trim NAME --to-pose [GROUP] --as NEW` cuts a move on a plain background so that it starts and ends in a kept group's pose, A with none named. From each end it walks in, `--reach` seconds at most, to the first frame whose figure is alike to the group's and on while the figure comes nearer still. It says the two moments and how far each is from the pose, and the new move's record keeps the group, the two numbers and the reach (`[from.pose]`). With no such moment near one end it cuts nothing and says how near the move came and when.
+
+Between two source videos the performer, the framing and the light differ, so a number between them is rough, and the command says how many source videos it compared.
 
 The style is the kind of dance, a genre, and the library is sorted by it. The dance is the one named dance, when it has a name.
 

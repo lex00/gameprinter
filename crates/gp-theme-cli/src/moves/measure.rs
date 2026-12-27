@@ -43,6 +43,16 @@ const THUMB: usize = 48;
 /// The small copy an end of a move is compared by, wide and high: the
 /// same for every move, whatever its box.
 pub(crate) const END: [usize; 2] = [32, 48];
+/// The side of the small square frame a figure is placed in
+/// ([`Series::figures`]).
+pub(crate) const PLACED: usize = 48;
+/// A pixel is of the figure when it and its neighbours are this far, in
+/// grey levels, from the plain background's.
+const FIGURE: u8 = 24;
+/// A background is plain when this share of the frame's outer tenth is
+/// under [`FIGURE`] from its usual grey, over [`PLAIN_FRAMES`] frames.
+const PLAIN: f64 = 0.95;
+const PLAIN_FRAMES: usize = 31;
 /// The sound's samples a second, as it is read.
 const PCM_RATE: u32 = 8000;
 
@@ -235,50 +245,9 @@ impl Series {
             .collect();
         let over = MOVES.max(MOVES_TIMES * median(&range));
         let moves: Vec<bool> = range.iter().map(|r| *r >= over).collect();
-        // Limbs that move apart from the body are joined to it: each
-        // moving pixel reaches a little way round itself.
+        // Limbs that move apart from the body are joined to it.
         let reach = (w.max(h) / 80).max(1);
-        let mut near = vec![false; w * h];
-        for (k, _) in moves.iter().enumerate().filter(|(_, m)| **m) {
-            let (x, y) = (k % w, k / w);
-            for ny in y.saturating_sub(reach)..(y + reach + 1).min(h) {
-                for nx in x.saturating_sub(reach)..(x + reach + 1).min(w) {
-                    near[ny * w + nx] = true;
-                }
-            }
-        }
-        // The largest region, by the moving pixels in it, and their box.
-        let mut best: Option<(usize, [usize; 4])> = None;
-        let mut seen = vec![false; w * h];
-        for start in 0..w * h {
-            if !near[start] || seen[start] {
-                continue;
-            }
-            let (mut n, mut b) = (0, [w, h, 0, 0]);
-            let mut todo = vec![start];
-            seen[start] = true;
-            while let Some(k) = todo.pop() {
-                let (x, y) = (k % w, k / w);
-                if moves[k] {
-                    n += 1;
-                    b = [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)];
-                }
-                let mut go = |there: bool, to: usize| {
-                    if there && near[to] && !seen[to] {
-                        seen[to] = true;
-                        todo.push(to);
-                    }
-                };
-                go(x > 0, k.wrapping_sub(1));
-                go(x + 1 < w, k + 1);
-                go(y > 0, k.wrapping_sub(w));
-                go(y + 1 < h, k + w);
-            }
-            if best.is_none_or(|(most, _)| n > most) {
-                best = Some((n, b));
-            }
-        }
-        let (n, b) = best?;
+        let (n, b) = largest(&moves, w, h, reach)?;
         let whole = (b[2] - b[0]) * 20 >= w * 19 && (b[3] - b[1]) * 20 >= h * 19;
         if n * 200 < w * h || whole {
             return None;
@@ -299,6 +268,178 @@ impl Series {
         Some([x0, y0, x1 - x0, y1 - y0])
     }
 
+    /// `area` (`x, y, w, h` in the video's `source` pixels) in the
+    /// measured frame's pixels, as `x0, y0, x1, y1`: the whole frame with
+    /// none.
+    fn inside(&self, area: Option<[u32; 4]>, source: [u32; 2]) -> [usize; 4] {
+        let [w, h] = self.size;
+        let to = |v: u32, of: usize, side: u32| {
+            (u64::from(v) * of as u64 / u64::from(side.max(1))) as usize
+        };
+        match area {
+            Some([x, y, bw, bh]) => [
+                to(x, w, source[0]).min(w.saturating_sub(1)),
+                to(y, h, source[1]).min(h.saturating_sub(1)),
+                to(x + bw, w, source[0]).min(w),
+                to(y + bh, h, source[1]).min(h),
+            ],
+            None => [0, 0, w, h],
+        }
+    }
+
+    /// The grey of a plain background: the usual grey of the frame's outer
+    /// tenth, when nearly all of it is that grey in every frame, as
+    /// behind a figure on white. None for a room, a street or a ground
+    /// with a pattern.
+    pub fn plain(&self) -> Option<u8> {
+        let [w, h] = self.size;
+        let px = (w * h).max(1);
+        let (bx, by) = ((w / 10).max(1), (h / 10).max(1));
+        let all: Vec<&[u8]> = self.frames.chunks_exact(px).collect();
+        let n = all.len().min(PLAIN_FRAMES);
+        let mut count = [0usize; 256];
+        for k in 0..n {
+            let f = all[k * all.len() / n];
+            for y in 0..h {
+                for x in 0..w {
+                    if x < bx || x >= w - bx || y < by || y >= h - by {
+                        count[usize::from(f[y * w + x])] += 1;
+                    }
+                }
+            }
+        }
+        let total: usize = count.iter().sum();
+        let mut below = 0;
+        let grey = (0..256).find(|g| {
+            below += count[*g];
+            below * 2 >= total
+        })? as u8;
+        let near: usize = (0..256usize)
+            .filter(|g| (*g as u8).abs_diff(grey) < FIGURE)
+            .map(|g| count[g])
+            .sum();
+        (total > 0 && near as f64 >= PLAIN * total as f64).then_some(grey)
+    }
+
+    /// The figure of each frame, placed ([`PLACED`] square): the pixels
+    /// that are not of the plain background's grey `ground`
+    /// ([`Series::plain`]), the largest region of them that hangs
+    /// together with the holes it closes round filled, and
+    /// that region drawn by its own box, as tall as the frame, its
+    /// bottom on the frame's last row and its middle column (the one
+    /// half its pixels are left of) on the frame's. Where the figure
+    /// stands and how far from the camera drop out; left and right stay.
+    /// Each value is the share of its cell the figure covers. None for a
+    /// frame with no figure. With them, the usual step between two
+    /// neighbours ([`unlike`]).
+    pub fn figures(&self, ground: u8) -> (Vec<Option<Vec<f32>>>, f64) {
+        let [w, h] = self.size;
+        let [x0, y0, x1, y1] = [0, 0, w, h];
+        let reach = (w.max(h) / 80).max(1);
+        let figures: Vec<Option<Vec<f32>>> = self
+            .frames
+            .chunks_exact((w * h).max(1))
+            .map(|f| {
+                // How far each pixel and its neighbours are from the
+                // background, so one pixel's noise is no figure.
+                let mut on = vec![false; w * h];
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let (mut sum, mut n) = (0u32, 0u32);
+                        for ny in y.saturating_sub(1)..(y + 2).min(h) {
+                            for nx in x.saturating_sub(1)..(x + 2).min(w) {
+                                sum += u32::from(f[ny * w + nx].abs_diff(ground));
+                                n += 1;
+                            }
+                        }
+                        on[y * w + x] = sum >= u32::from(FIGURE) * n;
+                    }
+                }
+                let mut on = closed(&on, w, h, reach.div_ceil(2));
+                let (n, b) = largest(&on, w, h, reach)?;
+                let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
+                if n * 400 < (x1 - x0) * (y1 - y0) || bh < 8 {
+                    return None;
+                }
+                // A hole the figure closes round is the figure: a part of
+                // it that is the background's grey.
+                let mut out = vec![false; w * h];
+                let mut todo: Vec<usize> = (b[0]..b[2])
+                    .flat_map(|x| [b[1] * w + x, (b[3] - 1) * w + x])
+                    .chain((b[1]..b[3]).flat_map(|y| [y * w + b[0], y * w + b[2] - 1]))
+                    .filter(|k| !on[*k])
+                    .collect();
+                while let Some(k) = todo.pop() {
+                    if std::mem::replace(&mut out[k], true) {
+                        continue;
+                    }
+                    let (x, y) = (k % w, k / w);
+                    let mut go = |there: bool, to: usize| {
+                        if there && !on[to] && !out[to] {
+                            todo.push(to);
+                        }
+                    };
+                    go(x > b[0], k.wrapping_sub(1));
+                    go(x + 1 < b[2], k + 1);
+                    go(y > b[1], k.wrapping_sub(w));
+                    go(y + 1 < b[3], k + w);
+                }
+                let mut n = 0;
+                for y in b[1]..b[3] {
+                    for x in b[0]..b[2] {
+                        on[y * w + x] |= !out[y * w + x];
+                        n += usize::from(on[y * w + x]);
+                    }
+                }
+                // The column half the figure is left of.
+                let mut cols = vec![0usize; bw];
+                for y in b[1]..b[3] {
+                    for x in b[0]..b[2] {
+                        cols[x - b[0]] += usize::from(on[y * w + x]);
+                    }
+                }
+                let (mut sum, mut mid) = (0, b[0] as f64);
+                for (x, c) in cols.iter().enumerate() {
+                    if (sum + c) * 2 >= n {
+                        mid =
+                            (b[0] + x) as f64 + (n as f64 / 2.0 - sum as f64) / (*c).max(1) as f64;
+                        break;
+                    }
+                    sum += c;
+                }
+                let per = bh as f64 / PLACED as f64;
+                let mut placed = vec![0f32; PLACED * PLACED];
+                for ty in 0..PLACED {
+                    let (sy0, sy1) = (
+                        b[1] as f64 + ty as f64 * per,
+                        b[1] as f64 + (ty + 1) as f64 * per,
+                    );
+                    for tx in 0..PLACED {
+                        let left = mid + (tx as f64 - PLACED as f64 / 2.0) * per;
+                        let (mut covered, mut all) = (0u32, 0u32);
+                        let rows = (sy0.round() as usize)
+                            ..(sy1.round() as usize).max(sy0.round() as usize + 1);
+                        for y in rows {
+                            let (a, z) = (left.round() as i64, (left + per).round() as i64);
+                            for x in a..z.max(a + 1) {
+                                all += 1;
+                                let there = x >= b[0] as i64 && x < b[2] as i64 && y < b[3];
+                                covered += u32::from(there && on[y * w + x as usize]);
+                            }
+                        }
+                        placed[ty * PLACED + tx] = covered as f32 / all.max(1) as f32;
+                    }
+                }
+                Some(placed)
+            })
+            .collect();
+        let steps: Vec<f64> = figures
+            .windows(2)
+            .filter_map(|p| Some(unlike(p[0].as_ref()?, p[1].as_ref()?)))
+            .collect();
+        (figures, median(&steps).max(0.05))
+    }
+
     /// Each frame's small copy, of `area` (`x, y, w, h` in the video's
     /// `source` pixels) or of the whole frame, and the usual step between
     /// two neighbours. The copy keeps the area's shape, or is `fixed`
@@ -310,18 +451,7 @@ impl Series {
         fixed: Option<[usize; 2]>,
     ) -> (Vec<Vec<f32>>, f64) {
         let [w, h] = self.size;
-        let to = |v: u32, of: usize, side: u32| {
-            (u64::from(v) * of as u64 / u64::from(side.max(1))) as usize
-        };
-        let [x0, y0, x1, y1] = match area {
-            Some([x, y, bw, bh]) => [
-                to(x, w, source[0]).min(w.saturating_sub(1)),
-                to(y, h, source[1]).min(h.saturating_sub(1)),
-                to(x + bw, w, source[0]).min(w),
-                to(y + bh, h, source[1]).min(h),
-            ],
-            None => [0, 0, w, h],
-        };
+        let [x0, y0, x1, y1] = self.inside(area, source);
         let (bw, bh) = (x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1));
         let long = bw.max(bh).max(THUMB);
         let [tw, th] = fixed.unwrap_or([(bw * THUMB / long).max(1), (bh * THUMB / long).max(1)]);
@@ -526,6 +656,125 @@ pub(crate) struct Ends {
     pub first: Vec<f32>,
     pub last: Vec<f32>,
     pub usual: f64,
+}
+
+/// The largest region of the pixels that are `on` in a `w` by `h`
+/// frame, each reaching `reach` pixels round itself to join its
+/// neighbours: how many pixels it has and their box, `x0, y0, x1, y1`.
+fn largest(on: &[bool], w: usize, h: usize, reach: usize) -> Option<(usize, [usize; 4])> {
+    let mut near = vec![false; w * h];
+    for (k, _) in on.iter().enumerate().filter(|(_, m)| **m) {
+        let (x, y) = (k % w, k / w);
+        for ny in y.saturating_sub(reach)..(y + reach + 1).min(h) {
+            for nx in x.saturating_sub(reach)..(x + reach + 1).min(w) {
+                near[ny * w + nx] = true;
+            }
+        }
+    }
+    let mut best: Option<(usize, [usize; 4])> = None;
+    let mut seen = vec![false; w * h];
+    for start in 0..w * h {
+        if !near[start] || seen[start] {
+            continue;
+        }
+        let (mut n, mut b) = (0, [w, h, 0, 0]);
+        let mut todo = vec![start];
+        seen[start] = true;
+        while let Some(k) = todo.pop() {
+            let (x, y) = (k % w, k / w);
+            if on[k] {
+                n += 1;
+                b = [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)];
+            }
+            let mut go = |there: bool, to: usize| {
+                if there && near[to] && !seen[to] {
+                    seen[to] = true;
+                    todo.push(to);
+                }
+            };
+            go(x > 0, k.wrapping_sub(1));
+            go(x + 1 < w, k + 1);
+            go(y > 0, k.wrapping_sub(w));
+            go(y + 1 < h, k + w);
+        }
+        if n > 0 && best.is_none_or(|(most, _)| n > most) {
+            best = Some((n, b));
+        }
+    }
+    best
+}
+
+/// The pixels that are `on` with the holes and gaps under `reach`
+/// pixels wide filled: each reaches that far round itself, and what is
+/// then within that far of a pixel no one reached is taken off again.
+fn closed(on: &[bool], w: usize, h: usize, reach: usize) -> Vec<bool> {
+    let spread = |from: &[bool], what: bool| {
+        let mut out = vec![!what; w * h];
+        for (k, _) in from.iter().enumerate().filter(|(_, v)| **v == what) {
+            let (x, y) = (k % w, k / w);
+            for ny in y.saturating_sub(reach)..(y + reach + 1).min(h) {
+                for nx in x.saturating_sub(reach)..(x + reach + 1).min(w) {
+                    out[ny * w + nx] = what;
+                }
+            }
+        }
+        out
+    };
+    spread(&spread(on, true), false)
+}
+
+/// How far each cell of a placed figure's frame is from the figure, in
+/// cells: 0 on it. Two passes, a step along a row or a column 1 and a
+/// diagonal one 1.4.
+fn reach_of(placed: &[f32]) -> Vec<f32> {
+    let n = PLACED;
+    let mut d: Vec<f32> = (placed.iter())
+        .map(|v| if *v >= 0.5 { 0.0 } else { f32::MAX })
+        .collect();
+    let at = |d: &[f32], x: usize, y: usize, dx: isize, dy: isize, cost: f32| {
+        let (nx, ny) = (x as isize + dx, y as isize + dy);
+        if nx < 0 || ny < 0 || nx >= n as isize || ny >= n as isize {
+            f32::MAX
+        } else {
+            d[ny as usize * n + nx as usize] + cost
+        }
+    };
+    for y in 0..n {
+        for x in 0..n {
+            let near = [(-1, 0, 1.0), (0, -1, 1.0), (-1, -1, 1.4), (1, -1, 1.4)];
+            for (dx, dy, cost) in near {
+                d[y * n + x] = d[y * n + x].min(at(&d, x, y, dx, dy, cost));
+            }
+        }
+    }
+    for y in (0..n).rev() {
+        for x in (0..n).rev() {
+            let near = [(1, 0, 1.0), (0, 1, 1.0), (1, 1, 1.4), (-1, 1, 1.4)];
+            for (dx, dy, cost) in near {
+                d[y * n + x] = d[y * n + x].min(at(&d, x, y, dx, dy, cost));
+            }
+        }
+    }
+    d
+}
+
+/// How unlike two placed figures are: how far a point of one is from the
+/// other, on average over both, in hundredths of a figure's height. 0
+/// for one figure twice. A limb held out counts by how far out it is,
+/// and an outline a cell off counts little.
+pub(crate) fn unlike(a: &[f32], b: &[f32]) -> f64 {
+    let (to_a, to_b) = (reach_of(a), reach_of(b));
+    let (mut sum, mut n) = (0f64, 0f64);
+    for k in 0..a.len().min(b.len()) {
+        for (mine, to) in [(a[k], to_b[k]), (b[k], to_a[k])] {
+            if mine >= 0.5 {
+                // One with no figure is as far as the frame is wide.
+                sum += f64::from(to.min(PLACED as f32));
+                n += 1.0;
+            }
+        }
+    }
+    sum / n.max(1.0) * 100.0 / PLACED as f64
 }
 
 /// How far two small copies are apart: the mean change, in grey levels.

@@ -20,6 +20,21 @@ struct Shot {
     /// The box slides in for [`LEAD`] frames, then goes round a circle
     /// once every [`ROUND`] frames.
     round: bool,
+    /// A dark figure on a plain light ground in place of the box: where
+    /// the middle of its foot is and how many times [`BODY`] its size.
+    /// It raises an arm to [`ARM`] and lowers it, once every [`WAVE`]
+    /// frames.
+    figure: Option<(f64, f64, f64)>,
+}
+
+const BODY: (f64, f64) = (16.0, 24.0);
+const ARM: f64 = 40.0;
+const WAVE: usize = 40;
+
+/// How high the figure's arm is at a frame, in its own pixels.
+fn arm(frame: usize) -> f64 {
+    let k = frame % WAVE;
+    ARM * k.min(WAVE - k) as f64 / (WAVE / 2) as f64
 }
 
 const LEAD: usize = 22;
@@ -59,7 +74,17 @@ fn video(dir: &Path, name: &str, shot: &Shot) -> PathBuf {
             for x in 0..W {
                 let boxed = (bx..bx + 30).contains(&x) && (by..by + 40).contains(&y);
                 let ground = ((x + slide) / 8 * 37 + y / 8 * 91) % 100 + 20;
-                let c = if boxed {
+                let c = if let Some((foot, floor, times)) = shot.figure {
+                    // The body, and the arm up from its right shoulder.
+                    let (px, py) = (
+                        (x as f64 + 0.5 - foot) / times,
+                        (floor - y as f64 - 0.5) / times,
+                    );
+                    let body = px.abs() < BODY.0 / 2.0 && (0.0..BODY.1).contains(&py);
+                    let raised = (2.0..BODY.0 / 2.0).contains(&px)
+                        && (BODY.1..BODY.1 + arm(k)).contains(&py);
+                    if body || raised { 30 } else { 235 }
+                } else if boxed {
                     255
                 } else if lit {
                     255 - ground
@@ -248,6 +273,8 @@ fn a_trimmed_move_keeps_its_parent_and_span() {
             to: None,
             best: Some(1.5),
             looped: None,
+            to_pose: None,
+            reach: ends::REACH,
             new: "part".to_owned(),
         },
     )
@@ -302,6 +329,8 @@ fn a_loop_is_one_turn_of_what_comes_round() {
             to: None,
             best: None,
             looped: Some(1),
+            to_pose: None,
+            reach: ends::REACH,
             new: "turn".to_owned(),
         },
     )
@@ -319,7 +348,10 @@ fn a_loop_is_one_turn_of_what_comes_round() {
 
 /// Three spans of a box that slides: the first ends a frame before the
 /// second starts, so the two ends are one group and the second can
-/// follow the first. The third's ends are near neither.
+/// follow the first. The third's ends are near neither. Then two videos
+/// of one figure on a plain ground, small on the left in one and half as
+/// large again on the right in the other: a span of the first ends with
+/// the arm where a span of the second starts, and the two are one group.
 #[test]
 fn the_ends_that_are_alike_are_a_group_and_say_what_can_follow() {
     if !have_ffmpeg() {
@@ -347,6 +379,8 @@ fn the_ends_that_are_alike_are_a_group_and_say_what_can_follow() {
                 to: Some(at(to)),
                 best: None,
                 looped: None,
+                to_pose: None,
+                reach: ends::REACH,
                 new: new.to_owned(),
             },
         )
@@ -358,11 +392,15 @@ fn the_ends_that_are_alike_are_a_group_and_say_what_can_follow() {
         MoveCmd::Ends {
             names: ["one", "two", "three"].map(str::to_owned).to_vec(),
             style: None,
-            within: ends::ALIKE,
+            within: None,
+            reach: ends::REACH,
             sheet: Some(sheet.clone()),
         },
     )
     .unwrap();
+    // A ground with a pattern is not plain: the box is compared.
+    assert_eq!(o.json["measure"], "box", "{}", o.text);
+    assert!(o.text.contains("These groups are rough"), "{}", o.text);
     assert_eq!(
         o.json["moves"],
         json!([
@@ -397,6 +435,127 @@ fn the_ends_that_are_alike_are_a_group_and_say_what_can_follow() {
         "{}",
         shown.text
     );
+    plain(d.path());
+    let o = gp(
+        d.path(),
+        MoveCmd::Ends {
+            names: ["near-up", "far-on"].map(str::to_owned).to_vec(),
+            style: None,
+            within: None,
+            reach: ends::REACH,
+            sheet: Some(sheet.clone()),
+        },
+    )
+    .unwrap();
+    assert_eq!(o.json["measure"], "figure", "{}", o.text);
+    assert_eq!(
+        o.json["moves"],
+        json!([
+            {"name": "near-up", "start": "", "end": "A"},
+            {"name": "far-on", "start": "A", "end": ""},
+        ]),
+        "{}",
+        o.text
+    );
+    assert!(Rgba::from_png(&fs::read(&sheet).unwrap()).is_ok());
+}
+
+/// The two plain videos and their spans: `near-up` ends with the arm
+/// half way up, and `far-on` starts there and ends with it up.
+fn plain(home: &Path) {
+    let at = |frame: f64| (frame - 0.5).max(0.0) / RATE as f64;
+    for (name, figure, new, from, to) in [
+        ("near", (40.0, 100.0, 1.0), "near-up", 0.0, 11.0),
+        ("far", (110.0, 118.0, 1.5), "far-on", 11.0, 21.0),
+    ] {
+        let shot = Shot {
+            figure: Some(figure),
+            ..Shot::default()
+        };
+        added(home, &video(home, name, &shot), name, "");
+        gp(
+            home,
+            MoveCmd::Trim {
+                name: name.to_owned(),
+                from: Some(at(from)),
+                to: Some(at(to)),
+                best: None,
+                looped: None,
+                to_pose: None,
+                reach: ends::REACH,
+                new: new.to_owned(),
+            },
+        )
+        .unwrap();
+    }
+}
+
+/// A span that starts and ends between two poses is cut to the pose of
+/// a kept group: from the moment after its start to the one before its
+/// end where the arm is half way up. With no such moment in reach
+/// nothing is cut.
+#[test]
+fn a_move_is_cut_to_a_kept_groups_pose() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    plain(d.path());
+    let cut = |name: &str, from: Option<f64>, to_pose: Option<&str>, reach: f64, new: &str| {
+        gp(
+            d.path(),
+            MoveCmd::Trim {
+                name: name.to_owned(),
+                from,
+                to: from.map(|_| 33.5 / RATE as f64),
+                best: None,
+                looped: None,
+                to_pose: to_pose.map(str::to_owned),
+                reach,
+                new: new.to_owned(),
+            },
+        )
+    };
+    // Frames 6 to 33 of the wave: the arm at 12 going up, then at 14
+    // coming down.
+    cut("near", Some(5.5 / RATE as f64), None, 0.0, "off").unwrap();
+    let none = cut("off", None, Some("A"), ends::REACH, "home")
+        .err()
+        .expect("refused");
+    assert!(none.to_string().contains("no groups are kept"), "{none}");
+    gp(
+        d.path(),
+        MoveCmd::Ends {
+            names: ["near-up", "far-on"].map(str::to_owned).to_vec(),
+            style: None,
+            within: None,
+            reach: ends::REACH,
+            sheet: None,
+        },
+    )
+    .unwrap();
+    let none = cut("off", None, Some("A"), 0.0, "home")
+        .err()
+        .expect("refused");
+    assert!(
+        none.to_string()
+            .contains("no moment within 0 s of off's start is in A"),
+        "{none}"
+    );
+    let o = cut("off", None, Some("A"), ends::REACH, "home").unwrap();
+    let from = Move::read(&d.path().join("moves/home"))
+        .unwrap()
+        .from
+        .expect("its parent");
+    let pose = from.pose.clone().expect("its pose");
+    assert_eq!(pose.group, "A");
+    assert!(pose.start < 1.5 && pose.end < 1.5, "{pose:?}");
+    // The arm is half way up 4 or 5 frames in, and as many before the
+    // end.
+    let frames = |s: f64| s * RATE as f64;
+    assert!((3.5..=5.5).contains(&frames(from.start)), "{from:?}");
+    assert!((22.5..=25.5).contains(&frames(from.end)), "{from:?}");
+    assert!(o.text.contains("the start is in A"), "{}", o.text);
 }
 
 #[test]

@@ -211,6 +211,22 @@ pub enum MoveCmd {
             conflicts_with_all = ["from", "best"]
         )]
         looped: Option<usize>,
+        /// Cut from the moment nearest the start to the moment nearest
+        /// the end where the figure is in the pose of this group of the
+        /// style's last gp move ends (default A, the largest). For a move
+        /// on a plain background.
+        #[arg(
+            long,
+            value_name = "GROUP",
+            num_args = 0..=1,
+            default_missing_value = "A",
+            conflicts_with_all = ["from", "best", "looped"]
+        )]
+        to_pose: Option<String>,
+        /// With --to-pose: how far from each end a moment is looked for,
+        /// in seconds.
+        #[arg(long, default_value_t = ends::REACH, requires = "to_pose")]
+        reach: f64,
         /// The new move's name.
         #[arg(long = "as")]
         new: String,
@@ -225,9 +241,14 @@ pub enum MoveCmd {
         #[arg(long)]
         style: Option<String>,
         /// Two ends are alike under this many times the usual step
-        /// between two frames.
-        #[arg(long, default_value_t = ends::ALIKE)]
-        within: f64,
+        /// between two frames (default: 3.5 for figures on a plain
+        /// background, 3 for the small copies of the box on any other).
+        #[arg(long)]
+        within: Option<f64>,
+        /// For an end in no group: how far from it a moment in a group's
+        /// pose is looked for, in seconds.
+        #[arg(long, default_value_t = ends::REACH)]
+        reach: f64,
         /// A contact sheet to write, a PNG outside any git work tree: one
         /// row a group, each end's frame from its video.
         #[arg(long)]
@@ -253,6 +274,9 @@ pub(crate) struct Parent {
     /// The span is a loop of the parent's, with this seam.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_seam: Option<f64>,
+    /// The span starts and ends in a kept group's pose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose: Option<ends::Posed>,
 }
 
 /// What a reviewer says of a move. Unset is not known.
@@ -675,12 +699,16 @@ fn shown(m: &Move, dir: &Path, first: &str) -> Outcome {
         line(
             "from",
             format!(
-                "{} from {} s to {} s{} (sha256 {})",
+                "{} from {} s to {} s{}{} (sha256 {})",
                 p.name,
                 p.start,
                 p.end,
                 p.loop_seam
                     .map_or(String::new(), |s| format!(", a loop of it, seam {s}")),
+                p.pose.as_ref().map_or(String::new(), |q| format!(
+                    ", cut to the pose of group {}: its start {} and its end {} times the usual step from it, each within {} s of the span asked",
+                    q.group, q.start, q.end, q.reach
+                )),
                 p.sha256
             ),
         );
@@ -802,9 +830,21 @@ fn shown(m: &Move, dir: &Path, first: &str) -> Outcome {
         None => {}
     }
     if let Some(e) = &m.ends {
+        let kept = dir
+            .parent()
+            .map(|root| ends::Groups::file(root, &m.style))
+            .filter(|f| ends::Groups::older(f, &dir.join(RECORD)));
         line(
             "ends",
-            format!("{}, among {} (gp move ends)", e.said(), e.among.join(", ")),
+            format!(
+                "{}, among {} (gp move ends){}",
+                e.said(),
+                e.among.join(", "),
+                kept.map_or(String::new(), |f| format!(
+                    ". The kept groups ({}) are older than this record",
+                    f.display()
+                ))
+            ),
         );
     }
     line(
@@ -906,6 +946,7 @@ fn trim(
     span: Option<(f64, f64)>,
     best: Option<f64>,
     looped: Option<usize>,
+    pose: Option<(&str, f64)>,
     new: &str,
 ) -> Result<Outcome> {
     let dir = folder(root, name)?;
@@ -913,8 +954,15 @@ fn trim(
     let parent = Move::read(&dir)?;
     let source = dir.join(&parent.file);
     let mut loop_seam = None;
+    let mut posed = None;
     let (start, end, chose) = match (span, best) {
         (Some((a, b)), _) => (a, b, String::new()),
+        (None, None) if pose.is_some() => {
+            let (group, reach) = pose.unwrap_or_default();
+            let (a, b, said, p) = ends::to_pose(root, &parent, &dir, group, reach)?;
+            posed = Some(p);
+            (a, b, said)
+        }
         (None, None) if looped.is_some() => {
             let nth = looped.unwrap_or(1);
             // A record from before gp looked for loops has none.
@@ -974,7 +1022,9 @@ fn trim(
                 ),
             )
         }
-        (None, None) => bail!("give the span: --from S --to S, --best SECONDS or --loop"),
+        (None, None) => {
+            bail!("give the span: --from S --to S, --best SECONDS, --loop or --to-pose")
+        }
     };
     if !(start >= 0.0 && end > start) {
         bail!("no span from {start} s to {end} s");
@@ -1041,6 +1091,7 @@ fn trim(
             start,
             end,
             loop_seam,
+            pose: posed,
         }),
         ..Move::default()
     };
@@ -1249,14 +1300,32 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             to,
             best,
             looped,
+            to_pose,
+            reach,
             new,
-        } => trim(&root, name, (*from).zip(*to), *best, *looped, new),
+        } => trim(
+            &root,
+            name,
+            (*from).zip(*to),
+            *best,
+            *looped,
+            to_pose.as_deref().map(|g| (g, *reach)),
+            new,
+        ),
         MoveCmd::Ends {
             names,
             style,
             within,
+            reach,
             sheet,
-        } => ends::ends(&root, names, style.as_deref(), *within, sheet.as_deref()),
+        } => ends::ends(
+            &root,
+            names,
+            style.as_deref(),
+            *within,
+            *reach,
+            sheet.as_deref(),
+        ),
         MoveCmd::Drop { name, yes } => drop(&root, name, *yes),
     }
 }
