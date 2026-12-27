@@ -101,7 +101,8 @@ pictures, that a new game is built on), then offers three choices:
 Under them, CARRY ON lists every copy (a theme or a new game: its name,
 the game or template it came from, when it last changed, its step and
 whose turn it is) with CARRY ON, and every game being ported with a link
-to its page. There is no delete: a copy deleted is work lost, and the
+to its page. CARRY ON for a new game opens the page every game has
+(`/mechanic/NAME/`), and STEPS beside it opens its six steps. There is no delete: a copy deleted is work lost, and the
 folders stay where the tools made them.
 
 A copy opens on the same page at `/start/?copy=KIND/NAME`, at its step:
@@ -119,12 +120,12 @@ shows that one's tabs (`mechanic/journeys/tabs.js`):
 |---|---|---|
 | A port | CLIPS, REFINE, PLAY, THEMES, on the game's page at `/mechanic/GAME/`, as before | CLIPS |
 | A theme | PLAY (the game in that look, in a frame of the page: for a theme of a game in the games checkout, [the screen](#the-screen) with the theme picked and the model alone; for a theme of a new game or a template, SEE IT IN THE GAME's `gp theme look play`, passed through gp serve), THEMES (the theme's journey, BESIDE THE ORIGINAL in its step 5) | THEMES |
-| A new game, from nothing or a template | PLAY (the game built to play, or BUILD IT TO PLAY), STEPS (its journey) | STEPS |
+| A new game, from nothing or a template | Its own page at `/mechanic/NAME/`, the game alone on its screen. STEPS on the first screen opens PLAY (the game built to play, or BUILD IT TO PLAY) and STEPS (its journey) | Its own page |
 
 CLIPS and REFINE hide for a theme and a new game: neither has an original
 to match clip by clip. The tab is in the URL (`&tab=play`, `themes`,
-`steps`); CARRY ON, the first screen's MAKE buttons and gp serve's root
-open a copy at its first tab. Leaving PLAY stops the game in it.
+`steps`); CARRY ON, MAKE MY THEME and gp serve's root open a theme at its
+first tab. For a new game the three open its own page. Leaving PLAY stops the game in it.
 
 The steps, what each needs and when each is the step are in
 [progress.md](progress.md#copies-and-the-other-journeys); the answer is

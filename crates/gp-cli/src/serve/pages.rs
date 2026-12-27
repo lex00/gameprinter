@@ -313,7 +313,9 @@ pub(super) fn last_game(ctx: &Ctx) -> Option<String> {
         .ok()?
         .trim()
         .to_owned();
-    super::game::all_runs(ctx).contains(&g).then_some(g)
+    let here = super::game::all_runs(ctx).contains(&g)
+        || crate::journeys::find(&ctx.paths.home, Some(&ctx.games), &format!("new/{g}")).is_ok();
+    here.then_some(g)
 }
 
 fn open(ctx: &Ctx, req: &Request, params: &Params) -> Result<Response, Fail> {

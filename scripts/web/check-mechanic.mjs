@@ -923,11 +923,17 @@ async function journeys() {
   await page.fill("#new-name", "check_hop");
   await narrowToo("MAKE A NEW GAME's form", "start-new-form");
   await page.click("#new-go");
+  // A new game opens the page every game has; its steps are one link from
+  // the first screen.
+  await until("the new game's own page", async () => page.url().includes("/mechanic/check_hop/"), 120000);
+  await page.goto(`${base}start/`);
+  await until("the new game's STEPS link", async () => page.isVisible('#copies li[data-copy="new/check_hop"] a'), 30000);
+  await page.click('#copies li[data-copy="new/check_hop"] a');
   await until("the new game's journey", async () => page.url().includes("copy=new/check_hop") && page.isVisible('#journey li[data-step="see_play"]'), 120000);
   const n3 = await steps("");
   if (JSON.stringify(n3.map((s) => s[1])) !== JSON.stringify(["done", "done", "now", "later", "later", "later"]) || n3[2][2] !== "tools") fail(`the new game's steps: ${JSON.stringify(n3)}`);
   if (!/NEXT, THE TOOLS/.test(await text(page, "#jr-next")) || !(await page.isVisible('#jr-next button:text("BUILD IT TO PLAY")'))) fail(`the new game's next step: ${await text(page, "#jr-next")}`);
-  ok("MAKE A NEW GAME copies the Moss Hop template as check_hop and opens it at step 3 of 6, See it play, the tools' turn, with BUILD IT TO PLAY");
+  ok("MAKE A NEW GAME copies the Moss Hop template as check_hop and opens its own page; STEPS shows it at step 3 of 6, See it play, the tools' turn, with BUILD IT TO PLAY");
   await page.click('#journey li[data-step="change_stage"] .jr-step-head');
   await page.click('#journey [data-act="render"] button');
   const stage = await until("the stage drawn", () => page.evaluate(() => { const i = document.querySelector("#journey img.jr-stage"); return i?.complete && i.naturalWidth ? i.naturalWidth : 0; }), 60000);

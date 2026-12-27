@@ -65,9 +65,18 @@ function copyItem(c) {
   at.append(`Step ${c.stage.n} of ${c.stage.of}, ${c.stage.name}. Next: `, who, ` ${c.says}`);
   const b = el("button", "btn primary jr-btn go", "CARRY ON");
   b.type = "button";
-  b.title = `Open ${c.name} at its step, in its ${(FIRST_TAB[c.journey] ?? "").toUpperCase()} tab`;
+  b.title = c.journey === "new"
+    ? `Open ${c.name}'s page: it builds and plays each change`
+    : `Open ${c.name} at its step, in its ${(FIRST_TAB[c.journey] ?? "").toUpperCase()} tab`;
   b.addEventListener("click", () => openCopy(`${c.journey}/${c.name}`));
   li.append(at, b);
+  if (c.journey === "new") {
+    // A new game's page is the one every game has. Its six steps stay here.
+    const steps = el("a", "btn quiet jr-btn", "STEPS");
+    steps.href = `/start/?copy=new/${encodeURIComponent(c.name)}&tab=steps`;
+    steps.title = `${c.name}'s six steps, and whose turn each is`;
+    li.append(steps);
+  }
   return li;
 }
 
@@ -246,6 +255,10 @@ function choose(which) {
 // One copy.
 
 async function openCopy(key, tab) {
+  // A new game opens the page every game has (screen.js), unless a tab of
+  // its steps page was asked for.
+  const [kind, name] = key.split("/");
+  if (kind === "new" && !tab) { location.href = `/mechanic/${encodeURIComponent(name)}/`; return; }
   // KIND/NAME is letters, digits, - and _ with one /, kept as it is. With
   // no tab, the copy opens at its first one (tabs.js's FIRST_TAB).
   history.pushState({ copy: key }, "", `/start/?copy=${key}${tab ? `&tab=${tab}` : ""}`);

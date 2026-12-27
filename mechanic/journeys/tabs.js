@@ -18,7 +18,8 @@ import { drawWorking } from "../working.js";
 
 /** Each copy's tabs, in the order the bar shows them. */
 export const TABS = { theme: ["play", "themes"], new: ["play", "steps"] };
-/** The tab a copy opens at: CARRY ON, the first screen and the root lead there. */
+/** The tab a copy opens at. CARRY ON and the root lead a theme there; a new
+ * game opens its own page (/mechanic/NAME/), and STEPS leads here. */
 export const FIRST_TAB = { theme: "themes", new: "steps" };
 const ALL = ["clips", "work", "play", "themes", "steps"];
 

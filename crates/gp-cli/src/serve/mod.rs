@@ -603,13 +603,17 @@ fn landing(ctx: &Ctx, req: &Request) -> Response {
         .map(|t| format!("?tab={t}"))
         .unwrap_or_default();
     let head = "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width, initial-scale=1\"><title>Game Printer</title><style>body{margin:0;background:#000;color:#fcfcfc;font:15px/1.45 ui-monospace,\"SF Mono\",Menlo,monospace}header{padding:10px 16px;border-bottom:2px solid #fcfcfc}#logo{color:#f83800;font-weight:700}main{padding:12px 16px}a{color:#fcfcfc}h2{font-size:14px;color:#f8b800}#first{max-width:70ch}q{color:#f8b800;quotes:'\"' '\"'}.muted{color:#bcbcbc}</style>";
-    // A copy (a theme, a new game) opened after the last game opens again
-    // at its step on the first screen.
+    // A copy (a theme, a new game) opened after the last game opens again:
+    // a theme at its step on the first screen, a new game on its page.
     if req.param("run").is_none()
         && let Some(c) = crate::journeys::last_copy(&ctx.paths.home)
             .filter(|c| crate::journeys::find(&ctx.paths.home, Some(&ctx.games), c).is_ok())
     {
-        let to = format!("/start/?copy={c}");
+        // A new game has the page every game has; a theme its steps.
+        let to = match c.strip_prefix("new/") {
+            Some(name) => format!("/mechanic/{name}/{tab}"),
+            None => format!("/start/?copy={c}"),
+        };
         return Response::bytes(
             "text/html; charset=utf-8",
             format!(
