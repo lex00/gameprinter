@@ -73,7 +73,7 @@ const PHOTO_LIGHTING: &str = "Soft, even studio light from the front, the same i
 
 const PHOTO_STANDS: &str = "The whole figure from the top of its head to its feet inside the picture with a margin, standing upright and facing the camera, limbs relaxed at its sides.";
 
-const PHOTO_FIXED: &str = "One figure alone. It stands on a plain seamless studio backdrop of {ground}, lit evenly: the floor is the same colour as the wall, with no visible horizon line and no cast shadow.";
+const PHOTO_FIXED: &str = "One figure alone. It stands on a plain seamless studio backdrop of {ground}, lit evenly: the floor is the same colour as the wall, with no visible horizon line and no cast shadow. Nothing in the picture carries text, letters, numbers, a logo or a brand mark.";
 
 /// gp's words for a theme's kind of picture: its `global` and lighting
 /// where the theme keeps none, the pose of a first still and the still's
@@ -89,6 +89,13 @@ fn sentences(picture: &str) -> [&'static str; 4] {
 /// How many pixels of a new theme's pictures a game pixel is, as `gp
 /// theme look new` has it.
 const SCALE: u32 = 6;
+
+/// The longer side, in pixels, below which a photograph is a thumbnail.
+pub(crate) const THUMBNAIL: i64 = 256;
+
+/// The model a round's line names when the picture was made elsewhere
+/// (`--from`).
+const OUTSIDE: &str = "outside";
 
 const MODELS: [&str; 6] = [
     "gen4_image",
@@ -159,6 +166,16 @@ pub struct NewArgs {
     /// For a theme made here: its pictures' pixels a game pixel.
     #[arg(long, value_name = "N", default_value_t = SCALE)]
     pub scale: u32,
+    /// A picture made elsewhere, taken as the round in place of a paid
+    /// call: a PNG or WebP, or a file ffmpeg reads, of the figure on the
+    /// pose's flat ground. It costs nothing. Its words are --describe's,
+    /// and --made-by says what made it.
+    #[arg(long, value_name = "FILE", requires = "made_by")]
+    pub from: Option<PathBuf>,
+    /// With --from: what made the picture, the tool or model and its
+    /// prompt. Kept as the round's recipe, to make it again later.
+    #[arg(long, value_name = "WORDS", requires = "from")]
+    pub made_by: Option<String>,
     /// Alone: send the pose's kept recipe again unchanged. With
     /// --describe: make an approved pose again from new words. The
     /// owner's word only.
@@ -472,7 +489,12 @@ fn plan(a: &NewArgs, paths: &Paths) -> Result<Plan> {
                 _ => bail!("--size {s}: the box's width and height in game pixels, W,H"),
             }
         }
-        None => None,
+        // A pose made again keeps its box unless one is said.
+        None => was
+            .iter()
+            .flat_map(|w| &w.poses)
+            .find(|p| a.redo && p.name == pose_name && p.size[0] > 0 && p.size[1] > 0)
+            .map(|p| p.size),
     };
     let (size, at) = match (said, own) {
         (Some(s), Some(o)) => (s, [(o[0] - s[0]).div_euclid(2), o[1] - s[1]]),
@@ -507,6 +529,16 @@ fn plan(a: &NewArgs, paths: &Paths) -> Result<Plan> {
         "" if photo => "webp",
         _ => theirs.picture_format(),
     };
+    let long = size[0].max(size[1]) * i64::from(scale);
+    if photo && long < THUMBNAIL {
+        bail!(
+            "a photograph {} by {} pixels ({} by {} game pixels at {scale} each) is a thumbnail, and each clip made from it copies that: say the pose's box with --size W,H, {THUMBNAIL} pixels or more on its longer side",
+            size[0] * i64::from(scale),
+            size[1] * i64::from(scale),
+            size[0],
+            size[1]
+        );
+    }
     let stem = format!("art/actors/{}/{pose_name}", a.actor);
     let file = was
         .iter()
@@ -633,9 +665,22 @@ fn plan(a: &NewArgs, paths: &Paths) -> Result<Plan> {
                 );
             }
         }
-        (kept_recipe(&run, &cell)?, Vec::new(), false)
+        let kept = kept_recipe(&run, &cell)?;
+        if kept.model == OUTSIDE {
+            bail!(
+                "{cell}'s last round is a picture made elsewhere (--from), so gp has no call to send again: make it again there and give it with --from, or give --describe for one gp makes"
+            );
+        }
+        (kept, Vec::new(), false)
     } else {
-        words(a, &run, &src, size, &mut notes)?
+        // A pose made again from new words keeps the last round's model.
+        let prior = a
+            .redo
+            .then(|| kept_recipe(&run, &cell).ok())
+            .flatten()
+            .map(|k| k.model)
+            .filter(|m| MODELS.contains(&m.as_str()));
+        words(a, &run, &src, size, prior, &mut notes)?
     };
     for (key, _, who) in &saves {
         makes.push(format!(
@@ -682,6 +727,7 @@ fn words(
     run: &Path,
     src: &Path,
     size: [i64; 2],
+    prior: Option<String>,
     notes: &mut Vec<String>,
 ) -> Result<(Send, Vec<Save>, bool)> {
     let had = layers::read(run)
@@ -774,6 +820,7 @@ fn words(
     let theirs = Some(had.theme.still_model.trim()).filter(|m| !m.is_empty());
     let (model, model_from) = match (&a.model, theirs) {
         (Some(m), _) => (m.clone(), "--model"),
+        (None, _) if prior.is_some() => (prior.unwrap_or_default(), "the last round's"),
         (None, Some(m)) if MODELS.contains(&m) => (m.to_owned(), "the theme's"),
         (None, Some(m)) => bail!(
             "the theme's model for stills, {m}, is none gp sends a still to: one is {}",
@@ -891,7 +938,11 @@ fn review(p: &Plan, c: &Call, key: &str, task: &str, shown: &Rgba) -> Result<pos
         ("ground", s.ground.to_owned()),
         (
             "model_version",
-            crate::theme_element_item::model_version(&s.model),
+            if s.model == OUTSIDE {
+                OUTSIDE.to_owned()
+            } else {
+                crate::theme_element_item::model_version(&s.model)
+            },
         ),
         ("box", format!("{},{}", p.size[0], p.size[1])),
         ("at", format!("{},{}", p.at[0], p.at[1])),
@@ -937,8 +988,15 @@ fn review(p: &Plan, c: &Call, key: &str, task: &str, shown: &Rgba) -> Result<pos
         &p.cell,
         &kept.sha256,
         &format!(
-            "The first still of {}, made from his description alone: {} by {} game pixels, standing. Judge the character.",
-            p.actor.name, p.size[0], p.size[1]
+            "The first still of {}, {}: {} by {} game pixels, standing. Judge the character.",
+            p.actor.name,
+            if s.model == OUTSIDE {
+                "a picture made elsewhere"
+            } else {
+                "made from his description alone"
+            },
+            p.size[0],
+            p.size[1]
         ),
     )
     .map_err(anyhow::Error::msg)?;
@@ -1004,10 +1062,20 @@ fn write(a: &NewArgs, p: &Plan, shown: &Rgba) -> Result<Vec<PathBuf>> {
 }
 
 pub fn run(a: &NewArgs, paths: &Paths) -> Result<Outcome> {
-    let p = plan(a, paths)?;
-    let s = &p.send;
+    let mut p = plan(a, paths)?;
     let again = a.redo && a.describe.is_none();
-    let call = call_of(&p)?;
+    let mut call = call_of(&p)?;
+    if let Some(by) = &a.made_by {
+        if again {
+            bail!("--from is a new picture: give its words with --describe");
+        }
+        // The round's line says what made it, not a call gp never sent.
+        let s = &mut p.send;
+        (s.model, s.model_from) = (OUTSIDE.to_owned(), "--from");
+        (s.prompt, s.seed, s.quality) = (by.trim().to_owned(), None, None);
+        (call.model, call.prompt, call.credits) = (s.model.clone(), s.prompt.clone(), 0);
+    }
+    let s = &p.send;
     let rgb = layers::ground_rgb(s.ground).unwrap_or([255, 0, 255]);
     let mut text = format!(
         "{} of {}/{}: the pose {} of {}, {} by {} game pixels, its top left {},{} from the body's (standing on the bottom edge of the game's own picture, centred), {} by {} pixels in {}\n",
@@ -1068,6 +1136,9 @@ pub fn run(a: &NewArgs, paths: &Paths) -> Result<Outcome> {
             p.cell
         ));
     }
+    if let Some(from) = &a.from {
+        return outside(a, &p, &call, from, problems, text, paths);
+    }
     if !a.dry_run && problems.is_empty() {
         // Refused before a folder is made when nobody can say yes.
         let _ = crate::theme_generate::spend_gate(a.yes, crate::theme_generate::Person::here())?;
@@ -1102,7 +1173,7 @@ pub fn run(a: &NewArgs, paths: &Paths) -> Result<Outcome> {
     )?;
     text.push_str(&ran.text);
     text.push('\n');
-    let mut out = json!({
+    let out = json!({
         "actor": p.actor.name, "cell": p.cell, "pose": p.pose, "body": p.actor.body,
         "size": p.size, "at": p.at, "scale": p.scale, "file": p.file,
         "makes": p.makes, "notes": p.notes,
@@ -1143,6 +1214,88 @@ pub fn run(a: &NewArgs, paths: &Paths) -> Result<Outcome> {
                 .collect::<String>()
         );
     }
+    let (key, task, _) = pass.made.get(&call.id).cloned().unwrap_or_default();
+    land(a, &p, &call, (&key, &task), text, out)
+}
+
+/// A picture made elsewhere as the round (`--from`): read, kept as the
+/// round's file, and landed as a call's result is. Nothing is paid.
+fn outside(
+    a: &NewArgs,
+    p: &Plan,
+    call: &Call,
+    from: &Path,
+    problems: Vec<String>,
+    mut text: String,
+    paths: &Paths,
+) -> Result<Outcome> {
+    let bytes = fs::read(from).with_context(|| from.display().to_string())?;
+    let img = match Rgba::read(&bytes) {
+        Ok(i) => i,
+        // Anything else ffmpeg reads, a JPEG for one.
+        Err(_) => {
+            let png = crate::moves::ffmpeg(
+                &[
+                    "-i".as_ref(),
+                    from.as_os_str(),
+                    "-frames:v".as_ref(),
+                    "1".as_ref(),
+                    "-f".as_ref(),
+                    "image2pipe".as_ref(),
+                    "-c:v".as_ref(),
+                    "png".as_ref(),
+                    "-".as_ref(),
+                ],
+                "read the picture",
+            )?;
+            Rgba::read(&png).map_err(anyhow::Error::msg)?
+        }
+    };
+    let _ = writeln!(
+        text,
+        "  from: {} ({} by {} pixels), taken as the round: no call is made and it costs nothing",
+        from.display(),
+        img.width,
+        img.height,
+    );
+    let s = &p.send;
+    let out = json!({
+        "actor": p.actor.name, "cell": p.cell, "pose": p.pose, "body": p.actor.body,
+        "size": p.size, "at": p.at, "scale": p.scale, "file": p.file,
+        "makes": p.makes, "notes": p.notes,
+        "call": {"model": s.model, "model_from": s.model_from, "ground": s.ground, "prompt": s.prompt, "layers": s.layers, "credits": 0},
+        "from": from, "dollars": 0.0, "problems": problems, "dry_run": a.dry_run,
+    });
+    if a.dry_run {
+        for p in &problems {
+            let _ = writeln!(text, "  problem: {p}");
+        }
+        text.push_str("dry run: nothing was written\n");
+        return Ok(Outcome {
+            json: out,
+            text,
+            exit: u8::from(!problems.is_empty()),
+        });
+    }
+    if !problems.is_empty() {
+        bail!("nothing written:\n  {}", problems.join("\n  "));
+    }
+    link(p, a, paths)?;
+    put(&call.out, &img.png())?;
+    land(a, p, call, ("", ""), text, out)
+}
+
+/// Lands a round's picture, at the call's `out`: its ground cut, the
+/// figure in the pose's box, the candidate and the theme's files.
+fn land(
+    a: &NewArgs,
+    p: &Plan,
+    call: &Call,
+    (key, task): (&str, &str),
+    mut text: String,
+    mut out: serde_json::Value,
+) -> Result<Outcome> {
+    let s = &p.send;
     // The result: its ground cut, and the figure in the pose's box.
     let raw = Rgba::load(&call.out).map_err(anyhow::Error::msg)?;
     // A ground with a hue is keyed by it, as a clip's frames are: a model
@@ -1168,9 +1321,8 @@ pub fn run(a: &NewArgs, paths: &Paths) -> Result<Outcome> {
         (p.size[1] * i64::from(p.scale)) as u32,
     ];
     let shown = crate::theme_ops::fit_box(&figure, to, FitBy::Box, Stand::Bottom);
-    let (key, task, _) = pass.made.get(&call.id).cloned().unwrap_or_default();
-    let c = review(&p, &call, &key, &task, &shown)?;
-    let wrote = write(a, &p, &shown)?;
+    let c = review(p, call, key, task, &shown)?;
+    let wrote = write(a, p, &shown)?;
     // The ground against the figure that came back.
     let fits = layers::ground_fits_of(&figure.pixels);
     let check = layers::ground_check(&fits, s.ground);

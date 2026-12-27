@@ -183,8 +183,9 @@ pub struct ClipArgs {
     /// one, kept with the clip).
     #[arg(long, value_name = "N")]
     pub seed: Option<u64>,
-    /// How many pictures (default 12; for a clip a move drives, every
-    /// frame of its video).
+    /// How many pictures (default: for a video a call made, 24 a second
+    /// of it, and every frame of one a move drives; 12 for frames given
+    /// with --frames-dir or --video).
     #[arg(long, value_name = "N", conflicts_with = "rate")]
     pub count: Option<usize>,
     /// How many pictures a second of the video, in place of --count.
@@ -1366,7 +1367,15 @@ fn data_uri(png: &[u8]) -> String {
 /// which picture it is, and its file.
 fn still_words(p: &Plan, s: &Send) -> String {
     let name = &p.still.name;
-    match (&p.still.approved, s.recipe.still.from.as_str()) {
+    // Its size, and a warning for one a video would only copy small.
+    let size = match Rgba::size_of(Path::new(&still_file(p, &s.recipe))) {
+        Ok((w, h)) if i64::from(w.max(h)) < crate::theme_actor_new::THUMBNAIL => format!(
+            ", {w} by {h} pixels. WARNING: that is a thumbnail and the video copies it, so make the still larger before paying for a clip"
+        ),
+        Ok((w, h)) => format!(", {w} by {h} pixels"),
+        Err(_) => String::new(),
+    };
+    let said = match (&p.still.approved, s.recipe.still.from.as_str()) {
         (Some(_), "look") => format!(
             "{name} ({}its approved picture {}",
             match &s.remade {
@@ -1383,7 +1392,8 @@ fn still_words(p: &Plan, s: &Send) -> String {
             "{name} (the theme's picture of it {}",
             p.still.file.display()
         ),
-    }
+    };
+    said + &size
 }
 
 /// The file of the still a call sends: the run's approved candidate, else
@@ -1663,6 +1673,8 @@ fn cut(
         (Some(0), _) => bail!("--count 0: one picture at least"),
         (Some(c), None) => Many::Count(c),
         (None, None) if driven => Many::Rate(v.fps),
+        // A video a call made is as smooth: 24 a second where it has them.
+        (None, None) if made => Many::Rate(v.fps.min(24.0)),
         (None, None) => Many::Count(12),
     };
     let end = (a.end).or(driven.then(|| v.files.len() as f64 / v.fps));

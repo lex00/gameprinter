@@ -301,14 +301,27 @@ fn a_photo_theme_composes_photo_sentences_keeps_its_model_and_says_a_send_back()
     let new = |more: &[&str]| {
         let mut args = vec!["--json", "theme", "actor", "new", "cheer", "studio"];
         args.extend(["--actor", "cub", "--games", g, "--api", &api]);
-        args.extend(["--poll-ms", "1", "--size", "16,24"]);
+        args.extend(["--poll-ms", "1"]);
         args.extend(more);
         gp(&home, &args)
     };
     let words = ["--describe", "A brown bear cub with thick fur."];
 
+    // A photograph the size of a sprite is refused before it is paid for.
+    let o = new(&[
+        &words[..],
+        &["--picture", "photo", "--size", "16,24", "--dry-run"],
+    ]
+    .concat());
+    assert!(
+        !o.status.success() && said(&o).contains("is a thumbnail"),
+        "{}",
+        said(&o)
+    );
+
     // The first character says the theme's kind of picture and its model.
     let first = ["--picture", "photo", "--model", "seedream5.5", "--yes"];
+    let first = [&first[..], &["--size", "60,120"]].concat();
     let v = json(&new(&[&words[..], &first].concat()));
     assert_eq!(v["call"]["model_from"], "--model");
     let sent = asked.lock().unwrap()[0].clone();
@@ -319,6 +332,7 @@ fn a_photo_theme_composes_photo_sentences_keeps_its_model_and_says_a_send_back()
         "facing the camera, limbs relaxed at its sides",
         "seamless studio backdrop of magenta (#FF00FF)",
         "no visible horizon line and no cast shadow",
+        "a logo or a brand mark",
     ] {
         assert!(prompt.contains(w), "{w}: {prompt}");
     }
@@ -356,6 +370,7 @@ fn a_photo_theme_composes_photo_sentences_keeps_its_model_and_says_a_send_back()
     );
     assert!(o.status.success(), "{}", said(&o));
     let again = ["--describe", "A brown bear cub, upright.", "--dry-run"];
+    let again = [&again[..], &["--size", "60,120"]].concat();
     let v = json(&new(&again));
     assert_eq!(v["sent_back_for"], serde_json::json!(["wrong pose"]));
     assert_eq!(
@@ -369,10 +384,7 @@ fn a_photo_theme_composes_photo_sentences_keeps_its_model_and_says_a_send_back()
             .contains("facing the camera")
     );
     let plain: Vec<&str> = ["theme", "actor", "new", "cheer", "studio", "--actor", "cub"].to_vec();
-    let o = gp(
-        &home,
-        &[&plain[..], &["--games", g, "--size", "16,24"], &again].concat(),
-    );
+    let o = gp(&home, &[&plain[..], &["--games", g], &again].concat());
     assert!(
         said(&o).contains("last round was sent back for: wrong pose"),
         "{}",
@@ -386,11 +398,28 @@ fn a_photo_theme_composes_photo_sentences_keeps_its_model_and_says_a_send_back()
         said(&o)
     );
 
+    // A picture made elsewhere is the next round, with what made it: no
+    // call, and the pose keeps its box with none said.
+    let theirs = d.path().join("dressed.png");
+    std::fs::write(&theirs, figure([255, 0, 255], [40, 80, 120], 60, 120)).unwrap();
+    let from = ["--from", theirs.to_str().unwrap(), "--made-by"];
+    let from = [&from[..], &["an editor: the same cub in a hat", "--redo"]].concat();
+    let v = json(&new(
+        &[&from[..], &["--describe", "A cub in a hat."]].concat()
+    ));
+    assert_eq!(
+        (&v["call"]["model"], &v["size"], &v["round"]),
+        (&"outside".into(), &serde_json::json!([60, 120]), &2.into())
+    );
+    assert_eq!(asked.lock().unwrap().len(), 1, "no call for it");
+
     // The rounds with what each sent.
     let o = gp(&home, &["theme", "pending", "cheer", "studio", "--prompts"]);
     let t = said(&o);
     assert!(
-        t.contains("cub-base R1  seedream5.5  2 credits")
+        t.contains("cub-base R2  outside")
+            && t.contains("an editor: the same cub in a hat")
+            && t.contains("cub-base R1  seedream5.5  2 credits")
             && t.contains("\"wrong pose\"")
             && t.contains("      A photograph of"),
         "{t}"

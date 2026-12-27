@@ -1013,7 +1013,7 @@ fn list(root: &Path, rights: &[Rights], style: Option<&str>, tag: Option<&str>) 
     ))
 }
 
-fn ffmpeg(args: &[&std::ffi::OsStr], what: &str) -> Result<Vec<u8>> {
+pub(crate) fn ffmpeg(args: &[&std::ffi::OsStr], what: &str) -> Result<Vec<u8>> {
     let o = Command::new("ffmpeg")
         .args(["-v", "error", "-y"])
         .args(args)
