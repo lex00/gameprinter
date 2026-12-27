@@ -180,6 +180,36 @@ pub fn run(a: &Empty<'_>, paths: &Paths) -> Result<Outcome> {
     ))
 }
 
+/// The files that are the game itself: its rules, its stage and its
+/// pictures.
+const ITSELF: [&str; 3] = ["model.toml", "authored.toml", "tiles.pix"];
+
+/// Whether the game in `dir` is still what `gp game new --empty` wrote
+/// under its name and title: its rules, stage and pictures unchanged, so
+/// nothing of the person's game is made yet. The page says so where the
+/// game would play, and shows the game from its first change on.
+pub(crate) fn untouched(dir: &std::path::Path) -> bool {
+    let Some(t) = fs::read_to_string(dir.join("template.toml"))
+        .ok()
+        .and_then(|s| s.parse::<toml::Table>().ok())
+    else {
+        return false;
+    };
+    let said = |k: &str| {
+        t.get("template")
+            .and_then(|v| v.get(k))
+            .and_then(|v| v.as_str())
+    };
+    let (Some(name), Some(title)) = (said("id"), said("title")) else {
+        return false;
+    };
+    let starts = files(name, title);
+    ITSELF.iter().all(|f| {
+        let was = starts.iter().find(|(p, _)| p == f).map(|(_, s)| s.as_str());
+        was.is_some() && fs::read_to_string(dir.join(f)).ok().as_deref() == was
+    })
+}
+
 /// Every file the new game starts with, by its path in the folder.
 fn files(name: &str, title: &str) -> Vec<(String, String)> {
     vec![
@@ -707,6 +737,13 @@ mod tests {
         // A folder with no such file has none.
         let bare = crate::mcp_setup::Account::of(&user, None, Some(user.clone()));
         assert!(!bare.checkout_has_gp());
+        // The game is the starter until its rules, stage or pictures
+        // change; a file beside them changes nothing.
+        assert!(untouched(&game));
+        fs::write(game.join("AGENTS.md"), "mine").unwrap();
+        assert!(untouched(&game));
+        fs::write(game.join("tiles.pix"), tiles_pix() + "\n").unwrap();
+        assert!(!untouched(&game));
     }
 
     #[test]

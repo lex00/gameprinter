@@ -159,6 +159,8 @@ let player = null, rom = null;
 // one, with the model alone on its screen. `alone` is set once, at the
 // start, and the views that show an original say why they are off.
 let alone = false;
+// The game's title as its model gives it (preview.json), for a new game.
+let gameTitle = null;
 const NO_ORIGINAL = "This game has no original to show beside it";
 
 /** What stands where the original's player would for a game with none:
@@ -845,6 +847,10 @@ async function loadModel(why, place = null) {
       const pj = await api(`${base}preview.json`);
       model.visible = Array.isArray(pj.visible) ? pj.visible : null;
       model.name = typeof pj.model === "string" ? pj.model : model.name ?? "";
+      if (typeof pj.title === "string" && pj.title) {
+        gameTitle = pj.title.toUpperCase();
+        $("new-game-title").textContent = gameTitle;
+      }
     } catch (e) { model.visible = null; }
     const f = $("model-frame");
     modelLooks = new Set([...modelLooks, ...Object.keys(themeTimes)]);
@@ -4358,9 +4364,25 @@ async function poll() {
 // the new one is ready, then swapped in where the screen is.
 let building = null; // seconds, while a build runs
 let buildAskedAt = 0;
+/** A game that is still gp's starter: its title and that nothing is made
+ * yet, where it would play, and NEW beside its name. From the game's
+ * first change the screen shows the game. */
+let newGame = null;
+function drawNewGame(is) {
+  if (is === newGame) return;
+  newGame = is;
+  const name = session?.game ?? URL_GAME ?? "";
+  document.body.classList.toggle("new-game", is);
+  document.body.dataset.newGame = is ? "1" : "";
+  $("new-game").hidden = !is;
+  $("new-game-title").textContent = gameTitle ?? name.replaceAll("_", " ").toUpperCase();
+  $("title").textContent = is ? `${name} · NEW` : name;
+}
+
 async function watchBuild() {
   let st;
   try { st = await api("api/rebuild/status"); } catch (e) { return; }
+  drawNewGame(Boolean(st.starter));
   if (!st.built) return;
   building = st.building;
   if (st.stale && st.building === null && performance.now() - buildAskedAt > (st.error ? 60000 : 5000)) {
@@ -4721,6 +4743,8 @@ async function main() {
     $("title").title = "The set the screens play live; a clip plays on the set it was recorded on, named on the clip bar";
   }
   document.title = `${session?.game ?? URL_GAME ?? "Game"} ${LOOP_PAGE ? "loop" : "screen"}`;
+  // A new game says so at once, before its starter would show.
+  void watchBuild();
   await setUpPictures();
   await refreshLists(true);
   // The loop's page opened at a row (the status line's or a card's link).

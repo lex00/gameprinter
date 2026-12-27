@@ -316,6 +316,9 @@ pub(crate) fn status(paths: &Paths, repo: &Path, game: &str, rb: &Rebuild) -> Va
     let b = b.as_ref();
     json!({
         "model": has_model(rb),
+        // Still what gp game new --empty wrote: nothing of the game is
+        // made yet, and the page says so where it would play.
+        "starter": crate::game_empty::untouched(&rb.game),
         "built": is_built,
         // Older than the model: still played, while a newer one builds.
         "stale": is_built && made.trim() != content_key(paths, &source(repo), rb),
