@@ -831,6 +831,9 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
     ] {
         assert!(prompt.contains(w), "{prompt}");
     }
+    // A clip that is to loop says the driver's own seam first.
+    let c = json(&m.clip(&[&flash[..], &["--loop", "--dry-run"]].concat()))["call"].clone();
+    assert!(c["driver"]["seam"].as_f64().unwrap() > 0.0, "{c}");
     assert!(asked.lock().unwrap().is_empty());
 
     // The call: what the service is sent, and the video it gives cut to

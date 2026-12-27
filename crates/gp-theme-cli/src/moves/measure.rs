@@ -29,6 +29,17 @@ pub(crate) const MOVES_TIMES: f64 = 3.0;
 /// The performer's box has this share of its longer side added on every
 /// side.
 pub(crate) const MARGIN: f64 = 0.1;
+/// A loop is at least this long unless `gp move measure --min` says, in
+/// seconds, and at most [`LOOP_LONGEST`].
+pub(crate) const LOOP_MIN: f64 = 1.0;
+const LOOP_LONGEST: f64 = 30.0;
+/// A loop's seam is under this many times the usual step between frames.
+/// Over it the loop is seen to jump.
+pub(crate) const SEAM: f64 = 1.5;
+/// The most loops a record keeps.
+const LOOPS: usize = 3;
+/// The long side of the small copy two frames are compared by.
+const THUMB: usize = 48;
 /// The sound's samples a second, as it is read.
 const PCM_RATE: u32 = 8000;
 
@@ -99,6 +110,18 @@ pub(crate) struct Beats {
     pub onsets: Vec<f64>,
 }
 
+/// A span that ends where it starts, so it loops: `gp move trim --loop`
+/// cuts it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Loop {
+    /// Its start and end, in seconds.
+    pub from: f64,
+    pub to: f64,
+    /// From its last frame back to its first, in times the usual step
+    /// between neighbouring frames: about 1 when it comes round.
+    pub seam: f64,
+}
+
 /// What each measured frame gave, for picking a span (`gp move trim
 /// --best`).
 #[derive(Debug, Clone, Default)]
@@ -116,6 +139,8 @@ pub(crate) struct Series {
     size: [usize; 2],
     least: Vec<u8>,
     most: Vec<u8>,
+    /// Every measured frame, one after another.
+    frames: Vec<u8>,
 }
 
 fn round2(x: f64) -> f64 {
@@ -149,6 +174,7 @@ impl Series {
             self.least[k] = self.least[k].min(*v);
             self.most[k] = self.most[k].max(*v);
         }
+        self.frames.extend_from_slice(f);
         let (bx, by) = ((w / 10).max(1), (h / 10).max(1));
         let (mut whole, mut border, mut middle) = ([0u64; 2], [0u64; 2], [0u64; 2]);
         if let Some(b) = before {
@@ -270,6 +296,122 @@ impl Series {
         Some([x0, y0, x1 - x0, y1 - y0])
     }
 
+    /// Each frame's small copy, of `area` (`x, y, w, h` in the video's
+    /// `source` pixels) or of the whole frame, and the usual step between
+    /// two neighbours.
+    fn thumbs(&self, area: Option<[u32; 4]>, source: [u32; 2]) -> (Vec<Vec<f32>>, f64) {
+        let [w, h] = self.size;
+        let to = |v: u32, of: usize, side: u32| {
+            (u64::from(v) * of as u64 / u64::from(side.max(1))) as usize
+        };
+        let [x0, y0, x1, y1] = match area {
+            Some([x, y, bw, bh]) => [
+                to(x, w, source[0]).min(w.saturating_sub(1)),
+                to(y, h, source[1]).min(h.saturating_sub(1)),
+                to(x + bw, w, source[0]).min(w),
+                to(y + bh, h, source[1]).min(h),
+            ],
+            None => [0, 0, w, h],
+        };
+        let (bw, bh) = (x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1));
+        let long = bw.max(bh).max(THUMB);
+        let (tw, th) = ((bw * THUMB / long).max(1), (bh * THUMB / long).max(1));
+        let thumbs: Vec<Vec<f32>> = self
+            .frames
+            .chunks_exact((w * h).max(1))
+            .map(|f| {
+                let mut sum = vec![[0f32; 2]; tw * th];
+                for y in 0..bh.min(h - y0) {
+                    for x in 0..bw.min(w - x0) {
+                        let k = y * th / bh * tw + x * tw / bw;
+                        sum[k][0] += f32::from(f[(y0 + y) * w + x0 + x]);
+                        sum[k][1] += 1.0;
+                    }
+                }
+                sum.iter().map(|s| s[0] / s[1].max(1.0)).collect()
+            })
+            .collect();
+        let steps: Vec<f64> = thumbs.windows(2).map(|p| apart(&p[0], &p[1])).collect();
+        (thumbs, median(&steps).max(0.01))
+    }
+
+    /// From the last frame back to the first, in times the usual step
+    /// between frames, as a clip that loops the whole video shows it.
+    pub fn seam(&self) -> Option<f64> {
+        let (thumbs, usual) = self.thumbs(None, [1, 1]);
+        (thumbs.len() > 2).then(|| round2(apart(&thumbs[thumbs.len() - 1], &thumbs[0]) / usual))
+    }
+
+    /// The loops of `min` seconds or more, the best first: two frames
+    /// most alike in the performer's box (the whole frame with none),
+    /// and the frames after them alike too, so the motion goes on the
+    /// same way and does not turn back. Each is as busy as the move
+    /// usually is, has no cut in it, and shares no time with a better
+    /// one.
+    pub fn loops(&self, m: &Measures, min: f64) -> Vec<Loop> {
+        let (thumbs, usual) = self.thumbs(m.performer, [m.width, m.height]);
+        let n = thumbs.len();
+        let gap = ((min * self.rate).round() as usize).max(2);
+        let longest = (LOOP_LONGEST * self.rate) as usize;
+        if n < gap + 2 {
+            return Vec::new();
+        }
+        let cuts = self.cuts();
+        // How far frame a is from each frame b, from `gap` on.
+        let far: Vec<Vec<f64>> = (0..n)
+            .map(|a| {
+                (a + gap..n.min(a + longest + 1))
+                    .map(|b| apart(&thumbs[a], &thumbs[b]))
+                    .collect()
+            })
+            .collect();
+        // The steps up to each frame, summed: a loop of a pause is none.
+        let mut walked = vec![0.0; n];
+        for i in 1..n {
+            walked[i] = walked[i - 1] + apart(&thumbs[i - 1], &thumbs[i]);
+        }
+        // Each pair: how far apart it and the pair after it are, and its
+        // seam, both in usual steps.
+        let mut all: Vec<(f64, f64, usize, usize)> = Vec::new();
+        for a in 0..n - 1 {
+            for (k, d) in far[a].iter().enumerate() {
+                let b = a + gap + k;
+                let Some(after) = far[a + 1].get(k) else {
+                    continue;
+                };
+                let busy = (walked[b] - walked[a]) / (b - a) as f64;
+                if busy < usual / 2.0 || cuts.iter().any(|c| *c > a && *c <= b + 1) {
+                    continue;
+                }
+                let seam = apart(&thumbs[b - 1], &thumbs[a]) / usual;
+                all.push(((d + after) / 2.0 / usual, seam, a, b));
+            }
+        }
+        // Those that would not be seen to jump, the most alike first.
+        // With none, the least seams, so the record says how near it got.
+        if all.iter().any(|x| x.1 < SEAM) {
+            all.retain(|x| x.1 < SEAM);
+            all.sort_by(|x, y| x.0.total_cmp(&y.0).then((x.3 - x.2).cmp(&(y.3 - y.2))));
+        } else {
+            all.sort_by(|x, y| x.1.total_cmp(&y.1));
+        }
+        let mut out: Vec<Loop> = Vec::new();
+        for (_, seam, a, b) in all {
+            if out.len() == LOOPS {
+                break;
+            }
+            let (from, to) = (round2(a as f64 / self.rate), round2(b as f64 / self.rate));
+            if out.iter().all(|l| to <= l.from || from >= l.to) {
+                out.push(Loop {
+                    from,
+                    to,
+                    seam: round2(seam),
+                });
+            }
+        }
+        out
+    }
+
     /// The frames a cut lands on: each is the first frame after it.
     pub fn cuts(&self) -> Vec<usize> {
         let moving: Vec<f64> = self.whole.iter().skip(1).copied().collect();
@@ -324,6 +466,17 @@ impl Series {
         let start = round2(s as f64 / self.rate);
         Ok((start, round2(start + seconds)))
     }
+}
+
+/// How far two small copies are apart: the mean change, in grey levels.
+fn apart(a: &[f32], b: &[f32]) -> f64 {
+    let sum: f32 = a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum();
+    f64::from(sum) / a.len().max(1) as f64
+}
+
+/// A video's seam as a loop of the whole of it ([`Series::seam`]).
+pub(crate) fn seam(file: &Path) -> Result<Option<f64>> {
+    Ok(series(file, &probe(file)?)?.seam())
 }
 
 fn times(frames: &[usize], rate: f64) -> String {

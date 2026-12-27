@@ -25,6 +25,7 @@ gp move sheet spin
 gp move list --rights mine,licensed --style footwork
 gp move show spin
 gp move trim spin --best 6 --as spin-best
+gp move trim spin --loop --as spin-loop
 gp move measure spin
 gp move drop spin-2 --yes
 ```
@@ -32,12 +33,12 @@ gp move drop spin-2 --yes
 | Command | What it does |
 |---|---|
 | `gp move add LINK_OR_FILE --name NAME` | Adds a move and measures it. A file is copied in. A link (http or https) is fetched with `yt-dlp`, one video at a time: a playlist, a channel or a search is refused. The record takes the poster, the day it was posted, the platform and the title from yt-dlp's info. `--style`, `--dance`, `--kind original` or `remake`, `--rights`, `--note` and `--tag` say what it is. `--dry-run` prints what would be fetched and written and does neither |
-| `gp move measure NAME` | Measures it again and writes the record, the performer's box with it |
+| `gp move measure NAME` | Measures it again and writes the record, the performer's box and the loops with it. `--min SECONDS` is the shortest loop it looks for, 1 by default |
 | `gp move set NAME` | Sets what a reviewer sees: `--people N`, `--whole-body yes` or `no`, `--face yes` or `no`. It takes `--style`, `--dance`, `--kind`, `--rights`, `--note` and `--tag` too |
-| `gp move sheet NAME` | Draws 16 frames, evenly spaced, each with its time and the performer's box, as `sheet.png` in the move's folder (`--out FILE` for another place) |
+| `gp move sheet NAME` | Draws 16 frames, evenly spaced, each with its time, the performer's box and a bar and `LOOP N` for each loop it is in, as `sheet.png` in the move's folder (`--out FILE` for another place) |
 | `gp move list` | One line a move, the best driver first, with why it loses points. `--rights`, `--style` and `--tag` keep only some |
 | `gp move show NAME` | The whole record |
-| `gp move trim NAME --from S --to S --as NEW` | Cuts the span out as a new move, encoded again with its sound. The new move keeps which move and span it came from, takes the parent's link, poster, style, dance, kind, rights and tags, and is measured afresh. `--best SECONDS` picks the span of that length with no cut, the steadiest camera and the sharpest frames, and says which it chose |
+| `gp move trim NAME --from S --to S --as NEW` | Cuts the span out as a new move, encoded again with its sound. The new move keeps which move and span it came from, takes the parent's link, poster, style, dance, kind, rights and tags, and is measured afresh. `--best SECONDS` picks the span of that length with no cut, the steadiest camera and the sharpest frames, and says which it chose. `--loop [N]` cuts the Nth best loop the measure found, the best by default, and the new move keeps that it is a loop of its parent and its seam. With no loop under a seam of 1.5 it cuts nothing: "no loop found; the best seam is X" |
 | `gp move drop NAME` | Lists the move's files. With `--yes` it removes the folder |
 
 `--json` gives each command's answer as JSON. A link needs `yt-dlp` and every command but `set`, `list`, `show` and `drop` needs `ffmpeg` and `ffprobe`.
@@ -57,6 +58,7 @@ gp measures a move with ffprobe, ffmpeg and arithmetic on the frames. No detecto
 | `blur.soft_share` | The share of frames under half the median | Over a quarter, many frames are blurred, mostly by fast motion |
 | `motion` | The change of the frame's middle half: its mean, its most and when, and the mean of each half second | The fast passages are where it is high |
 | `performer` | The box of what moves, `x, y, w, h` in the video's pixels. A pixel moves when its grey level ranges by 24 or more over the move and by 3 times the usual pixel's range. The box is round the largest region of them that hangs together, with a tenth of its longer side added on every side | A clip the move drives is cropped to it. A move whose camera moves has none, and so has one where no one region moves or the whole frame does |
+| `loop` | The spans that end in the pose they start in, three at most, the best first: `from` and `to` in seconds and the `seam`. Two frames a second or more apart are compared small, over the performer's box or the whole frame with none. The seam is how far the span's last frame is from its first, in times the usual step between one frame and the next: about 1 when the move comes round. Of the spans with a seam under 1.5, the best is the one whose two ends are most alike and whose next frames are too, so the motion goes on the same way and does not turn back. No two share a time, none has a cut and none is a pause. With none under 1.5 the record keeps the least seams | A clip that loops jumps at its seam when its driver does not come round. `gp move trim NAME --loop` cuts a driver that does. A driver is 3 seconds at least, so `--min 3` finds the loops a call takes |
 | `beats` | From the sound: when a sound starts (`onsets`), beats a minute (`tempo`) and the beats' times | An estimate. The tempo is the one from 50 to 200 that the loudness most repeats at, those near 120 preferred, so it may be half or double the real one |
 
 A reviewer sets what gp can't measure: `people`, `whole_body` and `face_visible`. The sheet shows them at a glance.
@@ -102,6 +104,8 @@ A move marked `unknown` or `asked` is for trials only. A released game's clips a
 | `--words "TEXT"` | More words for the prompt, if any |
 
 **The driver.** ffmpeg makes the move's video ready: cropped, fitted whole inside the call's size at 720p, its sound dropped, 30 frames a second at most, cut to the seconds. Three seconds are under a megabyte. It goes in the call as a data URI, as the still does, and stays in the run's `clips/` beside the video that comes back. A move under 3 seconds is refused: trim a longer span.
+
+**The seam.** A clip that is to loop (`--loop`) ends where its driver ends, so the driver decides whether the loop jumps. The dry run and the run print the driver's own seam, from its last frame back to its first: "driver seam: 4.4 times its usual step; `gp move trim NAME --loop` cuts one that returns to its start". Under 1.5 it prints the number alone. The set's `make` prints the same line for each clip that loops. Nothing is refused.
 
 **The crop** is the move's performer box, so a performer who is small in the video fills the driver. The box is grown to the call's shape about its own middle and kept inside the video. It is never squeezed. The dry run prints the crop and where it comes from. A move with no box sends the whole frame, and the dry run says why. `gp move measure NAME` finds the box of a move added before gp looked for one.
 

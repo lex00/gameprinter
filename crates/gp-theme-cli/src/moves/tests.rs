@@ -17,7 +17,13 @@ struct Shot {
     cut: Option<usize>,
     /// A click track at this many beats a minute.
     clicks: Option<f64>,
+    /// The box slides in for [`LEAD`] frames, then goes round a circle
+    /// once every [`ROUND`] frames.
+    round: bool,
 }
+
+const LEAD: usize = 22;
+const ROUND: usize = 24;
 
 fn have_ffmpeg() -> bool {
     let there = Command::new("ffmpeg")
@@ -38,9 +44,20 @@ fn video(dir: &Path, name: &str, shot: &Shot) -> PathBuf {
         let lit = shot.cut.is_some_and(|c| k >= c);
         let slide = if shot.pan { 2 * k } else { 0 };
         let t = if k < frames / 2 { k } else { frames - k };
+        let (bx, by) = if !shot.round {
+            (60 + t, 40)
+        } else if k < LEAD {
+            (90 - 2 * (LEAD - k), 40)
+        } else {
+            let turn = (k - LEAD) as f64 / ROUND as f64 * std::f64::consts::TAU;
+            (
+                (65.0 + 25.0 * turn.cos()).round() as usize,
+                (40.0 + 25.0 * turn.sin()).round() as usize,
+            )
+        };
         for y in 0..H {
             for x in 0..W {
-                let boxed = (60 + t..90 + t).contains(&x) && (40..80).contains(&y);
+                let boxed = (bx..bx + 30).contains(&x) && (by..by + 40).contains(&y);
                 let ground = ((x + slide) / 8 * 37 + y / 8 * 91) % 100 + 20;
                 let c = if boxed {
                     255
@@ -230,6 +247,7 @@ fn a_trimmed_move_keeps_its_parent_and_span() {
             from: None,
             to: None,
             best: Some(1.5),
+            looped: None,
             new: "part".to_owned(),
         },
     )
@@ -252,6 +270,51 @@ fn a_trimmed_move_keeps_its_parent_and_span() {
     assert!(m.measures.cuts.is_empty(), "{:?}", m.measures);
     assert!((m.measures.seconds - 1.5).abs() < 0.2, "{:?}", m.measures);
     assert_ne!(m.sha256, parent.sha256);
+}
+
+/// A box that slides in and then goes round: the best loop is one turn
+/// of it, after the slide, and the move cut from it says so.
+#[test]
+fn a_loop_is_one_turn_of_what_comes_round() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let shot = Shot {
+        round: true,
+        ..Shot::default()
+    };
+    let m = added(d.path(), &video(d.path(), "round", &shot), "round", "");
+    let (rate, turn) = (RATE as f64, ROUND as f64 / RATE as f64);
+    let best = m.loops.first().expect("a loop");
+    assert!(best.from >= (LEAD as f64 - 1.0) / rate, "{:?}", m.loops);
+    assert!(
+        (best.to - best.from - turn).abs() <= 2.0 / rate,
+        "{:?}",
+        m.loops
+    );
+    assert!((0.5..measure::SEAM).contains(&best.seam), "{:?}", m.loops);
+    let o = gp(
+        d.path(),
+        MoveCmd::Trim {
+            name: "round".to_owned(),
+            from: None,
+            to: None,
+            best: None,
+            looped: Some(1),
+            new: "turn".to_owned(),
+        },
+    )
+    .unwrap();
+    let from = Move::read(&d.path().join("moves/turn"))
+        .unwrap()
+        .from
+        .expect("its parent");
+    assert_eq!(
+        (from.start, from.end, from.loop_seam),
+        (best.from, best.to, Some(best.seam))
+    );
+    assert!(o.text.starts_with("Chose loop 1, "), "{}", o.text);
 }
 
 #[test]

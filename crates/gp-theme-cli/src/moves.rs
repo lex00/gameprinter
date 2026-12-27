@@ -11,6 +11,7 @@
 //! each would drive a character ([`score`]). A move drives a character's
 //! clip through [`driver`] (`gp theme pose clip --move`).
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -137,8 +138,14 @@ pub enum MoveCmd {
         dry_run: bool,
     },
     /// Measure a move again and write its record: length, size, rate,
-    /// sound, cuts, camera, blur, motion, the performer's box and beats.
-    Measure { name: String },
+    /// sound, cuts, camera, blur, motion, the performer's box, beats and
+    /// the loops: the spans that end in the pose they start in.
+    Measure {
+        name: String,
+        /// The shortest loop to look for, in seconds.
+        #[arg(long, default_value_t = measure::LOOP_MIN)]
+        min: f64,
+    },
     /// Set what a reviewer sees and gp can't measure (people, whole body,
     /// face) and what the move is about.
     Set {
@@ -155,9 +162,9 @@ pub enum MoveCmd {
         #[command(flatten)]
         about: About,
     },
-    /// Draw a move's contact sheet, 16 frames with their times and the
-    /// performer's box, for judging people, whole body and face at a
-    /// glance.
+    /// Draw a move's contact sheet, 16 frames with their times, the
+    /// performer's box and the loops each is in, for judging people,
+    /// whole body and face at a glance.
     Sheet {
         name: String,
         /// The PNG to write (default: sheet.png in the move's folder),
@@ -194,6 +201,15 @@ pub enum MoveCmd {
         /// camera and the sharpest frames.
         #[arg(long)]
         best: Option<f64>,
+        /// Cut the Nth best loop the measure found (default the best): a
+        /// span that ends in the pose it starts in.
+        #[arg(
+            long = "loop",
+            num_args = 0..=1,
+            default_missing_value = "1",
+            conflicts_with_all = ["from", "best"]
+        )]
+        looped: Option<usize>,
         /// The new move's name.
         #[arg(long = "as")]
         new: String,
@@ -215,6 +231,9 @@ pub(crate) struct Parent {
     pub sha256: String,
     pub start: f64,
     pub end: f64,
+    /// The span is a loop of the parent's, with this seam.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_seam: Option<f64>,
 }
 
 /// What a reviewer says of a move. Unset is not known.
@@ -266,6 +285,9 @@ pub(crate) struct Move {
     #[serde(default)]
     pub review: Review,
     pub measures: Measures,
+    /// The spans that loop, the best first.
+    #[serde(default, rename = "loop", skip_serializing_if = "Vec::is_empty")]
+    pub loops: Vec<measure::Loop>,
 }
 
 impl Move {
@@ -278,6 +300,14 @@ impl Move {
     fn write(&self, dir: &Path) -> Result<()> {
         let f = dir.join(RECORD);
         fs::write(&f, toml::to_string(self)?).with_context(|| format!("writing {}", f.display()))
+    }
+
+    /// Measures its `video`, the loops of `min` seconds or more with it.
+    fn measured(&mut self, video: &Path, min: f64) -> Result<()> {
+        let (m, s) = measure::measure(video)?;
+        self.loops = s.loops(&m, min);
+        self.measures = m;
+        Ok(())
     }
 
     fn tell(&mut self, a: &About) {
@@ -472,7 +502,7 @@ fn land(mut m: Move, tmp: tempfile::TempDir, video: &Path, dir: &Path) -> Result
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     m.sha256 = sha_of(video)?;
-    m.measures = measure::measure(video)?.0;
+    m.measured(video, measure::LOOP_MIN)?;
     m.write(tmp.path())?;
     fs::rename(tmp.keep(), dir).with_context(|| format!("naming {}", dir.display()))?;
     Ok(m)
@@ -623,8 +653,13 @@ fn shown(m: &Move, dir: &Path, first: &str) -> Outcome {
         line(
             "from",
             format!(
-                "{} from {} s to {} s (sha256 {})",
-                p.name, p.start, p.end, p.sha256
+                "{} from {} s to {} s{} (sha256 {})",
+                p.name,
+                p.start,
+                p.end,
+                p.loop_seam
+                    .map_or(String::new(), |s| format!(", a loop of it, seam {s}")),
+                p.sha256
             ),
         );
     }
@@ -717,6 +752,32 @@ fn shown(m: &Move, dir: &Path, first: &str) -> Outcome {
                 None => format!("no pulse found, {} onsets", b.onsets.len()),
             },
         );
+    }
+    for (k, l) in m.loops.iter().enumerate() {
+        line(
+            "loop",
+            format!(
+                "{}: {} s to {} s ({:.2} s), seam {} times the usual step{}",
+                k + 1,
+                l.from,
+                l.to,
+                l.to - l.from,
+                l.seam,
+                if l.seam < measure::SEAM {
+                    ""
+                } else {
+                    ": it would be seen to jump"
+                }
+            ),
+        );
+    }
+    match m.loops.first() {
+        Some(l) if l.seam < measure::SEAM => line(
+            "",
+            format!("gp move trim {} --loop --as NEW cuts the best", m.name),
+        ),
+        Some(l) => line("", format!("no loop found; the best seam is {}", l.seam)),
+        None => {}
     }
     line(
         "review",
@@ -816,14 +877,65 @@ fn trim(
     name: &str,
     span: Option<(f64, f64)>,
     best: Option<f64>,
+    looped: Option<usize>,
     new: &str,
 ) -> Result<Outcome> {
     let dir = folder(root, name)?;
     let to = free(root, new)?;
     let parent = Move::read(&dir)?;
     let source = dir.join(&parent.file);
+    let mut loop_seam = None;
     let (start, end, chose) = match (span, best) {
         (Some((a, b)), _) => (a, b, String::new()),
+        (None, None) if looped.is_some() => {
+            let nth = looped.unwrap_or(1);
+            // A record from before gp looked for loops has none.
+            let loops = if parent.loops.is_empty() {
+                let (m, s) = measure::measure(&source)?;
+                s.loops(&m, measure::LOOP_MIN)
+            } else {
+                parent.loops.clone()
+            };
+            let Some(best) = loops.first() else {
+                bail!(
+                    "no loop found: {name} is too short for one of {} s",
+                    measure::LOOP_MIN
+                );
+            };
+            if best.seam >= measure::SEAM {
+                bail!("no loop found; the best seam is {}", best.seam);
+            }
+            let Some(l) = nth.checked_sub(1).and_then(|k| loops.get(k)) else {
+                bail!("{name} has {} loops: no loop {nth}", loops.len());
+            };
+            if l.seam >= measure::SEAM {
+                bail!(
+                    "loop {nth} of {name} is no loop: its seam is {}. The best seam is {}",
+                    l.seam,
+                    best.seam
+                );
+            }
+            loop_seam = Some(l.seam);
+            (
+                l.from,
+                l.to,
+                format!(
+                    "Chose loop {nth}, {} s to {} s: its last frame is {} times the usual step from its first.\n{}",
+                    l.from,
+                    l.to,
+                    l.seam,
+                    if l.to - l.from < f64::from(driver::SHORTEST) {
+                        format!(
+                            "It is under the {} s a driver is at least: gp move measure {name} --min {} looks for longer ones.\n",
+                            driver::SHORTEST,
+                            driver::SHORTEST
+                        )
+                    } else {
+                        String::new()
+                    }
+                ),
+            )
+        }
         (None, Some(seconds)) => {
             let (a, b) = measure::measure(&source)?.1.best(seconds)?;
             let b = b.min(parent.measures.seconds.max(a));
@@ -835,7 +947,7 @@ fn trim(
                 ),
             )
         }
-        (None, None) => bail!("give the span: --from S --to S, or --best SECONDS"),
+        (None, None) => bail!("give the span: --from S --to S, --best SECONDS or --loop"),
     };
     if !(start >= 0.0 && end > start) {
         bail!("no span from {start} s to {end} s");
@@ -901,6 +1013,7 @@ fn trim(
             sha256: parent.sha256.clone(),
             start,
             end,
+            loop_seam,
         }),
         ..Move::default()
     };
@@ -984,7 +1097,21 @@ fn sheet(m: &Move, dir: &Path, out: &Path) -> Result<()> {
                 }
             }
         }
-        for (i, ch) in format!("{at:.2} S").chars().enumerate() {
+        // The loops this frame is in: a bar over it, and its number.
+        const MARKS: [[u8; 4]; 3] = [[0, 230, 90, 255], [0, 200, 255, 255], [255, 90, 220, 255]];
+        let mut label = format!("{at:.2} S");
+        for (l, lp) in m.loops.iter().enumerate() {
+            if *at < lp.from || *at >= lp.to {
+                continue;
+            }
+            let _ = write!(label, " LOOP {}", l + 1);
+            for y in 0..3 {
+                for x in 0..tile.width.min(WIDE) {
+                    img.set(x0 + x, y0 + 3 * l as u32 + y, MARKS[l % MARKS.len()]);
+                }
+            }
+        }
+        for (i, ch) in label.chars().enumerate() {
             for (r, bits) in gp_present::settings::glyph(ch).iter().enumerate() {
                 for col in 0..5u32 {
                     if bits & (0x10 >> col) != 0 {
@@ -1040,12 +1167,12 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             about,
             dry_run,
         } => add(&root, source, name, about, *dry_run, YT_DLP),
-        MoveCmd::Measure { name } => {
+        MoveCmd::Measure { name, min } => {
             let dir = folder(&root, name)?;
             let mut m = Move::read(&dir)?;
             let video = dir.join(&m.file);
             m.sha256 = sha_of(&video)?;
-            m.measures = measure::measure(&video)?.0;
+            m.measured(&video, *min)?;
             m.write(&dir)?;
             Ok(shown(&m, &dir, &format!("Measured the move {name}.\n")))
         }
@@ -1093,8 +1220,9 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             from,
             to,
             best,
+            looped,
             new,
-        } => trim(&root, name, (*from).zip(*to), *best, new),
+        } => trim(&root, name, (*from).zip(*to), *best, *looped, new),
         MoveCmd::Drop { name, yes } => drop(&root, name, *yes),
     }
 }

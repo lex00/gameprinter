@@ -82,9 +82,9 @@ These are the public commands: a step of a ladder, an MCP tool, the page or a pe
 | `gp move add` | Add a video to the library as a move and measure it. A file is copied in. A link is fetched with yt-dlp, one video at a time: a playlist, a channel or a search is refused |
 | `gp move drop` | Remove a move's folder. Without --yes it lists what it would remove and removes nothing |
 | `gp move list` | List the moves, the best driver first, each with why it loses points |
-| `gp move measure` | Measure a move again and write its record: length, size, rate, sound, cuts, camera, blur, motion, the performer's box and beats |
+| `gp move measure` | Measure a move again and write its record: length, size, rate, sound, cuts, camera, blur, motion, the performer's box, beats and the loops: the spans that end in the pose they start in |
 | `gp move set` | Set what a reviewer sees and gp can't measure (people, whole body, face) and what the move is about |
-| `gp move sheet` | Draw a move's contact sheet, 16 frames with their times and the performer's box, for judging people, whole body and face at a glance |
+| `gp move sheet` | Draw a move's contact sheet, 16 frames with their times, the performer's box and the loops each is in, for judging people, whole body and face at a glance |
 | `gp move show` | Show a move's whole record |
 | `gp move trim` | Cut a span of a move out as a new move, encoded again with its sound. The new move keeps which move and span it came from |
 | `gp orient` | What gp can do and how to work on the game at hand, with the game played: the jobs gp does, each with its tools and commands; the way of working for this kind of game (a port, a game made here with no ROM, a remake of an earlier build), with the guide to follow and what the runner can work; the game played on a short input, with its counters and state read back; and what is known to be broken, with what to use instead. Run it first, before planning |

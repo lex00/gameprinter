@@ -499,6 +499,9 @@ struct Step {
     /// a call not yet made.
     pictures: Option<usize>,
     bytes: Option<u64>,
+    /// For a clip that loops: its driver's seam, as its dry run says it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seam: Option<String>,
     /// `gp theme pose clip`'s arguments.
     argv: Vec<String>,
 }
@@ -615,7 +618,7 @@ impl Ctx<'_> {
                 .and_then(|from| paid_for(&p, &a, &from, &model, r.approved)),
             _ => None,
         };
-        let mut size = (None, None);
+        let (mut size, mut seam) = ((None, None), None);
         let (what, credits) = match &kept {
             Some(k) => {
                 argv = self.argv(c, k);
@@ -633,6 +636,7 @@ impl Ctx<'_> {
                 let s = sending(&a, &p, self.paths, again.as_ref())?;
                 if let Some(d) = &s.driven {
                     size = (Some(d.pictures), Some(d.bytes));
+                    seam = d.seam_said();
                 }
                 let credits = s.call.credits;
                 let what = match (&how, r.approved) {
@@ -650,6 +654,7 @@ impl Ctx<'_> {
             credits,
             pictures: size.0,
             bytes: size.1,
+            seam,
             argv,
         }))
     }
@@ -1203,6 +1208,11 @@ fn make(a: &MakeArgs, paths: &Paths, person: Person) -> Result<Outcome> {
         .map(|(s, _)| vec![s.clip.clone(), s.what.clone(), price(s.credits)])
         .collect();
     text.push_str(&table(&lines));
+    for (s, _) in &steps {
+        if let Some(seam) = &s.seam {
+            let _ = writeln!(text, "{}: {seam}", s.clip);
+        }
+    }
     let _ = writeln!(text, "total: {}", price(total));
     let notice = trials(&rows);
     if let Some(n) = &notice {

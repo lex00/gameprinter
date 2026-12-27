@@ -24,6 +24,7 @@ use super::{
     still_file, still_words,
 };
 use crate::moves::driver::{self, Driver, Ready};
+use crate::moves::measure;
 use crate::theme_generate::dollars;
 use crate::theme_runway::VideoCall;
 
@@ -45,6 +46,26 @@ pub(super) struct Driven {
     pub bytes: u64,
     /// How the pictures are picked, in the dry run's words.
     cut: String,
+    /// For a clip that loops: from the driver's last frame back to its
+    /// first, in times its usual step between frames.
+    seam: Option<f64>,
+}
+
+impl Driven {
+    /// The driver's seam in words, for a clip that loops: a loop that
+    /// jumps is seen before it is paid for.
+    pub fn seam_said(&self) -> Option<String> {
+        let seam = self.seam?;
+        let mut said = format!("driver seam: {seam:.1} times its usual step");
+        if seam >= measure::SEAM {
+            let _ = write!(
+                said,
+                "; `gp move trim {} --loop` cuts one that returns to its start",
+                self.from.name
+            );
+        }
+        Some(said)
+    }
 }
 
 /// The frames a second of the video these models give back.
@@ -312,6 +333,11 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
     };
     let dir = tempfile::tempdir()?;
     let ready = from.ready(crop, size, seconds, &dir.path().join("driver.mp4"))?;
+    let seam = if looped {
+        measure::seam(&ready.file)?
+    } else {
+        None
+    };
     if let Some(r) = again {
         p.still.held(r, "--move")?;
     }
@@ -468,6 +494,7 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
             pictures,
             bytes: pictures as u64 * p.still.bytes,
             cut,
+            seam,
         }),
     })
 }
@@ -523,6 +550,9 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
     );
     for l in &s.ground.said[1..] {
         let _ = writeln!(text, "    {l}");
+    }
+    if let Some(l) = d.seam_said() {
+        let _ = writeln!(text, "  {l}");
     }
     let each = c
         .model
@@ -581,7 +611,8 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
         "layers": s.went, "again": again, "recipe": r,
         "move": {"name": d.from.name, "sha256": d.from.sha256, "seconds": d.from.seconds,
             "size": d.from.size, "crop": d.crop, "crop_said": d.cropped},
-        "driver": {"seconds": d.ready.seconds, "size": d.ready.size, "bytes": d.ready.bytes},
+        "driver": {"seconds": d.ready.seconds, "size": d.ready.size, "bytes": d.ready.bytes,
+            "seam": d.seam},
         "backdrop": r.backdrop, "backdrop_picture": r.backdrop_picture,
         "backdrop_from": r.whole().then_some(&d.behind), "whole": r.whole(), "notice": notice,
         "final_credits": last, "pictures_est": d.pictures, "bytes_est": d.bytes,
