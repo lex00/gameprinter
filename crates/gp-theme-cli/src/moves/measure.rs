@@ -728,7 +728,12 @@ pub(crate) struct Ends {
 /// The largest region of the pixels that are `on` in a `w` by `h`
 /// frame, each reaching `reach` pixels round itself to join its
 /// neighbours: how many pixels it has and their box, `x0, y0, x1, y1`.
-fn largest(on: &[bool], w: usize, h: usize, reach: usize) -> Option<(usize, [usize; 4])> {
+pub(crate) fn largest(
+    on: &[bool],
+    w: usize,
+    h: usize,
+    reach: usize,
+) -> Option<(usize, [usize; 4])> {
     let mut near = vec![false; w * h];
     for (k, _) in on.iter().enumerate().filter(|(_, m)| **m) {
         let (x, y) = (k % w, k / w);

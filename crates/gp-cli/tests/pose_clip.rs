@@ -340,6 +340,31 @@ fn a_blob_from_a_video_is_a_loop_of_the_poses_cut_as_one() {
         .count();
     assert_eq!((left, m.art().matches("clips/").count()), (3, 3));
     m.clean();
+
+    // A pose plays one loop: another clip that loops there is refused by
+    // the name of the one that plays, and --replace takes that one off.
+    let other = ["--pose", "wave", "--frames-dir", frames, "--loop"];
+    let other = [&other[..], &["--count", "2", "--name", "hero-other"]].concat();
+    let o = m.clip(&other);
+    let text = said(&o);
+    assert!(
+        !o.status.success()
+            && text.contains("plays the loop hero-wave already")
+            && text.contains("--replace")
+            && text.contains("actors/hero.toml"),
+        "{text}"
+    );
+    json(&m.clip(&[&other[..], &["--replace"]].concat()));
+    let art = m.art();
+    assert_eq!(
+        (
+            art.matches("clips/hero-other/").count(),
+            art.matches("clips/hero-wave/").count()
+        ),
+        (2, 0),
+        "{art}"
+    );
+    m.clean();
 }
 
 #[test]
@@ -793,8 +818,9 @@ fn video_back(m: &Made, name: &str, rate: u32, leans: &[u32]) -> Vec<u8> {
 
 /// A clip a move drives (docs/moves.md, "Driving a clip"): the dry run,
 /// the call as the service gets it, the video it gives back cut at the
-/// still's size, a backdrop of words kept whole, and the recipe sent
-/// again on another model, or refused once the move has changed. Then a
+/// still's size, a backdrop of words kept whole, a clip on a backdrop's
+/// picture sized by its figure, and the recipe sent again on another
+/// model, or refused once the move has changed. Then a
 /// loop under three seconds, played twice and cut to one turn.
 #[test]
 fn a_move_drives_a_clip_and_its_recipe_is_kept() {
@@ -923,10 +949,11 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
     );
     assert_eq!(line["recipe"]["driven_by"]["name"], "sway");
 
-    // A backdrop of words: the frames are kept whole.
+    // A backdrop of words, each frame kept whole (--whole-frame).
     let studio = [
         "--backdrop",
         "a plain grey studio",
+        "--whole-frame",
         "--name",
         "hero-studio",
         "--count",
@@ -948,7 +975,8 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
     // of the video a picture.
     let kept = run.join("clips/clip-hero-studio-t10.mp4");
     let again = ["--name", "hero-again", "--video", kept.to_str().unwrap()];
-    let v = json(&m.clip(&[&["--pose", "wave"][..], &again[..]].concat()));
+    let again = [&["--pose", "wave", "--whole-frame"][..], &again[..]].concat();
+    let v = json(&m.clip(&again));
     assert_eq!(
         (&v["pictures"], &v["placing"]["crop"]),
         (&6.into(), &serde_json::json!([0, 0, 720, 1280])),
@@ -984,19 +1012,83 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
         c["backdrop_from"].as_str().unwrap().contains("the theme's"),
         "{c}"
     );
+    // The video that comes back has a small figure on that picture, 400
+    // of its 1280 pixels tall, that leans and jumps once.
     let tile = m.d.path().join("tile.png");
-    std::fs::write(&tile, blob([64, 64], [90, 90, 90, 255], 32, 64, 8, 8).png()).unwrap();
+    let mut stage = Rgba::new(720, 1280);
+    for (k, px) in stage.pixels.iter_mut().enumerate() {
+        let (x, y) = (k as u32 % 720, k as u32 / 720);
+        let c = if y >= 900 {
+            120
+        } else {
+            60 + (x / 40 % 2) as u8 * 40
+        };
+        *px = [c, c, c, 255];
+    }
+    std::fs::write(&tile, stage.png()).unwrap();
+    let small = m.d.path().join("small");
+    std::fs::create_dir_all(&small).unwrap();
+    for (k, (lean, up)) in [(0, 0), (10, 0), (20, 100), (10, 0), (0, 0)]
+        .iter()
+        .enumerate()
+    {
+        let mut f = stage.clone();
+        for y in 500 - up..900 - up {
+            for x in 310 + lean..410 + lean {
+                f.set(x, y, [200, 180, 60, 255]);
+            }
+        }
+        std::fs::write(small.join(format!("{k:03}.png")), f.png()).unwrap();
+    }
+    let video = m.d.path().join("small.mkv");
+    let from = small.join("%03d.png");
+    let read = ["-framerate", "6", "-i", from.to_str().unwrap()];
+    ffmpeg(
+        &[&read[..], &["-c:v", "ffv1", "-pix_fmt", "bgr0"]].concat(),
+        &video,
+    );
+    let (api2, asked2) = service(std::fs::read(&video).unwrap());
+    let mut on_stage = flash.to_vec();
+    on_stage[7] = api2.as_str();
     let pictured = [
         "--backdrop-picture",
         tile.to_str().unwrap(),
         "--name",
         "hero-tile",
-        "--count",
-        "2",
         "--yes",
     ];
-    let v = json(&m.clip(&[&flash[..], &pictured[..]].concat()));
-    let sent = asked.lock().unwrap().clone();
+    let v = json(&m.clip(&[&on_stage[..], &pictured[..]].concat()));
+    // The clip is sized by its figure: one transform for all five
+    // pictures draws it as tall as the still, 32 of the theme's pixels,
+    // its feet on the still's foot line, and the jump changes neither.
+    let (fig, p) = (&v["figure"], &v["placing"]);
+    assert_eq!(
+        (&fig["height"], &fig["foot"][1]),
+        (&400.into(), &900.0.into()),
+        "{v}"
+    );
+    assert_eq!(fig["share"], 0.3125, "{v}");
+    let foot_line = (p["foot_at"][1].as_f64().unwrap() - p["at"][1].as_f64().unwrap() * 2.0) as i64;
+    let files = v["files"].as_array().unwrap();
+    assert_eq!(files.len(), 5);
+    for (k, up) in [(0, 0), (2, 8)] {
+        let img = m.picture(files[k].as_str().unwrap());
+        let rows: Vec<i64> = (0..img.height)
+            .filter(|y| {
+                (0..img.width).any(|x| {
+                    let c = img.get(x, *y);
+                    c[3] == 255 && c[0] > 160 && c[2] < 90
+                })
+            })
+            .map(i64::from)
+            .collect();
+        let (top, low) = (rows[0], rows[rows.len() - 1] + 1);
+        assert!(
+            (low - (foot_line - up)).abs() <= 1 && (low - top - 32).abs() <= 1,
+            "{k}: {top} to {low}, the foot line {foot_line}"
+        );
+    }
+    let sent = asked2.lock().unwrap().clone();
     let post = sent.iter().rfind(|a| a.0.starts_with("POST")).unwrap();
     let body: Value = serde_json::from_str(&post.1).unwrap();
     let refs = body["references"].as_array().unwrap();

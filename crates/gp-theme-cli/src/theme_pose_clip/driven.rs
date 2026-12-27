@@ -5,8 +5,8 @@
 //! performer's place. Its prompt is composed from the theme's prompt
 //! layers as any clip's is. What is behind the character is his flat
 //! ground, which the cut keys away, or a backdrop ([`behind_of`]): words,
-//! or a picture sent as the second reference. Then the clip's frames are
-//! kept whole.
+//! or a picture sent as the second reference. Then nothing is cut away,
+//! and the clip is sized by its figure ([`super::sized`]).
 
 use std::fmt::Write as _;
 use std::fs;
@@ -645,7 +645,7 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
     let (w, h) = c.size();
     let still = still_words(p, s);
     let crop = &d.cropped;
-    let whole = "the clip's frames are kept whole, with nothing cut away";
+    let whole = "nothing is cut away from behind the figure, and the cut sizes each picture by the figure it finds (--whole-frame keeps each frame whole)";
     let behind = match (&r.backdrop_picture, &r.backdrop) {
         (Some(b), _) => format!(
             "the picture {}, sha256 {} ({}), sent as the second reference; {whole}",

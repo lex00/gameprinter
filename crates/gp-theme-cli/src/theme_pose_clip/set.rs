@@ -153,6 +153,10 @@ pub struct AddArgs {
     /// More words for the prompt.
     #[arg(long, value_name = "TEXT")]
     pub words: Option<String>,
+    /// On a backdrop: keep each frame whole, in place of the box that
+    /// holds the figure, sized by him.
+    #[arg(long)]
+    pub whole_frame: bool,
     /// The model its final is made on (default: the set's).
     #[arg(long)]
     pub model: Option<String>,
@@ -264,6 +268,9 @@ struct Clip {
     backdrop: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     words: Option<String>,
+    /// On a backdrop, each frame is kept whole (`--whole-frame`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    whole_frame: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -432,6 +439,9 @@ impl<'a> Ctx<'a> {
         }
         if c.looped && !matches!(how, How::Final { .. }) {
             v.push("--loop".to_owned());
+        }
+        if c.whole_frame {
+            v.push("--whole-frame".to_owned());
         }
         if redo {
             v.push("--redo".to_owned());
@@ -1041,10 +1051,24 @@ fn add(a: &AddArgs, paths: &Paths) -> Result<Outcome> {
         seconds: a.seconds,
         backdrop: trimmed(&a.backdrop),
         words: trimmed(&a.words),
+        whole_frame: a.whole_frame,
         model: a.model.clone(),
         rate: a.rate,
         count: a.count,
     };
+    // A pose plays one loop, and a sequence the game starts by name is
+    // not a pose's.
+    if let Some(o) = (x.set.clips.iter())
+        .find(|o| c.looped && o.looped && o.name != c.name && c.pose.is_some() && o.pose == c.pose)
+    {
+        bail!(
+            "the set's clip {} loops on the pose {} already, and a pose plays one loop: two are drawn at once. Change {} with this command, take it out with drop, or show {} for a sequence the game starts by name (--play ENTITY.NAME): an actor may have many of those",
+            o.name,
+            c.pose.as_deref().unwrap_or_default(),
+            o.name,
+            c.name
+        );
+    }
     // Held to the theme as the clip's own command holds it: its name, its
     // pose or sequence, its model and its size.
     let model = x.last(&c).to_owned();

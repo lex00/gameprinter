@@ -54,6 +54,7 @@ use crate::theme_runway::{self as rw, Client, VideoCall};
 
 mod driven;
 pub(crate) mod set;
+mod sized;
 use driven::Driven;
 
 /// How long a clip that stays on its last picture shows it: ten minutes.
@@ -124,14 +125,14 @@ pub struct ClipArgs {
     #[arg(long, value_name = "SECONDS", default_value_t = crate::moves::measure::SETTLE)]
     pub settle: f64,
     /// With --move: what is behind the character, in words, in place of
-    /// the flat ground. The clip's frames are then kept whole, with
-    /// nothing cut away.
+    /// the flat ground. Nothing is then cut away from behind the figure:
+    /// each picture is the box of the frame that holds him, sized by him.
     #[arg(long, value_name = "WORDS", requires = "driver")]
     pub backdrop: Option<String>,
     /// With --move: a picture of what is behind the character, in place
     /// of words. It is sent as the call's second reference, and the
-    /// setting is that picture in every frame. The clip's frames are
-    /// kept whole.
+    /// setting is that picture in every frame. Nothing is cut away from
+    /// behind the figure.
     #[arg(
         long,
         value_name = "FILE",
@@ -139,6 +140,17 @@ pub struct ClipArgs {
         conflicts_with = "backdrop"
     )]
     pub backdrop_picture: Option<PathBuf>,
+    /// For a clip on a backdrop: keep each frame whole and draw the
+    /// frame as tall as the still, whatever size the figure is in it.
+    /// Default: the figure is found in the frames and drawn as tall as
+    /// the still, its feet on the still's foot line, and each picture is
+    /// the box of the frame that holds it through the clip.
+    #[arg(long)]
+    pub whole_frame: bool,
+    /// With --pose and --loop: take the loop the pose plays already off
+    /// it, for this one. A pose plays one loop.
+    #[arg(long, requires = "pose")]
+    pub replace: bool,
     /// Take up a call already paid for by its task (the run's ledger has
     /// it), with no new one.
     #[arg(long, value_name = "ID")]
@@ -506,6 +518,56 @@ fn pose_there(
     Ok(())
 }
 
+/// The other clips whose loops the actor's pose `name` plays: every
+/// clip but `clip` with a picture there that comes round (`every`).
+fn loops_on(x: &Actor, name: &str, clip: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for d in x
+        .poses
+        .iter()
+        .filter(|s| s.name == name)
+        .flat_map(|s| &s.timed)
+    {
+        let other = d
+            .art
+            .strip_prefix("art/clips/")
+            .and_then(|r| r.split_once('/'))
+            .map(|r| r.0)
+            .filter(|n| d.every.is_some() && *n != clip);
+        if let Some(n) = other
+            && !out.iter().any(|o| o == n)
+        {
+            out.push(n.to_owned());
+        }
+    }
+    out
+}
+
+/// A pose plays one loop: the pictures of two are drawn at once, each
+/// at its own length. So a clip that loops on a pose with another
+/// clip's loop is refused, and `--replace` takes the other off.
+fn one_loop(a: &ClipArgs, p: &Plan) -> Result<()> {
+    let Shows::Pose(pose) = &p.shows else {
+        return Ok(());
+    };
+    let there = loops_on(&p.raw, pose, &p.name);
+    if !a.looped || a.replace || there.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "the pose {pose} of {} plays the loop {} already, and a pose plays one loop: two are drawn at once. --replace takes {} off the pose for {}; --play ENTITY.NAME shows {} for a sequence the game starts by name, and an actor may have many of those. What plays on a pose is its `[[pose.timed]]` pictures in {}",
+        p.raw.name,
+        there.join(", "),
+        if there.len() == 1 { "it" } else { "them" },
+        p.name,
+        p.name,
+        p.f.src
+            .join("actors")
+            .join(format!("{}.toml", p.raw.name))
+            .display()
+    )
+}
+
 /// Holds a sequence to the game's model.
 fn play_there(game_dir: &Path, entity: &str, name: &str) -> Result<()> {
     let file = gp_model::parts::main_file(game_dir);
@@ -808,6 +870,9 @@ struct Paid {
     /// many: kept with the candidate, so the video cut again gives the
     /// same pictures.
     loop_cut: Option<[usize; 2]>,
+    /// The figure a clip on a backdrop was sized by: kept with the
+    /// candidate too.
+    fit: Option<sized::Fit>,
 }
 
 /// The lines of the run's ledger.
@@ -841,6 +906,7 @@ fn ledger_recipe(p: &Plan, task: Option<&str>) -> Option<Paid> {
             task: e.task?,
             credits: e.credits_est,
             loop_cut: None,
+            fit: None,
         })
     })
 }
@@ -1510,15 +1576,28 @@ struct Made {
     placing: Placing,
     frames: Vec<usize>,
     said: Vec<String>,
+    /// The figure a clip on a backdrop was sized by.
+    fit: Option<sized::Fit>,
+    /// The video's size.
+    video: [u32; 2],
 }
 
 /// Picks and cuts the clip. `made` is a video whose first frame is the
-/// still, and its key colour. `whole` keeps each frame as it is, with
-/// nothing cleared: a clip on a backdrop of its own. `driven` is a video
-/// a move drove: every frame of it is a picture unless `--rate` or
-/// `--count` says fewer, and a loop is the whole of it, not cut short
-/// where it is most like its start.
-fn cut(a: &ClipArgs, p: &Plan, v: &Frames, made: bool, whole: bool, driven: bool) -> Result<Made> {
+/// still, and its key colour. `on` is a clip on a backdrop of its own:
+/// nothing is cleared, and the clip is sized by its figure
+/// ([`sized::find`]) unless `--whole-frame` keeps each frame as it is.
+/// `driven` is a video a move drove: every frame of it is a picture
+/// unless `--rate` or `--count` says fewer, and a loop is the whole of
+/// it, not cut short where it is most like its start.
+fn cut(
+    a: &ClipArgs,
+    p: &Plan,
+    v: &Frames,
+    made: bool,
+    on: Option<&sized::Whole>,
+    driven: bool,
+) -> Result<Made> {
+    let whole = on.is_some();
     let many = match (a.count, a.rate) {
         (_, Some(r)) if r > 0.0 => Many::Rate(r),
         (_, Some(r)) => bail!("--rate {r}: above 0"),
@@ -1572,7 +1651,8 @@ fn cut(a: &ClipArgs, p: &Plan, v: &Frames, made: bool, whole: bool, driven: bool
         }
     };
     said.push(match (hued, key) {
-        _ if whole => "background: the clip's own backdrop, so each frame is kept whole and drawn as tall as the still (--height N for another size)".to_owned(),
+        _ if whole && a.whole_frame => "background: the clip's own backdrop, so each frame is kept whole and drawn as tall as the still (--whole-frame; --height N for another size)".to_owned(),
+        _ if whole => "background: the clip's own backdrop, kept behind the figure with nothing cut away".to_owned(),
         (Some(k), _) => format!(
             "background #{:02X}{:02X}{:02X}, keyed by its hue with a part-clear edge{}",
             k[0],
@@ -1632,15 +1712,35 @@ fn cut(a: &ClipArgs, p: &Plan, v: &Frames, made: bool, whole: bool, driven: bool
         Some(h) => bail!("--height {h}: above 0"),
         None => f64::from(sb[3] - sb[1]),
     };
-    let placing = clip::placing(
-        &boxes,
-        clip::foot(of),
-        of[3] - of[1],
-        foot_at,
-        height,
-        p.pixels,
-    );
-    let pictures: Vec<Rgba> = cleared.iter().map(|c| clip::draw(c, &placing)).collect();
+    // A clip on a backdrop is sized by its figure, found in its frames.
+    let fit = match on {
+        Some(w) if !a.whole_frame => {
+            let found = sized::find(&cleared, w);
+            said.push(found.said);
+            found.fit
+        }
+        _ => None,
+    };
+    let placing = match &fit {
+        Some(f) => clip::placing(&[f.crop], f.foot, f.height, foot_at, height, p.pixels),
+        None => clip::placing(
+            &boxes,
+            clip::foot(of),
+            of[3] - of[1],
+            foot_at,
+            height,
+            p.pixels,
+        ),
+    };
+    let video = [cleared[0].width, cleared[0].height];
+    if let Some(f) = &fit {
+        said.extend(sized::said(f, &placing, video, a.height.is_some()));
+    }
+    let draw = |c: &Rgba| match fit {
+        Some(_) => sized::draw(c, &placing),
+        None => clip::draw(c, &placing),
+    };
+    let pictures: Vec<Rgba> = cleared.iter().map(draw).collect();
     for (img, i) in pictures.iter().zip(&picked.frames) {
         if clip::solid(img).is_none() {
             bail!("frame {i} is too small to draw at the still's size");
@@ -1673,17 +1773,23 @@ fn cut(a: &ClipArgs, p: &Plan, v: &Frames, made: bool, whole: bool, driven: bool
             ", once"
         }
     ));
-    let (h, colour) = clip::drift(&pictures, p.pixels);
-    said.push(format!(
-        "drift: the figure is {:.1} to {:.1} game pixels tall, and its mean colour moves {colour:.1} of 441 at most",
-        h[0], h[1]
-    ));
+    // A picture with its backdrop is solid all over: it has no figure's
+    // box to measure.
+    if fit.is_none() {
+        let (h, colour) = clip::drift(&pictures, p.pixels);
+        said.push(format!(
+            "drift: the figure is {:.1} to {:.1} game pixels tall, and its mean colour moves {colour:.1} of 441 at most",
+            h[0], h[1]
+        ));
+    }
     Ok(Made {
         pictures,
         times,
         placing,
         frames: picked.frames,
         said,
+        fit,
+        video,
     })
 }
 
@@ -1703,8 +1809,15 @@ fn theme_of(p: &Plan) -> layers::Theme {
 }
 
 /// Puts the clip on a version 2 actor's pose, in place of the one it had
-/// from this command.
-fn put_pose(x: &mut Actor, name: &str, p: &Plan, m: &Made, every: Option<u64>, stay: bool) {
+/// from this command. `replace` takes the other clips' loops off the
+/// pose first ([`one_loop`]).
+fn put_pose(x: &mut Actor, name: &str, p: &Plan, m: &Made, on: (Option<u64>, bool, bool)) {
+    let (every, stay, replace) = on;
+    let gone = if replace {
+        loops_on(x, name, &p.name)
+    } else {
+        Vec::new()
+    };
     let files = files(p, m.pictures.len());
     if !x.poses.iter().any(|s| s.name == name) {
         x.poses.push(Shown {
@@ -1720,11 +1833,13 @@ fn put_pose(x: &mut Actor, name: &str, p: &Plan, m: &Made, every: Option<u64>, s
         return;
     };
     // A pose that is its clip's first picture takes the new one's.
-    if s.art.is_empty() || in_folder(&s.art, &p.name) {
+    let of_gone = |art: &str| gone.iter().any(|g| in_folder(art, g));
+    if s.art.is_empty() || in_folder(&s.art, &p.name) || of_gone(&s.art) {
         s.art.clone_from(&files[0]);
         (s.size, s.at) = (m.placing.size, m.placing.at);
     }
-    s.timed.retain(|d| !in_folder(&d.art, &p.name));
+    s.timed
+        .retain(|d| !in_folder(&d.art, &p.name) && !of_gone(&d.art));
     let last = files.len() - 1;
     for (k, (art, (from, to))) in files.into_iter().zip(&m.times).enumerate() {
         s.timed.push(shown::Draw {
@@ -1796,10 +1911,11 @@ fn records(a: &ClipArgs, p: &mut Plan, m: &Made) -> Result<(Record, String)> {
     let record = match p.shows.clone() {
         Shows::Pose(name) => {
             let mut raw = p.raw.clone();
-            put_pose(&mut raw, &name, p, m, every, a.stay);
+            let on = (every, a.stay, a.replace && a.looped);
+            put_pose(&mut raw, &name, p, m, on);
             let mut actors = std::mem::take(&mut p.loaded.actors);
             if let Some(x) = actors.iter_mut().find(|x| x.name == raw.name) {
-                put_pose(x, &name, p, m, every, a.stay);
+                put_pose(x, &name, p, m, on);
             }
             p.loaded.actors = actors;
             Record::Actor(Box::new(raw))
@@ -1956,6 +2072,9 @@ fn review(
     if let Some([start, frames]) = paid.and_then(|k| k.loop_cut) {
         settings.insert("loop_cut".to_owned(), format!("{start},{frames}"));
     }
+    if let Some(f) = &m.fit {
+        settings.insert("figure_fit".to_owned(), f.kept());
+    }
     // The call's recipe, where the clip's video is a paid call's.
     let recipe = paid.map(|k| &k.recipe);
     settings.extend(
@@ -2027,6 +2146,7 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
         (a.looped, a.stay) = (r.looped, a.stay && !r.looped);
     }
     let a = &a;
+    one_loop(a, &p)?;
     let call = if !given && (asked || again.is_some()) {
         let s = sending(a, &p, paths, again.as_ref())?;
         let (t, v) = call_words(&p, &s, again.is_some());
@@ -2114,6 +2234,7 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
                         task,
                         credits: s.call.credits,
                         loop_cut: None,
+                        fit: None,
                     })
                 }
                 // A call taken up: its recipe is the ledger's.
@@ -2179,20 +2300,41 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
         }
     }
     let a = &turned;
+    if let Some(k) = paid.as_mut().filter(|k| k.recipe.whole()) {
+        k.fit = pose::candidates(&p.run, &p.cell)
+            .iter()
+            .rev()
+            .filter(|c| c.task == k.task)
+            .find_map(|c| sized::Fit::read(c.settings.get("figure_fit")?));
+    }
     // A move's video starts where the move does, not on the still, and a
     // clip on a backdrop of its own has no ground to cut away.
     let recipe = paid.as_ref().map(|k| &k.recipe);
     let driven = recipe.is_some_and(|r| r.driven_by.is_some());
-    let whole = recipe.is_some_and(Recipe::whole);
+    // A clip on a backdrop: the figure an earlier cut of this call's
+    // video was sized by is taken again.
+    let on = paid
+        .as_ref()
+        .filter(|k| k.recipe.whole())
+        .map(|k| sized::Whole {
+            picture: k.recipe.backdrop_picture.as_ref(),
+            src: &p.f.src,
+            kept: k.fit.clone(),
+        });
     let m = cut(
         a,
         &p,
         &v,
         (fresh || a.task.is_some()) && !driven,
-        whole,
+        on.as_ref(),
         driven,
     )
     .map_err(after)?;
+    out["figure"] = json!(m.fit.as_ref().map(|f| json!({
+        "crop": f.crop, "height": f.height, "foot": f.foot,
+        "share": f64::from(f.height) / f64::from(m.video[1]),
+        "enlarged": 1.0 / m.placing.scale,
+    })));
     let (record, art) = records(a, &mut p, &m).map_err(after)?;
     let film = clip::film(&m.pictures, &m.times, [255, 0, 255])?;
     let _ = writeln!(text, "{}:", p.name);

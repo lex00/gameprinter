@@ -156,6 +156,7 @@ A move marked `unknown` or `asked` is for trials only. A released game's clips a
 | `--settle SECONDS` | How long a video model takes to settle, for a clip that loops. Default 0.75 |
 | `--backdrop "WORDS"` | What is behind the character, in place of his flat ground |
 | `--backdrop-picture FILE` | A picture of what is behind the character, in place of words |
+| `--whole-frame` | On a backdrop: keep each frame whole, in place of the box that holds the figure ("The figure's size") |
 | `--rate N`, `--count N` | How many pictures a second of the video the clip keeps, or how many pictures. Default: every frame |
 | `--words "TEXT"` | More words for the prompt, if any |
 
@@ -173,13 +174,19 @@ A move marked `unknown` or `asked` is for trials only. A released game's clips a
 
 **The size** is said in those sentences, since a model left to itself draws the character small. The character is exactly as tall in the frame as the performer in the video and stands in the same place, its head where the performer's head is and its feet where the performer's feet are. So it fills the frame from top to bottom with a small margin above its head, close to the camera. With the same driver, still and backdrop a figure came back a third of the frame tall without these words and about three quarters with them. They are part of the recipe, as the other sentences are. A clip no move drives does not have them.
 
-**The backdrop** is the character's ground, one flat colour chosen as for any clip, and the cut keys it away by its hue. With `--backdrop` it is the words given, a plain studio say, and the clip's frames are kept whole: nothing is cut away, and each frame is drawn as tall as the still unless `--height` says another size.
+**The backdrop** is the character's ground, one flat colour chosen as for any clip, and the cut keys it away by its hue. With `--backdrop` it is the words given, a plain studio say, and nothing is cut away from behind the figure. The clip is then sized by its figure ("The figure's size").
 
 One backdrop serves all of a theme's clips. The theme's prompt layers keep it in `prompts/theme.toml`, beside `global` and `lighting`: `backdrop` is the words, and `backdrop_picture` is a picture, a file of the theme's source by its path from there. A clip that names no backdrop takes the theme's, the picture before the words. The dry run says which was used.
 
 A picture holds the setting better than words do: two clips made from the same words can come back in two different rooms. `--backdrop-picture FILE` sends the picture as the call's second reference, after the still. The clip's own sentence then says the setting is exactly the second reference image, unchanged, in every frame, and that the character stands on its floor. A game gives its own background this way. The picture is a PNG, a JPEG or a WebP of 5 MB at most as it is sent.
 
 On a backdrop of its own the lighting speaks of "the setting" where it names the ground's background, and no shared sentence names the ground the still was made on. A clip on its flat ground keeps the refusal of words that ask for light of the ground's colour.
+
+**The figure's size.** On a backdrop a model draws the figure as large as it likes, whatever the prompt says: one character came back a third, six tenths and three quarters of the frame tall from one take to the next. So the cut finds the figure and sizes the clip by it. With a backdrop picture the figure is what differs from that picture in each frame, the largest region that hangs together. How tall it stands is the median of the frames' heights and its foot line the median of their lowest rows, so a jump or a raised arm changes neither. Its middle is the mean of theirs. With a backdrop of words, or a video whose setting is not the picture closely enough, the figure is the one box of what moves over the clip, as the loop cut finds it. A part that keeps still is not in that box, and the cut says so.
+
+One transform serves every picture of the clip. The figure stands as tall as the still's figure, or `--height N` game pixels, its feet on the still's foot line and its middle on the still's. Every picture is one box of the frame: the one that holds the figure in every frame, with a margin of 8% of its height, not the whole stage. The cut says all of it: "the figure is 33% of the video's height: its pictures are enlarged 1.9 times". Over 1.5 times it says the pictures are softer than the video. An enlarged picture is drawn between the video's pixels. With no figure found each frame is kept whole, and the cut says that.
+
+The clip's candidate keeps the figure's height, foot and box (`figure_fit`), so the video cut again, by `--video` or the set's `recut`, gives the same pictures. `--whole-frame` is the other way: each frame whole, drawn as tall as the still, whatever size the figure is in it. The prompt is the same either way.
 
 **The pictures.** A move-driven clip keeps every frame of the whole video, 24 a second from these models, and a loop is not cut short. Its length in game frames is the video's. `--rate 12` keeps fewer. The pictures are PNGs, so their size is the clip's cost to load: the dry run prints about how many there will be and about how large, and the cut prints what they are.
 
@@ -189,7 +196,7 @@ On a backdrop of its own the lighting speaks of "the setting" where it names the
 
 The video that comes back starts where the move does, not on the still. So the figure of the clip's first picture is drawn as tall as the still, with its foot where the still's is.
 
-`--video FILE` cuts a kept video again for nothing. The cut takes the recipe of the call that made the video, whichever clip it was made for: a clip on a backdrop stays whole with no `--backdrop` said again.
+`--video FILE` cuts a kept video again for nothing. The cut takes the recipe of the call that made the video, whichever clip it was made for: a clip on a backdrop keeps what is behind its figure with no `--backdrop` said again.
 
 ## A character's set
 
@@ -233,13 +240,13 @@ seconds = 4
 | `clip.name` | The clip's name, its folder under `theme/art/clips` |
 | `clip.move` | The move's name in the library |
 | `clip.sha256` | The move's video the clip was last made from. `make` writes it |
-| `clip.pose`, `clip.play` | What the clip is shown for: a pose, or a sequence the game starts by name (`ENTITY.NAME`) |
-| `clip.loop`, `clip.crop`, `clip.seconds`, `clip.words` | `gp theme pose clip`'s `--loop`, `--move-crop`, `--seconds` and `--words` |
+| `clip.pose`, `clip.play` | What the clip is shown for: a pose, or a sequence the game starts by name (`ENTITY.NAME`). A pose plays one loop, so one clip with `loop` names a pose. Any number name a sequence each |
+| `clip.loop`, `clip.crop`, `clip.seconds`, `clip.words`, `clip.whole_frame` | `gp theme pose clip`'s `--loop`, `--move-crop`, `--seconds`, `--words` and `--whole-frame` |
 | `clip.backdrop`, `clip.model`, `clip.rate`, `clip.count` | The clip's own, in place of the set's |
 
 | Command | What it does |
 |---|---|
-| `add CLIP --move NAME --pose POSE` | Puts a clip in the set, or changes the one of that name. `--play ENTITY.NAME` in place of `--pose`. `--rate` or `--count` says how many pictures it keeps. It refuses a move the library has not got and a pose the game has not got, and prints the move's rights |
+| `add CLIP --move NAME --pose POSE` | Puts a clip in the set, or changes the one of that name. `--play ENTITY.NAME` in place of `--pose`. `--rate` or `--count` says how many pictures it keeps. It refuses a move the library has not got, a pose the game has not got and a second clip that loops on one pose, and prints the move's rights |
 | `drop CLIP` | Takes a clip out of the set. Its pictures stay in the theme |
 | `defaults` | Sets `--model`, `--draft-model`, `--ratio`, `--backdrop`, `--backdrop-picture`, `--rate` and `--count`. An empty value takes one off |
 | `status` | One line a clip: its state, the model it was made on, its move's style and rights, its pictures with how many a second and their size on disk, and what a draft and a final of it cost. A clip not yet made shows about how many pictures it would have. Then the clips of his the set does not name, and the totals. `--json` gives the same |
@@ -248,7 +255,7 @@ seconds = 4
 
 A clip is `made`, a `draft` (made on the draft model), `missing` or `stale`. It is stale when the move's video, the rig that drove it, the still or the backdrop's picture is not the one it was made from, or when another move drove it. Approving the still does not make its clips stale.
 
-Each clip is one `gp theme pose clip --move` with the entry's flags, run in the same process. So a cost in `status` is the cost that clip's own dry run prints. `make` asks once for the whole cost, or takes `--yes`. It stops at the first clip that fails and says what was made and what was not. The same command goes on from there: a video the ledger has paid for is cut, or its task taken up, with no new call. An approved clip that is stale is made again with `--redo`, and its line says so.
+Each clip is one `gp theme pose clip --move` with the entry's flags, run in the same process. So a cost in `status` is the cost that clip's own dry run prints. `make` asks once for the whole cost, or takes `--yes`. It stops at the first clip that fails and says what was made and what was not. A clip that loops on a pose where another clip's loop plays fails so ([theme-kit.md](theme-kit.md#a-poses-clip-from-a-video)), and a clip shown for a sequence never does. The same command goes on from there: a video the ledger has paid for is cut, or its task taken up, with no new call. An approved clip that is stale is made again with `--redo`, and its line says so.
 
 `status` and `make` print how many clips are driven by a move that is not `mine` or `licensed`. Those are for trials. Neither refuses.
 

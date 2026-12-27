@@ -559,7 +559,8 @@ pub struct ClipSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_crop: Option<String>,
     /// With move: what is behind the character, in words, in place of the
-    /// flat ground. The clip's frames are then kept whole.
+    /// flat ground. Nothing is then cut away from behind the figure, and
+    /// the clip is sized by its figure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backdrop: Option<String>,
     /// Take up a call already paid for, by its task.
