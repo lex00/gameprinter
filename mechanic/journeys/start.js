@@ -71,12 +71,12 @@ function copyItem(c) {
   return li;
 }
 
-/** A game being ported: its page, and where the port stands. A game made
- * here (no_rom) has no original for that page to show, so no link to it. */
+/** A game: its page, and where its work stands. A game made here
+ * (no_rom) has the same page as a port, with the game alone on its screen. */
 function gameItem(g) {
   const li = el("li");
-  const a = el(g.no_rom ? "span" : "a", g.no_rom ? "cp-name" : "", g.name);
-  if (!g.no_rom) a.href = `/mechanic/${encodeURIComponent(g.name)}/`;
+  const a = el("a", "", g.name);
+  a.href = `/mechanic/${encodeURIComponent(g.name)}/`;
   li.append(el("span", "cp-kind jr-who who-tools", g.no_rom ? "NEW GAME" : "PORT"), a);
   if (g.port) {
     const at = el("span", "cp-at");

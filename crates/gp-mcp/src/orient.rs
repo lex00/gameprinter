@@ -791,14 +791,10 @@ fn page_of(config: &Config, dir: &Path) -> Value {
     };
     match crate::asks::served(&config.home).and_then(|v| v["port"].as_u64()) {
         Some(port) => {
-            let url = format!("http://127.0.0.1:{port}/start/?copy=new/{name}&tab=play");
+            let url = format!("http://127.0.0.1:{port}/mechanic/{name}/");
             let says = match linked {
-                true => format!(
-                    "{url} (its PLAY tab builds and plays each change to its files).{build}"
-                ),
-                false => format!(
-                    "{link}, then {url} (its PLAY tab builds and plays each change).{build}"
-                ),
+                true => format!("{url} (it builds and plays each change to its files).{build}"),
+                false => format!("{link}, then {url} (it builds and plays each change).{build}"),
             };
             json!({ "url": url, "linked": linked, "built": built, "serve": true, "says": says })
         }
@@ -806,10 +802,8 @@ fn page_of(config: &Config, dir: &Path) -> Value {
             let start =
                 "no gp serve runs for this home, and the person starts it (gp serve --port 7796)";
             let says = match linked {
-                true => format!("{start}; its page is then /start/?copy=new/{name}&tab=play"),
-                false => format!(
-                    "{start}; {link}, and its page is then /start/?copy=new/{name}&tab=play"
-                ),
+                true => format!("{start}; its page is then /mechanic/{name}/"),
+                false => format!("{start}; {link}, and its page is then /mechanic/{name}/"),
             };
             json!({ "linked": linked, "serve": false, "says": says })
         }

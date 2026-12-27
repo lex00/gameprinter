@@ -645,9 +645,10 @@ pub(crate) fn stage_check(name: &str) -> String {
     format!("gp level verify {name}")
 }
 
-/// Where gp serve plays `name`, a game made here: PLAY on its page.
+/// Where gp serve plays `name`, a game made here: its page, the one a
+/// port has.
 pub(crate) fn play_page(name: &str) -> String {
-    format!("/start/?copy=new/{name}&tab=play")
+    format!("/mechanic/{name}/")
 }
 
 /// The facts of `game`, a game made here in `dir` of the games checkout,

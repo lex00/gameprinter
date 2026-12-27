@@ -7199,7 +7199,7 @@ mod tests {
         for w in [
             "gp validate my_hop, gp interp baselines my_hop, gp game test my_hop",
             "gp level verify my_hop",
-            "PLAY on the game's page (/start/?copy=new/my_hop&tab=play)",
+            "PLAY on the game's page (/mechanic/my_hop/)",
             "measure_needed \"THE CHECK\"",
             "its measure reads done and every check above exits 0",
         ] {

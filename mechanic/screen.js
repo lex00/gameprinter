@@ -155,6 +155,31 @@ let FPS = LAYOUT.fps;
 let W = 256, H = 240;
 
 let player = null, rom = null;
+// A game with no original (made here, with no ROM): the page is the same
+// one, with the model alone on its screen. `alone` is set once, at the
+// start, and the views that show an original say why they are off.
+let alone = false;
+const NO_ORIGINAL = "This game has no original to show beside it";
+
+/** What stands where the original's player would for a game with none:
+ * it counts frames and holds a black picture, so the page's own code runs
+ * as it does for a port. */
+function noOriginal() {
+  const at = [0, 0];
+  let w = 256, h = 240;
+  return {
+    x: {},
+    info() { return { platform: "nes", width: w, height: h, fps: [39375000, 655171] }; },
+    sets() {}, power(slot) { at[slot] = 0; }, replay(slot) { at[slot] = 0; },
+    step(slot) { at[slot]++; return true; }, advance(slot) { at[slot]++; },
+    runTo(slot, frame) { at[slot] = frame; }, frame(slot) { return at[slot]; },
+    rgba() { return new Uint8ClampedArray(w * h * 4); },
+    audio() { return new Float32Array(0); }, audioRate() { return 44100; }, audioChannels() { return 1; },
+    inputLog() { return ""; }, digest() { return ""; }, hash() { return ""; },
+    recordsDraws() { return false; }, drawSites() {}, draws() { return []; },
+    save(slot) { return new Uint8Array([at[slot] & 255]); }, restore() {},
+  };
+}
 // The set the page's ROM is (api/rom: its id and MAME system), and the
 // other sets' ROMs fetched for clips recorded on them (rom?set=SET).
 let romSet = null;
@@ -1037,7 +1062,7 @@ function drawPair(haveModel) {
   // A gate card's change on the screen says so; BEFORE (main's model) says
   // that it is main's while the card's clip is up.
   const which = model.ask ? "AFTER THIS CHANGE: " : model.card && mode === "clip" ? "BEFORE THIS CHANGE: " : "";
-  $("cap-a").textContent = side ? "THE ORIGINAL" : show.view === "top" ? `${which}THE MODEL OVER THE ORIGINAL, ${Math.round(show.opacity * 100)}%` : show.view === "solo" ? `${which}THE MODEL ALONE${pics}` : `${which}THE DIFFERENCE: BLACK WHERE THEY MATCH`;
+  $("cap-a").textContent = alone ? `${which}${(URL_GAME ?? "THE GAME").toUpperCase()}${pics}` : side ? "THE ORIGINAL" : show.view === "top" ? `${which}THE MODEL OVER THE ORIGINAL, ${Math.round(show.opacity * 100)}%` : show.view === "solo" ? `${which}THE MODEL ALONE${pics}` : `${which}THE DIFFERENCE: BLACK WHERE THEY MATCH`;
   $("cap-b").textContent = `${which}THE MODEL${pics}`;
   $("fig-b").classList.toggle("after", !!model.ask);
   if (show.view === "solo") {
@@ -1825,6 +1850,7 @@ let warming = null;
 let saved = null;
 function startRecording() {
   if (mode !== "live" || sending) return;
+  if (alone) { sayBesideRecord(`${NO_ORIGINAL}, so there is no clip of one to record. RECORD VIDEO records your play.`); return; }
   if (show.view === "solo") { sayBesideRecord(RECORD_IN_SOLO); return; }
   recording = { start: player.frame(0) };
   saved = null;
@@ -4144,6 +4170,7 @@ function drawWorkers(v) {
 
 function setView(v, by = "person") {
   if (!["side", "top", "diff", "solo"].includes(v)) return;
+  if (alone) v = "solo";
   const was = show.view;
   // A video is of one view: another ends it, kept.
   if (video && v !== was) void stopVideo("The view changed: your video ended there.");
@@ -4389,6 +4416,7 @@ function usualLine() {
   if (building !== null) { line(`The model changed: building the new version, ${Math.round(building)} s. The old one shows until it is ready.`); return; }
   if (sending) return;
   if (mode === "clip") { line(""); return; }
+  if (alone) { line(model.on ? "Playing the game from its start." : ""); return; }
   if (show.view === "solo") { line(model.on ? "Playing the model alone, from its own start." : ""); return; }
   line(recording ? "Recording. Press RECORD again (or R) to send it to your agent." : model.on ? "Playing live: the model follows your presses." : "");
 }
@@ -4657,10 +4685,12 @@ async function main() {
     setInterval(() => { if (!document.hidden) void refreshScoreboard(); }, 20000);
   }
   line("Loading the game.");
-  player = await NesPlayer.load("gp_play.wasm");
   const r = await fetch("rom");
   if (!r.ok) throw new Error(`the ROM: ${await r.text()}`);
   rom = new Uint8Array(await r.arrayBuffer());
+  alone = rom.length === 0;
+  document.body.dataset.alone = alone ? "1" : "";
+  player = alone ? noOriginal() : await NesPlayer.load("gp_play.wasm");
   // The model's frame sounds an arcade model through the board from the
   // ROM this page holds (preview.js asks parent.__gpRom).
   window.__gpRom = () => rom;
@@ -4685,12 +4715,12 @@ async function main() {
   // The set the page plays live; a clip plays on its own (romFor).
   const sets = await api("api/rom").catch(() => null);
   if (sets?.set) romSet = { set: sets.set, system: (sets.sets ?? []).find((s) => s.id === sets.set)?.system ?? sets.set };
-  $("title").textContent = session?.game ?? "";
+  $("title").textContent = session?.game ?? URL_GAME ?? "";
   if (romSet && session?.game) {
     $("title").textContent = `${session.game} ON ${romSet.set}`;
     $("title").title = "The set the screens play live; a clip plays on the set it was recorded on, named on the clip bar";
   }
-  document.title = `${session?.game ?? "Game"} ${LOOP_PAGE ? "loop" : "screen"}`;
+  document.title = `${session?.game ?? URL_GAME ?? "Game"} ${LOOP_PAGE ? "loop" : "screen"}`;
   await setUpPictures();
   await refreshLists(true);
   // The loop's page opened at a row (the status line's or a card's link).
@@ -4707,6 +4737,11 @@ async function main() {
       if (k.pictures && [...$("pictures").options].some((o) => o.value === k.pictures)) { show.pictures = k.pictures; $("pictures").value = k.pictures; }
     } else setView("side");
   } catch (e) { setView("side"); }
+  if (alone) {
+    // One view, so no choice of views to show.
+    $("views").style.display = "none";
+    $("record").title = `${NO_ORIGINAL}, so there is no clip of one to record. RECORD VIDEO records your play.`;
+  }
   // A link's own choice wins (THEMES's SEE IT IN THE GAME opens the model
   // alone in the theme): ?pictures=ID&view=solo.
   const asked = new URLSearchParams(location.search);

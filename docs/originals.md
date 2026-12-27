@@ -12,7 +12,7 @@ A game with no ROM starts from nothing with `gp game new NAME --empty` (through 
 
 1. Make it. `--empty` writes the smallest game that builds and plays: one stage of floor, a player that walks and jumps, a goal and its own plain pictures ([a new game from nothing](mcp.md#a-new-game-from-nothing)). For a template, `registry_search` lists them and `template_fork` copies one. gp's record of the game starts there, and KEEP and DROP count from it.
 2. Record a run that finishes each stage with `gp interp reach DIR --record`, unless the copy came with `baselines/`. Then `gp validate NAME` passes, and says from then on when a change moves how the game plays ([model baselines](#model-baselines)).
-3. Give the person the link that plays it, `/start/?copy=new/NAME&tab=play` on gp serve. `gp orient DIR` builds the game and gives the link when gp serve runs.
+3. Give the person the link that plays it, `/mechanic/NAME/` on gp serve. `gp orient DIR` builds the game and gives the link when gp serve runs.
 4. Change it while they play ([tuning it by playing](#tuning-it-by-playing)): `model_edit` for a number or a rule, `run_preview` to play it on scripted input, `gp level edit` for a stage, `gp game hooks` for [code of its own](#a-game-with-its-own-code), and [a theme](#its-pictures) for its look.
 5. When they say keep: `gp interp baselines DIR --write` if play was meant to change, `gp validate NAME`, then `gp game keep DIR`.
 6. Share it with `build_publish` and `share`, or `gp game share` ([host your own](host-your-own.md)).
@@ -193,7 +193,7 @@ The crate depends on `gp-sim` (and `gp-cycles`) and nothing else, has no build s
 
 A game is judged by playing it. The runner can work the rows of its quest log as it does any game's, once the game is in the games checkout: each row's change is held by the game's own checks, and what only playing can judge is left for the person ([loop](loop.md)). The rest of this section is the tuning itself. The person says what feels wrong, an agent changes the game, and the person plays again, with nothing committed, published or pushed for them to see the change.
 
-The game's folder is the working copy. An agent changes its files freely: a number or a rule with `model_edit`, a line of `ext/src/lib.rs` by hand. PLAY on the game's page (`/start/?copy=new/NAME&tab=play`) does the rest while it is open:
+The game's folder is the working copy. An agent changes its files freely: a number or a rule with `model_edit`, a line of `ext/src/lib.rs` by hand. The game's page (`/mechanic/NAME/`) does the rest while it is open:
 
 | What | How |
 |---|---|
