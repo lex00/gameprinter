@@ -344,16 +344,33 @@ fn a_loop_is_one_turn_of_what_comes_round() {
         (best.from, best.to, Some(best.seam))
     );
     assert!(o.text.starts_with("Chose loop 1, "), "{}", o.text);
-    // A loop under a call's three seconds drives a clip that loops in
-    // whole turns: enough to reach three seconds, and enough that one
-    // whole turn lies after the 0.75 s a model takes to settle.
+    // A marked loop drives a clip that loops in whole turns, two at
+    // least whatever its length: more to reach a call's three seconds,
+    // and more that one whole turn lies after the 0.75 s a model takes
+    // to settle.
     let dir = d.path().join("moves/turn");
     let mut by = driver::Driver::of(Move::read(&dir).unwrap(), &dir, false).unwrap();
-    for (seconds, turns) in [(1.84, 2), (0.9, 4), (0.6, 5)] {
+    let mut turns = |seconds: f64, asked: Option<u32>, most: u32, looped: bool| {
         by.seconds = seconds;
-        assert_eq!(by.turns(true, 3, 30, measure::SETTLE), Some(turns));
+        by.turns(looped, asked, (3, most), measure::SETTLE)
+            .map(|p| (p.turns, p.said.is_some()))
+            .map_err(|e| e.to_string())
+    };
+    for (seconds, n) in [(1.84, 2), (0.9, 4), (0.6, 5), (3.36, 2), (4.96, 2)] {
+        assert_eq!(turns(seconds, None, 30, true), Ok((Some(n), false)));
     }
-    assert_eq!(by.turns(false, 3, 30, measure::SETTLE), None);
+    // --turns says how many, within what a call holds.
+    assert_eq!(turns(4.96, Some(3), 30, true), Ok((Some(3), false)));
+    let refused = turns(4.96, Some(7), 30, true).unwrap_err();
+    assert!(refused.contains("--turns 1 to 6"), "{refused}");
+    // Two turns that do not fit the model's longest call: one is sent,
+    // and the seam's risk is said. A loop longer than that call is sent
+    // by its seconds, and that is said too.
+    assert_eq!(turns(6.0, None, 10, true), Ok((Some(1), true)));
+    assert_eq!(turns(12.0, None, 10, true), Ok((None, true)));
+    // A clip that does not loop is sent once, and takes no --turns.
+    assert_eq!(turns(1.84, None, 30, false), Ok((None, false)));
+    assert!(turns(1.84, Some(2), 30, false).is_err());
 }
 
 /// Three spans of a box that slides: the first ends a frame before the

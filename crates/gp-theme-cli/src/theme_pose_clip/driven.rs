@@ -23,7 +23,7 @@ use super::{
     character_of, data_uri, figure_for, first_frame, ground_of, prompt_of, run_layers, sha_of,
     still_file, still_words,
 };
-use crate::moves::driver::{self, Driver, Length, Ready};
+use crate::moves::driver::{self, Driver, Length, Played, Ready};
 use crate::moves::measure;
 use crate::theme_generate::dollars;
 use crate::theme_runway::VideoCall;
@@ -49,8 +49,14 @@ pub(super) struct Driven {
     /// For a clip that loops: from the driver's last frame back to its
     /// first, in times its usual step between frames.
     seam: Option<f64>,
-    /// A loop under the least length, played whole turns.
+    /// A marked loop, played whole turns.
     turns: Option<Turns>,
+    /// Why a marked loop is not played two turns, with the seam's risk.
+    one_turn: Option<String>,
+    /// `--seconds`, where a loop's turns say the call's length instead.
+    unused_seconds: Option<u32>,
+    /// The call's whole seconds.
+    seconds: u32,
     /// The seconds a model is given to settle (`--settle`).
     settle: f64,
 }
@@ -138,29 +144,53 @@ pub(super) fn loop_cut(
 }
 
 impl Driven {
-    /// A short loop's turns in words: how the driver came to its length,
-    /// and what the cut keeps of the video.
-    pub fn turns_said(&self) -> Option<String> {
-        let t = self.turns.as_ref()?;
-        Some(format!(
-            "driver: the {:.2} s loop played {} times, {:.2} s, so a whole turn lies after the {} s a model takes to settle; the cut keeps the span about one turn long with the smallest seam",
-            t.seconds, t.played, self.ready.seconds, self.settle
-        ))
-    }
-
-    /// The driver's seam in words, for a clip that loops: a loop that
-    /// jumps is seen before it is paid for.
-    pub fn seam_said(&self) -> Option<String> {
-        let seam = self.seam?;
-        let mut said = format!("driver seam: {seam:.1} times its usual step");
-        if seam >= measure::SEAM {
-            let _ = write!(
-                said,
-                "; `gp move trim {} --loop` cuts one that returns to its start",
-                self.from.name
+    /// What a clip that loops says of its driver before it is paid for,
+    /// a line each: a marked loop's turns and the call's length, why
+    /// they are not two, `--seconds` where the turns say the length
+    /// instead, and the driver's seam.
+    pub fn loop_said(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(t) = &self.turns {
+            let many = match t.played {
+                1 => "once".to_owned(),
+                n => format!("{n} times"),
+            };
+            let mut said = format!(
+                "driver: the {:.2} s loop played {many}, {:.2} s, a call of {} s",
+                t.seconds, self.ready.seconds, self.seconds
             );
+            if t.played > 1 {
+                let _ = write!(
+                    said,
+                    ", so a whole turn lies after the {} s a model takes to settle; the cut keeps the span about one turn long with the smallest seam (--turns N for more or fewer)",
+                    self.settle
+                );
+            }
+            out.push(said);
+            if let Some(n) = self.unused_seconds {
+                out.push(format!(
+                    "--seconds {n} is not used: a loop's call is as long as its turns (--turns N for more or fewer)"
+                ));
+            }
         }
-        Some(said)
+        out.extend(self.one_turn.iter().map(|w| format!("driver: {w}")));
+        if let Some(seam) = self.seam {
+            let mut said = format!("driver seam: {seam:.1} times its usual step");
+            let name = &self.from.name;
+            if !self.from.is_loop {
+                let _ = write!(
+                    said,
+                    ". {name} is no marked loop, so it is sent once and the clip's seam is its own: `gp move trim {name} --loop --as NEW` first cuts one that comes round, and a marked loop is sent two turns for a clean seam"
+                );
+            } else if seam >= measure::SEAM {
+                let _ = write!(
+                    said,
+                    "; `gp move trim {name} --loop` cuts one that returns to its start"
+                );
+            }
+            out.push(said);
+        }
+        out
     }
 }
 
@@ -419,10 +449,13 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
     // The model's lengths and the frame's size, whatever the prompt.
     let sized = VideoCall::driven(model, ratio, None, String::new(), 0.0)?;
     let (least, most) = sized.model.seconds;
-    // A loop under the least length is played whole turns.
+    // A marked loop is played whole turns, two at least.
     let played = match again {
-        Some(r) => r.turns.as_ref().map(|t| t.played),
-        None => from.turns(looped, least.max(a.seconds.unwrap_or(0)), most, a.settle),
+        Some(r) => Played {
+            turns: r.turns.as_ref().map(|t| t.played),
+            said: None,
+        },
+        None => from.turns(looped, a.turns, (least, most), a.settle)?,
     };
     // The driver is sent no larger than 720p, whatever the video asked for.
     let (w, h) = sized.size();
@@ -446,11 +479,12 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
     };
     let dir = tempfile::tempdir()?;
     let to = dir.path().join("driver.mp4");
-    let (ready, seconds, turns) = match played {
+    let (ready, seconds, turns) = match played.turns {
         Some(n) => {
             let ready = from.ready(crop, size, Length::Turns(n), true, &to)?;
-            // The call's whole seconds hold every turn.
-            let seconds = ((ready.seconds - 0.05).ceil() as u32).max(least);
+            // The call's whole seconds hold every turn, whatever
+            // --seconds says.
+            let seconds = ((ready.seconds - 0.05).ceil() as u32).clamp(least, most);
             let turns = Turns {
                 seconds: (ready.seconds / f64::from(n) * 1000.0).round() / 1000.0,
                 played: n,
@@ -632,7 +666,10 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
             bytes: pictures as u64 * p.still.bytes,
             cut,
             seam,
+            unused_seconds: a.seconds.filter(|_| again.is_none() && turns.is_some()),
             turns,
+            one_turn: played.said,
+            seconds,
             settle: a.settle,
         }),
     })
@@ -691,10 +728,7 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
     for l in &s.ground.said[1..] {
         let _ = writeln!(text, "    {l}");
     }
-    if let Some(l) = d.turns_said() {
-        let _ = writeln!(text, "  {l}");
-    }
-    if let Some(l) = d.seam_said() {
+    for l in d.loop_said() {
         let _ = writeln!(text, "  {l}");
     }
     let each = c
@@ -756,7 +790,7 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
             "size": d.from.size, "crop": d.crop, "crop_said": d.cropped, "rig": d.from.rig,
             "driver": if d.from.rig.is_some() { "rig" } else { "source" }},
         "driver": {"seconds": d.ready.seconds, "size": d.ready.size, "bytes": d.ready.bytes,
-            "seam": d.seam, "turns": d.turns},
+            "seam": d.seam, "turns": d.turns, "one_turn": d.one_turn},
         "backdrop": r.backdrop, "backdrop_picture": r.backdrop_picture,
         "backdrop_from": r.whole().then_some(&d.behind), "whole": r.whole(), "notice": notice,
         "final_credits": last, "pictures_est": d.pictures, "bytes_est": d.bytes,

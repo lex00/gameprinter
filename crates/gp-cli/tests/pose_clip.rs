@@ -1171,6 +1171,47 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
         "{}",
         said(&o)
     );
+    // The turns are two whatever --seconds says, which no longer picks
+    // them: --turns does, and the call's seconds and cost follow. A move
+    // that is no marked loop is sent once, and its dry run says how to
+    // cut one that comes round.
+    let o = m.clip(&[&short[..], &["--dry-run", "--seconds", "10"]].concat());
+    let c = json(&o)["call"].clone();
+    assert_eq!(
+        (&c["seconds"], &c["driver"]["turns"]["played"]),
+        (&4.into(), &2.into())
+    );
+    let plain = |more: &[&str]| {
+        let head = ["theme", "pose", "clip", "cheer", "blobs", "--actor", "hero"];
+        let games = ["--games", m.games.to_str().unwrap(), "--dry-run"];
+        said(&gp(&m.home, &[&head[..], &games[..], more].concat()))
+    };
+    let text = plain(&[&short[..], &["--seconds", "10"]].concat());
+    assert!(
+        text.contains("the 2.00 s loop played 2 times, 4.00 s, a call of 4 s")
+            && text.contains("--seconds 10 is not used")
+            && text.contains("cost: 51 credits"),
+        "{text}"
+    );
+    let c = json(&m.clip(&[&short[..], &["--dry-run", "--turns", "3"]].concat()))["call"].clone();
+    assert_eq!(
+        (
+            &c["seconds"],
+            &c["credits"],
+            &c["driver"]["turns"]["played"]
+        ),
+        (&6.into(), &76.into(), &3.into()),
+        "{c}"
+    );
+    add_move(&m, "bare", "3");
+    let text = plain(&["--pose", "wave", "--move", "bare", "--loop"]);
+    assert!(
+        text.contains("driver seam: ")
+            && text.contains("bare is no marked loop")
+            && text.contains("`gp move trim bare --loop --as NEW` first")
+            && !text.contains(" loop played "),
+        "{text}"
+    );
     let v = json(&m.clip(&[&short[..], &["--yes"]].concat()));
     let span = serde_json::json!([4, 5, 6, 7, 8, 9]);
     assert_eq!(

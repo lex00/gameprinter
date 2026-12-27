@@ -167,6 +167,10 @@ pub struct AddArgs {
     /// How many pictures it keeps, in place of a rate.
     #[arg(long, value_name = "N")]
     pub count: Option<usize>,
+    /// For a marked loop that loops: how many whole turns of it a call
+    /// sends (default: two, or what the call's length asks).
+    #[arg(long, value_name = "N")]
+    pub turns: Option<u32>,
 }
 
 #[derive(Args)]
@@ -277,6 +281,9 @@ struct Clip {
     rate: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     count: Option<usize>,
+    /// How many turns of a marked loop its call sends (`--turns`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turns: Option<u32>,
 }
 
 /// A set, where it is and whose.
@@ -411,6 +418,9 @@ impl<'a> Ctx<'a> {
                 if let Some(n) = c.seconds {
                     flag("seconds", &n.to_string());
                 }
+                if let Some(n) = c.turns {
+                    flag("turns", &n.to_string());
+                }
                 if let Some(r) = &self.set.ratio {
                     flag("ratio", r);
                 }
@@ -509,7 +519,8 @@ struct Step {
     /// a call not yet made.
     pictures: Option<usize>,
     bytes: Option<u64>,
-    /// For a clip that loops: its driver's seam, as its dry run says it.
+    /// For a clip that loops: its driver's turns and seam, as its dry run
+    /// says them.
     #[serde(skip_serializing_if = "Option::is_none")]
     seam: Option<String>,
     /// `gp theme pose clip`'s arguments.
@@ -646,8 +657,7 @@ impl Ctx<'_> {
                 let s = sending(&a, &p, self.paths, again.as_ref())?;
                 if let Some(d) = &s.driven {
                     size = (Some(d.pictures), Some(d.bytes));
-                    let said: Vec<String> =
-                        d.turns_said().into_iter().chain(d.seam_said()).collect();
+                    let said = d.loop_said();
                     seam = (!said.is_empty()).then(|| said.join("; "));
                 }
                 let credits = s.call.credits;
@@ -1055,6 +1065,7 @@ fn add(a: &AddArgs, paths: &Paths) -> Result<Outcome> {
         model: a.model.clone(),
         rate: a.rate,
         count: a.count,
+        turns: a.turns,
     };
     // A pose plays one loop, and a sequence the game starts by name is
     // not a pose's.

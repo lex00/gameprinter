@@ -58,6 +58,16 @@ pub(crate) enum Length {
     Turns(u32),
 }
 
+/// How a move is played as a clip's driver ([`Driver::turns`]).
+#[derive(Default)]
+pub(crate) struct Played {
+    /// The whole turns a marked loop is played; none for a move sent
+    /// once, by its seconds.
+    pub turns: Option<u32>,
+    /// Why a loop is not played two turns, with the seam's risk.
+    pub said: Option<String>,
+}
+
 /// A driver made ready: its file, its length and its size.
 pub(crate) struct Ready {
     pub file: PathBuf,
@@ -140,18 +150,77 @@ impl Driver {
         Ok(asked.unwrap_or(whole.min(most)))
     }
 
-    /// How many times it is played for a driver of `least` seconds or
-    /// more: a loop under that length, for a clip that is to loop
-    /// (`looped`). The turns are enough that one whole turn lies after
-    /// the `settle` seconds a model takes to settle, and no more than a
-    /// call of `most` seconds holds. None for any other move.
-    pub fn turns(&self, looped: bool, least: u32, most: u32, settle: f64) -> Option<u32> {
+    /// How many times it is played as the driver of a clip: a marked
+    /// loop, for a clip that is to loop (`looped`), is played two turns at
+    /// least, since a model settles in the first and the cut is taken
+    /// from a later one. More when a turn is shorter: enough to reach a
+    /// call's `least` seconds, and enough that one whole turn lies after
+    /// the `settle` seconds a model takes to settle. `asked` is
+    /// `--turns`, which is taken as said or refused. The turns are no
+    /// more than a call of `most` seconds holds: with room for one alone
+    /// it is one, and `said` gives the seam's risk. No turns for any
+    /// other move.
+    pub fn turns(
+        &self,
+        looped: bool,
+        asked: Option<u32>,
+        (least, most): (u32, u32),
+        settle: f64,
+    ) -> Result<Played> {
+        let (name, s) = (&self.name, self.seconds);
+        if !(looped && self.is_loop && s > 0.0) {
+            if asked.is_some() {
+                bail!(
+                    "--turns: a marked loop is played in turns, for a clip that loops (--loop). {}",
+                    if self.is_loop {
+                        format!("The clip of {name} is not to loop")
+                    } else {
+                        format!(
+                            "{name} is no marked loop: gp move trim {name} --loop --as NEW cuts one"
+                        )
+                    }
+                );
+            }
+            return Ok(Played::default());
+        }
         let least = f64::from(least.max(SHORTEST));
-        (looped && self.is_loop && self.seconds > 0.0 && self.seconds + 0.05 < least).then(|| {
-            let long = ((least - 0.05) / self.seconds).ceil() as u32;
-            let settled = (settle.max(0.0) / self.seconds).ceil() as u32 + 1;
-            let fits = (f64::from(most) / self.seconds).floor() as u32;
-            long.max(settled).min(fits.max(1))
+        let long = ((least - 0.05) / s).ceil() as u32;
+        let settled = (settle.max(0.0) / s).ceil() as u32 + 1;
+        let fits = ((f64::from(most) + 0.05) / s).floor() as u32;
+        if fits == 0 {
+            return Ok(Played {
+                turns: None,
+                said: Some(format!(
+                    "the {s:.2} s loop is longer than the model's longest call, {most} s: its first seconds are sent once, so the clip does not come round and its seam will be seen to jump. A shorter loop fits (gp move trim)"
+                )),
+            });
+        }
+        if let Some(n) = asked {
+            if n < long.max(1) || n > fits {
+                bail!(
+                    "--turns {n}: {n} turns of the {s:.2} s loop are {:.2} s, and a call on this model is {least} to {most} s: {}",
+                    f64::from(n) * s,
+                    if long.max(1) == fits {
+                        format!("--turns {fits}")
+                    } else {
+                        format!("--turns {} to {fits}", long.max(1))
+                    }
+                );
+            }
+            return Ok(Played {
+                turns: Some(n),
+                said: None,
+            });
+        }
+        let n = long.max(settled).max(2).min(fits);
+        Ok(Played {
+            turns: Some(n),
+            said: (n < 2).then(|| {
+                format!(
+                    "two turns of the {s:.2} s loop are {:.2} s and the model's longest call is {most} s, so one turn is sent. A model settles in its first turn, so the seam may be seen to jump",
+                    2.0 * s
+                )
+            }),
         })
     }
 

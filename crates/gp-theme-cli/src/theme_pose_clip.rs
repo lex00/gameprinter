@@ -120,10 +120,17 @@ pub struct ClipArgs {
     #[arg(long, requires = "driver")]
     pub raw: bool,
     /// For a clip a move drives that loops: the seconds a video model
-    /// takes to settle. A short loop is played enough turns that a whole
+    /// takes to settle. A marked loop is played enough turns that a whole
     /// one lies after them, and the cut looks for the loop after them.
     #[arg(long, value_name = "SECONDS", default_value_t = crate::moves::measure::SETTLE)]
     pub settle: f64,
+    /// With --move and --loop, for a move that is a marked loop (gp move
+    /// trim --loop): how many whole turns of it the call sends. Default:
+    /// two, more for a turn shorter than the call's least length or the
+    /// settle time, and one when two are longer than the model's longest
+    /// call. The call's seconds follow.
+    #[arg(long, value_name = "N", requires = "driver")]
+    pub turns: Option<u32>,
     /// With --move: what is behind the character, in words, in place of
     /// the flat ground. Nothing is then cut away from behind the figure:
     /// each picture is the box of the frame that holds him, sized by him.
@@ -164,7 +171,8 @@ pub struct ClipArgs {
     pub model: Option<String>,
     /// With --words: the video's length (default: the model's shortest).
     /// With --move: default the move's length in whole seconds, and a
-    /// longer move is cut to it.
+    /// longer move is cut to it. A marked loop driving a clip that loops
+    /// is sent in whole turns and takes its length from them (--turns).
     #[arg(long, value_name = "N")]
     pub seconds: Option<u32>,
     /// With --words: the video's size, W:H (default: a square; with
@@ -767,13 +775,13 @@ pub(crate) struct Recipe {
     /// the same recipe but for the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remade_from: Option<Remade>,
-    /// The driver was a loop under the least length, played whole turns:
-    /// the clip is one turn of the video.
+    /// The driver was a marked loop, played whole turns: the clip is one
+    /// turn of the video.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turns: Option<Turns>,
 }
 
-/// A short loop played more than once as a call's driver.
+/// A marked loop played whole turns as a call's driver.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Turns {
     /// One turn's length in the driver, in seconds.
