@@ -28,6 +28,9 @@ use crate::moves::measure;
 use crate::theme_generate::dollars;
 use crate::theme_runway::VideoCall;
 
+/// The ground of a still sent for a clip on a backdrop of its own.
+const NEUTRAL: [u8; 3] = [128, 128, 128];
+
 /// The square frames a model may make, for a move as wide as it is tall.
 const SQUARE: [&str; 2] = ["940:940", "960:960"];
 
@@ -42,6 +45,8 @@ pub(super) struct Driven {
     cropped: String,
     /// Where the backdrop comes from, in the dry run's words.
     behind: String,
+    /// The still went on neutral grey, not the character's ground.
+    neutral: bool,
     /// About how many pictures the clip is cut to, and their size on disk
     /// in bytes: an estimate, each picture taken as large as the still's
     /// file.
@@ -561,7 +566,20 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
         again.map(|r| r.ground.as_str()).or(a.ground.as_deref()),
         again.is_some(),
     )?;
-    let png = first_frame(&figure, &sized, ground.rgb).png();
+    // On a backdrop of its own nothing is cut away, so the still goes on
+    // a neutral grey: a model painted a blue ground into the fur between
+    // the legs. A recipe kept from before sends the ground it sent.
+    let on = |rgb: [u8; 3]| first_frame(&figure, &sized, rgb).png();
+    let grey = whole.then(|| on(NEUTRAL));
+    let neutral = match (&grey, again) {
+        (Some(_), None) => true,
+        (Some(n), Some(r)) => sha_of(n) == r.first_frame_sha256,
+        _ => false,
+    };
+    let png = match grey {
+        Some(n) if neutral => n,
+        _ => on(ground.rgb),
+    };
     let words = a.words.as_deref().unwrap_or_default();
     let flat = format!(
         "one flat, even {} (#{:02X}{:02X}{:02X}) in every frame, the floor the same colour, with no shadow, gradient or light",
@@ -680,6 +698,7 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
             crop,
             cropped,
             behind: behind.said,
+            neutral,
             pictures,
             bytes: pictures as u64 * p.still.bytes,
             cut,
@@ -716,7 +735,7 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
     };
     let mb = d.ready.bytes as f64 / 1e6;
     let mut text = format!(
-        "{}: a video of {}, one Runway video-to-video call a move drives{}\n  model: {}\n  length: {} seconds\n  size: {w} by {h}\n  seed: none ({} takes none, so a remake is a new take)\n  move: {}, sha256 {}, {} by {}, {} s\n  crop: {crop}\n  driver: {}{:.1} s, {} by {}, {mb:.1} MB, no sound\n  reference: {still}, sha256 {}), on flat {}\n  ground: {}\n",
+        "{}: a video of {}, one Runway video-to-video call a move drives{}\n  model: {}\n  length: {} seconds\n  size: {w} by {h}\n  seed: none ({} takes none, so a remake is a new take)\n  move: {}, sha256 {}, {} by {}, {} s\n  crop: {crop}\n  driver: {}{:.1} s, {} by {}, {mb:.1} MB, no sound\n  reference: {still}, sha256 {}), on {}\n  ground: {}\n",
         p.cell,
         p.raw.name,
         match (&r.remade_from, again) {
@@ -740,7 +759,11 @@ pub(super) fn call_words(p: &Plan, s: &Send, d: &Driven, again: bool) -> (String
         d.ready.size[0],
         d.ready.size[1],
         pose::sha12(&r.still.sha256),
-        s.ground.name,
+        if d.neutral {
+            "neutral grey, since nothing is cut away".to_owned()
+        } else {
+            format!("flat {}", s.ground.name)
+        },
         s.ground.said[0],
     );
     for l in &s.ground.said[1..] {

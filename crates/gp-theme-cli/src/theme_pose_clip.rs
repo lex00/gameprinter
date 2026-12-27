@@ -1477,6 +1477,7 @@ fn make_video(
 ) -> Result<(String, PathBuf)> {
     let recipe = send.map(|s| &s.recipe);
     let driven = send.and_then(|s| s.driven.as_ref());
+    let still = send.map(|s| &s.png);
     let send = send.map(|s| (&s.call, &s.body));
     let mut ledger = Ledger::open(&pose::ledger_file(&p.run))?;
     // gp's own estimate, then the service's where its answer gives one.
@@ -1521,11 +1522,16 @@ fn make_video(
             if let Some(c) = r.json()["estimatedCost"]["credits"].as_f64() {
                 est.set(c.ceil() as u32);
             }
-            // The driver as it was sent stays beside the video.
+            // The driver and the still as they were sent stay beside the
+            // video.
             if let Some(d) = driven {
                 let to = driver_file(p, &t);
                 fs::create_dir_all(p.run.join("clips"))?;
                 fs::copy(&d.ready.file, &to).with_context(|| to.display().to_string())?;
+                if let Some(png) = still {
+                    let to = to.with_extension("").with_extension("still.png");
+                    fs::write(&to, png).with_context(|| to.display().to_string())?;
+                }
             }
             // The submitted line keeps the whole recipe, so a later run
             // that takes the task up, or cuts its video again, has it.
