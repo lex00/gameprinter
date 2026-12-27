@@ -532,6 +532,7 @@ body:not(.pose-open) #pose-list .rail-element { width: 260px; }
 /* SEND BACK and its words: not on an approved pose, which UNLOCK opens. */
 #pose-back { display: inline-flex; align-items: center; gap: 4px; }
 #pose-back-words { width: 22ch; }
+#pose-send-back { flex: none; white-space: nowrap; }
 #pose-back-reasons { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 #pose-bar.locked #pose-back { display: none; }
 #pose-nudge, #pose-mark-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 8px 0; }
