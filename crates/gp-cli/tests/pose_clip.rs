@@ -1198,6 +1198,15 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
         "{v}"
     );
     assert!(v["notes"].to_string().contains("earlier cut kept"), "{v}");
+    // The owner sends the clip's round back: its next dry run says why.
+    let back = ["theme", "pending", "say", "cheer", "blobs"];
+    let o = gp(
+        &m.home,
+        &[&back[..], &["--sent-back", "clip-hero-turn", "loop jumps"]].concat(),
+    );
+    assert!(o.status.success(), "{}", said(&o));
+    let v = json(&m.clip(&[&short[..], &["--dry-run"]].concat()));
+    assert_eq!(v["sent_back_for"], serde_json::json!(["loop jumps"]));
 }
 
 /// A move's rig (docs/moves.md, "The rig"): one paid call to a service

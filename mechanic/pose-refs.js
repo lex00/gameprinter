@@ -346,6 +346,9 @@ export function sentWhy(tag) {
  *  person's own words (GitHub issue 409). Each is kept as plain words. */
 export const BACK_REASONS = ["wrong pose", "wrong proportions", "background not flat", "cut fault", "not the same character"];
 
+/** Two more for a clip, after those: what a still can't have wrong. */
+export const CLIP_BACK_REASONS = ["loop jumps", "wrong size"];
+
 /** The words in SEND BACK's box with `reason` added: after what is there,
  *  and once. */
 export function withReason(words, reason) {

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { pendingRoute, pendingAddress, countWords, whyWords, cutWords, gameSize, groupHead, groupKey, groupParts, EVERY_MS,
   APPROVE_SAYS, CUT_CAPTION, approveBody, refusedWords, notWrittenWords, judgedParts, judgedHead, saidWords,
-  keepBody, keptMark, notBuiltWords, notBuiltOldWords, unshippedWords, stamp, agentNoteWords, earlierHead, bankParts, fitParts, refitParts, refitBody, roundParts } from "./pending.js";
+  keepBody, keptMark, notBuiltWords, notBuiltOldWords, unshippedWords, stamp, agentNoteWords, earlierHead, bankParts, fitParts, refitParts, refitBody, roundParts, sentBackBody, backReasons } from "./pending.js";
 import { BACK_REASONS, withReason } from "./pose-refs.js";
 
 import { clipClock, pictureAt, largeZoom, recipeWords, SPEEDS } from "./clip-play.js";
@@ -138,13 +138,23 @@ test("the words for why a pose waits, the cut, and the game size from the origin
   assert.equal(gameSize({}, null), null);
 });
 
-test("the page has the parts pending.js draws into; APPROVE on a round and KEEP APPROVED are its controls, and it never generates or spends", () => {
+test("the page has the parts pending.js draws into; APPROVE and SEND BACK on a round and KEEP APPROVED are its controls, and it never generates or spends", () => {
   const html = readFileSync(new URL("./screen.html", import.meta.url), "utf8");
   for (const id of ["pending", "pending-says", "pending-how", "pending-groups", "pending-open"]) assert.ok(html.includes(`id="${id}"`), `#${id}`);
   const js = readFileSync(new URL("./pending.js", import.meta.url), "utf8");
   assert.ok(!/generate|remake/.test(js.replace(/\/\/.*$/gm, "")), "the page asks for no picture to be made");
   const code = js.replace(/\/\/.*$/gm, "").replace(/\/\*\*[\s\S]*?\*\//g, "");
-  assert.ok(!/SEND BACK"|APPROVE ALL|sent-back/.test(code), "no SEND BACK, no APPROVE ALL SHOWN (owner 2026-12-08: a single approve)");
+  assert.ok(!/APPROVE ALL/.test(code), "no APPROVE ALL SHOWN");
+  // SEND BACK on a pose's waiting round, beside its APPROVE (GitHub issue
+  // 409): one button, the route the workspace's SEND BACK posts to, and
+  // the round, the words and nothing else in its body.
+  assert.equal((code.match(/button\("SEND BACK"/g) ?? []).length, 1, "one SEND BACK, on a pose's round");
+  assert.ok(code.includes('if (kind === "pose" && r.there && !r.takenOff && !r.sentBack) f.append(backControls(p, r, f, box, key));'), "on a round that waits, not one sent back already");
+  const pose = groupParts(reply.groups[0], "alook").poses[0];
+  assert.equal(pose.sendBack, "api/pending/sent-back?look=alook");
+  assert.deepEqual(sentBackBody(pose, pose.rounds[0], " wrong pose, his hat "), { cell: pose.cell, sha256s: [pose.rounds[0].sha256], words: "wrong pose, his hat" });
+  assert.deepEqual(backReasons({}), BACK_REASONS, "a still: the workspace's five");
+  assert.deepEqual(backReasons({ clip: "c" }).slice(5), ["loop jumps", "wrong size"], "a clip: two more");
   assert.equal((code.match(/button\(`APPROVE \$\{r\.label\}`/g) ?? []).length, 3, "one APPROVE on a pose's round, one on an element's, one on a refit round's (GitHub issue 247)");
   assert.ok(code.includes('if (kind === "element" && r.there && !r.notBuilt) {'), "an element's APPROVE only on a round its steps built");
   assert.equal((code.match(/approveRound\(p, r, f, box, key\)/g) ?? []).length, 2, "both through the one press, in flight and redrawn alike");

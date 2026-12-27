@@ -1825,10 +1825,9 @@ to it. An element's row has each waiting round, its output as the
 record's steps built it, and for one approved the picture the theme
 ships.
 
-Its one control on a picture is APPROVE under each waiting round of a
-pose or of an element (the owner, 2026-12-08: "it's not too bad opening a character from
-pending, maybe it does not need many controls, a single approve might be
-ok"); KEEP, below, is the other answer. A
+Its controls on a picture are APPROVE under each waiting round of a
+pose or of an element, and SEND BACK beside it on a pose's round (below);
+KEEP, below, is the other answer. A
 line under the counts (`#pending-how`) says once what it does: "APPROVE
 fits the picture into the theme here. Your agent lands it in the games
 repo and commits."
@@ -1880,8 +1879,8 @@ there are any, what the fit left, and LANDED IN THE GAMES REPO, NOT
 LANDED YET: YOUR AGENT LANDS IT AND COMMITS, or, for an approval said in
 chat and not entered, APPROVED, NOT ENTERED YET. A landed pose stays in
 the strip a day. A group whose poses are all judged comes after the groups
-that wait. A picture the owner sent back in chat (kept by `gp theme
-pending say`) is drawn dimmed with SENT BACK and their words until a
+that wait. A picture the owner sent back, here or in chat (kept by `gp theme
+pending say`), is drawn dimmed with SENT BACK and their words until a
 newer round is made, and that round carries MADE AGAIN AFTER YOU SENT IT
 BACK and the words. The count line adds how many are sent back and how
 many are approved and not landed.
@@ -1979,8 +1978,26 @@ not send is marked `+`, one this round dropped `-`. COPY PROMPT copies a
 round's prompt. `gp theme pending GAME THEME --prompts` prints the same.
 It adds no way to approve.
 
-There is no SEND BACK and no APPROVE ALL SHOWN: corrections and remakes
-stay in the editor (OPEN IN THE EDITOR) or in chat. An element's APPROVE
+SEND BACK is beside APPROVE on each waiting round of a pose, a still and
+a clip alike (`.pend-back`; GitHub issue 409). It has the pose
+workspace's five reasons at one press (WRONG POSE, WRONG PROPORTIONS,
+BACKGROUND NOT FLAT, CUT FAULT, NOT THE SAME CHARACTER), two more on a
+clip (LOOP JUMPS, WRONG SIZE), and a box for the owner's own words. A
+reason adds its words to the box, once, and nothing is sent until SEND
+BACK. The press posts that one round with the words to
+`api/pending/sent-back`: the `sent_back` line in the run's
+verdicts.jsonl that `gp theme pending say --sent-back` and the
+workspace's SEND BACK write, with `by: "page"`, and no call is made. With
+no words nothing is sent and the round says so. The round is then drawn
+dimmed with SENT BACK and the words, with no SEND BACK of its own, and
+the next dry run of `gp theme actor new` or `gp theme pose clip` for
+that pose prints "last round was sent back for:" with them. A theme
+whose characters were started from words has no pose workspace, so this
+is where its rounds are sent back. An element's round has no SEND BACK
+here.
+
+There is no APPROVE ALL SHOWN: remakes stay in the editor (OPEN IN THE
+EDITOR) or in chat. An element's APPROVE
 was left off this page until an approval stopped writing outputs that
 feed nothing into the theme folder (GitHub issue 241); it now keeps them
 under the theme's source. The GETs read only: the route reads the run folder, the theme's
@@ -2679,7 +2696,7 @@ page's do not yet.
 | `GET /api/pending/cut/CELL/SHA.png?look=THEME` | What an approval's paste would cut from a candidate: the figure on grey with the pixels cleared inside it in yellow |
 | `GET /api/pending/clip/CELL/SHA?look=THEME` | A clip's candidate as the page plays it: its `pictures`, each with its address (`.../K.png`) and the game `frames` it is shown for, `clear`, `size`, the `still`, the `recipe` and the `videos` (`.../video.mp4`, `.../driver.mp4`, where the run keeps them) |
 | `POST /api/pending/keep-approved?look=THEME` | KEEP: `{"cell" or "element", "sha256s", "seen_approved", "words"}`, the owner keeps what is approved and turns down those rounds made since: a `[[turned_down]]` table in the record and a `kept_approved` line of `RUN/verdicts.jsonl` with `by: "page"`; refused with nothing written when the approved picture is not `seen_approved`, a round named no longer waits, or nothing is named. Approves nothing |
-| `POST /api/pending/sent-back?look=THEME` | `{"cell" or "element", "sha256s", "words"}`: a send-back of those candidates with the owner's words, a line of `RUN/verdicts.jsonl` with `by: "page"`; refused with no words or a picture that is no candidate. No call is made. The page has no button for it |
+| `POST /api/pending/sent-back?look=THEME` | `{"cell" or "element", "sha256s", "words"}`: a send-back of those candidates with the owner's words, a line of `RUN/verdicts.jsonl` with `by: "page"`; refused with no words or a picture that is no candidate. No call is made. SEND BACK on the pending page and in the pose workspace post to it |
 | `GET /api/paths/SHA` | A stored path's log, for PLAY FROM HERE |
 | `POST /api/video/piece?name=NAME&at=BYTES[&type=TYPE]`, `POST /api/video/done` | [A video of your play](#a-video-of-your-play): a piece of the recording written at `at`, the file's length so far (409 for a piece sent again or out of order, or a name used already; 400 for a name that isn't small letters, digits, `-` and `_`); and its end, `{name, type, frames, about}`, which writes the file again with its length and `NAME.frames` and `NAME.json` beside it, answering `{path, bytes, seconds}` (404 for no such recording) |
 | `POST /api/report` | [Point and tell](#point-and-tell)'s REPORT IT: `{words, choice, box, under, view, side, pictures, frame, model_frame}` and the frame's way back (`path`, `start`, `inputs` as `api/clips` takes them; `clip`; or `model_frames`). Writes the report into the games checkout and files its row; answers `{report, n, row, asset, link}`. 400 with no words and no choice or no box, 404 with no games checkout |

@@ -2152,6 +2152,12 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
         let (t, v) = call_words(&p, &s, again.is_some());
         text.push_str(&t);
         out["call"] = v;
+        // What the owner said of the round this one answers.
+        let back = crate::theme_verdicts::last_sent_back(&p.run, Some(&p.f.src), &p.cell);
+        if !back.is_empty() {
+            let _ = writeln!(text, "  last round was sent back for: {}", back.join("; "));
+            out["sent_back_for"] = json!(back);
+        }
         // What the person's card says it costs (gp_mcp::asks::cost_of).
         out["dollars"] = json!(f64::from(s.call.credits) * rw::DOLLARS_PER_CREDIT);
         Some(s)

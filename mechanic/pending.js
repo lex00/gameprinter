@@ -17,8 +17,8 @@
 // on is refused. The approval is kept in RUN/verdicts.jsonl, which
 // api/pending reads back: the pose goes to its group's folded JUDGED strip
 // with whether it is landed in the games repo. That is the page's one
-// control on a picture (owner, 2026-12-08: "a single approve might be ok");
-// sending back and remakes stay in the editor or in chat. An element's
+// control on a picture with SEND BACK (below); remakes stay in the editor
+// or in chat. An element's
 // waiting candidate that its record's steps built has APPROVE too, posting
 // to the elements panel's own approve route (api/elements/ID/approve) the
 // same way (owner, 2026-12-08: ten elements approved through the editor
@@ -79,10 +79,21 @@
 // where you sent it back, and the prompt it sent with the lines that differ
 // from the round before marked. COPY PROMPT copies a round's prompt.
 //
+// SEND BACK is beside APPROVE on each waiting round of a pose, a still and
+// a clip alike (GitHub issue 409; the owner's word: a reject with a reason
+// here is fine, and a theme whose characters were started from words has no
+// pose workspace to send one back in). The reasons at one press add their
+// words to the round's box, a clip has two more, and the owner may type
+// their own. The press posts to api/pending/sent-back, the route
+// `gp theme pending say --sent-back` and the workspace's SEND BACK write
+// through: a sent_back line in RUN/verdicts.jsonl, no call made. The round
+// then shows sent back with the words, and the next dry run of its pose
+// says them.
+//
 // What it decides is in the exported functions, tested on made-up replies in
 // pending.test.mjs; start() is the page.
 
-import { poseAddress } from "./pose-refs.js";
+import { poseAddress, BACK_REASONS, CLIP_BACK_REASONS, withReason } from "./pose-refs.js";
 import { elementAddress } from "./pose-elements.js";
 import { openRegionTool } from "./pose-region.js";
 import { clipFigure } from "./clip-play.js";
@@ -161,6 +172,18 @@ export function approveBody(item, round) {
 export function refusedWords(status, v, what = "NOT APPROVED") {
   const why = v?.error ?? (status ? `the server answered ${status}` : "the server could not be reached");
   return `${what}: ${why}`;
+}
+
+/** The reasons SEND BACK offers on a round: the pose workspace's five,
+ *  and two more on a clip. */
+export function backReasons(round) {
+  return round?.clip ? [...BACK_REASONS, ...CLIP_BACK_REASONS] : BACK_REASONS;
+}
+
+/** What the body of a SEND BACK press says: the pose, the one round it is
+ *  pressed on, and the words. The route keeps it as the page's. */
+export function sentBackBody(item, round, words) {
+  return { cell: item.cell, sha256s: [round.sha256], words: String(words ?? "").trim() };
 }
 
 /** What the body of a KEEP press says: the pose or element, every
@@ -458,6 +481,7 @@ export function groupParts(g, theme, now = Date.now()) {
       why: whyWords(p.why),
       editor: poseAddress(theme, p.cell),
       approve: p.approve ?? `api/poses/${encodeURIComponent(p.cell)}/approve?look=${encodeURIComponent(theme)}`,
+      sendBack: `api/pending/sent-back?look=${encodeURIComponent(theme)}`,
       original: p.original,
       gameSize: p.game_size ?? null,
       ...(p.clip ? { clip: true } : {}),
@@ -658,6 +682,63 @@ async function approveRound(item, r, f, box, key) {
   }
 }
 
+/** The words typed or pressed into a round's SEND BACK box, by its
+ *  picture, so a redraw of the list does not lose them. */
+const drafts = new Map();
+
+/** SEND BACK on one round: the press, the mark it leaves, and the redraw.
+ *  With no words nothing is sent, and the round says what to do. */
+async function sendBackRound(item, r, f, box, key, says) {
+  const body = sentBackBody(item, r, drafts.get(r.sha256));
+  if (!body.words) { says.textContent = "SAY WHAT IS WRONG: PRESS A REASON OR TYPE IT. NOTHING WAS SENT."; return; }
+  setBusy(true);
+  held.add(key);
+  let res;
+  try { res = await postJson(item.sendBack, body); } catch (e) { res = { ok: false, status: 0, v: { error: String(e?.message ?? e) } }; }
+  setBusy(false);
+  if (res.ok) {
+    drafts.delete(r.sha256);
+    f.querySelector(".pend-back")?.remove();
+    f.classList.add("pend-sent");
+    f.append(el("p", "pend-mark pend-bad", `SENT BACK ${clock(res.v.verdict?.at_ms ?? Date.now())} ON THE PAGE: "${res.v.verdict?.words ?? body.words}"`));
+    held.delete(key);
+    redraw(true);
+  } else {
+    note(key, refusedWords(res.status, res.v, "NOT SENT BACK"), "pend-note pend-bad");
+    held.delete(key);
+    redraw(true);
+  }
+}
+
+/** SEND BACK under a round's APPROVE: the reasons at one press, the box
+ *  for the owner's own words, and the button. */
+function backControls(item, r, f, box, key) {
+  const wrap = el("div", "pend-back");
+  const words = el("input", "field pend-back-words");
+  words.type = "text";
+  words.placeholder = "what is wrong with it";
+  words.setAttribute("aria-label", `What is wrong with ${r.label}: SEND BACK keeps these words`);
+  words.value = drafts.get(r.sha256) ?? "";
+  words.addEventListener("input", () => drafts.set(r.sha256, words.value));
+  const reasons = el("div", "pend-back-reasons");
+  for (const reason of backReasons(r)) {
+    const b = el("button", "btn s pend-reason", reason.toUpperCase());
+    b.type = "button";
+    b.title = `Adds "${reason}" to the words SEND BACK keeps for ${r.label}. Nothing is sent until SEND BACK`;
+    b.addEventListener("click", () => {
+      words.value = withReason(words.value, reason);
+      drafts.set(r.sha256, words.value);
+    });
+    reasons.append(b);
+  }
+  const says = el("p", "pend-mark pend-bad pend-back-says");
+  const send = button("SEND BACK", `Sends ${r.label} back with your words: kept as your verdict in the run's verdicts.jsonl, for your agent to read, and said in the next dry run of ${item.cell}. No call is made`,
+    () => void sendBackRound(item, r, f, box, key, says), "pend-send-back");
+  send.setAttribute("aria-label", `SEND BACK ${r.label}`);
+  wrap.append(reasons, words, send, says);
+  return wrap;
+}
+
 /** KEEP on a pose or an element: the press, the mark it leaves,
  *  and the redraw, as APPROVE has them. */
 async function keepApproved(item, box, key) {
@@ -827,6 +908,7 @@ function drawItem(p, kind) {
       f.append(button(`APPROVE ${r.label}`, `Approves ${r.label} as the editor's APPROVE does: fits it into the theme here and locks the pose. Your agent lands it in the games repo and commits`,
         () => void approveRound(p, r, f, box, key), "pend-approve"));
     }
+    if (kind === "pose" && r.there && !r.takenOff && !r.sentBack) f.append(backControls(p, r, f, box, key));
     if (kind === "pose" && r.there) f.append(regionButton(p, r.sha256, r.picture, r.label));
     if (kind === "element" && r.there && !r.notBuilt) {
       f.append(button(`APPROVE ${r.label}`, `Approves ${r.label} as the elements panel's APPROVE does: its record's steps build it again and write it into the games repo's theme with the record. Your agent commits it`,

@@ -730,6 +730,13 @@ body.pending-page main > :not(#pending) { display: none; }
 /* EDIT A REGION (pose-region.js): the button under a pose's picture, the
    line that opens a pose by its label, and the tool over the page. */
 .pend-region { max-width: 220px; }
+/* SEND BACK under a round's APPROVE: the reasons, the words, the button. */
+.pend-back { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 220px; }
+.pend-back-reasons { display: flex; flex-wrap: wrap; gap: 4px; }
+.pend-reason { white-space: nowrap; font-size: 11px; padding: 0 5px; }
+.pend-back-words { width: 220px; box-sizing: border-box; font-size: var(--f-s); }
+.pend-act.pend-send-back { border-color: var(--bad); color: var(--bad); max-width: 220px; }
+.pend-back-says:empty { display: none; }
 .pend-region-open { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; }
 .pend-region-cell { font: bold var(--f-s) var(--mono); text-transform: uppercase; background: var(--bg); color: var(--fg); border: 1px solid var(--muted); padding: 2px 6px; }
 .region-tool { position: fixed; inset: 0; z-index: 50; background: color-mix(in srgb, var(--bg) 85%, transparent); display: flex; align-items: flex-start; justify-content: center; overflow: auto; padding: 24px; }

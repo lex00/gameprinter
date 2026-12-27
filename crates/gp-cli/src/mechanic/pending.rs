@@ -21,10 +21,10 @@
 //! (`api/poses/CELL/approve`) with `"by": "page"`, which keeps the verdict
 //! there; an element's, on a candidate its record's steps built, posts to
 //! the elements panel's own (`api/elements/ID/approve`, each element's
-//! `approve`) the same way. The page has no SEND BACK (the owner's 2026-12-08 word: one
-//! control is enough); the route takes one all the same, for a page or a
-//! tool that sends it: the pose workspace's SEND BACK sends the candidate
-//! it shows with the words in its box (GitHub issue 276). KEEP APPROVED, on a pose or an element approved
+//! `approve`) the same way. The page's SEND BACK, beside APPROVE on each
+//! waiting round of a pose, posts that round with the owner's words to
+//! `api/pending/sent-back` (GitHub issue 409), as the pose workspace's
+//! SEND BACK posts the candidate it shows (GitHub issue 276). KEEP APPROVED, on a pose or an element approved
 //! with rounds made since that nobody judged, posts to
 //! `api/pending/keep-approved`.
 
