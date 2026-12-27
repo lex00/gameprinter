@@ -159,6 +159,8 @@ A move marked `unknown` or `asked` is for trials only. A released game's clips a
 | `--backdrop-picture FILE` | A picture of what is behind the character, in place of words |
 | `--whole-frame` | On a backdrop: keep each frame whole, in place of the box that holds the figure ("The figure's size") |
 | `--rate N`, `--count N` | How many pictures a second of the video the clip keeps, or how many pictures. Default: every frame |
+| `--speed N` | How fast the clip plays against its video ("The speed"). Default 1 |
+| `--beats N`, `--bpm N` | The clip's length in beats at a tempo, in place of a speed |
 | `--words "TEXT"` | More words for the prompt, if any |
 
 **The driver.** A move with a current rig drives from it, and the dry run says "driver: the move's rig (a plain render of it), --raw for the source video". The crop is then the rig's own figure box. ffmpeg makes the driving video ready: cropped, fitted whole inside the call's size at 720p, its sound dropped, 30 frames a second at most, cut to the seconds. Three seconds are under a megabyte. It goes in the call as a data URI, as the still does, and stays in the run's `clips/` beside the video that comes back. A move under 3 seconds is refused: trim a longer span.
@@ -191,7 +193,11 @@ One transform serves every picture of the clip. The figure stands as tall as the
 
 The clip's candidate keeps the figure's height, foot and box (`figure_fit`), so the video cut again, by `--video` or the set's `recut`, gives the same pictures. `--whole-frame` is the other way: each frame whole, drawn as tall as the still, whatever size the figure is in it. The prompt is the same either way.
 
-**The pictures.** A move-driven clip keeps every frame of the whole video, 24 a second from these models, and a loop is not cut short. Its length in game frames is the video's. `--rate 12` keeps fewer. The pictures are PNGs, so their size is the clip's cost to load: the dry run prints about how many there will be and about how large, and the cut prints what they are.
+**The pictures.** A move-driven clip keeps every frame of the whole video, 24 a second from these models, and a loop is not cut short. Its length in game frames is the video's at speed 1. `--rate 12` keeps fewer. The pictures are PNGs, so their size is the clip's cost to load: the dry run prints about how many there will be and about how large, and the cut prints what they are.
+
+**The speed.** How fast a clip plays is a setting of its cut, not of its video. The cut writes when each picture shows, in game frames at 60 a second, and `--speed N` divides the clip's length by N: the same pictures, each held 1/N as long, and a loop that many times shorter. 1 is the video's own speed, and about 1.6 looked right for one slow move. Where a picture would be held under one game frame, pictures are skipped evenly and the cut says how many. The cut prints the length: "length: 3.10 s, 4.0 beats at 77 a minute, at speed 1.6 (4.96 s at the video's own)". The beats are said when a tempo is given, `--bpm N` or the set's `bpm`. `--beats N` takes the speed that makes the clip N beats long at that tempo, to the nearest game frame. The clip's candidate keeps a speed other than 1 (`speed`), and the same video cut again with `--video` takes it unless the cut says another. `--hold N` is the other way to time a clip, game frames a picture, and goes with neither.
+
+The speed changes no video and costs nothing: the set's `recut --speed N` or `--beats N` cuts a made clip again at another. The right speed depends on the music the game plays, so it is set for each clip. A game that changes its tempo while it plays is not covered yet: a clip has one speed, fixed when it is cut.
 
 **The cost.** `kling_4` at 720p is 9.4 credits for each second of the clip, and 9.4 again for each second of the longer of the clip and the driver. At 1080p it is 14.1 and 14.1. `kling_4_flash` is 6.3 and 6.3, 29 credits at least, and gp asks it for 720p alone. The sum is rounded up: 3 seconds on `kling_4` are 57 credits, $0.57. The dry run prints the model, the seconds, the size, the move, the crop, the driver's length and size, the pictures, the backdrop, the layers, the prompt and the cost, and makes no call. A real call asks first unless `--yes`, and the run's ledger keeps its lines with the service's own estimate.
 
@@ -212,6 +218,8 @@ gp theme actor moves status mygame paper --actor fox
 gp theme actor moves make mygame paper --actor fox --dry-run
 gp theme actor moves make mygame paper --actor fox --final
 gp theme actor moves recut mygame paper --actor fox --rate 12
+gp theme actor moves defaults mygame paper --actor fox --bpm 77
+gp theme actor moves recut mygame paper --actor fox --only fox-spin --beats 4
 ```
 
 The set is `THEME-src/moves/ACTOR.toml`, in a folder of its own beside `actors/`. Every file of `actors/` is read as an actor, and an actor's record takes no table it does not know. So the set stays out of both, and nothing that reads an actor changed.
@@ -240,21 +248,24 @@ seconds = 4
 | `ratio`, `backdrop` | The videos' size and what is behind the character, for every clip |
 | `backdrop_picture` | A picture of what is behind the character, a file of the theme's source by its path from there. It goes before the set's words. With neither, a clip takes the theme's backdrop |
 | `rate`, `count` | How many pictures a second a clip keeps, or how many pictures. With neither it keeps every frame |
+| `speed` | How fast a clip plays against its video, for a clip that says none. Default 1 |
+| `bpm` | The tempo the clips play to, in beats a minute. Each cut says its length in beats, and a clip's `beats` are counted at it |
 | `clip.name` | The clip's name, its folder under `theme/art/clips` |
 | `clip.move` | The move's name in the library |
 | `clip.sha256` | The move's video the clip was last made from. `make` writes it |
 | `clip.pose`, `clip.play` | What the clip is shown for: a pose, or a sequence the game starts by name (`ENTITY.NAME`). A pose plays one loop, so one clip with `loop` names a pose. Any number name a sequence each |
-| `clip.loop`, `clip.crop`, `clip.seconds`, `clip.words`, `clip.whole_frame` | `gp theme pose clip`'s `--loop`, `--move-crop`, `--seconds`, `--words` and `--whole-frame` |
+| `clip.loop`, `clip.crop`, `clip.seconds`, `clip.turns`, `clip.words`, `clip.whole_frame` | `gp theme pose clip`'s `--loop`, `--move-crop`, `--seconds`, `--turns`, `--words` and `--whole-frame` |
+| `clip.speed`, `clip.beats` | The clip's own speed, or its length in beats at the set's `bpm`. With beats, each cut takes the speed that makes it that long |
 | `clip.backdrop`, `clip.model`, `clip.rate`, `clip.count` | The clip's own, in place of the set's |
 
 | Command | What it does |
 |---|---|
-| `add CLIP --move NAME --pose POSE` | Puts a clip in the set, or changes the one of that name. `--play ENTITY.NAME` in place of `--pose`. `--rate` or `--count` says how many pictures it keeps. It refuses a move the library has not got, a pose the game has not got and a second clip that loops on one pose, and prints the move's rights |
+| `add CLIP --move NAME --pose POSE` | Puts a clip in the set, or changes the one of that name. `--play ENTITY.NAME` in place of `--pose`. `--rate` or `--count` says how many pictures it keeps, `--speed` or `--beats` how fast it plays and `--turns` how many turns of a loop are sent. It refuses a move the library has not got, a pose the game has not got and a second clip that loops on one pose, and prints the move's rights |
 | `drop CLIP` | Takes a clip out of the set. Its pictures stay in the theme |
-| `defaults` | Sets `--model`, `--draft-model`, `--ratio`, `--backdrop`, `--backdrop-picture`, `--rate` and `--count`. An empty value takes one off |
+| `defaults` | Sets `--model`, `--draft-model`, `--ratio`, `--backdrop`, `--backdrop-picture`, `--rate`, `--count`, `--speed` and `--bpm`. An empty value takes one off |
 | `status` | One line a clip: its state, the model it was made on, its move's style and rights, its pictures with how many a second and their size on disk, and what a draft and a final of it cost. A clip not yet made shows about how many pictures it would have. Then the clips of his the set does not name, and the totals. `--json` gives the same |
 | `make` | Makes each missing and stale clip. `--draft` (the default) makes them on the draft model. `--final` makes them on the final model and sends each draft's recipe again on it (`--redo --model`). `--only CLIP,...` names the clips, `--budget CREDITS` stops before a call would pass it, and `--dry-run` prints each call and the total |
-| `recut` | Cuts each made clip again from the video the run keeps, at the set's rate or `--rate N`: no call and no credits. `--only CLIP,...` names the clips and `--dry-run` writes nothing. The theme plays each new cut at once, and it waits on the pending page. An approved clip's approval stays on its earlier cut until the owner judges the new one, and `status` says `not judged` under it |
+| `recut` | Cuts each made clip again from the video the run keeps, at the set's rate or `--rate N`: no call and no credits. `--speed N` or `--beats N` cuts them at another speed, and the set keeps it for each clip cut. Each line says the clip's length in seconds, and in beats when the set has a `bpm`. `--only CLIP,...` names the clips and `--dry-run` writes nothing. The theme plays each new cut at once, and it waits on the pending page. An approved clip's approval stays on its earlier cut until the owner judges the new one, and `status` says `not judged` under it |
 
 A clip is `made`, a `draft` (made on the draft model), `missing` or `stale`. It is stale when the move's video, the rig that drove it, the still or the backdrop's picture is not the one it was made from, or when another move drove it. Approving the still does not make its clips stale.
 

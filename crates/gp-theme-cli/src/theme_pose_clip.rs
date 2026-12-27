@@ -209,6 +209,21 @@ pub struct ClipArgs {
     /// 60 game frames a second).
     #[arg(long, value_name = "N")]
     pub hold: Option<u64>,
+    /// How fast the clip plays against its video: at 1.6 each picture is
+    /// held 1.6 times shorter and the clip is that much shorter in game
+    /// frames. The pictures are the same; where one would be held under a
+    /// game frame, pictures are skipped evenly. Default: the speed the
+    /// clip's earlier cut of this video kept, else 1.
+    #[arg(long, value_name = "N", conflicts_with_all = ["hold", "beats"])]
+    pub speed: Option<f64>,
+    /// The clip's length in beats at --bpm, in place of a speed: the
+    /// speed is the one that makes it that long.
+    #[arg(long, value_name = "N", conflicts_with = "hold")]
+    pub beats: Option<f64>,
+    /// The tempo the clip plays to, in beats a minute: its length is
+    /// said in beats too, and --beats is counted at it.
+    #[arg(long, value_name = "N")]
+    pub bpm: Option<f64>,
     /// The background's colour (RRGGBB, #RRGGBB; default: the commonest at
     /// the frame's edge, or the frames' own clear pixels).
     #[arg(long, value_name = "COLOUR")]
@@ -1588,6 +1603,42 @@ struct Made {
     fit: Option<sized::Fit>,
     /// The video's size.
     video: [u32; 2],
+    /// How fast it plays against its video, and how long the pictures
+    /// last there, in seconds.
+    speed: f64,
+    own_seconds: f64,
+    /// How many pictures the speed left out.
+    skipped: usize,
+}
+
+impl Made {
+    /// The clip's length in seconds of the game, at 60 game frames a
+    /// second.
+    fn seconds(&self) -> f64 {
+        self.times.last().map_or(0.0, |t| t.1 as f64 / 60.0)
+    }
+
+    /// Its length in words: the seconds, the speed, and the beats at
+    /// `bpm` beats a minute when a tempo is given.
+    fn length_said(&self, bpm: Option<f64>) -> String {
+        let mut said = format!("{:.2} s", self.seconds());
+        if let Some(b) = bpm {
+            let _ = write!(
+                said,
+                ", {:.1} beats at {b} a minute",
+                self.seconds() * b / 60.0
+            );
+        }
+        if (self.speed - 1.0).abs() > 1e-9 {
+            let _ = write!(
+                said,
+                ", at speed {} ({:.2} s at the video's own)",
+                (self.speed * 1000.0).round() / 1000.0,
+                self.own_seconds
+            );
+        }
+        said
+    }
 }
 
 /// Picks and cuts the clip. `made` is a video whose first frame is the
@@ -1754,13 +1805,50 @@ fn cut(
             bail!("frame {i} is too small to draw at the still's size");
         }
     }
+    // The clip's speed is a setting of the cut: the same pictures, held
+    // shorter or longer, and the whole that much shorter or longer in
+    // game frames.
     let n = pictures.len() as u64;
-    let total = match a.hold {
-        Some(0) => bail!("--hold 0: one game frame at least"),
-        Some(h) => h * n,
-        None => (picked.seconds * 60.0).round() as u64,
+    let own = (picked.seconds * 60.0).round().max(1.0);
+    for (flag, v) in [("speed", a.speed), ("beats", a.beats), ("bpm", a.bpm)] {
+        if v.is_some_and(|v| !(v.is_finite() && v > 0.0)) {
+            bail!("--{flag}: a number above 0");
+        }
     }
-    .max(n);
+    let total = match (a.hold, a.beats, a.speed) {
+        (Some(0), ..) => bail!("--hold 0: one game frame at least"),
+        (Some(h), ..) => (h * n).max(n),
+        (None, Some(b), _) => {
+            let Some(bpm) = a.bpm else {
+                bail!(
+                    "--beats {b}: at what tempo? --bpm N, or the set's (gp theme actor moves defaults --bpm N)"
+                );
+            };
+            ((b * 3600.0 / bpm).round() as u64).max(1)
+        }
+        (None, None, Some(x)) => ((own / x).round() as u64).max(1),
+        (None, None, None) => (own as u64).max(n),
+    };
+    let speed = match (a.hold, a.beats.or(a.speed)) {
+        (None, Some(_)) => own / total as f64,
+        _ => 1.0,
+    };
+    // Under one game frame a picture, pictures are left out evenly.
+    let keep: Vec<usize> = (0..total.min(n))
+        .map(|k| (k * n / total.min(n)) as usize)
+        .collect();
+    let skipped = pictures.len() - keep.len();
+    let (pictures, frames): (Vec<Rgba>, Vec<usize>) = if skipped == 0 {
+        (pictures, picked.frames)
+    } else {
+        said.push(format!(
+            "{skipped} of {n} pictures are skipped, evenly: at this speed each would be held under one game frame"
+        ));
+        (
+            keep.iter().map(|k| pictures[*k].clone()).collect(),
+            keep.iter().map(|k| picked.frames[*k]).collect(),
+        )
+    };
     let times = clip::timing(pictures.len(), total);
     said.push(format!(
         "every picture: crop box {},{} to {},{} of the video, {:.3} of its pixels to one of the theme's, foot at {:.1},{:.1}",
@@ -1790,15 +1878,28 @@ fn cut(
             h[0], h[1]
         ));
     }
-    Ok(Made {
+    let made = Made {
         pictures,
         times,
         placing,
-        frames: picked.frames,
-        said,
+        frames,
+        said: Vec::new(),
         fit,
         video,
-    })
+        speed,
+        own_seconds: picked.seconds,
+        skipped,
+    };
+    said.push(format!(
+        "length: {}{}",
+        made.length_said(a.bpm),
+        if a.hold.is_none() && a.beats.or(a.speed).is_none() {
+            " (--speed N plays it faster or slower)"
+        } else {
+            ""
+        }
+    ));
+    Ok(Made { said, ..made })
 }
 
 /// The clip's picture files, as art.txt names them.
@@ -2083,6 +2184,9 @@ fn review(
     if let Some(f) = &m.fit {
         settings.insert("figure_fit".to_owned(), f.kept());
     }
+    if (m.speed - 1.0).abs() > 1e-9 {
+        settings.insert("speed".to_owned(), m.speed.to_string());
+    }
     // The call's recipe, where the clip's video is a paid call's.
     let recipe = paid.map(|k| &k.recipe);
     settings.extend(
@@ -2313,6 +2417,24 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
             p.notes.push(l.said);
         }
     }
+    // The speed an earlier cut of this call's video kept is taken again,
+    // unless this cut says its own.
+    if let Some(k) = &paid
+        && a.speed.is_none()
+        && a.beats.is_none()
+        && a.hold.is_none()
+        && let Some(x) = pose::candidates(&p.run, &p.cell)
+            .iter()
+            .rev()
+            .find(|c| c.task == k.task)
+            .and_then(|c| c.settings.get("speed")?.parse::<f64>().ok())
+    {
+        turned.speed = Some(x);
+        p.notes.push(format!(
+            "speed: the clip's earlier cut kept it, {} (--speed 1 for the video's own)",
+            (x * 1000.0).round() / 1000.0
+        ));
+    }
     let a = &turned;
     if let Some(k) = paid.as_mut().filter(|k| k.recipe.whole()) {
         k.fit = pose::candidates(&p.run, &p.cell)
@@ -2357,7 +2479,7 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
     }
     // What the clip costs to load: its pictures as the PNGs they are kept as.
     let bytes: usize = m.pictures.iter().map(|i| i.png().len()).sum();
-    let seconds = m.times.last().map_or(0.0, |t| t.1 as f64 / 60.0);
+    let seconds = m.seconds();
     let _ = writeln!(
         text,
         "  {} pictures, {:.1} a second, {:.1} MB as PNG",
@@ -2366,6 +2488,12 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
         bytes as f64 / 1e6
     );
     out["bytes"] = json!(bytes);
+    out["seconds"] = json!(m.seconds());
+    out["speed"] = json!(m.speed);
+    out["length"] = json!(m.length_said(a.bpm));
+    out["bpm"] = json!(a.bpm);
+    out["beats"] = json!(a.bpm.map(|b| m.seconds() * b / 60.0));
+    out["skipped"] = json!(m.skipped);
     out["pictures"] = json!(m.pictures.len());
     out["frames"] = json!(m.frames);
     out["placing"] = json!(m.placing);

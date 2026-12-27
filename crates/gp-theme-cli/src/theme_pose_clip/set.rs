@@ -88,9 +88,18 @@ pub enum SetCmd {
         /// How many pictures a clip keeps, in place of a rate.
         #[arg(long, value_name = "N")]
         count: Option<String>,
+        /// How fast a clip plays against its video (default 1), for a
+        /// clip that says no speed or beats of its own.
+        #[arg(long, value_name = "N")]
+        speed: Option<String>,
+        /// The tempo the clips play to, in beats a minute: each clip's
+        /// length is said in beats, and a clip's beats are counted at it.
+        #[arg(long, value_name = "N")]
+        bpm: Option<String>,
     },
     /// Cut the set's made clips again from the videos the run keeps, at
-    /// the set's rate or --rate: no call, 0 credits. The theme plays each
+    /// the set's rate or --rate, and at each clip's speed, or --speed or
+    /// --beats, which the set then keeps for them: no call, 0 credits. The theme plays each
     /// new cut at once and it waits on the pending page. An approved
     /// clip's approval stays on its earlier cut until the owner judges
     /// the new one, and status says so.
@@ -167,6 +176,13 @@ pub struct AddArgs {
     /// How many pictures it keeps, in place of a rate.
     #[arg(long, value_name = "N")]
     pub count: Option<usize>,
+    /// How fast it plays against its video (default: the set's, else 1).
+    #[arg(long, value_name = "N", conflicts_with = "beats")]
+    pub speed: Option<f64>,
+    /// Its length in beats at the set's tempo (defaults --bpm), in place
+    /// of a speed: each cut takes the speed that makes it that long.
+    #[arg(long, value_name = "N")]
+    pub beats: Option<f64>,
     /// For a marked loop that loops: how many whole turns of it a call
     /// sends (default: two, or what the call's length asks).
     #[arg(long, value_name = "N")]
@@ -184,6 +200,14 @@ pub struct RecutArgs {
     /// clip's own.
     #[arg(long, value_name = "N")]
     pub rate: Option<f64>,
+    /// How fast each clip cut plays against its video. The set keeps it
+    /// for those clips, in place of their beats.
+    #[arg(long, value_name = "N", conflicts_with = "beats")]
+    pub speed: Option<f64>,
+    /// Each clip cut is this many beats long at the set's tempo. The set
+    /// keeps it for those clips, in place of their speed.
+    #[arg(long, value_name = "N")]
+    pub beats: Option<f64>,
     /// Say what would be cut and write nothing.
     #[arg(long)]
     pub dry_run: bool,
@@ -243,6 +267,12 @@ struct Set {
     rate: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     count: Option<usize>,
+    /// How fast a clip plays against its video, 1 with none said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    speed: Option<f64>,
+    /// The tempo the clips play to, in beats a minute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bpm: Option<f64>,
     #[serde(default, rename = "clip", skip_serializing_if = "Vec::is_empty")]
     clips: Vec<Clip>,
 }
@@ -281,6 +311,11 @@ struct Clip {
     rate: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     count: Option<usize>,
+    /// Its own speed, or its length in beats at the set's tempo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    speed: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    beats: Option<f64>,
     /// How many turns of a marked loop its call sends (`--turns`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turns: Option<u32>,
@@ -446,6 +481,17 @@ impl<'a> Ctx<'a> {
         };
         if let Some((k, n)) = many(c.rate, c.count).or(many(self.set.rate, self.set.count)) {
             v.extend([format!("--{k}"), n]);
+        }
+        // How fast: the clip's beats or speed, else the set's speed, else
+        // the video's own. It is always said, so a cut takes no earlier
+        // cut's.
+        let fast = match (c.beats, c.speed.or(self.set.speed)) {
+            (Some(b), _) => ("beats", b),
+            (None, x) => ("speed", x.unwrap_or(1.0)),
+        };
+        v.extend([format!("--{}", fast.0), fast.1.to_string()]);
+        if let Some(b) = self.set.bpm {
+            v.extend(["--bpm".to_owned(), b.to_string()]);
         }
         if c.looped && !matches!(how, How::Final { .. }) {
             v.push("--loop".to_owned());
@@ -1065,6 +1111,8 @@ fn add(a: &AddArgs, paths: &Paths) -> Result<Outcome> {
         model: a.model.clone(),
         rate: a.rate,
         count: a.count,
+        speed: a.speed,
+        beats: a.beats,
         turns: a.turns,
     };
     // A pose plays one loop, and a sequence the game starts by name is
@@ -1146,7 +1194,7 @@ fn drop(of: &Of, clip: &str, paths: &Paths) -> Result<Outcome> {
     ))
 }
 
-fn defaults(of: &Of, said: [(&str, &Option<String>); 7], paths: &Paths) -> Result<Outcome> {
+fn defaults(of: &Of, said: [(&str, &Option<String>); 9], paths: &Paths) -> Result<Outcome> {
     let mut x = Ctx::open(of, paths, true)?;
     for (k, v) in said {
         let Some(v) = v.as_deref().map(str::trim) else {
@@ -1175,6 +1223,18 @@ fn defaults(of: &Of, said: [(&str, &Option<String>); 7], paths: &Paths) -> Resul
                     None => (None, x.set.rate),
                 };
             }
+            "speed" | "bpm" => {
+                let n = match v.map(|v| v.parse::<f64>().ok().filter(|n| *n > 0.0)) {
+                    Some(None) => bail!("--{k}: a number above 0, or empty to take it off"),
+                    Some(n) => n,
+                    None => None,
+                };
+                if k == "speed" {
+                    x.set.speed = n;
+                } else {
+                    x.set.bpm = n;
+                }
+            }
             _ => x.set.backdrop = v,
         }
     }
@@ -1191,9 +1251,9 @@ fn defaults(of: &Of, said: [(&str, &Option<String>); 7], paths: &Paths) -> Resul
     Ok(Outcome::ok(
         json!({"file": x.file, "model": s.model, "draft_model": s.draft_model,
             "ratio": s.ratio, "backdrop": s.backdrop, "backdrop_picture": s.backdrop_picture,
-            "rate": s.rate, "count": s.count}),
+            "rate": s.rate, "count": s.count, "speed": s.speed, "bpm": s.bpm}),
         format!(
-            "{}'s set ({}): final on {}, drafts on {}, size {}, backdrop {}, {}\n",
+            "{}'s set ({}): final on {}, drafts on {}, size {}, backdrop {}, {}, speed {}, {}\n",
             of.actor,
             x.file.display(),
             or(&s.model, FINAL),
@@ -1207,6 +1267,11 @@ fn defaults(of: &Of, said: [(&str, &Option<String>); 7], paths: &Paths) -> Resul
                 (Some(r), _) => format!("{r} pictures a second"),
                 (_, Some(n)) => format!("{n} pictures a clip"),
                 _ => "every frame of a clip's video a picture".to_owned(),
+            },
+            s.speed.unwrap_or(1.0),
+            match s.bpm {
+                Some(b) => format!("{b} beats a minute"),
+                None => "no tempo".to_owned(),
             },
         ),
     ))
@@ -1377,6 +1442,23 @@ fn recut(a: &RecutArgs, paths: &Paths) -> Result<Outcome> {
             (c.rate, c.count) = (None, None);
         }
     }
+    // --speed or --beats is the clips' own from here on: the set keeps
+    // it for each clip cut.
+    if a.beats.is_some() && x.set.bpm.is_none() {
+        bail!(
+            "--beats: the set has no tempo: gp theme actor moves defaults {} {} --actor {} --bpm N",
+            a.of.game,
+            a.of.theme,
+            a.of.actor
+        );
+    }
+    if a.speed.is_some() || a.beats.is_some() {
+        for c in &mut x.set.clips {
+            if a.only.is_empty() || a.only.contains(&c.name) {
+                (c.speed, c.beats) = (a.speed, a.beats);
+            }
+        }
+    }
     let mut text = format!(
         "{}'s moves in {}/{} cut again from their videos: no call, 0 credits\n",
         a.of.actor, a.of.game, a.of.theme
@@ -1427,9 +1509,10 @@ fn recut(a: &RecutArgs, paths: &Paths) -> Result<Outcome> {
         lines.push(vec![
             c.name.clone(),
             format!(
-                "{} pictures, {:.1} MB as PNG{}",
+                "{} pictures, {:.1} MB as PNG, {}{}",
                 v["pictures"],
                 v["bytes"].as_f64().unwrap_or(0.0) / 1e6,
+                v["length"].as_str().unwrap_or_default(),
                 if r.approved {
                     "; the approval is of its earlier cut, and this one is not judged"
                 } else {
@@ -1439,10 +1522,40 @@ fn recut(a: &RecutArgs, paths: &Paths) -> Result<Outcome> {
         ]);
         cut.push(
             json!({"clip": c.name, "pictures": v["pictures"], "bytes": v["bytes"],
-            "approved": r.approved}),
+            "seconds": v["seconds"], "speed": v["speed"], "beats": v["beats"],
+            "skipped": v["skipped"], "approved": r.approved}),
         );
     }
+    let kept = (a.speed.is_some() || a.beats.is_some()) && !a.dry_run && !cut.is_empty();
+    if kept {
+        // Only the clips that were cut keep it.
+        let was = read(&x.file, &a.of.actor)?;
+        for (c, old) in x.set.clips.iter_mut().zip(&was.clips) {
+            if left.contains(&c.name) {
+                (c.speed, c.beats) = (old.speed, old.beats);
+            }
+        }
+        if a.rate.is_some() {
+            // --rate is this run's alone.
+            (x.set.rate, x.set.count) = (was.rate, was.count);
+            for (c, old) in x.set.clips.iter_mut().zip(&was.clips) {
+                (c.rate, c.count) = (old.rate, old.count);
+            }
+        }
+        x.write()?;
+    }
     text.push_str(&table(&lines));
+    if kept {
+        let _ = writeln!(
+            text,
+            "the set keeps {} for each clip cut ({})",
+            match (a.beats, a.speed) {
+                (Some(b), _) => format!("{b} beats"),
+                (None, x) => format!("speed {}", x.unwrap_or(1.0)),
+            },
+            x.file.display()
+        );
+    }
     text.push_str(if a.dry_run {
         "dry run: nothing was written\n"
     } else {
@@ -1511,6 +1624,8 @@ pub fn run(cmd: &SetCmd, paths: &Paths) -> Result<Outcome> {
             backdrop_picture,
             rate,
             count,
+            speed,
+            bpm,
         } => defaults(
             of,
             [
@@ -1521,6 +1636,8 @@ pub fn run(cmd: &SetCmd, paths: &Paths) -> Result<Outcome> {
                 ("backdrop_picture", backdrop_picture),
                 ("rate", rate),
                 ("count", count),
+                ("speed", speed),
+                ("bpm", bpm),
             ],
             paths,
         ),

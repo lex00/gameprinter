@@ -1538,6 +1538,40 @@ fn a_set_of_moves_says_what_is_made_and_makes_the_rest() {
         (&2.into(), &2.0.into(), &2.into()),
         "{c}"
     );
+    // A clip's speed is a setting of its cut: the same video cut again
+    // at speed 2 has the same pictures held half as long, for nothing,
+    // and the set keeps the speed. With a tempo the length is said in
+    // beats, and --beats takes the speed that makes the clip that long.
+    // Where a picture would be held under a game frame, pictures are
+    // skipped evenly. The approval stays where it was.
+    json(&set("defaults", &["--bpm", "120"]));
+    let cheer = ["--only", "hero-cheer"];
+    let v = json(&set("recut", &[&cheer[..], &["--speed", "2"]].concat()))["cut"][0].clone();
+    assert_eq!(
+        (&v["pictures"], &v["seconds"], &v["speed"], &v["beats"]),
+        (&3.into(), &0.5.into(), &2.0.into(), &1.0.into()),
+        "{v}"
+    );
+    let kept = std::fs::read_to_string(m.games.join("cheer/themes/blobs-src/moves/hero.toml"));
+    assert!(kept.unwrap().contains("speed = 2.0"));
+    let o = set("recut", &[&cheer[..], &["--beats", "4"]].concat());
+    let v = json(&o)["cut"][0].clone();
+    assert_eq!(
+        (&v["seconds"], &v["speed"], &v["skipped"]),
+        (&2.0.into(), &0.5.into(), &0.into()),
+        "{v}"
+    );
+    let v = json(&set(
+        "recut",
+        &[&cheer[..], &["--speed", "30", "--dry-run"]].concat(),
+    ));
+    assert_eq!(
+        (&v["cut"][0]["pictures"], &v["cut"][0]["skipped"]),
+        (&2.into(), &1.into()),
+        "{v}"
+    );
+    assert!(gp_mcp::pose::approved(&run, "clip-hero-cheer"));
+    assert_eq!(posts(), 4);
 
     // The theme's picture of the still is written again, another file of
     // the same figure, as a change of format makes it. An approved still
