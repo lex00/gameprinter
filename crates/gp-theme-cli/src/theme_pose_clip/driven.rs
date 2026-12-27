@@ -28,6 +28,9 @@ use crate::moves::measure;
 use crate::theme_generate::dollars;
 use crate::theme_runway::VideoCall;
 
+/// The square frames a model may make, for a move as wide as it is tall.
+const SQUARE: [&str; 2] = ["940:940", "960:960"];
+
 /// The move's video as a call sends it.
 pub(super) struct Driven {
     pub ready: Ready,
@@ -445,6 +448,21 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
             a.ratio.as_deref(),
             a.looped,
         ),
+    };
+    // A move as wide as it is tall goes in a square frame where the
+    // model makes one: a model draws the character at its own size, and
+    // in a tall frame a reach to the side ran off its edge.
+    // The move's shape is its performer's box, or a rig's whole frame.
+    let shape = match (from.performer, &from.rig) {
+        (Some([_, _, w, h]), _) => Some([w, h]),
+        (None, Some(_)) => Some(from.size),
+        (None, None) => None,
+    };
+    let ratio = match ratio {
+        None if again.is_none() && shape.is_some_and(|[w, h]| w >= h) => SQUARE
+            .into_iter()
+            .find(|r| VideoCall::driven(model, Some(r), None, String::new(), 0.0).is_ok()),
+        said => said,
     };
     // The model's lengths and the frame's size, whatever the prompt.
     let sized = VideoCall::driven(model, ratio, None, String::new(), 0.0)?;

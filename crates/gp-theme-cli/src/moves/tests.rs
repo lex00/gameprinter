@@ -347,7 +347,7 @@ fn a_loop_is_one_turn_of_what_comes_round() {
     // A marked loop drives a clip that loops in whole turns, two at
     // least whatever its length: more to reach a call's three seconds,
     // and more that one whole turn lies after the 0.75 s a model takes
-    // to settle.
+    // to settle, and more that the call is five seconds or longer.
     let dir = d.path().join("moves/turn");
     let mut by = driver::Driver::of(Move::read(&dir).unwrap(), &dir, false).unwrap();
     let mut turns = |seconds: f64, asked: Option<u32>, most: u32, looped: bool| {
@@ -356,7 +356,14 @@ fn a_loop_is_one_turn_of_what_comes_round() {
             .map(|p| (p.turns, p.said.is_some()))
             .map_err(|e| e.to_string())
     };
-    for (seconds, n) in [(1.84, 2), (0.9, 4), (0.6, 5), (3.36, 2), (4.96, 2)] {
+    for (seconds, n) in [
+        (1.84, 3),
+        (0.9, 5),
+        (0.6, 7),
+        (2.12, 2),
+        (3.36, 2),
+        (4.96, 2),
+    ] {
         assert_eq!(turns(seconds, None, 30, true), Ok((Some(n), false)));
     }
     // --turns says how many, within what a call holds.

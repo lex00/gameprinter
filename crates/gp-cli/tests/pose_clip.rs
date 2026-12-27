@@ -853,6 +853,11 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
         "--api",
         &api,
     ];
+    // The move's performer box is wider than tall, so its frame is the
+    // model's square one unless --ratio says another.
+    let c = json(&m.clip(&[&flash[..], &["--dry-run"]].concat()))["call"].clone();
+    assert_eq!(c["ratio"], "940:940");
+    let flash = [&flash[..], &["--ratio", "720:1280"]].concat();
     let c = json(&m.clip(&[&flash[..], &["--dry-run"]].concat()))["call"].clone();
     assert_eq!(
         (
@@ -1140,7 +1145,8 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
     );
 
     // A loop under three seconds, for a clip that is to loop: the driver
-    // plays it twice, so a whole turn lies after the model settles, and
+    // plays it three times, so a whole turn lies after the model settles
+    // and the call is five seconds or longer, and
     // the call's seconds and its cost follow. The cut searches the video
     // for where it comes round: of the spans one turn long that start
     // after the first 0.75 s, the one whose last frame is nearest its
@@ -1157,6 +1163,7 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
     let short = [
         &short[..],
         &["--model", "kling_4_flash", "--name", "hero-turn"],
+        &["--ratio", "720:1280"],
     ]
     .concat();
     let o = m.clip(&[&short[..], &["--dry-run"]].concat());
@@ -1164,14 +1171,15 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
     assert_eq!(
         (&c["seconds"], &c["credits"], &c["driver"]["turns"]),
         (
-            &4.into(),
-            &51.into(),
-            &serde_json::json!({"seconds": 2.0, "played": 2})
+            &6.into(),
+            &76.into(),
+            &serde_json::json!({"seconds": 2.0, "played": 3})
         ),
         "{}",
         said(&o)
     );
-    // The turns are two whatever --seconds says, which no longer picks
+    // The turns reach a call of five seconds or more (three of this
+    // loop) whatever --seconds says, which no longer picks
     // them: --turns does, and the call's seconds and cost follow. A move
     // that is no marked loop is sent once, and its dry run says how to
     // cut one that comes round.
@@ -1179,7 +1187,7 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
     let c = json(&o)["call"].clone();
     assert_eq!(
         (&c["seconds"], &c["driver"]["turns"]["played"]),
-        (&4.into(), &2.into())
+        (&6.into(), &3.into())
     );
     let plain = |more: &[&str]| {
         let head = ["theme", "pose", "clip", "cheer", "blobs", "--actor", "hero"];
@@ -1188,19 +1196,19 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
     };
     let text = plain(&[&short[..], &["--seconds", "10"]].concat());
     assert!(
-        text.contains("the 2.00 s loop played 2 times, 4.00 s, a call of 4 s")
+        text.contains("the 2.00 s loop played 3 times, 6.00 s, a call of 6 s")
             && text.contains("--seconds 10 is not used")
-            && text.contains("cost: 51 credits"),
+            && text.contains("cost: 76 credits"),
         "{text}"
     );
-    let c = json(&m.clip(&[&short[..], &["--dry-run", "--turns", "3"]].concat()))["call"].clone();
+    let c = json(&m.clip(&[&short[..], &["--dry-run", "--turns", "2"]].concat()))["call"].clone();
     assert_eq!(
         (
             &c["seconds"],
             &c["credits"],
             &c["driver"]["turns"]["played"]
         ),
-        (&6.into(), &76.into(), &3.into()),
+        (&4.into(), &51.into(), &2.into()),
         "{c}"
     );
     add_move(&m, "bare", "3");

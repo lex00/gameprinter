@@ -15,6 +15,9 @@ use super::{Move, Rights, ffmpeg, folder, library, measure, sha_of};
 
 /// The fewest seconds of a video a call takes to drive it.
 pub(crate) const SHORTEST: u32 = 3;
+/// The seconds a loop's turns reach past, so the call is five seconds
+/// or more.
+const HELD: f64 = 4.0;
 /// The most frames a second a driver is sent with.
 const RATE: f64 = 30.0;
 
@@ -212,7 +215,11 @@ impl Driver {
                 said: None,
             });
         }
-        let n = long.max(settled).max(2).min(fits);
+        // A call of four seconds or fewer came back twice with its
+        // backdrop picture darkened, and none longer did: the turns
+        // reach past four seconds.
+        let held = (HELD / s).floor() as u32 + 1;
+        let n = long.max(settled).max(held).max(2).min(fits);
         Ok(Played {
             turns: Some(n),
             said: (n < 2).then(|| {
