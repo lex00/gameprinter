@@ -73,6 +73,9 @@ const PHOTO_LIGHTING: &str = "Soft, even studio light from the front, the same i
 
 const PHOTO_STANDS: &str = "The whole figure from the top of its head to its feet inside the picture with a margin, standing upright and facing the camera, limbs relaxed at its sides.";
 
+/// A still that is lifted by its shape stands in a grey studio: no ground
+/// is keyed, so none is named.
+const LIFT_FIXED: &str = "One figure alone. It stands in a plain photo studio: one seamless mid-grey backdrop and a plain grey floor of the same grey, lit evenly. Nothing in the picture carries text, letters, numbers, a logo or a brand mark.";
 const PHOTO_FIXED: &str = "One figure alone. It stands on a plain seamless studio backdrop of {ground}, lit evenly: the floor is the same colour as the wall, with no visible horizon line and no cast shadow. Nothing in the picture carries text, letters, numbers, a logo or a brand mark.";
 
 /// gp's words for a theme's kind of picture: its `global` and lighting
@@ -176,6 +179,18 @@ pub struct NewArgs {
     /// prompt. Kept as the round's recipe, to make it again later.
     #[arg(long, value_name = "WORDS", requires = "from")]
     pub made_by: Option<String>,
+    /// Lift the figure from its ground by its shape, as a clip's frames
+    /// are (`gp theme pose clip --lift`): `auto` (a Mac's own subject
+    /// lifting), `vision`, `birefnet` or `none`. The still is then made
+    /// in a plain grey studio and no colour is keyed, so no coloured
+    /// light falls on him. Kept in the round's recipe.
+    #[arg(long, value_name = "BY")]
+    pub lift: Option<String>,
+    /// Cut the pose's latest round again, from the picture as the model
+    /// returned it, for nothing: with --lift, a still made before is
+    /// lifted with no new call.
+    #[arg(long, conflicts_with_all = ["describe", "redo", "from"])]
+    pub recut: bool,
     /// Alone: send the pose's kept recipe again unchanged. With
     /// --describe: make an approved pose again from new words. The
     /// owner's word only.
@@ -222,6 +237,8 @@ struct Send {
 
 /// All the command writes, found before anything is paid or written.
 struct Plan {
+    /// `--lift`, kept in the round's recipe.
+    lift: Option<String>,
     game_dir: PathBuf,
     root: PathBuf,
     src: PathBuf,
@@ -699,6 +716,7 @@ fn plan(a: &NewArgs, paths: &Paths) -> Result<Plan> {
         makes.push(format!("the theme's model for stills, {m}"));
     }
     Ok(Plan {
+        lift: a.lift.clone(),
         game_dir,
         root,
         src,
@@ -810,13 +828,24 @@ fn words(
             rgb[2]
         ),
     );
-    let (composed, versions, own) = layers::compose_clip(&l, &a.actor, ground, stands, &fixed);
-    if let Some(p) = layers::ground_light_problem(&composed.text, ground) {
-        bail!("{p}");
+    let lifted = lifts(a);
+    let (composed, versions, own) = if lifted {
+        layers::compose_clip_on(&l, &a.actor, ground, stands, LIFT_FIXED, true)
+    } else {
+        layers::compose_clip(&l, &a.actor, ground, stands, &fixed)
+    };
+    if lifted {
+        notes.push(
+            "the figure is lifted by its shape from a grey studio: no ground is keyed".to_owned(),
+        );
+    } else {
+        if let Some(p) = layers::ground_light_problem(&composed.text, ground) {
+            bail!("{p}");
+        }
+        notes.push(format!(
+            "the ground is checked against the picture once it is made: keep {ground} out of his colours, outline and shading"
+        ));
     }
-    notes.push(format!(
-        "the ground is checked against the picture once it is made: keep {ground} out of his colours, outline and shading"
-    ));
     let theirs = Some(had.theme.still_model.trim()).filter(|m| !m.is_empty());
     let (model, model_from) = match (&a.model, theirs) {
         (Some(m), _) => (m.clone(), "--model"),
@@ -849,8 +878,13 @@ fn words(
             keep: (keep_picture, keep_model),
         },
         saves,
-        kept.as_deref() != Some(ground),
+        !lifted && kept.as_deref() != Some(ground),
     ))
+}
+
+/// Whether the still is lifted by its shape (`--lift`, and not `none`).
+fn lifts(a: &NewArgs) -> bool {
+    a.lift.as_deref().is_some_and(|l| l != "none")
 }
 
 /// The call, by the round its candidate will be.
@@ -951,6 +985,9 @@ fn review(p: &Plan, c: &Call, key: &str, task: &str, shown: &Rgba) -> Result<pos
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v))
     .collect();
+    if let Some(l) = p.lift.as_deref().filter(|l| *l != "none") {
+        settings.insert("lift".to_owned(), l.to_owned());
+    }
     if let Some(q) = &s.quality {
         settings.insert("quality".to_owned(), q.clone());
     }
@@ -1063,6 +1100,9 @@ fn write(a: &NewArgs, p: &Plan, shown: &Rgba) -> Result<Vec<PathBuf>> {
 
 pub fn run(a: &NewArgs, paths: &Paths) -> Result<Outcome> {
     let mut p = plan(a, paths)?;
+    if a.recut {
+        return recut(a, &p, &paths.home);
+    }
     let again = a.redo && a.describe.is_none();
     let mut call = call_of(&p)?;
     if let Some(by) = &a.made_by {
@@ -1215,7 +1255,58 @@ pub fn run(a: &NewArgs, paths: &Paths) -> Result<Outcome> {
         );
     }
     let (key, task, _) = pass.made.get(&call.id).cloned().unwrap_or_default();
-    land(a, &p, &call, (&key, &task), text, out)
+    land(a, &p, &call, (&key, &task), text, out, &paths.home)
+}
+
+/// The pose's latest round cut again from the picture the model returned
+/// (`--recut`): no call, no new round. The theme's picture is written.
+fn recut(a: &NewArgs, p: &Plan, home: &Path) -> Result<Outcome> {
+    let Some(round) = pose::candidates(&p.run, &p.cell)
+        .iter()
+        .map(|c| c.round)
+        .max()
+    else {
+        bail!("{} has no round to cut again: make its still first", p.cell);
+    };
+    let file = p
+        .run
+        .join("actors")
+        .join(format!("{}-r{round}.png", p.cell));
+    if !file.is_file() {
+        bail!(
+            "round {round} of {} keeps no picture at {}: it can't be cut again",
+            p.cell,
+            file.display()
+        );
+    }
+    let (figure, by) = cut(a, p.send.ground, &file, home)?;
+    let to = [
+        (p.size[0] * i64::from(p.scale)) as u32,
+        (p.size[1] * i64::from(p.scale)) as u32,
+    ];
+    let shown = crate::theme_ops::fit_box(&figure, to, FitBy::Box, Stand::Bottom);
+    let said = by.map_or_else(
+        || format!("keyed by its ground, {}", p.send.ground),
+        |by| format!("lifted by its shape, by {by}"),
+    );
+    if a.dry_run {
+        return Ok(Outcome::ok(
+            json!({"cell": p.cell, "round": round, "dry_run": true}),
+            format!(
+                "Would cut round {round} of {} again, {said}, and write {}.\nNothing was written.\n",
+                p.cell, p.file
+            ),
+        ));
+    }
+    let wrote = write(a, p, &shown)?;
+    Ok(Outcome::ok(
+        json!({"cell": p.cell, "round": round, "wrote": wrote}),
+        format!(
+            "round {round} of {} cut again, {said}: no call was made\nwrote {} files; nothing is committed\n",
+            p.cell,
+            wrote.len()
+        ),
+    ))
 }
 
 /// A picture made elsewhere as the round (`--from`): read, kept as the
@@ -1282,26 +1373,23 @@ fn outside(
     }
     link(p, a, paths)?;
     put(&call.out, &img.png())?;
-    land(a, p, call, ("", ""), text, out)
+    land(a, p, call, ("", ""), text, out, &paths.home)
 }
 
-/// Lands a round's picture, at the call's `out`: its ground cut, the
-/// figure in the pose's box, the candidate and the theme's files.
-fn land(
-    a: &NewArgs,
-    p: &Plan,
-    call: &Call,
-    (key, task): (&str, &str),
-    mut text: String,
-    mut out: serde_json::Value,
-) -> Result<Outcome> {
-    let s = &p.send;
-    // The result: its ground cut, and the figure in the pose's box.
-    let raw = Rgba::load(&call.out).map_err(anyhow::Error::msg)?;
+/// A round's picture with its ground gone: lifted by its shape with
+/// `--lift` (and by what), else keyed by the ground's colour.
+fn cut(a: &NewArgs, ground: &str, file: &Path, home: &Path) -> Result<(Rgba, Option<String>)> {
+    let raw = Rgba::load(file).map_err(anyhow::Error::msg)?;
+    if let Some((img, by)) =
+        crate::theme_pose_clip::lift::still(a.lift.as_deref(), home, file, &raw)?
+    {
+        return Ok((img, Some(by)));
+    }
+    let s_ground = ground;
     // A ground with a hue is keyed by it, as a clip's frames are: a model
     // asked for one flat colour still draws a floor and a shadow in darker
     // shades of it, which a cut by nearness to one colour leaves standing.
-    let sent = layers::ground_rgb(s.ground);
+    let sent = layers::ground_rgb(s_ground);
     // A figure of its ground's own hue goes with the ground: then the cut
     // by nearness stands, and the check below says the clash.
     let by_colour = crate::theme_ops::key(&raw, None, crate::theme_ops::KEY_NEAR, true, None);
@@ -1313,9 +1401,25 @@ fn land(
     if !figure.pixels.iter().any(|c| c[3] >= 128) {
         bail!(
             "the picture has no figure on its ground; it is kept at {} and nothing was written to the theme",
-            call.out.display()
+            file.display()
         );
     }
+    Ok((figure, None))
+}
+
+/// Lands a round's picture, at the call's `out`: its ground cut, the
+/// figure in the pose's box, the candidate and the theme's files.
+fn land(
+    a: &NewArgs,
+    p: &Plan,
+    call: &Call,
+    (key, task): (&str, &str),
+    mut text: String,
+    mut out: serde_json::Value,
+    home: &Path,
+) -> Result<Outcome> {
+    let s = &p.send;
+    let (figure, by) = cut(a, s.ground, &call.out, home)?;
     let to = [
         (p.size[0] * i64::from(p.scale)) as u32,
         (p.size[1] * i64::from(p.scale)) as u32,
@@ -1324,20 +1428,32 @@ fn land(
     let c = review(p, call, key, task, &shown)?;
     let wrote = write(a, p, &shown)?;
     // The ground against the figure that came back.
-    let fits = layers::ground_fits_of(&figure.pixels);
-    let check = layers::ground_check(&fits, s.ground);
-    let clash = fits.iter().any(|f| f.name == s.ground && !f.safe);
-    let _ = writeln!(
-        text,
-        "  {}{check}",
-        if clash { "warning: " } else { "ground: " }
-    );
-    if clash {
-        let _ = writeln!(
-            text,
-            "  the cut may have taken part of him for ground: look at the picture, and make him again on a safe ground with --ground"
-        );
-    }
+    let (clash, check) = match &by {
+        Some(by) => {
+            let _ = writeln!(
+                text,
+                "  ground: the figure is lifted from it by its shape, by {by}"
+            );
+            (false, format!("lifted by {by}"))
+        }
+        None => {
+            let fits = layers::ground_fits_of(&figure.pixels);
+            let check = layers::ground_check(&fits, s.ground);
+            let clash = fits.iter().any(|f| f.name == s.ground && !f.safe);
+            let _ = writeln!(
+                text,
+                "  {}{check}",
+                if clash { "warning: " } else { "ground: " }
+            );
+            if clash {
+                let _ = writeln!(
+                    text,
+                    "  the cut may have taken part of him for ground: look at the picture, and make him again on a safe ground with --ground"
+                );
+            }
+            (clash, check)
+        }
+    };
     let _ = writeln!(
         text,
         "wrote {} files; nothing is committed\n{} round {} ({}) waits on the pending page (gp theme pending {} {}). Nothing is approved: the owner says.\nnext: gp theme build {} {} --check and gp theme actor check {} {}",

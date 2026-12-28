@@ -423,6 +423,37 @@ pub(super) fn apply(frame: &Rgba, mask: &Rgba, ground: Option<&Ground>) -> Resul
     })
 }
 
+/// A still lifted (`gp theme actor new --lift`): the figure of `raw`, the
+/// picture at `file`, with its ground's colour out of its edge and its
+/// shadow kept, cut to the figure's own box. None for `none`.
+pub(crate) fn still(
+    by: Option<&str>,
+    home: &Path,
+    file: &Path,
+    raw: &Rgba,
+) -> Result<Option<(Rgba, String)>> {
+    let Some(by) = By::read(by, None)? else {
+        return Ok(None);
+    };
+    let ask = Ask {
+        by,
+        home: home.to_owned(),
+    };
+    let mask = masks(&ask, &[file.to_owned()], &[0], 1)?;
+    let l = apply(raw, &mask[0], ground(raw).as_ref())?;
+    let Some([x0, y0, x1, y1]) = l.figure else {
+        bail!("no figure was found in {} to lift", file.display());
+    };
+    // The shadow beside the figure is left out: a still stands in its box.
+    let mut img = Rgba::new(x1 - x0, y1 - y0);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            img.set(x - x0, y - y0, l.img.get(x, y));
+        }
+    }
+    Ok(Some((img, ask.by.said())))
+}
+
 /// The figure of a lifted clip: how tall it stands is the median of its
 /// frames' heights and its foot line the median of their lowest rows, so
 /// a jump or a raised arm changes neither; its middle is the mean of
