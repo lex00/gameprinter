@@ -96,6 +96,10 @@ pub enum SetCmd {
         /// length is said in beats, and a clip's beats are counted at it.
         #[arg(long, value_name = "N")]
         bpm: Option<String>,
+        /// Lift each clip's figure from its ground by its shape (gp
+        /// theme pose clip --lift): auto, vision or birefnet.
+        #[arg(long, value_name = "BY")]
+        lift: Option<String>,
     },
     /// Cut the set's made clips again from the videos the run keeps, at
     /// the set's rate or --rate, and at each clip's speed, or --speed or
@@ -273,6 +277,9 @@ struct Set {
     /// The tempo the clips play to, in beats a minute.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bpm: Option<f64>,
+    /// What each clip's figure is lifted from its ground by (`--lift`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lift: Option<String>,
     #[serde(default, rename = "clip", skip_serializing_if = "Vec::is_empty")]
     clips: Vec<Clip>,
 }
@@ -498,6 +505,8 @@ impl<'a> Ctx<'a> {
         }
         if c.whole_frame {
             v.push("--whole-frame".to_owned());
+        } else if let Some(by) = &self.set.lift {
+            v.extend(["--lift".to_owned(), by.clone()]);
         }
         if redo {
             v.push("--redo".to_owned());
@@ -1194,7 +1203,7 @@ fn drop(of: &Of, clip: &str, paths: &Paths) -> Result<Outcome> {
     ))
 }
 
-fn defaults(of: &Of, said: [(&str, &Option<String>); 9], paths: &Paths) -> Result<Outcome> {
+fn defaults(of: &Of, said: [(&str, &Option<String>); 10], paths: &Paths) -> Result<Outcome> {
     let mut x = Ctx::open(of, paths, true)?;
     for (k, v) in said {
         let Some(v) = v.as_deref().map(str::trim) else {
@@ -1206,6 +1215,10 @@ fn defaults(of: &Of, said: [(&str, &Option<String>); 9], paths: &Paths) -> Resul
             "draft_model" => x.set.draft_model = v,
             "ratio" => x.set.ratio = v,
             "backdrop_picture" => x.set.backdrop_picture = v,
+            "lift" => {
+                super::lift::By::read(v.as_deref(), None)?;
+                x.set.lift = v.filter(|v| v != "none");
+            }
             // A rate takes the count's place, and a count the rate's.
             "rate" => {
                 let n = v.map(|v| v.parse::<f64>().ok().filter(|r| *r > 0.0));
@@ -1251,9 +1264,9 @@ fn defaults(of: &Of, said: [(&str, &Option<String>); 9], paths: &Paths) -> Resul
     Ok(Outcome::ok(
         json!({"file": x.file, "model": s.model, "draft_model": s.draft_model,
             "ratio": s.ratio, "backdrop": s.backdrop, "backdrop_picture": s.backdrop_picture,
-            "rate": s.rate, "count": s.count, "speed": s.speed, "bpm": s.bpm}),
+            "rate": s.rate, "count": s.count, "speed": s.speed, "bpm": s.bpm, "lift": s.lift}),
         format!(
-            "{}'s set ({}): final on {}, drafts on {}, size {}, backdrop {}, {}, speed {}, {}\n",
+            "{}'s set ({}): final on {}, drafts on {}, size {}, backdrop {}, {}, speed {}, {}, {}\n",
             of.actor,
             x.file.display(),
             or(&s.model, FINAL),
@@ -1272,6 +1285,10 @@ fn defaults(of: &Of, said: [(&str, &Option<String>); 9], paths: &Paths) -> Resul
             match s.bpm {
                 Some(b) => format!("{b} beats a minute"),
                 None => "no tempo".to_owned(),
+            },
+            match &s.lift {
+                Some(by) => format!("the figure lifted from its ground ({by})"),
+                None => "no lift".to_owned(),
             },
         ),
     ))
@@ -1626,6 +1643,7 @@ pub fn run(cmd: &SetCmd, paths: &Paths) -> Result<Outcome> {
             count,
             speed,
             bpm,
+            lift,
         } => defaults(
             of,
             [
@@ -1638,6 +1656,7 @@ pub fn run(cmd: &SetCmd, paths: &Paths) -> Result<Outcome> {
                 ("count", count),
                 ("speed", speed),
                 ("bpm", bpm),
+                ("lift", lift),
             ],
             paths,
         ),

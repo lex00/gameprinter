@@ -158,6 +158,8 @@ A move marked `unknown` or `asked` is for trials only. A released game's clips a
 | `--backdrop "WORDS"` | What is behind the character, in place of his flat ground |
 | `--backdrop-picture FILE` | A picture of what is behind the character, in place of words |
 | `--whole-frame` | On a backdrop: keep each frame whole, in place of the box that holds the figure ("The figure's size") |
+| `--lift BY` | Lift the figure from its ground by its shape, for a clip made on a plain studio that is laid over a room: `auto`, `vision`, `birefnet` or `none` ("Lifting the figure") |
+| `--lift-masks DIR` | Lift it by masks made elsewhere: one PNG a frame of the video |
 | `--rate N`, `--count N` | How many pictures a second of the video the clip keeps, or how many pictures. Default: every frame |
 | `--speed N` | How fast the clip plays against its video ("The speed"). Default 1 |
 | `--beats N`, `--bpm N` | The clip's length in beats at a tempo, in place of a speed |
@@ -192,6 +194,16 @@ On a backdrop of its own the lighting speaks of "the setting" where it names the
 One transform serves every picture of the clip. The figure stands as tall as the still's figure, or `--height N` game pixels, its feet on the still's foot line and its middle on the still's. Every picture is one box of the frame: the one that holds the figure in every frame, with a margin of 8% of its height, not the whole stage. The cut says all of it: "the figure is 33% of the video's height: its pictures are enlarged 1.9 times". Over 1.5 times it says the pictures are softer than the video. An enlarged picture is drawn between the video's pixels. With no figure found each frame is kept whole, and the cut says that.
 
 The clip's candidate keeps the figure's height, foot and box (`figure_fit`), so the video cut again, by `--video` or the set's `recut`, gives the same pictures. `--whole-frame` is the other way: each frame whole, drawn as tall as the still, whatever size the figure is in it. The prompt is the same either way.
+
+**Lifting the figure.** A clip that is laid over a room of the game needs its figure with nothing behind it. A flat ground of a strong hue is keyed, and leaves that hue in fur and hair. A grey ground can't be keyed at all: fur in shade is the ground's grey and goes clear with it. So make the clip on a plain studio, `--backdrop "A seamless photo studio: one plain, even, mid-grey backdrop and floor with no horizon line, no wall, no objects. The character casts one soft shadow on the floor."`, and cut it with `--lift auto`. The figure is then told by its shape:
+
+1. A mask of each frame says what is subject. `auto` and `vision` are a Mac's own subject lifting, with nothing to download: gp builds a small helper with `swiftc` the first time. `birefnet` is BiRefNet's matting model (MIT), run by `uv` in a Python of its own; its first run downloads PyTorch and the model, about 3 GB. `--lift-masks DIR` takes masks from anywhere else, one PNG for each frame of the video, white the figure. On one cat the Mac's mask and BiRefNet's were all but the same.
+2. The mask is pulled in a little, and the ground's colour is taken out of the edge's pixels, so no rim of the studio's grey shows against a bright room.
+3. The shadow the model drew is kept as its own darkening: black, as opaque as the frame is darker than the ground there. It then darkens whatever floor is under it.
+
+The ground is measured in each frame and at each place in it, from the ends of every row, never taken as known. The same words gave a flat mid grey on `kling_4_flash`, and on `kling_4` a darker wall over a lighter floor with dark corners. A frame where the figure hides the ground's ends takes the nearest frame's. On a setting that is not plain the mask alone cuts, and the cut says so.
+
+The clip is sized by the figure the masks show, as on a backdrop: as tall as the still's figure, its feet on the still's foot line, whatever size the model drew it. The candidate keeps what it was lifted by (`lift`), and the video cut again lifts it the same way; `--lift none` leaves the ground in. A mask is found by shape, so the frame's contrast, colour and size change nothing in it.
 
 **The pictures.** A move-driven clip keeps every frame of the whole video, 24 a second from these models, and a loop is not cut short. Its length in game frames is the video's at speed 1. `--rate 12` keeps fewer. The pictures are PNGs, so their size is the clip's cost to load: the dry run prints about how many there will be and about how large, and the cut prints what they are.
 
@@ -249,6 +261,7 @@ seconds = 4
 | `backdrop_picture` | A picture of what is behind the character, a file of the theme's source by its path from there. It goes before the set's words. With neither, a clip takes the theme's backdrop |
 | `rate`, `count` | How many pictures a second a clip keeps, or how many pictures. With neither it keeps every frame |
 | `speed` | How fast a clip plays against its video, for a clip that says none. Default 1 |
+| `lift` | What each clip's figure is lifted from its ground by: `auto`, `vision` or `birefnet` ("Lifting the figure"). A clip with `whole_frame` is not lifted |
 | `bpm` | The tempo the clips play to, in beats a minute. Each cut says its length in beats, and a clip's `beats` are counted at it |
 | `clip.name` | The clip's name, its folder under `theme/art/clips` |
 | `clip.move` | The move's name in the library |

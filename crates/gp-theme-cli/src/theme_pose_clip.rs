@@ -53,6 +53,7 @@ use crate::theme_generate::{Entry, Ledger, Person, dollars};
 use crate::theme_runway::{self as rw, Client, VideoCall};
 
 mod driven;
+mod lift;
 pub(crate) mod set;
 mod sized;
 use driven::Driven;
@@ -154,6 +155,20 @@ pub struct ClipArgs {
     /// the box of the frame that holds it through the clip.
     #[arg(long)]
     pub whole_frame: bool,
+    /// Lift the figure from its ground by its shape, for a clip made on
+    /// a plain studio ground that is laid over a room: `auto` (a Mac's
+    /// own subject lifting), `vision` (the same), `birefnet` (BiRefNet's
+    /// matting model, run by uv) or `none`. The ground goes clear, its
+    /// colour is taken out of the figure's edge, and the shadow stays as
+    /// its own darkening. Default: what the clip's earlier cut of this
+    /// video kept, else none.
+    #[arg(long, value_name = "BY", conflicts_with = "whole_frame")]
+    pub lift: Option<String>,
+    /// Lift the figure by masks made elsewhere: one PNG for each frame
+    /// of the video, in the order of their names, white the figure, as
+    /// RGB or RGBA.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["lift", "whole_frame"])]
+    pub lift_masks: Option<PathBuf>,
     /// With --pose and --loop: take the loop the pose plays already off
     /// it, for this one. A pose plays one loop.
     #[arg(long, requires = "pose")]
@@ -1625,6 +1640,9 @@ struct Made {
     own_seconds: f64,
     /// How many pictures the speed left out.
     skipped: usize,
+    /// What the figure was lifted from its ground by, as the candidate
+    /// keeps it.
+    lift: Option<String>,
 }
 
 impl Made {
@@ -1663,7 +1681,9 @@ impl Made {
 /// ([`sized::find`]) unless `--whole-frame` keeps each frame as it is.
 /// `driven` is a video a move drove: every frame of it is a picture
 /// unless `--rate` or `--count` says fewer, and a loop is the whole of
-/// it, not cut short where it is most like its start.
+/// it, not cut short where it is most like its start. `lift` lifts the
+/// figure from its ground by its shape ([`lift`]): nothing is keyed, and
+/// the clip is sized by the figure the masks show.
 fn cut(
     a: &ClipArgs,
     p: &Plan,
@@ -1671,8 +1691,9 @@ fn cut(
     made: bool,
     on: Option<&sized::Whole>,
     driven: bool,
+    lift: Option<&lift::Ask>,
 ) -> Result<Made> {
-    let whole = on.is_some();
+    let whole = on.is_some() || lift.is_some();
     let many = match (a.count, a.rate) {
         (_, Some(r)) if r > 0.0 => Many::Rate(r),
         (_, Some(r)) => bail!("--rate {r}: above 0"),
@@ -1728,6 +1749,10 @@ fn cut(
         }
     };
     said.push(match (hued, key) {
+        _ if lift.is_some() => format!(
+            "background: the figure is lifted from it by its shape, by {}",
+            lift.map(|l| l.by.said()).unwrap_or_default()
+        ),
         _ if whole && a.whole_frame => "background: the clip's own backdrop, so each frame is kept whole and drawn as tall as the still (--whole-frame; --height N for another size)".to_owned(),
         _ if whole => "background: the clip's own backdrop, kept behind the figure with nothing cut away".to_owned(),
         (Some(k), _) => format!(
@@ -1750,7 +1775,49 @@ fn cut(
     let mut cleared = Vec::new();
     let mut boxes = Vec::new();
     let mut touches = Vec::new();
-    for i in &picked.frames {
+    let mut lifted = None;
+    if let Some(ask) = lift {
+        let masks = lift::masks(ask, &v.files, &picked.frames, v.files.len())?;
+        // The camera is locked, so the ground is one through the clip: a
+        // frame where the figure or its shadow hides the ground's ends
+        // takes the ground of the nearest frame that shows them.
+        let frames: Vec<Rgba> = (picked.frames.iter())
+            .map(|i| v.load(*i))
+            .collect::<Result<_>>()?;
+        let own: Vec<Option<lift::Ground>> = frames.iter().map(lift::ground).collect();
+        let plain = own.iter().flatten().count();
+        let ground = |k: usize| {
+            (0..own.len())
+                .filter(|j| own[*j].is_some())
+                .min_by_key(|j| j.abs_diff(k))
+                .and_then(|j| own[j].as_ref())
+        };
+        let mut figures = Vec::new();
+        for (k, ((i, m), f)) in picked.frames.iter().zip(&masks).zip(&frames).enumerate() {
+            let l = lift::apply(f, m, ground(k)).with_context(|| format!("frame {i}"))?;
+            figures.push(
+                l.figure
+                    .ok_or_else(|| anyhow!("frame {i}: no subject was found in it"))?,
+            );
+            boxes.push(crate::clip_key::figure(&l.img, 1).unwrap_or(figures[k]));
+            cleared.push(l.img);
+        }
+        said.push(match ground(0) {
+            Some(g) => {
+                let (w, h) = (frames[0].width, frames[0].height);
+                let [top, low] =
+                    [g.at(w / 2, 0), g.at(w / 2, h - 1)].map(|c| c.map(|v| v.round() as u8));
+                format!(
+                    "ground: plain, #{:02X}{:02X}{:02X} at the top and #{:02X}{:02X}{:02X} at the foot, measured in {plain} of the {} frames and taken from the nearest of them in the others; its colour is taken out of the figure's edge and the shadow on it is kept as a darkening",
+                    top[0], top[1], top[2], low[0], low[1], low[2],
+                    frames.len()
+                )
+            }
+            None => "ground: not plain in any frame, so the mask alone cuts: no shadow is kept and the edge keeps the setting's colour".to_owned(),
+        });
+        lifted = Some(lift::fit(&figures, &boxes));
+    }
+    for i in picked.frames.iter().filter(|_| lift.is_none()) {
         let c = clear(&v.load(*i)?)?;
         // The crop box holds the part-clear edge too.
         let b = crate::clip_key::figure(&c, 1)
@@ -1790,8 +1857,19 @@ fn cut(
         None => f64::from(sb[3] - sb[1]),
     };
     // A clip on a backdrop is sized by its figure, found in its frames.
-    let fit = match on {
-        Some(w) if !a.whole_frame => {
+    let fit = match (lifted, on) {
+        (Some(f), _) => {
+            said.push(format!(
+                "figure: what the masks show; it stands {} of the video's {} pixels tall, the median of {} frames, its feet on row {:.0} and its middle at column {:.0}",
+                f.height,
+                cleared[0].height,
+                cleared.len(),
+                f.foot[1],
+                f.foot[0]
+            ));
+            Some(f)
+        }
+        (None, Some(w)) if !a.whole_frame => {
             let found = sized::find(&cleared, w);
             said.push(found.said);
             found.fit
@@ -1907,6 +1985,7 @@ fn cut(
         speed,
         own_seconds: picked.seconds,
         skipped,
+        lift: lift.map(|l| l.by.kept()),
     };
     said.push(format!(
         "length: {}{}",
@@ -2202,6 +2281,9 @@ fn review(
     if let Some(f) = &m.fit {
         settings.insert("figure_fit".to_owned(), f.kept());
     }
+    if let Some(l) = &m.lift {
+        settings.insert("lift".to_owned(), l.clone());
+    }
     if (m.speed - 1.0).abs() > 1e-9 {
         settings.insert("speed".to_owned(), m.speed.to_string());
     }
@@ -2475,6 +2557,26 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
             src: &p.f.src,
             kept: k.fit.clone(),
         });
+    // The figure is lifted as this cut says, else as the clip's earlier
+    // cut of this call's video kept.
+    let by = match (&a.lift, &a.lift_masks, &paid) {
+        (None, None, Some(k)) => pose::candidates(&p.run, &p.cell)
+            .iter()
+            .rev()
+            .find(|c| c.task == k.task)
+            .and_then(|c| lift::By::of_kept(c.settings.get("lift")?))
+            .inspect(|by| {
+                p.notes.push(format!(
+                    "lift: the clip's earlier cut kept it, by {} (--lift none to leave the ground in)",
+                    by.said()
+                ));
+            }),
+        _ => lift::By::read(a.lift.as_deref(), a.lift_masks.as_deref())?,
+    };
+    let ask = by.map(|by| lift::Ask {
+        by,
+        home: paths.home.clone(),
+    });
     let m = cut(
         a,
         &p,
@@ -2482,8 +2584,10 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
         (fresh || a.task.is_some()) && !driven,
         on.as_ref(),
         driven,
+        ask.as_ref(),
     )
     .map_err(after)?;
+    out["lift"] = json!(m.lift);
     out["figure"] = json!(m.fit.as_ref().map(|f| json!({
         "crop": f.crop, "height": f.height, "foot": f.foot,
         "share": f64::from(f.height) / f64::from(m.video[1]),

@@ -1,0 +1,521 @@
+//! A clip's figure lifted from its ground by subject (GitHub issue 411;
+//! docs/moves.md, "Lifting the figure").
+//!
+//! A clip made on a plain studio ground is laid over a room that is not
+//! that ground. A colour key can't cut it: fur in shade is the ground's
+//! grey, and goes clear with it. So the figure is told by its shape. A
+//! mask of each frame says what is subject ([`masks`]), and each frame is
+//! then lifted with it ([`apply`]):
+//!
+//! 1. the mask is pulled in a little, so the edge lies on the figure and
+//!    not outside it;
+//! 2. the ground's colour is taken out of the edge's pixels, which hold
+//!    some of it, so they take the colour of what is behind them later;
+//! 3. the shadow the model drew is kept as its own darkening: black, as
+//!    opaque as the frame is darker than the ground there.
+//!
+//! The ground's colour is measured in each frame and at each place in
+//! it ([`ground`]), never taken as known: the same words gave a flat
+//! #7F7F7D on one model, and on another a wall of #5F and a floor of #9D
+//! with dark corners.
+//!
+//! The mask comes from the machine's own subject lifting on a Mac (the
+//! Vision framework, nothing to download), from BiRefNet's matting model
+//! run by `uv`, or from PNGs made elsewhere.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, anyhow, bail};
+use gp_theme::pix::Rgba;
+
+use super::sized::Fit;
+
+/// The mask's level that is the lifted figure's clear edge: a mask is
+/// soft over a few pixels outside the figure, and what is under this is
+/// ground.
+const EDGE: f64 = 120.0;
+/// The least share of a pixel that is figure for the ground's colour to
+/// be taken out of it whole: under it the colour is too little to tell.
+const LEAST: f64 = 110.0;
+/// How far under the ground's grey a pixel is before it is shadow.
+const SHADE: f64 = 5.0;
+/// How far a pixel of the top and bottom rows is from the ground's
+/// colour there, on its farthest channel, to be ground still, and the
+/// share of them that must be.
+const FLAT: f64 = 28.0;
+const FLAT_SHARE: f64 = 0.8;
+/// How many pixels at a row's end are its ground's colour there, and how
+/// many rows above and below are taken with it.
+const ENDS: u32 = 8;
+const ROWS: usize = 6;
+/// The shadow fades out over this share of the frame's short side at the
+/// frame's edge, so it ends softly where the video does.
+const FADE: f64 = 0.04;
+
+/// The Mac's subject lifting: one mask a frame, white the subject.
+const VISION: &str = r#"import Foundation
+import Vision
+import CoreImage
+
+// lift OUT_DIR FILE... : each file's subject as a mask, OUT_DIR/NNNNN.png
+let a = CommandLine.arguments
+let ctx = CIContext()
+let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+for (i, file) in a.dropFirst(2).enumerated() {
+    guard let ci = CIImage(contentsOf: URL(fileURLWithPath: file)) else {
+        FileHandle.standardError.write("can't read \(file)\n".data(using: .utf8)!)
+        exit(1)
+    }
+    let handler = VNImageRequestHandler(ciImage: ci)
+    let req = VNGenerateForegroundInstanceMaskRequest()
+    try handler.perform([req])
+    guard let obs = req.results?.first else {
+        FileHandle.standardError.write("no subject in \(file)\n".data(using: .utf8)!)
+        exit(2)
+    }
+    let buf = try obs.generateScaledMaskForImage(forInstances: obs.allInstances, from: handler)
+    let out = URL(fileURLWithPath: a[1]).appendingPathComponent(String(format: "%05d.png", i))
+    try ctx.writePNGRepresentation(of: CIImage(cvPixelBuffer: buf), to: out, format: .RGBA8, colorSpace: cs)
+}
+"#;
+
+/// BiRefNet's matting model, its code and weights pinned.
+const BIREFNET_MODEL: &str = "ZhengPeng7/BiRefNet-matting";
+const BIREFNET_REVISION: &str = "8f8a4ff740900da6d8115ebff754bb4daae2e4cd";
+const BIREFNET: &str = r#"# /// script
+# requires-python = ">=3.11,<3.13"
+# dependencies = ["torch==2.16.0", "torchvision==0.29.2", "transformers==5.27.1", "pillow==13.0.0", "timm==1.0.32", "kornia==0.10.0", "einops==0.8.2"]
+# ///
+# lift.py MODEL REVISION OUT_DIR FILE... : each file's subject as a mask, OUT_DIR/NNNNN.png
+import os, sys, torch
+from PIL import Image
+from torchvision import transforms
+from transformers import AutoModelForImageSegmentation
+
+model, revision, out = sys.argv[1:4]
+dev = "mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu"
+net = AutoModelForImageSegmentation.from_pretrained(model, revision=revision, trust_remote_code=True).to(dev).eval()
+tf = transforms.Compose([
+    transforms.Resize((1024, 1024)),
+    transforms.ToTensor(),
+    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+])
+for i, file in enumerate(sys.argv[4:]):
+    im = Image.open(file).convert("RGB")
+    with torch.no_grad():
+        p = net(tf(im).unsqueeze(0).to(dev))[-1].sigmoid().cpu()[0, 0]
+    transforms.ToPILImage()(p).resize(im.size, Image.LANCZOS).convert("RGB").save(os.path.join(out, f"{i:05d}.png"))
+"#;
+
+/// Where a frame's mask comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum By {
+    /// The Mac's own subject lifting.
+    Vision,
+    /// BiRefNet's matting model, run by `uv`.
+    Birefnet,
+    /// PNGs made elsewhere, one for each frame of the video, in the order
+    /// of their names.
+    Masks(PathBuf),
+}
+
+impl By {
+    /// `--lift BY` and `--lift-masks DIR` read: None for `none`. `auto`
+    /// is the Mac's own where there is one.
+    pub fn read(by: Option<&str>, masks: Option<&Path>) -> Result<Option<Self>> {
+        Ok(Some(match (by, masks) {
+            (_, Some(d)) => Self::Masks(d.to_owned()),
+            (Some("none") | None, None) => return Ok(None),
+            (Some("vision"), None) => Self::Vision,
+            (Some("birefnet"), None) => Self::Birefnet,
+            (Some("auto"), None) if cfg!(target_os = "macos") => Self::Vision,
+            (Some("auto"), None) => bail!(
+                "--lift auto: this machine has no subject lifting of its own (a Mac's): --lift birefnet runs BiRefNet's matting model with uv, and --lift-masks DIR takes masks made elsewhere, one PNG a frame of the video"
+            ),
+            (Some(x), None) => bail!("--lift {x}: auto, vision, birefnet or none"),
+        }))
+    }
+
+    /// As a candidate's settings keep it, and [`By::kept`] read back.
+    pub fn kept(&self) -> String {
+        match self {
+            Self::Vision => "vision".to_owned(),
+            Self::Birefnet => format!("birefnet {BIREFNET_MODEL}@{BIREFNET_REVISION}"),
+            Self::Masks(d) => format!("masks {}", d.display()),
+        }
+    }
+
+    pub fn of_kept(kept: &str) -> Option<Self> {
+        match kept.split_once(' ') {
+            None if kept == "vision" => Some(Self::Vision),
+            Some(("birefnet", _)) => Some(Self::Birefnet),
+            Some(("masks", d)) => Some(Self::Masks(PathBuf::from(d))),
+            _ => None,
+        }
+    }
+
+    /// In words, for what the cut says.
+    pub fn said(&self) -> String {
+        match self {
+            Self::Vision => "the Mac's own subject lifting".to_owned(),
+            Self::Birefnet => format!("BiRefNet's matting model ({BIREFNET_MODEL})"),
+            Self::Masks(d) => format!("the masks in {}", d.display()),
+        }
+    }
+}
+
+/// What a cut is told of a lift: the source, and the home its helper is
+/// kept in.
+pub(super) struct Ask {
+    pub by: By,
+    pub home: PathBuf,
+}
+
+fn ran(mut c: Command, what: &str, hint: &str) -> Result<()> {
+    let out = c
+        .output()
+        .map_err(|e| anyhow!("{what} can't be run ({e}): {hint}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let last: Vec<&str> = err.lines().rev().take(6).collect();
+        bail!(
+            "{what} failed: {}",
+            last.into_iter().rev().collect::<Vec<_>>().join(" | ")
+        );
+    }
+    Ok(())
+}
+
+/// The Mac's helper, built once from [`VISION`] and kept in the home.
+fn vision(home: &Path) -> Result<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        bail!(
+            "--lift vision: a Mac's own subject lifting, and this is not one: --lift birefnet, or --lift-masks DIR"
+        );
+    }
+    let dir = home.join("work/lift");
+    let name = format!("lift-{}", &super::sha_of(VISION.as_bytes())[..12]);
+    let bin = dir.join(&name);
+    if bin.is_file() {
+        return Ok(bin);
+    }
+    fs::create_dir_all(&dir)?;
+    let src = dir.join(format!("{name}.swift"));
+    fs::write(&src, VISION)?;
+    let mut c = Command::new("swiftc");
+    c.arg("-O").arg(&src).arg("-o").arg(&bin);
+    ran(
+        c,
+        "swiftc",
+        "the Mac's subject lifting is built with it once (xcode-select --install); or --lift birefnet, or --lift-masks DIR",
+    )?;
+    Ok(bin)
+}
+
+/// The mask of each of `files`, white the subject, at the file's size.
+/// `picked` are their places in the video's `all` frames, which masks
+/// made elsewhere are found by.
+pub(super) fn masks(
+    ask: &Ask,
+    files: &[PathBuf],
+    picked: &[usize],
+    all: usize,
+) -> Result<Vec<Rgba>> {
+    let load = |f: &Path| Rgba::load(f).map_err(|e| anyhow!("the mask {}: {e}", f.display()));
+    if let By::Masks(dir) = &ask.by {
+        let made = crate::theme_clip::Frames::of_dir(dir, 1.0)?.files;
+        if made.len() != all {
+            bail!(
+                "--lift-masks {}: {} PNGs for the video's {all} frames: one a frame, in the order of their names",
+                dir.display(),
+                made.len()
+            );
+        }
+        return picked.iter().map(|i| load(&made[*i])).collect();
+    }
+    let out = tempfile::tempdir()?;
+    let mut c = match &ask.by {
+        By::Vision => {
+            let mut c = Command::new(vision(&ask.home)?);
+            c.arg(out.path());
+            c
+        }
+        _ => {
+            let script = out.path().join("lift.py");
+            fs::write(&script, BIREFNET)?;
+            let mut c = Command::new("uv");
+            c.args(["run", "--quiet"])
+                .arg(&script)
+                .args([BIREFNET_MODEL, BIREFNET_REVISION])
+                .arg(out.path());
+            c
+        }
+    };
+    c.args(picked.iter().map(|i| &files[*i]));
+    match &ask.by {
+        By::Vision => ran(c, "the Mac's subject lifting", "")?,
+        _ => ran(
+            c,
+            "uv",
+            "BiRefNet runs in a Python that uv makes for it (https://docs.astral.sh/uv); its first run downloads PyTorch and the model, about 3 GB",
+        )?,
+    }
+    (0..picked.len())
+        .map(|k| {
+            load(&out.path().join(format!("{k:05}.png")))
+                .with_context(|| format!("frame {}", picked[k]))
+        })
+        .collect()
+}
+
+fn grey(c: [u8; 4]) -> f64 {
+    (f64::from(c[0]) * 299.0 + f64::from(c[1]) * 587.0 + f64::from(c[2]) * 114.0) / 1000.0
+}
+
+/// A frame's plain ground: its colour at each row's two ends, and so at
+/// every pixel between them. A studio's ground is seldom one colour: it
+/// shades from a wall to a floor, and darkens toward the corners.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Ground {
+    left: Vec<[f64; 3]>,
+    right: Vec<[f64; 3]>,
+    width: u32,
+}
+
+impl Ground {
+    /// The ground's colour at a pixel.
+    pub fn at(&self, x: u32, y: u32) -> [f64; 3] {
+        let t = f64::from(x) / f64::from(self.width.max(2) - 1);
+        let (l, r) = (self.left[y as usize], self.right[y as usize]);
+        [0, 1, 2].map(|e| l[e] * (1.0 - t) + r[e] * t)
+    }
+}
+
+/// The frame's ground when it is plain: each row's ends are the mean of
+/// the few pixels at them, over the rows near, and the top and bottom
+/// rows lie on the colours between. None for a frame on a setting of
+/// many colours, which has no ground to measure a shadow against.
+pub(super) fn ground(frame: &Rgba) -> Option<Ground> {
+    let (w, h) = (frame.width, frame.height);
+    if w < 2 * ENDS || h < 2 {
+        return None;
+    }
+    let end = |x0: u32, y: u32| {
+        let mut sum = [0.0; 3];
+        for x in x0..x0 + ENDS {
+            let c = frame.get(x, y);
+            for e in 0..3 {
+                sum[e] += f64::from(c[e]);
+            }
+        }
+        sum.map(|s| s / f64::from(ENDS))
+    };
+    let side = |x0: u32| -> Vec<[f64; 3]> {
+        let rows: Vec<[f64; 3]> = (0..h).map(|y| end(x0, y)).collect();
+        (0..h as usize)
+            .map(|y| {
+                let near = &rows[y.saturating_sub(ROWS)..(y + ROWS + 1).min(h as usize)];
+                [0, 1, 2].map(|e| near.iter().map(|c| c[e]).sum::<f64>() / near.len() as f64)
+            })
+            .collect()
+    };
+    let g = Ground {
+        left: side(0),
+        right: side(w - ENDS),
+        width: w,
+    };
+    let on = (0..w)
+        .flat_map(|x| [(x, 0), (x, h - 1)])
+        .filter(|(x, y)| {
+            let (c, at) = (frame.get(*x, *y), g.at(*x, *y));
+            (0..3).all(|e| (f64::from(c[e]) - at[e]).abs() <= FLAT)
+        })
+        .count();
+    (on as f64 >= FLAT_SHARE * f64::from(2 * w)).then_some(g)
+}
+
+/// The frame's grey, each pixel the mean of the five by five round it.
+fn smooth(frame: &Rgba) -> Vec<f64> {
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    // Sums of the grey over the box from the top left to each pixel.
+    let mut sum = vec![0.0; (w + 1) * (h + 1)];
+    for y in 0..h {
+        let mut row = 0.0;
+        for x in 0..w {
+            row += grey(frame.get(x as u32, y as u32));
+            sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + row;
+        }
+    }
+    let mut out = vec![0.0; w * h];
+    for y in 0..h {
+        let (y0, y1) = (y.saturating_sub(2), (y + 3).min(h));
+        for x in 0..w {
+            let (x0, x1) = (x.saturating_sub(2), (x + 3).min(w));
+            let at = |x: usize, y: usize| sum[y * (w + 1) + x];
+            out[y * w + x] = (at(x1, y1) - at(x0, y1) - at(x1, y0) + at(x0, y0))
+                / ((x1 - x0) * (y1 - y0)) as f64;
+        }
+    }
+    out
+}
+
+/// A frame lifted: the figure and its shadow on clear, and the figure's
+/// own box, `[x0, y0, x1, y1)`, the shadow not in it.
+pub(super) struct Lifted {
+    pub img: Rgba,
+    pub figure: Option<[u32; 4]>,
+}
+
+/// Lifts `frame` by its `mask` (white the subject). `ground` is the
+/// frame's plain ground: with one the ground's colour is taken out of the
+/// edge and the shadow is kept, and with none the mask alone cuts.
+pub(super) fn apply(frame: &Rgba, mask: &Rgba, ground: Option<&Ground>) -> Result<Lifted> {
+    if [mask.width, mask.height] != [frame.width, frame.height] {
+        bail!(
+            "a mask is {} by {} and its frame {} by {}",
+            mask.width,
+            mask.height,
+            frame.width,
+            frame.height
+        );
+    }
+    let (w, h) = (frame.width, frame.height);
+    let lum = ground.map(|_| smooth(frame));
+    let fade = (FADE * f64::from(w.min(h))).max(1.0);
+    let mut img = Rgba::new(w, h);
+    let mut b = [u32::MAX, u32::MAX, 0, 0];
+    for y in 0..h {
+        for x in 0..w {
+            let c = frame.get(x, y);
+            let t =
+                ((f64::from(mask.get(x, y)[0]) - EDGE) * 255.0 / (255.0 - EDGE)).clamp(0.0, 255.0);
+            let at = ground.map(|g| g.at(x, y));
+            let shadow = at.zip(lum.as_ref()).map_or(0.0, |(g, lum)| {
+                let g = (g[0] * 299.0 + g[1] * 587.0 + g[2] * 114.0) / 1000.0;
+                let edge = f64::from(x.min(y).min(w - 1 - x).min(h - 1 - y));
+                let dark = (g - SHADE - lum[(y * w + x) as usize]) * 510.0 / g.max(1.0);
+                dark.clamp(0.0, 255.0) * (edge / fade).min(1.0)
+            });
+            if t > 0.0 {
+                // The pixel is part figure and part ground: the figure's
+                // colour is what is left with the ground's share out.
+                let own = |e: usize| match at {
+                    Some(g) => {
+                        let g = g[e];
+                        (g + (f64::from(c[e]) - g) * 255.0 / t.max(LEAST)).clamp(0.0, 255.0) as u8
+                    }
+                    None => c[e],
+                };
+                img.set(x, y, [own(0), own(1), own(2), t.max(shadow).round() as u8]);
+                if t >= 128.0 {
+                    b = [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)];
+                }
+            } else if shadow >= 1.0 {
+                img.set(x, y, [0, 0, 0, shadow.round() as u8]);
+            }
+        }
+    }
+    Ok(Lifted {
+        img,
+        figure: (b[2] > b[0]).then_some(b),
+    })
+}
+
+/// The figure of a lifted clip: how tall it stands is the median of its
+/// frames' heights and its foot line the median of their lowest rows, so
+/// a jump or a raised arm changes neither; its middle is the mean of
+/// theirs. `holds` are the boxes of all that is not clear in each frame,
+/// the shadow too: the clip's pictures are the one box that holds them.
+pub(super) fn fit(figures: &[[u32; 4]], holds: &[[u32; 4]]) -> Fit {
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let of = |f: fn(&[u32; 4]) -> f64| figures.iter().map(f).collect::<Vec<f64>>();
+    let mid = of(|b| f64::from(b[0] + b[2]) / 2.0);
+    Fit {
+        crop: holds.iter().fold([u32::MAX, u32::MAX, 0, 0], |u, b| {
+            [
+                u[0].min(b[0]),
+                u[1].min(b[1]),
+                u[2].max(b[2]),
+                u[3].max(b[3]),
+            ]
+        }),
+        height: median(of(|b| f64::from(b[3] - b[1]))) as u32,
+        foot: [
+            mid.iter().sum::<f64>() / mid.len() as f64,
+            median(of(|b| f64::from(b[3]))),
+        ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A figure on a flat grey ground with a shadow beside it: the lift
+    /// keeps the figure whole though its middle is the ground's grey,
+    /// takes the ground out of its edge, and keeps the shadow as black
+    /// that is part clear.
+    #[test]
+    fn a_figure_the_grounds_grey_is_kept_and_its_shadow_darkens() {
+        let g = [128u8, 128, 128];
+        let mut frame = Rgba::new(40, 40);
+        let mut mask = Rgba::new(40, 40);
+        for y in 0..40 {
+            for x in 0..40 {
+                frame.set(x, y, [g[0], g[1], g[2], 255]);
+                mask.set(x, y, [0, 0, 0, 255]);
+            }
+        }
+        for y in 8..24 {
+            for x in 10..20 {
+                // Orange, but for a patch as grey as the ground.
+                let grey = (12..16).contains(&x) && (12..16).contains(&y);
+                frame.set(
+                    x,
+                    y,
+                    if grey {
+                        [128, 128, 128, 255]
+                    } else {
+                        [220, 120, 40, 255]
+                    },
+                );
+                mask.set(x, y, [255, 255, 255, 255]);
+            }
+        }
+        // The edge's column: half figure in the frame, and soft in the mask.
+        for y in 8..24 {
+            frame.set(20, y, [174, 124, 84, 255]);
+            mask.set(20, y, [188, 188, 188, 255]);
+        }
+        for y in 26..32 {
+            for x in 8..30 {
+                frame.set(x, y, [64, 64, 64, 255]);
+            }
+        }
+        let plain = ground(&frame).expect("a flat ground is plain");
+        assert_eq!(plain.at(3, 30), [128.0; 3]);
+        let l = apply(&frame, &mask, Some(&plain)).unwrap();
+        assert_eq!(l.figure, Some([10, 8, 21, 24]));
+        assert_eq!(l.img.get(13, 13), [128, 128, 128, 255], "grey fur stays");
+        assert_eq!(l.img.get(2, 2)[3], 0, "the ground is clear");
+        // (188 - 120) * 255 / 135 = 128: half figure, its own colour back.
+        let edge = l.img.get(20, 12);
+        assert_eq!(edge[3], 128);
+        assert!(
+            edge[0] > 210 && edge[2] < 50,
+            "the ground is out of the edge: {edge:?}"
+        );
+        let shadow = l.img.get(18, 29);
+        assert_eq!(&shadow[..3], &[0, 0, 0]);
+        assert!(shadow[3] > 200, "the shadow darkens: {shadow:?}");
+        // No flat ground: the mask alone cuts, and no shadow is kept.
+        let l = apply(&frame, &mask, None).unwrap();
+        assert_eq!(l.img.get(18, 29)[3], 0);
+        assert_eq!(l.img.get(20, 12), [174, 124, 84, 128]);
+    }
+}

@@ -330,7 +330,9 @@ pub(super) fn said(fit: &Fit, p: &Placing, video: [u32; 2], said_height: bool) -
 
 /// One frame drawn by the clip's placing, the backdrop with it. A
 /// picture larger than its part of the frame is drawn between the
-/// frame's pixels, not each one doubled.
+/// frame's pixels, not each one doubled. A lifted frame's clear pixels
+/// lend no colour to those beside them: each is weighted by how opaque
+/// it is.
 pub(super) fn draw(frame: &Rgba, p: &Placing) -> Rgba {
     if p.scale >= 1.0 {
         return crate::theme_clip::draw(frame, p);
@@ -350,12 +352,23 @@ pub(super) fn draw(frame: &Rgba, p: &Placing) -> Rgba {
             let (x0, tx) = (fx.floor() as u32, fx.fract());
             let at = |dx: u32, dy: u32| frame.get((x0 + dx).min(w), (y0 + dy).min(h));
             let (a, b, c, d) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
+            let near = [
+                (a, (1.0 - tx) * (1.0 - ty)),
+                (b, tx * (1.0 - ty)),
+                (c, (1.0 - tx) * ty),
+                (d, tx * ty),
+            ];
+            let alpha: f64 = near.iter().map(|(p, k)| f64::from(p[3]) * k).sum();
+            if alpha < 0.5 {
+                continue;
+            }
             let mix = |e: usize| {
-                let top = f64::from(a[e]) * (1.0 - tx) + f64::from(b[e]) * tx;
-                let low = f64::from(c[e]) * (1.0 - tx) + f64::from(d[e]) * tx;
-                (top * (1.0 - ty) + low * ty).round() as u8
+                let v: f64 = (near.iter())
+                    .map(|(p, k)| f64::from(p[e]) * f64::from(p[3]) * k)
+                    .sum();
+                (v / alpha).round() as u8
             };
-            out.set(x, y, [mix(0), mix(1), mix(2), mix(3)]);
+            out.set(x, y, [mix(0), mix(1), mix(2), alpha.round() as u8]);
         }
     }
     out
