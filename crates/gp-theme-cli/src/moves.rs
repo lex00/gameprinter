@@ -27,6 +27,7 @@ use serde_json::json;
 
 use crate::Outcome;
 
+pub(crate) mod capture;
 pub(crate) mod driver;
 mod ends;
 pub(crate) mod measure;
@@ -127,10 +128,17 @@ pub struct About {
 pub enum MoveCmd {
     /// Add a video to the library as a move and measure it. A file is
     /// copied in. A link is fetched with yt-dlp, one video at a time: a
-    /// playlist, a channel or a search is refused.
+    /// playlist, a channel or a search is refused. A motion-capture file
+    /// (.fbx, .bvh) is drawn by Blender as a plain figure from its
+    /// skeleton, and that video is the move's.
     Add {
-        /// A video file, or a post's link (http or https).
+        /// A video file, a motion-capture file (.fbx, .bvh), or a post's
+        /// link (http or https).
         source: String,
+        /// For a motion-capture file: the animation of it to draw. With
+        /// none, a file of one take uses it and a file of many lists them.
+        #[arg(long, value_name = "NAME")]
+        take: Option<String>,
         /// The move's name: lower-case letters, digits, - and _.
         #[arg(long)]
         name: String,
@@ -370,6 +378,9 @@ pub(crate) struct Move {
     /// Its rig: a plain render of it, kept in its folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rig: Option<rig::Rig>,
+    /// The motion-capture file and take it was drawn from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<capture::Capture>,
 }
 
 impl Move {
@@ -669,6 +680,48 @@ fn add(
     Ok(shown(&m, &dir, &format!("Added the move {name}.\n")))
 }
 
+/// A move drawn from one take of a motion-capture file.
+fn add_capture(
+    root: &Path,
+    source: &str,
+    name: &str,
+    about: &About,
+    take: Option<&str>,
+    dry: bool,
+    program: &str,
+) -> Result<Outcome> {
+    let dir = free(root, name)?;
+    let file = Path::new(source);
+    if !file.is_file() {
+        bail!("{source} is no file here");
+    }
+    let all = capture::takes(program, file)?;
+    let take = capture::pick(&all, take, file)?;
+    if dry {
+        let text = format!(
+            "Would draw the take {} of {source} ({} frames at {} a second) with {program} as a plain figure, and write {}: source.mp4 and {RECORD}.\nNothing was drawn or written.\n",
+            take.name,
+            take.frames,
+            take.fps,
+            dir.display()
+        );
+        return Ok(Outcome::ok(
+            json!({ "dry_run": true, "name": name, "dir": dir, "take": take.name, "frames": take.frames }),
+            text,
+        ));
+    }
+    let tmp = making(root)?;
+    let (video, kept) = capture::draw(program, file, take, tmp.path())?;
+    let mut m = Move {
+        name: name.to_owned(),
+        capture: Some(kept),
+        ..Move::default()
+    };
+    m.tell(about);
+    let m = land(m, tmp, &video, &dir)?;
+    Ok(shown(&m, &dir, &format!("Added the move {name}.\n")))
+}
+
 fn yes(b: Option<bool>) -> &'static str {
     match b {
         Some(true) => "yes",
@@ -747,6 +800,15 @@ fn shown(m: &Move, dir: &Path, first: &str) -> Outcome {
     };
     line("move", format!("{} ({})", m.name, dir.display()));
     line("file", format!("{}, sha256 {}", m.file, m.sha256));
+    if let Some(c) = &m.capture {
+        line(
+            "capture",
+            format!(
+                "the take {} of {} (sha256 {}), {} frames at {} a second, drawn as a plain figure",
+                c.take, c.file, c.sha256, c.frames, c.fps
+            ),
+        );
+    }
     if let Some(p) = &m.from {
         line(
             "from",
@@ -1356,6 +1418,22 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             name,
             about,
             dry_run,
+            take,
+        } if capture::is(source) => add_capture(
+            &root,
+            source,
+            name,
+            about,
+            take.as_deref(),
+            *dry_run,
+            &capture::program(),
+        ),
+        MoveCmd::Add {
+            source,
+            name,
+            about,
+            dry_run,
+            ..
         } => add(&root, source, name, about, *dry_run, YT_DLP),
         MoveCmd::Measure { name, min } => {
             let dir = folder(&root, name)?;

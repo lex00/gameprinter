@@ -158,6 +158,7 @@ fn added(home: &Path, file: &Path, name: &str, style: &str) -> Move {
                 ..About::default()
             },
             dry_run: false,
+            take: None,
         },
     )
     .unwrap();

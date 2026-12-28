@@ -23,6 +23,7 @@ Nothing of the library goes in a repo. `--library DIR` names another folder, and
 ```sh
 gp move add clip.mp4 --name spin --style footwork --rights mine
 gp move add LINK --name spin-2 --style footwork --dry-run
+gp move add pack.fbx --name squat --take squat_loop --rights licensed
 gp move set spin --people 1 --whole-body yes --face yes
 gp move sheet spin
 gp move list --rights mine,licensed --style footwork
@@ -52,6 +53,20 @@ gp move drop spin-2 --yes
 | `gp move drop NAME` | Lists the move's files. With `--yes` it removes the folder |
 
 `--json` gives each command's answer as JSON. A link needs `yt-dlp` and every command but `set`, `list`, `show`, `figure` and `drop` needs `ffmpeg` and `ffprobe`. `rig` needs `curl` too.
+
+## A move from motion capture
+
+GitHub issue 414. A motion-capture file holds motion alone, with no person in it: an `.fbx` or `.bvh` file, as packs sold for games and free libraries give them. `gp move add FILE.fbx --name NAME --take TAKE` draws one take of it as a video and adds that as the move.
+
+- **The figure.** Blender draws a plain jointed figure from the skeleton's joints: a trunk, limbs, a head and a mark for the face. None of the file's own mesh is drawn. It is seen straight on from where the figure faces through the take, with no perspective, on a grey ground, in a square 960 pixels a side that holds the figure through the whole take.
+- **The take.** A file of one animation uses it. A file of many lists them with their lengths, and `--take NAME` says one.
+- **The rate.** The video has the file's frames a second. A file of more than 45 a second is drawn at about 30.
+- **The record.** `capture` keeps the file as given, its sha256, the take, and the frames and rate drawn, so the move can be drawn again. The file itself is not copied into the library.
+- **The joints.** The skeleton's bones are found by name, in the two usual sets (`Pelvis`, `L Thigh`, `L UpperArm`... and `Hips`, `LeftUpLeg`, `LeftArm`...). A skeleton with other names is refused, with the joints not found.
+- **Blender.** `GP_BLENDER` names the program. Else it is `blender` on the path, else the Mac app. Without one the command says what to install.
+- **Rights.** A pack's licence decides. Say `--rights licensed` for one whose licence allows the use, and read the licence for what it says of a video model's input.
+
+The move is then a move like any other: measured, its loops found, trimmed with `gp move trim --loop`, and it drives a clip with `gp theme pose clip --move`. Code: `crates/gp-theme-cli/src/moves/capture.rs` and `capture.py` beside it.
 
 ## The rig
 
