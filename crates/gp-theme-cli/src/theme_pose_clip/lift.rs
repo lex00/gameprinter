@@ -424,8 +424,8 @@ pub(super) fn apply(frame: &Rgba, mask: &Rgba, ground: Option<&Ground>) -> Resul
 }
 
 /// A still lifted (`gp theme actor new --lift`): the figure of `raw`, the
-/// picture at `file`, with its ground's colour out of its edge and its
-/// shadow kept, cut to the figure's own box. None for `none`.
+/// picture at `file`, with its ground's colour out of its edge and no
+/// shadow, cut to the figure's own box. None for `none`.
 pub(crate) fn still(
     by: Option<&str>,
     home: &Path,
@@ -444,11 +444,14 @@ pub(crate) fn still(
     let Some([x0, y0, x1, y1]) = l.figure else {
         bail!("no figure was found in {} to lift", file.display());
     };
-    // The shadow beside the figure is left out: a still stands in its box.
+    // A still keeps no shadow: one cut off at the figure's box is a hard
+    // patch at its feet. A clip's frames keep theirs whole.
     let mut img = Rgba::new(x1 - x0, y1 - y0);
     for y in y0..y1 {
         for x in x0..x1 {
-            img.set(x - x0, y - y0, l.img.get(x, y));
+            if f64::from(mask[0].get(x, y)[0]) > EDGE {
+                img.set(x - x0, y - y0, l.img.get(x, y));
+            }
         }
     }
     Ok(Some((img, ask.by.said())))
