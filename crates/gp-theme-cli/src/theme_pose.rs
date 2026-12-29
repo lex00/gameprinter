@@ -158,6 +158,54 @@ pub enum PoseCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Tint a region of a pose's picture as coloured glass, with no call
+    /// (GitHub issue 431): each pixel of the region is its own colour
+    /// times --colour, by --strength, so what is behind the glass shows
+    /// through it darkened. The region is what an edit changed
+    /// (--changed-from: where the candidate differs from that earlier
+    /// one, traced as filled shapes), boxes, or what of the boxes changed.
+    /// A model asked for tinted see-through glass paints flat panes: ask
+    /// it for clear glass with gp theme pose edit, then tint that. The
+    /// result is a new candidate that names what it is a tint of, its
+    /// mask and the words of the sum. Nothing is approved.
+    Tint {
+        /// The game, by its folder's name in the games checkout.
+        game: String,
+        /// The theme, by its name.
+        theme: String,
+        /// The pose: a cell of the theme's sheet.
+        cell: String,
+        /// The candidate to tint, by the start of its sha256. Default:
+        /// the newest.
+        #[arg(long, value_name = "SHAPREFIX")]
+        from: Option<String>,
+        /// The region is where the candidate differs from this earlier
+        /// one: what an edit changed.
+        #[arg(long, value_name = "SHAPREFIX")]
+        changed_from: Option<String>,
+        /// How far a channel differs before a pixel counts as changed.
+        #[arg(long, default_value_t = crate::theme_pose_tint::NEAR)]
+        near: u8,
+        /// A box of the region, in the picture's pixels. With
+        /// --changed-from, only what changed inside the boxes.
+        #[arg(long = "box", value_name = "X,Y,W,H")]
+        boxes: Vec<String>,
+        /// The glass's colour.
+        #[arg(long, value_name = "RRGGBB")]
+        colour: String,
+        /// How much of the tint is taken, from 0 (none) to 1.
+        #[arg(long, default_value_t = 0.75)]
+        strength: f64,
+        /// The owner said to make this approved pose again.
+        #[arg(long)]
+        redo: bool,
+        /// The run folder, when it is not the home's.
+        #[arg(long, value_name = "DIR")]
+        run: Option<PathBuf>,
+        /// Say the region and the sum; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Draw a pose of an actor as a clip, its pictures taken from a video
     /// (GitHub issue 379). The video is a file (--video, read with ffmpeg),
     /// a folder of PNG frames (--frames-dir), or made by one paid Runway
@@ -1843,6 +1891,36 @@ pub fn run(cmd: &PoseCmd, paths: &Paths) -> Result<Outcome> {
             },
             *dry_run,
             *yes,
+        ),
+        PoseCmd::Tint {
+            game,
+            theme,
+            cell,
+            from,
+            changed_from,
+            near,
+            boxes,
+            colour,
+            strength,
+            redo,
+            run,
+            dry_run,
+        } => crate::theme_pose_tint::run(
+            paths,
+            &crate::theme_pose_tint::Tint {
+                game,
+                theme,
+                cell,
+                from: from.as_deref(),
+                changed_from: changed_from.as_deref(),
+                near: *near,
+                boxes,
+                colour,
+                strength: *strength,
+                redo: *redo,
+                run: run.as_ref(),
+            },
+            *dry_run,
         ),
         PoseCmd::Clip(a) => crate::theme_pose_clip::run(a, paths),
         PoseCmd::Approve {

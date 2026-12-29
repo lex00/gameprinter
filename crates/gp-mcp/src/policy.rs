@@ -749,6 +749,9 @@ pub const TABLE: &[Row] = &[
     // credits and sends nothing. --result takes in a picture already
     // made, with no call.
     r("theme pose edit", J, Rule::Ask(Ask::Spend, DRY_RUN)),
+    // No call: a sum over a region of a candidate's picture, kept as a new
+    // candidate of the pose in the home's run. Nothing is approved.
+    r("theme pose tint", J, Write),
     // Writes a pose's clip into the theme here and proposes it, from a
     // video already on this machine: a write. With --words the video is
     // one paid image-to-video call, which asks first as the still-image

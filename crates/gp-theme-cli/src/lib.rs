@@ -65,6 +65,7 @@ pub mod theme_pose_make;
 pub mod theme_pose_part;
 pub mod theme_pose_refs;
 pub mod theme_pose_sheet;
+pub mod theme_pose_tint;
 pub mod theme_pose_unapprove;
 pub mod theme_prompts;
 pub mod theme_proof;

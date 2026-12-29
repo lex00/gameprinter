@@ -1429,6 +1429,15 @@ An element's picture is changed the same way with `--element`, CELL being the el
 
 No model gp calls holds a palette. `--palette` holds the changed region to one after the call: `RRGGBB` colours separated by commas, or `source` (`source:N`) for the commonest 64 (N) colours of the picture edited. Each solid pixel of the region goes to the nearest colour, and the candidate's line keeps the palette and how many pixels moved.
 
+**Tinted glass (GitHub issue 431).** A model asked for tinted see-through glasses paints flat coloured panes with eyes drawn on them. Asked for clear glass it draws the face behind it, and the tint is then a sum gp does with no call:
+
+```sh
+gp theme pose edit GAME THEME CELL --box X,Y,W,H --words "Nearly clear lenses. Through the glass we see the face as it would look with no glasses: fur, eyelids, eyes of natural size. No reflection." --yes
+gp theme pose tint GAME THEME CELL --from CLEAR --changed-from BEFORE --colour 4682C8 --strength 0.75
+```
+
+`--changed-from` names the candidate the edit started from: the region is where the two differ by more than `--near` (38) on a channel, traced as filled shapes, which is the glass the edit made see-through. `--box` narrows it, or names the region alone. Each pixel of the region is its own colour times `--colour`, by `--strength`, less at the region's edge, so what is behind the glass shows through it darkened. The result is a new candidate, kept as an edit's is: it names the candidate it is a tint of and its mask, and its words are the sum, so it can be made again. `--dry-run` says the region and the sum and writes nothing.
+
 `gp theme models` lists the image models gp calls and what each takes: whether it changes a region by a mask, how many results one call gives, how many references and how long a prompt, its qualities, and what paid calls have shown of it. A command reads that table, so `gp theme pose edit` offers the models with a mask and refuses a `--count` above what the model gives.
 
 ### The snap after a call

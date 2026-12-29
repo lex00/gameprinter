@@ -522,6 +522,7 @@ pub(crate) const REACH: &[Reach] = &[
     r("theme models", Doc, "docs/theme-kit.md"),
     r("theme pose clip", Mcp, "crates/gp-mcp/src/picture_tools.rs"),
     r("theme pose edit", Mcp, "crates/gp-mcp/src/picture_tools.rs"),
+    r("theme pose tint", Mcp, "crates/gp-mcp/src/orient.rs"),
     r("theme pose prune", Repo, "scripts/web/check-mechanic.mjs"),
     r(
         "theme pose show",

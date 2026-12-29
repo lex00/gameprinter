@@ -93,7 +93,12 @@ pub const JOBS: &[Job] = &[
             "assets_generate",
             "assets_place",
         ],
-        commands: &["theme kit", "theme look new", "theme look check"],
+        commands: &[
+            "theme kit",
+            "theme look new",
+            "theme look check",
+            "theme pose tint",
+        ],
         read: "docs/originals.md#its-pictures",
     },
     Job {
