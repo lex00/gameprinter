@@ -135,42 +135,61 @@ for p in spec["pieces"]:
             under = Vector((g[sd + "thigh"].x, g[sd + "thigh"].y, floor))
             e += (g[sd + "foot"] - under).length                                       # the foot from under the hip
         return e
-    kind = p["peak"]
     def bend(g):   # how far the knees are bent: the legs' length less the hip's height over each foot
         return sum((g[sd + "thigh"] - g[sd + "calf"]).length + (g[sd + "calf"] - g[sd + "foot"]).length
                    - (g[sd + "thigh"] - g[sd + "foot"]).length for sd in "lr")
-    if kind == "hands": sig = [(g["lhand"].z + g["rhand"].z) / 2 for g in G]
-    elif kind == "knees": sig = [bend(g) for g in G]
-    elif kind == "feet":   # a foot furthest from under its hip
-        sig = [sum((g[sd + "foot"] - Vector((g[sd + "thigh"].x, g[sd + "thigh"].y, floor))).length for sd in "lr") for g in G]
-    elif kind == "step":   # a foot coming down fastest: it lands a moment later
-        sig = [0.0] + [sum(max(0.0, G[i - 1][sd + "foot"].z - G[i][sd + "foot"].z) for sd in "lr") for i in range(1, len(G))]
-    elif kind == "low": sig = [-g["t0"].z for g in G]
-    elif kind == "high": sig = [g["t0"].z for g in G]
-    else: sig = [ext(g) for g in G]
-    n = len(sig); sm = [sum(sig[(i + d) % n] for d in (-2, -1, 0, 1, 2)) / 5 for i in range(n)]
-    mu = sum(sm) / n; z = [x - mu for x in sm]
-    def acf(L): return sum(z[i] * z[(i + L) % n] for i in range(n))
-    lo, hi = int(FPS * 0.3), max(int(FPS * 0.3) + 2, min(n // 2, int(FPS * 4)))
-    per = max(range(lo, hi), key=acf) if n > 2 * lo else n
-    gap = max(2, int(per * 0.6)); pk = []
-    thr = mu + 0.25 * (max(sm) - mu)
-    for i in sorted(range(n), key=lambda i: -sm[i]):
-        if sm[i] < thr: break
-        if all(min(abs(i - j), n - abs(i - j)) >= gap for j in pk): pk.append(i)
-    pk = sorted(pk) or [0]
+    def found(kind):
+        """A kind of peak's frames in the take, and how evenly they are spaced: 1 when every one would fall
+        on its beat at one steady speed, near 0 when they keep no time."""
+        if kind == "hands": sig = [(g["lhand"].z + g["rhand"].z) / 2 for g in G]
+        elif kind == "knees": sig = [bend(g) for g in G]
+        elif kind == "feet":   # a foot furthest from under its hip
+            sig = [sum((g[sd + "foot"] - Vector((g[sd + "thigh"].x, g[sd + "thigh"].y, floor))).length for sd in "lr") for g in G]
+        elif kind == "step":   # a foot coming down fastest: it lands a moment later
+            sig = [0.0] + [sum(max(0.0, G[i - 1][sd + "foot"].z - G[i][sd + "foot"].z) for sd in "lr") for i in range(1, len(G))]
+        elif kind == "low": sig = [-g["t0"].z for g in G]
+        elif kind == "high": sig = [g["t0"].z for g in G]
+        else: sig = [ext(g) for g in G]
+        n = len(sig); sm = [sum(sig[(i + d) % n] for d in (-2, -1, 0, 1, 2)) / 5 for i in range(n)]
+        mu = sum(sm) / n; z = [x - mu for x in sm]
+        def acf(L): return sum(z[i] * z[(i + L) % n] for i in range(n))
+        lo, hi = int(FPS * 0.3), max(int(FPS * 0.3) + 2, min(n // 2, int(FPS * 4)))
+        per = max(range(lo, hi), key=acf) if n > 2 * lo else n
+        gap = max(2, int(per * 0.6)); pk = []
+        thr = mu + 0.25 * (max(sm) - mu)
+        for i in sorted(range(n), key=lambda i: -sm[i]):
+            if sm[i] < thr: break
+            if all(min(abs(i - j), n - abs(i - j)) >= gap for j in pk): pk.append(i)
+        pk = sorted(pk) or [0]
+        Pm = n / len(pk)
+        ang = [2 * math.pi * ((q - i * Pm) % Pm) / Pm for i, q in enumerate(pk)]
+        even = math.hypot(sum(map(math.sin, ang)), sum(map(math.cos, ang))) / len(ang)
+        return pk, ang, even
+    kind = p["peak"]
+    if kind == "auto":
+        # the legs keep a dance's time: the kind of them whose peaks are most evenly spaced, of three peaks
+        # or more; when none of them is even, the most even of every kind
+        all_ = {k: found(k) for k in ("feet", "knees", "step", "low", "extend")}
+        def best(ks):
+            ks = [k for k in ks if len(all_[k][0]) >= 3] or list(ks)
+            return max(ks, key=lambda k: all_[k][2])
+        kind = best(("feet", "knees", "step"))
+        if all_[kind][2] < 0.85: kind = best(all_)
+    pk, ang, even = found(kind)
+    n = len(G)
     own = n / len(pk) / FPS                       # seconds between its peaks at its own speed
     every = p.get("every") or min((0.5, 1.0, 2.0, 4.0), key=lambda r: abs(math.log(own / (r * beat))))
     Pm = n / len(pk)
-    ang = [2 * math.pi * ((q - i * Pm) % Pm) / Pm for i, q in enumerate(pk)]
     ph0 = (math.atan2(sum(map(math.sin, ang)), sum(map(math.cos, ang))) % (2 * math.pi)) / (2 * math.pi) * Pm
     speed = own / (every * beat)
-    print(f"GP\tPIECE\t{p['take']}\t{len(pk)}\t{own:.3f}\t{every:g}\t{speed:.3f}")
+    print(f"GP\tPIECE\t{p['take']}\t{len(pk)}\t{own:.3f}\t{every:g}\t{speed:.3f}\t{even:.2f}\t{kind}")
     pieces.append(dict(rig=rig, ac=ac, f0=f0, f1=f1, fps=FPS, ph0=ph0, spd=speed, t0=t0, t1=t0 + p["beats"] * beat,
                        T=every * beat, hold=p.get("hold") or 0.0,
                        c=c, fr=fr, right=right, floor=floor, k=H / hh))
     t0 += p["beats"] * beat
 total = t0
+if spec.get("measure"):
+    sys.exit(0)
 
 def pose_of(pc, t):
     span = pc["f1"] - pc["f0"] + 1

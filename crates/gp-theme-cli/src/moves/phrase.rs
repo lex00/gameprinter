@@ -21,7 +21,9 @@ const FORMAT: &str = "gp-phrase 1";
 /// Frames a second of the video drawn.
 const FPS: f64 = 30.0;
 /// What a piece's peak is.
-const PEAKS: [&str; 7] = ["extend", "low", "high", "hands", "knees", "feet", "step"];
+const PEAKS: [&str; 8] = [
+    "extend", "low", "high", "hands", "knees", "feet", "step", "auto",
+];
 
 /// A phrase file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,6 +73,9 @@ pub(crate) struct Piece {
     /// `knees`, the knees most bent; `feet`, a foot furthest from under
     /// its hip; `step`, a foot coming down. The arms count most in
     /// `extend`, and a take's arms and legs can keep different time.
+    /// `auto` takes the kind of the legs whose peaks are most evenly
+    /// spaced, or of every kind when none of the legs' is even; the
+    /// record keeps the kind it took.
     #[serde(default = "extend")]
     pub peak: String,
     /// How much it lingers at its peaks, from 0 (one steady speed) to 1
@@ -88,6 +93,10 @@ pub(crate) struct Piece {
     pub own: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<f64>,
+    /// How evenly its peaks are spaced: 1 when every one falls on its
+    /// beat, near 0 when the take keeps no time and can't sit on a beat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub even: Option<f64>,
 }
 
 /// Whether a source is a phrase file, by its name.
@@ -170,7 +179,17 @@ impl Phrase {
             .map(|q| {
                 let every = q.every.map_or("its nearest".to_owned(), |e| format!("{e}"));
                 let played = q.speed.map_or(String::new(), |s| {
-                    format!(", played at {s} times its speed")
+                    let even = q.even.map_or(String::new(), |e| {
+                        format!(
+                            ", its peaks {e} even{}",
+                            if e < 0.7 {
+                                ": it keeps no steady time, and will drift off the beat"
+                            } else {
+                                ""
+                            }
+                        )
+                    });
+                    format!(", played at {s} times its speed{even}")
                 });
                 let hold = (q.hold.filter(|h| *h != 0.0))
                     .map_or(String::new(), |h| format!(", held {h} at each"));
@@ -214,6 +233,10 @@ pub(crate) fn draw(program: &str, phrase: &Phrase, into: &Path) -> Result<(PathB
         q.own = l[3].parse().ok();
         q.every = l[4].parse().ok();
         q.speed = l[5].parse().ok();
+        q.even = l.get(6).and_then(|e| e.parse().ok());
+        if let Some(kind) = l.get(7) {
+            q.peak.clone_from(kind);
+        }
         q.sha256 = sha_of(Path::new(q.file.as_deref().unwrap_or_default()))?;
     }
     let video = into.join("source.mp4");
