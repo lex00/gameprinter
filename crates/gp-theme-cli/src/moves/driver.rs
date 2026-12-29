@@ -101,7 +101,9 @@ impl Driver {
             rights: m.rights,
             performer: m.measures.performer,
             steady: m.measures.camera.steady,
-            is_loop: m.from.as_ref().is_some_and(|p| p.loop_seam.is_some()),
+            // A phrase comes round by its making: its move is a loop of
+            // its whole length (GitHub issue 429).
+            is_loop: m.phrase.is_some() || m.from.as_ref().is_some_and(|p| p.loop_seam.is_some()),
             name: m.name.clone(),
             style: m.style.clone(),
             sha256,
