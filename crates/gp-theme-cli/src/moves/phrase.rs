@@ -41,8 +41,75 @@ pub(crate) struct Phrase {
     /// The motion-capture file of every piece that names none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// The build the figure is drawn in. With none it is a person's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<Build>,
     #[serde(rename = "piece")]
     pub pieces: Vec<Piece>,
+}
+
+/// A figure's build against a person's (GitHub issue 428): a character
+/// with short legs, a large head, a wide body or a tail is driven by a
+/// figure of its own build, so the video model copies the figure and
+/// makes up less.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Build {
+    /// How long the legs, the arms and the trunk are, 1 a person's. The
+    /// hips drop with shorter legs, and travel as much less.
+    #[serde(default = "one")]
+    pub legs: f64,
+    #[serde(default = "one")]
+    pub arms: f64,
+    #[serde(default = "one")]
+    pub trunk: f64,
+    /// How large the head is.
+    #[serde(default = "one")]
+    pub head: f64,
+    /// How wide the trunk, the hips and the shoulders are.
+    #[serde(default = "one")]
+    pub width: f64,
+    /// How thick the limbs are.
+    #[serde(default = "one")]
+    pub limbs: f64,
+    /// The tail's length as a share of the figure's height; 0 is none.
+    /// It hangs out to the figure's left, or its right when under 0, and
+    /// follows the hips a little late, so it comes round with the phrase.
+    #[serde(default)]
+    pub tail: f64,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+impl Build {
+    /// The build of a file's text, what can't be drawn refused.
+    pub fn read(text: &str, at: &Path) -> Result<Self> {
+        let b: Self =
+            toml::from_str(text).with_context(|| format!("{} is no build", at.display()))?;
+        b.checked(at)
+    }
+
+    fn checked(self, at: &Path) -> Result<Self> {
+        let parts = [
+            self.legs, self.arms, self.trunk, self.head, self.width, self.limbs,
+        ];
+        if parts.iter().any(|v| !(0.2..=4.0).contains(v)) || !(-2.0..=2.0).contains(&self.tail) {
+            bail!(
+                "{}: a build's legs, arms, trunk, head, width and limbs are from 0.2 to 4 and its tail from -2 to 2",
+                at.display()
+            );
+        }
+        Ok(self)
+    }
+
+    fn said(&self) -> String {
+        format!(
+            "  drawn in a build: legs {}, arms {}, trunk {}, head {}, width {}, limbs {}, tail {}\n",
+            self.legs, self.arms, self.trunk, self.head, self.width, self.limbs, self.tail
+        )
+    }
 }
 
 fn ease() -> f64 {
@@ -167,6 +234,7 @@ impl Phrase {
         }
         p.file = None;
         p.hold = None;
+        p.build = p.build.map(|b| b.checked(at)).transpose()?;
         Ok(p)
     }
 
@@ -208,6 +276,7 @@ impl Phrase {
                     q.take, q.beats, q.peak
                 )
             })
+            .chain(self.build.as_ref().map(Build::said))
             .collect()
     }
 }
@@ -223,7 +292,7 @@ pub(crate) fn draw(program: &str, phrase: &Phrase, into: &Path) -> Result<(PathB
         .collect();
     fs::write(
         &spec,
-        serde_json::json!({"bpm": phrase.bpm, "ease": phrase.ease, "fps": FPS, "pieces": pieces})
+        serde_json::json!({"bpm": phrase.bpm, "ease": phrase.ease, "fps": FPS, "build": phrase.build, "pieces": pieces})
             .to_string(),
     )?;
     let size = SIZE.to_string();
@@ -393,6 +462,11 @@ mod tests {
         .iter()
         .map(|l| l.split('\t').map(str::to_owned).collect())
         .collect();
+        // A build: the phrase's own, and what it says.
+        let built = Phrase::read(&format!("{text}[build]\nlegs = 0.5\ntail = 0.4\n"), &at).unwrap();
+        assert!(built.said().contains(
+            "drawn in a build: legs 0.5, arms 1, trunk 1, head 1, width 1, limbs 1, tail 0.4"
+        ));
         let s = scored(&takes, &said);
         assert_eq!(
             s.iter().map(Scored::class).collect::<Vec<_>>(),
@@ -414,6 +488,7 @@ mod tests {
                 "hold is from -1 to 1",
             ),
             (text.replace("gp-phrase 1", "gp-phrase 9"), "format is"),
+            (format!("{text}[build]\nlegs = 9\n"), "from 0.2 to 4"),
         ] {
             let e = format!("{:#}", Phrase::read(&wrong, &at).err().unwrap());
             assert!(e.contains(why), "{e}");

@@ -216,6 +216,45 @@ def pose_at(t):
 frames = int(round(total * OUT_FPS))
 poses = [pose_at(i / OUT_FPS) for i in range(frames)]
 
+# The figure's build against a person's: a character of another build is driven by a figure of its own, so
+# the video model copies the figure and makes up less.
+B = spec.get("build") or {}
+bl = lambda k: B.get(k) or 1.0
+LEGS, ARMS, TRUNK, HEAD, WIDE, LIMBS, TAIL = bl("legs"), bl("arms"), bl("trunk"), bl("head"), bl("width"), bl("limbs"), B.get("tail") or 0.0
+TAIL_N, TAIL_LAG = 5, 0.05   # the tail's joints past its root, and how late each follows the one before, in seconds
+
+def built(g):
+    """A pose in the build: each limb as long as the build says from where it joins the trunk. The hips drop
+    with shorter legs and travel as much less, so the feet still meet the floor and don't slide."""
+    n = {"t0": g["t0"] * LEGS}
+    for k in range(1, 4): n[f"t{k}"] = n[f"t{k - 1}"] + (g[f"t{k}"] - g[f"t{k - 1}"]) * TRUNK
+    for k in ("under", "head"): n[k] = n["t3"] + (g[k] - g["t3"]) * TRUNK
+    for s in "lr":
+        off = g[s + "thigh"] - g["t0"]
+        n[s + "thigh"] = n["t0"] + Vector((off.x * WIDE, off.y * WIDE, off.z * LEGS))
+        for a, b in (("thigh", "calf"), ("calf", "foot"), ("foot", "toe")):
+            n[s + b] = n[s + a] + (g[s + b] - g[s + a]) * LEGS
+        n[s + "upper"] = n["t3"] + (g[s + "upper"] - g["t3"]) * WIDE
+        for a, b in (("upper", "fore"), ("fore", "hand")):
+            n[s + b] = n[s + a] + (g[s + b] - g[s + a]) * ARMS
+    return n
+
+if B:
+    poses = [built(g) for g in poses]
+if TAIL:
+    # The tail hangs out to the figure's left (its right when the build's tail is under 0), low and a little behind, its tip turned up. Each joint is
+    # where it would hang from the hips of a moment before, so it swings after them and comes round.
+    lag = max(1, int(round(TAIL_LAG * OUT_FPS)))
+    for i, g in enumerate(poses):
+        f = Z.cross(g["rupper"] - g["lupper"]); f.z = 0
+        f = f.normalized() if f.length > 1e-6 else Vector((0, 1, 0))
+        side = Z.cross(f)
+        g["tail0"] = g["t0"] - f * .06 * H * WIDE
+        for k in range(1, TAIL_N + 1):
+            u = k / TAIL_N; was = poses[(i - k * lag) % frames]["t0"]
+            rest = (side * .75 * u * (1 if TAIL > 0 else -1) - f * .3 * u + Z * (.55 * u * u - .35 * u)) * abs(TAIL) * H
+            g[f"tail{k}"] = g["tail0"] + rest + (was - g["t0"]) * u
+
 body = bpy.data.materials.new("body"); body.diffuse_color = (0.86, 0.84, 0.80, 1)
 dark = bpy.data.materials.new("joint"); dark.diffuse_color = (0.30, 0.32, 0.36, 1)
 def ob(kind, r, m):
@@ -230,23 +269,25 @@ def seg(x, y, r, joint=False):
     segs.append((x, y, ob("cyl", r * H, body)))
     balls.append((y, ob("sph", r * H, body)))
     balls.append((x, ob("sph", r * H * 1.03, dark if joint else body)))
-for k in range(3): seg(f"t{k}", f"t{k + 1}", .088)
-seg("t3", "head", .035)
+for k in range(3): seg(f"t{k}", f"t{k + 1}", .088 * WIDE)
+seg("t3", "head", .035 * WIDE)
 for s in "lr":
-    seg("t0", s + "thigh", .06); seg(s + "thigh", s + "calf", .055, True); seg(s + "calf", s + "foot", .042, True)
-    seg(s + "foot", s + "toe", .03)
-    seg("t3", s + "upper", .045); seg(s + "upper", s + "fore", .036, True); seg(s + "fore", s + "hand", .03, True)
-    balls.append((s + "hand", ob("sph", .036 * H, body)))
-skull = ob("sph", .07 * H, body); nose = ob("sph", .02 * H, dark)
+    seg("t0", s + "thigh", .06 * LIMBS); seg(s + "thigh", s + "calf", .055 * LIMBS, True); seg(s + "calf", s + "foot", .042 * LIMBS, True)
+    seg(s + "foot", s + "toe", .03 * LIMBS)
+    seg("t3", s + "upper", .045 * LIMBS); seg(s + "upper", s + "fore", .036 * LIMBS, True); seg(s + "fore", s + "hand", .03 * LIMBS, True)
+    balls.append((s + "hand", ob("sph", .036 * H * LIMBS, body)))
+if TAIL:
+    for k in range(TAIL_N): seg(f"tail{k}", f"tail{k + 1}", .03 - .003 * k)
+skull = ob("sph", .07 * H * HEAD, body); nose = ob("sph", .02 * H * HEAD, dark)
 def skull_at(g):
     up = g["head"] - g["under"]
     up = up.normalized() if up.length > 1e-6 else Z
-    return g["head"] + up * .055 * H
+    return g["head"] + up * .055 * H * HEAD
 
 # the box that holds him through the phrase; he faces +y, seen from there
 pts = [v for g in poses for v in list(g.values()) + [skull_at(g)]]
 xs = [p.x for p in pts]; zs = [p.z for p in pts]
-m = .12 * H
+m = .12 * H * max(1.0, HEAD, WIDE)
 # half as wide again: a character driven by it is often wider than the figure
 wide, tall = (max(xs) - min(xs)) * 1.5 + 2 * m, max(zs) - min(zs) + 2 * m
 span = max(wide, tall, 1.3 * H)
@@ -269,7 +310,7 @@ for i, g in enumerate(poses):
     for j, o in balls: o.location = g[j]
     skull.location = skull_at(g)
     f = Z.cross(g["rupper"] - g["lupper"]); f.z = 0
-    nose.location = skull.location + (f.normalized() if f.length > 1e-6 else Vector((0, 1, 0))) * .07 * H
+    nose.location = skull.location + (f.normalized() if f.length > 1e-6 else Vector((0, 1, 0))) * .07 * H * HEAD
     sc.render.filepath = os.path.join(out, f"{i + 1:05d}.png")
     bpy.ops.render.render(write_still=True)
 print(f"GP\tDREW\t{frames}\t{OUT_FPS:g}")

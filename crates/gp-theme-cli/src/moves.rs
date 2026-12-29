@@ -147,6 +147,12 @@ pub enum MoveCmd {
         name: String,
         #[command(flatten)]
         about: About,
+        /// For a phrase file: a build file (.toml) to draw its figure in,
+        /// in place of the phrase's own: `legs`, `arms`, `trunk`, `head`,
+        /// `width` and `limbs` against a person's, and `tail`, a share of
+        /// the figure's height.
+        #[arg(long, value_name = "FILE")]
+        build: Option<PathBuf>,
         /// Print what would be fetched and written. Nothing is fetched or
         /// written.
         #[arg(long)]
@@ -806,12 +812,18 @@ fn add_phrase(
     source: &str,
     name: &str,
     about: &About,
+    build: Option<&Path>,
     dry: bool,
     program: &str,
 ) -> Result<Outcome> {
     let dir = free(root, name)?;
     let at = fs::canonicalize(source).with_context(|| format!("{source} is no file here"))?;
-    let p = phrase::Phrase::read(&fs::read_to_string(&at)?, &at)?;
+    let mut p = phrase::Phrase::read(&fs::read_to_string(&at)?, &at)?;
+    if let Some(b) = build {
+        let text =
+            fs::read_to_string(b).with_context(|| format!("{} is no file here", b.display()))?;
+        p.build = Some(phrase::Build::read(&text, b)?);
+    }
     let (beats, seconds) = p.length();
     let what = format!(
         "{beats} beats at {} a minute, {seconds:.2} s, joined from {} pieces:\n{}",
@@ -1615,6 +1627,7 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             about,
             dry_run,
             take,
+            ..
         } if capture::is(source) => add_capture(
             &root,
             source,
@@ -1629,10 +1642,17 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             name,
             about,
             dry_run,
+            build,
             ..
-        } if phrase::is(source) => {
-            add_phrase(&root, source, name, about, *dry_run, &capture::program())
-        }
+        } if phrase::is(source) => add_phrase(
+            &root,
+            source,
+            name,
+            about,
+            build.as_deref(),
+            *dry_run,
+            &capture::program(),
+        ),
         MoveCmd::Add {
             source,
             name,

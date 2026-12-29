@@ -119,6 +119,31 @@ peak = "low"
 
 `--dry-run` prints the pieces and the length and draws nothing. Code: `crates/gp-theme-cli/src/moves/phrase.rs` and `phrase.py` beside it.
 
+## A figure in a character's build
+
+GitHub issue 428. The plain figure has a person's proportions. A character with short legs, a large head, a wide body or a tail, driven by it, leaves the video model to fit one to the other, and what the model makes up does not come round: on one character's clips the outline a round later differed from the start by 25 to 40% where the plain figure's differed by 5%, mostly in the tail, the height and the lean. So draw the figure in the character's build. A phrase file's `[build]`, or `gp move add PHRASE.toml --name NAME --build BUILD.toml` with the same keys in a file of their own:
+
+```toml
+[build]
+legs = 0.45
+arms = 0.8
+trunk = 0.8
+head = 2.1
+width = 1.7
+limbs = 1.5
+tail = -0.45
+```
+
+| Key | What it is |
+|---|---|
+| `legs`, `arms`, `trunk` | How long they are, 1 a person's, from 0.2 to 4. The hips drop with shorter legs and travel as much less, so the feet still meet the floor and don't slide |
+| `head` | How large the head is |
+| `width` | How wide the trunk, the hips and the shoulders are |
+| `limbs` | How thick the limbs are |
+| `tail` | The tail's length as a share of the figure's height, 0 for none. It hangs out to the figure's left, low and a little behind, its tip turned up; under 0 it hangs to the right. Each joint follows the hips a little later than the one before, so the tail swings after them and comes round with the phrase |
+
+The move's record keeps the build with the phrase. One phrase file drawn in two builds is two moves, each named for its character.
+
 ## Choosing takes
 
 `gp move takes pack.fbx --bpm 98` scores every take of a file the way a phrase scores a piece, with `peak = "auto"`, and draws nothing. Score a pack before choosing from it.

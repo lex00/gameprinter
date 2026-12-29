@@ -159,6 +159,7 @@ fn added(home: &Path, file: &Path, name: &str, style: &str) -> Move {
             },
             dry_run: false,
             take: None,
+            build: None,
         },
     )
     .unwrap();
