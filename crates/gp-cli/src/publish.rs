@@ -133,6 +133,23 @@ fn commit_of(real: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Why the gp at `exe` can't be published as the build of `commit`: it
+/// is a build published already, of another commit. Publishing it would
+/// name an old build by the new commit, and the commit's change would be
+/// missing from the published gp with nothing to show it (GitHub issue
+/// 418).
+fn not_this_commits(exe: &Path, bin: &Path, commit: &str) -> Option<String> {
+    let real = fs::canonicalize(exe).unwrap_or_else(|_| exe.to_owned());
+    let bin = fs::canonicalize(bin).unwrap_or_else(|_| bin.to_owned());
+    let of = commit_of(&real).filter(|_| real.parent() == Some(bin.as_path()))?;
+    (!commit.starts_with(&of)).then(|| {
+        format!(
+            "refused: this gp is the published build of {of}, not a build of {}. Build the commit and publish that: just publish (cargo build --profile fastdev -p gp-cli, then target/fastdev/gp self publish).",
+            &commit[..commit.len().min(12)]
+        )
+    })
+}
+
 fn self_publish(paths: &Paths) -> Result<Outcome> {
     let cwd = std::env::current_dir()?;
     let top = PathBuf::from(git(&cwd, &["rev-parse", "--show-toplevel"])?);
@@ -148,6 +165,10 @@ fn self_publish(paths: &Paths) -> Result<Outcome> {
     let commit = git(&top, &["rev-parse", "HEAD"])?;
     let branch = git(&top, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     let onto = (branch != "HEAD").then_some(branch.as_str());
+    if let Some(why) = not_this_commits(&std::env::current_exe()?, &paths.home.join("bin"), &commit)
+    {
+        bail!(why);
+    }
     // The players the page plays with, built from this commit's sources
     // when target/play-web isn't, so they are published with the page that
     // calls them.
@@ -854,6 +875,14 @@ mod tests {
         publish(&home, &exe, &newer, &repo, &repo, None, &mut lines).unwrap();
         let published = home.join("bin").join(format!("gp-{}", &newer[..12]));
         assert!(published.is_file());
+        // The published build publishes its own commit again, and not
+        // another's: that would name an old build by a new commit. A build
+        // not yet published publishes any.
+        let bin = home.join("bin");
+        assert_eq!(not_this_commits(&bin.join("gp"), &bin, &newer), None);
+        assert_eq!(not_this_commits(&exe, &bin, &older), None);
+        let why = not_this_commits(&bin.join("gp"), &bin, &older).unwrap();
+        assert!(why.contains("just publish"), "{why}");
         assert!(
             crate::repo::pages_beside(&published).is_none(),
             "a tree with no page publishes none"
