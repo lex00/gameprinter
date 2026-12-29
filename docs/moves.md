@@ -24,6 +24,7 @@ Nothing of the library goes in a repo. `--library DIR` names another folder, and
 gp move add clip.mp4 --name spin --style footwork --rights mine
 gp move add LINK --name spin-2 --style footwork --dry-run
 gp move add pack.fbx --name squat --take squat_loop --rights licensed
+gp move add count.toml --name count-1 --rights licensed
 gp move set spin --people 1 --whole-body yes --face yes
 gp move sheet spin
 gp move list --rights mine,licensed --style footwork
@@ -40,7 +41,7 @@ gp move drop spin-2 --yes
 
 | Command | What it does |
 |---|---|
-| `gp move add LINK_OR_FILE --name NAME` | Adds a move and measures it. A file is copied in. A link (http or https) is fetched with `yt-dlp`, one video at a time: a playlist, a channel or a search is refused. The record takes the poster, the day it was posted, the platform and the title from yt-dlp's info. `--style`, `--dance`, `--kind original` or `remake`, `--rights`, `--note` and `--tag` say what it is. `--dry-run` prints what would be fetched and written and does neither |
+| `gp move add LINK_OR_FILE --name NAME` | Adds a move and measures it. A file is copied in. A link (http or https) is fetched with `yt-dlp`, one video at a time: a playlist, a channel or a search is refused. The record takes the poster, the day it was posted, the platform and the title from yt-dlp's info. `--style`, `--dance`, `--kind original` or `remake`, `--rights`, `--note` and `--tag` say what it is. `--dry-run` prints what would be fetched and written and does neither. A phrase file (`.toml`) joins pieces of several takes on a beat ("A phrase of takes") |
 | `gp move measure NAME` | Measures it again and writes the record, the performer's box and the loops with it. `--min SECONDS` is the shortest loop it looks for, 1 by default. A move with a rig has its rig measured too, and says so |
 | `gp move set NAME` | Sets what a reviewer sees: `--people N`, `--whole-body yes` or `no`, `--face yes` or `no`. It takes `--style`, `--dance`, `--kind`, `--rights`, `--note` and `--tag` too |
 | `gp move sheet NAME` | Draws 16 frames, evenly spaced, each with its time, the performer's box and a bar and `LOOP N` for each loop it is in, as `sheet.png` in the move's folder (`--out FILE` for another place) |
@@ -58,7 +59,7 @@ gp move drop spin-2 --yes
 
 GitHub issue 414. A motion-capture file holds motion alone, with no person in it: an `.fbx` or `.bvh` file, as packs sold for games and free libraries give them. `gp move add FILE.fbx --name NAME --take TAKE` draws one take of it as a video and adds that as the move.
 
-- **The figure.** Blender draws a plain jointed figure from the skeleton's joints: a trunk, limbs, a head and a mark for the face. None of the file's own mesh is drawn. It is seen straight on from where the figure faces through the take, with no perspective, on a grey ground, in a square 960 pixels a side that holds the figure through the whole take.
+- **The figure.** Blender draws a plain jointed figure from the skeleton's joints: a trunk, limbs, a head and a mark for the face. None of the file's own mesh is drawn. It is seen straight on from where the figure faces through the take, with no perspective, on a grey ground, in a square 960 pixels a side that holds the figure through the whole take, with half his width again at his sides: a character driven by it is often wider than the figure.
 - **The take.** A file of one animation uses it. A file of many lists them with their lengths, and `--take NAME` says one.
 - **The rate.** The video has the file's frames a second. A file of more than 45 a second is drawn at about 30.
 - **The record.** `capture` keeps the file as given, its sha256, the take, and the frames and rate drawn, so the move can be drawn again. The file itself is not copied into the library.
@@ -67,6 +68,45 @@ GitHub issue 414. A motion-capture file holds motion alone, with no person in it
 - **Rights.** A pack's licence decides. Say `--rights licensed` for one whose licence allows the use, and read the licence for what it says of a video model's input.
 
 The move is then a move like any other: measured, its loops found, trimmed with `gp move trim --loop`, and it drives a clip with `gp theme pose clip --move`. Code: `crates/gp-theme-cli/src/moves/capture.rs` and `capture.py` beside it.
+
+## A phrase of takes
+
+GitHub issue 416. A dance phrase for a game with a beat is seldom one take. `gp move add PHRASE.toml --name NAME` joins pieces of several takes on a beat, draws the whole as one plain figure and adds that as the move.
+
+```toml
+format = "gp-phrase 1"
+bpm = 96
+file = "packs/hip-hop.fbx"
+
+[[piece]]
+take = "wop"
+beats = 2
+every = 1
+
+[[piece]]
+take = "bounce"
+beats = 6
+peak = "low"
+```
+
+| Key | What |
+|---|---|
+| `bpm` | The tempo, in beats a minute. A piece's `beats` and `every` are counted at it |
+| `ease` | How long one take eases into the next, in seconds. Default 0.15 |
+| `file` | The motion-capture file of every piece that names none, from the phrase file's folder |
+| `piece.file`, `piece.take` | The piece's file and the take of it |
+| `piece.beats` | How long the piece runs |
+| `piece.every` | A peak lands every this many beats. With none it is the one of a half, one, two and four nearest the take's own speed |
+| `piece.peak` | What a peak is. `extend` (the default): the limbs furthest out, the hands from hanging at the side and the feet from under the hip. `low`, `high`: the body's lowest and highest point, for a bounce. `hands`: the hands highest |
+
+- **One steady speed a take.** A take's peaks are found, and it plays at the speed that puts their usual spacing on `every` beats, shifted so they fall on the beats on average. Pinning each peak to a beat made the figure lurch.
+- **The peak is on the beat.** The movement starts just before it. A take's speed is printed, and kept in the record: one not danced to music often reads right at 1.5 to 2.3 times its speed, and the same take at half that is a second, calmer move.
+- **The handover.** A take hands over to the next half a beat early, between two peaks, and eases into it.
+- **It comes round.** The phrase's end runs on into its start, so it plays again and again.
+- **The figure.** The same plain figure as one take's, at 30 frames a second. Takes of two files with different skeletons are drawn as one figure of one size.
+- **The record.** `phrase` keeps the pieces, each file's sha256 and the speed each played at, so the move can be drawn again.
+
+`--dry-run` prints the pieces and the length and draws nothing. Code: `crates/gp-theme-cli/src/moves/phrase.rs` and `phrase.py` beside it.
 
 ## The rig
 

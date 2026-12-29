@@ -134,7 +134,8 @@ front = front.normalized() if front.length > 1e-6 else Vector((0, -1, 0))
 right = front.cross(Z)
 xs = [p.dot(right) for p in pts]; zs = [p.z for p in pts]; ys = [p.dot(front) for p in pts]
 m = .12 * H
-wide, tall = max(xs) - min(xs) + 2 * m, max(zs) - min(zs) + 2 * m
+# half as wide again: a character driven by it is often wider than the figure
+wide, tall = (max(xs) - min(xs)) * 1.5 + 2 * m, max(zs) - min(zs) + 2 * m
 span = max(wide, tall, 1.3 * H)
 mid = right * ((max(xs) + min(xs)) / 2) + front * ((max(ys) + min(ys)) / 2)
 look = Vector((mid.x, mid.y, min(zs) - m + span / 2 if tall >= wide else (max(zs) + min(zs)) / 2))

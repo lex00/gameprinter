@@ -17,7 +17,7 @@ use super::{ffmpeg, sha_of};
 /// The script Blender runs.
 const SCRIPT: &str = include_str!("capture.py");
 /// The side of the square the figure is drawn in, in pixels.
-const SIZE: u32 = 960;
+pub(super) const SIZE: u32 = 960;
 /// Where the Mac app keeps its program.
 const MAC: &str = "/Applications/Blender.app/Contents/MacOS/Blender";
 
@@ -69,10 +69,10 @@ fn on_path(name: &str) -> bool {
 
 /// Blender run on the script with `args`; the lines it says to gp, each
 /// split at its tabs.
-fn run(program: &str, args: &[&OsStr]) -> Result<Vec<Vec<String>>> {
+pub(super) fn run(program: &str, text: &str, args: &[&OsStr]) -> Result<Vec<Vec<String>>> {
     let dir = tempfile::tempdir()?;
-    let script = dir.path().join("capture.py");
-    fs::write(&script, SCRIPT)?;
+    let script = dir.path().join("script.py");
+    fs::write(&script, text)?;
     let o = Command::new(program)
         .args(["-b", "--factory-startup", "-P"])
         .arg(&script)
@@ -121,7 +121,7 @@ fn takes_of(said: &[Vec<String>]) -> Vec<Take> {
 
 /// A capture file's takes.
 pub(crate) fn takes(program: &str, file: &Path) -> Result<Vec<Take>> {
-    let t = takes_of(&run(program, &["list".as_ref(), file.as_os_str()])?);
+    let t = takes_of(&run(program, SCRIPT, &["list".as_ref(), file.as_os_str()])?);
     if t.is_empty() {
         bail!("{} holds no animation Blender can read", file.display());
     }
@@ -170,6 +170,7 @@ pub(crate) fn draw(
     let size = SIZE.to_string();
     let said = run(
         program,
+        SCRIPT,
         &[
             "draw".as_ref(),
             file.as_os_str(),
@@ -184,6 +185,20 @@ pub(crate) fn draw(
         .context("Blender drew no frame")?;
     let (n, fps): (u32, f64) = (drew[1].parse()?, drew[2].parse()?);
     let video = into.join("source.mp4");
+    self::video(&frames, fps, &video)?;
+    fs::remove_dir_all(&frames)?;
+    let kept = Capture {
+        file: file.display().to_string(),
+        sha256: sha_of(file)?,
+        take: take.name.clone(),
+        frames: n,
+        fps,
+    };
+    Ok((video, kept))
+}
+
+/// The frames of `frames` (`00001.png`...) as the video `to`.
+pub(super) fn video(frames: &Path, fps: f64, to: &Path) -> Result<()> {
     let (rate, pattern) = (format!("{fps}"), frames.join("%05d.png"));
     ffmpeg(
         &[
@@ -197,19 +212,11 @@ pub(crate) fn draw(
             "yuv420p".as_ref(),
             "-crf".as_ref(),
             "14".as_ref(),
-            video.as_os_str(),
+            to.as_os_str(),
         ],
         "make the figure's video",
     )?;
-    fs::remove_dir_all(&frames)?;
-    let kept = Capture {
-        file: file.display().to_string(),
-        sha256: sha_of(file)?,
-        take: take.name.clone(),
-        frames: n,
-        fps,
-    };
-    Ok((video, kept))
+    Ok(())
 }
 
 #[cfg(test)]

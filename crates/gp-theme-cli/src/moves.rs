@@ -31,6 +31,7 @@ pub(crate) mod capture;
 pub(crate) mod driver;
 mod ends;
 pub(crate) mod measure;
+pub(crate) mod phrase;
 pub(crate) mod rig;
 #[cfg(test)]
 mod tests;
@@ -130,10 +131,11 @@ pub enum MoveCmd {
     /// copied in. A link is fetched with yt-dlp, one video at a time: a
     /// playlist, a channel or a search is refused. A motion-capture file
     /// (.fbx, .bvh) is drawn by Blender as a plain figure from its
-    /// skeleton, and that video is the move's.
+    /// skeleton, and that video is the move's. A phrase file (.toml)
+    /// joins pieces of several takes on a beat into one figure's video.
     Add {
-        /// A video file, a motion-capture file (.fbx, .bvh), or a post's
-        /// link (http or https).
+        /// A video file, a motion-capture file (.fbx, .bvh), a phrase
+        /// file (.toml), or a post's link (http or https).
         source: String,
         /// For a motion-capture file: the animation of it to draw. With
         /// none, a file of one take uses it and a file of many lists them.
@@ -381,6 +383,10 @@ pub(crate) struct Move {
     /// The motion-capture file and take it was drawn from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<capture::Capture>,
+    /// The phrase of takes it was joined from, with what was measured of
+    /// each piece.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phrase: Option<phrase::Phrase>,
 }
 
 impl Move {
@@ -722,6 +728,46 @@ fn add_capture(
     Ok(shown(&m, &dir, &format!("Added the move {name}.\n")))
 }
 
+/// A move joined from a phrase file's pieces of motion-capture takes.
+fn add_phrase(
+    root: &Path,
+    source: &str,
+    name: &str,
+    about: &About,
+    dry: bool,
+    program: &str,
+) -> Result<Outcome> {
+    let dir = free(root, name)?;
+    let at = fs::canonicalize(source).with_context(|| format!("{source} is no file here"))?;
+    let p = phrase::Phrase::read(&fs::read_to_string(&at)?, &at)?;
+    let (beats, seconds) = p.length();
+    let what = format!(
+        "{beats} beats at {} a minute, {seconds:.2} s, joined from {} pieces:\n{}",
+        p.bpm,
+        p.pieces.len(),
+        p.said()
+    );
+    if dry {
+        return Ok(Outcome::ok(
+            json!({ "dry_run": true, "name": name, "dir": dir, "beats": beats, "seconds": seconds, "phrase": p }),
+            format!(
+                "Would draw {what}with {program} as a plain figure, and write {}: source.mp4 and {RECORD}.\nNothing was drawn or written.\n",
+                dir.display()
+            ),
+        ));
+    }
+    let tmp = making(root)?;
+    let (video, kept) = phrase::draw(program, &p, tmp.path())?;
+    let mut m = Move {
+        name: name.to_owned(),
+        phrase: Some(kept),
+        ..Move::default()
+    };
+    m.tell(about);
+    let m = land(m, tmp, &video, &dir)?;
+    Ok(shown(&m, &dir, &format!("Added the move {name}.\n")))
+}
+
 fn yes(b: Option<bool>) -> &'static str {
     match b {
         Some(true) => "yes",
@@ -806,6 +852,17 @@ fn shown(m: &Move, dir: &Path, first: &str) -> Outcome {
             format!(
                 "the take {} of {} (sha256 {}), {} frames at {} a second, drawn as a plain figure",
                 c.take, c.file, c.sha256, c.frames, c.fps
+            ),
+        );
+    }
+    if let Some(p) = &m.phrase {
+        let (beats, seconds) = p.length();
+        line(
+            "phrase",
+            format!(
+                "{beats} beats at {} a minute, {seconds:.2} s, drawn as a plain figure that comes round, from:\n{}",
+                p.bpm,
+                p.said().trim_end()
             ),
         );
     }
@@ -1428,6 +1485,15 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             *dry_run,
             &capture::program(),
         ),
+        MoveCmd::Add {
+            source,
+            name,
+            about,
+            dry_run,
+            ..
+        } if phrase::is(source) => {
+            add_phrase(&root, source, name, about, *dry_run, &capture::program())
+        }
         MoveCmd::Add {
             source,
             name,

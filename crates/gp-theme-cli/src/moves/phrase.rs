@@ -1,0 +1,238 @@
+//! A move joined from pieces of several motion-capture takes, on a beat
+//! (docs/moves.md, "A phrase of takes"; GitHub issue 416). A phrase file
+//! lists the pieces: a take, how many beats it runs and how often its
+//! peak lands. Blender plays each at one steady speed with its peaks on
+//! the beats, hands one over to the next half a beat early with a short
+//! ease, and draws the whole as one plain figure. That video is the
+//! move's, and it comes round: its end runs on into its start.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use super::capture::{self, SIZE};
+use super::sha_of;
+
+/// The script Blender runs.
+const SCRIPT: &str = include_str!("phrase.py");
+const FORMAT: &str = "gp-phrase 1";
+/// Frames a second of the video drawn.
+const FPS: f64 = 30.0;
+/// What a piece's peak is.
+const PEAKS: [&str; 4] = ["extend", "low", "high", "hands"];
+
+/// A phrase file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Phrase {
+    pub format: String,
+    /// Beats a minute.
+    pub bpm: f64,
+    /// How long one take eases into the next, in seconds.
+    #[serde(default = "ease")]
+    pub ease: f64,
+    /// The motion-capture file of every piece that names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(rename = "piece")]
+    pub pieces: Vec<Piece>,
+}
+
+fn ease() -> f64 {
+    0.15
+}
+
+fn extend() -> String {
+    PEAKS[0].to_owned()
+}
+
+/// One piece of a phrase.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Piece {
+    /// Its motion-capture file, from the phrase file's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub take: String,
+    /// How long it runs, in beats.
+    pub beats: f64,
+    /// A peak of it lands every this many beats. With none it is the one
+    /// of a half, one, two and four nearest the take's own speed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every: Option<f64>,
+    /// What its peak is: `extend`, the limbs furthest out (hands from
+    /// hanging at the side, feet from under the hip); `low` and `high`,
+    /// the body's lowest and highest point; `hands`, the hands highest.
+    #[serde(default = "extend")]
+    pub peak: String,
+    /// The file's sha256, and what Blender measured: how many seconds
+    /// lie between two peaks at the take's own speed, and how many times
+    /// that speed it plays at. Written to the move's record.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+}
+
+/// Whether a source is a phrase file, by its name.
+pub(crate) fn is(source: &str) -> bool {
+    Path::new(source)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+}
+
+impl Phrase {
+    /// The phrase of `text`, the file at `at`: each piece's file made
+    /// whole from the phrase file's folder, and what can't be drawn
+    /// refused.
+    pub fn read(text: &str, at: &Path) -> Result<Self> {
+        let mut p: Self =
+            toml::from_str(text).with_context(|| format!("{} is no phrase", at.display()))?;
+        if p.format != FORMAT {
+            bail!("{}: format is {:?}, not {FORMAT:?}", at.display(), p.format);
+        }
+        if !(20.0..=400.0).contains(&p.bpm) {
+            bail!("{}: bpm {} is no tempo (20 to 400)", at.display(), p.bpm);
+        }
+        if !(0.0..=1.0).contains(&p.ease) {
+            bail!("{}: ease {} s (0 to 1)", at.display(), p.ease);
+        }
+        if p.pieces.is_empty() {
+            bail!("{}: a phrase has a [[piece]] or more", at.display());
+        }
+        let dir = at.parent().unwrap_or(Path::new("."));
+        for (i, q) in p.pieces.iter_mut().enumerate() {
+            let n = i + 1;
+            let Some(f) = q.file.as_ref().or(p.file.as_ref()) else {
+                bail!(
+                    "{}: piece {n} names no file, and the phrase has none",
+                    at.display()
+                );
+            };
+            let f = dir.join(f);
+            if !capture::is(&f.to_string_lossy()) || !f.is_file() {
+                bail!(
+                    "{}: piece {n}: {} is no motion-capture file here (.fbx, .bvh)",
+                    at.display(),
+                    f.display()
+                );
+            }
+            q.file = Some(f.display().to_string());
+            if q.beats <= 0.0 || q.every.is_some_and(|e| e <= 0.0) {
+                bail!(
+                    "{}: piece {n}: beats and every are more than 0",
+                    at.display()
+                );
+            }
+            if !PEAKS.contains(&q.peak.as_str()) {
+                bail!(
+                    "{}: piece {n}: peak is one of {}",
+                    at.display(),
+                    PEAKS.join(", ")
+                );
+            }
+        }
+        p.file = None;
+        Ok(p)
+    }
+
+    /// Its length in beats and in seconds.
+    pub fn length(&self) -> (f64, f64) {
+        let beats: f64 = self.pieces.iter().map(|q| q.beats).sum();
+        (beats, beats * 60.0 / self.bpm)
+    }
+
+    /// One line a piece.
+    pub fn said(&self) -> String {
+        self.pieces
+            .iter()
+            .map(|q| {
+                let every = q.every.map_or("its nearest".to_owned(), |e| format!("{e}"));
+                let played = q.speed.map_or(String::new(), |s| {
+                    format!(", played at {s} times its speed")
+                });
+                format!(
+                    "  {} for {} beats, a peak ({}) every {every} beats{played}\n",
+                    q.take, q.beats, q.peak
+                )
+            })
+            .collect()
+    }
+}
+
+/// The phrase drawn into `into` as `source.mp4`, and the phrase with what
+/// Blender measured of each piece, for the record.
+pub(crate) fn draw(program: &str, phrase: &Phrase, into: &Path) -> Result<(PathBuf, Phrase)> {
+    let frames = into.join("frames");
+    fs::create_dir_all(&frames)?;
+    let spec = into.join("phrase.json");
+    let pieces: Vec<_> = (phrase.pieces.iter())
+        .map(|q| serde_json::json!({"file": q.file, "take": q.take, "beats": q.beats, "every": q.every, "peak": q.peak}))
+        .collect();
+    fs::write(
+        &spec,
+        serde_json::json!({"bpm": phrase.bpm, "ease": phrase.ease, "fps": FPS, "pieces": pieces})
+            .to_string(),
+    )?;
+    let size = SIZE.to_string();
+    let said = capture::run(
+        program,
+        SCRIPT,
+        &[spec.as_os_str(), frames.as_os_str(), size.as_ref()],
+    )?;
+    let drew = said
+        .iter()
+        .find(|l| l[0] == "DREW" && l.len() >= 3)
+        .context("Blender drew no frame")?;
+    let fps: f64 = drew[2].parse()?;
+    let mut kept = phrase.clone();
+    let measured = said.iter().filter(|l| l[0] == "PIECE" && l.len() >= 6);
+    for (q, l) in kept.pieces.iter_mut().zip(measured) {
+        q.own = l[3].parse().ok();
+        q.every = l[4].parse().ok();
+        q.speed = l[5].parse().ok();
+        q.sha256 = sha_of(Path::new(q.file.as_deref().unwrap_or_default()))?;
+    }
+    let video = into.join("source.mp4");
+    capture::video(&frames, fps, &video)?;
+    fs::remove_dir_all(&frames)?;
+    fs::remove_file(&spec)?;
+    Ok((video, kept))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_phrase_is_read_with_its_files_whole_and_a_wrong_one_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("pack.fbx"), b"x").unwrap();
+        let at = dir.path().join("count.toml");
+        let text = "format = \"gp-phrase 1\"\nbpm = 96\nfile = \"pack.fbx\"\n[[piece]]\ntake = \"wop\"\nbeats = 2\nevery = 1\n[[piece]]\ntake = \"bounce\"\nbeats = 6\npeak = \"low\"\n";
+        let p = Phrase::read(text, &at).unwrap();
+        assert_eq!(p.length(), (8.0, 5.0));
+        assert_eq!((p.ease, p.pieces[0].peak.as_str()), (0.15, "extend"));
+        assert!(Path::new(p.pieces[1].file.as_deref().unwrap()).is_absolute());
+        assert!(
+            p.said()
+                .contains("bounce for 6 beats, a peak (low) every its nearest beats")
+        );
+        for (wrong, why) in [
+            (
+                text.replace("pack.fbx", "none.fbx"),
+                "no motion-capture file here",
+            ),
+            (text.replace("\"low\"", "\"far\""), "peak is one of extend"),
+            (text.replace("beats = 6", "beats = 0"), "more than 0"),
+            (text.replace("gp-phrase 1", "gp-phrase 9"), "format is"),
+        ] {
+            let e = format!("{:#}", Phrase::read(&wrong, &at).err().unwrap());
+            assert!(e.contains(why), "{e}");
+        }
+    }
+}
