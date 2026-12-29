@@ -232,14 +232,17 @@ impl Driver {
     }
 
     /// Its performer's box fitted to a call `size` pixels wide and high:
-    /// grown, never squeezed, to the call's shape about its own middle,
-    /// and kept inside the video. A side the video is too small for stays
-    /// the video's.
+    /// half as wide again, then grown, never squeezed, to the call's
+    /// shape about its own middle, and kept inside the video. A side the
+    /// video is too small for stays the video's. The room at its sides is
+    /// for a character wider than the performer (a bigger head, hands or
+    /// clothes): drawn to fill a box that holds the performer alone, an
+    /// arm flung out leaves the frame (GitHub issue 419).
     pub fn performer_for(&self, size: [u32; 2]) -> Option<[u32; 4]> {
         let [x, y, w, h] = self.performer?;
         let (fw, fh) = (f64::from(self.size[0]), f64::from(self.size[1]));
         let shape = f64::from(size[0]) / f64::from(size[1].max(1));
-        let (mut bw, mut bh) = (f64::from(w), f64::from(h));
+        let (mut bw, mut bh) = ((f64::from(w) * 1.5).min(fw), f64::from(h));
         if bw < bh * shape {
             bw = (bh * shape).min(fw);
         } else {

@@ -167,7 +167,7 @@ A move marked `unknown` or `asked` is for trials only. A released game's clips a
 | `--seconds N` | The clip's length. Default: the move's length in whole seconds, within the model's range. A longer move is cut to it. A marked loop that drives a clip that loops takes its length from its turns, and `--seconds` is not used |
 | `--turns N` | For a marked loop that drives a clip that loops: how many whole turns the call sends ("A loop's turns") |
 | `--ratio W:H` | Default `720:1280`. Also `1280:720` and `940:940`, and on `kling_4` `1080:1920`, `1920:1080` and `1440:1440` |
-| `--move-crop X,Y,W,H` | The part of the move's video that is sent, in the video's own pixels. `none` sends the whole frame. Default: the move's performer box |
+| `--move-crop X,Y,W,H` | The part of the move's video that is sent, in the video's own pixels. `none` sends the whole frame. Default: the move's performer box, half as wide again so a character wider than the performer keeps its arms in the frame |
 | `--raw` | Drive from the move's own video though it has a rig |
 | `--settle SECONDS` | How long a video model takes to settle, for a clip that loops. Default 0.75 |
 | `--backdrop "WORDS"` | What is behind the character, in place of his flat ground |
