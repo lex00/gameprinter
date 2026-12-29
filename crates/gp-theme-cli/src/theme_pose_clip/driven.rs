@@ -93,6 +93,7 @@ pub(super) fn loop_cut(
     video: &Path,
     settle: f64,
     kept: Option<[usize; 2]>,
+    driver: Option<&Path>,
 ) -> Result<Option<Looped>> {
     let one = r.turns.as_ref().map_or(f64::from(r.seconds), |t| t.seconds);
     let series = measure::every_frame(video)?;
@@ -107,6 +108,17 @@ pub(super) fn loop_cut(
     let beat = on_beat
         .then(|| measure::beat_in(one, c.rate, c.start, c.frames))
         .flatten();
+    // A model follows its driver a frame or more late: the clip starts
+    // that many frames after the driver's beat, so its own motion is on it.
+    let late = match (beat, driver) {
+        (Some(_), Some(d)) => series.trails(&measure::every_frame(d)?, one, settle),
+        _ => None,
+    };
+    let beat = beat.map(|b| {
+        c.start
+            + (b as isize - c.start as isize + late.unwrap_or(0)).rem_euclid(c.frames as isize)
+                as usize
+    });
     let mut said = format!(
         "loop: frames {} to {} of {} ({:.2} s), seam {} times the usual step",
         c.start,
@@ -136,7 +148,10 @@ pub(super) fn loop_cut(
             "The span is the one the clip's earlier cut kept".to_owned()
         } else if let Some(b) = beat {
             format!(
-                "The span is one turn of {one:.2} s to the frame, the one with the smallest seam after the {settle} s a model takes to settle; the clip starts on the phrase's first beat, frame {b}, and the frames before it follow the last (--smallest-seam for a span about a turn long from its own first frame)"
+                "The span is one turn of {one:.2} s to the frame, the one with the smallest seam after the {settle} s a model takes to settle; the clip starts on the phrase's first beat, frame {b}{}, and the frames before it follow the last (--smallest-seam for a span about a turn long from its own first frame)",
+                late.map_or(String::new(), |n| format!(
+                    ", {n} frame(s) after the driver's: the video follows its driver that late"
+                ))
             )
         } else {
             format!(

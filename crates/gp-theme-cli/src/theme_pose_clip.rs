@@ -2561,7 +2561,12 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
                 && (t.on_beat
                     || crate::moves::driver::find(paths, &d.name, false).is_ok_and(|m| m.phrase));
         }
-        if let Some(l) = driven::loop_cut(&k.recipe, f, a.settle, before).map_err(after)? {
+        let driver = (k.recipe.driven_by.as_ref())
+            .and_then(|d| crate::moves::driver::find(paths, &d.name, false).ok())
+            .map(|d| d.video);
+        if let Some(l) =
+            driven::loop_cut(&k.recipe, f, a.settle, before, driver.as_deref()).map_err(after)?
+        {
             (turned.start, turned.end) = (Some(l.from), Some(l.to));
             turned.first = l.first;
             k.loop_cut = Some([l.cut.start, l.cut.frames]);

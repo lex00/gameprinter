@@ -703,6 +703,60 @@ impl Series {
     }
 }
 
+/// The most frames a made video is looked for behind its driver, and
+/// the least likeness that says it is ([`Series::trails`]).
+const TRAIL: isize = 8;
+const TRAIL_LIKE: f64 = 0.4;
+
+impl Series {
+    /// How many of its frames this video trails `driver`, a move of
+    /// `one` seconds it was made from, played turn after turn from its
+    /// first frame: the shift at which how much each frame moves is
+    /// most like the driver's, read after `settle` seconds. A model
+    /// follows its driver a frame or more late. None when no shift is
+    /// like it, and when none is more like it than no shift.
+    pub fn trails(&self, driver: &Series, one: f64, settle: f64) -> Option<isize> {
+        let from = (settle * self.rate).ceil() as usize + 1;
+        let turn = (one * driver.rate).round() as usize;
+        if turn < 2 || driver.whole.len() < turn || self.whole.len() < from + turn.min(48) {
+            return None;
+        }
+        // The driver's first frame follows its last: a turn is a circle.
+        let moved = |t: f64| {
+            let k = ((t * driver.rate).round() as isize).rem_euclid(turn as isize) as usize;
+            if k == 0 {
+                driver.whole[turn.min(driver.whole.len() - 1)].max(driver.whole[1])
+            } else {
+                driver.whole[k]
+            }
+        };
+        let like = |shift: isize| {
+            let (a, b): (Vec<f64>, Vec<f64>) = (from..self.whole.len())
+                .filter_map(|k| {
+                    let t = (k as isize - shift) as f64 / self.rate;
+                    (t >= 0.0).then(|| (self.whole[k], moved(t)))
+                })
+                .unzip();
+            let (ma, mb) = (mean(&a), mean(&b));
+            let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
+            for (x, y) in a.iter().zip(&b) {
+                ab += (x - ma) * (y - mb);
+                aa += (x - ma) * (x - ma);
+                bb += (y - mb) * (y - mb);
+            }
+            if aa * bb > 0.0 {
+                ab / (aa * bb).sqrt()
+            } else {
+                0.0
+            }
+        };
+        let (best, r) = (-TRAIL..=TRAIL)
+            .map(|s| (s, like(s)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))?;
+        (best != 0 && best.abs() < TRAIL && r >= TRAIL_LIKE && r > like(0)).then_some(best)
+    }
+}
+
 /// The frame of the first beat in a span of a video that plays a move
 /// of `one` seconds turn after turn from its first frame: the first
 /// turn's start at or after the span's. None when the span holds none.
@@ -1198,4 +1252,34 @@ pub(crate) fn measure(file: &Path) -> Result<(Measures, Series)> {
         },
     };
     Ok((m, s))
+}
+
+#[cfg(test)]
+mod trails {
+    use super::Series;
+
+    #[test]
+    fn a_video_two_frames_behind_its_driver_is_said_to_trail_it_by_two() {
+        // A two second move at 24 a second that moves in bursts, and a
+        // video of two turns of it, two frames late.
+        let burst = |k: usize| {
+            if k % 12 < 3 {
+                5.0
+            } else {
+                0.5 + (k % 7) as f64 * 0.1
+            }
+        };
+        let driver = Series {
+            rate: 24.0,
+            whole: (0..=48).map(burst).collect(),
+            ..Series::default()
+        };
+        let made = |late: usize| Series {
+            rate: 24.0,
+            whole: (0..96).map(|k| burst((k + 48 - late) % 48)).collect(),
+            ..Series::default()
+        };
+        assert_eq!(made(2).trails(&driver, 2.0, 0.75), Some(2));
+        assert_eq!(made(0).trails(&driver, 2.0, 0.75), None);
+    }
 }
