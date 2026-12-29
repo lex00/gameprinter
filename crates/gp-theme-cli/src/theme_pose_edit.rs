@@ -578,11 +578,12 @@ struct Sending<'a> {
 }
 
 /// The call's body: the source first (the picture the mask is of), then
-/// the pose's own references, each by its tag.
+/// the pose's own references in their order. The API takes no tag on a
+/// reference of these models (GitHub issue 430): it refuses the call.
 fn body_of(e: &Edit, s: &Sending) -> Value {
-    let mut images = vec![json!({"uri": data_uri(s.src_png), "tag": "source"})];
-    for (tag, png) in s.refs {
-        images.push(json!({"uri": data_uri(png), "tag": tag}));
+    let mut images = vec![json!({"uri": data_uri(s.src_png)})];
+    for (_, png) in s.refs {
+        images.push(json!({"uri": data_uri(png)}));
     }
     json!({
         "model": e.model,
@@ -1606,13 +1607,12 @@ mod tests {
                 mask_png: &[3],
             },
         );
-        let tags: Vec<&str> = b["referenceImages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| r["tag"].as_str().unwrap())
-            .collect();
-        assert_eq!(tags, ["source", "orig", "outline"]);
+        let sent = b["referenceImages"].as_array().unwrap();
+        assert_eq!(sent.len(), 3, "the source, then the pose's two");
+        assert!(
+            sent.iter()
+                .all(|r| r.get("tag").is_none() && r["uri"].is_string())
+        );
         assert_eq!(b["promptText"], json!(p));
         assert!(
             b["maskUri"]
