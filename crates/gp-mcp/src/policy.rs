@@ -1039,6 +1039,8 @@ pub const TABLE: &[Row] = &[
     r("move trim", J, Write),
     // Writes a video of moves over a song, outside any repo: free.
     r("move watch", J, Write),
+    // Reads a routine; with --out writes its video outside any repo: free.
+    r("move routine", J, Write),
     r("movie diagnose", J, Read),
     r("movie hashes", D, Read),
     r("movie import", J, Write),

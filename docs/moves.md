@@ -49,6 +49,7 @@ gp move drop spin-2 --yes
 | `gp move takes FILE --bpm N` | Scores every take of a motion-capture file as a piece of a phrase at that tempo, the most even first ("Choosing takes"). `--out FILE.csv` writes the table. Nothing is drawn or added |
 | `gp move tap SONG --out DIR` | Writes `tap.html` and a copy of the song in a folder: a page that plays the song and saves the person's taps ("Against a song") |
 | `gp move beats SONG` | Finds the song's beats and writes them as `SONG.beats.toml`, or `--out FILE`. `--taps FILE` anchors the grid on the person's taps, `--bpm N` says the tempo and `--late SECONDS` how late a tap is taken to be, 0.05 by default |
+| `gp move routine FILE [--out FILE.mp4]` | Checks a routine, which actor does which move when over a song, and says its turns; with `--out` draws it on the moves' plain figures ("A routine") |
 | `gp move watch NAME... --song SONG --out FILE.mp4` | Shows the moves side by side over the song, each named and going round, with a mark on each beat. `--from` and `--seconds` say the stretch, `--beats FILE` or `--bpm N` the beats and `--lead SECONDS` how far the figures lead the song |
 | `gp move measure NAME` | Measures it again and writes the record, the performer's box and the loops with it. `--min SECONDS` is the shortest loop it looks for, 1 by default. A move with a rig has its rig measured too, and says so |
 | `gp move set NAME` | Sets what a reviewer sees: `--people N`, `--whole-body yes` or `no`, `--face yes` or `no`. It takes `--style`, `--dance`, `--kind`, `--rights`, `--note` and `--tag` too |
@@ -172,6 +173,51 @@ A move made for a song is judged against the song's beats. Three commands keep t
 - **The lead.** `--lead SECONDS` starts the figures that much ahead of the song. A figure that hits its pose exactly on the beat can look a touch behind it; 0.06 was right for one song.
 
 Code: `crates/gp-theme-cli/src/moves/song.rs` and `tap.html` beside it.
+
+## A routine
+
+A routine says which actor does which move when, over a song (GitHub issue 440). `gp move routine FILE` checks the file against the library and says its turns. With `--out FILE.mp4` it draws the routine over the song, every actor a plain figure in its place; `--from` and `--seconds` say a stretch.
+
+```toml
+format = "gp-routine 1"
+song = "song.m4a"
+beats = "song.beats.toml"
+prefix = "show-"
+step = 1
+slide = 1.0
+
+[[place]]
+row = "back"
+at = [0.2, 0.45]
+size = 0.35
+
+[[place]]
+row = "front"
+at = [0.5, 0.9]
+size = 0.5
+
+[[turn]]
+at = 0.0
+name = "intro"
+moves = { back = "hop", front = "spin" }
+
+[[turn]]
+at = 9.8
+moves = { back = "spin", front = "hop" }
+speed = 2
+```
+
+| Key | What |
+|---|---|
+| `song`, `beats` | The song and its beats (`gp move beats`), from the file's folder |
+| `prefix` | Put before a move's name to find it in the library |
+| `step` | How many places on an actor goes between turns. Default 1. Below 0 goes the other way, and 0 keeps every actor where it is |
+| `slide` | The beats at a turn's end over which every actor slides to its next place. Default 1 |
+| `end` | Where the routine ends, in seconds. Default: the song's last beat |
+| `[[place]]` | Where one actor stands, in the order the actors go round: its `row`, its feet (`at`, parts of the picture's width and height) and a figure's height there (`size`, a part of the picture's) |
+| `[[turn]]` | A stretch of the song: `at` in seconds (the nearest beat is its start), the move of each row (`moves`), a `name` shown with it, `speed` (how many times as fast the moves go round) and `once = true` (each move played once over the whole turn) |
+
+There are as many actors as places. An actor does the move of the row its place is in, from the move's start at the turn's start, and takes its next place's move as it slides there. A note names each move that is part of the way round when its turn ends: the turn is not a whole number of the move's rounds long.
 
 ## The rig
 

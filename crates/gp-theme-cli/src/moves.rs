@@ -33,6 +33,7 @@ mod ends;
 pub(crate) mod measure;
 pub(crate) mod phrase;
 pub(crate) mod rig;
+mod routine;
 pub(crate) mod song;
 #[cfg(test)]
 mod tests;
@@ -263,6 +264,24 @@ pub enum MoveCmd {
         /// The video to write, outside any git work tree.
         #[arg(long)]
         out: PathBuf,
+    },
+    /// A routine: which actor does which move when, over a song. Checks
+    /// the file against the library and says its turns. With --out it
+    /// draws the routine over the song on the moves' plain figures.
+    Routine {
+        /// The routine file.
+        file: PathBuf,
+        /// Where in the song the video starts, in seconds (default: the
+        /// routine's start).
+        #[arg(long, requires = "out")]
+        from: Option<f64>,
+        /// How long the video is, in seconds (default: to the routine's
+        /// end).
+        #[arg(long, requires = "out")]
+        seconds: Option<f64>,
+        /// The video to write, outside any git work tree.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// List the moves, the best driver first, each with why it loses
     /// points.
@@ -1746,6 +1765,29 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
                     song.display()
                 ),
             ))
+        }
+        MoveCmd::Routine {
+            file,
+            from,
+            seconds,
+            out,
+        } => {
+            if let Some(o) = out {
+                outside_git(o, "a routine's video")?;
+            }
+            let l = routine::read(file, &root)?;
+            let mut said = l.said();
+            let mut data = json!({ "turns": l.routine.turn.len(), "places": l.routine.place.len(),
+                "span": l.span(), "notes": l.notes });
+            if let Some(o) = out {
+                let [a, b] = routine::watch(&l, *from, *seconds, o)?;
+                data["video"] = json!(o);
+                said.push_str(&format!(
+                    "Wrote {}: {a:.2} s to {b:.2} s of the song.\n",
+                    o.display()
+                ));
+            }
+            Ok(Outcome::ok(data, said))
         }
         MoveCmd::Watch {
             names,

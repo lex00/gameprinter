@@ -1,0 +1,644 @@
+//! A routine (docs/moves.md, "A routine"; GitHub issue 440): which actor
+//! does which move when, over a song. A routine file names the song and
+//! its beats, the places actors stand in, each in a row, and the song's
+//! turns: from a time, the move each row does. Between turns every actor
+//! goes on to the next place, sliding over the turn's last beat, and
+//! takes that place's move. `gp move routine FILE` checks it against the
+//! library and says its turns; with `--out` it draws it over the song on
+//! the moves' plain figures.
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+
+use super::{Move, ffmpeg, folder, measure, song};
+
+const FORMAT: &str = "gp-routine 1";
+/// The video's size and frames a second.
+const SIZE: [usize; 2] = [1280, 720];
+const FPS: f64 = 24.0;
+/// A figure is read this many pixels square.
+const SIDE: usize = 360;
+/// How far a pixel is from the figure's ground to be the figure.
+const KEY: u8 = 8;
+/// Where a figure's feet are in its square, from the top.
+const FOOT: f64 = 0.86;
+/// How long a beat's mark shows, in seconds.
+const MARK: f64 = 0.1;
+
+/// A routine file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Routine {
+    pub format: String,
+    /// The song and its beats (`gp move beats`), from the file's folder.
+    pub song: PathBuf,
+    pub beats: PathBuf,
+    /// Where the routine ends, in seconds. Default: the song's last beat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<f64>,
+    /// The beats at a turn's end over which every actor slides to its
+    /// next place. Default 1.
+    #[serde(default = "one")]
+    pub slide: f64,
+    /// How many places on an actor goes between turns. Default 1; a
+    /// number below 0 goes the other way, and 0 keeps every actor where
+    /// it is.
+    #[serde(default = "one_place")]
+    pub step: i64,
+    /// Put before a move's name to find it in the library.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefix: String,
+    /// The places, in the order the actors go round them.
+    pub place: Vec<Place>,
+    pub turn: Vec<Turn>,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+fn one_place() -> i64 {
+    1
+}
+
+/// Where one actor stands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Place {
+    /// The row it is of: a turn names a move for each row.
+    pub row: String,
+    /// Its feet, as parts of the picture's width and height.
+    pub at: [f64; 2],
+    /// A figure's height there, as a part of the picture's.
+    pub size: f64,
+}
+
+/// A stretch of the song in which each row does one move.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Turn {
+    /// Where it starts, in seconds: the beat nearest is its start.
+    pub at: f64,
+    /// Each row's move, by name.
+    pub moves: BTreeMap<String, String>,
+    /// How many times as fast the moves go round. Default 1.
+    #[serde(default = "one")]
+    pub speed: f64,
+    /// Each move is played once over the whole turn, however long.
+    #[serde(default)]
+    pub once: bool,
+    /// A word on the turn, shown with it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+}
+
+/// A routine laid on its song's beats.
+pub(crate) struct Laid {
+    pub routine: Routine,
+    pub song: PathBuf,
+    beats: Vec<f64>,
+    /// Each turn's first beat, by its number in `beats`, and one past
+    /// the last turn's last.
+    starts: Vec<usize>,
+    /// Each move's video and how many beats it takes to come round.
+    moves: BTreeMap<String, (PathBuf, f64)>,
+    pub notes: Vec<String>,
+}
+
+/// Where an actor is at a time: its feet and height as parts of the
+/// picture, its move and how far round the move is, 0 to 1.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Stands {
+    pub at: [f64; 2],
+    pub size: f64,
+    pub name: String,
+    pub round: f64,
+}
+
+impl Routine {
+    pub fn read(file: &Path) -> Result<Self> {
+        let text =
+            fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+        let r: Self = toml::from_str(&text)
+            .with_context(|| format!("{} is no routine file", file.display()))?;
+        if r.format != FORMAT {
+            bail!(
+                "{}: format is {:?}, not {FORMAT:?}",
+                file.display(),
+                r.format
+            );
+        }
+        if r.place.is_empty() || r.turn.is_empty() {
+            bail!(
+                "{}: a routine has a place and a turn at least",
+                file.display()
+            );
+        }
+        for (i, t) in r.turn.iter().enumerate() {
+            if let Some(p) = r.place.iter().find(|p| !t.moves.contains_key(&p.row)) {
+                bail!(
+                    "{}: turn {} names no move for the row {:?}",
+                    file.display(),
+                    i + 1,
+                    p.row
+                );
+            }
+            if t.speed <= 0.0 {
+                bail!("{}: turn {}: speed is above 0", file.display(), i + 1);
+            }
+            if i > 0 && t.at <= r.turn[i - 1].at {
+                bail!(
+                    "{}: turn {} starts no later than the one before",
+                    file.display(),
+                    i + 1
+                );
+            }
+        }
+        Ok(r)
+    }
+
+    /// The routine on `beats`, the song's, with each move's video and
+    /// length in seconds as `found` gives them by name.
+    pub fn laid(
+        self,
+        song: PathBuf,
+        beats: Vec<f64>,
+        mut found: impl FnMut(&str) -> Result<(PathBuf, f64)>,
+    ) -> Result<Laid> {
+        if beats.len() < 2 {
+            bail!("the song has no beats to lay a routine on");
+        }
+        let near = |t: f64| {
+            (0..beats.len())
+                .min_by(|a, b| (beats[*a] - t).abs().total_cmp(&(beats[*b] - t).abs()))
+                .unwrap_or(0)
+        };
+        let mut starts: Vec<usize> = self.turn.iter().map(|t| near(t.at)).collect();
+        starts.push(self.end.map_or(beats.len() - 1, near));
+        if let Some(i) = (1..starts.len()).find(|i| starts[*i] <= starts[*i - 1]) {
+            bail!("turn {i} is no beat long: it starts on the beat the next thing does");
+        }
+        let period = (beats[beats.len() - 1] - beats[0]) / (beats.len() - 1) as f64;
+        let (mut moves, mut notes) = (BTreeMap::new(), Vec::new());
+        for (i, t) in self.turn.iter().enumerate() {
+            let long = (starts[i + 1] - starts[i]) as f64;
+            for name in t.moves.values() {
+                if !moves.contains_key(name) {
+                    let (file, seconds) = found(&format!("{}{name}", self.prefix))?;
+                    moves.insert(name.clone(), (file, (seconds / period).round().max(1.0)));
+                }
+                let round = moves[name].1 / t.speed;
+                let over = long % round;
+                if !t.once && over > 0.01 && round - over > 0.01 {
+                    notes.push(format!(
+                        "turn {}: {name} comes round in {round} beats and the turn is {long}: it is {over} beats into a round when the turn ends",
+                        i + 1
+                    ));
+                }
+            }
+        }
+        Ok(Laid {
+            routine: self,
+            song,
+            beats,
+            starts,
+            moves,
+            notes,
+        })
+    }
+}
+
+impl Laid {
+    /// Where the song is at `t` seconds, in beats: a whole number on a
+    /// beat, and parts between two.
+    fn beat(&self, t: f64) -> f64 {
+        let b = &self.beats;
+        let k = b.partition_point(|x| *x <= t).clamp(1, b.len() - 1);
+        (k - 1) as f64 + (t - b[k - 1]) / (b[k] - b[k - 1])
+    }
+
+    /// The seconds the routine runs from and to.
+    pub fn span(&self) -> [f64; 2] {
+        [
+            self.beats[self.starts[0]],
+            self.beats[self.starts[self.starts.len() - 1]],
+        ]
+    }
+
+    /// The turn at `t` seconds, counted from 0.
+    pub fn turn_at(&self, t: f64) -> usize {
+        let at = self.beat(t);
+        (self.starts[1..self.starts.len() - 1].iter())
+            .take_while(|s| **s as f64 <= at)
+            .count()
+    }
+
+    /// Where the actor `who` (counted from 0, as many as the places) is
+    /// at `t` seconds.
+    pub fn stands(&self, who: usize, t: f64) -> Stands {
+        let (r, n) = (&self.routine, self.routine.place.len() as i64);
+        let (i, at) = (self.turn_at(t), self.beat(t));
+        let place =
+            |turn: usize| &r.place[(who as i64 + turn as i64 * r.step).rem_euclid(n) as usize];
+        let (here, turn) = (place(i), &r.turn[i]);
+        let (from, to) = (self.starts[i] as f64, self.starts[i + 1] as f64);
+        let name = turn.moves[&here.row].clone();
+        let round = if turn.once {
+            ((at - from) / (to - from)).clamp(0.0, 0.9999)
+        } else {
+            ((at - from).max(0.0) * turn.speed / self.moves[&name].1).fract()
+        };
+        // The slide: over the turn's last beats, eased, to the next place.
+        let left = to - at;
+        let s = if i + 1 < r.turn.len() && r.slide > 0.0 && left < r.slide {
+            let x = (1.0 - left / r.slide).clamp(0.0, 1.0);
+            x * x * (3.0 - 2.0 * x)
+        } else {
+            0.0
+        };
+        let next = place(i + 1);
+        let mix = |a: f64, b: f64| a + (b - a) * s;
+        Stands {
+            at: [mix(here.at[0], next.at[0]), mix(here.at[1], next.at[1])],
+            size: mix(here.size, next.size),
+            name,
+            round,
+        }
+    }
+
+    /// The turns, a line each.
+    pub fn said(&self) -> String {
+        let mut out = String::new();
+        for (i, t) in self.routine.turn.iter().enumerate() {
+            let moves: Vec<String> = t.moves.iter().map(|(r, m)| format!("{r} {m}")).collect();
+            out.push_str(&format!(
+                "turn {:>2}  {:>7.2} s  {:>3} beats  {}{}{}{}\n",
+                i + 1,
+                self.beats[self.starts[i]],
+                self.starts[i + 1] - self.starts[i],
+                moves.join(", "),
+                if t.speed == 1.0 {
+                    String::new()
+                } else {
+                    format!(", {} times as fast", t.speed)
+                },
+                if t.once { ", played once" } else { "" },
+                if t.name.is_empty() {
+                    String::new()
+                } else {
+                    format!("  ({})", t.name)
+                },
+            ));
+        }
+        for n in &self.notes {
+            out.push_str(&format!("note: {n}\n"));
+        }
+        out
+    }
+}
+
+/// The routine of `file`, laid on its song with the library `root`'s
+/// moves.
+pub(crate) fn read(file: &Path, root: &Path) -> Result<Laid> {
+    let r = Routine::read(file)?;
+    let dir = file.parent().unwrap_or(Path::new("."));
+    let beats = song::Beats::read(&dir.join(&r.beats))?.beats;
+    let song = dir.join(&r.song);
+    if !song.is_file() {
+        bail!(
+            "{}: the song {} is not there",
+            file.display(),
+            song.display()
+        );
+    }
+    r.laid(song, beats, |name| {
+        let d = folder(root, name)?;
+        let video = d.join(Move::read(&d)?.file);
+        let seconds = measure::probe(&video)?.seconds;
+        Ok((video, seconds))
+    })
+}
+
+/// A move's figure, cut from its plain ground: every frame, [`SIDE`]
+/// square, four bytes a pixel.
+struct Figure {
+    frames: usize,
+    px: Vec<u8>,
+}
+
+impl Figure {
+    fn read(video: &Path) -> Result<Self> {
+        let scale = format!("scale={SIDE}:{SIDE}");
+        let args: [&OsStr; 8] = [
+            "-i".as_ref(),
+            video.as_os_str(),
+            "-vf".as_ref(),
+            scale.as_ref(),
+            "-f".as_ref(),
+            "rawvideo".as_ref(),
+            "-pix_fmt".as_ref(),
+            "rgb24".as_ref(),
+        ];
+        let mut all: Vec<&OsStr> = args.to_vec();
+        all.push("-".as_ref());
+        let raw = ffmpeg(&all, "read a move's figure")?;
+        let one = SIDE * SIDE * 3;
+        let frames = raw.len() / one;
+        if frames == 0 {
+            bail!("{} has no frames", video.display());
+        }
+        let mut px = vec![0u8; frames * SIDE * SIDE * 4];
+        let mut seen = vec![false; SIDE * SIDE];
+        let mut stack = Vec::new();
+        for f in 0..frames {
+            let rgb = &raw[f * one..(f + 1) * one];
+            let ground = [
+                rgb[(2 * SIDE + 2) * 3],
+                rgb[(2 * SIDE + 2) * 3 + 1],
+                rgb[(2 * SIDE + 2) * 3 + 2],
+            ];
+            let plain = |k: usize| (0..3).all(|c| rgb[k * 3 + c].abs_diff(ground[c]) <= KEY);
+            // The ground is what is plain and reached from the frame's
+            // edge: a plain patch inside the figure stays.
+            seen.fill(false);
+            for k in 0..SIDE {
+                stack.extend([k, (SIDE - 1) * SIDE + k, k * SIDE, k * SIDE + SIDE - 1]);
+            }
+            while let Some(k) = stack.pop() {
+                if seen[k] || !plain(k) {
+                    continue;
+                }
+                seen[k] = true;
+                let (x, y) = (k % SIDE, k / SIDE);
+                if x > 0 {
+                    stack.push(k - 1)
+                }
+                if x + 1 < SIDE {
+                    stack.push(k + 1)
+                }
+                if y > 0 {
+                    stack.push(k - SIDE)
+                }
+                if y + 1 < SIDE {
+                    stack.push(k + SIDE)
+                }
+            }
+            let out = &mut px[f * SIDE * SIDE * 4..(f + 1) * SIDE * SIDE * 4];
+            for k in 0..SIDE * SIDE {
+                out[k * 4..k * 4 + 3].copy_from_slice(&rgb[k * 3..k * 3 + 3]);
+                out[k * 4 + 3] = if seen[k] { 0 } else { 255 };
+            }
+        }
+        Ok(Self { frames, px })
+    }
+
+    /// Draws the frame `round` of the way round on `to`, its feet at
+    /// `at` and `size` pixels tall.
+    fn draw(&self, to: &mut [u8], round: f64, at: [f64; 2], size: f64) {
+        let f = ((round * self.frames as f64) as usize).min(self.frames - 1);
+        let src = &self.px[f * SIDE * SIDE * 4..(f + 1) * SIDE * SIDE * 4];
+        let (x0, y0) = (at[0] - size / 2.0, at[1] - size * FOOT);
+        let by = SIDE as f64 / size;
+        for y in (y0.floor().max(0.0) as usize)..((y0 + size).ceil() as usize).min(SIZE[1]) {
+            for x in (x0.floor().max(0.0) as usize)..((x0 + size).ceil() as usize).min(SIZE[0]) {
+                let (sx, sy) = (
+                    (x as f64 + 0.5 - x0) * by - 0.5,
+                    (y as f64 + 0.5 - y0) * by - 0.5,
+                );
+                if sx < 0.0 || sy < 0.0 || sx > (SIDE - 1) as f64 || sy > (SIDE - 1) as f64 {
+                    continue;
+                }
+                let (ix, iy) = ((sx as usize).min(SIDE - 2), (sy as usize).min(SIDE - 2));
+                let (fx, fy) = (sx - ix as f64, sy - iy as f64);
+                let mut c = [0.0f64; 4];
+                for (dx, dy, w) in [
+                    (0, 0, (1.0 - fx) * (1.0 - fy)),
+                    (1, 0, fx * (1.0 - fy)),
+                    (0, 1, (1.0 - fx) * fy),
+                    (1, 1, fx * fy),
+                ] {
+                    let p = &src[((iy + dy) * SIDE + ix + dx) * 4..][..4];
+                    let a = f64::from(p[3]) / 255.0 * w;
+                    for k in 0..3 {
+                        c[k] += f64::from(p[k]) * a;
+                    }
+                    c[3] += a;
+                }
+                if c[3] <= 0.0 {
+                    continue;
+                }
+                let d = &mut to[(y * SIZE[0] + x) * 3..][..3];
+                for k in 0..3 {
+                    d[k] = (c[k] + f64::from(d[k]) * (1.0 - c[3]))
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+}
+
+/// Capital letters and digits on a frame, each dot `by` pixels.
+fn letters(to: &mut [u8], x: usize, y: usize, by: usize, text: &str, colour: [u8; 3]) {
+    for (i, ch) in text.chars().enumerate() {
+        for (r, bits) in gp_present::settings::glyph(ch).iter().enumerate() {
+            for col in 0..5usize {
+                if bits & (0x10 >> col) == 0 {
+                    continue;
+                }
+                for (dx, dy) in (0..by).flat_map(|a| (0..by).map(move |b| (a, b))) {
+                    let (px, py) = (x + (i * 6 + col) * by + dx, y + r * by + dy);
+                    if px < SIZE[0] && py < SIZE[1] {
+                        to[(py * SIZE[0] + px) * 3..][..3].copy_from_slice(&colour);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Draws the routine over its song as a video: every actor a plain
+/// figure in its place, from `from` seconds of the song for `seconds`
+/// (default: the whole routine).
+pub(crate) fn watch(
+    l: &Laid,
+    from: Option<f64>,
+    seconds: Option<f64>,
+    out: &Path,
+) -> Result<[f64; 2]> {
+    let [first, last] = l.span();
+    let from = from.unwrap_or(first).clamp(first, last);
+    let to = seconds.map_or(last, |s| (from + s).min(last));
+    let mut child = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24"])
+        .args([
+            "-s",
+            &format!("{}x{}", SIZE[0], SIZE[1]),
+            "-r",
+            &format!("{FPS}"),
+            "-i",
+            "-",
+        ])
+        .args([
+            "-ss",
+            &format!("{from}"),
+            "-t",
+            &format!("{}", to - from),
+            "-i",
+        ])
+        .arg(&l.song)
+        .args([
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-c:a", "aac",
+        ])
+        .args(["-shortest", "-movflags", "+faststart"])
+        .arg(out)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            anyhow!("ffmpeg can't be run ({e}): a routine's video needs it. Install ffmpeg")
+        })?;
+    let mut pipe = child.stdin.take().context("ffmpeg's input")?;
+    let actors = l.routine.place.len();
+    let mut figures: BTreeMap<String, Figure> = BTreeMap::new();
+    let mut frame = vec![0u8; SIZE[0] * SIZE[1] * 3];
+    let floor = (SIZE[1] as f64 * 0.42) as usize;
+    let mut held = usize::MAX;
+    for n in 0..((to - from) * FPS) as usize {
+        let t = from + n as f64 / FPS;
+        let i = l.turn_at(t);
+        if i != held {
+            // Only this turn's figures and the next's are kept.
+            let wanted: Vec<&String> = (l.routine.turn[i..].iter().take(2))
+                .flat_map(|t| t.moves.values())
+                .collect();
+            figures.retain(|k, _| wanted.contains(&k));
+            for name in wanted {
+                if !figures.contains_key(name) {
+                    figures.insert(name.clone(), Figure::read(&l.moves[name].0)?);
+                }
+            }
+            held = i;
+        }
+        for (k, px) in frame.chunks_exact_mut(3).enumerate() {
+            px.copy_from_slice(if k / SIZE[0] < floor {
+                &[58, 62, 84]
+            } else {
+                &[74, 78, 104]
+            });
+        }
+        // The actors further up the picture first: they stand behind.
+        let mut stands: Vec<Stands> = (0..actors).map(|a| l.stands(a, t)).collect();
+        stands.sort_by(|a, b| a.at[1].total_cmp(&b.at[1]));
+        for s in &stands {
+            figures[&s.name].draw(
+                &mut frame,
+                s.round,
+                [s.at[0] * SIZE[0] as f64, s.at[1] * SIZE[1] as f64],
+                s.size * SIZE[1] as f64,
+            );
+        }
+        let turn = &l.routine.turn[i];
+        let head = format!(
+            "TURN {} OF {}  {}",
+            i + 1,
+            l.routine.turn.len(),
+            turn.name.to_uppercase()
+        );
+        letters(&mut frame, 16, 14, 3, &head, [255, 208, 80]);
+        let moves: Vec<String> = turn.moves.iter().map(|(r, m)| format!("{r} {m}")).collect();
+        letters(
+            &mut frame,
+            16,
+            46,
+            2,
+            &moves.join("   ").to_uppercase(),
+            [255, 255, 255],
+        );
+        let clock = format!("{}:{:02}", t as usize / 60, t as usize % 60);
+        letters(&mut frame, SIZE[0] - 100, 14, 3, &clock, [255, 255, 255]);
+        if l.beats.iter().any(|b| (0.0..MARK).contains(&(t - b))) {
+            for (y, x) in (0..28usize).flat_map(|y| (0..28usize).map(move |x| (y, x))) {
+                if (y as i32 - 14).pow(2) + (x as i32 - 14).pow(2) <= 196 {
+                    let k = ((SIZE[1] - 44 + y) * SIZE[0] + SIZE[0] - 44 + x) * 3;
+                    frame[k..k + 3].copy_from_slice(&[255, 72, 104]);
+                }
+            }
+        }
+        pipe.write_all(&frame)
+            .context("writing a frame to ffmpeg")?;
+    }
+    drop(pipe);
+    let o = child.wait_with_output()?;
+    if !o.status.success() {
+        bail!(
+            "ffmpeg can't make the routine's video: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
+    }
+    Ok([from, to])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Three places in two rows and two turns of eight beats: each actor
+    /// does its place's row's move, goes round it by the beat, and over
+    /// the turn's last beat slides to the next place and takes its move.
+    #[test]
+    fn an_actor_does_its_places_move_and_slides_on_at_the_turns_end() {
+        let text = r#"
+format = "gp-routine 1"
+song = "s.m4a"
+beats = "s.beats.toml"
+[[place]]
+row = "back"
+at = [0.2, 0.4]
+size = 0.3
+[[place]]
+row = "back"
+at = [0.8, 0.4]
+size = 0.3
+[[place]]
+row = "front"
+at = [0.5, 0.9]
+size = 0.5
+[[turn]]
+at = 0.0
+moves = { back = "hop", front = "spin" }
+[[turn]]
+at = 4.0
+moves = { back = "spin", front = "hop" }
+speed = 2
+"#;
+        let r: Routine = toml::from_str(text).unwrap();
+        let beats: Vec<f64> = (0..=16).map(|i| f64::from(i) * 0.5).collect();
+        // hop is 4 beats round, spin 6.
+        let l = r
+            .laid("s.m4a".into(), beats, |n| {
+                Ok((n.into(), if n == "hop" { 2.0 } else { 3.0 }))
+            })
+            .unwrap();
+        let s = l.stands(0, 1.0);
+        assert_eq!((s.name.as_str(), s.at, s.round), ("hop", [0.2, 0.4], 0.5));
+        assert_eq!(l.stands(2, 1.0).name, "spin");
+        // Half way through the slide the actor is half way to its next place.
+        let s = l.stands(1, 3.75);
+        assert!(
+            (s.at[0] - 0.65).abs() < 1e-9 && (s.size - 0.4).abs() < 1e-9,
+            "{s:?}"
+        );
+        // The next turn: the front place's move, twice as fast.
+        let s = l.stands(1, 5.0);
+        assert_eq!((s.name.as_str(), s.at, s.round), ("hop", [0.5, 0.9], 0.0));
+        assert_eq!(l.notes.len(), 2, "{:?}", l.notes);
+    }
+}
