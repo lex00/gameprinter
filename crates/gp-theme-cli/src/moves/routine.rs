@@ -527,12 +527,12 @@ pub(crate) fn watch(
             }
             held = i;
         }
-        for (k, px) in frame.chunks_exact_mut(3).enumerate() {
-            px.copy_from_slice(if k / SIZE[0] < floor {
-                &[58, 62, 84]
+        for (k, px) in frame.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            *px = if k / SIZE[0] < floor {
+                [58, 62, 84]
             } else {
-                &[74, 78, 104]
-            });
+                [74, 78, 104]
+            };
         }
         // The actors further up the picture first: they stand behind.
         let mut stands: Vec<Stands> = (0..actors).map(|a| l.stands(a, t)).collect();
