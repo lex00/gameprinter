@@ -521,6 +521,7 @@ pub const TABLE: &[Row] = &[
     // the theme's pictures unless --dry-run.
     r("theme actor moves recut", J, Write),
     r("theme actor moves status", J, Read),
+    r("theme actor moves joins", J, Read),
     // Writes the theme's art.txt and look.txt from its records only with
     // --write (and the records with --take --write); else says what
     // would change.

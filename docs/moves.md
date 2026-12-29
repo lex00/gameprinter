@@ -384,6 +384,7 @@ seconds = 4
 | `rate`, `count` | How many pictures a second a clip keeps, or how many pictures. With neither it keeps every frame |
 | `speed` | How fast a clip plays against its video, for a clip that says none. Default 1 |
 | `lift` | What each clip's figure is lifted from its ground by: `auto`, `vision` or `birefnet` ("Lifting the figure"). A clip with `whole_frame` is not lifted |
+| `no_shadow` | The floor's shadow is left out of each lifted clip (`--no-shadow`): `defaults --shadow none` |
 | `bpm` | The tempo the clips play to, in beats a minute. Each cut says its length in beats, and a clip's `beats` are counted at it |
 | `clip.name` | The clip's name, its folder under `theme/art/clips` |
 | `clip.move` | The move's name in the library |
@@ -399,6 +400,7 @@ seconds = 4
 | `drop CLIP` | Takes a clip out of the set. Its pictures stay in the theme |
 | `defaults` | Sets `--model`, `--draft-model`, `--ratio`, `--backdrop`, `--backdrop-picture`, `--rate`, `--count`, `--speed` and `--bpm`. An empty value takes one off |
 | `status` | One line a clip: its state, the model it was made on, its move's style and rights, its pictures with how many a second and their size on disk, and what a draft and a final of it cost. A clip not yet made shows about how many pictures it would have. Then the clips of his the set does not name, and the totals. `--json` gives the same |
+| `joins` | How his clips join, with no call: the change of his outline from each clip's last picture to each other's first, and round to its own, each picture laid with its foot on one point. It is said in times the fastest step either clip takes between two of its own pictures (the step 19 in 20 are under), and a join of `--over` (2) times or more will be seen to jump with him standing in one place. `--only CLIP,...` names the clips; the default is every clip of his the theme has |
 | `make` | Makes each missing and stale clip. `--draft` (the default) makes them on the draft model. `--final` makes them on the final model and sends each draft's recipe again on it (`--redo --model`). `--only CLIP,...` names the clips, `--budget CREDITS` stops before a call would pass it, and `--dry-run` prints each call and the total |
 | `recut` | Cuts each made clip again from the video the run keeps, at the set's rate or `--rate N`: no call and no credits. `--speed N` or `--beats N` cuts them at another speed, and the set keeps it for each clip cut. Each line says the clip's length in seconds, and in beats when the set has a `bpm`. `--only CLIP,...` names the clips and `--dry-run` writes nothing. The theme plays each new cut at once, and it waits on the pending page. An approved clip's approval stays on its earlier cut until the owner judges the new one, and `status` says `not judged` under it |
 

@@ -53,6 +53,7 @@ use crate::theme_generate::{Entry, Ledger, Person, dollars};
 use crate::theme_runway::{self as rw, Client, VideoCall};
 
 mod driven;
+mod joins;
 pub(crate) mod lift;
 pub(crate) mod set;
 mod sized;

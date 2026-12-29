@@ -48,6 +48,22 @@ pub enum SetCmd {
     /// --move --dry-run` prints. It lists the character's clips the set
     /// does not name too. No call, and nothing is written.
     Status(Of),
+    /// How the character's clips join: the change of his outline from
+    /// each clip's last picture to each other's first, and round to its
+    /// own, in times the fastest step either takes between two of its
+    /// own pictures, and which joins will be seen to jump with him
+    /// standing in one place (GitHub issue 435). No call, and nothing is
+    /// written.
+    Joins {
+        #[command(flatten)]
+        of: Of,
+        /// Only these clips. Default: every clip of his the theme has.
+        #[arg(long, value_name = "CLIP,...", value_delimiter = ',')]
+        only: Vec<String>,
+        /// A join this many times the fastest step stands out.
+        #[arg(long, value_name = "N", default_value_t = super::joins::OVER)]
+        over: f64,
+    },
     /// Put a clip in the set, or change the one of that name: the move
     /// that drives it and what it is shown for. It writes
     /// THEME-src/moves/ACTOR.toml and prints the move's rights.
@@ -100,6 +116,11 @@ pub enum SetCmd {
         /// theme pose clip --lift): auto, vision or birefnet.
         #[arg(long, value_name = "BY")]
         lift: Option<String>,
+        /// The floor's shadow under each lifted figure: none leaves it
+        /// out of every clip (gp theme pose clip --no-shadow), so a game
+        /// draws one shadow for all its characters. Empty keeps it.
+        #[arg(long, value_name = "none")]
+        shadow: Option<String>,
     },
     /// Cut the set's made clips again from the videos the run keeps, at
     /// the set's rate or --rate, and at each clip's speed, or --speed or
@@ -280,6 +301,10 @@ struct Set {
     /// What each clip's figure is lifted from its ground by (`--lift`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lift: Option<String>,
+    /// The floor's shadow is left out of each lifted clip
+    /// (`--no-shadow`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_shadow: bool,
     #[serde(default, rename = "clip", skip_serializing_if = "Vec::is_empty")]
     clips: Vec<Clip>,
 }
@@ -507,6 +532,9 @@ impl<'a> Ctx<'a> {
             v.push("--whole-frame".to_owned());
         } else if let Some(by) = &self.set.lift {
             v.extend(["--lift".to_owned(), by.clone()]);
+            if self.set.no_shadow {
+                v.push("--no-shadow".to_owned());
+            }
         }
         if redo {
             v.push("--redo".to_owned());
@@ -1203,7 +1231,32 @@ fn drop(of: &Of, clip: &str, paths: &Paths) -> Result<Outcome> {
     ))
 }
 
-fn defaults(of: &Of, said: [(&str, &Option<String>); 10], paths: &Paths) -> Result<Outcome> {
+fn joins(of: &Of, only: &[String], over: f64, paths: &Paths) -> Result<Outcome> {
+    let x = Ctx::open(of, paths, true)?;
+    let mut names: Vec<String> = match only {
+        [] => (x.set.clips.iter().map(|c| c.name.clone()))
+            .chain(x.others())
+            .collect(),
+        said => said.to_vec(),
+    };
+    names.sort();
+    names.dedup();
+    let runs = [
+        pose::run_dir(&paths.home, &of.game, &of.theme),
+        pose::source_run(&x.f.src),
+    ];
+    let clips: Vec<super::joins::Ends> = (names.iter())
+        .map(|n| super::joins::ends(&x.f.dir, &runs, n))
+        .collect::<Result<_>>()?;
+    if clips.len() < 2 {
+        bail!("{} has {} clip(s): a join takes two", of.actor, clips.len());
+    }
+    let all = super::joins::joins(&clips);
+    let (json, text) = super::joins::said(&of.actor, &clips, &all, over);
+    Ok(Outcome::ok(json, text))
+}
+
+fn defaults(of: &Of, said: [(&str, &Option<String>); 11], paths: &Paths) -> Result<Outcome> {
     let mut x = Ctx::open(of, paths, true)?;
     for (k, v) in said {
         let Some(v) = v.as_deref().map(str::trim) else {
@@ -1218,6 +1271,13 @@ fn defaults(of: &Of, said: [(&str, &Option<String>); 10], paths: &Paths) -> Resu
             "lift" => {
                 super::lift::By::read(v.as_deref(), None)?;
                 x.set.lift = v.filter(|v| v != "none");
+            }
+            "shadow" => {
+                x.set.no_shadow = match v.as_deref() {
+                    None => false,
+                    Some("none") => true,
+                    Some(o) => bail!("--shadow {o}: none, or empty to keep it"),
+                }
             }
             // A rate takes the count's place, and a count the rate's.
             "rate" => {
@@ -1264,7 +1324,7 @@ fn defaults(of: &Of, said: [(&str, &Option<String>); 10], paths: &Paths) -> Resu
     Ok(Outcome::ok(
         json!({"file": x.file, "model": s.model, "draft_model": s.draft_model,
             "ratio": s.ratio, "backdrop": s.backdrop, "backdrop_picture": s.backdrop_picture,
-            "rate": s.rate, "count": s.count, "speed": s.speed, "bpm": s.bpm, "lift": s.lift}),
+            "rate": s.rate, "count": s.count, "speed": s.speed, "bpm": s.bpm, "lift": s.lift, "no_shadow": s.no_shadow}),
         format!(
             "{}'s set ({}): final on {}, drafts on {}, size {}, backdrop {}, {}, speed {}, {}, {}\n",
             of.actor,
@@ -1287,6 +1347,8 @@ fn defaults(of: &Of, said: [(&str, &Option<String>); 10], paths: &Paths) -> Resu
                 None => "no tempo".to_owned(),
             },
             match &s.lift {
+                Some(by) if s.no_shadow =>
+                    format!("the figure lifted from its ground ({by}), the floor's shadow left out"),
                 Some(by) => format!("the figure lifted from its ground ({by})"),
                 None => "no lift".to_owned(),
             },
@@ -1630,6 +1692,7 @@ pub(crate) fn summaries(
 pub fn run(cmd: &SetCmd, paths: &Paths) -> Result<Outcome> {
     match cmd {
         SetCmd::Status(of) => status(of, paths),
+        SetCmd::Joins { of, only, over } => joins(of, only, *over, paths),
         SetCmd::Add(a) => add(a, paths),
         SetCmd::Drop { of, clip } => drop(of, clip, paths),
         SetCmd::Defaults {
@@ -1644,6 +1707,7 @@ pub fn run(cmd: &SetCmd, paths: &Paths) -> Result<Outcome> {
             speed,
             bpm,
             lift,
+            shadow,
         } => defaults(
             of,
             [
@@ -1657,6 +1721,7 @@ pub fn run(cmd: &SetCmd, paths: &Paths) -> Result<Outcome> {
                 ("speed", speed),
                 ("bpm", bpm),
                 ("lift", lift),
+                ("shadow", shadow),
             ],
             paths,
         ),
