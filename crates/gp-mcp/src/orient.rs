@@ -102,6 +102,10 @@ pub const JOBS: &[Job] = &[
         tools: &[],
         commands: &[
             "move add",
+            "move takes",
+            "move beats",
+            "move tap",
+            "move watch",
             "move measure",
             "move set",
             "move sheet",

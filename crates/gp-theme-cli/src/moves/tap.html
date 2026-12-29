@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Tap the beat</title>
+<style>
+  body { font: 18px system-ui, sans-serif; background: #16161c; color: #eee; margin: 2rem auto; max-width: 40rem; }
+  button { font: inherit; padding: .5rem 1rem; margin-right: .5rem; }
+  #pad { margin: 1.5rem 0; padding: 3rem 1rem; text-align: center; border: 2px solid #555; border-radius: 12px; user-select: none; }
+  #pad.hit { background: #ff4a6a; }
+  #count { font-size: 2rem; }
+</style>
+<h1>Tap the beat</h1>
+<p>Play the song and tap the space bar, or the pad, on the 1 of each measure. Tap as much of the song as you like:
+a stretch where you are sure is worth more than the whole of it. Then save, and give the file to
+<code>gp move beats SONG --taps taps.json</code>.</p>
+<audio id="song" src="SONG_FILE" controls style="width:100%"></audio>
+<div id="pad">tap here, or press space<br><span id="count">0</span> taps</div>
+<button id="save">Save taps.json</button><button id="clear">Start again</button>
+<script>
+  const song = document.getElementById("song"), pad = document.getElementById("pad"), count = document.getElementById("count");
+  let taps = [];
+  function tap() {
+    if (song.paused) return;
+    taps.push(Math.round(song.currentTime * 1000) / 1000);
+    count.textContent = taps.length;
+    pad.classList.add("hit"); setTimeout(() => pad.classList.remove("hit"), 80);
+  }
+  addEventListener("keydown", e => { if (e.code === "Space") { e.preventDefault(); tap(); } });
+  pad.addEventListener("pointerdown", tap);
+  document.getElementById("clear").onclick = () => { taps = []; count.textContent = 0; };
+  document.getElementById("save").onclick = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify({ song: "SONG_FILE", taps })], { type: "application/json" }));
+    a.download = "taps.json"; a.click();
+  };
+</script>

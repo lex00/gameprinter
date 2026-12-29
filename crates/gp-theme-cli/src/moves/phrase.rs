@@ -246,6 +246,93 @@ pub(crate) fn draw(program: &str, phrase: &Phrase, into: &Path) -> Result<(PathB
     Ok((video, kept))
 }
 
+/// What a take scores as a piece of a phrase.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct Scored {
+    pub take: String,
+    pub seconds: f64,
+    /// How evenly its peaks are spaced, the kind of peak that is, how
+    /// many there are, how many beats lie between two and how many times
+    /// its own speed it then plays at. None for a take too short to
+    /// score.
+    pub even: Option<f64>,
+    pub peak: String,
+    pub peaks: u32,
+    pub every: f64,
+    pub speed: f64,
+}
+
+/// The shortest take that is scored, in seconds.
+const SHORTEST: f64 = 2.0;
+
+fn long(t: &capture::Take) -> bool {
+    f64::from(t.frames) / t.fps.max(1.0) >= SHORTEST
+}
+
+impl Scored {
+    /// `even`: its peaks fall on the beats at one steady speed.
+    /// `borderline`. `uneven`: it keeps no steady time and drifts off the
+    /// beat. `few peaks`: under three, too few to say. `short`.
+    pub fn class(&self) -> &'static str {
+        match self.even {
+            None => "short",
+            Some(_) if self.peaks < 3 => "few peaks",
+            Some(e) if e >= 0.85 => "even",
+            Some(e) if e >= 0.7 => "borderline",
+            Some(_) => "uneven",
+        }
+    }
+}
+
+/// The lines Blender says of each piece, as scores of `takes` in order.
+fn scored(takes: &[capture::Take], said: &[Vec<String>]) -> Vec<Scored> {
+    let mut lines = said.iter().filter(|l| l[0] == "PIECE" && l.len() >= 8);
+    takes
+        .iter()
+        .map(|t| {
+            let seconds = (f64::from(t.frames) / t.fps.max(1.0) * 10.0).round() / 10.0;
+            let l = long(t).then(|| lines.next()).flatten();
+            let n = |i: usize| l.and_then(|l| l[i].parse::<f64>().ok());
+            Scored {
+                take: t.name.clone(),
+                seconds,
+                even: n(6),
+                peak: l.map_or(String::new(), |l| l[7].clone()),
+                peaks: n(2).unwrap_or(0.0) as u32,
+                every: n(4).unwrap_or(0.0),
+                speed: n(5).unwrap_or(0.0),
+            }
+        })
+        .collect()
+}
+
+/// Every take of a file scored at a tempo, with nothing drawn.
+pub(crate) fn score(
+    program: &str,
+    file: &Path,
+    takes: &[capture::Take],
+    bpm: f64,
+) -> Result<Vec<Scored>> {
+    let dir = tempfile::tempdir()?;
+    let spec = dir.path().join("phrase.json");
+    let pieces: Vec<_> = takes
+        .iter()
+        .filter(|t| long(t))
+        .map(|t| serde_json::json!({"file": file, "take": t.name, "beats": 8, "every": null, "peak": "auto"}))
+        .collect();
+    fs::write(
+        &spec,
+        serde_json::json!({"bpm": bpm, "ease": 0.0, "fps": FPS, "measure": true, "pieces": pieces})
+            .to_string(),
+    )?;
+    let said = capture::run(
+        program,
+        SCRIPT,
+        &[spec.as_os_str(), dir.path().as_os_str(), "64".as_ref()],
+    )?;
+    Ok(scored(takes, &said))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +350,30 @@ mod tests {
         assert!(p.said().contains(
             "bounce for 6 beats, a peak (low) every its nearest beats, held 0.7 at each"
         ));
+        // A file's takes scored: what Blender says of each, and its class.
+        let takes: Vec<capture::Take> = [("wop", 240), ("cheer", 300), ("nod", 30)]
+            .map(|(n, frames)| capture::Take {
+                name: n.to_owned(),
+                frames,
+                fps: 30.0,
+            })
+            .into();
+        let said: Vec<Vec<String>> = [
+            "PIECE\twop\t8\t1.19\t2\t0.97\t0.99\tlow",
+            "PIECE\tcheer\t25\t0.4\t1\t1.32\t0.10\tlow",
+        ]
+        .iter()
+        .map(|l| l.split('\t').map(str::to_owned).collect())
+        .collect();
+        let s = scored(&takes, &said);
+        assert_eq!(
+            s.iter().map(Scored::class).collect::<Vec<_>>(),
+            ["even", "uneven", "short"]
+        );
+        assert_eq!(
+            (s[0].peak.as_str(), s[0].every, s[0].speed),
+            ("low", 2.0, 0.97)
+        );
         for (wrong, why) in [
             (
                 text.replace("pack.fbx", "none.fbx"),

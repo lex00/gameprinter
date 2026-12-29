@@ -988,6 +988,13 @@ fn series(file: &Path, p: &Probe, most: f64) -> Result<Series> {
     Ok(s)
 }
 
+/// A song's onsets, tempo and beats, and its length in seconds.
+pub(crate) fn song(file: &Path) -> Result<(Beats, f64)> {
+    let pcm = pcm(file)?;
+    let length = pcm.len() as f64 / f64::from(PCM_RATE);
+    Ok((beats(&pcm, PCM_RATE), length))
+}
+
 /// The sound as mono samples, [`PCM_RATE`] a second.
 fn pcm(file: &Path) -> Result<Vec<i16>> {
     let o = Command::new("ffmpeg")

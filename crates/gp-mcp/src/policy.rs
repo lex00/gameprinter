@@ -1010,6 +1010,8 @@ pub const TABLE: &[Row] = &[
     // --dry-run fetches nothing (READS_WITH). drop removes a folder of
     // the home only with --yes (WRITES_WITH).
     r("move add", J, Write),
+    // Reads a song and writes a beats file where the person says: free.
+    r("move beats", J, Write),
     r("move drop", J, Write),
     // Compares the moves' first and last frames and keeps each move's
     // groups in its record in the library: free, and nothing of a game.
@@ -1025,7 +1027,14 @@ pub const TABLE: &[Row] = &[
     r("move set", J, Write),
     r("move sheet", J, Write),
     r("move show", J, Read),
+    // Reads a motion-capture file with Blender and scores its takes;
+    // --out writes a table. Free, and nothing of the library changes.
+    r("move takes", J, Write),
+    // Writes a page and a copy of the song where the person says: free.
+    r("move tap", J, Write),
     r("move trim", J, Write),
+    // Writes a video of moves over a song, outside any repo: free.
+    r("move watch", J, Write),
     r("movie diagnose", J, Read),
     r("movie hashes", D, Read),
     r("movie import", J, Write),

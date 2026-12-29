@@ -33,6 +33,7 @@ mod ends;
 pub(crate) mod measure;
 pub(crate) mod phrase;
 pub(crate) mod rig;
+pub(crate) mod song;
 #[cfg(test)]
 mod tests;
 
@@ -185,6 +186,77 @@ pub enum MoveCmd {
         /// outside any git work tree.
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Score every take of a motion-capture file as a piece of a phrase
+    /// at a tempo: how evenly its peaks are spaced, the kind of peak
+    /// that is, how often one lands and how fast the take then plays.
+    /// Nothing is drawn or added.
+    Takes {
+        /// A motion-capture file (.fbx, .bvh).
+        file: PathBuf,
+        /// The tempo, in beats a minute.
+        #[arg(long, default_value_t = 120.0)]
+        bpm: f64,
+        /// A CSV file to write the table to.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Find a song's beats from its sound and write them as a file a
+    /// game keeps. A file of the person's taps anchors the grid: each
+    /// tap is a beat.
+    Beats {
+        /// The song, a sound file.
+        song: PathBuf,
+        /// The person's taps, as `gp move tap`'s page saves them.
+        #[arg(long)]
+        taps: Option<PathBuf>,
+        /// The tempo, in beats a minute, in place of the one found.
+        #[arg(long)]
+        bpm: Option<f64>,
+        /// How late a tap is taken to be, in seconds.
+        #[arg(long, default_value_t = 0.05)]
+        late: f64,
+        /// The file to write (default: SONG.beats.toml beside the song).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Write a page that plays a song and keeps the person's taps on its
+    /// beats, with the song copied beside it.
+    Tap {
+        /// The song, a sound file.
+        song: PathBuf,
+        /// The folder to write tap.html and the song's copy in.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Show moves side by side over a stretch of a song, each named and
+    /// going round, with a mark on each beat: a video for choosing moves
+    /// by watching.
+    Watch {
+        /// The moves, by name.
+        #[arg(required = true)]
+        names: Vec<String>,
+        /// The song, a sound file.
+        #[arg(long)]
+        song: PathBuf,
+        /// Where in the song the sheet starts, in seconds.
+        #[arg(long, default_value_t = 0.0)]
+        from: f64,
+        /// How long the sheet is, in seconds.
+        #[arg(long, default_value_t = 20.0)]
+        seconds: f64,
+        /// The song's beats, a file of `gp move beats`.
+        #[arg(long, conflicts_with = "bpm")]
+        beats: Option<PathBuf>,
+        /// The tempo, in beats a minute, with a beat at the sheet's start.
+        #[arg(long)]
+        bpm: Option<f64>,
+        /// How far the figures lead the song, in seconds.
+        #[arg(long, default_value_t = 0.0)]
+        lead: f64,
+        /// The video to write, outside any git work tree.
+        #[arg(long)]
+        out: PathBuf,
     },
     /// List the moves, the best driver first, each with why it loses
     /// points.
@@ -766,6 +838,63 @@ fn add_phrase(
     m.tell(about);
     let m = land(m, tmp, &video, &dir)?;
     Ok(shown(&m, &dir, &format!("Added the move {name}.\n")))
+}
+
+/// Every take of a motion-capture file scored as a piece of a phrase.
+fn takes(file: &Path, bpm: f64, out: Option<&Path>) -> Result<Outcome> {
+    if !capture::is(&file.to_string_lossy()) || !file.is_file() {
+        bail!(
+            "{} is no motion-capture file here (.fbx, .bvh)",
+            file.display()
+        );
+    }
+    let program = capture::program();
+    let all = capture::takes(&program, file)?;
+    let scored = phrase::score(&program, file, &all, bpm)?;
+    let mut text = format!(
+        "{}: {} takes at {bpm} beats a minute, the most even first.\n",
+        file.display(),
+        scored.len()
+    );
+    let mut rows: Vec<&phrase::Scored> = scored.iter().collect();
+    rows.sort_by(|a, b| b.even.unwrap_or(-1.0).total_cmp(&a.even.unwrap_or(-1.0)));
+    let mut csv = String::from("take,seconds,class,even,peak,peaks,every,speed\n");
+    for s in &rows {
+        match s.even {
+            Some(e) => text.push_str(&format!(
+                "  {e:.2}  {:<11} {:<40} {:>5} s, {} peaks ({}), one every {} beats at {} times its speed\n",
+                s.class(), s.take, s.seconds, s.peaks, s.peak, s.every, s.speed
+            )),
+            None => text.push_str(&format!(
+                "  -     {:<11} {:<40} {:>5} s, too short to score\n",
+                s.class(), s.take, s.seconds
+            )),
+        }
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{}\n",
+            s.take,
+            s.seconds,
+            s.class(),
+            s.even.map_or(String::new(), |e| e.to_string()),
+            s.peak,
+            s.peaks,
+            s.every,
+            s.speed
+        ));
+    }
+    let count = |c: &str| rows.iter().filter(|s| s.class() == c).count();
+    text.push_str(&format!(
+        "{} even, {} borderline, {} uneven (they keep no steady time and drift off a beat), {} of few peaks, {} short. A walk scores even and is no dance: watch a take before it is used (gp move watch).\n",
+        count("even"), count("borderline"), count("uneven"), count("few peaks"), count("short")
+    ));
+    if let Some(out) = out {
+        fs::write(out, csv).with_context(|| format!("writing {}", out.display()))?;
+        text.push_str(&format!("Wrote {}.\n", out.display()));
+    }
+    Ok(Outcome::ok(
+        json!({ "file": file, "bpm": bpm, "takes": scored }),
+        text,
+    ))
 }
 
 fn yes(b: Option<bool>) -> &'static str {
@@ -1425,7 +1554,7 @@ fn sheet(m: &Move, dir: &Path, out: &Path) -> Result<()> {
 }
 
 /// Capital letters and digits in white, from `x`, `y`: a sheet's labels.
-fn letters(img: &mut Rgba, x: u32, y: u32, text: &str) {
+pub(crate) fn letters(img: &mut Rgba, x: u32, y: u32, text: &str) {
     for (i, ch) in text.chars().enumerate() {
         for (r, bits) in gp_present::settings::glyph(ch).iter().enumerate() {
             for col in 0..5u32 {
@@ -1545,6 +1674,101 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             Ok(Outcome::ok(
                 json!({ "name": name, "sheet": out }),
                 format!("Wrote {}.\n", out.display()),
+            ))
+        }
+        MoveCmd::Takes { file, bpm, out } => takes(file, *bpm, out.as_deref()),
+        MoveCmd::Beats {
+            song,
+            taps,
+            bpm,
+            late,
+            out,
+        } => {
+            let b = song::beats(song, taps.as_deref(), *bpm, *late)?;
+            let out = out
+                .clone()
+                .unwrap_or_else(|| song.with_extension("beats.toml"));
+            fs::write(&out, toml::to_string(&b)?)
+                .with_context(|| format!("writing {}", out.display()))?;
+            let text = format!(
+                "Wrote {}: {} beats at {} a minute, {}.\n",
+                out.display(),
+                b.beats.len(),
+                b.bpm,
+                if b.taps > 0 {
+                    format!("anchored by {} taps, each taken {} s late", b.taps, b.late)
+                } else {
+                    "from the sound alone: an estimate, and it can sit half a beat off for a stretch. gp move tap makes a page to tap it on".to_owned()
+                }
+            );
+            Ok(Outcome::ok(
+                json!({ "beats": out, "bpm": b.bpm, "count": b.beats.len(), "taps": b.taps }),
+                text,
+            ))
+        }
+        MoveCmd::Tap { song, out } => {
+            let page = song::tap_page(song, out)?;
+            Ok(Outcome::ok(
+                json!({ "page": page }),
+                format!(
+                    "Wrote {}. Open it, tap the song's beats and save taps.json; then gp move beats {} --taps taps.json.\n",
+                    page.display(),
+                    song.display()
+                ),
+            ))
+        }
+        MoveCmd::Watch {
+            names,
+            song,
+            from,
+            seconds,
+            beats,
+            bpm,
+            lead,
+            out,
+        } => {
+            outside_git(out, "a watch sheet")?;
+            let moves = names
+                .iter()
+                .map(|n| {
+                    let dir = folder(&root, n)?;
+                    Ok((n.clone(), dir.join(Move::read(&dir)?.file)))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            // A sheet starts on a beat, so a move made at the song's
+            // tempo keeps time as it goes round.
+            let mut from = *from;
+            let marks: Vec<f64> = match (beats, bpm) {
+                (Some(f), _) => {
+                    let b = song::Beats::read(f)?.beats;
+                    if let Some(n) =
+                        (b.iter()).min_by(|x, y| (*x - from).abs().total_cmp(&(*y - from).abs()))
+                    {
+                        from = *n;
+                    }
+                    b
+                }
+                (None, Some(b)) if *b > 0.0 => (0..)
+                    .map(|i| from + f64::from(i) * 60.0 / b)
+                    .take_while(|t| *t < from + seconds)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            song::watch(&moves, song, from, *seconds, &marks, *lead, out)?;
+            Ok(Outcome::ok(
+                json!({ "sheet": out, "moves": names }),
+                format!(
+                    "Wrote {}: {} moves over {} s of the song from {} s{}. A move keeps time as it goes round when it is whole beats long at the song's tempo, as a phrase's is.\n",
+                    out.display(),
+                    names.len(),
+                    seconds,
+                    from,
+                    if marks.is_empty() {
+                        ", with no beat marked (--beats or --bpm)"
+                    } else {
+                        ""
+                    }
+                ),
             ))
         }
         MoveCmd::List { rights, style, tag } => {

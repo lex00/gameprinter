@@ -25,6 +25,10 @@ gp move add clip.mp4 --name spin --style footwork --rights mine
 gp move add LINK --name spin-2 --style footwork --dry-run
 gp move add pack.fbx --name squat --take squat_loop --rights licensed
 gp move add count.toml --name count-1 --rights licensed
+gp move takes pack.fbx --bpm 98 --out pack.csv
+gp move tap song.m4a --out ~/tap
+gp move beats song.m4a --taps ~/tap/taps.json
+gp move watch count-1 count-2 squat --song song.m4a --from 40 --beats song.beats.toml --out ~/watch.mp4
 gp move set spin --people 1 --whole-body yes --face yes
 gp move sheet spin
 gp move list --rights mine,licensed --style footwork
@@ -42,6 +46,10 @@ gp move drop spin-2 --yes
 | Command | What it does |
 |---|---|
 | `gp move add LINK_OR_FILE --name NAME` | Adds a move and measures it. A file is copied in. A link (http or https) is fetched with `yt-dlp`, one video at a time: a playlist, a channel or a search is refused. The record takes the poster, the day it was posted, the platform and the title from yt-dlp's info. `--style`, `--dance`, `--kind original` or `remake`, `--rights`, `--note` and `--tag` say what it is. `--dry-run` prints what would be fetched and written and does neither. A phrase file (`.toml`) joins pieces of several takes on a beat ("A phrase of takes") |
+| `gp move takes FILE --bpm N` | Scores every take of a motion-capture file as a piece of a phrase at that tempo, the most even first ("Choosing takes"). `--out FILE.csv` writes the table. Nothing is drawn or added |
+| `gp move tap SONG --out DIR` | Writes `tap.html` and a copy of the song in a folder: a page that plays the song and saves the person's taps ("Against a song") |
+| `gp move beats SONG` | Finds the song's beats and writes them as `SONG.beats.toml`, or `--out FILE`. `--taps FILE` anchors the grid on the person's taps, `--bpm N` says the tempo and `--late SECONDS` how late a tap is taken to be, 0.05 by default |
+| `gp move watch NAME... --song SONG --out FILE.mp4` | Shows the moves side by side over the song, each named and going round, with a mark on each beat. `--from` and `--seconds` say the stretch, `--beats FILE` or `--bpm N` the beats and `--lead SECONDS` how far the figures lead the song |
 | `gp move measure NAME` | Measures it again and writes the record, the performer's box and the loops with it. `--min SECONDS` is the shortest loop it looks for, 1 by default. A move with a rig has its rig measured too, and says so |
 | `gp move set NAME` | Sets what a reviewer sees: `--people N`, `--whole-body yes` or `no`, `--face yes` or `no`. It takes `--style`, `--dance`, `--kind`, `--rights`, `--note` and `--tag` too |
 | `gp move sheet NAME` | Draws 16 frames, evenly spaced, each with its time, the performer's box and a bar and `LOOP N` for each loop it is in, as `sheet.png` in the move's folder (`--out FILE` for another place) |
@@ -53,7 +61,7 @@ gp move drop spin-2 --yes
 | `gp move ends [NAME...]` | Compares the pose each move starts in with the pose each ends in, and says which moves can follow which ("The ends"). `--style` keeps only some, `--within N` says how alike, `--reach SECONDS` how far from an end a group's pose is looked for, and `--sheet FILE` draws the groups |
 | `gp move drop NAME` | Lists the move's files. With `--yes` it removes the folder |
 
-`--json` gives each command's answer as JSON. A link needs `yt-dlp` and every command but `set`, `list`, `show`, `figure` and `drop` needs `ffmpeg` and `ffprobe`. `rig` needs `curl` too.
+`--json` gives each command's answer as JSON. A link needs `yt-dlp` and every command but `set`, `list`, `show`, `figure`, `takes`, `tap` and `drop` needs `ffmpeg` and `ffprobe`. `rig` needs `curl` too.
 
 ## A move from motion capture
 
@@ -110,6 +118,35 @@ peak = "low"
 - **The record.** `phrase` keeps the pieces, each file's sha256 and the speed each played at, so the move can be drawn again.
 
 `--dry-run` prints the pieces and the length and draws nothing. Code: `crates/gp-theme-cli/src/moves/phrase.rs` and `phrase.py` beside it.
+
+## Choosing takes
+
+`gp move takes pack.fbx --bpm 98` scores every take of a file the way a phrase scores a piece, with `peak = "auto"`, and draws nothing. Score a pack before choosing from it.
+
+Each line has the take's evenness (0 to 1), its class, its length, how many peaks it has and of which kind, how many beats lie between two and how many times its own speed it then plays at.
+
+| Class | What it means |
+|---|---|
+| `even` | 0.85 or more. Played at one steady speed its peaks fall on the beats |
+| `borderline` | 0.7 to 0.85. Watch it over the song before using it |
+| `uneven` | Under 0.7. It keeps no steady time and drifts off the beat at any speed. A crowd's cheer is one, and fits only where nothing has to land |
+| `few peaks` | Under three peaks: too few to say |
+| `short` | Under 2 seconds: not scored |
+
+The score says a take can keep time, not that it is a dance: a walk scores even. Watch the even takes over the song (`gp move watch`) and choose by eye.
+
+## Against a song
+
+A move made for a song is judged against the song's beats. Three commands keep those beats and show moves over them.
+
+- **The beats.** `gp move beats song.m4a` finds the tempo and the beats from the sound and writes `song.beats.toml`: the tempo, each beat's time, the song's sha256 and how many taps anchored it. A game keeps the file beside its song.
+- **Taps.** A grid from the sound alone is an estimate, and it can sit half a beat off for a stretch of a song whose off beats are loud. `gp move tap song.m4a --out DIR` writes a page that plays the song: the person taps the space bar on the beat for as long as they are sure, and saves `taps.json`. `gp move beats song.m4a --taps taps.json` then takes each tap as a beat. The beats among the taps are read off the line through the taps near, since a hand is some 30 ms either way. Beyond the taps the grid steps on at the tempo they kept and leans a little toward the sounds near, so it can't slip onto the off beats. Thirty seconds of taps anchor a whole song of steady tempo.
+- **Late taps.** A person taps a little after the beat. `--late` is how much is taken off each tap, 0.05 seconds by default.
+- **Watching.** `gp move watch NAME... --song song.m4a --beats song.beats.toml --out FILE.mp4` lays the moves in a grid, each under its name and going round, over 20 seconds of the song (`--seconds`) from `--from`, with a red mark at each beat. The sheet starts on the beat nearest `--from`. `--bpm N` marks beats at that tempo from the sheet's start when there is no beats file.
+- **In time.** A move keeps time as it goes round when it is whole beats long at the song's tempo, as a phrase's is. One take added whole is as long as it was danced and soon runs off the beat.
+- **The lead.** `--lead SECONDS` starts the figures that much ahead of the song. A figure that hits its pose exactly on the beat can look a touch behind it; 0.06 was right for one song.
+
+Code: `crates/gp-theme-cli/src/moves/song.rs` and `tap.html` beside it.
 
 ## The rig
 
