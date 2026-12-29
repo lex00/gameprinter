@@ -858,12 +858,21 @@ fn takes(file: &Path, bpm: f64, out: Option<&Path>) -> Result<Outcome> {
     );
     let mut rows: Vec<&phrase::Scored> = scored.iter().collect();
     rows.sort_by(|a, b| b.even.unwrap_or(-1.0).total_cmp(&a.even.unwrap_or(-1.0)));
-    let mut csv = String::from("take,seconds,class,even,peak,peaks,every,speed\n");
+    let mut csv = String::from("take,seconds,class,even,legs,peak,peaks,every,speed\n");
     for s in &rows {
         match s.even {
             Some(e) => text.push_str(&format!(
-                "  {e:.2}  {:<11} {:<40} {:>5} s, {} peaks ({}), one every {} beats at {} times its speed\n",
-                s.class(), s.take, s.seconds, s.peaks, s.peak, s.every, s.speed
+                "  {e:.2}  {:<11} {:<40} {:>5} s, {} peaks ({}), one every {} beats at {} times its speed{}\n",
+                s.class(),
+                s.take,
+                s.seconds,
+                s.peaks,
+                s.peak,
+                s.every,
+                s.speed,
+                s.legs.filter(|_| s.drifts() && e >= 0.7).map_or(String::new(), |l| format!(
+                    ", but its legs {l:.2}: they keep other time"
+                ))
             )),
             None => text.push_str(&format!(
                 "  -     {:<11} {:<40} {:>5} s, too short to score\n",
@@ -871,11 +880,12 @@ fn takes(file: &Path, bpm: f64, out: Option<&Path>) -> Result<Outcome> {
             )),
         }
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{}\n",
             s.take,
             s.seconds,
             s.class(),
             s.even.map_or(String::new(), |e| e.to_string()),
+            s.legs.map_or(String::new(), |e| e.to_string()),
             s.peak,
             s.peaks,
             s.every,

@@ -111,7 +111,7 @@ peak = "low"
 - **One steady speed a take.** A take's peaks are found, and it plays at the speed that puts their usual spacing on `every` beats, shifted so they fall on the beats on average. Pinning each peak to a beat made the figure lurch.
 - **The peak is on the beat.** The movement starts just before it. A take's speed is printed, and kept in the record: one not danced to music often reads right at 1.5 to 2.3 times its speed, and the same take at half that is a second, calmer move.
 - **The hold.** A take sped up to fit a beat loses as much of the moment the dancer hangs at each peak, and reads as rushed. With a `hold` it slows by that share at a peak and is as much faster between two. The peaks stay on the beats and the take's length is the same. 0.7 read better than none.
-- **How even.** Each piece's line says how evenly its peaks are spaced, from 0 to 1, and the record keeps it. A take under 0.7 keeps no steady time: at one speed some of its peaks fall off the beat whatever the kind, and it is better left out of a phrase or cut to its steady part.
+- **How even.** Each piece's line says how evenly its peaks are spaced, from 0 to 1, and the record keeps it, with how evenly its legs keep time. A piece timed by its arms whose legs score under 0.7 is said to drift: the eye follows the legs. A take under 0.7 keeps no steady time: at one speed some of its peaks fall off the beat whatever the kind, and it is better left out of a phrase or cut to its steady part.
 - **The handover.** A take hands over to the next half a beat early, between two peaks, and eases into it.
 - **It comes round.** The phrase's end runs on into its start, so it plays again and again.
 - **The figure.** The same plain figure as one take's, at 30 frames a second. Takes of two files with different skeletons are drawn as one figure of one size.
@@ -128,7 +128,7 @@ Each line has the take's evenness (0 to 1), its class, its length, how many peak
 | Class | What it means |
 |---|---|
 | `even` | 0.85 or more. Played at one steady speed its peaks fall on the beats |
-| `borderline` | 0.7 to 0.85. Watch it over the song before using it |
+| `borderline` | 0.7 to 0.85, or timed by its arms (`extend`, `hands`, `high`) while its legs score under 0.7: its line says so. Watch it over the song before using it |
 | `uneven` | Under 0.7. It keeps no steady time and drifts off the beat at any speed. A crowd's cheer is one, and fits only where nothing has to land |
 | `few peaks` | Under three peaks: too few to say |
 | `short` | Under 2 seconds: not scored |

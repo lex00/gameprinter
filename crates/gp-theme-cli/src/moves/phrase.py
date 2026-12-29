@@ -166,13 +166,16 @@ for p in spec["pieces"]:
         even = math.hypot(sum(map(math.sin, ang)), sum(map(math.cos, ang))) / len(ang)
         return pk, ang, even
     kind = p["peak"]
+    all_ = {k: found(k) for k in ("feet", "knees", "step", "low", "extend")}
+    def best(ks):
+        ks = [k for k in ks if len(all_[k][0]) >= 3] or list(ks)
+        return max(ks, key=lambda k: all_[k][2])
+    # how evenly the legs keep time, whatever kind of peak the piece is timed by: a take timed by its arms
+    # whose legs keep other time drifts off the beat to the eye
+    legs = all_[best(("feet", "knees", "step"))][2]
     if kind == "auto":
         # the legs keep a dance's time: the kind of them whose peaks are most evenly spaced, of three peaks
         # or more; when none of them is even, the most even of every kind
-        all_ = {k: found(k) for k in ("feet", "knees", "step", "low", "extend")}
-        def best(ks):
-            ks = [k for k in ks if len(all_[k][0]) >= 3] or list(ks)
-            return max(ks, key=lambda k: all_[k][2])
         kind = best(("feet", "knees", "step"))
         if all_[kind][2] < 0.85: kind = best(all_)
     pk, ang, even = found(kind)
@@ -182,7 +185,7 @@ for p in spec["pieces"]:
     Pm = n / len(pk)
     ph0 = (math.atan2(sum(map(math.sin, ang)), sum(map(math.cos, ang))) % (2 * math.pi)) / (2 * math.pi) * Pm
     speed = own / (every * beat)
-    print(f"GP\tPIECE\t{p['take']}\t{len(pk)}\t{own:.3f}\t{every:g}\t{speed:.3f}\t{even:.2f}\t{kind}")
+    print(f"GP\tPIECE\t{p['take']}\t{len(pk)}\t{own:.3f}\t{every:g}\t{speed:.3f}\t{even:.2f}\t{kind}\t{legs:.2f}")
     pieces.append(dict(rig=rig, ac=ac, f0=f0, f1=f1, fps=FPS, ph0=ph0, spd=speed, t0=t0, t1=t0 + p["beats"] * beat,
                        T=every * beat, hold=p.get("hold") or 0.0,
                        c=c, fr=fr, right=right, floor=floor, k=H / hh))

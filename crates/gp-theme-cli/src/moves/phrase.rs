@@ -97,6 +97,10 @@ pub(crate) struct Piece {
     /// beat, near 0 when the take keeps no time and can't sit on a beat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub even: Option<f64>,
+    /// How evenly its legs keep time, by the most even of their kinds of
+    /// peak: a piece timed by its arms whose legs score low still drifts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legs: Option<f64>,
 }
 
 /// Whether a source is a phrase file, by its name.
@@ -189,7 +193,13 @@ impl Phrase {
                             }
                         )
                     });
-                    format!(", played at {s} times its speed{even}")
+                    let legs = match (q.even, q.legs) {
+                        (Some(e), Some(l)) if e >= 0.7 && l < 0.7 && arms(&q.peak) => format!(
+                            ", but its legs {l}: they keep other time, and will drift off the beat"
+                        ),
+                        _ => String::new(),
+                    };
+                    format!(", played at {s} times its speed{even}{legs}")
                 });
                 let hold = (q.hold.filter(|h| *h != 0.0))
                     .map_or(String::new(), |h| format!(", held {h} at each"));
@@ -234,6 +244,7 @@ pub(crate) fn draw(program: &str, phrase: &Phrase, into: &Path) -> Result<(PathB
         q.every = l[4].parse().ok();
         q.speed = l[5].parse().ok();
         q.even = l.get(6).and_then(|e| e.parse().ok());
+        q.legs = l.get(8).and_then(|e| e.parse().ok());
         if let Some(kind) = l.get(7) {
             q.peak.clone_from(kind);
         }
@@ -256,6 +267,8 @@ pub(crate) struct Scored {
     /// its own speed it then plays at. None for a take too short to
     /// score.
     pub even: Option<f64>,
+    /// How evenly its legs keep time, when Blender says.
+    pub legs: Option<f64>,
     pub peak: String,
     pub peaks: u32,
     pub every: f64,
@@ -269,14 +282,27 @@ fn long(t: &capture::Take) -> bool {
     f64::from(t.frames) / t.fps.max(1.0) >= SHORTEST
 }
 
+/// Whether a kind of peak is the arms': a dip or a step is the legs' own.
+fn arms(kind: &str) -> bool {
+    matches!(kind, "extend" | "hands" | "high")
+}
+
 impl Scored {
+    /// Timed by its arms while its legs keep no steady time: the eye
+    /// follows the legs, and it drifts off the beat.
+    pub fn drifts(&self) -> bool {
+        arms(&self.peak) && self.legs.is_some_and(|l| l < 0.7)
+    }
+
     /// `even`: its peaks fall on the beats at one steady speed.
     /// `borderline`. `uneven`: it keeps no steady time and drifts off the
-    /// beat. `few peaks`: under three, too few to say. `short`.
+    /// beat. `few peaks`: under three, too few to say. `short`. A take
+    /// that drifts is borderline at best.
     pub fn class(&self) -> &'static str {
         match self.even {
             None => "short",
             Some(_) if self.peaks < 3 => "few peaks",
+            Some(e) if e >= 0.7 && self.drifts() => "borderline",
             Some(e) if e >= 0.85 => "even",
             Some(e) if e >= 0.7 => "borderline",
             Some(_) => "uneven",
@@ -292,11 +318,12 @@ fn scored(takes: &[capture::Take], said: &[Vec<String>]) -> Vec<Scored> {
         .map(|t| {
             let seconds = (f64::from(t.frames) / t.fps.max(1.0) * 10.0).round() / 10.0;
             let l = long(t).then(|| lines.next()).flatten();
-            let n = |i: usize| l.and_then(|l| l[i].parse::<f64>().ok());
+            let n = |i: usize| l.and_then(|l| l.get(i)?.parse::<f64>().ok());
             Scored {
                 take: t.name.clone(),
                 seconds,
                 even: n(6),
+                legs: n(8),
                 peak: l.map_or(String::new(), |l| l[7].clone()),
                 peaks: n(2).unwrap_or(0.0) as u32,
                 every: n(4).unwrap_or(0.0),
@@ -351,7 +378,7 @@ mod tests {
             "bounce for 6 beats, a peak (low) every its nearest beats, held 0.7 at each"
         ));
         // A file's takes scored: what Blender says of each, and its class.
-        let takes: Vec<capture::Take> = [("wop", 240), ("cheer", 300), ("nod", 30)]
+        let takes: Vec<capture::Take> = [("wop", 240), ("cheer", 300), ("dip", 250), ("nod", 30)]
             .map(|(n, frames)| capture::Take {
                 name: n.to_owned(),
                 frames,
@@ -361,6 +388,7 @@ mod tests {
         let said: Vec<Vec<String>> = [
             "PIECE\twop\t8\t1.19\t2\t0.97\t0.99\tlow",
             "PIECE\tcheer\t25\t0.4\t1\t1.32\t0.10\tlow",
+            "PIECE\tdip\t8\t1.04\t2\t0.85\t0.99\textend\t0.51",
         ]
         .iter()
         .map(|l| l.split('\t').map(str::to_owned).collect())
@@ -368,7 +396,7 @@ mod tests {
         let s = scored(&takes, &said);
         assert_eq!(
             s.iter().map(Scored::class).collect::<Vec<_>>(),
-            ["even", "uneven", "short"]
+            ["even", "uneven", "borderline", "short"]
         );
         assert_eq!(
             (s[0].peak.as_str(), s[0].every, s[0].speed),
