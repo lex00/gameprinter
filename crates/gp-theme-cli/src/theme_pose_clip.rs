@@ -756,8 +756,7 @@ fn still_of(
 /// run's ledger: each clip made from it kept the theme's picture of it
 /// beside it (`still_drawn`).
 fn drew(run: &Path, picked: &str) -> Vec<String> {
-    fs::read_to_string(pose::ledger_file(run))
-        .unwrap_or_default()
+    pose::ledger_text(run)
         .lines()
         .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
         .filter_map(|e| serde_json::from_value::<Recipe>(e.recipe?).ok())
@@ -937,8 +936,9 @@ struct Paid {
 
 /// The lines of the run's ledger.
 fn ledger_lines(p: &Plan) -> Vec<Entry> {
-    fs::read_to_string(pose::ledger_file(&p.run))
-        .unwrap_or_default()
+    // Every part of it: a call paid before the ledger was split by
+    // month is taken up with its recipe too (GitHub issue 437).
+    pose::ledger_text(&p.run)
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect()
