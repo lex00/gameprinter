@@ -87,6 +87,7 @@ These are the public commands: a step of a ladder, an MCP tool, the page or a pe
 | `gp move list` | List the moves, the best driver first, each with why it loses points |
 | `gp move measure` | Measure a move again and write its record: length, size, rate, sound, cuts, camera, blur, motion, the performer's box, beats and the loops: the spans that end in the pose they start in |
 | `gp move rig` | Render a move on a plain figure over white, one paid call to Viggle that the move's video is sent to, and keep the render in the move's folder as its rig: what the move is then measured and driven from |
+| `gp move routine` | A routine: which actor does which move when, over a song. Checks the file against the library and says its turns. With --out it draws the routine over the song on the moves' plain figures |
 | `gp move set` | Set what a reviewer sees and gp can't measure (people, whole body, face) and what the move is about |
 | `gp move sheet` | Draw a move's contact sheet, 16 frames with their times, the performer's box and the loops each is in, for judging people, whole body and face at a glance |
 | `gp move show` | Show a move's whole record |
