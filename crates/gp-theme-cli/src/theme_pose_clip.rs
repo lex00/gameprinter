@@ -125,6 +125,11 @@ pub struct ClipArgs {
     /// one lies after them, and the cut looks for the loop after them.
     #[arg(long, value_name = "SECONDS", default_value_t = crate::moves::measure::SETTLE)]
     pub settle: f64,
+    /// For a clip a phrase's move drives that loops: cut it where its
+    /// seam is smallest, wherever in the phrase that is, as a loop of a
+    /// video's is. Default: a whole turn from the phrase's first beat.
+    #[arg(long, requires = "driver")]
+    pub smallest_seam: bool,
     /// With --move and --loop, for a move that is a marked loop (gp move
     /// trim --loop): how many whole turns of it the call sends. Default:
     /// two, more for a turn shorter than the call's least length or the
@@ -824,6 +829,11 @@ pub(crate) struct Turns {
     pub seconds: f64,
     /// How many turns the driver played.
     pub played: u32,
+    /// The driver is a phrase's move: each turn starts on the phrase's
+    /// first beat, and the clip is cut to a whole turn from one (GitHub
+    /// issue 432).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_beat: bool,
 }
 
 /// The earlier call a remake's recipe came from.
@@ -2523,6 +2533,15 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
                 let (s, n) = c.settings.get("loop_cut")?.split_once(',')?;
                 Some([s.parse().ok()?, n.parse().ok()?])
             });
+        // A call paid before a phrase's clip was cut on its beat kept
+        // no word of it: the library says whether its move is a phrase's.
+        if let (Some(t), Some(d)) = (k.recipe.turns.as_mut(), k.recipe.driven_by.as_ref())
+            && t.played > 1
+        {
+            t.on_beat = !a.smallest_seam
+                && (t.on_beat
+                    || crate::moves::driver::find(paths, &d.name, false).is_ok_and(|m| m.phrase));
+        }
         if let Some(l) = driven::loop_cut(&k.recipe, f, a.settle, before).map_err(after)? {
             (turned.start, turned.end) = (Some(l.from), Some(l.to));
             k.loop_cut = Some([l.cut.start, l.cut.frames]);

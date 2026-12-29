@@ -48,6 +48,9 @@ pub(crate) struct Driver {
     pub steady: bool,
     /// It is a loop of its parent's (`gp move trim --loop`).
     pub is_loop: bool,
+    /// It was made from a phrase: its first frame is the phrase's first
+    /// beat.
+    pub phrase: bool,
 }
 
 /// How much of a move a driver is made of.
@@ -104,6 +107,7 @@ impl Driver {
             // A phrase comes round by its making: its move is a loop of
             // its whole length (GitHub issue 429).
             is_loop: m.phrase.is_some() || m.from.as_ref().is_some_and(|p| p.loop_seam.is_some()),
+            phrase: m.phrase.is_some(),
             name: m.name.clone(),
             style: m.style.clone(),
             sha256,

@@ -706,3 +706,11 @@ fn a_link_is_fetched_one_video_at_a_time_with_yt_dlp() {
     assert!(e.contains("Install it (brew install yt-dlp"), "{e}");
     assert!(!d.path().join("moves/post").exists());
 }
+
+/// A phrase sent two turns is cut to its second, from the first beat; a
+/// video too short for a whole turn after the first has none.
+#[test]
+fn a_phrases_clip_is_one_whole_turn_from_its_first_beat() {
+    assert_eq!(measure::turn_span(4.933, 24.0, 0.75, 241), Some([118, 119]));
+    assert_eq!(measure::turn_span(4.933, 24.0, 0.75, 200), None);
+}

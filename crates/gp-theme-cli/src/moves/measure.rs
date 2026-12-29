@@ -694,6 +694,18 @@ impl Series {
     }
 }
 
+/// The first whole turn of a move of `one` seconds that starts after
+/// `settle` seconds, in a video of `n` frames that plays it turn after
+/// turn from its first frame: its first frame and how many it has. None
+/// when the video holds no such turn.
+pub(crate) fn turn_span(one: f64, rate: f64, settle: f64, n: usize) -> Option<[usize; 2]> {
+    let turn = one * rate;
+    let at = |k: f64| (k * turn).round() as usize;
+    let k = (settle.max(0.0) / one).ceil().max(1.0);
+    let (start, end) = (at(k), at(k + 1.0));
+    (turn >= 2.0 && end <= n).then_some([start, end - start])
+}
+
 /// The span of a video a clip that loops is cut to ([`Series::cut`]).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Cut {

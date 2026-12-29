@@ -92,9 +92,19 @@ pub(super) fn loop_cut(
     kept: Option<[usize; 2]>,
 ) -> Result<Option<Looped>> {
     let one = r.turns.as_ref().map_or(f64::from(r.seconds), |t| t.seconds);
-    let Some(c) = measure::every_frame(video)?.cut(one, settle, kept) else {
+    let series = measure::every_frame(video)?;
+    // A phrase's move starts each turn on the phrase's first beat: the
+    // clip is the first whole turn after the model has settled, so its
+    // first picture is the beat's.
+    let beat = (r.turns.as_ref())
+        .filter(|t| t.on_beat)
+        .and_then(|_| measure::turn_span(one, series.rate, settle, series.whole.len()));
+    let Some(mut c) = series.cut(one, settle, beat.or(kept)) else {
         return Ok(None);
     };
+    if beat.is_some() {
+        c.again = false;
+    }
     let mut said = format!(
         "loop: frames {} to {} of {} ({:.2} s), seam {} times the usual step",
         c.start,
@@ -122,6 +132,10 @@ pub(super) fn loop_cut(
         ". {}, compared over {}",
         if c.again {
             "The span is the one the clip's earlier cut kept".to_owned()
+        } else if beat.is_some() {
+            format!(
+                "The span is one whole turn of {one:.2} s from the phrase's first beat, the first after the {settle} s a model takes to settle, so the clip starts on the beat (--smallest-seam for the span with the smallest seam)"
+            )
         } else {
             format!(
                 "The span with the smallest seam of those within a tenth of {one:.2} s{}",
@@ -511,6 +525,7 @@ pub(super) fn sending(a: &ClipArgs, p: &Plan, paths: &Paths, again: Option<&Paid
             let turns = Turns {
                 seconds: (ready.seconds / f64::from(n) * 1000.0).round() / 1000.0,
                 played: n,
+                on_beat: from.phrase && !a.smallest_seam,
             };
             (ready, seconds, Some(turns))
         }
