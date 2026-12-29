@@ -177,6 +177,8 @@ impl By {
 pub(super) struct Ask {
     pub by: By,
     pub home: PathBuf,
+    /// Whether the floor's shadow stays in the pictures.
+    pub shadow: bool,
 }
 
 fn ran(mut c: Command, what: &str, hint: &str) -> Result<()> {
@@ -407,8 +409,14 @@ pub(super) struct Lifted {
 
 /// Lifts `frame` by its `mask` (white the subject). `ground` is the
 /// frame's plain ground: with one the ground's colour is taken out of the
-/// edge and the shadow is kept, and with none the mask alone cuts.
-pub(super) fn apply(frame: &Rgba, mask: &Rgba, ground: Option<&Ground>) -> Result<Lifted> {
+/// edge and the shadow is kept, and with none the mask alone cuts. With
+/// `shadow` false no shadow is kept either way.
+pub(super) fn apply(
+    frame: &Rgba,
+    mask: &Rgba,
+    ground: Option<&Ground>,
+    shadow: bool,
+) -> Result<Lifted> {
     if [mask.width, mask.height] != [frame.width, frame.height] {
         bail!(
             "a mask is {} by {} and its frame {} by {}",
@@ -419,7 +427,7 @@ pub(super) fn apply(frame: &Rgba, mask: &Rgba, ground: Option<&Ground>) -> Resul
         );
     }
     let (w, h) = (frame.width, frame.height);
-    let lum = ground.map(|_| smooth(frame));
+    let lum = ground.filter(|_| shadow).map(|_| smooth(frame));
     let fade = (FADE * f64::from(w.min(h))).max(1.0);
     let mut img = Rgba::new(w, h);
     let mut b = [u32::MAX, u32::MAX, 0, 0];
@@ -487,9 +495,10 @@ pub(crate) fn still(
     let ask = Ask {
         by,
         home: home.to_owned(),
+        shadow: true,
     };
     let mask = masks(&ask, &[file.to_owned()], &[0], 1)?;
-    let l = apply(raw, &mask[0], ground(raw, &mask[0]).as_ref())?;
+    let l = apply(raw, &mask[0], ground(raw, &mask[0]).as_ref(), true)?;
     let Some([x0, y0, x1, y1]) = l.figure else {
         bail!("no figure was found in {} to lift", file.display());
     };
@@ -588,7 +597,7 @@ mod tests {
         }
         let plain = ground(&frame, &mask).expect("a flat ground is plain");
         assert_eq!(plain.at(3, 30), [128.0; 3]);
-        let l = apply(&frame, &mask, Some(&plain)).unwrap();
+        let l = apply(&frame, &mask, Some(&plain), true).unwrap();
         assert_eq!(l.figure, Some([10, 8, 21, 24]));
         assert_eq!(l.img.get(13, 13), [128, 128, 128, 255], "grey fur stays");
         assert_eq!(l.img.get(2, 2)[3], 0, "the ground is clear");
@@ -613,11 +622,15 @@ mod tests {
         }
         let plain = ground(&frame, &mask).expect("the ground is still plain");
         assert_eq!(plain.at(3, 4), [128.0; 3]);
-        let l = apply(&frame, &mask, Some(&plain)).unwrap();
+        let l = apply(&frame, &mask, Some(&plain), true).unwrap();
         assert_eq!(l.img.get(30, 4)[3], 0, "no shadow beside the arm");
         // No flat ground: the mask alone cuts, and no shadow is kept.
-        let l = apply(&frame, &mask, None).unwrap();
+        let l = apply(&frame, &mask, None, true).unwrap();
         assert_eq!(l.img.get(18, 29)[3], 0);
         assert_eq!(l.img.get(20, 12), [174, 124, 84, 128]);
+        // Asked to leave the shadow out: the floor is clear, the edge the same.
+        let l = apply(&frame, &mask, Some(&plain), false).unwrap();
+        assert_eq!(l.img.get(18, 29)[3], 0);
+        assert_eq!(l.img.get(20, 12)[3], 128);
     }
 }

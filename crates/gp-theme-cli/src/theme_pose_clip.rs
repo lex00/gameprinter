@@ -164,6 +164,11 @@ pub struct ClipArgs {
     /// video kept, else none.
     #[arg(long, value_name = "BY", conflicts_with = "whole_frame")]
     pub lift: Option<String>,
+    /// With a lift: leave the floor's shadow out of the pictures, for a
+    /// game that draws its own under each character. A later cut of the
+    /// same video leaves it out too.
+    #[arg(long)]
+    pub no_shadow: bool,
     /// Lift the figure by masks made elsewhere: one PNG for each frame
     /// of the video, in the order of their names, white the figure, as
     /// RGB or RGBA.
@@ -1643,6 +1648,8 @@ struct Made {
     /// What the figure was lifted from its ground by, as the candidate
     /// keeps it.
     lift: Option<String>,
+    /// Whether the lift left the floor's shadow out.
+    no_shadow: bool,
 }
 
 impl Made {
@@ -1796,7 +1803,8 @@ fn cut(
         };
         let mut figures = Vec::new();
         for (k, ((i, m), f)) in picked.frames.iter().zip(&masks).zip(&frames).enumerate() {
-            let l = lift::apply(f, m, ground(k)).with_context(|| format!("frame {i}"))?;
+            let l =
+                lift::apply(f, m, ground(k), ask.shadow).with_context(|| format!("frame {i}"))?;
             figures.push(
                 l.figure
                     .ok_or_else(|| anyhow!("frame {i}: no subject was found in it"))?,
@@ -1810,9 +1818,10 @@ fn cut(
                 let [top, low] =
                     [g.at(w / 2, 0), g.at(w / 2, h - 1)].map(|c| c.map(|v| v.round() as u8));
                 format!(
-                    "ground: plain, #{:02X}{:02X}{:02X} at the top and #{:02X}{:02X}{:02X} at the foot, measured in {plain} of the {} frames and taken from the nearest of them in the others; its colour is taken out of the figure's edge and the shadow on it is kept as a darkening",
+                    "ground: plain, #{:02X}{:02X}{:02X} at the top and #{:02X}{:02X}{:02X} at the foot, measured in {plain} of the {} frames and taken from the nearest of them in the others; its colour is taken out of the figure's edge and the shadow on it is {}",
                     top[0], top[1], top[2], low[0], low[1], low[2],
-                    frames.len()
+                    frames.len(),
+                    if ask.shadow { "kept as a darkening" } else { "left out" }
                 )
             }
             None => "ground: not plain in any frame, so the mask alone cuts: no shadow is kept and the edge keeps the setting's colour".to_owned(),
@@ -1988,6 +1997,7 @@ fn cut(
         own_seconds: picked.seconds,
         skipped,
         lift: lift.map(|l| l.by.kept()),
+        no_shadow: lift.is_some_and(|l| !l.shadow),
     };
     said.push(format!(
         "length: {}{}",
@@ -2286,6 +2296,9 @@ fn review(
     if let Some(l) = &m.lift {
         settings.insert("lift".to_owned(), l.clone());
     }
+    if m.no_shadow {
+        settings.insert("shadow".to_owned(), "none".to_owned());
+    }
     if (m.speed - 1.0).abs() > 1e-9 {
         settings.insert("speed".to_owned(), m.speed.to_string());
     }
@@ -2575,9 +2588,18 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
             }),
         _ => lift::By::read(a.lift.as_deref(), a.lift_masks.as_deref())?,
     };
+    // The shadow is left out when this cut says so, or the clip's earlier
+    // cut of this call's video left it out.
+    let bare = a.no_shadow
+        || paid.as_ref().is_some_and(|k| {
+            (pose::candidates(&p.run, &p.cell).iter().rev())
+                .find(|c| c.task == k.task)
+                .is_some_and(|c| c.settings.get("shadow").is_some_and(|s| s == "none"))
+        });
     let ask = by.map(|by| lift::Ask {
         by,
         home: paths.home.clone(),
+        shadow: !bare,
     });
     let m = cut(
         a,

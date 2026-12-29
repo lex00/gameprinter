@@ -254,6 +254,7 @@ A move marked `unknown` or `asked` is for trials only. A released game's clips a
 | `--backdrop-picture FILE` | A picture of what is behind the character, in place of words |
 | `--whole-frame` | On a backdrop: keep each frame whole, in place of the box that holds the figure ("The figure's size") |
 | `--lift BY` | Lift the figure from its ground by its shape, for a clip made on a plain studio that is laid over a room: `auto`, `vision`, `birefnet` or `none` ("Lifting the figure") |
+| `--no-shadow` | With a lift: leave the floor's shadow out of the pictures, for a game that draws its own under each character |
 | `--lift-masks DIR` | Lift it by masks made elsewhere: one PNG a frame of the video |
 | `--rate N`, `--count N` | How many pictures a second of the video the clip keeps, or how many pictures. Default: every frame |
 | `--speed N` | How fast the clip plays against its video ("The speed"). Default 1 |
@@ -298,7 +299,7 @@ The clip's candidate keeps the figure's height, foot and box (`figure_fit`), so 
 
 The ground is measured in each frame and at each place in it, from the ends of every row, never taken as known. The same words gave a flat mid grey on `kling_4_flash`, and on `kling_4` a darker wall over a lighter floor with dark corners. A frame where the figure hides the ground's ends takes the nearest frame's. On a setting that is not plain the mask alone cuts, and the cut says so.
 
-The clip is sized by the figure the masks show, as on a backdrop: as tall as the still's figure, its feet on the still's foot line, whatever size the model drew it. The candidate keeps what it was lifted by (`lift`), and the video cut again lifts it the same way; `--lift none` leaves the ground in. A mask is found by shape, so the frame's contrast, colour and size change nothing in it.
+The clip is sized by the figure the masks show, as on a backdrop: as tall as the still's figure, its feet on the still's foot line, whatever size the model drew it. The candidate keeps what it was lifted by (`lift`), and the video cut again lifts it the same way; `--lift none` leaves the ground in. `--no-shadow` leaves the floor's shadow out, and the candidate keeps that too (`shadow = none`): a shadow painted into each picture differs from one character to the next and jumps where one clip joins another, so a game with several characters draws its own. A mask is found by shape, so the frame's contrast, colour and size change nothing in it.
 
 **The pictures.** A move-driven clip keeps every frame of the whole video, 24 a second from these models, and a loop is not cut short. Its length in game frames is the video's at speed 1. `--rate 12` keeps fewer. The pictures are PNGs, so their size is the clip's cost to load: the dry run prints about how many there will be and about how large, and the cut prints what they are.
 
