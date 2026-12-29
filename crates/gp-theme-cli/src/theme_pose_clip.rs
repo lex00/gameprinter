@@ -159,8 +159,8 @@ pub struct ClipArgs {
     /// a plain studio ground that is laid over a room: `auto` (a Mac's
     /// own subject lifting), `vision` (the same), `birefnet` (BiRefNet's
     /// matting model, run by uv) or `none`. The ground goes clear, its
-    /// colour is taken out of the figure's edge, and the shadow stays as
-    /// its own darkening. Default: what the clip's earlier cut of this
+    /// colour is taken out of the figure's edge, and the shadow on the
+    /// floor stays as its own darkening. Default: what the clip's earlier cut of this
     /// video kept, else none.
     #[arg(long, value_name = "BY", conflicts_with = "whole_frame")]
     pub lift: Option<String>,

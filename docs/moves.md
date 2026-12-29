@@ -214,7 +214,7 @@ The clip's candidate keeps the figure's height, foot and box (`figure_fit`), so 
 
 1. A mask of each frame says what is subject. `auto` and `vision` are a Mac's own subject lifting, with nothing to download: gp builds a small helper with `swiftc` the first time. `birefnet` is BiRefNet's matting model (MIT), run by `uv` in a Python of its own; its first run downloads PyTorch and the model, about 3 GB. `--lift-masks DIR` takes masks from anywhere else, one PNG for each frame of the video, white the figure. On one cat the Mac's mask and BiRefNet's were all but the same.
 2. The mask is pulled in a little, and the ground's colour is taken out of the edge's pixels, so no rim of the studio's grey shows against a bright room.
-3. The shadow the model drew is kept as its own darkening: black, as opaque as the frame is darker than the ground there. It then darkens whatever floor is under it.
+3. The shadow the model drew on the floor is kept as its own darkening: black, as opaque as the frame is darker than the ground there. It then darkens whatever floor is under it. A shadow on the wall behind the figure, such as a raised arm's, is not kept.
 
 The ground is measured in each frame and at each place in it, from the ends of every row, never taken as known. The same words gave a flat mid grey on `kling_4_flash`, and on `kling_4` a darker wall over a lighter floor with dark corners. A frame where the figure hides the ground's ends takes the nearest frame's. On a setting that is not plain the mask alone cuts, and the cut says so.
 

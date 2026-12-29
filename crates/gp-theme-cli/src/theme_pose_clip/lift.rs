@@ -11,8 +11,9 @@
 //!    not outside it;
 //! 2. the ground's colour is taken out of the edge's pixels, which hold
 //!    some of it, so they take the colour of what is behind them later;
-//! 3. the shadow the model drew is kept as its own darkening: black, as
-//!    opaque as the frame is darker than the ground there.
+//! 3. the shadow the model drew on the floor is kept as its own
+//!    darkening: black, as opaque as the frame is darker than the ground
+//!    there. One on the wall behind the figure is not kept.
 //!
 //! The ground's colour is measured in each frame and at each place in
 //! it ([`ground`]), never taken as known: the same words gave a flat
@@ -53,6 +54,11 @@ const ROWS: usize = 6;
 /// The shadow fades out over this share of the frame's short side at the
 /// frame's edge, so it ends softly where the video does.
 const FADE: f64 = 0.04;
+/// The floor's shadow lies no higher than this share of the figure's
+/// height above its lowest row, and fades out over the next share above
+/// that. Higher is the wall, where a raised arm's shadow is not kept.
+const FLOOR: f64 = 0.25;
+const FLOOR_FADE: f64 = 0.08;
 
 /// The Mac's subject lifting: one mask a frame, white the subject.
 const VISION: &str = r#"import Foundation
@@ -417,6 +423,18 @@ pub(super) fn apply(frame: &Rgba, mask: &Rgba, ground: Option<&Ground>) -> Resul
     let fade = (FADE * f64::from(w.min(h))).max(1.0);
     let mut img = Rgba::new(w, h);
     let mut b = [u32::MAX, u32::MAX, 0, 0];
+    // The rows the figure stands in, for where the floor's shadow may lie.
+    let rows: Vec<u32> = (0..h)
+        .filter(|y| (0..w).any(|x| f64::from(mask.get(x, *y)[0]) > EDGE))
+        .collect();
+    let floor = |y: u32| match (rows.first(), rows.last()) {
+        (Some(top), Some(foot)) => {
+            let tall = f64::from(foot - top + 1);
+            let line = f64::from(*foot) - FLOOR * tall;
+            ((f64::from(y) - line) / (FLOOR_FADE * tall).max(1.0) + 1.0).clamp(0.0, 1.0)
+        }
+        _ => 1.0,
+    };
     for y in 0..h {
         for x in 0..w {
             let c = frame.get(x, y);
@@ -427,7 +445,7 @@ pub(super) fn apply(frame: &Rgba, mask: &Rgba, ground: Option<&Ground>) -> Resul
                 let g = (g[0] * 299.0 + g[1] * 587.0 + g[2] * 114.0) / 1000.0;
                 let edge = f64::from(x.min(y).min(w - 1 - x).min(h - 1 - y));
                 let dark = (g - SHADE - lum[(y * w + x) as usize]) * 510.0 / g.max(1.0);
-                dark.clamp(0.0, 255.0) * (edge / fade).min(1.0)
+                dark.clamp(0.0, 255.0) * (edge / fade).min(1.0) * floor(y)
             });
             if t > 0.0 {
                 // The pixel is part figure and part ground: the figure's
@@ -562,6 +580,12 @@ mod tests {
                 frame.set(x, y, [64, 64, 64, 255]);
             }
         }
+        // An arm's shadow on the wall, beside the figure's middle.
+        for y in 9..15 {
+            for x in 23..30 {
+                frame.set(x, y, [64, 64, 64, 255]);
+            }
+        }
         let plain = ground(&frame, &mask).expect("a flat ground is plain");
         assert_eq!(plain.at(3, 30), [128.0; 3]);
         let l = apply(&frame, &mask, Some(&plain)).unwrap();
@@ -578,6 +602,7 @@ mod tests {
         let shadow = l.img.get(18, 29);
         assert_eq!(&shadow[..3], &[0, 0, 0]);
         assert!(shadow[3] > 200, "the shadow darkens: {shadow:?}");
+        assert_eq!(l.img.get(26, 12)[3], 0, "no shadow on the wall");
         // An arm flung to the frame's side: its rows' ground is the rows'
         // beside them, not the arm's white, and no shadow runs along them.
         for y in 2..6 {
