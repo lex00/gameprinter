@@ -136,7 +136,15 @@ for p in spec["pieces"]:
             e += (g[sd + "foot"] - under).length                                       # the foot from under the hip
         return e
     kind = p["peak"]
+    def bend(g):   # how far the knees are bent: the legs' length less the hip's height over each foot
+        return sum((g[sd + "thigh"] - g[sd + "calf"]).length + (g[sd + "calf"] - g[sd + "foot"]).length
+                   - (g[sd + "thigh"] - g[sd + "foot"]).length for sd in "lr")
     if kind == "hands": sig = [(g["lhand"].z + g["rhand"].z) / 2 for g in G]
+    elif kind == "knees": sig = [bend(g) for g in G]
+    elif kind == "feet":   # a foot furthest from under its hip
+        sig = [sum((g[sd + "foot"] - Vector((g[sd + "thigh"].x, g[sd + "thigh"].y, floor))).length for sd in "lr") for g in G]
+    elif kind == "step":   # a foot coming down fastest: it lands a moment later
+        sig = [0.0] + [sum(max(0.0, G[i - 1][sd + "foot"].z - G[i][sd + "foot"].z) for sd in "lr") for i in range(1, len(G))]
     elif kind == "low": sig = [-g["t0"].z for g in G]
     elif kind == "high": sig = [g["t0"].z for g in G]
     else: sig = [ext(g) for g in G]

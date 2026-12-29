@@ -21,7 +21,7 @@ const FORMAT: &str = "gp-phrase 1";
 /// Frames a second of the video drawn.
 const FPS: f64 = 30.0;
 /// What a piece's peak is.
-const PEAKS: [&str; 4] = ["extend", "low", "high", "hands"];
+const PEAKS: [&str; 7] = ["extend", "low", "high", "hands", "knees", "feet", "step"];
 
 /// A phrase file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67,7 +67,10 @@ pub(crate) struct Piece {
     pub every: Option<f64>,
     /// What its peak is: `extend`, the limbs furthest out (hands from
     /// hanging at the side, feet from under the hip); `low` and `high`,
-    /// the body's lowest and highest point; `hands`, the hands highest.
+    /// the body's lowest and highest point; `hands`, the hands highest;
+    /// `knees`, the knees most bent; `feet`, a foot furthest from under
+    /// its hip; `step`, a foot coming down. The arms count most in
+    /// `extend`, and a take's arms and legs can keep different time.
     #[serde(default = "extend")]
     pub peak: String,
     /// How much it lingers at its peaks, from 0 (one steady speed) to 1

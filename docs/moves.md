@@ -98,7 +98,7 @@ peak = "low"
 | `piece.file`, `piece.take` | The piece's file and the take of it |
 | `piece.beats` | How long the piece runs |
 | `piece.every` | A peak lands every this many beats. With none it is the one of a half, one, two and four nearest the take's own speed |
-| `piece.peak` | What a peak is. `extend` (the default): the limbs furthest out, the hands from hanging at the side and the feet from under the hip. `low`, `high`: the body's lowest and highest point, for a bounce. `hands`: the hands highest |
+| `piece.peak` | What a peak is. `extend` (the default): the limbs furthest out, the hands from hanging at the side and the feet from under the hip. `low`, `high`: the body's lowest and highest point, for a bounce. `hands`: the hands highest. From the legs alone: `knees`, the knees most bent; `feet`, a foot furthest from under its hip; `step`, a foot coming down. The arms count most in `extend`, and a take's arms and legs can keep different time: timed by the feet, moves read as on the beat that did not by the arms |
 
 - **One steady speed a take.** A take's peaks are found, and it plays at the speed that puts their usual spacing on `every` beats, shifted so they fall on the beats on average. Pinning each peak to a beat made the figure lurch.
 - **The peak is on the beat.** The movement starts just before it. A take's speed is printed, and kept in the record: one not danced to music often reads right at 1.5 to 2.3 times its speed, and the same take at half that is a second, calmer move.
