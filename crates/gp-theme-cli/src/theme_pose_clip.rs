@@ -1784,7 +1784,9 @@ fn cut(
         let frames: Vec<Rgba> = (picked.frames.iter())
             .map(|i| v.load(*i))
             .collect::<Result<_>>()?;
-        let own: Vec<Option<lift::Ground>> = frames.iter().map(lift::ground).collect();
+        let own: Vec<Option<lift::Ground>> = (frames.iter().zip(&masks))
+            .map(|(f, m)| lift::ground(f, m))
+            .collect();
         let plain = own.iter().flatten().count();
         let ground = |k: usize| {
             (0..own.len())

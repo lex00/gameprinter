@@ -295,9 +295,14 @@ impl Ground {
 
 /// The frame's ground when it is plain: each row's ends are the mean of
 /// the few pixels at them, over the rows near, and the top and bottom
-/// rows lie on the colours between. None for a frame on a setting of
-/// many colours, which has no ground to measure a shadow against.
-pub(super) fn ground(frame: &Rgba) -> Option<Ground> {
+/// rows lie on the colours between. A row's end the figure of `mask`
+/// reaches (an arm flung to the frame's side) is no ground: it takes the
+/// colour between the nearest rows above and below whose end is clear, or
+/// its colour would be read as the ground's along the whole row and the
+/// true ground there kept as a shadow. None for a frame on a setting of
+/// many colours, which has no ground to measure a shadow against, and for
+/// one whose figure covers a whole side.
+pub(super) fn ground(frame: &Rgba, mask: &Rgba) -> Option<Ground> {
     let (w, h) = (frame.width, frame.height);
     if w < 2 * ENDS || h < 2 {
         return None;
@@ -312,18 +317,44 @@ pub(super) fn ground(frame: &Rgba) -> Option<Ground> {
         }
         sum.map(|s| s / f64::from(ENDS))
     };
-    let side = |x0: u32| -> Vec<[f64; 3]> {
-        let rows: Vec<[f64; 3]> = (0..h).map(|y| end(x0, y)).collect();
-        (0..h as usize)
-            .map(|y| {
-                let near = &rows[y.saturating_sub(ROWS)..(y + ROWS + 1).min(h as usize)];
-                [0, 1, 2].map(|e| near.iter().map(|c| c[e]).sum::<f64>() / near.len() as f64)
-            })
-            .collect()
+    let masked = [mask.width, mask.height] == [w, h];
+    let side = |x0: u32| -> Option<Vec<[f64; 3]>> {
+        let mut rows: Vec<[f64; 3]> = (0..h).map(|y| end(x0, y)).collect();
+        // The rows whose end the figure is at, and the few beside them its
+        // soft edge and its blur reach.
+        let at: Vec<bool> = (0..h)
+            .map(|y| masked && (x0..x0 + ENDS).any(|x| mask.get(x, y)[0] > 0))
+            .collect();
+        let taken: Vec<bool> = (0..h as usize)
+            .map(|y| at[y.saturating_sub(ROWS)..(y + ROWS + 1).min(h as usize)].contains(&true))
+            .collect();
+        if taken.iter().all(|t| *t) {
+            return None;
+        }
+        for y in (0..h as usize).filter(|y| taken[*y]) {
+            let above = (0..y).rev().find(|j| !taken[*j]);
+            let below = (y + 1..h as usize).find(|j| !taken[*j]);
+            rows[y] = match (above, below) {
+                (Some(a), Some(b)) => {
+                    let t = (y - a) as f64 / (b - a) as f64;
+                    [0, 1, 2].map(|e| rows[a][e] * (1.0 - t) + rows[b][e] * t)
+                }
+                (Some(j), None) | (None, Some(j)) => rows[j],
+                (None, None) => rows[y],
+            };
+        }
+        Some(
+            (0..h as usize)
+                .map(|y| {
+                    let near = &rows[y.saturating_sub(ROWS)..(y + ROWS + 1).min(h as usize)];
+                    [0, 1, 2].map(|e| near.iter().map(|c| c[e]).sum::<f64>() / near.len() as f64)
+                })
+                .collect(),
+        )
     };
     let g = Ground {
-        left: side(0),
-        right: side(w - ENDS),
+        left: side(0)?,
+        right: side(w - ENDS)?,
         width: w,
     };
     let on = (0..w)
@@ -440,7 +471,7 @@ pub(crate) fn still(
         home: home.to_owned(),
     };
     let mask = masks(&ask, &[file.to_owned()], &[0], 1)?;
-    let l = apply(raw, &mask[0], ground(raw).as_ref())?;
+    let l = apply(raw, &mask[0], ground(raw, &mask[0]).as_ref())?;
     let Some([x0, y0, x1, y1]) = l.figure else {
         bail!("no figure was found in {} to lift", file.display());
     };
@@ -531,7 +562,7 @@ mod tests {
                 frame.set(x, y, [64, 64, 64, 255]);
             }
         }
-        let plain = ground(&frame).expect("a flat ground is plain");
+        let plain = ground(&frame, &mask).expect("a flat ground is plain");
         assert_eq!(plain.at(3, 30), [128.0; 3]);
         let l = apply(&frame, &mask, Some(&plain)).unwrap();
         assert_eq!(l.figure, Some([10, 8, 21, 24]));
@@ -547,6 +578,18 @@ mod tests {
         let shadow = l.img.get(18, 29);
         assert_eq!(&shadow[..3], &[0, 0, 0]);
         assert!(shadow[3] > 200, "the shadow darkens: {shadow:?}");
+        // An arm flung to the frame's side: its rows' ground is the rows'
+        // beside them, not the arm's white, and no shadow runs along them.
+        for y in 2..6 {
+            for x in 0..12 {
+                frame.set(x, y, [250, 250, 250, 255]);
+                mask.set(x, y, [255, 255, 255, 255]);
+            }
+        }
+        let plain = ground(&frame, &mask).expect("the ground is still plain");
+        assert_eq!(plain.at(3, 4), [128.0; 3]);
+        let l = apply(&frame, &mask, Some(&plain)).unwrap();
+        assert_eq!(l.img.get(30, 4)[3], 0, "no shadow beside the arm");
         // No flat ground: the mask alone cuts, and no shadow is kept.
         let l = apply(&frame, &mask, None).unwrap();
         assert_eq!(l.img.get(18, 29)[3], 0);
