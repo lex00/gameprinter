@@ -707,10 +707,12 @@ fn a_link_is_fetched_one_video_at_a_time_with_yt_dlp() {
     assert!(!d.path().join("moves/post").exists());
 }
 
-/// A phrase sent two turns is cut to its second, from the first beat; a
-/// video too short for a whole turn after the first has none.
+/// A span cut from a phrase sent two turns holds the second turn's
+/// first beat, and a span before it the first's.
 #[test]
-fn a_phrases_clip_is_one_whole_turn_from_its_first_beat() {
-    assert_eq!(measure::turn_span(4.933, 24.0, 0.75, 241), Some([118, 119]));
-    assert_eq!(measure::turn_span(4.933, 24.0, 0.75, 200), None);
+fn a_phrases_first_beat_is_found_in_a_span() {
+    assert_eq!(measure::beat_in(4.933, 24.0, 83, 118), Some(118));
+    assert_eq!(measure::beat_in(4.933, 24.0, 118, 118), Some(118));
+    assert_eq!(measure::beat_in(4.933, 24.0, 0, 100), Some(0));
+    assert_eq!(measure::beat_in(4.933, 24.0, 10, 100), None);
 }

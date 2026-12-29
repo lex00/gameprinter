@@ -223,6 +223,11 @@ pub struct ClipArgs {
     /// Where it ends.
     #[arg(long, value_name = "SECONDS")]
     pub end: Option<f64>,
+    /// With --loop: the clip's first picture is the one at this time of
+    /// the video, between --start and --end, and the pictures before it
+    /// follow the last. A loop is a circle: it may start anywhere in it.
+    #[arg(long, value_name = "SECONDS", requires = "looped")]
+    pub first: Option<f64>,
     /// The clip goes round and round: its last picture runs on into its
     /// first. With no --end it ends where the video is most like its start,
     /// and the first frame come again is left out.
@@ -1723,8 +1728,21 @@ fn cut(
         (None, None) => Many::Count(12),
     };
     let end = (a.end).or(driven.then(|| v.files.len() as f64 / v.fps));
-    let picked = clip::pick(v, a.start, end, many, a.looped)?;
+    let mut picked = clip::pick(v, a.start, end, many, a.looped)?;
     let mut said = vec![picked.said.clone()];
+    if let Some(t) = a.first.filter(|_| a.looped) {
+        let at = (t * v.fps).round() as usize;
+        let k = (0..picked.frames.len())
+            .min_by_key(|k| picked.frames[*k].abs_diff(at))
+            .unwrap_or(0);
+        picked.frames.rotate_left(k);
+        if k > 0 {
+            said.push(format!(
+                "starts on frame {}, {t:.2} s: the {k} picture(s) before it follow the last",
+                picked.frames[0]
+            ));
+        }
+    }
     let first = v.load(if made { 0 } else { picked.frames[0] })?;
     let key = match &a.key {
         _ if whole => None,
@@ -2545,6 +2563,7 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
         }
         if let Some(l) = driven::loop_cut(&k.recipe, f, a.settle, before).map_err(after)? {
             (turned.start, turned.end) = (Some(l.from), Some(l.to));
+            turned.first = l.first;
             k.loop_cut = Some([l.cut.start, l.cut.frames]);
             out["loop"] = json!({"start": l.cut.start, "frames": l.cut.frames, "of": l.cut.of,
                 "seam": l.cut.seam, "first": l.cut.first, "again": l.cut.again,

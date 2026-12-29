@@ -75,6 +75,9 @@ pub(super) struct Looped {
     /// The span, in seconds of the video.
     pub from: f64,
     pub to: f64,
+    /// The time of the picture the clip starts on, when it is not the
+    /// span's first: a phrase's first beat.
+    pub first: Option<f64>,
     pub said: String,
 }
 
@@ -93,18 +96,17 @@ pub(super) fn loop_cut(
 ) -> Result<Option<Looped>> {
     let one = r.turns.as_ref().map_or(f64::from(r.seconds), |t| t.seconds);
     let series = measure::every_frame(video)?;
-    // A phrase's move starts each turn on the phrase's first beat: the
-    // clip is the first whole turn after the model has settled, so its
-    // first picture is the beat's.
-    let beat = (r.turns.as_ref())
-        .filter(|t| t.on_beat)
-        .and_then(|_| measure::turn_span(one, series.rate, settle, series.whole.len()));
-    let Some(mut c) = series.cut(one, settle, beat.or(kept)) else {
+    // A phrase's move starts each turn on the phrase's first beat. Its
+    // clip is the turn's length to the frame, cut where the seam is
+    // smallest, and starts on the beat the span holds: a loop is a
+    // circle, so the seam may lie anywhere in it.
+    let on_beat = r.turns.as_ref().is_some_and(|t| t.on_beat);
+    let Some(c) = series.cut(one, settle, kept.filter(|_| !on_beat), on_beat) else {
         return Ok(None);
     };
-    if beat.is_some() {
-        c.again = false;
-    }
+    let beat = on_beat
+        .then(|| measure::beat_in(one, c.rate, c.start, c.frames))
+        .flatten();
     let mut said = format!(
         "loop: frames {} to {} of {} ({:.2} s), seam {} times the usual step",
         c.start,
@@ -132,9 +134,9 @@ pub(super) fn loop_cut(
         ". {}, compared over {}",
         if c.again {
             "The span is the one the clip's earlier cut kept".to_owned()
-        } else if beat.is_some() {
+        } else if let Some(b) = beat {
             format!(
-                "The span is one whole turn of {one:.2} s from the phrase's first beat, the first after the {settle} s a model takes to settle, so the clip starts on the beat (--smallest-seam for the span with the smallest seam)"
+                "The span is one turn of {one:.2} s to the frame, the one with the smallest seam after the {settle} s a model takes to settle; the clip starts on the phrase's first beat, frame {b}, and the frames before it follow the last (--smallest-seam for a span about a turn long from its own first frame)"
             )
         } else {
             format!(
@@ -160,6 +162,7 @@ pub(super) fn loop_cut(
     Ok(Some(Looped {
         from: c.start as f64 / c.rate,
         to: (c.start + c.frames) as f64 / c.rate,
+        first: beat.filter(|b| *b != c.start).map(|b| b as f64 / c.rate),
         cut: c,
         said,
     }))

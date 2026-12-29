@@ -274,7 +274,8 @@ A move marked `unknown` or `asked` is for trials only. A released game's clips a
 | `--ratio W:H` | Default `720:1280`. Also `1280:720` and `940:940`, and on `kling_4` `1080:1920`, `1920:1080` and `1440:1440` |
 | `--move-crop X,Y,W,H` | The part of the move's video that is sent, in the video's own pixels. `none` sends the whole frame. Default: the move's performer box, half as wide again so a character wider than the performer keeps its arms in the frame |
 | `--raw` | Drive from the move's own video though it has a rig |
-| `--smallest-seam` | For a clip a phrase's move drives that loops: cut it where its seam is smallest, as a video's loop is. Default: one whole turn from the phrase's first beat, the first after the model has settled, so the clip's first picture is the beat's (GitHub issue 432) |
+| `--smallest-seam` | For a clip a phrase's move drives that loops: cut it about a turn long from its own first frame, as a video's loop is. Default: one turn to the frame, cut where its seam is smallest, and started on the phrase's first beat: the pictures before the beat follow the last, since a loop is a circle (GitHub issue 432) |
+| `--first SECONDS` | With `--loop`: the clip's first picture is the one at this time of the video, and the pictures before it follow the last |
 | `--settle SECONDS` | How long a video model takes to settle, for a clip that loops. Default 0.75 |
 | `--backdrop "WORDS"` | What is behind the character, in place of his flat ground |
 | `--backdrop-picture FILE` | A picture of what is behind the character, in place of words |

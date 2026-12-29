@@ -504,16 +504,25 @@ impl Series {
     /// short to leave a span after them. The frames are
     /// compared over what moves in the video, the figure, or whole when
     /// no one region does. `kept` is a span an earlier cut chose, which
-    /// is taken again. None for a video shorter than a span.
-    pub fn cut(&self, one: f64, settle: f64, kept: Option<[usize; 2]>) -> Option<Cut> {
+    /// is taken again. With `exact` every span is one turn long to the
+    /// frame. None for a video shorter than a span.
+    pub fn cut(&self, one: f64, settle: f64, kept: Option<[usize; 2]>, exact: bool) -> Option<Cut> {
         let size = [self.size[0] as u32, self.size[1] as u32];
         let area = self.performer(size);
         let (thumbs, usual) = self.thumbs(area, size, None);
         let n = thumbs.len();
         let turn = one * self.rate;
         let near = (turn.round() as usize).max(2);
-        let lo = ((turn * (1.0 - NEAR_TURN)).ceil() as usize).clamp(2, near);
-        let hi = ((turn * (1.0 + NEAR_TURN)).floor() as usize).max(near);
+        // `exact`: the span is one turn to the frame, for a clip that
+        // keeps time with others.
+        let (lo, hi) = if exact {
+            (near, near)
+        } else {
+            (
+                ((turn * (1.0 - NEAR_TURN)).ceil() as usize).clamp(2, near),
+                ((turn * (1.0 + NEAR_TURN)).floor() as usize).max(near),
+            )
+        };
         if n < lo {
             return None;
         }
@@ -536,7 +545,7 @@ impl Series {
         })?;
         // A last frame that is the first one again is left out: the
         // span is then one turn, with no frame shown twice.
-        if again.is_none() && frames > 2 && seam(start, frames) * 2.0 <= 1.0 {
+        if !exact && again.is_none() && frames > 2 && seam(start, frames) * 2.0 <= 1.0 {
             frames -= 1;
         }
         Some(Cut {
@@ -694,16 +703,16 @@ impl Series {
     }
 }
 
-/// The first whole turn of a move of `one` seconds that starts after
-/// `settle` seconds, in a video of `n` frames that plays it turn after
-/// turn from its first frame: its first frame and how many it has. None
-/// when the video holds no such turn.
-pub(crate) fn turn_span(one: f64, rate: f64, settle: f64, n: usize) -> Option<[usize; 2]> {
+/// The frame of the first beat in a span of a video that plays a move
+/// of `one` seconds turn after turn from its first frame: the first
+/// turn's start at or after the span's. None when the span holds none.
+pub(crate) fn beat_in(one: f64, rate: f64, start: usize, frames: usize) -> Option<usize> {
     let turn = one * rate;
-    let at = |k: f64| (k * turn).round() as usize;
-    let k = (settle.max(0.0) / one).ceil().max(1.0);
-    let (start, end) = (at(k), at(k + 1.0));
-    (turn >= 2.0 && end <= n).then_some([start, end - start])
+    if turn < 2.0 {
+        return None;
+    }
+    let at = (((start as f64 - 0.5) / turn).ceil().max(0.0) * turn).round() as usize;
+    (at >= start && at < start + frames).then_some(at)
 }
 
 /// The span of a video a clip that loops is cut to ([`Series::cut`]).
