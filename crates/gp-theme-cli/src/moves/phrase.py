@@ -159,13 +159,16 @@ for p in spec["pieces"]:
     speed = own / (every * beat)
     print(f"GP\tPIECE\t{p['take']}\t{len(pk)}\t{own:.3f}\t{every:g}\t{speed:.3f}")
     pieces.append(dict(rig=rig, ac=ac, f0=f0, f1=f1, fps=FPS, ph0=ph0, spd=speed, t0=t0, t1=t0 + p["beats"] * beat,
+                       T=every * beat, hold=p.get("hold") or 0.0,
                        c=c, fr=fr, right=right, floor=floor, k=H / hh))
     t0 += p["beats"] * beat
 total = t0
 
 def pose_of(pc, t):
     span = pc["f1"] - pc["f0"] + 1
-    g = grab(pc["rig"], pc["ac"], pc["f0"] + (pc["ph0"] + (t - pc["t0"]) * pc["spd"] * pc["fps"]) % (span - 1))
+    # hold: he lingers at each peak and moves faster between two, by this share; the peaks stay on the beats
+    u = t - pc["t0"]; u -= pc["hold"] * pc["T"] / (2 * math.pi) * math.sin(2 * math.pi * u / pc["T"])
+    g = grab(pc["rig"], pc["ac"], pc["f0"] + (pc["ph0"] + u * pc["spd"] * pc["fps"]) % (span - 1))
     return {n: Vector(((v - pc["c"]).dot(pc["right"]), (v - pc["c"]).dot(pc["fr"]), v.z - pc["floor"])) * pc["k"] for n, v in g.items()}
 
 def pose_at(t):

@@ -94,6 +94,7 @@ peak = "low"
 | `bpm` | The tempo, in beats a minute. A piece's `beats` and `every` are counted at it |
 | `ease` | How long one take eases into the next, in seconds. Default 0.15 |
 | `file` | The motion-capture file of every piece that names none, from the phrase file's folder |
+| `hold`, `piece.hold` | How much a take lingers at its peaks, for the phrase or for one piece: from 0, one steady speed, to 1, where it stops at each. Under 0 it glides through them. Default 0 |
 | `piece.file`, `piece.take` | The piece's file and the take of it |
 | `piece.beats` | How long the piece runs |
 | `piece.every` | A peak lands every this many beats. With none it is the one of a half, one, two and four nearest the take's own speed |
@@ -101,6 +102,7 @@ peak = "low"
 
 - **One steady speed a take.** A take's peaks are found, and it plays at the speed that puts their usual spacing on `every` beats, shifted so they fall on the beats on average. Pinning each peak to a beat made the figure lurch.
 - **The peak is on the beat.** The movement starts just before it. A take's speed is printed, and kept in the record: one not danced to music often reads right at 1.5 to 2.3 times its speed, and the same take at half that is a second, calmer move.
+- **The hold.** A take sped up to fit a beat loses as much of the moment the dancer hangs at each peak, and reads as rushed. With a `hold` it slows by that share at a peak and is as much faster between two. The peaks stay on the beats and the take's length is the same. 0.7 read better than none.
 - **The handover.** A take hands over to the next half a beat early, between two peaks, and eases into it.
 - **It comes round.** The phrase's end runs on into its start, so it plays again and again.
 - **The figure.** The same plain figure as one take's, at 30 frames a second. Takes of two files with different skeletons are drawn as one figure of one size.

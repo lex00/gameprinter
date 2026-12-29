@@ -33,6 +33,9 @@ pub(crate) struct Phrase {
     /// How long one take eases into the next, in seconds.
     #[serde(default = "ease")]
     pub ease: f64,
+    /// How much every piece that says none lingers at its peaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<f64>,
     /// The motion-capture file of every piece that names none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
@@ -67,6 +70,12 @@ pub(crate) struct Piece {
     /// the body's lowest and highest point; `hands`, the hands highest.
     #[serde(default = "extend")]
     pub peak: String,
+    /// How much it lingers at its peaks, from 0 (one steady speed) to 1
+    /// (it stops at each): it slows by this share at a peak and is as
+    /// much faster between two, the peaks still on the beats. Under 0 it
+    /// glides through them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<f64>,
     /// The file's sha256, and what Blender measured: how many seconds
     /// lie between two peaks at the take's own speed, and how many times
     /// that speed it plays at. Written to the move's record.
@@ -128,6 +137,10 @@ impl Phrase {
                     at.display()
                 );
             }
+            q.hold = q.hold.or(p.hold);
+            if q.hold.is_some_and(|h| !(-1.0..=1.0).contains(&h)) {
+                bail!("{}: piece {n}: hold is from -1 to 1", at.display());
+            }
             if !PEAKS.contains(&q.peak.as_str()) {
                 bail!(
                     "{}: piece {n}: peak is one of {}",
@@ -137,6 +150,7 @@ impl Phrase {
             }
         }
         p.file = None;
+        p.hold = None;
         Ok(p)
     }
 
@@ -155,8 +169,10 @@ impl Phrase {
                 let played = q.speed.map_or(String::new(), |s| {
                     format!(", played at {s} times its speed")
                 });
+                let hold = (q.hold.filter(|h| *h != 0.0))
+                    .map_or(String::new(), |h| format!(", held {h} at each"));
                 format!(
-                    "  {} for {} beats, a peak ({}) every {every} beats{played}\n",
+                    "  {} for {} beats, a peak ({}) every {every} beats{hold}{played}\n",
                     q.take, q.beats, q.peak
                 )
             })
@@ -171,7 +187,7 @@ pub(crate) fn draw(program: &str, phrase: &Phrase, into: &Path) -> Result<(PathB
     fs::create_dir_all(&frames)?;
     let spec = into.join("phrase.json");
     let pieces: Vec<_> = (phrase.pieces.iter())
-        .map(|q| serde_json::json!({"file": q.file, "take": q.take, "beats": q.beats, "every": q.every, "peak": q.peak}))
+        .map(|q| serde_json::json!({"file": q.file, "take": q.take, "beats": q.beats, "every": q.every, "peak": q.peak, "hold": q.hold}))
         .collect();
     fs::write(
         &spec,
@@ -213,15 +229,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("pack.fbx"), b"x").unwrap();
         let at = dir.path().join("count.toml");
-        let text = "format = \"gp-phrase 1\"\nbpm = 96\nfile = \"pack.fbx\"\n[[piece]]\ntake = \"wop\"\nbeats = 2\nevery = 1\n[[piece]]\ntake = \"bounce\"\nbeats = 6\npeak = \"low\"\n";
+        let text = "format = \"gp-phrase 1\"\nbpm = 96\nhold = 0.7\nfile = \"pack.fbx\"\n[[piece]]\ntake = \"wop\"\nbeats = 2\nevery = 1\n[[piece]]\ntake = \"bounce\"\nbeats = 6\npeak = \"low\"\n";
         let p = Phrase::read(text, &at).unwrap();
         assert_eq!(p.length(), (8.0, 5.0));
         assert_eq!((p.ease, p.pieces[0].peak.as_str()), (0.15, "extend"));
         assert!(Path::new(p.pieces[1].file.as_deref().unwrap()).is_absolute());
-        assert!(
-            p.said()
-                .contains("bounce for 6 beats, a peak (low) every its nearest beats")
-        );
+        assert!(p.said().contains(
+            "bounce for 6 beats, a peak (low) every its nearest beats, held 0.7 at each"
+        ));
         for (wrong, why) in [
             (
                 text.replace("pack.fbx", "none.fbx"),
@@ -229,6 +244,10 @@ mod tests {
             ),
             (text.replace("\"low\"", "\"far\""), "peak is one of extend"),
             (text.replace("beats = 6", "beats = 0"), "more than 0"),
+            (
+                text.replace("hold = 0.7", "hold = 2"),
+                "hold is from -1 to 1",
+            ),
             (text.replace("gp-phrase 1", "gp-phrase 9"), "format is"),
         ] {
             let e = format!("{:#}", Phrase::read(&wrong, &at).err().unwrap());
