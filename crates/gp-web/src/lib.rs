@@ -18,6 +18,8 @@ use gp_runtime::InputFrame;
 /// and its animation state, stepped after every frame.
 pub struct Preview {
     interp: Interp,
+    /// The sound offset in ms ([`Preview::set_sound_offset`]).
+    sound_offset_ms: i32,
     /// The hooks' label, as `gp` records it (`gp_exts::registry`), empty
     /// for a model with no hook crate.
     hooks: String,
@@ -326,6 +328,7 @@ impl Preview {
         }
         Ok(Self {
             interp,
+            sound_offset_ms: 0,
             hooks,
             present: None,
             anim: gp_present::Animator::new(),
@@ -942,6 +945,14 @@ impl Preview {
         serde_json::json!(names).to_string()
     }
 
+    /// The sound offset in ms, from now on: a song that follows its
+    /// counter plays that far ahead of it
+    /// (`gp_present::sound::RolePlayer::set_lead_ms`). Heard, never played
+    /// by: no state holds it.
+    pub fn set_sound_offset(&mut self, ms: i32) {
+        self.sound_offset_ms = ms;
+    }
+
     /// What made the newest press, from now on (`Interp::set_input_kind`):
     /// shown, never played by.
     pub fn set_input_kind(&mut self, kind: gp_sim::input::Kind) {
@@ -1010,6 +1021,7 @@ impl Preview {
         };
         let events = self.interp.advance(input)?;
         if let Some(s) = &mut self.sound {
+            s.roles.set_lead_ms(self.sound_offset_ms);
             s.step(self.interp.world(), &events, &hooks);
         }
         self.step_view(&events);

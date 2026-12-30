@@ -2950,7 +2950,13 @@ async function main() {
   let offsetDue = hasSound;
   const shellHost = {
     hasSound,
-    soundOffset: (ms) => controls?.soundOffset(ms),
+    // The controls keep it inside its range; the game's sound plays a
+    // song that follows its counter that far ahead.
+    soundOffset: (ms) => {
+      const kept = controls?.soundOffset(ms) ?? 0;
+      if (p.has("gp_sound_offset")) p.run("gp_sound_offset", kept);
+      return kept;
+    },
     calibrate,
     restartIn: (name) => restartIn(name, true),
     screenOpen: () => !!st?.open,
@@ -3441,8 +3447,8 @@ function shell(p, cfg, canvas, profileNow, host) {
     `console_only = ${s.console_only}\nquick_buttons = ${s.quick_buttons}\nkeep_scores = ${s.keep_scores}\n` + (s.sound_offset === null ? "" : `sound_offset = ${s.sound_offset}\n`);
   let settings = parseShell("");
   // The sound offset (docs/controls.md, "The sound offset"): this
-  // device's, handed to the controls, which count a press as made that
-  // long before its time. `offsetKept` once the file has one.
+  // device's, handed to the game's sound, which plays a song that follows
+  // its counter that far ahead. `offsetKept` once the file has one.
   let offsetKept = false;
   const applyOffset = () => host.soundOffset?.(settings.sound_offset ?? 0);
   // Each binding's need of those settings, from the table.

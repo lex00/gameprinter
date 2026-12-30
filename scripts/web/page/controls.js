@@ -296,7 +296,8 @@ export class Controls {
 
   /** The sound offset in ms (docs/controls.md, "The sound offset"): how
    * long after a frame is played the person hears it. The module keeps it
-   * inside -50 to 400 and gives back what it kept. */
+   * inside -50 to 400 and gives back what it kept; the page hands that
+   * to the game's sound (gp_sound_offset). */
   soundOffset(ms) {
     this.x.gp_controls_offset?.(Number(ms) || 0);
     return this.x.gp_controls_option?.(3) ?? 0;

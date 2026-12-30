@@ -44,8 +44,9 @@ pub struct Options {
     /// a pull beginning or ending.
     pub stick_travel: f64,
     /// The sound offset ([`SOUND_OFFSET_MS`]): how long after a frame is
-    /// played the person hears it. A press counts as made that much
-    /// before its own time when a frame takes it.
+    /// played the person hears it. Kept here inside its range for the
+    /// page, which hands it to the game's sound: a song that follows its
+    /// counter is played that far ahead, so no press's time is moved.
     pub offset_ms: f64,
 }
 
@@ -473,14 +474,9 @@ impl Timeline {
 
     /// The buttons the game frame at time `t` reads, at `now`. Frames are
     /// taken in order. A press that began and ended since the last frame
-    /// taken is read once, so a quick tap isn't lost. A press counts as
-    /// made the sound offset before its own time, so the frame reads up
-    /// to that much past its own: never past `now`, since a frame already
-    /// played isn't played again, so an offset above 0 moves no press and
-    /// one below 0 holds each back.
+    /// taken is read once, so a quick tap isn't lost.
     pub fn take(&mut self, t: f64, now: f64) -> u32 {
-        let past = self.opts.lead_ms + self.opts.offset_ms;
-        let read = self.taken.max(now.min(t + past));
+        let read = self.taken.max(now.min(t + self.opts.lead_ms));
         let mut bits = self.at(read);
         // Buttons that went down after the last frame's reading and are up
         // again by this one: read once, unless the last frame had them
@@ -805,17 +801,6 @@ mod tests {
         t.set(0, 10.0);
         assert_eq!(t.at(25.0), 1, "let go 15 ms before");
         assert_eq!(t.at(31.0), 0);
-        // A sound offset below 0: a press counts as made that much later,
-        // so the frame at its time doesn't read it and a later one does.
-        let mut t = Timeline::new(Options {
-            lead_ms: 0.0,
-            offset_ms: -40.0,
-            ..Options::default()
-        });
-        t.set(1, 100.0);
-        assert_eq!(t.take(116.0, 120.0), 0);
-        assert_eq!(t.take(133.0, 140.0), 0);
-        assert_eq!(t.take(150.0, 150.0), 1);
     }
 
     /// Eight presses to a click every 600 ms, each late by the sound's way

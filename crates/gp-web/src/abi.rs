@@ -22,6 +22,7 @@ thread_local! {
     static PREVIEW: RefCell<Option<Preview>> = const { RefCell::new(None) };
     static SETTINGS: RefCell<Option<gp_present::settings::Screen>> = const { RefCell::new(None) };
     static OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static SOUND_OFFSET: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
     static HASH: RefCell<[u8; 32]> = const { RefCell::new([0; 32]) };
     /// The slots handed over for the Saves line, until gp_settings_saves.
     static SLOTS: RefCell<Vec<Handed>> = const { RefCell::new(Vec::new()) };
@@ -52,7 +53,10 @@ fn result(r: Result<String, String>) -> i32 {
 
 fn with_preview<T>(f: impl FnOnce(&mut Preview) -> Result<T, String>) -> Result<T, String> {
     PREVIEW.with(|p| match p.borrow_mut().as_mut() {
-        Some(p) => f(p),
+        Some(p) => {
+            p.set_sound_offset(SOUND_OFFSET.with(std::cell::Cell::get));
+            f(p)
+        }
         None => Err("no model loaded: call gp_load first".into()),
     })
 }
@@ -268,6 +272,14 @@ pub extern "C" fn gp_step_input(
         }),
     };
     result(with_preview(|p| p.step_input(&input)).map(|()| String::new()))
+}
+
+/// The sound offset in ms (docs/controls.md, "The sound offset"), from
+/// now on and for a model loaded later: a song that follows its counter
+/// is played that far ahead of it, so it is heard where the game is.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_sound_offset(ms: i32) {
+    SOUND_OFFSET.with(|s| s.set(ms.clamp(-50, 400)));
 }
 
 /// What made the newest press of the person playing, from now on: 0 the

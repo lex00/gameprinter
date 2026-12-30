@@ -333,6 +333,9 @@ pub struct RolePlayer {
     pub log: Vec<(u64, String, u32)>,
     /// Whether to keep [`RolePlayer::log`].
     pub keep_log: bool,
+    /// How many samples ahead of its counter a role that follows one
+    /// plays ([`RolePlayer::set_lead_ms`]).
+    lead: i64,
 }
 
 impl RolePlayer {
@@ -409,6 +412,16 @@ impl RolePlayer {
         self.director = Director::new();
         self.pending = (Vec::new(), Vec::new());
         self.seen.clear();
+    }
+
+    /// The sound offset in ms (docs/controls.md, "The sound offset"): how
+    /// long after a frame is played the person hears it. A role that
+    /// follows its counter plays that far ahead of the counter, so what is
+    /// heard is where the game is; below 0 it plays behind. It is the
+    /// player's own number, stays through [`RolePlayer::clear`], and
+    /// nothing of the world reads it.
+    pub fn set_lead_ms(&mut self, ms: i32) {
+        self.lead = i64::from(ms) * i64::from(ROLE_RATE) / 1000;
     }
 
     /// The world was put somewhere else (a state loaded): a role that
@@ -509,7 +522,7 @@ impl RolePlayer {
             let c = world.counters.get(r.counter).copied().unwrap_or(0);
             let moved = self.seen[i].replace(c) != Some(c);
             let len = self.sounds[i].first().map_or(0, |t| t.1.len());
-            let at = (c - 1).max(0) as usize * n;
+            let at = ((c - 1).max(0) * n as i64 + self.lead).max(0) as usize;
             let at = if r.loops && len > 0 { at % len } else { at };
             if r.holds(world) && moved && at < len {
                 self.music = Some(Voice {
@@ -722,6 +735,14 @@ mod tests {
         // A state put back, the game standing there, then on; and a rewind.
         assert_eq!([heard(5000), heard(5000), heard(5001)], [5000, 0, 5001]);
         assert_eq!(heard(10), 10);
+        // A sound offset of 100 ms: the song is six frames ahead of the
+        // counter, so it is heard where the game is (GitHub issue 459);
+        // below 0 it is behind.
+        for (ms, counter, frame) in [(100, 20, 26), (100, 21, 27), (-50, 30, 27)] {
+            p.set_lead_ms(ms);
+            w.counters = vec![counter];
+            assert_eq!(p.frame(&c, &w, ROLE_FRAME)[0], frame, "{ms} ms");
+        }
     }
 
     #[test]
