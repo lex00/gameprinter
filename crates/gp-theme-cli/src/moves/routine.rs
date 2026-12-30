@@ -59,6 +59,9 @@ pub(crate) struct Routine {
     /// Put before a move's name to find it in the library.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prefix: String,
+    /// How the actors come in, in the first turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enter: Option<Enter>,
     /// The places, in the order the actors go round them.
     pub place: Vec<Place>,
     pub turn: Vec<Turn>,
@@ -75,6 +78,27 @@ fn is_zero(x: &f64) -> bool {
 
 fn one_place() -> i64 {
     1
+}
+
+/// How the actors come in: each plays one move once before its first
+/// turn's move, one actor after another.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Enter {
+    /// The move, by its own name in the library: no prefix is put
+    /// before it. An actor yet to start holds its first frame.
+    #[serde(rename = "move")]
+    pub name: String,
+    /// How many beats the move is played over.
+    pub beats: f64,
+    /// The beats from one actor's start to the next's. Default 0: all
+    /// together.
+    #[serde(default)]
+    pub gap: f64,
+    /// The places in the order their actors start, counted from 1.
+    /// Default: the order of the places.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<usize>,
 }
 
 /// Where one actor stands.
@@ -117,7 +141,9 @@ pub(crate) struct Laid {
     /// the last turn's last.
     starts: Vec<usize>,
     /// Each move's video and how many beats it takes to come round.
-    moves: BTreeMap<String, (PathBuf, f64)>,
+    pub moves: BTreeMap<String, (PathBuf, f64)>,
+    /// Each move's name in the library.
+    names: BTreeMap<String, String>,
     pub notes: Vec<String>,
 }
 
@@ -170,6 +196,19 @@ impl Routine {
                 );
             }
         }
+        if let Some(e) = &r.enter {
+            let mut seen = e.order.clone();
+            seen.sort_unstable();
+            if e.beats <= 0.0
+                || e.gap < 0.0
+                || (!e.order.is_empty() && seen != (1..=r.place.len()).collect::<Vec<_>>())
+            {
+                bail!(
+                    "{}: enter has beats above 0, a gap of 0 or more, and an order that names every place once",
+                    file.display()
+                );
+            }
+        }
         Ok(r)
     }
 
@@ -196,11 +235,14 @@ impl Routine {
         }
         let period = (beats[beats.len() - 1] - beats[0]) / (beats.len() - 1) as f64;
         let (mut moves, mut notes) = (BTreeMap::new(), Vec::new());
+        let mut names = BTreeMap::new();
         for (i, t) in self.turn.iter().enumerate() {
             let long = (starts[i + 1] - starts[i]) as f64;
             for name in t.moves.values() {
                 if !moves.contains_key(name) {
-                    let (file, seconds) = found(&format!("{}{name}", self.prefix))?;
+                    let lib = format!("{}{name}", self.prefix);
+                    let (file, seconds) = found(&lib)?;
+                    names.insert(name.clone(), lib);
                     moves.insert(name.clone(), (file, (seconds / period).round().max(1.0)));
                 }
                 let round = moves[name].1 / t.speed;
@@ -213,12 +255,28 @@ impl Routine {
                 }
             }
         }
+        if let Some(e) = &self.enter {
+            let (file, seconds) = found(&e.name)?;
+            names.insert(e.name.clone(), e.name.clone());
+            moves.insert(e.name.clone(), (file, (seconds / period).round().max(1.0)));
+            let (long, all) = (
+                (starts[1] - starts[0]) as f64,
+                e.beats + e.gap * (self.place.len() - 1) as f64,
+            );
+            if all > long - self.slide {
+                notes.push(format!(
+                    "the last actor has come in {all} beats into the first turn, which is {long} beats with a slide of {}: it is still coming in as it slides on",
+                    self.slide
+                ));
+            }
+        }
         Ok(Laid {
             routine: self,
             song,
             beats,
             starts,
             moves,
+            names,
             notes,
         })
     }
@@ -258,8 +316,23 @@ impl Laid {
             |turn: usize| &r.place[(who as i64 + turn as i64 * r.step).rem_euclid(n) as usize];
         let (here, turn) = (place(i), &r.turn[i]);
         let (from, to) = (self.starts[i] as f64, self.starts[i + 1] as f64);
-        let name = turn.moves[&here.row].clone();
-        let round = if turn.once {
+        let mut name = turn.moves[&here.row].clone();
+        // Coming in: the first turn's actors start one after another,
+        // each on the entering move, played once.
+        let entering = r.enter.as_ref().filter(|_| i == 0).and_then(|e| {
+            let at_place = (who as i64).rem_euclid(n) as usize + 1;
+            let k = if e.order.is_empty() {
+                at_place - 1
+            } else {
+                e.order.iter().position(|p| *p == at_place)?
+            };
+            let done = (at - from - e.gap * k as f64) / e.beats;
+            (done < 1.0).then(|| (e.name.clone(), done.clamp(0.0, 0.9999)))
+        });
+        let round = if let Some((enter, done)) = entering {
+            name = enter;
+            done
+        } else if turn.once {
             ((at - from) / (to - from)).clamp(0.0, 0.9999)
         } else {
             ((at - from).max(0.0) * turn.speed / self.moves[&name].1).fract()
@@ -280,6 +353,30 @@ impl Laid {
             name,
             round,
         }
+    }
+
+    /// The routine's move the library's move `driver` stands for: that
+    /// move, or one drawn from the same phrase in another build.
+    pub fn stands_for(&self, root: &Path, driver: &str) -> Result<Option<String>> {
+        if let Some((m, _)) = self.names.iter().find(|(_, lib)| *lib == driver) {
+            return Ok(Some(m.clone()));
+        }
+        let plain = |name: &str| -> Result<Option<super::phrase::Phrase>> {
+            let mut p = Move::read(&folder(root, name)?)?.phrase;
+            if let Some(p) = p.as_mut() {
+                p.build = None;
+            }
+            Ok(p)
+        };
+        let Some(of) = plain(driver)? else {
+            return Ok(None);
+        };
+        for (m, lib) in &self.names {
+            if plain(lib)?.as_ref() == Some(&of) {
+                return Ok(Some(m.clone()));
+            }
+        }
+        Ok(None)
     }
 
     /// The turns, a line each.
@@ -313,6 +410,11 @@ impl Laid {
     }
 }
 
+/// The home's library of moves.
+pub(crate) fn library(paths: &gp_evidence::Paths) -> Result<PathBuf> {
+    super::library(None, paths)
+}
+
 /// The routine of `file`, laid on its song with the library `root`'s
 /// moves.
 pub(crate) fn read(file: &Path, root: &Path) -> Result<Laid> {
@@ -335,10 +437,33 @@ pub(crate) fn read(file: &Path, root: &Path) -> Result<Laid> {
     })
 }
 
-/// A move's figure, cut from its plain ground: every frame, [`SIDE`]
-/// square, four bytes a pixel.
+/// An actor's clip of a move, drawn in the figure's place.
+pub(crate) struct Clip {
+    /// Its pictures, in order, all of one size.
+    pub pictures: Vec<PathBuf>,
+    /// The feet's point in a picture and the figure's height, in the
+    /// picture's pixels.
+    pub foot: [f64; 2],
+    pub tall: f64,
+}
+
+/// One actor shown as itself: its clips, by the routine's move.
+pub(crate) struct StandIn {
+    /// The actor, counted from 0.
+    pub who: usize,
+    /// Its height in times the plain figure's.
+    pub tall: f64,
+    pub clips: BTreeMap<String, Clip>,
+}
+
+/// A move's figure, cut from its plain ground, or a clip's pictures:
+/// every frame, four bytes a pixel.
 struct Figure {
     frames: usize,
+    size: [usize; 2],
+    /// The feet's point and the figure's height, in its pixels.
+    foot: [f64; 2],
+    tall: f64,
     px: Vec<u8>,
 }
 
@@ -405,36 +530,84 @@ impl Figure {
                 out[k * 4 + 3] = if seen[k] { 0 } else { 255 };
             }
         }
-        Ok(Self { frames, px })
+        // How tall the figure stands: the middle of its frames' heights.
+        let mut talls: Vec<f64> = (0..frames)
+            .map(|f| {
+                let rows = (0..SIDE).filter(|y| {
+                    (0..SIDE).any(|x| px[(f * SIDE * SIDE + y * SIDE + x) * 4 + 3] > 0)
+                });
+                rows.count() as f64
+            })
+            .collect();
+        talls.sort_by(f64::total_cmp);
+        Ok(Self {
+            frames,
+            size: [SIDE, SIDE],
+            foot: [SIDE as f64 / 2.0, SIDE as f64 * FOOT],
+            tall: talls[frames / 2].max(1.0),
+            px,
+        })
+    }
+
+    /// A clip's pictures.
+    fn pictures(c: &Clip) -> Result<Self> {
+        let mut px = Vec::new();
+        let mut size = [0usize; 2];
+        for f in &c.pictures {
+            let p = gp_theme::pix::Rgba::load(f).map_err(|e| anyhow!("{}: {e}", f.display()))?;
+            let here = [p.width as usize, p.height as usize];
+            if px.is_empty() {
+                size = here;
+            } else if here != size {
+                bail!("{}: a clip's pictures are of one size", f.display());
+            }
+            for y in 0..p.height {
+                for x in 0..p.width {
+                    px.extend_from_slice(&p.get(x, y));
+                }
+            }
+        }
+        if c.pictures.is_empty() || size[0] < 2 || size[1] < 2 {
+            bail!("a clip has pictures");
+        }
+        Ok(Self {
+            frames: c.pictures.len(),
+            size,
+            foot: c.foot,
+            tall: c.tall.max(1.0),
+            px,
+        })
     }
 
     /// Draws the frame `round` of the way round on `to`, its feet at
-    /// `at` and `size` pixels tall.
-    fn draw(&self, to: &mut [u8], round: f64, at: [f64; 2], size: f64) {
+    /// `at`, each of its pixels `scale` of the video's.
+    fn draw(&self, to: &mut [u8], round: f64, at: [f64; 2], scale: f64) {
         let f = ((round * self.frames as f64) as usize).min(self.frames - 1);
-        let src = &self.px[f * SIDE * SIDE * 4..(f + 1) * SIDE * SIDE * 4];
-        let (x0, y0) = (at[0] - size / 2.0, at[1] - size * FOOT);
-        let by = SIDE as f64 / size;
-        for y in (y0.floor().max(0.0) as usize)..((y0 + size).ceil() as usize).min(SIZE[1]) {
-            for x in (x0.floor().max(0.0) as usize)..((x0 + size).ceil() as usize).min(SIZE[0]) {
+        let [w, h] = self.size;
+        let src = &self.px[f * w * h * 4..(f + 1) * w * h * 4];
+        let (x0, y0) = (at[0] - self.foot[0] * scale, at[1] - self.foot[1] * scale);
+        let (x1, y1) = (x0 + w as f64 * scale, y0 + h as f64 * scale);
+        let by = 1.0 / scale;
+        for y in (y0.floor().max(0.0) as usize)..(y1.ceil().max(0.0) as usize).min(SIZE[1]) {
+            for x in (x0.floor().max(0.0) as usize)..(x1.ceil().max(0.0) as usize).min(SIZE[0]) {
                 let (sx, sy) = (
                     (x as f64 + 0.5 - x0) * by - 0.5,
                     (y as f64 + 0.5 - y0) * by - 0.5,
                 );
-                if sx < 0.0 || sy < 0.0 || sx > (SIDE - 1) as f64 || sy > (SIDE - 1) as f64 {
+                if sx < 0.0 || sy < 0.0 || sx > (w - 1) as f64 || sy > (h - 1) as f64 {
                     continue;
                 }
-                let (ix, iy) = ((sx as usize).min(SIDE - 2), (sy as usize).min(SIDE - 2));
+                let (ix, iy) = ((sx as usize).min(w - 2), (sy as usize).min(h - 2));
                 let (fx, fy) = (sx - ix as f64, sy - iy as f64);
                 let mut c = [0.0f64; 4];
-                for (dx, dy, w) in [
+                for (dx, dy, part) in [
                     (0, 0, (1.0 - fx) * (1.0 - fy)),
                     (1, 0, fx * (1.0 - fy)),
                     (0, 1, (1.0 - fx) * fy),
                     (1, 1, fx * fy),
                 ] {
-                    let p = &src[((iy + dy) * SIDE + ix + dx) * 4..][..4];
-                    let a = f64::from(p[3]) / 255.0 * w;
+                    let p = &src[((iy + dy) * w + ix + dx) * 4..][..4];
+                    let a = f64::from(p[3]) / 255.0 * part;
                     for k in 0..3 {
                         c[k] += f64::from(p[k]) * a;
                     }
@@ -481,6 +654,7 @@ pub(crate) fn watch(
     from: Option<f64>,
     seconds: Option<f64>,
     out: &Path,
+    actor: Option<&StandIn>,
 ) -> Result<[f64; 2]> {
     let [first, last] = l.span();
     let from = from.unwrap_or(first).clamp(first, last);
@@ -527,8 +701,15 @@ pub(crate) fn watch(
             // Only this turn's figures and the next's are kept.
             let wanted: Vec<&String> = (l.routine.turn[i..].iter().take(2))
                 .flat_map(|t| t.moves.values())
+                .chain(l.routine.enter.iter().filter(|_| i == 0).map(|e| &e.name))
                 .collect();
-            figures.retain(|k, _| wanted.contains(&k));
+            let own = |name: &String| format!("clip of {name}");
+            figures.retain(|k, _| wanted.iter().any(|w| *w == k || own(w) == *k));
+            for (name, c) in actor.iter().flat_map(|a| &a.clips) {
+                if wanted.contains(&name) && !figures.contains_key(&own(name)) {
+                    figures.insert(own(name), Figure::pictures(c)?);
+                }
+            }
             for name in wanted {
                 if !figures.contains_key(name) {
                     figures.insert(name.clone(), Figure::read(&l.moves[name].0)?);
@@ -544,16 +725,26 @@ pub(crate) fn watch(
             };
         }
         // The actors further up the picture first: they stand behind.
-        let mut stands: Vec<Stands> = (0..actors)
-            .map(|a| l.stands(a, (t + l.routine.lead).min(to)))
+        let mut stands: Vec<(usize, Stands)> = (0..actors)
+            .map(|a| (a, l.stands(a, (t + l.routine.lead).min(to))))
             .collect();
-        stands.sort_by(|a, b| a.at[1].total_cmp(&b.at[1]));
-        for s in &stands {
-            figures[&s.name].draw(
+        stands.sort_by(|a, b| a.1.at[1].total_cmp(&b.1.at[1]));
+        for (who, s) in &stands {
+            let plain = &figures[&s.name];
+            let scale = s.size * SIZE[1] as f64 / SIDE as f64;
+            // The actor's own clip of the move, as tall as the figure
+            // stands times its own height.
+            let (shown, scale) = actor
+                .filter(|a| a.who == *who)
+                .and_then(|a| Some((a, figures.get(&format!("clip of {}", s.name))?)))
+                .map_or((plain, scale), |(a, c)| {
+                    (c, scale * plain.tall / c.tall * a.tall)
+                });
+            shown.draw(
                 &mut frame,
                 s.round,
                 [s.at[0] * SIZE[0] as f64, s.at[1] * SIZE[1] as f64],
-                s.size * SIZE[1] as f64,
+                scale,
             );
         }
         let turn = &l.routine.turn[i];
@@ -622,6 +813,11 @@ size = 0.3
 row = "front"
 at = [0.5, 0.9]
 size = 0.5
+[enter]
+move = "rise"
+beats = 1
+gap = 0.5
+order = [3, 1, 2]
 [[turn]]
 at = 0.0
 moves = { back = "hop", front = "spin" }
@@ -640,6 +836,12 @@ speed = 2
             .unwrap();
         let s = l.stands(0, 1.0);
         assert_eq!((s.name.as_str(), s.at, s.round), ("hop", [0.2, 0.4], 0.5));
+        // Coming in: the third place's actor first, then the first's half
+        // a beat on, which is half way through its beat a quarter second in.
+        assert_eq!(l.stands(2, 0.0).name, "rise");
+        let s = l.stands(0, 0.5);
+        assert_eq!((s.name.as_str(), s.round), ("rise", 0.5));
+        assert_eq!(l.stands(2, 0.5).name, "spin");
         assert_eq!(l.stands(2, 1.0).name, "spin");
         // Half way through the slide the actor is half way to its next place.
         let s = l.stands(1, 3.75);

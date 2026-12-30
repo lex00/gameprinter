@@ -522,6 +522,10 @@ pub const TABLE: &[Row] = &[
     r("theme actor moves recut", J, Write),
     r("theme actor moves status", J, Read),
     r("theme actor moves joins", J, Read),
+    // Writes a video of a clip beside its move, outside any repo: free.
+    r("theme actor moves beside", J, Write),
+    // Reads a routine and the actor's clips; with --out writes a video outside any repo: free.
+    r("theme actor moves routine", J, Write),
     // Writes the theme's art.txt and look.txt from its records only with
     // --write (and the records with --take --write); else says what
     // would change.
@@ -1016,6 +1020,9 @@ pub const TABLE: &[Row] = &[
     r("move add", J, Write),
     // Reads a song and writes a beats file where the person says: free.
     r("move beats", J, Write),
+    // Reads a song and its beats; with --out writes a bars file where the
+    // person says: free.
+    r("move bars", J, Write),
     r("move drop", J, Write),
     // Compares the moves' first and last frames and keeps each move's
     // groups in its record in the library: free, and nothing of a game.

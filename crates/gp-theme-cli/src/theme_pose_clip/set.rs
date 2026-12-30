@@ -64,6 +64,53 @@ pub enum SetCmd {
         #[arg(long, value_name = "N", default_value_t = super::joins::OVER)]
         over: f64,
     },
+    /// A video of one of his clips beside the move that drove it: the
+    /// clip's pictures on the left on a flat ground, the move on the
+    /// right, each picture with the move's frame the same part of the
+    /// way round, round and round at the clip's rate (GitHub issue 443).
+    /// The move is the one the clip's cut names, else the set's. No
+    /// call, and nothing of the theme is written.
+    Beside {
+        #[command(flatten)]
+        of: Of,
+        /// The clip's name.
+        #[arg(long)]
+        clip: String,
+        /// The video's file. Refused inside a git work tree.
+        #[arg(long, value_name = "FILE.mp4")]
+        out: PathBuf,
+        /// How many times the clip goes round.
+        #[arg(long, value_name = "N", default_value_t = super::beside::ROUNDS)]
+        rounds: u32,
+    },
+    /// A routine with this actor as itself (`gp move routine`; GitHub
+    /// issues 440 and 444): which of the routine's moves he has a clip
+    /// for and which he has none for, and with --out the routine's video
+    /// with his clips in his figure's place. A clip stands for a move
+    /// when the move that drove it is that move, or was drawn from the
+    /// same phrase in his build. No call, and nothing of the theme is
+    /// written.
+    Routine {
+        #[command(flatten)]
+        of: Of,
+        /// The routine file.
+        file: PathBuf,
+        /// Which of the routine's actors he is, counted from 1.
+        #[arg(long, value_name = "N", default_value_t = 1)]
+        who: usize,
+        /// His height in times the plain figure's.
+        #[arg(long, value_name = "N", default_value_t = 1.0)]
+        tall: f64,
+        /// Where in the song the video starts, in seconds.
+        #[arg(long, requires = "out")]
+        from: Option<f64>,
+        /// How long the video is, in seconds.
+        #[arg(long, requires = "out")]
+        seconds: Option<f64>,
+        /// The video's file. Refused inside a git work tree.
+        #[arg(long, value_name = "FILE.mp4")]
+        out: Option<PathBuf>,
+    },
     /// Put a clip in the set, or change the one of that name: the move
     /// that drives it and what it is shown for. It writes
     /// THEME-src/moves/ACTOR.toml and prints the move's rights.
@@ -1256,6 +1303,25 @@ fn joins(of: &Of, only: &[String], over: f64, paths: &Paths) -> Result<Outcome> 
     Ok(Outcome::ok(json, text))
 }
 
+fn beside(of: &Of, clip: &str, out: &Path, rounds: u32, paths: &Paths) -> Result<Outcome> {
+    let x = Ctx::open(of, paths, true)?;
+    let runs = [
+        pose::run_dir(&paths.home, &of.game, &of.theme),
+        pose::source_run(&x.f.src),
+    ];
+    let named = x.set.clips.iter().find(|c| c.name == clip);
+    let (json, text) = super::beside::watch(
+        paths,
+        &x.f.dir,
+        &runs,
+        clip,
+        named.map(|c| c.driver.as_str()),
+        out,
+        rounds,
+    )?;
+    Ok(Outcome::ok(json, text))
+}
+
 fn defaults(of: &Of, said: [(&str, &Option<String>); 11], paths: &Paths) -> Result<Outcome> {
     let mut x = Ctx::open(of, paths, true)?;
     for (k, v) in said {
@@ -1693,6 +1759,51 @@ pub fn run(cmd: &SetCmd, paths: &Paths) -> Result<Outcome> {
     match cmd {
         SetCmd::Status(of) => status(of, paths),
         SetCmd::Joins { of, only, over } => joins(of, only, *over, paths),
+        SetCmd::Beside {
+            of,
+            clip,
+            out,
+            rounds,
+        } => beside(of, clip, out, *rounds, paths),
+        SetCmd::Routine {
+            of,
+            file,
+            who,
+            tall,
+            from,
+            seconds,
+            out,
+        } => {
+            if let Some(o) = out {
+                crate::moves::outside_git(o, "a routine's video")?;
+            }
+            let x = Ctx::open(of, paths, true)?;
+            let mut names: Vec<String> = (x.set.clips.iter().map(|c| c.name.clone()))
+                .chain(x.others())
+                .collect();
+            names.sort();
+            names.dedup();
+            let runs = [
+                pose::run_dir(&paths.home, &of.game, &of.theme),
+                pose::source_run(&x.f.src),
+            ];
+            let (json, text) = super::in_routine::watch(
+                paths,
+                &x.f.dir,
+                &runs,
+                &of.actor,
+                &names,
+                &super::in_routine::Watch {
+                    file,
+                    out: out.as_deref(),
+                    who: who.saturating_sub(1),
+                    tall: *tall,
+                    from: *from,
+                    seconds: *seconds,
+                },
+            )?;
+            Ok(Outcome::ok(json, text))
+        }
         SetCmd::Add(a) => add(a, paths),
         SetCmd::Drop { of, clip } => drop(of, clip, paths),
         SetCmd::Defaults {

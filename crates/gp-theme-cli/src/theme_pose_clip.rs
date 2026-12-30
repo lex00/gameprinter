@@ -52,7 +52,9 @@ use crate::theme_clip::{self as clip, Frames, Many, Placing};
 use crate::theme_generate::{Entry, Ledger, Person, dollars};
 use crate::theme_runway::{self as rw, Client, VideoCall};
 
+mod beside;
 mod driven;
+mod in_routine;
 mod joins;
 pub(crate) mod lift;
 pub(crate) mod set;

@@ -27,13 +27,15 @@ use serde_json::json;
 
 use crate::Outcome;
 
+mod bars;
 pub(crate) mod capture;
 pub(crate) mod driver;
 mod ends;
+mod fill;
 pub(crate) mod measure;
 pub(crate) mod phrase;
 pub(crate) mod rig;
-mod routine;
+pub(crate) mod routine;
 pub(crate) mod song;
 #[cfg(test)]
 mod tests;
@@ -227,6 +229,18 @@ pub enum MoveCmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// A song's bars, from its bass: which beat of every four the kick
+    /// falls on, and the stretches of whole bars where the bass is out.
+    Bars {
+        /// The song, a sound file.
+        song: PathBuf,
+        /// The song's beats, a file of `gp move beats`.
+        #[arg(long)]
+        beats: PathBuf,
+        /// A file to write the bars to, for a game to keep.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Write a page that plays a song and keeps the person's taps on its
     /// beats, with the song copied beside it.
     Tap {
@@ -337,6 +351,10 @@ pub enum MoveCmd {
         /// in seconds.
         #[arg(long, default_value_t = ends::REACH, requires = "to_pose")]
         reach: f64,
+        /// Slow the span to fill this many seconds, the frames between
+        /// made by motion at the move's frame rate. Its sound is dropped.
+        #[arg(long, value_name = "SECONDS")]
+        fill: Option<f64>,
         /// The new move's name.
         #[arg(long = "as")]
         new: String,
@@ -417,6 +435,10 @@ pub(crate) struct Parent {
     /// The span starts and ends in a kept group's pose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pose: Option<ends::Posed>,
+    /// The span plays this many times slower, the frames between made
+    /// by motion (`--fill`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slowed: Option<f64>,
 }
 
 /// What a reviewer says of a move. Unset is not known.
@@ -548,7 +570,7 @@ fn library(given: Option<&Path>, paths: &Paths) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn outside_git(path: &Path, what: &str) -> Result<()> {
+pub(crate) fn outside_git(path: &Path, what: &str) -> Result<()> {
     if let Some(repo) = gp_evidence::paths::enclosing_git_work_tree(path) {
         bail!(
             "{what} ({}) is inside the git work tree at {}: nothing of the moves library goes in a repo",
@@ -1040,10 +1062,13 @@ fn shown(m: &Move, dir: &Path, first: &str) -> Outcome {
         line(
             "from",
             format!(
-                "{} from {} s to {} s{}{} (sha256 {})",
+                "{} from {} s to {} s{}{}{} (sha256 {})",
                 p.name,
                 p.start,
                 p.end,
+                p.slowed.map_or(String::new(), |k| format!(
+                    ", played {k} times slower with the frames between made by motion"
+                )),
                 p.loop_seam
                     .map_or(String::new(), |s| format!(", a loop of it, seam {s}")),
                 p.pose.as_ref().map_or(String::new(), |q| format!(
@@ -1318,6 +1343,7 @@ pub(crate) fn ffmpeg(args: &[&std::ffi::OsStr], what: &str) -> Result<Vec<u8>> {
     Ok(o.stdout)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn trim(
     root: &Path,
     name: &str,
@@ -1325,6 +1351,7 @@ fn trim(
     best: Option<f64>,
     looped: Option<usize>,
     pose: Option<(&str, f64)>,
+    fill: Option<f64>,
     new: &str,
 ) -> Result<Outcome> {
     let dir = folder(root, name)?;
@@ -1419,6 +1446,9 @@ fn trim(
             parent.measures.seconds
         );
     }
+    // The span that is there: a move ends where its video does.
+    let span = end.min(parent.measures.seconds) - start;
+    let slowed = fill.map(|s| fill::factor(span, s)).transpose()?;
     let tmp = making(root)?;
     let video = tmp.path().join("source.mp4");
     // Encoded again, so the span starts on a frame of its own.
@@ -1457,11 +1487,29 @@ fn trim(
     .chain([video.as_os_str()])
     .collect();
     ffmpeg(&args, "cut the span")?;
-    // A rigged move's rig is cut with it, at the same times.
+    if let Some(k) = slowed {
+        fill::slow(&video, k, span * k, parent.measures.fps)?;
+    }
+    // A rigged move's rig is cut with it, at the same times, and slowed
+    // as it is.
     let rigged = match parent.rigged(&dir) {
-        Some(r) => Some(rig::cut(&parent, r, &dir, tmp.path(), start, end - start)?),
+        Some(r) => {
+            let mut r = rig::cut(&parent, r, &dir, tmp.path(), start, end - start)?;
+            if let Some(k) = slowed {
+                let file = tmp.path().join(rig::FILE);
+                fill::slow(&file, k, span * k, r.fps)?;
+                r.sha256 = sha_of(&file)?;
+            }
+            Some(r)
+        }
         None => None,
     };
+    let filled = slowed.map_or(String::new(), |k| {
+        format!(
+            "Played {k:.3} times slower to fill {:.2} s, the frames between made by motion. Its sound is dropped.\n",
+            span * k
+        )
+    });
     let with_rig = if rigged.is_some() {
         format!(
             "Its rig is cut with it, at the same times, for no new call: {}.\n",
@@ -1491,6 +1539,7 @@ fn trim(
             end,
             loop_seam,
             pose: posed,
+            slowed,
         }),
         rig: rigged,
         ..Move::default()
@@ -1499,7 +1548,9 @@ fn trim(
     Ok(shown(
         &m,
         &to,
-        &format!("{chose}Cut {start} s to {end} s of {name} as the move {new}.\n{with_rig}"),
+        &format!(
+            "{chose}Cut {start} s to {end} s of {name} as the move {new}.\n{filled}{with_rig}"
+        ),
     ))
 }
 
@@ -1755,6 +1806,15 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
                 text,
             ))
         }
+        MoveCmd::Bars { song, beats, out } => {
+            let b = bars::bars(song, beats)?;
+            let mut said = b.said();
+            if let Some(o) = out {
+                b.write(o)?;
+                said.push_str(&format!("Wrote {}.\n", o.display()));
+            }
+            Ok(Outcome::ok(json!({ "bars": b, "file": out }), said))
+        }
         MoveCmd::Tap { song, out } => {
             let page = song::tap_page(song, out)?;
             Ok(Outcome::ok(
@@ -1780,7 +1840,7 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             let mut data = json!({ "turns": l.routine.turn.len(), "places": l.routine.place.len(),
                 "span": l.span(), "notes": l.notes });
             if let Some(o) = out {
-                let [a, b] = routine::watch(&l, *from, *seconds, o)?;
+                let [a, b] = routine::watch(&l, *from, *seconds, o, None)?;
                 data["video"] = json!(o);
                 said.push_str(&format!(
                     "Wrote {}: {a:.2} s to {b:.2} s of the song.\n",
@@ -1858,6 +1918,7 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             looped,
             to_pose,
             reach,
+            fill,
             new,
         } => trim(
             &root,
@@ -1866,6 +1927,7 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             *best,
             *looped,
             to_pose.as_deref().map(|g| (g, *reach)),
+            *fill,
             new,
         ),
         MoveCmd::Ends {
