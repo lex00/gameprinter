@@ -729,7 +729,22 @@ fn the_flight_replays_to_one_digest() {
 #[test]
 fn a_routine_s_back_row_is_drawn_smaller_than_its_front() {
     let g = game_of("routine", "stage.txt");
-    both(&g, &mut |n, _, world, _, frame| {
+    both(&g, &mut |n, _, world, art, frame| {
+        // The look's clip of sway is 100 frames and sway comes round in
+        // 120 (GitHub issue 466): its second picture shows from the
+        // round's half, 60 frames in, not from the clip's own 50.
+        let word = world.bodies[1].ext[3];
+        if let (Some((0, since)), 100..230) = (gp_sim::plays::read(word, world.frame), n) {
+            let own = frame
+                .draws
+                .iter()
+                .find(|d| d.by == Some(1) && d.white < 255);
+            let Some(Src::Art(file)) = own.map(|d| d.src) else {
+                panic!("frame {n}: the first actor is drawn by the look's clip");
+            };
+            let second = art.files[file as usize].ends_with("sway/1.png");
+            assert_eq!(second, since % 120 >= 60, "frame {n}, {since} frames in");
+        }
         // Each actor's middle across the window in game pixels and its
         // scale in 1024ths, the farthest first; the one who watches is
         // drawn after them.

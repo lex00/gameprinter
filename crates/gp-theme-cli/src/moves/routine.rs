@@ -1078,7 +1078,8 @@ impl Stage {
 impl Stage {
     /// Each move of the table `t` of the routine `l` as each of the
     /// actors' entities shows it in the theme at `theme`: its `#+ play`
-    /// lines of the move's `plays` name, held to the frames of its round.
+    /// lines of the move's `plays` name, which a game shows over the frames
+    /// of its round whatever their length (GitHub issue 466).
     /// A clip is as long as its `every`, or with none as its last line's
     /// end.
     pub fn held(&self, l: &Laid, t: &Table, theme: &Path) -> Result<Vec<Held>> {
@@ -1103,11 +1104,9 @@ impl Stage {
                     (of.unwrap_or(art).file_name())
                         .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
                 });
+                // A clip of any length is shown over the round's frames.
                 let wrong = match frames {
                     None => Some(format!("the theme has no `#+ play {entity} {play}`")),
-                    Some(f) if f as i64 != *round => {
-                        Some(format!("the clip is {f} frames and the round is {round}"))
-                    }
                     Some(_) => None,
                 };
                 out.push(Held {
@@ -1580,7 +1579,8 @@ moves = { back = "hop" }
             said,
             [
                 "actor show-sway sway 120 Some(\"sway-a\") ok",
-                "actor show-hop hop 60 Some(\"hop-a\") the clip is 30 frames and the round is 60",
+                // A clip of 30 frames is shown over the round's 60.
+                "actor show-hop hop 60 Some(\"hop-a\") ok",
                 "actor rise rise 30 None the theme has no `#+ play actor rise`",
                 "soloist show-sway sway 120 None the theme has no `#+ play soloist sway`",
                 "soloist show-hop hop 60 None the theme has no `#+ play soloist hop`",

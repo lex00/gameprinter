@@ -88,10 +88,22 @@ pub const SIZE: usize = 0;
 /// column `burst`. Its entity's `plays` has another.
 pub const LIT: usize = 1;
 
-/// The word of an actor's body that is 1 while it is out of the routine,
-/// in a game whose actors' entity says `ext_params.falls`. Its entity's
-/// `plays` has another.
+/// The word of an actor's body that holds the frames its move takes to
+/// come round where it is played, doubled, and one more while the actor is
+/// out of the routine (`ext_params.falls`). Its entity's `plays` has
+/// another.
 pub const OUT: usize = 2;
+
+/// The frames the move `body` plays takes to come round, for what draws
+/// it (GitHub issue 466): a clip of the move is shown over that many
+/// frames, whatever its own length, so every round ends on its beat. None
+/// for a body that is no routine's actor.
+#[must_use]
+pub fn round(spec: &crate::spec::Spec, body: &crate::world::Body) -> Option<u64> {
+    let kind = spec.kinds.get(body.kind)?;
+    let round = (body.ext[OUT] >> 1).max(0) as u64;
+    (kind.ext_tables.contains_key("round") && round > 0).then_some(round)
+}
 
 /// How lit the body `body` of `world` is, 0 to 255, for what draws it:
 /// None for a body whose entity names no column `burst`.
@@ -133,6 +145,8 @@ pub struct Stands {
     pub mv: usize,
     /// The frames into the move's round: it started that long ago.
     pub into: u64,
+    /// The frames the move takes to come round here.
+    pub round: u64,
 }
 
 impl<'a> Chart<'a> {
@@ -361,13 +375,15 @@ impl<'a> Chart<'a> {
         let since = frame.saturating_sub(from);
         let row = i * n + here;
         let mut mv = self.mv[row] as usize;
-        let mut into = since % (self.round[row].max(1) as u64);
+        let mut round = self.round[row].max(1) as u64;
+        let mut into = since % round;
         // Coming in: its entering move once, after its wait, held at its
         // first frame till then.
         if i == 0 && self.enter[here] > 0 {
             let done = since.saturating_sub(self.enter_wait[here] as u64);
             if done < self.enter_frames[here] as u64 {
                 (mv, into) = (self.enter[here] as usize - 1, done);
+                round = self.enter_frames[here] as u64;
             }
         }
         // The slide: over the turn's last frames, eased, to the next place.
@@ -388,6 +404,7 @@ impl<'a> Chart<'a> {
             size: mix(self.size),
             mv,
             into,
+            round,
         }
     }
 }
@@ -397,7 +414,8 @@ impl<'a> Chart<'a> {
 /// the frames its `ext_params.lead` gives, if any: its feet at the middle
 /// of its box's bottom, a figure's height there in its word [`SIZE`], and
 /// the move started as far back as it is into its round, so the picture
-/// is the round's. The actor a body is, is its number among its kind's
+/// is the round's, and the round's frames in its word [`OUT`], so a clip
+/// of another length is shown over them ([`round`]). The actor a body is, is its number among its kind's
 /// bodies, counted from its `ext_params.first` if it has one: a game whose
 /// actors are of several entities, each with its own pictures, gives each
 /// entity the tables and the number of its first actor.
@@ -415,7 +433,7 @@ impl<'a> Chart<'a> {
 ///   the actors go one by one. An actor that is out keeps its place and
 ///   plays `ext_params.calm`, a move's number among the `plays` names and
 ///   one, coming round in `ext_params.calm_round` frames; with none it
-///   stands, held at its move's first picture. Its word [`OUT`] is 1.
+///   stands, held at its move's first picture. Its word [`OUT`] is odd.
 pub struct Actor;
 
 impl Ext for Actor {
@@ -468,16 +486,16 @@ impl Ext for Actor {
         let out = whole("falls").map(|falls| {
             let each = whole("each").unwrap_or(0) * who as i64;
             let back = whole("back").unwrap_or(falls).max(falls);
-            let under = if cx.me.ext[OUT] == 0 { falls } else { back };
+            let under = if cx.me.ext[OUT] & 1 == 0 { falls } else { back };
             cx.counter(METER).unwrap_or(100) < under + each
         });
         if out == Some(true) {
-            (s.mv, s.into) = match whole("calm").filter(|c| *c > 0) {
-                Some(c) => (
-                    c as usize - 1,
-                    now % whole("calm_round").unwrap_or(1).max(1) as u64,
-                ),
-                None => (s.mv, 0),
+            (s.mv, s.into, s.round) = match whole("calm").filter(|c| *c > 0) {
+                Some(c) => {
+                    let round = whole("calm_round").unwrap_or(1).max(1) as u64;
+                    (c as usize - 1, now % round, round)
+                }
+                None => (s.mv, 0, s.round),
             };
         }
         let plays = crate::plays::of(cx.spec, cx.me).unwrap_or_else(|| {
@@ -505,14 +523,12 @@ impl Ext for Actor {
             );
             me.ext[LIT] = lit;
         }
-        if let Some(out) = out {
-            assert!(
-                plays.word != OUT,
-                "entity `{}`: its `plays` word is not {OUT}, which says an actor is out of the routine",
-                kind.name
-            );
-            me.ext[OUT] = i64::from(out);
-        }
+        assert!(
+            plays.word != OUT,
+            "entity `{}`: its `plays` word is not {OUT}, which holds the move's round and whether the actor is out of the routine",
+            kind.name
+        );
+        me.ext[OUT] = s.round as i64 * 2 + i64::from(out == Some(true));
         // In the game's first frames a round may have started before them:
         // it is then shown from the game's first frame.
         me.ext[plays.word] = crate::plays::word(s.mv, cx.frame.saturating_sub(s.into));

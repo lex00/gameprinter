@@ -232,15 +232,23 @@ impl Art {
         let Some(x) = s.plays.get(i).copied().flatten() else {
             return (None, Vec::new());
         };
+        // A routine's move comes round in its own frames where it is
+        // played: the clip's frame is that part of the clip's length, its
+        // `every` or else its last line's end, so both end together.
+        let lines = || self.plays.iter().filter(move |r| r.play == x.play);
+        let long = (lines().map(|r| r.every).find(|e| *e > 0))
+            .or_else(|| lines().map(|r| r.to).max())
+            .unwrap_or(0);
+        let since = if x.round > 0 && long > 0 {
+            (x.since % x.round) * long / x.round
+        } else {
+            x.since
+        };
         let now = |over: bool| {
             self.plays
                 .iter()
                 .filter(move |r| {
-                    let at = if r.every > 0 {
-                        x.since % r.every
-                    } else {
-                        x.since
-                    };
+                    let at = if r.every > 0 { since % r.every } else { since };
                     r.play == x.play && r.over == over && (r.from..r.to).contains(&at)
                 })
                 .map(|r| r.art)

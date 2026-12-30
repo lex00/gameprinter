@@ -18,6 +18,11 @@ limit off
 #+ place frame-7-0.png across:x y 0
 #+ place frame-8-0.png across:x y 0
 #+ drawn_over frame-4-0.png
+# The first two actors' own clip of sway, 100 frames long: the game shows it
+# over the 120 frames sway takes to come round, its second picture from the
+# round's half (GitHub issue 466).
+#+ play actor sway 0 50 art/clips/sway/0.png 16 16 0 0 every=100
+#+ play actor sway 50 100 art/clips/sway/1.png 16 16 0 0 every=100
 pic frame-0-0.png art/actor-0.png 16 16 0 0
 pic frame-1-0.png art/actor-1.png 16 16 0 0
 pic frame-2-0.png art/actor-2.png 16 16 0 0

@@ -2064,7 +2064,7 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
                     let rows = stage.held(&l, &t, theme)?;
                     let wrong = rows.iter().filter(|h| h.wrong.is_some()).count();
                     said.push_str(&format!(
-                        "{}'s clips of the routine's moves: {} of {} as long as their rounds.\n{}",
+                        "{}'s clips of the routine's moves: {} of {} are there.\n{}",
                         theme.display(),
                         rows.len() - wrong,
             // Its charts, each with its taps and how many of them are held.

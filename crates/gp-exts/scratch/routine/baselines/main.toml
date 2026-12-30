@@ -11,7 +11,7 @@ description = "Three actors through a routine: a slide into its second turn, a b
 recorded = "hand"
 frames = 500
 holds = []
-digest = "dae99715ae95b3812a001588652ad8e4c75fb0b50669671788a4796e526f0cb1"
+digest = "d63109f484babc5318086c1b58fdb20a9df8816a82e857ad9790f2f6baa23d68"
 
 [[expect]]
 frame = 120

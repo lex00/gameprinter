@@ -49,6 +49,11 @@ pub struct Playing {
     /// The frames since it started, 0 on the first: also once its clip is
     /// over, since a theme may take longer over it.
     pub since: u64,
+    /// For a routine's actor, the frames its move takes to come round
+    /// where it is played (`gp_sim::routine::round`; GitHub issue 466): a
+    /// look's clip of it is shown over that many, whatever its own length.
+    /// 0 for any other body.
+    pub round: u64,
     /// What the body would show if it played none, `x` and `y` counted from
     /// the draw it has: what a theme that draws the sequence itself draws
     /// before, after and under it.
@@ -67,6 +72,7 @@ pub(crate) fn of(p: &crate::Present, spec: &gp_sim::Spec, b: &Body, frame: u64) 
     Some(Playing {
         play: play as u32,
         since,
+        round: gp_sim::routine::round(spec, b).unwrap_or(0),
         rest: None,
     })
 }
