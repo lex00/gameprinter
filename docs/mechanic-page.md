@@ -709,15 +709,27 @@ painted every room as the theme loaded. Now (GitHub issue 228):
   another, 32 pictures at a time, or the sequence's pack with one request
   where the theme names one (`#+ pack`, `gp theme build --pack`; a pack
   that can't be read is said in the console and its pictures are read
-  one by one). One a frame draws before it was read is read at once, and
-  the body shows nothing of it until then. The sequences on as the theme
-  loads are read before it is drawn, for 4 s at most. Once the page holds more than 256 MB of them it lets go of the
-  ones wanted longest ago, never one drawn or said to be coming in the
-  last 120 frames. A picture another line draws too, or two sequences
-  share, is read with the theme. A smaller theme is read whole, as before.
-  `__gp.clips()` says how many sequences the theme has, the ones held and
-  their bytes, the most held, how many were read and let go, and `late`,
-  how many a frame drew before they were read. The numbers are in
+  one by one; a theme installed by itself comes without its packs, and
+  nothing is said). One a frame draws before it was read is read at once,
+  and the body shows nothing of it until then. The sequences on as the
+  theme loads are read before it is drawn, for 4 s at most.
+  A sequence read is held as its files, not decoded: a pack stays one
+  blob and each picture is a part of it. Decoded are only the picture a
+  frame draws and the 8 after it (`clipWindow`), each let go once it is
+  behind, and none of a sequence not drawn or coming for 120 frames. A
+  frame that asks for a picture not decoded yet shows the one before it,
+  never nothing. Held decoded whole, two turns of nine actors at 24
+  pictures a second were up to 976 MB and the browser's memory rose
+  through the routine; so, under 80 MB are decoded at once. Once the
+  page holds more than 32 MB of files it lets go of the sequences wanted
+  longest ago, never one drawn or said to be coming in the last 120
+  frames. A picture another line draws too, or two sequences share, is
+  read with the theme. A smaller theme is read whole, as before.
+  `__gp.clips()` says how many sequences the theme has, the ones held,
+  their files' bytes (`bytes`, the most `most`), the bytes decoded now
+  (`shown`, the most `mostShown`), how many were read and let go, `late`,
+  how many a frame drew before they were read, and `stale`, how many
+  draws showed the picture before the one asked for. The numbers are in
   docs/theme-kit.md, "A theme of thousands of pictures".
 
 Measured on 2026-12-07 in headless Chrome on the owner's Mac, Tapper's

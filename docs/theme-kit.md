@@ -475,27 +475,39 @@ An actor that dances a routine has a clip for every move ([moves](moves.md), "A 
 | read apart, nothing else changed | 157 to first play, 118 a turn | 12.9, then 4 a turn | 0.4 s | 1.1 GB |
 | 12 a second, half size, read apart | 98 to first play, 59 a turn | 9.6, then 1 a turn | 0.4 s | 0.6 GB |
 
-| Nine actors, WebP | Requests | MB loaded | First play | Memory | Played |
+| Nine actors, WebP, a sequence held decoded | Requests | MB loaded | First play | Memory | Played |
 |---|---|---|---|---|---|
-| Read apart, nothing else changed | 2,179, then 1,062 a turn | 85, then 38 a turn | 4.4 s | 7.2 to 8.7 GB | 60 a second, one frame of 50 ms |
+| Read apart, nothing else changed (24 a second) | 2,179, then 1,062 a turn | 85, then 38 a turn | 4.4 s | 7.2 to 8.7 GB | 60 a second, one frame of 50 ms |
 | 12 a second, read apart | 1,117, then 531 a turn | 47, then 19 a turn | 1.5 s | 3.6 to 4.7 GB | 60 a second |
 | 12 a second, a front row of three at half size and a back row of six at a quarter, read whole | 12,268 | 130 | 3.9 s | 3.9 GB | 60 a second |
 | The same, read apart | 1,116, then 531 a turn | 20, then 5 a turn | 1.3 s | 0.8 GB rising to 2.2 GB | 60 a second, no frame over 17 ms, no sequence late |
 | The same, read apart from packs | 64, then 9 a turn | 14, then 5 a turn | 1.2 s | 0.8 GB rising to 2.1 GB | 60 a second, no frame over 17 ms, no sequence late |
 
-A turn here is 4.9 s. Over a link 40 ms and 20 Mbit a second away with six connections (Chrome's throttle), the nine actors read apart picture by picture had 73 sequences come later than the frame that drew them in 45 s. Read from packs over the same link none came late; the first play was at 8.9 s, 3.4 s of it the page's own 8.4 MB.
+A turn here is 4.9 s. Over a link 40 ms and 20 Mbit a second away with six connections (Chrome's throttle), the nine actors read apart picture by picture had 73 sequences come later than the frame that drew them in 45 s. Read from packs over the same link none came late.
 
-What a theme or a game turns on, in the order of what it saves:
+In those rows a sequence read was held decoded, all its pictures. Half the pictures a second showed as a lower frame rate, so the clips stay at 24, and at 24 two turns held decoded were up to 976 MB. A sequence is now held as its files, and only the picture a frame draws and the eight after it are decoded ([mechanic-page.md](mechanic-page.md)). The nine actors at 24 pictures a second (24,426 pictures), the front row at half size and the back row at a quarter, read apart from packs, over the 113 s routine:
+
+| Nine actors, 24 a second | Requests | MB loaded | First play | Pictures decoded | Browser memory (resident) | Browser memory (footprint) | Played |
+|---|---|---|---|---|---|---|---|
+| Sequences held decoded (before) | 52, then 9 a turn | 20, then 10 a turn | 6.9 s | up to 976 MB | 1.3 GB rising to 3.6 GB | 1.9 to 2.1 GB | 60 a second, no frame over 17 ms, none late |
+| Sequences held as files (now) | 52, then 9 a turn | 20, then 10 a turn | 0.6 s | up to 80 MB, and 32 MB of files | 0.5 GB rising to 0.9 GB | 1.0 to 1.2 GB, 0.4 GB once the routine has ended | 60 a second, no frame over 17 ms, none late |
+| The same game with a theme of a few pictures | 42 | 8.6 | 0.3 s | none | 0.3 GB | 0.1 GB | 60 a second |
+
+Resident memory is what `ps` counts and macOS gives little of it back while nothing else asks for it; the footprint is what macOS counts against the browser (`footprint`). Of the 6.3 s the first play lost, 1.6 were the first sequences decoded whole, and 2.5 in the page and 2.3 in the game's module were each of 24,000 art files looked for in a list. Over the throttled link the first play is at 9.4 s (20 MB at 20 Mbit a second) and one sequence of 127 came late.
+
+What is left is the browser's own. With no sequence read at all the page stays at 0.3 GB, and reading the packs with nothing decoded takes it to 0.8 GB resident: a pack let go is given back when the browser collects, not when the page lets go. Drawing adds 0.6 GB of footprint within ten seconds that then stays level, which is taken to be the browser's cache of pictures drawn (not looked into). One large picture a sequence, drawn by parts, would not be less: at 24 a second two turns of them are 570 MB decoded before the browser's copy for the screen.
+
+What a theme or a game turns on:
 
 | What | Where | What it does |
 |---|---|---|
-| WebP | `picture_format` ("A picture's format", above); `gp theme build GAME THEME --convert webp --write` | A tenth of the bytes here. The memory is the same |
-| Fewer pictures a second | A clip's `rate` or `count` (`gp theme pose clip --rate 12`, a set's `rate`, `gp theme actor moves recut --rate 12`; "A pose's clip from a video") | Half the pictures is half the requests, bytes and memory. A clip that is not looked at closely (a back row) takes fewer |
-| Pictures no larger than they are drawn | `#+ made_at PERCENT ENTITY [NAME...]` in art.txt, then `gp theme build GAME THEME --resize --write` ([theme-build.md](formats/theme-build.md)) | A sequence a camera only ever draws at half size, made at 50, is a quarter of the pixels to hold and about half the bytes. Make them smaller before `--convert webp` |
-| Sequences read when shown | Nothing to set: a look whose `#+ play` pictures would hold more than 256 MB decoded is read a sequence at a time ([mechanic-page.md](mechanic-page.md), "A theme whose sequences' pictures"). The game's hook says what is coming (`Ext::plays_ahead`, [modules.md](modules.md), "Sequences ahead"); `gp_sim::routine::Actor` is where a routine's turns are known | The page holds the turn that is on and the next, never the theme. Without the hook's word a sequence is read on the frame that first draws it, and the body shows nothing of it until it has come |
-| A sequence in one file | `gp theme build GAME THEME --pack --write` ([theme-build.md](formats/theme-build.md)) | One request a sequence in place of one a picture: what a host that is not this machine needs. Write the packs last, after the pictures are as they stay |
+| WebP | `picture_format` ("A picture's format", above); `gp theme build GAME THEME --convert webp --write` | A tenth of the bytes here |
+| Pictures no larger than they are drawn | `#+ made_at PERCENT ENTITY [NAME...]` in art.txt, then `gp theme build GAME THEME --resize --write` ([theme-build.md](formats/theme-build.md)) | A sequence a camera only ever draws at half size, made at 50, is a quarter of the pixels to decode and about half the bytes. Make them smaller before `--convert webp` |
+| Sequences read when shown | Nothing to set: a look whose `#+ play` pictures would hold more than 256 MB decoded is read a sequence at a time, held as its files and decoded a few pictures ahead ([mechanic-page.md](mechanic-page.md), "A theme whose sequences' pictures"). The game's hook says what is coming (`Ext::plays_ahead`, [modules.md](modules.md), "Sequences ahead"); `gp_sim::routine::Actor` is where a routine's turns are known | The page holds the files of the turn that is on and the next, never the theme. Without the hook's word a sequence is read on the frame that first draws it, and the body shows nothing of it until it has come |
+| A sequence in one file | `gp theme build GAME THEME --pack --write` ([theme-build.md](formats/theme-build.md)) | One request a sequence in place of one a picture: what a host that is not this machine needs. Write the packs last, after the pictures are as they stay. `gp theme look play`, the page a game is built and shared with and a registry carry them as any file of the theme |
+| Fewer pictures a second | A clip's `rate` or `count` (`gp theme pose clip --rate 12`, a set's `rate`, `gp theme actor moves recut --rate 12`; "A pose's clip from a video") | Half the pictures is half the bytes a turn. It shows: a clip at 12 looks slower than one at 24. For a link too slow for the bytes, not for memory |
 
-A nine-actor routine at 12 pictures a second, its pictures made no larger than drawn, read apart from packs, loads 14 MB before it plays, then about 1 MB a second, holds under 0.5 GB of pictures and plays at the game's 60 frames a second. Two limits are left. The browser gives back the memory of pictures let go slowly: with pictures of many sizes under a megabyte each it held about 2 GB where 0.5 GB was in use, and in a run of the same reads alone it levelled between 2.3 and 2.5 GB; pictures of 2 MB and more were given back at once. And 5 MB a turn is a video's bit rate: a link under 8 Mbit a second falls behind. Several pictures in one sheet, read and let go as one, would answer the first; neither is done.
+At 24 pictures a second a turn of nine actors is 10 MB in 4.9 s, 16 Mbit a second: a slower link falls behind, and then smaller pictures or fewer a second are what is left.
 
 ### An item held in a figure
 
