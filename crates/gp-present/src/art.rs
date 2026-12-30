@@ -410,6 +410,9 @@ pub struct ArtRules {
     pub depth: depth::DepthRules,
     /// `#+ play ENTITY NAME ...`: pictures of a sequence a hook starts.
     pub plays: Vec<plays::PlayRule>,
+    /// `#+ play_as ENTITY OTHER`: an entity that takes another's `#+ play`
+    /// lines ([`ArtRules::plays_of`]; GitHub issue 464).
+    pub play_as: Vec<[String; 2]>,
     /// `#+ made_at PERCENT ENTITY [NAME...]`: the size those sequences'
     /// pictures are made at ([`plays`]).
     pub made_at: Vec<plays::MadeAt>,
@@ -469,6 +472,7 @@ impl Default for ArtRules {
             made_at: Vec::new(),
             emitters: Vec::new(),
             lit: None,
+            play_as: Vec::new(),
             stands: None,
             typeface: typeface::TypeRules::default(),
             panels: panel::PanelRules::default(),
@@ -944,6 +948,7 @@ impl ArtRules {
             ["emitter", rest @ ..] => self.emitter_line(rest)?,
             ["lit", rest @ ..] => self.lit_line(rest)?,
             ["stands", rest @ ..] => self.stands_line(rest)?,
+            ["play_as", rest @ ..] => self.play_as_line(rest)?,
             ["on", rest @ ..] => {
                 let k = rest
                     .iter()

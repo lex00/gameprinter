@@ -132,6 +132,14 @@ pub(crate) struct Place {
     pub at: [f64; 2],
     /// A figure's height there, as a part of the picture's.
     pub size: f64,
+    /// Whose the place's actor is in a game (GitHub issue 464): a number
+    /// an entity, as its `ext_params.cast` says. 0 with none said.
+    #[serde(default, skip_serializing_if = "no_cast")]
+    pub cast: i64,
+}
+
+fn no_cast(n: &i64) -> bool {
+    *n == 0
 }
 
 /// A stretch of the song in which each row does one move.
@@ -900,6 +908,9 @@ pub(crate) struct Table {
     pub names: Vec<String>,
     /// A row a place: x, y, size, enter, enter_frames, enter_wait.
     pub places: Vec<[i64; 6]>,
+    /// Each place's `cast`, whose its actor is (GitHub issue 464): the
+    /// places' seventh column. Empty when no place says one.
+    pub cast: Vec<i64>,
     /// A row a place of a turn, then the end's: at, slide, step, move,
     /// round, burst, burst_up.
     pub turns: Vec<[i64; 7]>,
@@ -1111,9 +1122,8 @@ impl Stage {
         for entity in &self.entities {
             for (name, number, round) in &t.uses {
                 let play = &t.names[*number];
-                let lines: Vec<_> = (rules.plays.iter())
-                    .filter(|p| p.entity == *entity && p.name == *play)
-                    .collect();
+                // Its own lines, or those of the entity it takes them from.
+                let lines: Vec<_> = rules.plays_of(entity, play).collect();
                 let frames = (lines.iter().map(|p| p.every).find(|e| *e > 0))
                     .or_else(|| lines.iter().map(|p| p.to).max());
                 // A clip's pictures are a folder of their own.
@@ -1374,7 +1384,13 @@ impl Laid {
         if let (Some(e), Some(row)) = (&r.enter, places.first()) {
             uses.push((e.name.clone(), row[3] as usize - 1, row[4]));
         }
+        let cast: Vec<i64> = if r.place.iter().any(|p| p.cast != 0) {
+            r.place.iter().map(|p| p.cast).collect()
+        } else {
+            Vec::new()
+        };
         let mut t = Table {
+            cast,
             names,
             places,
             turns,
@@ -1415,6 +1431,7 @@ impl Laid {
             round: &round,
             burst: &burst,
             burst_up: &burst_up,
+            cast: &t.cast,
         };
         if let Some(f) = chart.fault(t.names.len()) {
             bail!("the routine makes no table a game can play: {f}");
@@ -1461,13 +1478,17 @@ impl Table {
             rows.map(|r| format!("  {r:?},\n")).collect::<String>()
         };
         let names: Vec<String> = self.names.iter().map(|n| format!("{n:?}")).collect();
+        // A place's row, with whose its actor is where the routine says.
+        let places: Vec<Vec<i64>> = (self.places.iter().enumerate())
+            .map(|(p, r)| r.iter().copied().chain(self.cast.get(p).copied()).collect())
+            .collect();
         format!(
             "# A routine's tables (docs/moves.md, \"A routine in a game\"), written by\n\
              # gp move routine --table for a picture of {} by {} at {} frames a second.\n\
              # The moves by number are the actors' entity's plays: names = [{}]\n\
              # The routine's lead is its ext_params: lead = {}\n\
              [[asset]]\nname = \"routine_places\"\nformat = \"table\"\n\
-             columns = [\"x\", \"y\", \"size\", \"enter\", \"enter_frames\", \"enter_wait\"]\n\
+             columns = [\"x\", \"y\", \"size\", \"enter\", \"enter_frames\", \"enter_wait\"{}]\n\
              rows = [\n{}]\n\n\
              [[asset]]\nname = \"routine_turns\"\nformat = \"table\"\n\
              columns = [\"at\", \"slide\", \"step\", \"move\", \"round\", \"burst\", \"burst_up\"]\n\
@@ -1477,7 +1498,12 @@ impl Table {
             self.fps,
             names.join(", "),
             self.lead,
-            rows(&mut self.places.iter().map(|r| &r[..])),
+            if self.cast.is_empty() {
+                ""
+            } else {
+                ", \"cast\""
+            },
+            rows(&mut places.iter().map(|r| &r[..])),
             rows(&mut self.turns.iter().map(|r| &r[..])),
             if self.charts.is_empty() {
                 String::new()
@@ -1513,6 +1539,7 @@ mod tests {
         let t = Table {
             names: vec!["hop".into()],
             places: vec![[1, 2, 3, 0, 0, 0]],
+            cast: Vec::new(),
             turns: vec![[0, 0, 0, 0, 60, 0, 0], [120, 0, 0, 0, 0, 0, 0]],
             taps: Vec::new(),
             charts: Vec::new(),
@@ -1630,6 +1657,7 @@ size = 0.3
 row = "front"
 at = [0.5, 0.9]
 size = 0.5
+cast = 1
 [enter]
 move = "rise"
 beats = 1
@@ -1742,13 +1770,24 @@ speed = 2
         for l in [&l, &once, &still] {
             let t = l.table(None).unwrap();
             assert!(t.taps.is_empty() && !t.text().contains("routine_taps"));
+            // The third place's actor is another entity's (GitHub issue
+            // 464): the places' rows end with whose each is.
+            assert_eq!(t.cast, [0, 0, 1]);
+            assert!(t.text().contains("enter_wait\", \"cast\"]") && t.text().contains(", 1],"));
             assert_eq!(t.names, ["hop", "rise", "spin"]);
             let c = t.columns();
             let names = gp_sim::routine::COLUMNS
                 .iter()
                 .chain(&gp_sim::routine::BURST);
-            let chart =
-                gp_sim::routine::Chart::of(|n| &c[names.clone().position(|x| *x == n).unwrap()]);
+            let chart = gp_sim::routine::Chart::of(|n| match names.clone().position(|x| *x == n) {
+                Some(k) => &c[k],
+                None => &t.cast,
+            });
+            assert_eq!(
+                chart.actor(Some(1), 0, 0),
+                Some(2),
+                "the game's reading of it"
+            );
             // The burst is the routine's: on the second turn's start, at
             // its full, and gone a quarter second on.
             let lit = [239, 240, 255].map(|f| chart.lit(f));

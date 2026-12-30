@@ -23,6 +23,8 @@ limit off
 # round's half (GitHub issue 466).
 #+ play actor sway 0 50 art/clips/sway/0.png 16 16 0 0 every=100
 #+ play actor sway 50 100 art/clips/sway/1.png 16 16 0 0 every=100
+# The soloist has no clips of its own and takes the actors' (GitHub issue 464).
+#+ play_as soloist actor
 pic frame-0-0.png art/actor-0.png 16 16 0 0
 pic frame-1-0.png art/actor-1.png 16 16 0 0
 pic frame-2-0.png art/actor-2.png 16 16 0 0

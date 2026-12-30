@@ -755,6 +755,7 @@ fn a_routine_s_actor_is_drawn_at_its_place_s_size() {
 #[test]
 fn a_routine_s_back_row_is_drawn_smaller_than_its_front() {
     let g = game_of("routine", "stage.txt");
+    let mut swayed = 0;
     both(&g, &mut |n, _, world, art, frame| {
         // The look's clip of sway is 100 frames and sway comes round in
         // 120 (GitHub issue 466): its second picture shows from the
@@ -770,6 +771,16 @@ fn a_routine_s_back_row_is_drawn_smaller_than_its_front() {
             };
             let second = art.files[file as usize].ends_with("sway/1.png");
             assert_eq!(second, since % 120 >= 60, "frame {n}, {since} frames in");
+        }
+        // The soloist has no clip of its own and the look gives it the
+        // actors' (GitHub issue 464): while it sways it is drawn by theirs.
+        if let Some((0, _)) = gp_sim::plays::read(world.bodies[3].ext[3], world.frame) {
+            let by = |d: &&ArtDraw| d.by == Some(3) && d.white < 255;
+            let Some(Src::Art(file)) = frame.draws.iter().find(by).map(|d| d.src) else {
+                panic!("frame {n}: the soloist is drawn by the actors' clip");
+            };
+            assert!(art.files[file as usize].contains("clips/sway/"));
+            swayed += 1;
         }
         // Each actor's middle across the window in game pixels and its
         // scale in 1024ths, the farthest first; the one who watches is
@@ -810,4 +821,5 @@ fn a_routine_s_back_row_is_drawn_smaller_than_its_front() {
             _ => {}
         }
     });
+    assert!(swayed > 0, "the soloist swayed in the run");
 }

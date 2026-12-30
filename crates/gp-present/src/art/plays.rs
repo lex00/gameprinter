@@ -22,6 +22,12 @@
 //! half the size, a quarter of the pixels to load and to hold (GitHub issue
 //! 448). It changes nothing drawn: a picture fills its box whatever size
 //! it is made at. `gp theme build` holds the files to it.
+//!
+//! `#+ pack ENTITY NAME FILE` names a file that holds that sequence's
+//! pictures one after another, which a page reads with one request in
+//! place of a request a picture (`gp theme build --pack` writes it). The
+//! pictures stay in the look, and no frame is drawn from the pack by name:
+//! a reader that knows nothing of packs draws the same.
 
 use std::borrow::Cow;
 
@@ -51,6 +57,14 @@ pub struct MadeAt {
     pub entity: String,
     /// The sequences; every one of the entity's when empty.
     pub names: Vec<String>,
+}
+
+/// One `#+ pack` line: a sequence's pictures in one file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pack {
+    pub entity: String,
+    pub name: String,
+    pub file: String,
 }
 
 /// A line resolved, by its sequence's number in [`Present::plays`].
@@ -106,6 +120,50 @@ impl ArtRules {
         Ok(())
     }
 
+    /// A `play_as` line's words after `play_as`: an entity and the one
+    /// whose `#+ play` lines it takes, once an entity.
+    pub(super) fn play_as_line(&mut self, w: &[&str]) -> Result<(), ()> {
+        let [entity, other] = w else {
+            return Err(());
+        };
+        if entity == other || self.play_as.iter().any(|[e, _]| e == entity) {
+            return Err(());
+        }
+        self.play_as
+            .push([(*entity).to_owned(), (*other).to_owned()]);
+        Ok(())
+    }
+
+    /// The `#+ play` lines that draw `entity`'s sequence `name`: its own,
+    /// or with none of that name those of the entity its `#+ play_as`
+    /// line names (GitHub issue 464), so two entities of a game show one
+    /// set of clips.
+    pub fn plays_of<'a>(
+        &'a self,
+        entity: &'a str,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'a PlayRule> {
+        let lines =
+            move |e: &'a str| (self.plays.iter()).filter(move |r| r.entity == e && r.name == name);
+        let other = (self.play_as.iter())
+            .find(|[e, _]| e == entity && lines(entity).next().is_none())
+            .map(|[_, other]| other.as_str());
+        lines(other.unwrap_or(entity))
+    }
+
+    /// A `pack` line's words after `pack`.
+    pub(super) fn pack_line(&mut self, w: &[&str]) -> Result<(), ()> {
+        let [entity, name, file] = w else {
+            return Err(());
+        };
+        self.packs.push(Pack {
+            entity: (*entity).to_owned(),
+            name: (*name).to_owned(),
+            file: (*file).to_owned(),
+        });
+        Ok(())
+    }
+
     /// A `made_at` line's words after `made_at`.
     pub(super) fn made_at_line(&mut self, w: &[&str]) -> Result<(), ()> {
         let [percent, entity, names @ ..] = w else {
@@ -149,7 +207,10 @@ impl ArtRules {
     #[must_use]
     pub fn plays_passed_over(&self, p: &Present) -> Vec<String> {
         let mut out = Vec::new();
-        for r in self.plays.iter().filter(|r| number(p, r).is_none()) {
+        let shown = |r: &PlayRule| {
+            (p.plays.iter()).any(|x| self.plays_of(&x.entity, &x.name).any(|l| l == r))
+        };
+        for r in self.plays.iter().filter(|r| !shown(r)) {
             let n = format!("{} {}", r.entity, r.name);
             if !out.contains(&n) {
                 out.push(n);
@@ -159,26 +220,16 @@ impl ArtRules {
     }
 }
 
-/// A line's sequence, by its number.
-fn number(p: &Present, r: &PlayRule) -> Option<u32> {
-    p.plays
-        .iter()
-        .position(|x| x.entity == r.entity && x.name == r.name)
-        .map(|k| k as u32)
-}
-
 /// The lines whose sequence the game has.
 pub(super) fn resolve(
     rules: &ArtRules,
     p: &Present,
     placed: &dyn Fn(&Sized) -> Placed,
 ) -> Vec<PlayAt> {
-    rules
-        .plays
-        .iter()
-        .filter_map(|r| {
-            Some(PlayAt {
-                play: number(p, r)?,
+    (p.plays.iter().enumerate())
+        .flat_map(|(k, x)| {
+            rules.plays_of(&x.entity, &x.name).map(move |r| PlayAt {
+                play: k as u32,
                 from: r.from,
                 to: r.to,
                 art: placed(&r.art),

@@ -76,6 +76,12 @@ pub const COLUMNS: [&str; 11] = [
 /// The turns' columns of a burst, which a game may leave out.
 pub const BURST: [&str; 2] = ["burst", "burst_up"];
 
+/// The places' column that says whose each of the routine's actors is,
+/// which a game may leave out (GitHub issue 464): a number an actor, and
+/// an entity with `ext_params.cast` has the actors of its number, in
+/// order, so its actors need not be next to each other.
+pub const CAST: &str = "cast";
+
 /// The counter of the model that holds the song's frame.
 pub const SONG: &str = "song";
 
@@ -143,6 +149,8 @@ pub struct Chart<'a> {
     /// The burst's columns, empty for a routine with none.
     pub burst: &'a [i64],
     pub burst_up: &'a [i64],
+    /// Whose each actor is, empty for a routine that does not say.
+    pub cast: &'a [i64],
 }
 
 /// Where an actor is on a frame.
@@ -179,6 +187,7 @@ impl<'a> Chart<'a> {
             round,
         ] = COLUMNS.map(&mut column);
         let [burst, burst_up] = BURST.map(&mut column);
+        let cast = column(CAST);
         Self {
             x,
             y,
@@ -193,6 +202,19 @@ impl<'a> Chart<'a> {
             round,
             burst,
             burst_up,
+            cast,
+        }
+    }
+
+    /// The routine's actor that the body numbered `k` among its entity's
+    /// is: with `cast`, the actor after `k` others of that number in the
+    /// places' `cast`, and with none the actor `first + k`. None when the
+    /// entity has more bodies than the routine has actors for it.
+    #[must_use]
+    pub fn actor(&self, cast: Option<i64>, first: usize, k: usize) -> Option<usize> {
+        match cast.filter(|_| !self.cast.is_empty()) {
+            Some(c) => (0..self.places()).filter(|p| self.cast[*p] == c).nth(k),
+            None => Some(first + k),
         }
     }
 
@@ -227,7 +249,10 @@ impl<'a> Chart<'a> {
             self.enter_wait,
         ];
         let rows = [self.slide, self.step, self.mv, self.round];
-        if n == 0 || places.iter().any(|c| c.len() != n) {
+        if n == 0
+            || places.iter().any(|c| c.len() != n)
+            || (!self.cast.is_empty() && self.cast.len() != n)
+        {
             return Some("the places' columns have one length, a place at least".into());
         }
         if turns == 0
@@ -451,7 +476,10 @@ impl<'a> Chart<'a> {
 /// of another length is shown over them ([`round`]). The actor a body is, is its number among its kind's
 /// bodies, counted from its `ext_params.first` if it has one: a game whose
 /// actors are of several entities, each with its own pictures, gives each
-/// entity the tables and the number of its first actor.
+/// entity the tables and the number of its first actor. Or, for actors
+/// that are not next to each other, the places' column [`CAST`] says whose
+/// each actor is and the entity its number, `ext_params.cast`
+/// ([`Chart::actor`]).
 ///
 /// In a game with a [`Judge`], each optional:
 ///
@@ -474,7 +502,7 @@ impl Ext for Actor {
         let kind = cx.spec.kind(cx.me);
         let chart = Chart::of(|name| match kind.ext_tables.get(name) {
             Some(c) => c,
-            None if BURST.contains(&name) => &[],
+            None if BURST.contains(&name) || name == CAST => &[],
             None => panic!(
                 "the model gives entity `{}`'s ext hook no `ext_tables.{name}`",
                 kind.name
@@ -493,10 +521,16 @@ impl Ext for Actor {
         } else {
             0
         };
-        let who = first
-            + (cx.world.bodies[..cx.id].iter())
-                .filter(|b| b.kind == cx.me.kind && b.active())
-                .count();
+        let k = (cx.world.bodies[..cx.id].iter())
+            .filter(|b| b.kind == cx.me.kind && b.active())
+            .count();
+        let cast = cx.has_param(CAST).then(|| cx.param(CAST).floor());
+        let who = chart.actor(cast, first, k).unwrap_or_else(|| {
+            panic!(
+                "entity `{}` has more bodies than the routine's `cast` has actors for it",
+                kind.name
+            )
+        });
         let now = (song + lead).max(0) as u64;
         let mut s = chart.stands(who, now);
         // The burst: a turn's own, or the one a tap on its start set off.
@@ -569,11 +603,11 @@ impl Ext for Actor {
     }
 
     fn describe(&self) -> Vec<Record> {
-        const TABLES: [Table; 17] = {
+        const TABLES: [Table; 18] = {
             let mut out = [Table {
-                name: "",
+                name: CAST,
                 kind: TableKind::Content,
-            }; 17];
+            }; 18];
             let mut i = 0;
             while i < 11 {
                 out[i].name = COLUMNS[i];
@@ -588,9 +622,10 @@ impl Ext for Actor {
             }
             out
         };
-        const PARAMS: [Param; 7] = [
+        const PARAMS: [Param; 8] = [
             Param::new("lead", "frames", "frames").optional(),
             Param::new("first", "count", "").optional(),
+            Param::new("cast", "count", "").optional(),
             Param::new("falls", "count", "").optional(),
             Param::new("back", "count", "").optional(),
             Param::new("each", "count", "").optional(),
@@ -631,7 +666,8 @@ mod tests {
     /// move of 30 frames, each actor 15 after the one before, the third
     /// place's first.
     /// The third turn starts with a burst: 4 frames up and 15 going.
-    fn chart() -> [Vec<i64>; 13] {
+    /// The first and third actors are one entity's, the second another's.
+    fn chart() -> [Vec<i64>; 14] {
         let turn = |at: i64, slide: i64, step: i64, moves: [(i64, i64); 3]| {
             moves.map(|(m, round)| [at, slide, step, m, round])
         };
@@ -661,11 +697,12 @@ mod tests {
             rows.iter()
                 .map(|r| if r[0] == 480 { 4 } else { 0 })
                 .collect(),
+            vec![0, 1, 0],
         ]
     }
 
     fn column(n: &str) -> usize {
-        (COLUMNS.iter().chain(&BURST))
+        (COLUMNS.iter().chain(&BURST).chain(&[CAST]))
             .position(|x| *x == n)
             .unwrap()
     }
@@ -693,6 +730,19 @@ mod tests {
         // The last turn has no slide, and the end holds its last frame.
         assert_eq!(stands(1, 719), (200, 100, 60, 0, 119));
         assert_eq!(stands(1, 9000), stands(1, 719));
+    }
+
+    #[test]
+    fn an_entity_s_actors_are_those_of_its_number() {
+        let c = chart();
+        let chart = Chart::of(|n| &c[column(n)]);
+        let whose = |cast, k| chart.actor(Some(cast), 0, k);
+        assert_eq!(
+            [whose(0, 0), whose(0, 1), whose(1, 0), whose(1, 1)],
+            [Some(0), Some(2), Some(1), None]
+        );
+        // With none said, an entity's actors are in a row from its first.
+        assert_eq!(chart.actor(None, 2, 0), Some(2));
     }
 
     #[test]
@@ -724,7 +774,7 @@ mod tests {
         assert_eq!(lit, [0, 0, 64, 255, 170, 17, 0]);
         // A routine with no such columns has no burst.
         let plain = Chart::of(|n| {
-            if BURST.contains(&n) {
+            if BURST.contains(&n) || n == CAST {
                 &[]
             } else {
                 &c[column(n)]

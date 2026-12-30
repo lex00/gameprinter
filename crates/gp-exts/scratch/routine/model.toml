@@ -93,6 +93,7 @@ role = "npc"
 size = [16, 16]
 
 [entities.actor.ext_params]
+cast = 0
 each = 20
 falls = 30
 lead = -1
@@ -101,6 +102,7 @@ lead = -1
 at = "routine_turns.at"
 burst = "routine_turns.burst"
 burst_up = "routine_turns.burst_up"
+cast = "routine_places.cast"
 enter = "routine_places.enter"
 enter_frames = "routine_places.enter_frames"
 enter_wait = "routine_places.enter_wait"
@@ -205,7 +207,7 @@ tiles = [2, 3, 18, 19]
 width = 2
 
 [entities.soloist]
-description = "The routine's third actor, an entity of its own with its own colours: it reads the same tables, and its first body is actor 2. Once the meter is under 20 it sways, out of the routine, till the meter is 60 again"
+description = "The routine's third actor, an entity of its own with its own colours: it reads the same tables, and the places' `cast` says the third actor is its own. Once the meter is under 20 it sways, out of the routine, till the meter is 60 again"
 ext = "routine_actor"
 role = "npc"
 size = [16, 16]
@@ -214,14 +216,15 @@ size = [16, 16]
 back = 60
 calm = 1
 calm_round = 120
+cast = 1
 falls = 20
-first = 2
 lead = -1
 
 [entities.soloist.ext_tables]
 at = "routine_turns.at"
 burst = "routine_turns.burst"
 burst_up = "routine_turns.burst_up"
+cast = "routine_places.cast"
 enter = "routine_places.enter"
 enter_frames = "routine_places.enter_frames"
 enter_wait = "routine_places.enter_wait"

@@ -5,7 +5,7 @@
 schema = 1
 source = "routine"
 title = "Routine"
-sha256 = "f5027728f3f3de268167e9d1edc96a4eb1d0bd5e66e791721404955aaac0c9a7"
+sha256 = "02b943f184fb40b6297b20311b825d15c0cd06793eca00b79343f6c3731f6936"
 
 [[asset]]
 name = "tiles"
@@ -44,6 +44,7 @@ column = [
   { name = "enter", region = "prg", offset = 0x0046, hi_offset = 0x0049 },
   { name = "enter_frames", region = "prg", offset = 0x004c, hi_offset = 0x004f },
   { name = "enter_wait", region = "prg", offset = 0x0052, hi_offset = 0x0055 },
+  { name = "cast", region = "prg", offset = 0x0058, hi_offset = 0x005b },
 ]
 
 [[asset]]
@@ -51,13 +52,13 @@ name = "routine_turns"
 format = "table"
 count = 16
 column = [
-  { name = "at", region = "prg", offset = 0x0058, hi_offset = 0x0068 },
-  { name = "slide", region = "prg", offset = 0x0078, hi_offset = 0x0088 },
-  { name = "step", region = "prg", offset = 0x0098, hi_offset = 0x00a8 },
-  { name = "move", region = "prg", offset = 0x00b8, hi_offset = 0x00c8 },
-  { name = "round", region = "prg", offset = 0x00d8, hi_offset = 0x00e8 },
-  { name = "burst", region = "prg", offset = 0x00f8, hi_offset = 0x0108 },
-  { name = "burst_up", region = "prg", offset = 0x0118, hi_offset = 0x0128 },
+  { name = "at", region = "prg", offset = 0x005e, hi_offset = 0x006e },
+  { name = "slide", region = "prg", offset = 0x007e, hi_offset = 0x008e },
+  { name = "step", region = "prg", offset = 0x009e, hi_offset = 0x00ae },
+  { name = "move", region = "prg", offset = 0x00be, hi_offset = 0x00ce },
+  { name = "round", region = "prg", offset = 0x00de, hi_offset = 0x00ee },
+  { name = "burst", region = "prg", offset = 0x00fe, hi_offset = 0x010e },
+  { name = "burst_up", region = "prg", offset = 0x011e, hi_offset = 0x012e },
 ]
 
 [[asset]]
@@ -65,17 +66,17 @@ name = "routine_taps"
 format = "table"
 count = 22
 column = [
-  { name = "tap_at", region = "prg", offset = 0x0138, hi_offset = 0x014e },
-  { name = "tap_lane", region = "prg", offset = 0x0164, hi_offset = 0x017a },
-  { name = "tap_hold", region = "prg", offset = 0x0190, hi_offset = 0x01a6 },
-  { name = "tap_chart", region = "prg", offset = 0x01bc, hi_offset = 0x01d2 },
+  { name = "tap_at", region = "prg", offset = 0x013e, hi_offset = 0x0154 },
+  { name = "tap_lane", region = "prg", offset = 0x016a, hi_offset = 0x0180 },
+  { name = "tap_hold", region = "prg", offset = 0x0196, hi_offset = 0x01ac },
+  { name = "tap_chart", region = "prg", offset = 0x01c2, hi_offset = 0x01d8 },
 ]
 
 [[asset]]
 name = "level"
 format = "level-grid"
 region = "prg"
-offset = 0x01e8
+offset = 0x01ee
 width = 16
 height = 15
 legend = ".#G="
