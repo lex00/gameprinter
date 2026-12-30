@@ -105,6 +105,7 @@ import { LAYOUTS, inputLine, inputRows, layoutOf, openControls } from "./control
 import { framesText, parseFrames } from "./frames.js";
 import { openStorage } from "./storage.js";
 import { ModuleHost } from "./module-host.js";
+import * as themeFiles from "./theme-files.js";
 import { artFiles, readArt, readPieces, roomAgainAfter } from "./theme-files.js";
 import { alignTurn, firstSends } from "./board-boot.js";
 import { seekDraw } from "./seek-draw.js";
@@ -335,6 +336,14 @@ class Preview {
   letter(font, ch, size) {
     if (this.run("gp_letter", font, ch, size) !== 0) throw new Error(this.out());
     return this.last;
+  }
+  // The pose sequences the game shows now or starts within `frames`
+  // frames, each as "ENTITY NAME" (a look's `#+ play` lines name them so):
+  // what the page reads the pictures of ahead (GitHub issue 448). Null
+  // from a module built before it.
+  artAhead(frames) {
+    if (!this.has("gp_art_ahead")) return null;
+    return JSON.parse(this.check(this.run("gp_art_ahead", frames)));
   }
   // A frame of the large-art look (gp_present::art::frame), or null.
   artFrame() {
@@ -1640,7 +1649,95 @@ async function main() {
   // A room's piece a frame draws by itself (over the room, under a body):
   // read once, behind the game.
   const artWait = new Set();
+  // The look's sequences whose pictures are read apart (theme-files.js
+  // clipPlan; GitHub issue 448), by "ENTITY NAME": its pictures' numbers,
+  // what they hold decoded, the frames it was last drawn on and last said
+  // to be coming, and whether it is `out`, `reading`, `held` or `short`
+  // (read with some missing). `clipOf` is each picture's sequence.
+  let clips = new Map();
+  let clipOf = [];
+  let clipTick = 0;
+  let clipBytes = 0;
+  let clipLine = Promise.resolve();
+  // For the checks: how many sequences were read and let go, and how many
+  // were first asked for by a frame that drew one (`late`: it was shown
+  // without its picture until the read came).
+  const clipLog = { read: 0, dropped: 0, late: 0, most: 0 };
+  t.clips = () => ({
+    of: clips.size,
+    held: [...clips.values()].filter((c) => c.state === "held" || c.state === "short").map((c) => c.key),
+    bytes: clipBytes,
+    ...clipLog,
+  });
+  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  const dropClip = (c) => {
+    for (const i of c.pics) {
+      const img = artPics[i];
+      if (!img) continue;
+      for (const copy of shrunk.get(img)?.values() ?? []) if (copy !== img) copy.close?.();
+      img.close?.();
+      artPics[i] = undefined;
+    }
+    clipBytes -= c.bytes;
+    c.bytes = 0;
+    c.state = "out";
+    clipLog.dropped += 1;
+  };
+  // Reads a sequence's pictures, unless they are held or being read. One
+  // a frame draws now is read at once; one that is coming waits its turn
+  // behind the others that are, so a turn's clips don't all ask at once.
+  const readClip = (c, now) => {
+    if (c.state !== "out") return c.reading ?? Promise.resolve();
+    c.state = "reading";
+    const gen = artGen;
+    const read = () => (gen === artGen ? readPieces(c.pics.filter((i) => !artPics[i]), (i) => image(artLazy[i]), sleepMs) : null);
+    const got = now ? read() : (clipLine = clipLine.then(read, read));
+    c.reading = Promise.resolve(got).then((r) => {
+      c.reading = null;
+      if (gen !== artGen || !r) {
+        for (const b of r?.got.values() ?? []) b.close?.();
+        return;
+      }
+      for (const [i, img] of r.got) {
+        artPics[i] = img;
+        c.bytes += img.width * img.height * 4;
+        clipBytes += img.width * img.height * 4;
+      }
+      clipLog.read += 1;
+      c.late = false;
+      c.state = r.missing.size ? "short" : "held";
+      // One read short is asked for again after a while, as a room's
+      // pieces are (issue 232).
+      if (r.missing.size) {
+        console.warn(`sequence ${c.key}: ${r.missing.size} pictures not read`);
+        setTimeout(() => gen === artGen && c.state === "short" && (c.state = "out"), roomAgainAfter(1));
+      }
+      const held = [...clips.values()].filter((x) => x.state === "held" || x.state === "short");
+      for (const x of themeFiles.clipsToDrop(held, clipTick)) dropClip(x);
+      clipLog.most = Math.max(clipLog.most, clipBytes);
+      again();
+    });
+    return c.reading;
+  };
+  // The sequences the game says are shown now or soon, read ahead.
+  const clipsAhead = (now = false) => {
+    const all = [];
+    for (const key of p.artAhead?.(themeFiles.CLIPS_AHEAD_FRAMES) ?? []) {
+      const c = clips.get(key);
+      if (!c) continue;
+      c.ahead = clipTick;
+      all.push(readClip(c, now));
+    }
+    return all;
+  };
   const needArt = (i) => {
+    const c = clipOf[i];
+    if (c) {
+      if (!c.late) clipLog.late += 1;
+      c.late = true;
+      readClip(c, true);
+      return;
+    }
     if (artPics[i] || !artLazy[i] || artWait.has(i)) return;
     artWait.add(i);
     const gen = artGen;
@@ -2100,8 +2197,12 @@ async function main() {
     // left the whole theme undrawn, `FILE: not in the look` (issue 232).
     // Only where the files are fetched from beside the page, and never a
     // name of the build's own pictures (theme-files.js readArt).
+    // A look of thousands of pictures reads its sequences' apart, a
+    // sequence when it is shown (theme-files.js clipPlan).
+    const plan = themeFiles.clipPlan?.(artText) ?? { clips: new Map() };
+    const apart = new Set([...plan.clips.values()].flat());
     const { got: art } = await readArt(
-      [...named].filter((f) => !pieces.has(f)),
+      [...named].filter((f) => !pieces.has(f) && !apart.has(f)),
       { again: HERE, own: new Set(cfg.pictures) },
       (f) => image(look.src(f)),
       (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -2133,6 +2234,8 @@ async function main() {
     let nextArt = [];
     let nextLazy = [];
     let nextScenes = [];
+    const nextClips = new Map();
+    const nextClipOf = [];
     const nextStages = new Map();
     try {
       p.loadPresent(text);
@@ -2144,10 +2247,16 @@ async function main() {
         const { files, stages, rooms, scenes, scales, skies } = artHost(p).loadArt(artText);
         nextFonts = { files: fontBytes, scales: scales ?? null };
         giveFonts(nextFonts);
-        const missing = files.find((f) => !art.has(f) && !pieces.has(f));
+        const missing = files.find((f) => !art.has(f) && !pieces.has(f) && !apart.has(f));
         if (missing) throw new Error(`${missing}: not in the look`);
         nextArt = files.map((f) => art.get(f));
         nextLazy = files.map((f) => (art.has(f) ? null : look.src(f)));
+        for (const [key, of] of plan.clips) {
+          const c = { key, pics: of.map((f) => files.indexOf(f)).filter((i) => i >= 0), bytes: 0, used: -1e9, ahead: -1e9, state: "out", reading: null };
+          if (c.pics.length === 0) continue;
+          nextClips.set(key, c);
+          for (const i of c.pics) nextClipOf[i] = c;
+        }
         // Each scene whose file was read, given to the module: its own
         // pictures are numbered after the look's and read when the scene
         // is first played. A scene the module can't read is left out and
@@ -2215,6 +2324,10 @@ async function main() {
     artWait.clear();
     artPics = nextArt;
     artLazy = nextLazy;
+    clips = nextClips;
+    clipOf = nextClipOf;
+    clipBytes = 0;
+    clipLine = Promise.resolve();
     lookScenes = nextScenes;
     lookFonts = nextFonts;
     scenePlay = null;
@@ -2229,7 +2342,10 @@ async function main() {
     // under a body): read now, behind the game.
     const inRooms = new Set();
     for (const s of nextStages.values()) for (const d of s.st.draws) if (d[0][0] !== "backdrop") inRooms.add(d[0][1]);
-    nextLazy.forEach((src, i) => src && !inRooms.has(i) && needArt(i));
+    nextLazy.forEach((src, i) => src && !inRooms.has(i) && !clipOf[i] && needArt(i));
+    // The sequences shown first are read before the look is: a short
+    // wait, and never longer than CLIPS_FIRST_WAIT_MS.
+    if (clips.size) await Promise.race([Promise.all(clipsAhead(true)), sleepMs(themeFiles.CLIPS_FIRST_WAIT_MS)]);
     pics.splice(0, pics.length, ...next);
     looks.current = look ? look.id : looks.own[0];
     t.theme = looks.current;
@@ -2356,6 +2472,9 @@ async function main() {
     } else {
       roomHeld = null;
     }
+    // The sequences that are coming, asked of the game now and then.
+    clipTick += 1;
+    if (clips.size && clipTick % themeFiles.CLIPS_ASK_EVERY === 0) clipsAhead();
     const [W, H] = [a.size[0] * k, a.size[1] * k];
     if (canvas.width !== W || canvas.height !== H) {
       canvas.width = W;
@@ -2367,7 +2486,11 @@ async function main() {
     // The draws in their order are art-depth.js's, which `gp theme look
     // painters` paints by too.
     paintFrame(ctx, a, k, {
-      art: (n) => artPics[n] ?? (needArt(n), null),
+      art: (n) => {
+        const c = clipOf[n];
+        if (c) c.used = clipTick;
+        return artPics[n] ?? (needArt(n), null);
+      },
       own: (n) => pics[n],
       tint,
       letter,

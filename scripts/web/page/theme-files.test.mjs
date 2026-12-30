@@ -3,7 +3,7 @@
 // The files of a large-art look the page reads (theme-files.js).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PIECE_TRIES, PIECE_WAIT_MS, READS_AT_ONCE, ROOM_AGAIN_MAX_MS, ROOM_AGAIN_MS, artFiles, readArt, readPieces, roomAgainAfter } from "./theme-files.js";
+import { PIECE_TRIES, PIECE_WAIT_MS, READS_AT_ONCE, ROOM_AGAIN_MAX_MS, ROOM_AGAIN_MS, artFiles, clipPlan, clipsToDrop, readArt, readPieces, roomAgainAfter } from "./theme-files.js";
 
 test("the picture files are taken from rule lines only, not from comments (issue 236)", () => {
   const text = [
@@ -147,4 +147,44 @@ test("a theme of thousands of files is asked for a few at a time, and a refused 
   assert.ok(most <= READS_AT_ONCE, `${most} reads open at once`);
   assert.equal(got.size, want.length);
   assert.equal(missing.size, 0);
+});
+
+test("a look whose sequences' pictures are more than the page holds reads them apart, a sequence at a time (issue 448)", () => {
+  const text = [
+    "gp-art 1",
+    "scale 4",
+    "pic frame-0 art/rest.png 16 16 0 0",
+    "#+ play fox hop 0 4 art/hop/1.png 10 20 0 0 every=8",
+    "#+ play fox hop 4 8 art/hop/2.png 10 20 0 0 every=8",
+    "#+ play fox bow 0 4 art/bow/1.png 10 20 0 0",
+    // A picture another line draws, and one two sequences share, are read with the look.
+    "#+ play fox bow 4 8 art/rest.png 16 16 0 0",
+    "#+ play fox hop 8 9 art/both.png 10 20 0 0",
+    "#+ play fox bow 8 9 art/both.png 10 20 0 0",
+    "#+ play owl hop 0 4 art/owl/1.png 10 20 0 0",
+    "#+ made_at 50 owl",
+    "# #+ play fox nod 0 4 art/nod/1.png 10 20 0 0",
+  ].join("\n");
+  // Three whole pictures of 40 by 80, and one made at half: 4 bytes a pixel.
+  const bytes = 3 * 40 * 80 * 4 + 20 * 40 * 4;
+  const whole = clipPlan(text, bytes);
+  assert.deepEqual([whole.apart, whole.bytes, whole.clips.size], [false, bytes, 0]);
+  const apart = clipPlan(text, bytes - 1);
+  assert.equal(apart.apart, true);
+  assert.deepEqual([...apart.clips], [["fox hop", ["art/hop/1.png", "art/hop/2.png"]], ["fox bow", ["art/bow/1.png"]], ["owl hop", ["art/owl/1.png"]]]);
+  assert.equal(clipPlan(null).apart, false);
+});
+
+test("the sequences played longest ago are let go, never one drawn or coming now (issue 448)", () => {
+  const held = [
+    { key: "old", bytes: 40, used: 100, ahead: 0 },
+    { key: "older", bytes: 40, used: 10, ahead: 50 },
+    { key: "now", bytes: 80, used: 990, ahead: 400 },
+    { key: "coming", bytes: 80, used: -1e9, ahead: 980 },
+  ];
+  const drop = (budget) => clipsToDrop(held, 1000, budget, 120).map((c) => c.key);
+  assert.deepEqual(drop(240), []);
+  assert.deepEqual(drop(200), ["older"]);
+  // The turn's own and the next one's stay, though they alone are over.
+  assert.deepEqual(drop(100), ["older", "old"]);
 });

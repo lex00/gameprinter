@@ -96,3 +96,83 @@ export const ROOM_AGAIN_MAX_MS = 30000;
 export function roomAgainAfter(fails) {
   return Math.min(ROOM_AGAIN_MS * 2 ** Math.max(0, fails - 1), ROOM_AGAIN_MAX_MS);
 }
+
+// A look of thousands of pictures (GitHub issue 448). An actor that dances
+// a routine has a clip for each move, some 118 pictures each, and a
+// routine has up to nine actors. Read whole as the look loads, one actor's
+// 23 clips at about 640 by 840 were 2,714 requests and 5.8 GB held, since
+// a picture is held decoded, 4 bytes a pixel, whatever its file's size.
+// So a look whose sequences' pictures (`#+ play` lines) would be more than
+// CLIPS_HELD_BYTES decoded keeps them out of the first read: the page
+// reads a sequence's pictures when the game says it is shown soon
+// (gp_art_ahead, asked every CLIPS_ASK_EVERY frames for the next
+// CLIPS_AHEAD_FRAMES) or when a frame first draws one, and lets go of the
+// ones played longest ago once it holds more than that. A smaller look is
+// read whole, as before.
+export const CLIPS_HELD_BYTES = 512e6;
+export const CLIPS_AHEAD_FRAMES = 300;
+export const CLIPS_ASK_EVERY = 20;
+// A sequence drawn or said to be coming within this many frames is never
+// let go, whatever the page holds.
+export const CLIPS_KEEP_FRAMES = 120;
+// The longest a look's load waits for the sequences shown first.
+export const CLIPS_FIRST_WAIT_MS = 4000;
+
+// The sequences of a look's rules whose pictures are read apart: by
+// `ENTITY NAME`, the files of its `#+ play` lines, and `bytes`, what all
+// of them hold decoded (each W by H times the scale, at its `#+ made_at`
+// percent). A file another line draws too, or two sequences do, is none
+// of a sequence's: it is read with the look. `apart` is whether they are
+// more than `budget`: when not, `clips` is empty and all is read at once.
+export function clipPlan(text, budget = CLIPS_HELD_BYTES) {
+  let scale = 1;
+  const plays = [];
+  const made = [];
+  const other = new Set();
+  for (const line of text?.split("\n") ?? []) {
+    const w = line.trim().split(/\s+/);
+    if (w[0].startsWith("#") && w[0] !== "#+") continue;
+    if (w[0] === "scale") scale = Number(w[1]) || 1;
+    if (w[0] === "#+" && w[1] === "play" && w.length >= 11) {
+      plays.push({ key: `${w[2]} ${w[3]}`, file: w[6], px: Number(w[7]) * Number(w[8]) });
+    } else if (w[0] === "#+" && w[1] === "made_at" && w.length >= 4) {
+      made.push({ part: Number(w[2]) / 100, entity: w[3], names: w.slice(4) });
+    } else {
+      for (const x of w) if (/\.(png|jpe?g|webp)$/i.test(x)) other.add(x);
+    }
+  }
+  const of = new Map();
+  for (const p of plays) of.set(p.file, of.has(p.file) && of.get(p.file) !== p.key ? null : p.key);
+  const clips = new Map();
+  let bytes = 0;
+  const seen = new Set();
+  for (const p of plays) {
+    if (other.has(p.file) || of.get(p.file) === null || seen.has(p.file)) continue;
+    seen.add(p.file);
+    const [entity, name] = p.key.split(" ");
+    const part = made.find((m) => m.entity === entity && (m.names.length === 0 || m.names.includes(name)))?.part ?? 1;
+    bytes += p.px * scale * scale * part * part * 4;
+    if (!clips.has(p.key)) clips.set(p.key, []);
+    clips.get(p.key).push(p.file);
+  }
+  const apart = bytes > budget;
+  return { apart, bytes, clips: apart ? clips : new Map() };
+}
+
+// The sequences to let go of, of those held (`{ bytes, used, ahead }`
+// each: what it holds decoded, and the frames it was last drawn on and
+// last said to be coming): the ones wanted longest ago first, until what
+// is left holds `budget` or less. One wanted in the last `keep` frames
+// before `now` stays, so a turn's own clips are held even when they alone
+// are more than the budget.
+export function clipsToDrop(held, now, budget = CLIPS_HELD_BYTES, keep = CLIPS_KEEP_FRAMES) {
+  const wanted = (c) => Math.max(c.used, c.ahead);
+  let total = held.reduce((n, c) => n + c.bytes, 0);
+  const out = [];
+  for (const c of [...held].sort((a, b) => wanted(a) - wanted(b))) {
+    if (total <= budget || now - wanted(c) < keep) break;
+    out.push(c);
+    total -= c.bytes;
+  }
+  return out;
+}
