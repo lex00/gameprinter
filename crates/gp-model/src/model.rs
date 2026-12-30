@@ -305,6 +305,11 @@ pub struct Input {
     /// (`ExtCx::pointer`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer: Option<PointerUse>,
+    /// Feature `input.hints`: what an action does, by its name, in a few
+    /// words the page's legend and How to play show beside its keys
+    /// ("the left lane").
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hints: BTreeMap<String, String>,
 }
 
 /// Feature `input.axes`: an analog axis of controller 1. A stick's axis is
@@ -462,6 +467,15 @@ pub enum Device {
     /// protocol's bits are coin, start1, right, left, down, up and
     /// button1 from bit 0 (gp-arcade's order, MAME's oracle log's).
     Arcade,
+    /// Four lane buttons, two for each hand, beside A, B, Select and
+    /// Start: `lane1` to `lane4`, left to right. They take the bits of
+    /// the pad's left, down, up and right, so a recording is a pad's, and
+    /// an input log's `left`, `down`, `up` and `right` are the lanes in
+    /// order. A page's keys are D, F, J and K (or the arrows left, down,
+    /// up and right), a controller's the d-pad's left and up and the top
+    /// and the right face buttons (docs/controls.md).
+    #[serde(rename = "lanes-4")]
+    Lanes4,
 }
 
 impl Device {
@@ -486,6 +500,16 @@ impl Device {
                 Button::Down,
                 Button::Up,
                 Button::Button1,
+            ],
+            Self::Lanes4 => &[
+                Button::A,
+                Button::B,
+                Button::Select,
+                Button::Start,
+                Button::Lane3,
+                Button::Lane2,
+                Button::Lane1,
+                Button::Lane4,
             ],
         }
     }
@@ -514,6 +538,11 @@ pub enum Button {
     Start1,
     /// An arcade player's first button (an arcade game's one action button).
     Button1,
+    /// The `lanes-4` device's lane buttons, left to right.
+    Lane1,
+    Lane2,
+    Lane3,
+    Lane4,
 }
 
 /// A named place for an asset. The model refers to assets only by slot.
@@ -4720,5 +4749,16 @@ mod device_tests {
         assert_eq!(Device::Arcade.bit(Button::Up), Some(0x20));
         assert_eq!(Device::Arcade.bit(Button::Button1), Some(0x40));
         assert_eq!(Device::Arcade.bit(Button::A), None);
+        // The lanes take the bits of a pad's left, down, up and right.
+        for (lane, pad) in [
+            (Button::Lane1, Button::Left),
+            (Button::Lane2, Button::Down),
+            (Button::Lane3, Button::Up),
+            (Button::Lane4, Button::Right),
+        ] {
+            assert_eq!(Device::Lanes4.bit(lane), Device::NesPad.bit(pad));
+        }
+        assert_eq!(Device::Lanes4.bit(Button::A), Some(1));
+        assert_eq!(Device::Lanes4.bit(Button::Left), None);
     }
 }

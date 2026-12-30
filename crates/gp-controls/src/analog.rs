@@ -170,6 +170,8 @@ fn ways_of(layout: Layout) -> [u32; 4] {
     match layout {
         Layout::Nes => [1 << 4, 1 << 5, 1 << 6, 1 << 7],
         Layout::Arcade => [1 << 5, 1 << 4, 1 << 3, 1 << 2],
+        // A lane's key is no way of a stick.
+        Layout::Lanes => [0; 4],
     }
 }
 

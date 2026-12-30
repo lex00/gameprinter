@@ -2329,6 +2329,13 @@ pub const FEATURES: &[Feature] = &[
         "A mouse or a finger the game's own code reads, in the level's or the screen's pixels, with the page's words for it and for a pad in its place",
         &["input.pointer"],
     ),
+    // Issue #456's words for a game's buttons.
+    core(
+        "input.hints",
+        "",
+        "What an input action does, in the words the page's legend and How to play show beside its keys",
+        &["input.hints"],
+    ),
     plat(
         "lanes",
         "",

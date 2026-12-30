@@ -2,7 +2,7 @@
 schema = "0.4.0"
 name = "words"
 title = "Words"
-description = "The scratch game gp's tests hold words on the picture to: a note crosses the stage, and pressing the button as it passes the mark scores, with the words of it at the place it was hit, written by the hook crate in ext/ alone"
+description = "The scratch game gp's tests hold words on the picture to: a note crosses the stage, each time in the next of four lanes, and pressing its lane's button as it passes the mark scores, with the words of it at the place it was hit, written by the hook crate in ext/ alone"
 source = "words"
 view = "side"
 frame_rate = "60"
@@ -13,13 +13,20 @@ start_level = "main"
 platformer = "0.4.0"
 
 [input]
-device = "nes-pad"
+device = "lanes-4"
 
 [input.actions]
+four = "lane4"
 jump = "a"
-left = "left"
-right = "right"
-run = "b"
+one = "lane1"
+three = "lane3"
+two = "lane2"
+
+[input.hints]
+four = "hits a note in the fourth lane"
+one = "hits a note in the first lane"
+three = "hits a note in the third lane"
+two = "hits a note in the second lane"
 
 [assets.level]
 kind = "level-grid"
@@ -59,7 +66,7 @@ source = "words"
 asset = "tiles"
 
 [entities.note]
-description = "A square that crosses the stage from the right, over and over: the hook moves it, judges the press and puts the words where it was hit"
+description = "A square that crosses the stage from the right, over and over, each time in the next of four lanes: the hook moves it, judges its lane's button and puts the words where it was hit"
 ext = "words_note"
 role = "enemy"
 size = [16, 16]
@@ -85,7 +92,7 @@ tiles = [2, 3, 18, 19]
 width = 2
 
 [entities.player]
-description = "The player: a plain square that walks, runs and jumps"
+description = "The player: a plain square that jumps where it stands"
 role = "player"
 size = [16, 16]
 tile_collision = true
@@ -101,12 +108,6 @@ action = "jump"
 gravity = "0.25"
 max_fall = 4
 speed = -5
-
-[entities.player.run]
-air_control = true
-run_action = "run"
-run_speed = 2
-walk_speed = 1
 
 [entities.player.sprite]
 flip_when_facing_left = true

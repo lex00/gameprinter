@@ -103,6 +103,10 @@ impl Pads {
                 Button::Coin => "coin",
                 Button::Start1 => "start1",
                 Button::Button1 => "button1",
+                Button::Lane1 => "lane1",
+                Button::Lane2 => "lane2",
+                Button::Lane3 => "lane3",
+                Button::Lane4 => "lane4",
             },
             None => "none",
         }

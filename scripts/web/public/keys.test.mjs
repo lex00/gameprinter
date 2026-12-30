@@ -33,6 +33,13 @@ test("a pad game's legend: its own buttons, with no coin", () => {
   assert.deepEqual(row(rows, "a").keys, ["KeyX", "Space"]);
   assert.deepEqual(row(rows, "b").keys, ["KeyZ", "ShiftLeft"]);
   assert.equal(row(rows, "b").press, "KeyZ");
+  // Four lanes: a row each with its own key, named in the model's words
+  // where it gives them, and no arrows.
+  const lanes = legendOf(LAYOUTS.lanes, { lane1: "the left lane" });
+  assert.deepEqual(lanes.map((r) => r.id), ["start", "select", "lane1", "lane2", "lane3", "lane4", "a", "b"]);
+  assert.deepEqual(lanes.filter((r) => r.id.startsWith("lane")).map((r) => r.press), ["KeyD", "KeyF", "KeyJ", "KeyK"]);
+  assert.equal(row(lanes, "lane1").say, "The left lane, key D");
+  assert.equal(row(lanes, "lane2").label, "Lane 2");
 });
 
 test("every key a row presses is a key of its layout", () => {

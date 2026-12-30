@@ -101,7 +101,7 @@
 
 import { startPlace, withLevel } from "./level.js";
 import { AUTOSAVE_SLOT, BINDINGS, NES, SCREEN, QUICK_SLOTS, SHELL_SETTINGS, exportName, slotName, whenName } from "./shell-keys.js";
-import { LAYOUTS, inputLine, inputRows, openControls } from "./controls.js";
+import { LAYOUTS, inputLine, inputRows, layoutOf, openControls } from "./controls.js";
 import { framesText, parseFrames } from "./frames.js";
 import { openStorage } from "./storage.js";
 import { ModuleHost } from "./module-host.js";
@@ -855,9 +855,9 @@ async function image(src) {
 const mine = (a) => BINDINGS.filter((b) => b.action === a);
 const webKeys = (a) => mine(a).filter((b) => !b.shift).flatMap((b) => b.keys);
 const webButtons = (a) => mine(a).flatMap((b) => b.standard);
-// The game's keys and buttons are controls.js's (LAYOUTS): the NES's, or
-// an arcade cabinet's when the model reads one (the model's input device
-// `arcade`, gp_model::Device). A layout's `taken` are the keys the game has
+// The game's keys and buttons are controls.js's (LAYOUTS): the NES's, an
+// arcade cabinet's when the model reads one (the model's input device
+// `arcade`, gp_model::Device) or the four lanes' (`lanes-4`). A layout's `taken` are the keys the game has
 // that the shell's table gives an action without Shift (the game's press
 // wins): on a cabinet 5, the coin, and 1, the start, so the mute keys and
 // slot loads on them give way to the game.
@@ -1205,12 +1205,13 @@ async function main() {
     if (cfg.levels && !cfg.levels.includes(wanted)) throw new Error(`no level \`${wanted}\`; this model has ${cfg.levels.join(", ")}`);
     startLevel = wanted;
   }
-  // An arcade cabinet's controls when the model reads them.
-  if (cfg.device === "arcade") LAYOUT = LAYOUTS.arcade;
+  // An arcade cabinet's controls, or the four lanes', when the model
+  // reads them.
+  LAYOUT = LAYOUTS[layoutOf(cfg.device)];
   // A page that steps this model itself (control mode) reads the controls
   // and hands each frame its buttons; here the game's loop takes them.
   if (!q.has("control")) {
-    controls = await openControls("gp_controls.wasm", cfg.device === "arcade" ? "arcade" : "nes");
+    controls = await openControls("gp_controls.wasm", LAYOUT.id);
     controls.declare(cfg.input);
     controls.start();
   }
@@ -3236,7 +3237,7 @@ function shell(p, cfg, canvas, profileNow, host) {
   const muteKeys = keySpan(["pulse1", "pulse2", "triangle", "noise", "dmc"].map((c) => `mute-${c}`));
   const gameKeys = takenKeys();
   const fullKey = keySpan(["fullscreen"]);
-  const analogRows = inputRows(cfg.input, LAYOUT);
+  const analogRows = inputRows(cfg.input, LAYOUT, cfg.hints);
   const analogLines = analogRows.map(inputLine);
   const help = () =>
     (analogLines.length ? `${analogLines.join(", ")}, ` : "") +
@@ -3257,11 +3258,13 @@ function shell(p, cfg, canvas, profileNow, host) {
   // as their codes, the shell's as the hint writes them) and a word on how
   // (`how`: hold, or controller). A group may end in a note.
   const row = (name, keys, how = "") => ({ name, keys, how });
-  const buttonName = (n) => (n === "button" ? "Action" : n.charAt(0).toUpperCase() + n.slice(1));
+  const buttonName = (n) => (n === "button" ? "Action" : n.charAt(0).toUpperCase() + n.slice(1).replace(/^ane(\d)$/, "ane $1"));
   t.keys = () => {
     const names = LAYOUT.names ?? NES;
-    const play = LAYOUT.keys.map((ks, bit) => row(buttonName(names[bit] ?? `button ${bit + 1}`), ks.join(", "))).filter((r) => r.keys);
-    for (const r of analogRows) if (r.keys.length) play.push(row(`${buttonName(r.control)}: ${r.does}`, r.keys.join(", ")));
+    // A button the model says the use of has its words after its name.
+    const said = (n) => (cfg.hints?.[n] ? `${buttonName(n)}: ${cfg.hints[n]}` : buttonName(n));
+    const play = LAYOUT.keys.map((ks, bit) => row(said(names[bit] ?? `button ${bit + 1}`), ks.join(", "))).filter((r) => r.keys);
+    for (const r of analogRows) if (r.keys.length && !r.button) play.push(row(`${buttonName(r.control)}: ${r.does}`, r.keys.join(", ")));
     if (p.hasSettings()) play.push(row("Settings", "Escape"));
     const saves = [];
     if (can && !settings.console_only) {
@@ -3283,7 +3286,7 @@ function shell(p, cfg, canvas, profileNow, host) {
       { name: "Time", rows: [row("Pause", "F2"), row("One frame", "F3"), row("Slow motion", "F4")] },
     ];
   };
-  if (pageKeys) parent.postMessage({ gp: "keys", layout: LAYOUT.arcade ? "arcade" : "nes", ...(analogLines.length ? { input: analogLines } : {}) }, location.origin);
+  if (pageKeys) parent.postMessage({ gp: "keys", layout: LAYOUT.id, ...(cfg.hints ? { hints: cfg.hints } : {}), ...(analogLines.length ? { input: analogLines } : {}) }, location.origin);
   // Picture and sound options, kept per game.
   const wides = ["off", "16:10", "16:9"];
   const channels = ["pulse1", "pulse2", "triangle", "noise", "dmc"];

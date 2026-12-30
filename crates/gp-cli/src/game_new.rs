@@ -1002,7 +1002,8 @@ fn model_toml(
         q(source),
         q(shape.view),
         q(match device {
-            Device::NesPad => "39375000/655171",
+            // A port is of a console's ROM or a board's: no lanes.
+            Device::NesPad | Device::Lanes4 => "39375000/655171",
             Device::Arcade => "30",
         }),
         q(&says)
@@ -1011,7 +1012,7 @@ fn model_toml(
         let _ = write!(s, "\n[model.extensions]\n{} = {}\n", e.name, q(e.version));
     }
     match device {
-        Device::NesPad => {
+        Device::NesPad | Device::Lanes4 => {
             s += "\n[input]\ndevice = \"nes-pad\"\n\n[input.actions]\n";
             for b in BUTTONS {
                 let _ = writeln!(s, "{b} = {}", q(b));
@@ -1057,7 +1058,7 @@ fn model_toml(
 /// search's `[[draws]]` entries, if it found any.
 fn mapping_toml(name: &str, source: &str, device: Device, draws: Option<Option<&str>>) -> String {
     let (platform, example) = match device {
-        Device::NesPad => ("", "ram[0x0000]"),
+        Device::NesPad | Device::Lanes4 => ("", "ram[0x0000]"),
         Device::Arcade => (
             "# An arcade original: ram[...] reads the main CPU's addresses (work RAM\n\
              # at 0xE000 on Midway MCR).\nplatform = \"arcade\"\n\

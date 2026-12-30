@@ -689,13 +689,17 @@ pub fn prep_model(
         })).collect::<Vec<_>>(),
         "profile_digests": profile_digests,
         "frame_rate": [model.model.frame_rate.num, model.model.frame_rate.den],
-        // The controls the model reads (`nes-pad` or `arcade`), so the
+        // The controls the model reads (`nes-pad`, `arcade` or `lanes-4`), so the
         // player keys and reads a gamepad by them.
         "device": model.input.as_ref().map_or(gp_model::model::Device::NesPad, |i| i.device),
         // The analog axes and the pointer the model reads (features
         // `input.axes`, `input.pointer`) with their words for the key
         // hint, null for a game of buttons.
         "input": analog_hints(&model),
+        // What the model says each of its buttons does (feature
+        // `input.hints`), by the device's name of the button, for the
+        // legend and How to play; null when it says nothing.
+        "hints": button_hints(&model),
         // The lifted files of the model's board art, under board/.
         "board": board,
         // Screen pixels to one of an arcade model's units when its
@@ -982,6 +986,30 @@ fn analog_hints(model: &Model) -> serde_json::Value {
         "axes": i.axes.iter().map(|(a, u)| (a.name(), u.hint.as_str())).collect::<BTreeMap<_, _>>(),
         "pointer": i.pointer.as_ref().map(|p| serde_json::json!({"hint": p.hint, "pad": p.pad})),
     })
+}
+
+/// The model's words for its buttons (`input.hints`, by action) by the
+/// device's name of each action's button; two actions on one button give
+/// both, joined.
+fn button_hints(model: &Model) -> serde_json::Value {
+    let Some(i) = model.input.as_ref().filter(|i| !i.hints.is_empty()) else {
+        return serde_json::Value::Null;
+    };
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    for (action, words) in &i.hints {
+        let Some(name) = i
+            .actions
+            .get(action)
+            .and_then(|b| serde_json::to_value(b).ok())
+            .and_then(|v| v.as_str().map(str::to_owned))
+        else {
+            continue;
+        };
+        out.entry(name)
+            .and_modify(|w| *w = format!("{w}, {words}"))
+            .or_insert_with(|| words.clone());
+    }
+    serde_json::json!(out)
 }
 
 /// Each stage of the model's stages list (core `stages`) whose level isn't

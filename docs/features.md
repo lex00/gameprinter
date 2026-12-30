@@ -6,7 +6,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 
 ## Core
 
-215 features.
+216 features.
 
 | Feature | Since | What | Paths |
 |---|---|---|---|
@@ -223,6 +223,7 @@ A feature is an optional part of a format with a name. A model lists the ones it
 | `input.from_counter` |  | Input actions taken from a counter's bits in place of the pad while counter tests hold: an attract mode's demo presses | `input.from_counter` |
 | `input.axes` |  | The analog axes of a pad the game's own code reads, each with the words the page's key hint shows for it | `input.axes` |
 | `input.pointer` |  | A mouse or a finger the game's own code reads, in the level's or the screen's pixels, with the page's words for it and for a pad in its place | `input.pointer` |
+| `input.hints` |  | What an input action does, in the words the page's legend and How to play show beside its keys | `input.hints` |
 | `counter.carry` |  | A counter that at a limit (a number, a code byte or a table's row) goes back to 0 and adds a value to another counter, within that counter's max | `counters.*.carry` |
 | `action.set_from` |  | A transition's counters set from a table's byte, a code byte, a number a profile changes, or the largest of several | `**.transition.*.set_from` |
 

@@ -2057,7 +2057,10 @@
             "up",
             "down",
             "left",
-            "right"
+            "right",
+            "lane2",
+            "lane3",
+            "lane4"
           ]
         },
         {
@@ -2074,6 +2077,11 @@
           "description": "An arcade player's first button (an arcade game's one action button).",
           "type": "string",
           "const": "button1"
+        },
+        {
+          "description": "The `lanes-4` device's lane buttons, left to right.",
+          "type": "string",
+          "const": "lane1"
         }
       ]
     },
@@ -3036,6 +3044,11 @@
           "description": "An arcade cabinet's controls for one player: the coin slot, the\none-player start button, a joystick and one button. The runtime\nprotocol's bits are coin, start1, right, left, down, up and\nbutton1 from bit 0 (gp-arcade's order, MAME's oracle log's).",
           "type": "string",
           "const": "arcade"
+        },
+        {
+          "description": "Four lane buttons, two for each hand, beside A, B, Select and\nStart: `lane1` to `lane4`, left to right. They take the bits of\nthe pad's left, down, up and right, so a recording is a pad's, and\nan input log's `left`, `down`, `up` and `right` are the lanes in\norder. A page's keys are D, F, J and K (or the arrows left, down,\nup and right), a controller's the d-pad's left and up and the top\nand the right face buttons (docs/controls.md).",
+          "type": "string",
+          "const": "lanes-4"
         }
       ]
     },
@@ -4154,6 +4167,13 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/FromCounter"
+          }
+        },
+        "hints": {
+          "description": "Feature `input.hints`: what an action does, by its name, in a few\nwords the page's legend and How to play show beside its keys\n(\"the left lane\").",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
           }
         },
         "keep_direction": {

@@ -1,6 +1,7 @@
 //! Words' own code: the scratch game gp's tests hold words on the picture
 //! to (GitHub issue 335). `words_note` moves its body across the stage,
-//! judges the button as the body passes a mark, counts the score, and puts
+//! judges its lane's button as the body passes a mark (each crossing is the
+//! next of four lanes: the `lanes-4` device, issue 456), counts the score, and puts
 //! the words of a hit where it was: it moves the body `shout` there and
 //! writes in its words the points and which line of the model's
 //! `present.text` shows. What the words look like is the theme's.
@@ -8,6 +9,9 @@
 use gp_sim::{Ext, ExtCx, Exts, Fx};
 
 struct Note;
+
+/// The four lanes' actions, left to right.
+const LANES: [&str; 4] = ["one", "two", "three", "four"];
 
 impl Ext for Note {
     fn step(&self, cx: &mut ExtCx<'_>) {
@@ -30,8 +34,11 @@ impl Ext for Note {
         let me = &*cx.me;
         let (mut x, mut hit) = (me.x.sub(speed), me.ext[0]);
         let off = x.sub(mark).max(mark.sub(x));
+        // The note's second word is its lane, the next one each crossing.
+        let lane = me.ext[1].rem_euclid(4);
+        let button = LANES[usize::try_from(lane).unwrap_or(0)];
         // One press for each crossing: its first word says it was judged.
-        if hit == 0 && cx.pressed("jump") && off <= good {
+        if hit == 0 && cx.pressed(button) && off <= good {
             let best = off <= perfect;
             let points = if best { 300 } else { 100 };
             hit = 1;
@@ -48,6 +55,7 @@ impl Ext for Note {
                 cx.set_counter("combo", 0);
             }
             (x, hit) = (right, 0);
+            cx.me.ext[1] = (lane + 1) % 4;
         }
         cx.me.x = x;
         cx.me.ext[0] = hit;

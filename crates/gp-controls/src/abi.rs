@@ -14,17 +14,17 @@ thread_local! {
     static TRIGGERS: RefCell<[f32; 2]> = const { RefCell::new([0.0; 2]) };
 }
 
-/// Starts the controls over in a layout: 1 an arcade cabinet's, else the
-/// NES's. The settings stay.
+/// Starts the controls over in a layout: 1 an arcade cabinet's, 2 the
+/// four lanes', else the NES's. The settings stay.
 #[unsafe(no_mangle)]
 pub extern "C" fn gp_controls_layout(arcade: u32) {
     CONTROLS.with(|c| {
         let mut c = c.borrow_mut();
         let opts = c.options();
-        let layout = if arcade == 1 {
-            Layout::Arcade
-        } else {
-            Layout::Nes
+        let layout = match arcade {
+            1 => Layout::Arcade,
+            2 => Layout::Lanes,
+            _ => Layout::Nes,
         };
         *c = Controls::new(layout, opts);
     });

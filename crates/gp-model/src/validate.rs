@@ -3209,7 +3209,8 @@ fn value_from(c: &mut Checker, model: &Model, at: &str, v: &crate::model::ValueF
     }
 }
 
-/// Features `input.axes` and `input.pointer`: words the page can show.
+/// Features `input.axes`, `input.pointer` and `input.hints`: words the
+/// page can show.
 fn input_hints(c: &mut Checker, i: &crate::model::Input) {
     let mut say = |at: String, words: &str| {
         if words.trim().is_empty() || words.contains(['\n', '\r']) {
@@ -3224,6 +3225,12 @@ fn input_hints(c: &mut Checker, i: &crate::model::Input) {
         if let Some(pad) = &p.pad {
             say("input.pointer.pad".into(), pad);
         }
+    }
+    for (a, words) in &i.hints {
+        say(format!("input.hints.{a}"), words);
+    }
+    for a in i.hints.keys().filter(|a| !i.actions.contains_key(*a)) {
+        c.add(format!("input.hints.{a}"), "is no action of input.actions");
     }
 }
 

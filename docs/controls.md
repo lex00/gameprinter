@@ -21,6 +21,7 @@ Testing on the screen page said nothing about the public page.
 `crates/gp-controls/src/lib.rs`, ported from the screen page's rules, which the owner tuned by hand on 2026-11-22 (`mechanic/input-timeline.js`, gone since the screen page reads its controls here too):
 
 - `Layout`: which button is which. `Nes`: A on the bottom button, B on the left and the right, Select, Start, the d-pad or the left stick. `Arcade`: Select the coin, Start the start, the d-pad or the left stick, any face button or the second stick the button; a cabinet reads one pad.
+- `Lanes`, for a model whose device is `lanes-4` ([Four lanes](#four-lanes)).
 - A stick is a direction past half its reach (`STICK_ON`).
 - `StickPull`: a lever is pulled once it has gone out the travel (6% of its reach by default) from the lowest it has been since the last pull, past a rest zone of 0.12, and let go once it has come back that far from the furthest it got. An axis never seen near the middle (a trigger a pad reports at -1) is no lever.
 - `Timeline`: each change of the buttons with its time; `take(t, now)` gives the buttons the game frame at time `t` reads. It may look `lead_ms` past the frame's time (8 by default), never past now. A press that began and ended since the last frame is read once. `assist_ms` holds a press on after it is let go (0 by default). `last_press` is the newest press let go: the ms it was held and the frames that read it, for the screen page's CONTROLS' TIMING box.
@@ -29,6 +30,19 @@ Testing on the screen page said nothing about the public page.
 The keys of each layout are the shell's table (`gp_present::shell::keys`, written to `shell-keys.js`), picked out in `controls.js` (`LAYOUTS`).
 
 The module shares no memory with the page: numbers in, numbers out (`src/abi.rs`).
+
+## Four lanes
+
+A game with four lanes names the device `lanes-4` in its model ([the model](model.md#input)): A, B, Select and Start, and `lane1` to `lane4`, left to right.
+
+| Lane | Key | Or | Controller | Bit, as a pad's |
+|---|---|---|---|---|
+| `lane1` | D | left arrow | d-pad left | left (6) |
+| `lane2` | F | down arrow | d-pad up | down (5) |
+| `lane3` | J | up arrow | the top face button | up (4) |
+| `lane4` | K | right arrow | the right face button | right (7) |
+
+Two fingers of each hand on the home row, or two buttons under each thumb. A is the bottom face button and B the left one; no stick is a lane. D, F, J and K are the game's while it plays, so F is not full screen in such a game. The lanes are four bits of the one byte a frame holds for a controller, so an input log, a frames file, a `.presses` file and the canonical state are as they were; spans name them `lane1@70-74`, and a file written from frames says `left`, `down`, `up` and `right` for lanes 1 to 4. `crates/gp-exts/scratch/words` is played with them: its note is in the next lane each crossing.
 
 ## Sticks and triggers
 
@@ -93,7 +107,7 @@ A stick in a hand is never still, and that is what a clip grows by. Measured on 
 
 ## What the page says
 
-`inputRows` in `controls.js` makes the key hint's words, ALL KEYS' rows and the public page's How to play lines from the model's own (`hint`, and the pointer's `pad`): "left stick or the arrows: rolls the ball", "a press on the picture: sends the ball there (with a pad: roll it with the left stick)". A pointer with no `pad` says "needs a mouse or a finger". A game that declares nothing has the hint it had.
+`inputRows` in `controls.js` makes the key hint's words, ALL KEYS' rows and the public page's How to play lines from the model's own (`hint`, the pointer's `pad`, and `[input.hints]` for a button): "left stick or the arrows: rolls the ball", "a press on the picture: sends the ball there (with a pad: roll it with the left stick)". A pointer with no `pad` says "needs a mouse or a finger". A game that declares nothing has the hint it had.
 
 `crates/gp-exts/scratch/aim` is a game with a stick and a pointer and no button at all, kept for the tests (`just scratch`); `scripts/web/aim.sh` builds it for the page check's section `pointer`, with a made-up theme for each kind of view and one whose ground turns.
 
@@ -126,7 +140,7 @@ The screen page (`mechanic/screen.js`) reads buttons alone: it plays the origina
 
 The public player (`preview.js`) and the screen page (`mechanic/screen.js`, the original beside the model) both read their controls this way, since 2026-11-25. The screen page's server serves `controls.js` and `shell-keys.js` from `scripts/web/page` and `gp_controls.wasm` from beside the player (`scripts/web/build-play.sh` builds both, or `$GP_CONTROLS_WASM`). On the NES layout a gamepad on the screen page is now the shell's table, as on the public page (A the bottom button, B the left and the right); the screen page had A on the bottom and the right, B on the left and the top. The screen page's GAME SPEED stays the page's own.
 
-`scripts/web/page/controls.test.mjs`, run by the page's release check on the module as built for the page, plays fixed cases through it: presses read at each frame's own time, a tap between two frames read once, the lead and the assist, a lever let go on the first of its way home, two NES pads as two controllers, the settings kept inside their ranges and the newest press's ms and frames.
+`scripts/web/page/controls.test.mjs`, run by the page's release check on the module as built for the page, plays fixed cases through it: presses read at each frame's own time, a tap between two frames read once, the lead and the assist, a lever let go on the first of its way home, two NES pads as two controllers, the four lanes' keys and buttons, the settings kept inside their ranges and the newest press's ms and frames.
 
 The older mechanic page read the game's buttons this way too from 2026-11-25 until it was removed on 2026-11-27; the screen page is the one page now. As there, an NES gamepad's right button is B (it was A), and on an arcade layout the right stick taps too.
 

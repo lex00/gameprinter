@@ -2,8 +2,8 @@
 // look"), as plain data: which rows the legend has for a game's layout and
 // how a key is written on a key cap. Nothing here knows a game or its keys:
 // the keys are the layout's own (page/controls.js LAYOUTS, read from the
-// shell's table), handed in, so a pad game and an arcade game each get
-// theirs. page.js draws what these return; keys.test.mjs checks them on
+// shell's table), handed in, so a pad game, an arcade game and a game of
+// four lanes each get theirs. page.js draws what these return; keys.test.mjs checks them on
 // both layouts.
 
 // A pad's buttons by bit, for a layout that names none (controls.js: A, B,
@@ -53,14 +53,26 @@ const ROWS = [
   ["select", "Select", "violet"],
   ["move", "Move", "cyan"],
   ["button", "Action", "pink"],
+  ["lane1", "Lane 1", "cyan"],
+  ["lane2", "Lane 2", "green"],
+  ["lane3", "Lane 3", "yellow"],
+  ["lane4", "Lane 4", "pink"],
   ["a", "A", "pink"],
   ["b", "B", "yellow"],
 ];
-export function legendOf(layout) {
+// `hints`: what the game's model says a button does, by the layout's name
+// of it (the frame's `{gp: "keys", hints}`); a row with one has those
+// words for its label, a capital first.
+export function legendOf(layout, hints = null) {
   const names = layout?.names ?? PAD;
+  const said = (id, label) => {
+    const h = hints?.[id];
+    return typeof h === "string" && h ? `${h.charAt(0).toUpperCase()}${h.slice(1)}` : label;
+  };
   const keysOf = (n) => layout?.keys?.[names.indexOf(n)] ?? [];
   const rows = [];
-  for (const [id, label, color] of ROWS) {
+  for (const [id, plain, color] of ROWS) {
+    const label = said(id, plain);
     if (id === "move") {
       const keys = ["left", "up", "down", "right"].map((d) => keysOf(d)[0]).filter(Boolean);
       if (keys.length) rows.push({ id, label, color, keys, press: null, say: `${label}, ${keys.map((k) => capOf(k).say).join(", ")}` });
@@ -80,7 +92,7 @@ export function legendOf(layout) {
 // with the saves and the rest, replaces it once one does).
 export function playGroup(layout) {
   const names = layout?.names ?? PAD;
-  const title = (n) => (n === "button" ? "Action" : n.charAt(0).toUpperCase() + n.slice(1));
+  const title = (n) => (n === "button" ? "Action" : n.charAt(0).toUpperCase() + n.slice(1).replace(/^ane(\d)$/, "ane $1"));
   return { name: "Play", rows: names.map((n, i) => ({ name: title(n), keys: (layout?.keys?.[i] ?? []).join(", "), how: "" })).filter((r) => r.keys) };
 }
 
@@ -89,7 +101,7 @@ export function playGroup(layout) {
 // game's own keys, as the legend's rows do. `dirs` the key each direction
 // presses (up, down, left, right), `buttons` each button the legend's rows
 // press (the coin, Start, Select, the game's buttons) with its key.
-export function touchPadOf(layout) {
+export function touchPadOf(layout, hints = null) {
   const names = layout?.names ?? PAD;
   const keyOf = (n) => (layout?.keys?.[names.indexOf(n)] ?? [])[0] ?? null;
   const dirs = {};
@@ -97,7 +109,7 @@ export function touchPadOf(layout) {
     const k = keyOf(d);
     if (k) dirs[d] = k;
   }
-  const buttons = legendOf(layout)
+  const buttons = legendOf(layout, hints)
     .filter((r) => r.press)
     .map((r) => ({ id: r.id, label: r.label, color: r.color, code: r.press }));
   return { dirs, buttons };

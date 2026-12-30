@@ -9,7 +9,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { AXES, Controls, PLACE_ONE, inputLine, inputRows } from "./controls.js";
+import { AXES, Controls, LAYOUTS, PLACE_ONE, inputLine, inputRows } from "./controls.js";
 
 const wasm = process.env.GP_CONTROLS_WASM;
 const skip = wasm ? false : "GP_CONTROLS_WASM isn't set";
@@ -113,6 +113,21 @@ test("the layouts' keys", { skip }, () => {
   c.keyDown("KeyX", 5);
   c.keyDown("ArrowRight", 5);
   assert.equal(c.bits, 1 | 128);
+  // The four lanes: D, F, J and K, or the arrows left, down, up and right,
+  // in the bits of a pad's left, down, up and right; on a controller the
+  // d-pad's left and up and the top and the right button.
+  c.clearKeys(6);
+  c.setLayout("lanes");
+  for (const [keys, bit] of [[["KeyD", "ArrowLeft"], 64], [["KeyF", "ArrowDown"], 32], [["KeyJ", "ArrowUp"], 16], [["KeyK", "ArrowRight"], 128]]) {
+    for (const k of keys) {
+      c.keyDown(k, 7);
+      assert.equal(c.bits, bit, k);
+      c.keyUp(k, 8);
+    }
+  }
+  pads = [{ buttons: [14, 12, 3, 1], axes: [0.9, 0.9, 0, 0] }];
+  assert.equal(c.now(), 64 | 32 | 16 | 128);
+  pads = [];
 });
 
 test("the settings are kept inside their ranges", { skip }, () => {
@@ -208,6 +223,8 @@ test("the hint is made from the game's own words, and a game of buttons has none
     "right trigger or E: rolls it twice as fast",
     "a press on the picture: sends the ball there (with a pad: roll it with the left stick)",
   ]);
+  // A button the model says the use of: the controller's, its keys, the words.
+  assert.deepEqual(inputRows(null, LAYOUTS.lanes, { lane1: "the left lane", up: "nothing here" }).map(inputLine), ["d-pad left or D, left arrow: the left lane"]);
   const needs = inputRows({ axes: {}, pointer: { hint: "fires", pad: null } });
   assert.deepEqual(needs.map(inputLine), ["a press on the picture: fires (needs a mouse or a finger)"]);
 });

@@ -588,15 +588,18 @@ function legendRow(r) {
   el.append(Object.assign(document.createElement("span"), { textContent: r.label }), keys);
   return el;
 }
-async function showLegend(name) {
-  if (name === legendLayout) return;
+let legendHints = "";
+async function showLegend(name, hints = null) {
+  const said = JSON.stringify(hints ?? null);
+  if (name === legendLayout && said === legendHints) return;
   legendLayout = name;
+  legendHints = said;
   const all = await layoutsOf().catch(() => null);
-  if (!all || legendLayout !== name) return;
-  const rows = legendOf(all[name]);
+  if (!all || legendLayout !== name || legendHints !== said) return;
+  const rows = legendOf(all[name], hints);
   $("legend-rows").replaceChildren(...rows.map(legendRow));
   $("legend").hidden = !rows.length;
-  drawTouch(all[name]);
+  drawTouch(all[name], hints);
 }
 // The rows that press the game work while one plays, and on a touch
 // screen the pad shows while one plays.
@@ -631,9 +634,9 @@ addEventListener("fullscreenchange", () => {
   document.body.dataset.full = document.fullscreenElement === document.documentElement ? "on" : "off";
 });
 let padKeys = {};
-function drawTouch(layout) {
+function drawTouch(layout, hints = null) {
   if (!TOUCH) return;
-  const t = touchPadOf(layout);
+  const t = touchPadOf(layout, hints);
   padKeys = t.dirs;
   $("touch-buttons").replaceChildren(
     ...t.buttons.map((b) => {
@@ -697,7 +700,8 @@ addEventListener("message", (e) => {
   const m = e.data;
   if (e.origin !== location.origin || e.source !== frame.contentWindow || !m || m.gp !== "keys") return;
   showInput(m.input);
-  void showLegend(m.layout === "arcade" ? "arcade" : "nes").then(() => legendPlays(!frame.hidden));
+  const hints = m.hints && typeof m.hints === "object" ? m.hints : null;
+  void showLegend(["arcade", "lanes"].includes(m.layout) ? m.layout : "nes", hints).then(() => legendPlays(!frame.hidden));
 });
 
 // ALL KEYS: every key the game and its shell take, in a dialog. The list

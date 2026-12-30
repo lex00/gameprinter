@@ -23,17 +23,40 @@ const keysOf = (a) => mine(a).filter((b) => !b.shift).flatMap((b) => b.keys);
  * - nes: A, B, Select, Start, up, down, left, right.
  * - arcade: coin, start, right, left, down, up and the button, an arcade
  *   input log's columns. 5 drops a coin and 1 starts, as MAME keys them,
- *   and the NES layout's Select and Start keys do too. */
+ *   and the NES layout's Select and Start keys do too.
+ * - lanes: A, B, Select, Start and four lanes in the bits of the NES's up,
+ *   down, left and right (lane 3, 2, 1, 4). D, F, J and K are the lanes
+ *   left to right, two a hand, and the arrows left, down, up and right
+ *   too; the four are the game's (F is not full screen's).
+ * `id` is the layout's name here, `code` the module's number for it, and
+ * `pad` a controller's button for each bit, in words. */
+const PAD_WORDS = ["the bottom button", "the left or the right button", "Select", "Start", "d-pad up", "d-pad down", "d-pad left", "d-pad right"];
 export const LAYOUTS = Object.freeze({
-  nes: Object.freeze({ arcade: false, keys: NES.map(keysOf), keys2: NES2.map(keysOf), taken: new Set(), names: null }),
+  nes: Object.freeze({ id: "nes", code: 0, arcade: false, keys: NES.map(keysOf), keys2: NES2.map(keysOf), taken: new Set(), names: null, pad: PAD_WORDS }),
   arcade: Object.freeze({
+    id: "arcade",
+    code: 1,
     arcade: true,
     keys: [[...keysOf("select"), "Digit5"], [...keysOf("start"), "Digit1"], keysOf("right"), keysOf("left"), keysOf("down"), keysOf("up"), keysOf("a")],
     keys2: [],
     taken: new Set(["Digit5", "Digit1"]),
     names: ["coin", "start", "right", "left", "down", "up", "button"],
+    pad: ["Select", "Start", "d-pad right", "d-pad left", "d-pad down", "d-pad up", "a face button"],
+  }),
+  lanes: Object.freeze({
+    id: "lanes",
+    code: 2,
+    arcade: false,
+    keys: [keysOf("a"), keysOf("b"), keysOf("select"), keysOf("start"), ["KeyJ", "ArrowUp"], ["KeyF", "ArrowDown"], ["KeyD", "ArrowLeft"], ["KeyK", "ArrowRight"]],
+    keys2: [],
+    taken: new Set(["KeyD", "KeyF", "KeyJ", "KeyK"]),
+    names: ["a", "b", "select", "start", "lane3", "lane2", "lane1", "lane4"],
+    pad: ["the bottom button", "the left button", "Select", "Start", "the top button", "d-pad up", "d-pad left", "the right button"],
   }),
 });
+/** The layout a model's input device plays in (preview.json's `device`,
+ * gp_model::Device): `arcade`, `lanes-4`, or the NES pad's. */
+export const layoutOf = (device) => (device === "arcade" ? "arcade" : device === "lanes-4" ? "lanes" : "nes");
 
 /** A pad's analog axes in the order a frame holds them
  * (gp_runtime::AXES), and the parts of the picture's size a spot is
@@ -51,15 +74,23 @@ const STAND = ["left2", "right2", "up2", "down2"].map((a) => [keysOf(a), a.start
 
 /** What a game reads beside its buttons, for its key hint and How to play:
  * a row for each stick, trigger and pointer the model names (preview.json's
- * `input`), with the model's own words. Each `{control, does, keys, note}`:
+ * `input`) and each button it says the use of (`hints`), with the model's
+ * own words. Each `{control, does, keys, note}`:
  * the pad's control in words, what it does, the keys that stand in for it
- * (`KeyboardEvent.code`s) and what a player without it does. Empty for a
- * game of buttons. */
-export function inputRows(input, layout = LAYOUTS.nes) {
-  if (!input) return [];
-  const axes = input.axes ?? {};
-  const rows = [];
+ * (`KeyboardEvent.code`s) and what a player without it does; a button's
+ * row has `button`, its name in the layout. Empty for a
+ * game of buttons that says nothing of them. */
+export function inputRows(input, layout = LAYOUTS.nes, hints = null) {
   const names = layout.names ?? NES;
+  // A button the model says the use of (preview.json's `hints`, by the
+  // device's button): the controller's button, its keys and the words.
+  const said = Object.entries(hints ?? {})
+    .map(([button, does]) => [names.indexOf(button), does])
+    .filter(([bit]) => bit >= 0)
+    .map(([bit, does]) => ({ control: layout.pad?.[bit] ?? names[bit], does, keys: layout.keys[bit] ?? [], note: "", button: names[bit] }));
+  if (!input) return said;
+  const axes = input.axes ?? {};
+  const rows = said;
   const dirKey = (d) => layout.keys[names.indexOf(d)]?.[0];
   for (const [side, keys] of [
     ["left", { x: ["left", "right"].map(dirKey), y: ["up", "down"].map(dirKey) }],
@@ -102,7 +133,7 @@ const stamp = (t) => {
 let compiled = null;
 
 /** Opens the controls on the module at `url` (gp_controls.wasm), in layout
- * `layout` ("nes" or "arcade").
+ * `layout` ("nes", "arcade" or "lanes").
  *
  * The page tells it the keys (`keyDown`, `keyUp`, `clearKeys`: the game's
  * keys are picked out by the layout, any other key is ignored) and calls
@@ -129,10 +160,10 @@ export class Controls {
     this.setOptions(options);
   }
 
-  /** Starts over in a layout: "nes" or "arcade". */
+  /** Starts over in a layout: "nes", "arcade" or "lanes". */
   setLayout(name) {
     this.layout = LAYOUTS[name] ?? LAYOUTS.nes;
-    this.x.gp_controls_layout(this.layout.arcade ? 1 : 0);
+    this.x.gp_controls_layout(this.layout.code);
     this.poll();
   }
 

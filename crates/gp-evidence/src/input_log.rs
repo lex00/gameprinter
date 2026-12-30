@@ -491,6 +491,12 @@ pub fn generate(frames: usize, spans: &[&str]) -> Result<InputLog, InputLogError
                 "down" => button::DOWN,
                 "left" => button::LEFT,
                 "right" => button::RIGHT,
+                // The `lanes-4` device's lanes are those four bits
+                // (gp_model::Device::Lanes4).
+                "lane1" => button::LEFT,
+                "lane2" => button::DOWN,
+                "lane3" => button::UP,
+                "lane4" => button::RIGHT,
                 other => return Err(bad(format!("unknown button {other:?}"))),
             };
         }
@@ -757,6 +763,15 @@ mod tests {
         assert_eq!(log.frames[2].pads[0], button::START);
         assert_eq!(log.frames[4].pads[0], 0);
         assert_eq!(log.frames[9].pads[0], button::RIGHT | button::B);
+        // The lanes of a `lanes-4` device are a pad's left, down, up, right.
+        assert_eq!(
+            generate(10, &["lane1+lane4@1-1", "lane2+lane3@2-2"])
+                .unwrap()
+                .frames,
+            generate(10, &["left+right@1-1", "down+up@2-2"])
+                .unwrap()
+                .frames
+        );
         assert!(generate(10, &["jump@1-2"]).is_err());
         assert!(generate(10, &["a@5-20"]).is_err());
         assert!(generate(10, &["a@5"]).is_err());

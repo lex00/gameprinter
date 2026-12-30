@@ -167,6 +167,24 @@ run = "b"
 
 Components read actions by name, never buttons. `nes-pad` has the buttons `a`, `b`, `select`, `start`, `up`, `down`, `left` and `right`.
 
+`lanes-4` has four lane buttons beside `a`, `b`, `select` and `start`: `lane1` to `lane4`, left to right, two for each hand. A page's keys are D, F, J and K, or the arrows left, down, up and right; a controller's are the d-pad's left and up and the top and the right face buttons ([controls](controls.md#four-lanes)). A hook reads them as any action (`cx.pressed("one")`, `cx.held("one")`). They take the bits of a pad's left, down, up and right, so a recording is a pad's, and a baseline's `holds` or `gp input-log generate --hold` names them `lane1` to `lane4`.
+
+```toml
+[input]
+device = "lanes-4"
+
+[input.actions]
+one = "lane1"
+two = "lane2"
+three = "lane3"
+four = "lane4"
+
+[input.hints]
+one = "hits a note in the first lane"
+```
+
+Feature `input.hints` (`[input.hints]`, action to words) says what an action does. The page's legend names the button's row by it, and the key hint and How to play say it after the controller's button and the keys: "d-pad left or D, left arrow: hits a note in the first lane". It is for any device.
+
 Feature `input.keep_direction` (`keep_direction = true` under `[input]`) latches the pad's directions as a game filters them: when a direction the game saw the frame before is still held, it sees only those, and a direction newly held waits until they are let go; with none of them held it sees every direction held. Buttons pass as they are, and a press is new against the latched pad. Donkey Kong's pad routine ($F549) does this into $15, so Up added while walking left at a ladder walks on and climbs the frame after Left is let go.
 
 Feature `input.four_way` (`four_way = true` under `[input]`) filters the stick to four ways, as a cabinet's restrictor plate or an emulator's four-way filter does. Opposite directions held together cancel. When the directions held change, a diagonal keeps the direction that just changed, so with right held, up added moves up; a diagonal reached from rest or from the other diagonal keeps its left or right. When they don't change, the filter keeps what it chose. It runs on the pad as it comes in, before `keep_direction` and `from_counter`, and its state (the directions held the frame before and the ones it chose) is a byte of the canonical state after the controller's.
