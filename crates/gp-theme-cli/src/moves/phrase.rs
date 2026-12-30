@@ -25,6 +25,10 @@ const PEAKS: [&str; 8] = [
     "extend", "low", "high", "hands", "knees", "feet", "step", "auto",
 ];
 
+/// A piece played this many times its take's speed or more reads as too
+/// fast when watched (GitHub issue 445).
+const FAST: f64 = 1.25;
+
 /// A phrase file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -267,7 +271,15 @@ impl Phrase {
                         ),
                         _ => String::new(),
                     };
-                    format!(", played at {s} times its speed{even}{legs}")
+                    let fast = match q.every {
+                        Some(e) if s >= FAST => format!(
+                            ", a quarter or more faster than it was performed and may read as too fast (every = {} plays it at {:.2} times)",
+                            e + 1.0,
+                            s * e / (e + 1.0)
+                        ),
+                        _ => String::new(),
+                    };
+                    format!(", played at {s} times its speed{fast}{even}{legs}")
                 });
                 let hold = (q.hold.filter(|h| *h != 0.0))
                     .map_or(String::new(), |h| format!(", held {h} at each"));
@@ -446,6 +458,16 @@ mod tests {
         assert!(p.said().contains(
             "bounce for 6 beats, a peak (low) every its nearest beats, held 0.7 at each"
         ));
+        // A piece sped up by a quarter or more names the next slower fit.
+        let mut fast = p.clone();
+        (fast.pieces[0].speed, fast.pieces[1].speed) = (Some(1.5), Some(1.2));
+        fast.pieces[1].every = Some(2.0);
+        let said = fast.said();
+        assert!(
+            said.contains("played at 1.5 times its speed, a quarter or more faster than it was performed and may read as too fast (every = 2 plays it at 0.75 times)"),
+            "{said}"
+        );
+        assert!(said.contains("played at 1.2 times its speed\n"), "{said}");
         // A file's takes scored: what Blender says of each, and its class.
         let takes: Vec<capture::Take> = [("wop", 240), ("cheer", 300), ("dip", 250), ("nod", 30)]
             .map(|(n, frames)| capture::Take {
