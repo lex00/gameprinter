@@ -893,6 +893,58 @@ fn add_phrase(
     Ok(shown(&m, &dir, &format!("Added the move {name}.\n")))
 }
 
+/// The library's move drawn from the same phrase as the move `of`, in
+/// `build`: its name (GitHub issue 444). A move that is no phrase's is
+/// drawn in no build and stands for itself. None when the library has
+/// no such move yet.
+pub(crate) fn drawn_in(root: &Path, of: &str, build: &phrase::Build) -> Result<Option<String>> {
+    let Some(mut want) = Move::read(&folder(root, of)?)?.phrase else {
+        return Ok(Some(of.to_owned()));
+    };
+    want.build = Some(build.clone());
+    Ok((all(root)?.into_iter())
+        .find(|(m, _)| m.phrase.as_ref() == Some(&want))
+        .map(|(m, _)| m.name))
+}
+
+/// The build the library's move `name` was drawn in, for a phrase's
+/// move drawn in one.
+pub(crate) fn build_of(root: &Path, name: &str) -> Option<phrase::Build> {
+    Move::read(&folder(root, name).ok()?).ok()?.phrase?.build
+}
+
+/// The phrase of the move `of` drawn again in `build`, as the new move
+/// `name` with `of`'s rights and words.
+pub(crate) fn draw_in(
+    root: &Path,
+    of: &str,
+    name: &str,
+    build: &phrase::Build,
+    program: &str,
+) -> Result<()> {
+    let dir = free(root, name)?;
+    let was = Move::read(&folder(root, of)?)?;
+    let Some(mut p) = was.phrase else {
+        bail!("the move {of} is no phrase's: only a phrase is drawn in a build");
+    };
+    p.build = Some(build.clone());
+    let tmp = making(root)?;
+    let (video, kept) = phrase::draw(program, &p, tmp.path())?;
+    let m = Move {
+        name: name.to_owned(),
+        phrase: Some(kept),
+        style: was.style,
+        dance: was.dance,
+        kind: was.kind,
+        rights: was.rights,
+        notes: was.notes,
+        tags: was.tags,
+        ..Move::default()
+    };
+    land(m, tmp, &video, &dir)?;
+    Ok(())
+}
+
 /// Every take of a motion-capture file scored as a piece of a phrase.
 fn takes(file: &Path, bpm: f64, out: Option<&Path>) -> Result<Outcome> {
     if !capture::is(&file.to_string_lossy()) || !file.is_file() {

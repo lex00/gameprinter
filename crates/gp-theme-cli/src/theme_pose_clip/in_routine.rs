@@ -15,7 +15,7 @@ use gp_mcp::pose;
 use gp_theme::pix::Rgba;
 use serde_json::{Value, json};
 
-use crate::moves::routine::{self, Clip, StandIn};
+use crate::moves::routine::{self, Clip, Laid, StandIn};
 
 /// A watch's choices.
 pub(super) struct Watch<'a> {
@@ -78,6 +78,80 @@ fn clip_of(dir: &Path, runs: &[PathBuf], name: &str) -> Result<Option<(String, C
     )))
 }
 
+/// The routine `l`'s moves the actor's `names` clips stand for: each
+/// move's clip and its name, and the move that drove every clip kept
+/// with one.
+#[allow(clippy::type_complexity)]
+fn held(
+    dir: &Path,
+    runs: &[PathBuf],
+    names: &[String],
+    l: &Laid,
+    root: &Path,
+) -> Result<(
+    BTreeMap<String, Clip>,
+    BTreeMap<String, String>,
+    Vec<String>,
+)> {
+    let (mut clips, mut by, mut drivers) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
+    for name in names {
+        let Some((driver, clip)) = clip_of(dir, runs, name)? else {
+            continue;
+        };
+        if let Some(stands) = l.stands_for(root, &driver)? {
+            by.insert(stands.clone(), name.clone());
+            clips.insert(stands, clip);
+        }
+        drivers.push(driver);
+    }
+    Ok((clips, by, drivers))
+}
+
+/// What an actor lacks of a routine (GitHub issue 444).
+pub(super) struct Lacks {
+    /// The library's folder.
+    pub root: PathBuf,
+    pub laid: Laid,
+    /// Each move he has no clip for, with its name in the library.
+    pub moves: Vec<(String, String)>,
+    /// The moves that drove his clips.
+    pub drivers: Vec<String>,
+}
+
+/// The moves of the routine of `file` the actor's `names` clips stand
+/// for none of.
+pub(super) fn lacks(
+    paths: &Paths,
+    dir: &Path,
+    runs: &[PathBuf],
+    names: &[String],
+    file: &Path,
+) -> Result<Lacks> {
+    let root = routine::library(paths)?;
+    let laid = routine::read(file, &root)?;
+    let (clips, _, drivers) = held(dir, runs, names, &laid, &root)?;
+    // A turn's move is found by the routine's prefix, and the move the
+    // actors come in on by its own name.
+    let enter = laid.routine.enter.as_ref().map(|e| e.name.as_str());
+    let moves = (laid.moves.keys())
+        .filter(|m| !clips.contains_key(*m))
+        .map(|m| {
+            let lib = if enter == Some(m.as_str()) {
+                m.clone()
+            } else {
+                format!("{}{m}", laid.routine.prefix)
+            };
+            (m.clone(), lib)
+        })
+        .collect();
+    Ok(Lacks {
+        root,
+        laid,
+        moves,
+        drivers,
+    })
+}
+
 /// The routine of `w.file` with the actor's `names` clips in the place of
 /// actor `w.who`'s figure, as a video when `w.out` is said.
 pub(super) fn watch(
@@ -90,17 +164,7 @@ pub(super) fn watch(
 ) -> Result<(Value, String)> {
     let root = routine::library(paths)?;
     let l = routine::read(w.file, &root)?;
-    let mut clips: BTreeMap<String, Clip> = BTreeMap::new();
-    let mut by: BTreeMap<String, String> = BTreeMap::new();
-    for name in names {
-        let Some((driver, clip)) = clip_of(dir, runs, name)? else {
-            continue;
-        };
-        if let Some(stands) = l.stands_for(&root, &driver)? {
-            by.insert(stands.clone(), name.clone());
-            clips.insert(stands, clip);
-        }
-    }
+    let (clips, by, _) = held(dir, runs, names, &l, &root)?;
     let missing: Vec<&String> = l.moves.keys().filter(|m| !clips.contains_key(*m)).collect();
     let mut said = format!(
         "{actor} has a clip for {} of the routine's {} moves.\n",

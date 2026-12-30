@@ -712,6 +712,41 @@ fn a_link_is_fetched_one_video_at_a_time_with_yt_dlp() {
     assert!(!d.path().join("moves/post").exists());
 }
 
+/// A phrase drawn in a build is found by the plain move of the same
+/// phrase and that build, and no other build finds it.
+#[test]
+fn a_phrase_drawn_in_a_build_is_found_by_its_plain_move_and_the_build() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("moves");
+    fs::write(d.path().join("pack.bvh"), b"x").unwrap();
+    let at = d.path().join("spin.toml");
+    let text = "format = \"gp-phrase 1\"\nbpm = 120\nfile = \"pack.bvh\"\n[[piece]]\ntake = \"turn\"\nbeats = 4\n";
+    let plain = phrase::Phrase::read(text, &at).unwrap();
+    let built = phrase::Phrase::read(&format!("{text}[build]\nlegs = 0.5\n"), &at).unwrap();
+    for (name, p) in [("spin", &plain), ("spin-fox", &built)] {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let m = Move {
+            name: name.to_owned(),
+            phrase: Some(p.clone()),
+            ..Move::default()
+        };
+        m.write(&dir).unwrap();
+    }
+    let short = built.build.clone().unwrap();
+    assert_eq!(
+        drawn_in(&root, "spin", &short).unwrap().as_deref(),
+        Some("spin-fox")
+    );
+    let other = phrase::Build {
+        legs: 2.0,
+        ..short.clone()
+    };
+    assert_eq!(drawn_in(&root, "spin", &other).unwrap(), None);
+    assert_eq!(build_of(&root, "spin-fox"), Some(short));
+    assert_eq!(build_of(&root, "spin"), None);
+}
+
 /// A span cut from a phrase sent two turns holds the second turn's
 /// first beat, and a span before it the first's.
 #[test]

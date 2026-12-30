@@ -182,6 +182,18 @@ pub enum SetCmd {
     /// later run goes on from there, and takes up a video already paid
     /// for. --dry-run prints each call and the total and makes none.
     Make(MakeArgs),
+    /// Make every clip he lacks for a routine (gp theme actor moves
+    /// routine; GitHub issue 444), one paid call each, one after
+    /// another. Each move he has no clip for goes in his set as the
+    /// clip ACTOR-MOVE, looping on --pose in place of the loop there,
+    /// driven by the move drawn in his build: the one the library has
+    /// of the same phrase, else it is drawn first, with no call.
+    /// Without --yes it is a dry run: each missing clip with its
+    /// seconds and cost and the whole cost, no call and nothing
+    /// written. A later run goes on from where one stopped: a call
+    /// already paid for is cut or taken up with no new one, and a clip
+    /// already made is left.
+    RoutineMake(RoutineMakeArgs),
 }
 
 /// The character whose set it is.
@@ -220,6 +232,10 @@ pub struct AddArgs {
     /// The clip goes round and round.
     #[arg(long = "loop")]
     pub looped: bool,
+    /// With --pose and --loop: it takes the pose's loop from the clip
+    /// that has it (gp theme pose clip --replace).
+    #[arg(long, requires = "pose")]
+    pub replace: bool,
     /// Crop the move's video to its performer first, in the video's own
     /// pixels.
     #[arg(long, value_name = "X,Y,W,H", value_delimiter = ',', num_args = 4)]
@@ -283,6 +299,51 @@ pub struct RecutArgs {
     /// Say what would be cut and write nothing.
     #[arg(long)]
     pub dry_run: bool,
+}
+
+#[derive(Args)]
+pub struct RoutineMakeArgs {
+    #[command(flatten)]
+    pub of: Of,
+    /// The routine file.
+    pub file: PathBuf,
+    /// The pose each new clip is shown for.
+    #[arg(long, value_name = "NAME")]
+    pub pose: String,
+    /// The build file (.toml) his moves are drawn in (gp move add
+    /// --build). Default: the one build the moves that drove his clips
+    /// were drawn in, else the plain figure's.
+    #[arg(long, value_name = "BUILD.toml")]
+    pub build: Option<PathBuf>,
+    /// The model each new clip is made on (default: the set's final
+    /// model).
+    #[arg(long)]
+    pub model: Option<String>,
+    /// What is behind him in each new clip, in words (default: the
+    /// set's).
+    #[arg(long, value_name = "WORDS")]
+    pub backdrop: Option<String>,
+    /// Lift each clip's figure from its ground: auto, vision, birefnet
+    /// or none. The set keeps it for all its clips (defaults --lift).
+    #[arg(long, value_name = "BY")]
+    pub lift: Option<String>,
+    /// Leave the floor's shadow out of each lifted clip. The set keeps
+    /// it for all its clips (defaults --shadow none).
+    #[arg(long)]
+    pub no_shadow: bool,
+    /// Stop before a call would take this run past this many credits.
+    #[arg(long, value_name = "CREDITS")]
+    pub budget: Option<u32>,
+    /// Print each clip, its cost and the total; make none. The default
+    /// without --yes.
+    #[arg(long, conflicts_with = "yes")]
+    pub dry_run: bool,
+    /// Yes to the cost: make them.
+    #[arg(long)]
+    pub yes: bool,
+    /// The service's address.
+    #[arg(long, default_value = rw::API, hide = true)]
+    pub api: String,
 }
 
 #[derive(Args)]
@@ -373,6 +434,9 @@ struct Clip {
     play: Option<String>,
     #[serde(default, rename = "loop", skip_serializing_if = "std::ops::Not::not")]
     looped: bool,
+    /// Its loop takes the pose's from the clip that has it (`--replace`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    replace: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     crop: Option<[u32; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -574,6 +638,9 @@ impl<'a> Ctx<'a> {
         }
         if c.looped && !matches!(how, How::Final { .. }) {
             v.push("--loop".to_owned());
+            if c.replace && c.pose.is_some() {
+                v.push("--replace".to_owned());
+            }
         }
         if c.whole_frame {
             v.push("--whole-frame".to_owned());
@@ -645,6 +712,9 @@ struct Step {
     what: String,
     model: String,
     credits: u32,
+    /// The call's length in whole seconds, for a call not yet made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seconds: Option<u32>,
     /// About how many pictures it is cut to and their bytes on disk, for
     /// a call not yet made.
     pictures: Option<usize>,
@@ -769,7 +839,7 @@ impl Ctx<'_> {
                 .and_then(|from| paid_for(&p, &a, &from, &model, r.approved)),
             _ => None,
         };
-        let (mut size, mut seam) = ((None, None), None);
+        let (mut size, mut seam, mut seconds) = ((None, None), None, None);
         let (what, credits) = match &kept {
             Some(k) => {
                 argv = self.argv(c, k);
@@ -791,6 +861,7 @@ impl Ctx<'_> {
                     seam = (!said.is_empty()).then(|| said.join("; "));
                 }
                 let credits = s.call.credits;
+                seconds = Some(s.call.seconds);
                 let what = match (&how, r.approved) {
                     (How::Final { .. }, _) => format!("its draft made final on {model}"),
                     (_, true) => format!("made again on {model} (it is approved)"),
@@ -804,6 +875,7 @@ impl Ctx<'_> {
             what,
             model,
             credits,
+            seconds,
             pictures: size.0,
             bytes: size.1,
             seam,
@@ -987,6 +1059,26 @@ impl Ctx<'_> {
             r.problems.dedup();
         }
         r
+    }
+
+    /// Every clip of his by name: the set's, and those the theme has
+    /// that the set does not name.
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = (self.set.clips.iter().map(|c| c.name.clone()))
+            .chain(self.others())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// The runs a clip's record is looked for in: the home's, then the
+    /// source's.
+    fn runs(&self) -> [PathBuf; 2] {
+        [
+            pose::run_dir(&self.paths.home, &self.of.game, &self.of.theme),
+            pose::source_run(&self.f.src),
+        ]
     }
 
     fn rows(&self, costs: bool) -> Vec<Row> {
@@ -1184,6 +1276,7 @@ fn add(a: &AddArgs, paths: &Paths) -> Result<Outcome> {
         pose: a.pose.clone(),
         play: a.play.clone(),
         looped: a.looped,
+        replace: a.replace,
         crop: a
             .crop
             .as_ref()
@@ -1201,11 +1294,16 @@ fn add(a: &AddArgs, paths: &Paths) -> Result<Outcome> {
     };
     // A pose plays one loop, and a sequence the game starts by name is
     // not a pose's.
-    if let Some(o) = (x.set.clips.iter())
-        .find(|o| c.looped && o.looped && o.name != c.name && c.pose.is_some() && o.pose == c.pose)
-    {
+    if let Some(o) = (x.set.clips.iter()).find(|o| {
+        c.looped
+            && !c.replace
+            && o.looped
+            && o.name != c.name
+            && c.pose.is_some()
+            && o.pose == c.pose
+    }) {
         bail!(
-            "the set's clip {} loops on the pose {} already, and a pose plays one loop: two are drawn at once. Change {} with this command, take it out with drop, or show {} for a sequence the game starts by name (--play ENTITY.NAME): an actor may have many of those",
+            "the set's clip {} loops on the pose {} already, and a pose plays one loop: two are drawn at once. Change {} with this command, take it out with drop, take the loop for this one with --replace, or show {} for a sequence the game starts by name (--play ENTITY.NAME): an actor may have many of those",
             o.name,
             c.pose.as_deref().unwrap_or_default(),
             o.name,
@@ -1494,19 +1592,43 @@ fn make(a: &MakeArgs, paths: &Paths, person: Person) -> Result<Outcome> {
     if total > 0 {
         spend_gate(a.yes, person)?.confirm(&text, &format!("Spend about {}?", price(total)))?;
     }
+    let failed = run_steps(
+        &mut x, &steps, a.budget, &a.api, paths, person, &mut text, &mut out,
+    )?;
+    Ok(Outcome {
+        json: out,
+        text,
+        exit: u8::from(failed),
+    })
+}
+
+/// The calls of `steps` made one after another, each written to the
+/// set as it is made, with what was made and what was not said in
+/// `text` and `out`. Whether a call failed.
+#[allow(clippy::too_many_arguments)]
+fn run_steps(
+    x: &mut Ctx,
+    steps: &[(Step, Option<String>)],
+    budget: Option<u32>,
+    api: &str,
+    paths: &Paths,
+    person: Person,
+    text: &mut String,
+    out: &mut Value,
+) -> Result<bool> {
     let (mut made, mut spent, mut stopped) = (Vec::new(), 0, None);
-    for (s, sha) in &steps {
-        if a.budget.is_some_and(|b| spent + s.credits > b) {
+    for (s, sha) in steps {
+        if budget.is_some_and(|b| spent + s.credits > b) {
             stopped = Some(format!(
                 "budget: {} would take the run to {} credits, past the cap of {}",
                 s.clip,
                 spent + s.credits,
-                a.budget.unwrap_or_default()
+                budget.unwrap_or_default()
             ));
             break;
         }
         let mut c = args(&s.argv)?;
-        (c.yes, c.api) = (true, a.api.clone());
+        (c.yes, c.api) = (true, api.to_owned());
         if let Err(e) = run_as(&c, paths, person) {
             stopped = Some(format!("{}: {e:#}", s.clip));
             break;
@@ -1545,7 +1667,7 @@ fn make(a: &MakeArgs, paths: &Paths, person: Person) -> Result<Outcome> {
         let _ = writeln!(
             text,
             "each waits on the pending page as one clip (gp theme pending {} {}). Nothing is approved: the owner says.",
-            a.of.game, a.of.theme
+            x.of.game, x.of.theme
         );
     }
     out["made"] = json!(made);
@@ -1554,6 +1676,265 @@ fn make(a: &MakeArgs, paths: &Paths, person: Person) -> Result<Outcome> {
     out["spent_credits"] = json!(spent);
     // Only a call that failed is an error: a budget stops a run as asked.
     let failed = stopped.as_ref().is_some_and(|w| !w.starts_with("budget:"));
+    Ok(failed)
+}
+
+/// One clip `routine-make` makes.
+struct Want {
+    /// The routine's move it stands for.
+    stands: String,
+    clip: Clip,
+    /// The library's move its driver is drawn from first, in his build.
+    draw: Option<String>,
+    /// It is not in the set yet.
+    new: bool,
+}
+
+/// The lines of a routine's missing clips, a table with its heads, and
+/// their whole cost in credits.
+fn lacking(rows: &[(&Want, &Row)]) -> (String, u32) {
+    let mut lines = vec![
+        ["move", "clip", "driven by", "seconds", "what", "cost"]
+            .map(str::to_owned)
+            .to_vec(),
+    ];
+    let mut total = 0;
+    for (w, r) in rows {
+        let (seconds, what, cost) = match &r.last {
+            Some(s) => {
+                total += s.credits;
+                let n = s.seconds.map_or("-".to_owned(), |n| format!("{n} s"));
+                (n, s.what.clone(), price(s.credits))
+            }
+            None if r.state == State::Made => (
+                "-".to_owned(),
+                "made already, in a cut that keeps no crop, foot and figure for a routine to place it by".to_owned(),
+                "-".to_owned(),
+            ),
+            None => (
+                "-".to_owned(),
+                format!("can't be made: {}", r.problems.join("; ")),
+                "-".to_owned(),
+            ),
+        };
+        lines.push(vec![
+            w.stands.clone(),
+            w.clip.name.clone(),
+            w.clip.driver.clone(),
+            seconds,
+            what,
+            cost,
+        ]);
+    }
+    (table(&lines), total)
+}
+
+fn routine_make(a: &RoutineMakeArgs, paths: &Paths, person: Person) -> Result<Outcome> {
+    let dry = a.dry_run || !a.yes;
+    let mut x = Ctx::open(&a.of, paths, true)?;
+    if let Some(by) = &a.lift {
+        super::lift::By::read(Some(by), None)?;
+        x.set.lift = Some(by.clone()).filter(|v| v != "none");
+    }
+    x.set.no_shadow |= a.no_shadow;
+    let l = super::in_routine::lacks(paths, &x.f.dir, &x.runs(), &x.names(), &a.file)?;
+    // His build: the one said, else the one his clips' moves are drawn in.
+    let build = match &a.build {
+        Some(f) => {
+            let text = fs::read_to_string(f)
+                .with_context(|| format!("{} is no file here", f.display()))?;
+            Some(crate::moves::phrase::Build::read(&text, f)?)
+        }
+        None => {
+            let mut all = Vec::new();
+            for d in (x.set.clips.iter().map(|c| &c.driver)).chain(&l.drivers) {
+                if let Some(b) = crate::moves::build_of(&l.root, d)
+                    && !all.contains(&b)
+                {
+                    all.push(b);
+                }
+            }
+            if all.len() > 1 {
+                bail!(
+                    "the moves that drove {}'s clips are drawn in {} builds: --build BUILD.toml says which",
+                    a.of.actor,
+                    all.len()
+                );
+            }
+            all.pop()
+        }
+    };
+    let mut wants = Vec::new();
+    for (m, lib) in &l.moves {
+        // A clip the set names for the move already, made or not.
+        let named = (x.set.clips.iter()).find(|c| {
+            (l.laid.stands_for(&l.root, &c.driver).ok().flatten()).as_deref() == Some(m.as_str())
+        });
+        if let Some(c) = named {
+            wants.push(Want {
+                stands: m.clone(),
+                clip: c.clone(),
+                draw: None,
+                new: false,
+            });
+            continue;
+        }
+        let name = format!("{}-{m}", a.of.actor);
+        if let Some(o) = x.set.clips.iter().find(|c| c.name == name) {
+            bail!(
+                "{}'s set has a clip {name} that the move {} drives, not the routine's {m}: gp theme actor moves drop takes it out",
+                a.of.actor,
+                o.driver
+            );
+        }
+        let (driver, draw) = match &build {
+            None => (lib.clone(), None),
+            Some(b) => match crate::moves::drawn_in(&l.root, lib, b)? {
+                Some(d) => (d, None),
+                None => (format!("{lib}-{}", a.of.actor), Some(lib.clone())),
+            },
+        };
+        if draw.is_some() && l.root.join(&driver).exists() {
+            bail!(
+                "the library's move {driver} is not {lib}'s phrase drawn in his build: gp move drop {driver} --yes takes it out, and this command draws it again"
+            );
+        }
+        wants.push(Want {
+            stands: m.clone(),
+            clip: Clip {
+                name,
+                driver,
+                pose: Some(a.pose.clone()),
+                looped: true,
+                replace: true,
+                model: a.model.clone(),
+                backdrop: a.backdrop.as_deref().map(|b| b.trim().to_owned()),
+                ..Clip::default()
+            },
+            draw,
+            new: true,
+        });
+    }
+    let mut drawn = Vec::new();
+    if !dry {
+        // Each move drawn in his build, with no call, and the set written:
+        // a later run finds both.
+        for w in &mut wants {
+            if let (Some(of), Some(b)) = (w.draw.take(), &build) {
+                let program = crate::moves::capture::program();
+                crate::moves::draw_in(&l.root, &of, &w.clip.driver, b, &program)
+                    .with_context(|| format!("drawing {of} in his build as {}", w.clip.driver))?;
+                drawn.push(w.clip.driver.clone());
+            }
+            if w.new {
+                x.set.clips.push(w.clip.clone());
+            }
+        }
+        x.write()?;
+    }
+    // A move yet to be drawn is costed as the plain move it is drawn
+    // from: the same phrase, as long.
+    let rows: Vec<Row> = (wants.iter())
+        .map(|w| {
+            let c = match &w.draw {
+                Some(of) => Clip {
+                    driver: of.clone(),
+                    ..w.clip.clone()
+                },
+                None => w.clip.clone(),
+            };
+            let mut r = x.row(&c, false);
+            if r.problems.is_empty() {
+                match x.step(&c, &r, true) {
+                    Ok(s) => r.last = s,
+                    Err(e) => r.problems.push(format!("{e:#}")),
+                }
+            }
+            r
+        })
+        .collect();
+    let both: Vec<(&Want, &Row)> = wants.iter().zip(&rows).collect();
+    let (lines, total) = lacking(&both);
+    let mut text = format!(
+        "{} lacks a clip for {} of the routine's {} moves ({})\n{lines}",
+        a.of.actor,
+        wants.len(),
+        l.laid.moves.len(),
+        a.file.display()
+    );
+    for w in wants.iter().filter(|w| w.draw.is_some()) {
+        let _ = writeln!(
+            text,
+            "{}: its move {} is drawn first, {} in his build, with no call; its cost is the plain move's",
+            w.clip.name,
+            w.clip.driver,
+            w.draw.as_deref().unwrap_or_default()
+        );
+    }
+    if !drawn.is_empty() {
+        let _ = writeln!(
+            text,
+            "drawn in his build, with no call: {}",
+            drawn.join(", ")
+        );
+    }
+    if build.is_none() && wants.iter().any(|w| w.new) {
+        let _ = writeln!(
+            text,
+            "no build is said and his clips' moves are drawn in none: each new clip is driven by the plain figure (--build BUILD.toml draws it in his)"
+        );
+    }
+    let stuck = (rows.iter())
+        .filter(|r| r.last.is_none() && r.state != State::Made)
+        .count();
+    if stuck > 0 {
+        let _ = writeln!(
+            text,
+            "{stuck} can't be made as they stand, and the total leaves them out"
+        );
+    }
+    let _ = writeln!(text, "total: {}", price(total));
+    let notice = trials(&rows.iter().collect::<Vec<_>>());
+    if let Some(n) = &notice {
+        let _ = writeln!(text, "{n}");
+    }
+    let steps: Vec<(Step, Option<String>)> = rows
+        .iter()
+        .filter_map(|r| Some((r.last.clone()?, r.sha256.clone())))
+        .collect();
+    let mut out = json!({
+        "actor": a.of.actor, "routine": a.file, "lacks": wants.len(),
+        "clips": both.iter().map(|(w, r)| json!({
+            "move": w.stands, "clip": w.clip.name, "driven_by": w.clip.driver,
+            "drawn_first_from": w.draw, "state": r.state, "problems": r.problems,
+            "step": r.last,
+        })).collect::<Vec<_>>(),
+        "drawn": drawn, "credits": total, "cost": dollars(total), "notice": notice,
+        "dry_run": dry,
+        // What the person's card says it costs (gp_mcp::asks::cost_of).
+        "dollars": f64::from(total) * rw::DOLLARS_PER_CREDIT,
+    });
+    if dry || steps.is_empty() {
+        text.push_str(if dry {
+            "dry run: no call was made and nothing was written; --yes makes them\n"
+        } else {
+            "nothing to make\n"
+        });
+        return Ok(Outcome::ok(out, text));
+    }
+    // A clip that can't be worked out is not left for the middle of a run.
+    if let Some((w, r)) = both
+        .iter()
+        .find(|(_, r)| r.last.is_none() && r.state != State::Made)
+    {
+        bail!("{} can't be made: {}", w.clip.name, r.problems.join("; "));
+    }
+    if total > 0 {
+        spend_gate(a.yes, person)?.confirm(&text, &format!("Spend about {}?", price(total)))?;
+    }
+    let failed = run_steps(
+        &mut x, &steps, a.budget, &a.api, paths, person, &mut text, &mut out,
+    )?;
     Ok(Outcome {
         json: out,
         text,
@@ -1778,15 +2159,7 @@ pub fn run(cmd: &SetCmd, paths: &Paths) -> Result<Outcome> {
                 crate::moves::outside_git(o, "a routine's video")?;
             }
             let x = Ctx::open(of, paths, true)?;
-            let mut names: Vec<String> = (x.set.clips.iter().map(|c| c.name.clone()))
-                .chain(x.others())
-                .collect();
-            names.sort();
-            names.dedup();
-            let runs = [
-                pose::run_dir(&paths.home, &of.game, &of.theme),
-                pose::source_run(&x.f.src),
-            ];
+            let (names, runs) = (x.names(), x.runs());
             let (json, text) = super::in_routine::watch(
                 paths,
                 &x.f.dir,
@@ -1838,5 +2211,6 @@ pub fn run(cmd: &SetCmd, paths: &Paths) -> Result<Outcome> {
         ),
         SetCmd::Recut(a) => recut(a, paths),
         SetCmd::Make(a) => make(a, paths, Person::here()),
+        SetCmd::RoutineMake(a) => routine_make(a, paths, Person::here()),
     }
 }

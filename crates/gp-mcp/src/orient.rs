@@ -127,6 +127,7 @@ pub const JOBS: &[Job] = &[
             "theme actor moves joins",
             "theme actor moves beside",
             "theme actor moves routine",
+            "theme actor moves routine-make",
             "theme actor moves add",
             "theme actor moves drop",
             "theme actor moves defaults",

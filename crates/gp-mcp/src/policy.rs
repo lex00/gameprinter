@@ -526,6 +526,13 @@ pub const TABLE: &[Row] = &[
     r("theme actor moves beside", J, Write),
     // Reads a routine and the actor's clips; with --out writes a video outside any repo: free.
     r("theme actor moves routine", J, Write),
+    // One paid video-to-video call a clip the actor lacks for a routine,
+    // asked once for the lot; --dry-run prints each and the total.
+    r(
+        "theme actor moves routine-make",
+        J,
+        Rule::Ask(Ask::Spend, DRY_RUN),
+    ),
     // Writes the theme's art.txt and look.txt from its records only with
     // --write (and the records with --take --write); else says what
     // would change.
@@ -1177,6 +1184,7 @@ pub const LONG: &[(&str, u64)] = &[
     ("theme pose clip", 1800),
     // A clip's call for each missing clip of a set, one after another.
     ("theme actor moves make", 3600),
+    ("theme actor moves routine-make", 3600),
     // The model's stages, clip by clip against the original.
     ("model refine", 1800),
     ("model static", 1800),
