@@ -241,6 +241,25 @@ pub(crate) fn onsets(song: &Path, beats: &Path, first: usize) -> Result<Onsets> 
 }
 
 impl Onsets {
+    pub fn read(file: &Path) -> Result<Self> {
+        let text =
+            fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+        let o: Self = toml::from_str(&text)
+            .with_context(|| format!("{} is no onsets file", file.display()))?;
+        if o.format != FORMAT || o.slots != SLOTS {
+            bail!(
+                "{}: format is {:?} with {} slots a beat, not {FORMAT:?} with {SLOTS}",
+                file.display(),
+                o.format,
+                o.slots
+            );
+        }
+        if o.low.len() != o.mid.len() || o.low.len() != o.high.len() {
+            bail!("{}: its three bands differ in length", file.display());
+        }
+        Ok(o)
+    }
+
     pub fn write(&self, file: &Path) -> Result<()> {
         fs::write(file, toml::to_string(self)?)
             .with_context(|| format!("writing {}", file.display()))

@@ -350,13 +350,13 @@ A slot is a quarter of a beat, and its strength is the strongest of its three ba
 |---|---|---|---|
 | `easy` | A bar's third beat at strength 1 or more | The two inner lanes, one for a whole bar | 1.5 a second |
 | `medium` | Every beat at 1 or more, a half beat at 2.5 or more | All four; a step of one lane at most between taps under a beat apart | 3 a second |
-| `hard` | Every beat at 1 or more, a half beat at 1.5 or more, a quarter at 3 or more | All four; a step of two at most; a tap is held and a first beat pressed on two lanes, as below | 6 a second |
+| `hard` | Every beat at 1 or more, a half beat at 1.5 or more, a quarter at 2 or more | All four; a step of two at most; a tap is held and a first beat pressed on two lanes, as below | 6 a second |
 
 - **Thin bars.** A bar whose bass is out or thin (`--bars`), or that is 6 dB or more under the usual bar's loudness, is made one level down: a hard chart's as medium, a medium's as easy, an easy's with its first beat alone. A bar 30 dB under has no tap.
-- **Bars again.** From medium up a bar's slots and lanes are used again for the next bar, or the next three, as its numbers choose, while the bars are as full and no turn starts. A lane the rules below refuse there is chosen afresh.
+- **Bars again.** A bar keeps no more slots than the cap allows were it played twice over: its weakest go. From medium up a bar's slots and lanes are used again for the next bar, or the next three, as its numbers choose, while the bars are as full and no turn starts. A lane the rules below refuse there is chosen afresh.
 - **The cap.** No two seconds hold more taps than twice the cap. Where they would, the weakest tap goes, a bar's first beat last and a turn's never.
 - **Turns.** With `--routine` the beat each turn starts on has a tap, the taps start with the first turn and stop at the routine's end, and an easy chart has no tap in the two beats before a turn.
-- **Lanes.** A tap whose strongest band is the low one goes to an outer lane, the middle one to an inner lane, the high one to the other hand than the tap before. Of the lanes left, the hand with fewer taps so far gets it, and the bar's numbers choose between equals. No lane is used twice a quarter of a beat apart, and taps under a beat apart change lane where they can.
+- **Lanes.** A tap whose strongest band is the low one goes to an outer lane, the middle one to an inner lane, the high one to the other hand than the tap before. A lane used half as much again as the least used, and four taps more, is passed over, so the outer lanes get their share. Of the lanes left, the hand with fewer taps so far gets it, and the bar's numbers choose between equals. No lane is used twice a quarter of a beat apart, and taps under a beat apart change lane where they can.
 - **Held and doubled, on hard.** A tap whose strongest band is the middle or the high one, with a beat and a half or more to the next tap, is held until half a beat before it, four beats at most. A bar's first beat whose low band is at 3 or more is pressed on its lane and the lane across from it, where the cap has room; never three lanes.
 - **The numbers.** Each bar has its own, from the seed and the bar's count, so another seed makes another chart and a change to one bar's rule leaves the other bars' choices as they were.
 

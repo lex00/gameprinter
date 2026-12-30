@@ -111,6 +111,7 @@ pub const JOBS: &[Job] = &[
             "move beats",
             "move bars",
             "move onsets",
+            "move chart",
             "move tap",
             "move watch",
             "move routine",

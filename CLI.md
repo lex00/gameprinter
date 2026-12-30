@@ -82,6 +82,7 @@ These are the public commands: a step of a ladder, an MCP tool, the page or a pe
 | `gp move add` | Add a video to the library as a move and measure it. A file is copied in. A link is fetched with yt-dlp, one video at a time: a playlist, a channel or a search is refused. A motion-capture file (.fbx, .bvh) is drawn by Blender as a plain figure from its skeleton, and that video is the move's. A phrase file (.toml) joins pieces of several takes on a beat into one figure's video |
 | `gp move bars` | A song's bars, from its bass: which beat of every four the kick falls on, and the stretches of whole bars where the bass is out |
 | `gp move beats` | Find a song's beats from its sound and write them as a file a game keeps. A file of the person's taps anchors the grid: each tap is a beat |
+| `gp move chart` | Make a chart of taps from a song's beats and onsets, by level: the same file for the same song, files, level and seed |
 | `gp move drop` | Remove a move's folder. Without --yes it lists what it would remove and removes nothing |
 | `gp move ends` | Compare the pose each move starts in and the pose it ends in across moves: the ends that are alike as groups, the moves that can follow each other, and each move's ends kept in its record |
 | `gp move figure` | Keep a picture as the library's figure, the plain figure every rig is rendered on. With no file, say which it has |

@@ -30,6 +30,7 @@ use crate::Outcome;
 mod bars;
 pub(crate) mod capture;
 pub(crate) mod chart;
+mod chart_make;
 pub(crate) mod driver;
 mod ends;
 mod fill;
@@ -259,6 +260,36 @@ pub enum MoveCmd {
         /// The file to write (default: SONG.onsets.toml beside the song).
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Make a chart of taps from a song's beats and onsets, by level:
+    /// the same file for the same song, files, level and seed.
+    Chart {
+        /// The song, a sound file.
+        song: PathBuf,
+        /// The song's beats, a file of `gp move beats`.
+        #[arg(long)]
+        beats: PathBuf,
+        /// The song's bars, a file of `gp move bars`: where a bar starts
+        /// and where the bass is out, which thins the taps.
+        #[arg(long)]
+        bars: Option<PathBuf>,
+        /// The song's onsets, a file of `gp move onsets`. Without it the
+        /// song is measured as that command does.
+        #[arg(long)]
+        onsets: Option<PathBuf>,
+        /// A routine: each of its turns starts with a tap, and the taps
+        /// stop at its end.
+        #[arg(long)]
+        routine: Option<PathBuf>,
+        /// How hard the chart is.
+        #[arg(long, value_enum)]
+        level: chart_make::Level,
+        /// The number that settles what the rules leave open.
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+        /// The chart to write.
+        #[arg(long)]
+        out: PathBuf,
     },
     /// Write a page that plays a song and keeps the person's taps on its
     /// beats, with the song copied beside it.
@@ -1929,6 +1960,30 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             Ok(Outcome::ok(
                 json!({ "onsets": out, "slots": o.low.len(), "bars": o.loudness.len() }),
                 format!("{}Wrote {}.\n", o.said(), out.display()),
+            ))
+        }
+        MoveCmd::Chart {
+            song,
+            beats,
+            bars,
+            onsets,
+            routine,
+            level,
+            seed,
+            out,
+        } => {
+            let from = chart_make::From {
+                song,
+                beats,
+                bars: bars.as_deref(),
+                onsets: onsets.as_deref(),
+                routine: routine.as_deref(),
+            };
+            let (c, said) = chart_make::chart(&from, *level, *seed)?;
+            fs::write(out, c.text()?).with_context(|| format!("writing {}", out.display()))?;
+            Ok(Outcome::ok(
+                json!({ "chart": out, "taps": c.tap.len(), "level": c.level, "seed": seed, "made_by": c.made_by }),
+                format!("{said}Wrote {}.\n", out.display()),
             ))
         }
         MoveCmd::Tap { song, out } => {
