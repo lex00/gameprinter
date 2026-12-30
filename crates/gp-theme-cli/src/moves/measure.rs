@@ -1281,5 +1281,20 @@ mod trails {
         };
         assert_eq!(made(2).trails(&driver, 2.0, 0.75), Some(2));
         assert_eq!(made(0).trails(&driver, 2.0, 0.75), None);
+        // Played once (GitHub issue 451): the driver is as long as the
+        // video, the whole of it one turn, and the video three frames late.
+        let once = Series {
+            rate: 24.0,
+            whole: (0..96).map(burst).collect(),
+            ..Series::default()
+        };
+        let made = Series {
+            rate: 24.0,
+            whole: (0..96)
+                .map(|k| if k < 3 { 0.0 } else { burst(k - 3) })
+                .collect(),
+            ..Series::default()
+        };
+        assert_eq!(made.trails(&once, 4.0, 0.75), Some(3));
     }
 }

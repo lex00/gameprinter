@@ -183,6 +183,72 @@ pub(super) fn loop_cut(
     }))
 }
 
+/// How far into its video a clip played once starts ([`once_cut`]).
+pub(super) struct Trailed {
+    /// The frames the video follows its driver late: the clip's first
+    /// picture is that many on.
+    pub frames: usize,
+    /// That frame's time in the video, in seconds.
+    pub start: f64,
+    /// An earlier cut of the video measured it.
+    pub again: bool,
+    pub said: String,
+}
+
+/// What a dry run says of a clip played once before its video is made.
+pub(super) const ONCE: &str = "played once: a model's video follows its driver 2 to 4 frames late, so the cut measures how many against the driver and starts the clip that many frames on (--start SECONDS for a start of your own, 0 for the video's first frame)";
+
+/// Where the video a move drove is cut for a clip played once: a model
+/// follows its driver a frame or more late, so the clip starts that many
+/// frames on and its own motion is on the driver's
+/// ([`measure::Series::trails`], as [`loop_cut`] starts a loop). `driver`
+/// is the driver as it was sent, else the move's video, played once from
+/// its first frame. `kept` is what an earlier cut of the video measured,
+/// taken again. None when the video is not seen to follow late.
+pub(super) fn once_cut(
+    video: &Path,
+    driver: Option<&Path>,
+    settle: f64,
+    kept: Option<usize>,
+) -> Result<Option<Trailed>> {
+    let series = measure::every_frame(video)?;
+    let late = match (kept, driver) {
+        (Some(n), _) => Some(n),
+        (None, Some(d)) => {
+            let d = measure::every_frame(d)?;
+            late_of(&series, &d, settle)
+        }
+        (None, None) => None,
+    };
+    // The video's last frames are left to play.
+    let Some(frames) = late.filter(|n| *n > 0 && n * 2 < series.whole.len()) else {
+        return Ok(None);
+    };
+    let start = frames as f64 / series.rate;
+    Ok(Some(Trailed {
+        frames,
+        start,
+        again: kept.is_some(),
+        said: format!(
+            "played once: the video follows its driver {frames} frame(s) late{}, so the clip starts {frames} frame(s) on, at {start:.3} s of the video, and its motion is on the driver's (--start SECONDS for a start of your own, 0 for the video's first frame)",
+            if kept.is_some() {
+                ", as the clip's earlier cut measured"
+            } else {
+                ""
+            }
+        ),
+    }))
+}
+
+/// The frames `video` follows `driver` late, a driver played once: the
+/// whole of it is the one turn it is measured over.
+fn late_of(video: &measure::Series, driver: &measure::Series, settle: f64) -> Option<usize> {
+    let one = driver.whole.len() as f64 / driver.rate;
+    video
+        .trails(driver, one, settle)
+        .and_then(|n| usize::try_from(n).ok())
+}
+
 impl Driven {
     /// What a clip that loops says of its driver before it is paid for,
     /// a line each: a marked loop's turns and the call's length, why

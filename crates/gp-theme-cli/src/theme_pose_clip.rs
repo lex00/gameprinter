@@ -939,6 +939,9 @@ struct Paid {
     /// many: kept with the candidate, so the video cut again gives the
     /// same pictures.
     loop_cut: Option<[usize; 2]>,
+    /// The frames a clip played once starts into its video, the frames
+    /// the video follows its driver late: kept with the candidate too.
+    trails: Option<usize>,
     /// The figure a clip on a backdrop was sized by: kept with the
     /// candidate too.
     fit: Option<sized::Fit>,
@@ -976,9 +979,54 @@ fn ledger_recipe(p: &Plan, task: Option<&str>) -> Option<Paid> {
             task: e.task?,
             credits: e.credits_est,
             loop_cut: None,
+            trails: None,
             fit: None,
         })
     })
+}
+
+/// What a cut says of a clip played once whose video is not seen to
+/// follow its driver late.
+const NOT_LATE: &str = "played once: the video is not seen to follow its driver late, so the clip starts on its first frame (--start SECONDS for another)";
+
+/// A file the run keeps of `task`'s call, whichever clip it was made
+/// for: its video (`.mp4`) or the driver as it was sent (`.driver.mp4`).
+fn task_file(p: &Plan, task: &str, end: &str) -> Option<PathBuf> {
+    let end = format!("-{}{end}", pose::safe(task));
+    let mut found: Vec<PathBuf> = fs::read_dir(p.run.join("clips"))
+        .ok()?
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|f| {
+            f.file_name()
+                .is_some_and(|n| n.to_string_lossy().ends_with(&end))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().next()
+}
+
+/// Where the video of `k`'s call is cut for a clip played once
+/// ([`driven::once_cut`]): against the driver as it was sent, else the
+/// move's video, and as an earlier cut of the video for this clip
+/// measured it.
+fn once_cut(
+    p: &Plan,
+    paths: &Paths,
+    k: &Paid,
+    video: &Path,
+    settle: f64,
+) -> Result<Option<driven::Trailed>> {
+    let before = pose::candidates(&p.run, &p.cell)
+        .iter()
+        .rev()
+        .filter(|c| c.task == k.task)
+        .find_map(|c| c.settings.get("trails")?.parse().ok());
+    let driver = task_file(p, &k.task, ".driver.mp4").or_else(|| {
+        (k.recipe.driven_by.as_ref())
+            .and_then(|d| crate::moves::driver::find(paths, &d.name, false).ok())
+            .map(|d| d.video)
+    });
+    driven::once_cut(video, driver.as_deref(), settle, before)
 }
 
 /// The task whose video `file` is, by the ledger's `downloaded` lines.
@@ -2332,6 +2380,9 @@ fn review(
     if let Some([start, frames]) = paid.and_then(|k| k.loop_cut) {
         settings.insert("loop_cut".to_owned(), format!("{start},{frames}"));
     }
+    if let Some(n) = paid.and_then(|k| k.trails) {
+        settings.insert("trails".to_owned(), n.to_string());
+    }
     if let Some(f) = &m.fit {
         settings.insert("figure_fit".to_owned(), f.kept());
     }
@@ -2445,6 +2496,28 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
             };
             let _ = writeln!(text, "  {what}: {}", f.display());
         }
+        // A clip played once is cut the frames its video follows its
+        // driver late: how many, where the video is made already.
+        if !a.looped && a.start.is_none() {
+            let said = match (&call, &a.task) {
+                (Some(s), _) => s.driven.is_some().then(|| driven::ONCE.to_owned()),
+                (None, Some(t)) => ledger_recipe(&p, Some(t))
+                    .filter(|k| k.recipe.driven_by.is_some())
+                    .map(|k| -> Result<String> {
+                        let Some(f) = task_file(&p, t, ".mp4") else {
+                            return Ok(driven::ONCE.to_owned());
+                        };
+                        let cut = once_cut(&p, paths, &k, &f, a.settle)?;
+                        out["trails"] = json!(cut.as_ref().map(|c| c.frames).unwrap_or(0));
+                        Ok(cut.map_or_else(|| NOT_LATE.to_owned(), |c| c.said))
+                    })
+                    .transpose()?,
+                (None, None) => None,
+            };
+            if let Some(said) = said {
+                let _ = writeln!(text, "  {said}");
+            }
+        }
         for n in &p.notes {
             let _ = writeln!(text, "  note: {n}");
         }
@@ -2512,6 +2585,7 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
                         task,
                         credits: s.call.credits,
                         loop_cut: None,
+                        trails: None,
                         fit: None,
                     })
                 }
@@ -2590,6 +2664,25 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
                 "seam": l.cut.seam, "first": l.cut.first, "again": l.cut.again,
                 "from": l.from, "to": l.to});
             p.notes.push(l.said);
+        }
+    }
+    // A clip played once starts the frames its video follows its driver
+    // late: what a cut of this call's video measured before, else what
+    // this one measures. --start says another.
+    if let Some(k) = paid.as_mut()
+        && k.recipe.driven_by.is_some()
+        && !a.looped
+        && let Some(f) = &video
+        && a.start.is_none()
+    {
+        match once_cut(&p, paths, k, f, a.settle).map_err(after)? {
+            Some(c) => {
+                turned.start = Some(c.start);
+                k.trails = Some(c.frames);
+                out["trails"] = json!({"frames": c.frames, "start": c.start, "again": c.again});
+                p.notes.push(c.said);
+            }
+            None => p.notes.push(NOT_LATE.to_owned()),
         }
     }
     // The speed an earlier cut of this call's video kept is taken again,
