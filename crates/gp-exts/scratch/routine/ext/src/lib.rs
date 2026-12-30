@@ -1,0 +1,17 @@
+//! Routine's own code: the scratch game gp's tests hold a routine to
+//! (GitHub issue 440). It has no rule of its own: `routine_actor` is gp's
+//! hook of a routine's actor ([`gp_sim::routine::Actor`]), which stands
+//! each actor where the model's tables say for the song's frame and starts
+//! its place's move.
+
+use gp_sim::{Ext, Exts};
+
+/// Every hook, by the name the model's `ext` gives it.
+pub fn exts() -> Exts {
+    let mut out = Exts::new();
+    out.insert(
+        "routine_actor".into(),
+        Box::new(gp_sim::routine::Actor) as Box<dyn Ext>,
+    );
+    out
+}

@@ -1,0 +1,29 @@
+# Template manifest for Routine, a game started from nothing (gp game
+# new --empty). An original (docs/originals.md): its assets are written in
+# authored.toml, and `gp template build --write` keeps the pins below.
+[template]
+format = "0.1.1"
+id = "routine"
+title = "Routine"
+tier = "open"
+model = "model.toml"
+contract = "fidelity.toml"
+
+[source]
+id = "routine"
+platform = "nes"
+how = "authored"
+accepts = ["a2a163f085f1b1d34473ace0fbab900b47e4ee8bcf916ff9672d3cc48576c52f"]
+
+[recipe]
+asset_map = "asset-map.toml"
+asset_map_sha256 = "483c907cd51fe503f12bc58e0463b58c31f205034c6e3d10d543bd6b55493272"
+lifted_sha256 = "7a4cd18c9170a3cc17844844a65ef180fba580c07f4ea5a298c82314db18ea4b"
+
+[slots]
+level = "layout"
+metatiles = "tileset"
+palettes = "palettes"
+routine_places = "behavior"
+routine_turns = "behavior"
+tiles = "graphics"

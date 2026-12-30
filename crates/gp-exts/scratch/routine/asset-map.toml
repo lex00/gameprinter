@@ -1,0 +1,69 @@
+# Asset map for Routine, an original template (docs/originals.md). Written by
+# gp template build from the template's authored.toml; don't edit it by hand.
+# The offsets are into the data image the build makes, which holds the
+# authored assets one after another and no code.
+schema = 1
+source = "routine"
+title = "Routine"
+sha256 = "a2a163f085f1b1d34473ace0fbab900b47e4ee8bcf916ff9672d3cc48576c52f"
+
+[[asset]]
+name = "tiles"
+format = "chr-2bpp"
+region = "chr"
+offset = 0x0000
+tiles = 32
+tiles_per_row = 16
+
+[[asset]]
+name = "palettes"
+format = "palette"
+region = "prg"
+offset = 0x0000
+count = 8
+
+[[asset]]
+name = "metatiles"
+format = "metatiles"
+region = "prg"
+offset = 0x0020
+count = 4
+names = ["air", "ground", "goal", "earth"]
+property = [
+  { name = "solid", region = "prg", offset = 0x0030 },
+]
+
+[[asset]]
+name = "routine_places"
+format = "table"
+count = 3
+column = [
+  { name = "x", region = "prg", offset = 0x0034, hi_offset = 0x0037 },
+  { name = "y", region = "prg", offset = 0x003a, hi_offset = 0x003d },
+  { name = "size", region = "prg", offset = 0x0040, hi_offset = 0x0043 },
+  { name = "enter", region = "prg", offset = 0x0046, hi_offset = 0x0049 },
+  { name = "enter_frames", region = "prg", offset = 0x004c, hi_offset = 0x004f },
+  { name = "enter_wait", region = "prg", offset = 0x0052, hi_offset = 0x0055 },
+]
+
+[[asset]]
+name = "routine_turns"
+format = "table"
+count = 7
+column = [
+  { name = "at", region = "prg", offset = 0x0058, hi_offset = 0x005f },
+  { name = "slide", region = "prg", offset = 0x0066, hi_offset = 0x006d },
+  { name = "step", region = "prg", offset = 0x0074, hi_offset = 0x007b },
+  { name = "move", region = "prg", offset = 0x0082, hi_offset = 0x0089 },
+  { name = "round", region = "prg", offset = 0x0090, hi_offset = 0x0097 },
+]
+
+[[asset]]
+name = "level"
+format = "level-grid"
+region = "prg"
+offset = 0x009e
+width = 16
+height = 15
+legend = ".#G="
+metatiles = "metatiles"

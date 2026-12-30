@@ -1,0 +1,46 @@
+# The routine from its first frame to past its end: three actors come in
+# one after another, do their places' moves, slide a place on over the first
+# turn's last beat, and hold the last frame from the end (GitHub issue 440).
+format = "0.2.0"
+model = "routine"
+level = "main"
+description = "Three actors through a routine of two turns"
+recorded = "hand"
+frames = 500
+holds = []
+digest = "16da7cc423a2de511ff5aeab7a5b77df0116d15487fccd7ca7277d1444a3d05a"
+
+[[expect]]
+frame = 226
+path = "entities.actor[0].x"
+equals = "120"
+
+[[expect]]
+frame = 226
+path = "entities.actor[1].y"
+equals = "144"
+
+[[expect]]
+frame = 226
+path = "entities.actor[1].ext[0]"
+equals = "72"
+
+[[expect]]
+frame = 300
+path = "entities.actor[1].x"
+equals = "120"
+
+[[expect]]
+frame = 500
+path = "level"
+equals = "main"
+
+[[expect]]
+frame = 500
+path = "rules.game.state"
+equals = "playing"
+
+[[expect]]
+frame = 500
+path = "counters.song"
+equals = "499"

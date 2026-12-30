@@ -17,6 +17,8 @@ mod glide;
 mod hashing;
 #[path = "../scratch/own_rule/ext/src/lib.rs"]
 mod own_rule;
+#[path = "../scratch/routine/ext/src/lib.rs"]
+mod routine;
 #[path = "../scratch/station/ext/src/lib.rs"]
 mod station;
 #[path = "../scratch/trail/ext/src/lib.rs"]
@@ -78,6 +80,11 @@ pub const ENTRIES: &[Entry] = &[
         model: "station",
         key: "station",
         exts: station::exts,
+    },
+    Entry {
+        model: "routine",
+        key: "routine",
+        exts: routine::exts,
     },
 ];
 
@@ -148,7 +155,7 @@ mod tests {
     #[test]
     fn the_scratch_games_name_their_own_hooks() {
         for name in [
-            "own_rule", "aim", "trail", "cheer", "words", "glide", "station",
+            "own_rule", "aim", "trail", "cheer", "words", "glide", "station", "routine",
         ] {
             let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("scratch")
@@ -190,7 +197,7 @@ mod tests {
         };
         for e in ENTRIES.iter().filter(|e| {
             ![
-                "demo", "own_rule", "aim", "trail", "cheer", "words", "glide", "station",
+                "demo", "own_rule", "aim", "trail", "cheer", "words", "glide", "station", "routine",
             ]
             .contains(&e.key)
         }) {

@@ -1,0 +1,101 @@
+# Routine: the assets, as data (docs/originals.md). `gp template build`
+# lays them out and writes asset-map.toml; levels are one character per
+# 16x16 cell, from the metatiles' chars.
+format = "0.1.0"
+source = "routine"
+title = "Routine"
+
+# The pictures: 32 tiles of 8x8, 16 a row, drawn in tiles.pix.
+[[asset]]
+name = "tiles"
+format = "chr-2bpp"
+tiles = 32
+tiles_per_row = 16
+file = "tiles.pix"
+
+# Four background palettes, then four sprite palettes (the player, then
+# three spare). NES color numbers. The stage is drawn in the first: sky
+# blue, brown earth, green grass on top, dark earth.
+[[asset]]
+name = "palettes"
+format = "palette"
+palettes = [
+  [0x21, 0x17, 0x2A, 0x07],
+  [0x21, 0x17, 0x2A, 0x07],
+  [0x21, 0x28, 0x16, 0x0F],
+  [0x21, 0x30, 0x10, 0x00],
+  [0x21, 0x16, 0x30, 0x0F],
+  [0x21, 0x12, 0x30, 0x0F],
+  [0x21, 0x06, 0x26, 0x0F],
+  [0x21, 0x28, 0x38, 0x0F],
+]
+
+[[asset]]
+name = "metatiles"
+format = "metatiles"
+properties = ["solid"]
+metatile = [
+  { name = "air", char = ".", tiles = [0x00, 0x00, 0x00, 0x00], solid = 0 },
+  { name = "ground", char = "#", tiles = [0x01, 0x01, 0x01, 0x01], solid = 1 },
+  { name = "goal", char = "G", tiles = [0x04, 0x05, 0x14, 0x15], solid = 0 },
+  { name = "earth", char = "=", tiles = [0x06, 0x06, 0x06, 0x06], solid = 1 },
+]
+
+# The routine's places, a row each, in the order the actors go round them:
+# the feet and a figure's height there in pixels, then how the place's actor
+# comes in: the move it plays once first (its number among the actor's
+# `plays` names and one), over how many frames, after how many.
+[[asset]]
+name = "routine_places"
+format = "table"
+columns = ["x", "y", "size", "enter", "enter_frames", "enter_wait"]
+rows = [
+  [48, 112, 48, 3, 30, 0],
+  [208, 112, 48, 3, 30, 15],
+  [128, 208, 96, 3, 30, 30],
+]
+
+# Its turns, a row for each place of each turn: the song's frame the turn
+# starts on, the frames of the slide at its end, how many places on that
+# is, the move done in the row's place and the frames it takes to come
+# round. The song is 120 beats a minute, 30 frames a beat: two turns of
+# eight beats, the back row swaying (move 0, four beats round) and the
+# front hopping (move 1, two beats round), then the other way about. The
+# last row is the routine's end.
+[[asset]]
+name = "routine_turns"
+format = "table"
+columns = ["at", "slide", "step", "move", "round"]
+rows = [
+  [0, 30, 1, 0, 120],
+  [0, 30, 1, 0, 120],
+  [0, 30, 1, 1, 60],
+  [240, 30, 1, 1, 60],
+  [240, 30, 1, 1, 60],
+  [240, 30, 1, 0, 120],
+  [480, 0, 0, 0, 0],
+]
+
+# The stage: one screen. The actors are stood where the routine's places
+# are, whatever the level says.
+[[asset]]
+name = "level"
+format = "level-grid"
+metatiles = "metatiles"
+rows = [
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "................",
+  "...............G",
+  "################",
+]

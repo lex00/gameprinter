@@ -237,6 +237,25 @@ speed = 2
 
 There are as many actors as places. An actor does the move of the row its place is in, from the move's start at the turn's start, and takes its next place's move as it slides there. A note names each move that is part of the way round when its turn ends: the turn is not a whole number of the move's rounds long.
 
+## A routine in a game
+
+A game plays a routine from two tables and gp's own hook (`gp_sim::routine`; GitHub issue 440). Each body of the entity that names the hook is one actor, in body order. Every frame the hook reads the song's frame from the model's counter `song`, adds the entity's `ext_params.lead` (frames, optional), and stands the body where the chart says: its feet at the middle of the bottom of its box, a figure's height there in its word 0 for a theme to read, and its place's move started as far back as the move is into its round. The moves are the entity's `plays` names, so a clip with `play` or a theme's `#+ play` draws each. A game's hook crate gives the hook its name:
+
+```rust
+out.insert("routine_actor".into(), Box::new(gp_sim::routine::Actor) as Box<dyn Ext>);
+```
+
+The tables are two `table` assets, each column an entry of the entity's `ext_tables` under the column's name.
+
+| Table | A row | Columns |
+|---|---|---|
+| The places | A place, in the order the actors go round | `x`, `y` (the feet, in the level's pixels), `size` (a figure's height there, in pixels), `enter` (the move its actor plays once first, its number among the `plays` names and one; 0 for none), `enter_frames` (how long that takes), `enter_wait` (the frames before it starts, the move's first picture held) |
+| The turns | A place of a turn, the first turn's rows first, then one last row | `at` (the song's frame the turn starts on), `slide` (the frames at its end over which every actor goes to its next place), `step` (how many places on that is), `move` (what an actor in the row's place does, a number among the `plays` names), `round` (the frames the move takes to come round in this turn). The last row's `at` is the routine's end and the rest of it 0 |
+
+Everything is in whole frames and pixels. A move played once over a turn has the turn's length as its `round`, a move played twice as fast half its `round`, and a step back is the places less it. Before the first turn an actor holds the turn's first frame, and from the end its last.
+
+`crates/gp-exts/scratch/routine` is the game gp's tests hold this to: three plain actors, two turns, the tables written by hand in its authored.toml.
+
 ## The rig
 
 Found footage has a busy background, a small performer and clothes. Measured, it gives a rough box and rough loops. Sent as a driver, it gives a small character. A rig is the same move done by a plain figure over white: one neutral render a move, which serves every character.

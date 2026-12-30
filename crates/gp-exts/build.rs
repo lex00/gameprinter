@@ -37,7 +37,7 @@ fn main() {
     ));
     // The scratch games' hook crates, game packages in this crate.
     for name in [
-        "own_rule", "aim", "trail", "cheer", "words", "glide", "station",
+        "own_rule", "aim", "trail", "cheer", "words", "glide", "station", "routine",
     ] {
         let scratch = here.join(format!("scratch/{name}/ext"));
         println!("cargo:rerun-if-changed=scratch/{name}/ext/src/lib.rs");

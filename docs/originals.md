@@ -248,6 +248,8 @@ It builds the game's assets, checks its model, and replays `baselines/main.toml`
 
 `crates/gp-exts/scratch/station` is held for lanes at any angle ([format v1](formats/format-v1.md#a-radial-view)): its hook walks six bodies out and back on six rows, and two looks lay the rows out as six lanes at 60 degrees round a centre, one with a picture for each lane and one that turns one picture. `crates/gp-web/tests/radial.rs` holds each walker between the pieces behind it and before it on every frame of the baseline; `scripts/web/station.sh` makes its page.
 
+`crates/gp-exts/scratch/routine` is held for a routine a game plays ([moves](moves.md#a-routine-in-a-game)): three actors come in one after another, do their places' moves for two turns of a song and slide a place on between them. It has no hook code of its own: its hook is gp's (`gp_sim::routine::Actor`), and the routine is two tables in its authored.toml. Its baseline holds where the actors stand through the slide and past the end.
+
 ### Its pictures
 
 The theme road takes a game from `--empty` with no paid call as far as a dry run goes: `gp theme kit` lists a slot for each kind of body, `gp theme look new` starts the theme with each slot to draw, `gp theme sheet` writes the grids and prompts with the calls' cost, and `gp theme look check` names what is still to draw. What the road assumes of such a game:
