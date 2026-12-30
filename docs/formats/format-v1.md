@@ -758,8 +758,10 @@ builds = ["frame-1-0.png"]
 
 [[room]]
 name = "start"
-screen = "main"
+screen = "level-main.png"
 ```
+
+A room's `screen` is the name of one of the game's pictures: `level-NAME.png` for a game made here, the board's slot for a port. A piece, a plane or a line layer on a screen the game has no picture of is never drawn, and `gp theme look check` names the screen (GitHub issue 412).
 
 The same actors build on another set with no change to their records (`crates/gp-cli/tests/format_v1_mosshop.rs`). Moss Hop's own data layer is `templates/mosshop/data/mosshop.toml`.
 

@@ -1791,6 +1791,25 @@ fn two_actors_on_two_sides_of_one_piece_are_each_drawn_on_their_side() {
         art_names(&a, &out),
         ["a/wall.png", "a/far.png", "a/server.png"]
     );
+    // A screen the game hasn't got is passed over by name (GitHub issue
+    // 412): a piece's, a plane's and a line layer's. Its piece is on no
+    // screen, and the screen is the board's own.
+    let names: Vec<&str> = p.pictures.iter().map(|x| x.file.as_str()).collect();
+    let rules = |text: &str| ArtRules::read(&format!("gp-art 1\n{text}")).unwrap();
+    assert!(rules(BY_PLACE).passed_over(&names).is_empty());
+    let lost = format!(
+        "{BY_PLACE}#+ piece main rug a/rug.png 8 8 0 0 0 0 under\n\
+         #+ plane hall floor a/floor.png 64 64 0 64 64\n\
+         #+ line_layer road stripes a/stripes.png 0 0\n"
+    );
+    assert_eq!(rules(&lost).passed_over(&names), ["main", "hall", "road"]);
+    let a = art(&lost);
+    for level in 0..p.pictures.len() as u32 {
+        let mut f = scene(vec![draw(1, 60, 100)]);
+        f.scene.level = Some(level);
+        let out = Painter::new().frame(&a, &p, &f, 224);
+        assert!(!art_names(&a, &out).contains(&"a/rug.png".to_owned()));
+    }
 }
 
 /// GitHub issue 305, item 9: a screen with a piece of its own is drawn by

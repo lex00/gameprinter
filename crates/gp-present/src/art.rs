@@ -1353,6 +1353,11 @@ impl ArtRules {
         named.extend(self.mask_sprite.iter().map(String::as_str));
         named.extend(self.depth.far.iter().filter_map(|r| r.screen.as_deref()));
         named.extend(self.depth.skies.iter().filter_map(|r| r.screen.as_deref()));
+        // The screen a piece, a plane or a line layer is on (GitHub issue
+        // 412): on one the game hasn't got, it is never drawn.
+        named.extend(self.depth.pieces.iter().filter_map(|r| r.screen.as_deref()));
+        named.extend(self.depth.planes.iter().filter_map(|r| r.screen.as_deref()));
+        named.extend(self.depth.layers.iter().filter_map(|r| r.screen.as_deref()));
         for s in &self.sprites {
             named.extend(s.builds());
         }

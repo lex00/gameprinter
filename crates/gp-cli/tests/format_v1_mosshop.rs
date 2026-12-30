@@ -515,6 +515,25 @@ fn moss_hop_is_built_on_a_camera_s_view_with_a_floor() {
     let (passed, v) = view_check(&s, &play);
     assert!(passed, "{v:#}");
     assert_eq!(v["frames_by_place"], 300, "{v:#}");
+
+    // GitHub issue 412: a room whose screen is no picture of the game's.
+    // What is on it is never drawn, and the look check names the screen.
+    let lost = || said(&s.home, &s.theme, "this game doesn't have");
+    assert!(lost().is_empty(), "{:?}", lost());
+    let layer = s.game.join("data/mosshop.toml");
+    let text = std::fs::read_to_string(&layer).unwrap();
+    let screen = "screen = \"level-main.png\"";
+    assert!(text.contains(screen));
+    std::fs::write(&layer, text.replace(screen, "screen = \"main\"")).unwrap();
+    ok(&build());
+    let art = std::fs::read_to_string(s.theme.join("theme/art.txt")).unwrap();
+    assert!(art.contains("#+ line_layer main haze "), "{art}");
+    let lost = lost();
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert!(
+        lost[0].contains("(main, nearest level-main.png)"),
+        "{lost:?}"
+    );
 }
 
 /// GitHub issue 338: a theme's far layers are records of its settings, and
