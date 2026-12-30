@@ -349,6 +349,104 @@ fn first_difference(file: &str, made: &str, have: &str) -> Option<String> {
     ))
 }
 
+/// The lines of stream `s` the poses of the version 2 actor `a` make.
+fn pose_lines(l: &Loaded, s: Stream, a: &Actor) -> Vec<String> {
+    use gp_theme_records::data;
+    let Some(d) = &l.data else {
+        return Vec::new();
+    };
+    let one = std::slice::from_ref(a);
+    match s {
+        Stream::Art => data::pic_lines(one, d),
+        Stream::MadeFrom => data::made_from_lines(one, d),
+        Stream::FrameChecks => data::frame_check_lines(one, d),
+    }
+    .0
+}
+
+/// Reads a built file's text into its records (build::cut), the lines a
+/// version 2 actor's poses make left where they are as the plan's `poses
+/// NAME` entry: no record holds them, the build makes them again (GitHub
+/// issue 409). The text between them is cut a part at a time.
+fn cut_stream(
+    l: &Loaded,
+    s: Stream,
+    text: &str,
+    rooms: &BTreeSet<String>,
+    named: &std::collections::BTreeMap<String, String>,
+) -> Result<build::Cut, String> {
+    let cut = |t: &str| build::cut(s, t, &l.resolved, &l.behaviours, rooms.clone(), named);
+    let lines: Vec<&str> = text.strip_suffix('\n').unwrap_or(text).split('\n').collect();
+    // Each actor's lines, where they stand in the file.
+    let mut blocks: Vec<(usize, usize, &str)> = Vec::new();
+    for a in l.actors.iter().filter(|a| a.has_pose_lines()) {
+        let made = pose_lines(l, s, a);
+        if made.is_empty() {
+            continue;
+        }
+        let at = (0..(lines.len() + 1).saturating_sub(made.len())).find(|&i| {
+            lines[i..i + made.len()].iter().zip(&made).all(|(h, m)| h == m)
+                && !blocks.iter().any(|&(b, n, _)| i < b + n && b < i + made.len())
+        });
+        match at {
+            Some(i) => blocks.push((i, made.len(), &a.name)),
+            None => {
+                return Err(format!(
+                    "actor {}: the {} lines its poses make are not together in {} (the first is {:?})",
+                    a.name,
+                    made.len(),
+                    s.file(),
+                    made[0]
+                ));
+            }
+        }
+    }
+    if blocks.is_empty() {
+        return cut(text);
+    }
+    blocks.sort_unstable();
+    let mut out = build::Cut::default();
+    let part = |from: usize, to: usize, out: &mut build::Cut| -> Result<(), String> {
+        if from == to {
+            return Ok(());
+        }
+        // A side file's first line is its format's, the theme's: a later
+        // part is read under it, and it is taken off again.
+        let head = (s.is_side() && from > 0).then(|| lines[0]);
+        let mut t = lines[from..to].join("\n");
+        if let Some(h) = head {
+            t = format!("{h}\n{t}");
+        }
+        let mut c = cut(&t)?;
+        if let (Some(h), Some(own)) = (head, c.held.get_mut("theme")) {
+            let rest = own[0].lines.strip_prefix(h).unwrap_or(&own[0].lines);
+            let rest = rest.strip_prefix('\n').unwrap_or(rest).to_owned();
+            if rest.is_empty() {
+                own.remove(0);
+                c.order.remove(0);
+            } else {
+                own[0].lines = rest;
+            }
+        }
+        out.order.extend(c.order);
+        for (k, v) in c.held {
+            out.held.entry(k).or_default().extend(v);
+        }
+        for (k, v) in c.named {
+            out.named.entry(k).or_insert(v);
+        }
+        Ok(())
+    };
+    let mut at = 0;
+    for (i, n, name) in blocks {
+        part(at, i, &mut out)?;
+        out.order.push(format!("poses {name}"));
+        at = i + n;
+    }
+    part(at, lines.len(), &mut out)?;
+    Ok(out)
+}
+
 /// Cuts the theme's built files in `f` onto its records; with `write`,
 /// writes them and takes the side files away. Refused, writing nothing,
 /// when the records cut would not make the same bytes.
@@ -359,15 +457,8 @@ pub(crate) fn take(f: &Folders, write: bool) -> Result<Taken> {
     let art_path = f.dir.join(Stream::Art.file());
     let art =
         fs::read_to_string(&art_path).with_context(|| format!("reading {}", art_path.display()))?;
-    let art_cut = build::cut(
-        Stream::Art,
-        &art,
-        &l.resolved,
-        &l.behaviours,
-        have.clone(),
-        &Default::default(),
-    )
-    .map_err(|e| anyhow!("{}: {e}", art_path.display()))?;
+    let art_cut = cut_stream(&l, Stream::Art, &art, &have, &Default::default())
+        .map_err(|e| anyhow!("{}: {e}", art_path.display()))?;
     have.extend(build::new_rooms(&art_cut, &have));
     let named = art_cut.named.clone();
     let mut cuts = vec![(Stream::Art, art_cut)];
@@ -378,7 +469,7 @@ pub(crate) fn take(f: &Folders, write: bool) -> Result<Taken> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => bail!("{e}"),
         };
-        let c = build::cut(s, &text, &l.resolved, &l.behaviours, have.clone(), &named)
+        let c = cut_stream(&l, s, &text, &have, &named)
             .map_err(|e| anyhow!("{}: {e}", s.file()))?;
         cuts.push((s, c));
         texts.push((s, text));

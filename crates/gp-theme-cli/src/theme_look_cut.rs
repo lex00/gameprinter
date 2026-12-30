@@ -12,7 +12,7 @@
 //! | Objects | The opaque pixels' 8-connected parts; a part under a fiftieth of the largest is a speck and dropped. With `--each`, each part is an object, in reading order (rows, then left to right) |
 //! | Mirror, lean | `--flip` mirrors it; `--lean K` moves each row K pixels a row right of the row below it (negative: left), the bottom row kept |
 //! | Shrink | One scale both ways to fit the size, standing on the bottom, centered. Fit's area averaging ([`crate::theme_fit_large::footprint`]): a pixel is solid when half its area is the object and takes the mean of the object's pixels only. Lone pixels dropped |
-//! | Record | `placed NAME...` in theme/made-from.txt of the theme OUT is in |
+//! | Record | `placed NAME...` in theme/made-from.txt of the theme OUT is in. In a theme built from its records (GitHub issue 409) the fact goes onto them and no side file is left, so `gp theme build --check` still passes: a version 2 actor's pose whose `art` OUT is gets `placed = true` ([`placed_on_poses`]), any other picture's line is taken onto the theme's own lines ([`crate::theme_build::take`]), and so is a piece's `stage_piece` line |
 //! | Piece | With `--piece NAME`: the stage piece's file and its `stage_piece` line in art.txt, sized by `--size`, by `--class SCREEN:CLASS`'s largest group box of cells ([`group_size`]), or by the line (row cut-writes-stage-piece) |
 //!
 //! `--dry-run` says what it would write and writes nothing.
@@ -42,7 +42,7 @@ use crate::theme_fit_large::{MADE_FROM, MADE_FROM_FORMAT};
 // names, so it lives with them (GitHub issue 101).
 use crate::theme_ops::{cut, flip, lean, shrink};
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 pub struct CutArgs {
     /// The returned picture (PNG).
     pub image: PathBuf,
@@ -203,6 +203,14 @@ pub(crate) fn cut_cmd(a: &CutArgs, paths: &Paths) -> Result<Outcome> {
         }));
         written.push(file);
     }
+    // The theme's folders when it is built from its records.
+    let built = theme
+        .as_deref()
+        .and_then(|t| fs::canonicalize(t).ok())
+        .and_then(|t| crate::theme_build::folders_of(&t))
+        .filter(|f| {
+            gp_theme_records::theme::read(&f.src).is_ok_and(|s| !s.build.is_empty())
+        });
     let mut msg = format!(
         "{} {} to {}x{}: {}",
         if a.dry_run {
@@ -222,6 +230,19 @@ pub(crate) fn cut_cmd(a: &CutArgs, paths: &Paths) -> Result<Outcome> {
     if let Some(p) = &piece {
         if !a.dry_run {
             fs::write(&p.art, &p.text).with_context(|| format!("writing {}", p.art.display()))?;
+            if let Some(f) = &built {
+                crate::theme_build::take(f, true).with_context(|| {
+                    format!(
+                        "the piece and its line are written, and the theme's records ({}) did not take the line",
+                        f.src.display()
+                    )
+                })?;
+                let _ = write!(
+                    msg,
+                    "\nits line taken onto the theme's records in {}",
+                    f.src.display()
+                );
+            }
         }
         let _ = write!(
             msg,
@@ -242,12 +263,48 @@ pub(crate) fn cut_cmd(a: &CutArgs, paths: &Paths) -> Result<Outcome> {
             msg,
         ));
     }
-    let record = match &theme {
-        Some(_) if a.dry_run => {
+    let record = match (&theme, &built) {
+        (Some(_), _) if a.dry_run => {
             let _ = write!(msg, "\nwould add `placed {}`", names.join(" "));
+            if let Some(f) = &built {
+                let _ = write!(msg, " to the theme's records in {}", f.src.display());
+            }
             None
         }
-        Some(t) => {
+        // A theme built from its records keeps the fact on them: a side
+        // file left in it fails `gp theme build --check` (GitHub issue
+        // 409).
+        (Some(t), Some(f)) => {
+            let (said, rest) = placed_on_poses(f, &written, &names)?;
+            for l in said {
+                let _ = write!(msg, "\n{l}");
+            }
+            if !rest.is_empty() {
+                let side = t.join(MADE_FROM);
+                let before = fs::read(&side).ok();
+                add_placed(t, &rest)?;
+                if let Err(e) = crate::theme_build::take(f, true) {
+                    // The theme as it was: checked, with no side file.
+                    match before {
+                        Some(b) => fs::write(&side, b)?,
+                        None => fs::remove_file(&side)?,
+                    }
+                    return Err(e.context(format!(
+                        "the picture is written, and the theme's records ({}) did not take `placed {}`, so it is not recorded",
+                        f.src.display(),
+                        rest.join(" ")
+                    )));
+                }
+                let _ = write!(
+                    msg,
+                    "\n`placed {}` on the theme's records in {}",
+                    rest.join(" "),
+                    f.src.display()
+                );
+            }
+            None
+        }
+        (Some(t), None) => {
             add_placed(t, &names)?;
             let _ = write!(
                 msg,
@@ -257,7 +314,7 @@ pub(crate) fn cut_cmd(a: &CutArgs, paths: &Paths) -> Result<Outcome> {
             );
             Some(t.join(MADE_FROM))
         }
-        None => {
+        (None, _) => {
             let _ = write!(
                 msg,
                 "\nnothing recorded: {} is in no theme folder (none above it holds art.txt; give --theme)",
@@ -534,6 +591,72 @@ fn theme_above(out: &Path) -> Option<PathBuf> {
         .map(Path::to_owned)
 }
 
+/// Says on the theme's records where each cut picture that is a pose's
+/// came from: a version 2 actor's pose whose `art` is the file is marked
+/// `placed`, unless it names a picture record or is marked already (its
+/// made-from fact is then the build's, under the game's own name for the
+/// pose). Gives a line for each such file, and the names of the others.
+fn placed_on_poses(
+    f: &crate::theme_build::Folders,
+    written: &[PathBuf],
+    names: &[String],
+) -> Result<(Vec<String>, Vec<String>)> {
+    use gp_theme_records::{actor, build::Chunk, theme};
+    let (mut actors, bad) = actor::read_all(&f.src);
+    if let Some(b) = bad.first() {
+        bail!("{b}");
+    }
+    let (mut said, mut rest) = (Vec::new(), Vec::new());
+    let mut changed: BTreeSet<usize> = BTreeSet::new();
+    for (file, name) in written.iter().zip(names) {
+        let rel = fs::canonicalize(file)
+            .ok()
+            .and_then(|p| p.strip_prefix(&f.dir).ok().map(Path::to_owned));
+        let found = rel.as_deref().and_then(|rel| {
+            actors.iter().enumerate().find_map(|(i, a)| {
+                let j = a.poses.iter().position(|p| Path::new(&p.art) == rel)?;
+                Some((i, j))
+            })
+        });
+        let Some((i, j)) = found else {
+            rest.push(name.clone());
+            continue;
+        };
+        let who = format!("pose {} of actor {}", actors[i].poses[j].name, actors[i].name);
+        let p = &mut actors[i].poses[j];
+        if p.picture.is_some() || p.placed {
+            said.push(format!(
+                "{who} already says where its picture came from, in {}",
+                actor::path(&f.src, &actors[i].name).display()
+            ));
+        } else {
+            p.placed = true;
+            changed.insert(i);
+            said.push(format!(
+                "{who} marked `placed` in {}",
+                actor::path(&f.src, &actors[i].name).display()
+            ));
+        }
+    }
+    if changed.is_empty() {
+        return Ok((said, rest));
+    }
+    for i in changed {
+        actor::write(&f.src, &actors[i]).map_err(anyhow::Error::msg)?;
+    }
+    // A plan that builds no made-from.txt yet builds one from here on:
+    // the format's line, then the poses' facts.
+    let mut s = theme::read(&f.src).map_err(anyhow::Error::msg)?;
+    if s.build.made_from_order.trim().is_empty() {
+        s.build.made_from_order = "theme\n".into();
+        s.build.made_from = vec![Chunk {
+            lines: MADE_FROM_FORMAT.into(),
+        }];
+        theme::write(&f.src, &s).map_err(anyhow::Error::msg)?;
+    }
+    Ok((said, rest))
+}
+
 /// `placed NAME...` in `theme`/made-from.txt, each name taken off any
 /// line that named it before (a game picture has one source).
 fn add_placed(theme: &Path, names: &[String]) -> Result<()> {
@@ -691,6 +814,89 @@ mod tests {
         let o = cut_cmd(&a, &paths).unwrap();
         assert!(o.json["made_from"].is_null(), "{}", o.json);
         assert!(d.path().join("loose/cut.png").is_file());
+
+        // GitHub issue 409: a theme built from its records keeps the fact
+        // on them. A cut into a pose's picture marks the pose, a cut of
+        // any other picture goes onto the theme's own lines, and no side
+        // file is left: `gp theme build --check` passes after each.
+        let game = d.path().join("agame");
+        let built = game.join("themes/paper/theme");
+        let src = game.join("themes/paper-src");
+        fs::create_dir_all(built.join("art")).unwrap();
+        fs::create_dir_all(src.join("actors")).unwrap();
+        fs::create_dir_all(game.join("data")).unwrap();
+        fs::write(
+            game.join("data/first.toml"),
+            "format = \"gp-data 1\"\nset = \"first\"\n\n[[body]]\nname = \"player\"\n\n\
+             [[body.pose]]\nname = \"stand\"\nbuilds = [\"frame-1-0.png\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            src.join("theme.toml"),
+            "format = \"gp-theme 1\"\n[build]\nart_order = \"theme\\nposes hopper\\n\"\n\
+             data = \"first\"\n\n[[build.art]]\nlines = \"gp-art 1\\nscale 2\"\n",
+        )
+        .unwrap();
+        fs::write(
+            src.join("actors/hopper.toml"),
+            "format = \"gp-actor 2\"\nname = \"hopper\"\nbody = \"player\"\n\n\
+             [[pose]]\nname = \"stand\"\nart = \"art/hopper.png\"\nsize = [10, 6]\n",
+        )
+        .unwrap();
+        fs::write(
+            built.join("art.txt"),
+            "gp-art 1\nscale 2\npic frame-1-0.png art/hopper.png 10 6 0 0\n",
+        )
+        .unwrap();
+        fs::write(
+            built.join("look.txt"),
+            "gp-look 1\nid paper\ntitle paper\nart art.txt\n",
+        )
+        .unwrap();
+        let checks = || {
+            let o = crate::theme_build::run(
+                &crate::theme_build::BuildArgs {
+                    game: "agame".into(),
+                    theme: "paper".into(),
+                    games: Some(d.path().to_owned()),
+                    check: true,
+                    take: false,
+                    write: false,
+                    resize: false,
+                    convert: None,
+                    quality: None,
+                },
+                &paths,
+            )
+            .unwrap();
+            assert_eq!(o.exit, 0, "{}", o.text);
+        };
+        let into = |out: &str, size: &str| {
+            let a = CutArgs {
+                out: Some(built.join(out)),
+                size: Some(size.into()),
+                ..a.clone()
+            };
+            let o = cut_cmd(&a, &paths).unwrap();
+            assert!(!built.join(MADE_FROM).exists(), "{}", o.text);
+            o.text
+        };
+        let said = into("art/hopper.png", "20x12");
+        assert!(said.contains("pose stand of actor hopper marked `placed`"), "{said}");
+        checks();
+        let facts = || crate::theme_build::side_text(&built, MADE_FROM).unwrap();
+        assert_eq!(facts(), "gp-made-from 1\nplaced frame-1-0.png\n");
+        // Cut again, the pose says it already; another picture is the
+        // theme's own fact, after the poses'.
+        let said = into("art/hopper.png", "20x12");
+        assert!(said.contains("already says where its picture came from"), "{said}");
+        let said = into("art/sprite-mug-4d.png", "20x12");
+        assert!(said.contains("`placed sprite-mug-4d` on the theme's records"), "{said}");
+        checks();
+        assert_eq!(
+            facts(),
+            "gp-made-from 1\nplaced frame-1-0.png\nplaced sprite-mug-4d\n"
+        );
     }
 
     #[test]

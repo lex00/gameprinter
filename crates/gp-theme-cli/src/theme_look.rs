@@ -350,7 +350,10 @@ pub enum LookCmd {
     /// object of a sheet in turn. Adds `placed NAME` to the theme's
     /// theme/made-from.txt. With --piece it is a stage piece: its file and
     /// its `stage_piece` line in art.txt, sized by --size, by --class's
-    /// group of cells, or by the line. --dry-run writes nothing.
+    /// group of cells, or by the line. In a theme built from its records
+    /// (gp theme build) the fact or the line goes onto the records, a
+    /// pose's picture marking its pose `placed`, and no made-from.txt is
+    /// left. --dry-run writes nothing.
     ///
     /// Example: gp theme look cut returned.png
     /// ~/my-theme/theme/art/sprite-mug-4d.png --size 32x32
