@@ -1840,7 +1840,13 @@ fn offered(folder: &Folder, pkg: Option<&Pkg>, game: &Game, built: Option<&Built
         );
         return;
     }
-    if game.dir.join("themes").join(id).is_dir() {
+    // The game's own theme, checked where it lives, takes nobody's place
+    // (GitHub issue 409).
+    let shipped = game.dir.join("themes").join(id);
+    let own = fs::canonicalize(&shipped)
+        .ok()
+        .is_some_and(|s| fs::canonicalize(&folder.root).is_ok_and(|f| f == s));
+    if shipped.is_dir() && !own {
         r.add(
             Group::Offered,
             Level::Warning,
@@ -4225,6 +4231,22 @@ fn rom_data(folder: &Folder, game: &Game, rom: Option<&Path>, paths: &Paths, r: 
     if !folder.theme.is_dir() {
         return;
     }
+    // A game played from no ROM has no ROM data a theme could hold, and
+    // a copy of one has no package.toml for the check to read (GitHub
+    // issue 409).
+    if !game.needs_rom {
+        r.add(
+            Group::Rom,
+            Level::Note,
+            None,
+            None,
+            format!(
+                "not checked: {} is played from no ROM (it has no roms.toml), so there is no ROM data a theme of it could hold",
+                game.title
+            ),
+        );
+        return;
+    }
     let given: Vec<PathBuf> = rom.map(Path::to_owned).into_iter().collect();
     match crate::cli::cli().served(
         &game.dir,
@@ -5652,6 +5674,37 @@ mod tests {
             o.text
         );
         assert!(lines.iter().any(|l| l.0 == "ok"), "{}", o.text);
+
+        // GitHub issue 409: the game's own theme, checked in the game's
+        // folder, takes no theme's place; and a game played from no ROM
+        // is told so, not that the ROM-data check couldn't run.
+        let own = g.path().join("themes/paper");
+        theme(
+            &own,
+            &GOOD_PACKAGE.replace("someone/bright", "someone/paper"),
+            GOOD_LOOK,
+            art,
+        );
+        put(
+            &own,
+            "theme/art/roll.png",
+            &picture(64, 64, [8, 8, 56, 64]).png(),
+        );
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: home.path().to_owned(),
+            store: home.path().join("store"),
+            roms: home.path().join("roms"),
+        };
+        let o = report(&own, &game, Ok(built()), Some((None, &paths))).unwrap();
+        assert!(!o.text.contains("ships a theme in themes/paper"), "{}", o.text);
+        assert!(levels(&o, "warning").is_empty(), "{}", o.text);
+        assert!(
+            o.text.contains("not checked: Made Up is played from no ROM"),
+            "{}",
+            o.text
+        );
+        assert!(!o.text.contains("couldn't run"), "{}", o.text);
     }
 
     #[test]
