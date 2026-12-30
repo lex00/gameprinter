@@ -98,3 +98,54 @@ fn the_page_has_the_module_of_a_game_with_its_own_code() {
         String::from_utf8_lossy(&got[..body])
     );
 }
+
+/// A build's folder is served in the background under the page's own
+/// headers, at the address the command gives (GitHub issue 469).
+#[test]
+fn a_built_folder_is_served_with_the_headers_its_page_needs() {
+    let home = tempfile::tempdir().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("build");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("manifest.json"), "{\"copy\": \"made_up\"}\n").unwrap();
+    fs::write(
+        out.join("index.html"),
+        "<!doctype html><title>made up</title>\n",
+    )
+    .unwrap();
+    let work = d.path().join("work");
+    let v = gp(
+        home.path(),
+        &[
+            "host",
+            "serve",
+            "--port",
+            "0",
+            "--background",
+            "--minutes",
+            "1",
+            "--work",
+            work.to_str().unwrap(),
+            "--play",
+            out.to_str().unwrap(),
+        ],
+    );
+    let link = v["play"][0].as_str().unwrap();
+    let (at, path) = link
+        .strip_prefix("http://")
+        .and_then(|l| l.split_once('/'))
+        .unwrap();
+    let mut s = std::net::TcpStream::connect(at).unwrap();
+    write!(s, "GET /{path} HTTP/1.0\r\nHost: {at}\r\n\r\n").unwrap();
+    let mut got = String::new();
+    s.read_to_string(&mut got).unwrap();
+    let _ = Command::new("kill").arg(v["pid"].to_string()).status();
+    for want in [
+        "200 OK",
+        "Cross-Origin-Opener-Policy: same-origin",
+        "Cross-Origin-Embedder-Policy: require-corp",
+        "<title>made up</title>",
+    ] {
+        assert!(got.contains(want), "{want}: {got}");
+    }
+}

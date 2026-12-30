@@ -268,9 +268,9 @@ A game played on this computer runs under the public page's own headers, read fr
 | `gp registry serve REG --page PAGE` | A built page and a registry; the page's own `_headers`, by path, and the public page's when it has none |
 | `gp theme look play` | The page with a registry, or a game's own files (its `_headers` is the public page's). A game with its own code has its module beside the page. `--shots` ends at once, with the page's words, when the page can't start, and exits 1 when it took no picture |
 | gp serve and the mechanic page | The game's frame: the rebuild's preview, a new game built to play, `/share/` |
-| `gp host serve --play DIR` | A build `build_publish` wrote, as a playable link at `/play/ID/index.html?files=here` |
+| `gp host serve --play DIR` | A build `build_publish` wrote, as a playable link at `/play/ID/index.html?files=here`. With `--background` it serves from a process of its own for `--minutes` (60), prints the address and the PID and returns, so `gp_run` runs it too |
 
-A plain file server sends none of them, and the frame then refuses to start any game, not only one with a module, since even the page's own interpreter runs through the module host: under python's `http.server`, a Moss Hop preview showed `The preview didn't start: this page wasn't served with its isolation headers, so it can't run a game module with its limits` and played no frame, and the same build under `gp host serve --play` played 358 frames in six seconds. So `build_publish` names `gp host serve --port 0 --play OUT`. The preview's style is in `preview.css`, since the policy allows none inline.
+A plain file server sends none of them, and the frame then refuses to start any game, not only one with a module, since even the page's own interpreter runs through the module host: under python's `http.server`, a Moss Hop preview showed `The preview didn't start: this page wasn't served with its isolation headers, so it can't run a game module with its limits` and played no frame, and the same build under `gp host serve --play` played 358 frames in six seconds. So `build_publish` names `gp host serve --port 0 --background --play OUT` in its answer's `serve` (GitHub issue 469). The preview's style is in `preview.css`, since the policy allows none inline.
 
 ## Deploying the public page
 

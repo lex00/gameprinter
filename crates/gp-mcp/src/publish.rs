@@ -465,6 +465,16 @@ fn parent_and_changes(
     )
 }
 
+/// The command that serves a build under the page's own headers and
+/// prints its address (docs/web.md, "Serving a game on this machine"):
+/// from a process of its own, so gp_run runs it too.
+fn serve_words(out: &Path) -> String {
+    format!(
+        "gp host serve --port 0 --background --play {}",
+        out.display()
+    )
+}
+
 fn refused(stage: &str, problems: Value) -> Reply {
     Reply::refused(json!({ "ok": false, "written": false, "stage": stage, "problems": problems }))
 }
@@ -803,7 +813,7 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
         // (module-host.js needs the isolation headers for its shared
         // buffer), so the build is named to the host, which serves it as
         // the public page is served (crate::page_headers).
-        "serve": format!("gp host serve --port 0 --play {}", out.display()),
+        "serve": serve_words(&out),
     })))
 }
 

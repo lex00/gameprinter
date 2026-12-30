@@ -63,6 +63,16 @@ pub enum HostCmd {
         /// there. Example: --play $GP_HOME/work/mcp/.publish/my_hop/web-preview
         #[arg(long, value_name = "DIR")]
         play: Vec<PathBuf>,
+        /// With --play: serve from a process of its own and return at once
+        /// with each build's address and the PID. It stops by itself after
+        /// --minutes. This is how an agent's tool serves a build.
+        /// Example: --port 0 --background --play DIR
+        #[arg(long, requires = "play")]
+        background: bool,
+        /// Stop serving after this many minutes (default: 60 with
+        /// --background, else never).
+        #[arg(long, value_name = "N")]
+        minutes: Option<u64>,
     },
     /// Run a working copy's (or a template's) scenarios in parallel.
     Scenarios {
@@ -169,7 +179,31 @@ pub(crate) fn run(cmd: &HostCmd, paths: &Paths) -> Result<Outcome> {
             port,
             build_workers,
             play,
-        } => serve(at, (*port, play), *build_workers, json_out, paths),
+            background,
+            minutes,
+        } if *background => background_serve(
+            at,
+            (*port, play),
+            *build_workers,
+            minutes.unwrap_or(60),
+            paths,
+        ),
+        HostCmd::Serve {
+            at,
+            port,
+            build_workers,
+            play,
+            minutes,
+            ..
+        } => {
+            if let Some(m) = *minutes {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(m.saturating_mul(60)));
+                    std::process::exit(0);
+                });
+            }
+            serve(at, (*port, play), *build_workers, json_out, paths)
+        }
         HostCmd::Scenarios {
             at,
             name,
@@ -313,6 +347,85 @@ pub(crate) fn run(cmd: &HostCmd, paths: &Paths) -> Result<Outcome> {
             })
         }
     }
+}
+
+/// `gp host serve --background`: the host started as a process of its
+/// own, which stops after `minutes`, and each build's address once it
+/// answers (GitHub issue 469).
+fn background_serve(
+    at: &Where,
+    (port, play): (u16, &[PathBuf]),
+    build_workers: usize,
+    minutes: u64,
+    paths: &Paths,
+) -> Result<Outcome> {
+    let dir = paths.home.join("work").join("host");
+    std::fs::create_dir_all(&dir).with_context(|| dir.display().to_string())?;
+    let log_file = dir.join(format!("serve-{}.log", std::process::id()));
+    let log = std::fs::File::create(&log_file)?;
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.args(["--json", "host", "serve", "--port"])
+        .arg(port.to_string())
+        .arg("--build-workers")
+        .arg(build_workers.to_string())
+        .arg("--minutes")
+        .arg(minutes.to_string());
+    for (flag, v) in [
+        ("--repo", &at.repo),
+        ("--work", &at.work),
+        ("--rom", &at.rom),
+        ("--assets", &at.assets),
+    ] {
+        if let Some(v) = v {
+            cmd.arg(flag).arg(absolute(v)?);
+        }
+    }
+    for p in play {
+        cmd.arg("--play").arg(absolute(p)?);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    gp_mcp::proc::own_group(&mut cmd);
+    let mut child = cmd.spawn().context("starting the host")?;
+    // Its first line is its address and each build's.
+    let t0 = std::time::Instant::now();
+    let said = loop {
+        let text = std::fs::read_to_string(&log_file).unwrap_or_default();
+        let line = (text.lines()).find_map(|l| serde_json::from_str::<Value>(l).ok());
+        if let Some(v) = line.filter(|v| v["listening"] == true) {
+            break v;
+        }
+        if child.try_wait()?.is_some() || t0.elapsed() > std::time::Duration::from_secs(30) {
+            let _ = child.kill();
+            bail!(
+                "the host didn't start serving: {}",
+                text.trim().lines().last().unwrap_or("it said nothing")
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let pid = child.id();
+    let mut text = String::new();
+    for (p, g) in play
+        .iter()
+        .zip(said["play"].as_array().into_iter().flatten())
+    {
+        let _ = writeln!(
+            text,
+            "playing {} at {}",
+            p.display(),
+            g.as_str().unwrap_or("")
+        );
+    }
+    let _ = write!(
+        text,
+        "Served under the page's own headers from PID {pid} for {minutes} minutes, then it stops by itself; `kill {pid}` stops it sooner."
+    );
+    Ok(Outcome::ok(
+        json!({ "url": said["url"], "play": said["play"], "pid": pid, "minutes": minutes }),
+        text,
+    ))
 }
 
 fn serve(

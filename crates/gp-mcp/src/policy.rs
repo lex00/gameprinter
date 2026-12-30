@@ -939,7 +939,17 @@ pub const TABLE: &[Row] = &[
     r("host record", J, Write),
     r("host scenarios", J, Read),
     r("host search", J, Read),
-    r("host serve", J, Rule::Refuse(SERVE)),
+    // With --background and --play it serves builds from a process of its
+    // own that stops by itself, and returns their addresses.
+    r(
+        "host serve",
+        J,
+        Rule::RefuseUnless(
+            &["background"],
+            "without --background it serves until stopped. To play a build build_publish wrote, give --port 0 --background --play DIR: it serves from a process of its own for --minutes, 60 by default, and returns the address and the PID.",
+            Base::Write,
+        ),
+    ),
     r("input-log check", S, Read),
     r("input-log generate", S, Write),
     r("interp baselines", J, Write),
