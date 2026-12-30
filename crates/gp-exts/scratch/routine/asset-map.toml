@@ -5,7 +5,7 @@
 schema = 1
 source = "routine"
 title = "Routine"
-sha256 = "ed8c9a9d82afbbcce8f5e181f19731d12c8768fead44c81669fa3ef934df181d"
+sha256 = "f5027728f3f3de268167e9d1edc96a4eb1d0bd5e66e791721404955aaac0c9a7"
 
 [[asset]]
 name = "tiles"

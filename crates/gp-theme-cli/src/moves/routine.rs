@@ -379,6 +379,42 @@ impl Laid {
         }
     }
 
+    /// How lit the actor `who` is at `t` seconds, 0 to 1, in a routine
+    /// with a burst: up to its full over the burst's first time before a
+    /// turn starts, full as it starts, and gone over its second. The
+    /// first turn starts with none; an actor that comes in has its own as
+    /// its entering move ends and its turn's move begins, so the bursts
+    /// go through the actors in the order they come in.
+    pub fn lit(&self, who: usize, t: f64) -> f64 {
+        let r = &self.routine;
+        if !r.burst {
+            return 0.0;
+        }
+        let [up, going] = r.burst_time.unwrap_or(BURST);
+        // A burst at its full at `at` seconds.
+        let about = |at: f64| {
+            if t < at {
+                1.0 - (at - t) / up
+            } else {
+                1.0 - (t - at) / going
+            }
+        };
+        let turns = (1..r.turn.len()).map(|i| about(self.beats[self.starts[i]]));
+        let n = r.place.len();
+        let came = r.enter.as_ref().and_then(|e| {
+            let at_place = who % n + 1;
+            let k = if e.order.is_empty() {
+                at_place - 1
+            } else {
+                e.order.iter().position(|p| *p == at_place)?
+            };
+            Some(about(
+                self.time(self.starts[0] as f64 + e.gap * k as f64 + e.beats),
+            ))
+        });
+        turns.chain(came).fold(0.0, f64::max).clamp(0.0, 1.0)
+    }
+
     /// The routine's move the library's move `driver` stands for: that
     /// move, or one drawn from the same phrase in another build.
     pub fn stands_for(&self, root: &Path, driver: &str) -> Result<Option<String>> {
@@ -782,30 +818,13 @@ pub(crate) fn watch(
         // goes to white and back in a few frames, a halo round it. It
         // marks the beat, and with no slide it is how an actor goes from
         // one place and move to the next.
-        let lit = if !l.routine.burst {
-            0.0
-        } else {
-            let now = (t + l.routine.lead).min(to);
-            let (i, turns) = (l.turn_at(now), l.routine.turn.len());
-            let since = if i == 0 {
-                f64::MAX
-            } else {
-                now - l.beats[l.starts[i]]
-            };
-            let until = if i + 1 >= turns {
-                f64::MAX
-            } else {
-                l.beats[l.starts[i + 1]] - now
-            };
-            let [up, going] = l.routine.burst_time.unwrap_or(BURST);
-            (1.0 - since / going).max(1.0 - until / up).clamp(0.0, 1.0)
-        };
         // The actors further up the picture first: they stand behind.
         let mut stands: Vec<(usize, Stands)> = (0..actors)
             .map(|a| (a, l.stands(a, (t + l.routine.lead).min(to))))
             .collect();
         stands.sort_by(|a, b| a.1.at[1].total_cmp(&b.1.at[1]));
         for (who, s) in &stands {
+            let lit = l.lit(*who, (t + l.routine.lead).min(to));
             let plain = &figures[&s.name];
             let scale = s.size * SIZE[1] as f64 / SIDE as f64;
             // The actor's own clip of the move, one height in every move:
@@ -1290,9 +1309,10 @@ impl Laid {
             } else {
                 0
             };
-            // A burst as the turn starts, but the first: its frames going,
-            // and coming up before it.
-            let [up, going] = if r.burst && i > 0 {
+            // A burst as the turn starts, its frames going and coming up
+            // before it. The first turn's is each actor's own, as it has
+            // come in; with no one coming in the first turn has none.
+            let [up, going] = if r.burst && (i > 0 || r.enter.is_some()) {
                 let [up, going] = r.burst_time.unwrap_or(BURST);
                 [up, going].map(|s| ((s * fps).round() as i64).max(1))
             } else {
@@ -1740,6 +1760,28 @@ speed = 2
                     [0; 3]
                 }
             );
+            // An actor bursts as it has come in too, each on its own
+            // frame: the third place's first, a beat in, and the first's
+            // half a beat after it. The video's is the same.
+            let came = [(2, 30), (0, 45), (0, 30), (2, 45)].map(|(who, f)| chart.lit_in(who, f));
+            assert_eq!(
+                came,
+                if l.routine.burst {
+                    [255, 255, 0, 0]
+                } else {
+                    [0; 4]
+                }
+            );
+            for (who, f) in [(2, 30u64), (0, 45), (0, 30), (2, 37)] {
+                let (a, b) = (
+                    l.lit(who, f as f64 / 60.0),
+                    chart.lit(f).max(chart.lit_in(who, f)),
+                );
+                assert!(
+                    (a * 255.0 - b as f64).abs() <= 9.0,
+                    "actor {who} on frame {f}: {a} {b}"
+                );
+            }
             for (who, f) in (0..3).flat_map(|w| (0..480u64).map(move |f| (w, f))) {
                 let (a, b) = (l.stands(who, f as f64 / 60.0), chart.stands(who, f));
                 let round = t.turns[f as usize / 240 * 3..][..3]

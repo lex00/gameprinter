@@ -33,7 +33,9 @@
 //! which a game may leave out ([`BURST`]): `burst`, the frames from a
 //! turn's start over which every actor goes from white back to itself (0
 //! for a turn that starts with none), and `burst_up`, the frames before
-//! the turn's start over which it comes up to white. [`Chart::lit`] says
+//! the turn's start over which it comes up to white. The first turn's are
+//! each actor's own burst as it has come in ([`Chart::lit_in`]): a routine
+//! whose actors come in has none on the first turn's start. [`Chart::lit`] says
 //! how lit the actors are on a frame, the hook keeps that in the body's
 //! word [`LIT`], and [`lit`] gives it to what draws the body.
 //!
@@ -312,7 +314,8 @@ impl<'a> Chart<'a> {
                 0
             }
         };
-        let going = if held(i) {
+        // The first turn's burst is each actor's own, as it has come in.
+        let going = if held(i) || (i == 0 && self.enter.iter().any(|e| *e > 0)) {
             0
         } else {
             left(frame.saturating_sub(self.starts(i)), self.burst[i * n])
@@ -328,6 +331,26 @@ impl<'a> Chart<'a> {
         } else {
             going.max(coming)
         }
+    }
+
+    /// How lit the actor `who` is on `frame` by its own burst as it has
+    /// come in: full on the frame its entering move ends and its turn's
+    /// move begins, coming up and going over the first turn's `burst_up`
+    /// and `burst` frames. 0 for an actor that does not come in.
+    #[must_use]
+    pub fn lit_in(&self, who: usize, frame: u64) -> i64 {
+        let here = who % self.places().max(1);
+        if self.burst.is_empty() || self.enter[here] == 0 {
+            return 0;
+        }
+        let at = self.starts(0) + (self.enter_wait[here] + self.enter_frames[here]) as u64;
+        let (gone, of) = if frame < at {
+            (at - frame, self.burst_up[0])
+        } else {
+            (frame - at, self.burst[0])
+        };
+        let gone = gone as i64;
+        if gone < of { 255 - 255 * gone / of } else { 0 }
     }
 
     /// How lit the actors are on `frame` by a burst a press set off on
@@ -479,7 +502,8 @@ impl Ext for Actor {
             })
         } else {
             chart.lit(now)
-        };
+        }
+        .max(chart.lit_in(who, now));
         // Out of the routine while the meter is low: a calmer move, or
         // standing.
         let whole = |name: &str| cx.has_param(name).then(|| cx.param(name).floor());

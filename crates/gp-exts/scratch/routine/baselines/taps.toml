@@ -12,7 +12,7 @@ description = "Presses judged against the chart: a burst set off, actors out and
 recorded = "hand"
 frames = 1200
 holds = ["left@721-723", "down@786-788", "up@841-905", "up@1081-1083", "right@1141-1143"]
-digest = "4a086d96bfa8bf34c9d8beedf000d07d7365dafaab1847f74b1b9fe3adffc1e0"
+digest = "afa64b18c74f9b73fd600dee47af65da7b0770dd381dcdd0006aa146e4de1c02"
 
 [[expect]]
 frame = 722

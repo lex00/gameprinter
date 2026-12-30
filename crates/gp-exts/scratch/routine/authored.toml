@@ -69,15 +69,16 @@ rows = [
 # too, on a frame the charts below have a tap on: it is that tap's hit that
 # sets the burst off, and missed, the turn starts with none. These are the
 # tables gp move routine --table writes (docs/moves.md, "A routine in a
-# game"), with no burst on the second turn.
+# game"), with no burst on the second turn. The first turn's burst is each
+# actor's own, on the frame it has come in: one after another.
 [[asset]]
 name = "routine_turns"
 format = "table"
 columns = ["at", "slide", "step", "move", "round", "burst", "burst_up"]
 rows = [
-  [0, 30, 1, 0, 120, 0, 0],
-  [0, 30, 1, 0, 120, 0, 0],
-  [0, 30, 1, 1, 60, 0, 0],
+  [0, 30, 1, 0, 120, 15, 4],
+  [0, 30, 1, 0, 120, 15, 4],
+  [0, 30, 1, 1, 60, 15, 4],
   [240, 0, 1, 1, 60, 0, 0],
   [240, 0, 1, 1, 60, 0, 0],
   [240, 0, 1, 0, 120, 0, 0],

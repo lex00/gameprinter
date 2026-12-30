@@ -766,7 +766,8 @@ fn a_routine_s_back_row_is_drawn_smaller_than_its_front() {
                 [512, 683, 683]
             ),
             // The burst at its full: a halo, then the actor.
-            _ if world.bodies[1].ext[gp_sim::routine::LIT] == 255 => {
+            // (An actor's own burst as it comes in is earlier.)
+            _ if n > 400 && world.bodies[1].ext[gp_sim::routine::LIT] == 255 => {
                 let (halo, actor) = (&frame.draws[0], &frame.draws[1]);
                 assert_eq!(
                     (halo.white, halo.alpha, actor.white, actor.alpha),

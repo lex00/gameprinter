@@ -1,6 +1,8 @@
 # The routine from its first frame to past its end: three actors come in
 # one after another, do their places' moves, slide a place on over the first
 # turn's last beat, and hold the last frame from the end (GitHub issue 440).
+# Each actor bursts on the frame it has come in, one 15 frames after
+# another (GitHub issue 447).
 # The third turn has no slide before it and starts with a burst of light
 # (GitHub issue 447): each actor is lit up to the turn's start, is at its
 # next place on it, and is itself again 15 frames on.
@@ -11,7 +13,32 @@ description = "Three actors through a routine: a slide into its second turn, a b
 recorded = "hand"
 frames = 500
 holds = []
-digest = "d63109f484babc5318086c1b58fdb20a9df8816a82e857ad9790f2f6baa23d68"
+digest = "cfb625d5439526c6b8ceb3084f5af5d32c5231b90cbad4c1290ac02032664c11"
+
+[[expect]]
+frame = 32
+path = "entities.actor[0].ext[1]"
+equals = "255"
+
+[[expect]]
+frame = 32
+path = "entities.actor[1].ext[1]"
+equals = "0"
+
+[[expect]]
+frame = 47
+path = "entities.actor[1].ext[1]"
+equals = "255"
+
+[[expect]]
+frame = 62
+path = "entities.soloist[0].ext[1]"
+equals = "255"
+
+[[expect]]
+frame = 62
+path = "entities.actor[1].ext[1]"
+equals = "0"
 
 [[expect]]
 frame = 120
