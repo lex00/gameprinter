@@ -1256,6 +1256,15 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
     assert!(o.status.success(), "{}", said(&o));
     let v = json(&m.clip(&[&short[..], &["--dry-run"]].concat()));
     assert_eq!(v["sent_back_for"], serde_json::json!(["loop jumps"]));
+    // And the pending list, the page's, shows the round sent back with
+    // those words, on a game with no ROM (GitHub issue 409).
+    let o = gp(&m.home, &["theme", "pending", "cheer", "blobs", "--json"]);
+    assert!(o.status.success(), "{}", said(&o));
+    let v = json(&o);
+    assert_eq!(v["counts"]["sent_back"], 1, "{v}");
+    let poses = v["groups"][0]["poses"].as_array().unwrap();
+    let turn = poses.iter().find(|p| p["cell"] == "clip-hero-turn").unwrap();
+    assert_eq!(turn["items"][0]["sent_back"]["words"], "loop jumps", "{v}");
 }
 
 /// A move's rig (docs/moves.md, "The rig"): one paid call to a service
