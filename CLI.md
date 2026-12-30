@@ -87,6 +87,7 @@ These are the public commands: a step of a ladder, an MCP tool, the page or a pe
 | `gp move figure` | Keep a picture as the library's figure, the plain figure every rig is rendered on. With no file, say which it has |
 | `gp move list` | List the moves, the best driver first, each with why it loses points |
 | `gp move measure` | Measure a move again and write its record: length, size, rate, sound, cuts, camera, blur, motion, the performer's box, beats and the loops: the spans that end in the pose they start in |
+| `gp move onsets` | A song's onsets by band: how sharply the low, the middle and the high of the sound come in at each quarter of a beat, and how loud each bar is, written as a file a game keeps |
 | `gp move rig` | Render a move on a plain figure over white, one paid call to Viggle that the move's video is sent to, and keep the render in the move's folder as its rig: what the move is then measured and driven from |
 | `gp move routine` | A routine: which actor does which move when, over a song. Checks the file against the library and says its turns. With --out it draws the routine over the song on the moves' plain figures. With --table it writes the routine as the tables a game plays it from, and with --theme says which of a theme's clips are as long as the moves' rounds. With --game it says what of the game's authored.toml the tables would change, and with --write changes it |
 | `gp move set` | Set what a reviewer sees and gp can't measure (people, whole body, face) and what the move is about |

@@ -1030,6 +1030,9 @@ pub const TABLE: &[Row] = &[
     // Reads a song and its beats; with --out writes a bars file where the
     // person says: free.
     r("move bars", J, Write),
+    // Reads a song and its beats and writes an onsets file where the
+    // person says: free.
+    r("move onsets", J, Write),
     r("move drop", J, Write),
     // Compares the moves' first and last frames and keeps each move's
     // groups in its record in the library: free, and nothing of a game.

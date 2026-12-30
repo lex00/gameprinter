@@ -716,6 +716,7 @@ pub(crate) const REACH: &[Reach] = &[
     r("move takes", Mcp, "crates/gp-mcp/src/orient.rs"),
     r("move beats", Mcp, "crates/gp-mcp/src/orient.rs"),
     r("move bars", Mcp, "crates/gp-mcp/src/orient.rs"),
+    r("move onsets", Mcp, "crates/gp-mcp/src/orient.rs"),
     r("move tap", Mcp, "crates/gp-mcp/src/orient.rs"),
     r("move watch", Mcp, "crates/gp-mcp/src/orient.rs"),
     r("move routine", Mcp, "crates/gp-mcp/src/orient.rs"),

@@ -214,6 +214,21 @@ pub(crate) fn bars(song: &Path, beats: &Path) -> Result<Bars> {
 }
 
 impl Bars {
+    pub fn read(file: &Path) -> Result<Self> {
+        let text =
+            fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+        let b: Self =
+            toml::from_str(&text).with_context(|| format!("{} is no bars file", file.display()))?;
+        if b.format != FORMAT {
+            bail!(
+                "{}: format is {:?}, not {FORMAT:?}",
+                file.display(),
+                b.format
+            );
+        }
+        Ok(b)
+    }
+
     pub fn write(&self, file: &Path) -> Result<()> {
         fs::write(file, toml::to_string(self)?)
             .with_context(|| format!("writing {}", file.display()))

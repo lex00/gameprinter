@@ -34,6 +34,7 @@ pub(crate) mod driver;
 mod ends;
 mod fill;
 pub(crate) mod measure;
+mod onsets;
 pub(crate) mod phrase;
 pub(crate) mod rig;
 pub(crate) mod routine;
@@ -239,6 +240,23 @@ pub enum MoveCmd {
         #[arg(long)]
         beats: PathBuf,
         /// A file to write the bars to, for a game to keep.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// A song's onsets by band: how sharply the low, the middle and the
+    /// high of the sound come in at each quarter of a beat, and how loud
+    /// each bar is, written as a file a game keeps.
+    Onsets {
+        /// The song, a sound file.
+        song: PathBuf,
+        /// The song's beats, a file of `gp move beats`.
+        #[arg(long)]
+        beats: PathBuf,
+        /// The song's bars, a file of `gp move bars`: a bar starts on
+        /// its beat with the kick. Without it, on the first beat.
+        #[arg(long)]
+        bars: Option<PathBuf>,
+        /// The file to write (default: SONG.onsets.toml beside the song).
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -1892,6 +1910,26 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
                 said.push_str(&format!("Wrote {}.\n", o.display()));
             }
             Ok(Outcome::ok(json!({ "bars": b, "file": out }), said))
+        }
+        MoveCmd::Onsets {
+            song,
+            beats,
+            bars,
+            out,
+        } => {
+            let first = match bars {
+                Some(f) => bars::Bars::read(f)?.first,
+                None => 0,
+            };
+            let o = onsets::onsets(song, beats, first)?;
+            let out = out
+                .clone()
+                .unwrap_or_else(|| song.with_extension("onsets.toml"));
+            o.write(&out)?;
+            Ok(Outcome::ok(
+                json!({ "onsets": out, "slots": o.low.len(), "bars": o.loudness.len() }),
+                format!("{}Wrote {}.\n", o.said(), out.display()),
+            ))
         }
         MoveCmd::Tap { song, out } => {
             let page = song::tap_page(song, out)?;
