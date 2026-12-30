@@ -3242,8 +3242,16 @@ async function followingSong(S) {
     check(l0 <= 0.15 && l1 <= 0.15, `and it is heard ${Math.round(l0 * 1000)} ms after the counter in its first ten seconds and ${Math.round(l1 * 1000)} ms in its last`);
   }
 
-  // Live, with the shell's keys: a pause, a held rewind, a load.
+  // Live, with the shell's keys: a pause, a held rewind, a load. Live, the
+  // shell plays a following song ahead of its counter by the sound offset
+  // (GitHub issue 459), whose first value is what the browser says its
+  // output takes, two seconds into the sound: nothing on one machine, 50
+  // ms or so on another, where every live buffer was then three frames on
+  // from the game's (GitHub's runner, 2026-12-30). So the offset is said
+  // here: 0 for the three cases, then 100 ms for one of its own.
+  const offset = (ms) => gp((ms) => window.__gp.soundOffset(ms), ms);
   check(await open(""), "played live, the song plays");
+  check((await S.until(() => typeof window.__gp.soundOffset === "function")) && (await offset(0)) === 0, "with the sound offset at 0 ms");
   await reach(150);
   const live = [];
   await key("F2");
@@ -3278,6 +3286,17 @@ async function followingSong(S) {
   const got = live.slice(mark).find((b, i, v) => i > 0 && b[0] < v[i - 1][0]) ?? live[mark];
   check(got?.[0] === paused + 1 && got[1] === paused + 1 && loaded.every((l) => l >= 0 && l <= 9) && loaded.length >= 3, `after the save of frame ${paused} is loaded (1), the song plays from frame ${got?.[0]}, heard the counter's frame less ${span(loaded)} frames`);
   check(held(live), `and every buffer queued live is the song's frame of the game's frame (${live.length} buffers)`);
+  // The sound offset: 100 ms is six frames of the song.
+  await offset(100);
+  await p.waitForTimeout(100);
+  await taken();
+  const ahead = [];
+  const aheadLags = await lags(1000, ahead);
+  check(
+    ahead.length >= 30 && ahead.every(([f, swing]) => swing === f + 6) && aheadLags.length >= 3 && aheadLags.every((l) => l >= -6 && l <= 3),
+    `with a sound offset of 100 ms every buffer is the song's frame six on from the game's (${ahead.length} buffers), heard the counter's frame less ${span(aheadLags)} frames`,
+  );
+  all.push(...ahead);
   const leads = all.map((b) => b[2] - b[3]).sort((a, b) => a - b);
   check(leads.length > 0 && leads[0] >= 0.04 && leads.at(-1) <= 0.15, `each of the ${leads.length} buffers is heard ${Math.round(leads[0] * 1000)} to ${Math.round((leads.at(-1) ?? 0) * 1000)} ms after it is made (middle ${Math.round((leads[leads.length >> 1] ?? 0) * 1000)} ms)`);
 }
