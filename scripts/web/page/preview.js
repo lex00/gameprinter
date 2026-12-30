@@ -850,14 +850,17 @@ function pictureType(b) {
   return webp ? "image/webp" : "image/png";
 }
 const blobs = new Map();
+// A picture's file as it is kept, not decoded.
+async function pictureBlob(src) {
+  const blob = blobs.get(src);
+  if (blob || src.startsWith("blob:")) return blob ?? null;
+  // By its name alone where the files are stored; fetched as asked.
+  const b = await (await stored).get(HERE ? src : src.split("?")[0]);
+  if (!b) throw new Error(`${src}: not stored`);
+  return new Blob([b], { type: pictureType(b) });
+}
 async function image(src) {
-  let blob = blobs.get(src);
-  if (!blob && !src.startsWith("blob:")) {
-    // By its name alone where the files are stored; fetched as asked.
-    const b = await (await stored).get(HERE ? src : src.split("?")[0]);
-    if (!b) throw new Error(`${src}: not stored`);
-    blob = new Blob([b], { type: pictureType(b) });
-  }
+  const blob = await pictureBlob(src);
   if (blob && typeof createImageBitmap === "function") return createImageBitmap(blob);
   const url = blob && !src.startsWith("blob:") ? URL.createObjectURL(blob) : src;
   const img = new Image();
@@ -1736,78 +1739,148 @@ async function main() {
   // (read with some missing). `clipOf` is each picture's sequence.
   let clips = new Map();
   let clipOf = [];
+  let clipAt = [];
   let clipTick = 0;
   let clipBytes = 0;
+  let clipShown = 0;
   let clipLine = Promise.resolve();
-  // For the checks: how many sequences were read and let go, and how many
+  // For the checks: how many sequences were read and let go, how many
   // were first asked for by a frame that drew one (`late`: it was shown
-  // without its picture until the read came).
-  const clipLog = { read: 0, dropped: 0, late: 0, most: 0 };
+  // without its picture until the read came), how many draws showed the
+  // picture before the one asked for (`stale`: it was not decoded yet),
+  // and the most held: `most` in the files' bytes, `mostShown` decoded.
+  const clipLog = { read: 0, dropped: 0, late: 0, stale: 0, most: 0, mostShown: 0 };
   t.clips = () => ({
     of: clips.size,
     held: [...clips.values()].filter((c) => c.state === "held" || c.state === "short").map((c) => c.key),
     bytes: clipBytes,
+    shown: clipShown,
     ...clipLog,
   });
   const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
-  const dropClip = (c) => {
-    for (const i of c.pics) {
-      const img = artPics[i];
-      if (!img) continue;
-      for (const copy of shrunk.get(img)?.values() ?? []) if (copy !== img) copy.close?.();
-      img.close?.();
-      artPics[i] = undefined;
+  // A sequence's picture `k`, decoded, let go.
+  const shutPicture = (c, k) => {
+    const i = c.pics[k];
+    const img = artPics[i];
+    c.open.delete(k);
+    if (!img) return;
+    for (const copy of shrunk.get(img)?.values() ?? []) if (copy !== img) copy.close?.();
+    clipShown -= img.width * img.height * 4;
+    img.close?.();
+    artPics[i] = undefined;
+  };
+  // A held sequence is its pictures' files as they are kept; decoded are
+  // only the picture a frame draws and the few after it
+  // (theme-files.js, `clipWindow`), each let go once it is behind. Held
+  // decoded, two turns of nine actors were 570 MB, and a browser gave the
+  // memory of thousands of small pictures let go back slowly (GitHub
+  // issue 448). `k` is the picture a frame asks for; what comes back is
+  // done when those are decoded.
+  const clipWindow = (c, k) => {
+    c.at = k;
+    const gen = artGen;
+    const want = themeFiles.clipWindow(c.pics.length, k, c.shown);
+    for (const o of [...c.open]) if (!want.includes(o)) shutPicture(c, o);
+    return Promise.all(
+      want.map((o) => {
+        const i = c.pics[o];
+        if (c.open.has(o) || !c.data[o]) return null;
+        c.open.add(o);
+        const img = typeof createImageBitmap === "function" ? createImageBitmap(c.data[o]) : image(artLazy[i]);
+        return img.then(
+          (img) => {
+            if (gen !== artGen || !c.open.has(o) || artPics[i]) return img.close?.();
+            artPics[i] = img;
+            clipShown += img.width * img.height * 4;
+            clipLog.mostShown = Math.max(clipLog.mostShown, clipShown);
+            if (o === c.at) again();
+          },
+          (e) => {
+            c.open.delete(o);
+            console.warn(`sequence ${c.key}: picture ${o + 1} not decoded: ${e.message}`);
+          },
+        );
+      }),
+    );
+  };
+  // A sequence's picture for a frame that draws it: the picture where it
+  // is decoded, else the one it showed last, so a decode that is behind
+  // holds a picture and never blinks; none while the sequence is read.
+  const clipPicture = (c, n) => {
+    c.used = clipTick;
+    if (c.state === "out" || c.state === "reading") {
+      needArt(n);
+      return null;
     }
+    const k = clipAt[n];
+    if (k !== c.at) clipWindow(c, k);
+    if (artPics[n]) {
+      c.shown = k;
+      return artPics[n];
+    }
+    clipLog.stale += 1;
+    return artPics[c.pics[c.shown]] ?? null;
+  };
+  const dropClip = (c) => {
+    for (const o of [...c.open]) shutPicture(c, o);
     clipBytes -= c.bytes;
     c.bytes = 0;
+    c.data = [];
+    c.at = -1;
+    c.shown = -1;
     c.state = "out";
     clipLog.dropped += 1;
   };
-  // Reads a sequence's pictures, unless they are held or being read. One
-  // a frame draws now is read at once; one that is coming waits its turn
+  // Reads a sequence's files, unless they are held or being read. One a
+  // frame draws now is read at once; one that is coming waits its turn
   // behind the others that are, so a turn's clips don't all ask at once.
   const readClip = (c, now) => {
     if (c.state !== "out") return c.reading ?? Promise.resolve();
     c.state = "reading";
     const gen = artGen;
-    const pieces = () => readPieces(c.pics.filter((i) => !artPics[i]), (i) => image(artLazy[i]), sleepMs);
+    const pieces = () => readPieces(c.pics, (i) => pictureBlob(artLazy[i]), sleepMs);
     // From its pack where the look has one: one request for them all. A
     // pack that can't be read, or lacks a picture, is said once and the
     // pictures are read one by one.
     const packed = async () => {
-      const got = new Map();
       try {
         const r = await load(c.pack);
         if (r.ok === false) throw new Error(`status ${r.status}`);
-        const files = themeFiles.unpack(new Uint8Array(await r.arrayBuffer()));
-        await Promise.all(
-          c.pics.map(async (i, k) => {
-            if (artPics[i]) return;
-            const b = files.get(c.files[k]);
-            if (!b) throw new Error(`${c.files[k]} is not in it`);
-            got.set(i, await createImageBitmap(new Blob([b], { type: pictureType(b) })));
-          }),
-        );
+        // The pack stays one file, as the browser keeps it; a picture is
+        // a part of it, read when it is decoded. Only its list is read here.
+        const pack = await r.blob();
+        let index = null;
+        for (let n = themeFiles.PACK_LIST_BYTES; !index; n *= 2) {
+          index = themeFiles.packIndex(new Uint8Array(await pack.slice(0, n).arrayBuffer()));
+          if (!index && n >= pack.size) throw new Error("not a pack");
+        }
+        if (index.end > pack.size) throw new Error("a pack cut short");
+        const got = new Map();
+        for (const [k, i] of c.pics.entries()) {
+          const at = index.places.get(c.files[k]);
+          if (!at) throw new Error(`${c.files[k]} is not in it`);
+          got.set(i, pack.slice(at[0], at[1], /\.webp$/i.test(c.files[k]) ? "image/webp" : "image/png"));
+        }
         return { got, missing: new Map() };
       } catch (e) {
-        for (const b of got.values()) b.close?.();
-        console.warn(`sequence ${c.key}: its pack not read (${e.message}); its pictures are read one by one`);
+        // A theme installed by itself comes without its packs (its
+        // pictures are all here): that is not worth a word.
+        if (e.message !== "status 404") console.warn(`sequence ${c.key}: its pack not read (${e.message}); its pictures are read one by one`);
         c.pack = null;
         return pieces();
       }
     };
-    const read = () => (gen !== artGen ? null : c.pack && typeof createImageBitmap === "function" ? packed() : pieces());
+    const read = () => (gen !== artGen ? null : c.pack ? packed() : pieces());
     const got = now ? read() : (clipLine = clipLine.then(read, read));
     c.reading = Promise.resolve(got).then((r) => {
       c.reading = null;
-      if (gen !== artGen || !r) {
-        for (const b of r?.got.values() ?? []) b.close?.();
-        return;
-      }
-      for (const [i, img] of r.got) {
-        artPics[i] = img;
-        c.bytes += img.width * img.height * 4;
-        clipBytes += img.width * img.height * 4;
+      if (gen !== artGen || !r) return;
+      for (const [k, i] of c.pics.entries()) {
+        const b = r.got.get(i);
+        if (!b) continue;
+        c.data[k] = b;
+        c.bytes += b.size;
+        clipBytes += b.size;
       }
       clipLog.read += 1;
       c.late = false;
@@ -1816,17 +1889,26 @@ async function main() {
       // pieces are (issue 232).
       if (r.missing.size) {
         console.warn(`sequence ${c.key}: ${r.missing.size} pictures not read`);
-        setTimeout(() => gen === artGen && c.state === "short" && (c.state = "out"), roomAgainAfter(1));
+        setTimeout(() => gen === artGen && c.state === "short" && dropClip(c), roomAgainAfter(1));
       }
       const held = [...clips.values()].filter((x) => x.state === "held" || x.state === "short");
-      for (const x of themeFiles.clipsToDrop(held, clipTick)) dropClip(x);
+      for (const x of themeFiles.clipsToDrop(held, clipTick, themeFiles.CLIPS_KEPT_BYTES)) dropClip(x);
       clipLog.most = Math.max(clipLog.most, clipBytes);
       again();
+      // Its first pictures, ready for the frame that starts it.
+      return clipWindow(c, Math.max(c.at, 0));
     });
     return c.reading;
   };
-  // The sequences the game says are shown now or soon, read ahead.
+  // The sequences the game says are shown now or soon, read ahead. One
+  // that is neither drawn nor coming keeps its files and no picture.
   const clipsAhead = (now = false, frames = themeFiles.CLIPS_AHEAD_FRAMES) => {
+    for (const c of clips.values()) {
+      if (!c.open.size || clipTick - Math.max(c.used, c.ahead) < themeFiles.CLIPS_KEEP_FRAMES) continue;
+      for (const o of [...c.open]) shutPicture(c, o);
+      c.at = -1;
+      c.shown = -1;
+    }
     const all = [];
     for (const key of p.artAhead?.(frames) ?? []) {
       const c = clips.get(key);
@@ -2342,6 +2424,7 @@ async function main() {
     let nextScenes = [];
     const nextClips = new Map();
     const nextClipOf = [];
+    const nextClipAt = [];
     const nextStages = new Map();
     try {
       p.loadPresent(text);
@@ -2357,13 +2440,17 @@ async function main() {
         if (missing) throw new Error(`${missing}: not in the look`);
         nextArt = files.map((f) => art.get(f));
         nextLazy = files.map((f) => (art.has(f) ? null : look.src(f)));
+        const numbered = new Map(files.map((f, i) => [f, i]));
         for (const [key, of] of plan.clips) {
-          const has = of.filter((f) => files.includes(f));
+          const has = of.filter((f) => numbered.has(f));
           const pack = plan.packs?.get(key);
-          const c = { key, files: has, pics: has.map((f) => files.indexOf(f)), pack: pack ? look.src(pack) : null, bytes: 0, used: -1e9, ahead: -1e9, state: "out", reading: null };
+          const c = { key, files: has, pics: has.map((f) => numbered.get(f)), pack: pack ? look.src(pack) : null, data: [], open: new Set(), at: -1, shown: -1, bytes: 0, used: -1e9, ahead: -1e9, state: "out", reading: null };
           if (c.pics.length === 0) continue;
           nextClips.set(key, c);
-          for (const i of c.pics) nextClipOf[i] = c;
+          for (const [k, i] of c.pics.entries()) {
+            nextClipOf[i] = c;
+            nextClipAt[i] = k;
+          }
         }
         // Each scene whose file was read, given to the module: its own
         // pictures are numbered after the look's and read when the scene
@@ -2434,7 +2521,9 @@ async function main() {
     artLazy = nextLazy;
     clips = nextClips;
     clipOf = nextClipOf;
+    clipAt = nextClipAt;
     clipBytes = 0;
+    clipShown = 0;
     clipLine = Promise.resolve();
     lookScenes = nextScenes;
     lookFonts = nextFonts;
@@ -2604,8 +2693,7 @@ async function main() {
     paintFrame(ctx, a, k, {
       art: (n) => {
         const c = clipOf[n];
-        if (c) c.used = clipTick;
-        return artPics[n] ?? (needArt(n), null);
+        return c ? clipPicture(c, n) : (artPics[n] ?? (needArt(n), null));
       },
       own: (n) => pics[n],
       tint,

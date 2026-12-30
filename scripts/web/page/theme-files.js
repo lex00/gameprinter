@@ -110,6 +110,14 @@ export function roomAgainAfter(fails) {
 // ones played longest ago once it holds more than that. A smaller look is
 // read whole, as before.
 export const CLIPS_HELD_BYTES = 256e6;
+// The files' bytes of the sequences kept after they were shown (their
+// pictures are decoded only as they are drawn).
+export const CLIPS_KEPT_BYTES = 32e6;
+// How much of a pack's start is read for its list of pictures; twice as
+// much again where the list is longer.
+export const PACK_LIST_BYTES = 16384;
+// How many pictures after the one a frame draws are decoded ahead of it.
+export const CLIP_WINDOW = 8;
 export const CLIPS_AHEAD_FRAMES = 300;
 export const CLIPS_ASK_EVERY = 20;
 // A sequence drawn or said to be coming within this many frames is never
@@ -164,33 +172,45 @@ export function clipPlan(text, budget = CLIPS_HELD_BYTES) {
   return { apart, bytes, clips: apart ? clips : new Map(), packs: apart ? packs : new Map() };
 }
 
-// The pictures of a pack (`gp theme build --pack`, gp-theme-cli's
-// theme_build/pack.rs), by the names art.txt has them by: `gp-pack 1` and
-// a line feed; the count, 4 bytes, low byte first; for each picture its
-// name's length (2 bytes), its name and its size (4 bytes); then the
-// pictures' bytes in that order. Throws on bytes that are no pack.
-export function unpack(bytes) {
+// Where a pack's pictures are in it (`gp theme build --pack`,
+// gp-theme-cli's theme_build/pack.rs), by the names art.txt has them by:
+// `gp-pack 1` and a line feed; the count, 4 bytes, low byte first; for
+// each picture its name's length (2 bytes), its name and its size (4
+// bytes); then the pictures' bytes in that order. `bytes` is the pack's
+// start: what comes back is each name's `[from, to)` in the whole pack and
+// `end`, the pack's length, or null where the start given stops before the
+// list does (give more of it). Throws on bytes that are no pack.
+export function packIndex(bytes) {
   const head = "gp-pack 1\n";
   const text = new TextDecoder();
-  if (bytes.length < head.length + 4 || text.decode(bytes.subarray(0, head.length)) !== head) throw new Error("not a pack");
+  if (bytes.length >= head.length && text.decode(bytes.subarray(0, head.length)) !== head) throw new Error("not a pack");
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let at = head.length;
+  if (bytes.length < at + 4) return null;
   const count = view.getUint32(at, true);
   at += 4;
   const list = [];
   for (let i = 0; i < count; i++) {
+    if (bytes.length < at + 2) return null;
     const n = view.getUint16(at, true);
-    const name = text.decode(bytes.subarray(at + 2, at + 2 + n));
-    list.push([name, view.getUint32(at + 2 + n, true)]);
+    if (bytes.length < at + 2 + n + 4) return null;
+    list.push([text.decode(bytes.subarray(at + 2, at + 2 + n)), view.getUint32(at + 2 + n, true)]);
     at += 2 + n + 4;
   }
-  const out = new Map();
+  const places = new Map();
   for (const [name, size] of list) {
-    if (at + size > bytes.length) throw new Error("a pack cut short");
-    out.set(name, bytes.subarray(at, at + size));
+    places.set(name, [at, at + size]);
     at += size;
   }
-  return out;
+  return { places, end: at };
+}
+
+// The pictures of a pack held whole, by name.
+export function unpack(bytes) {
+  const index = packIndex(bytes);
+  if (!index) throw new Error("not a pack");
+  if (index.end > bytes.length) throw new Error("a pack cut short");
+  return new Map([...index.places].map(([name, [from, to]]) => [name, bytes.subarray(from, to)]));
 }
 
 // The sequences to let go of, of those held (`{ bytes, used, ahead }`
@@ -199,6 +219,18 @@ export function unpack(bytes) {
 // is left holds `budget` or less. One wanted in the last `keep` frames
 // before `now` stays, so a turn's own clips are held even when they alone
 // are more than the budget.
+// The pictures of a sequence of `n` to hold decoded when a frame draws
+// its picture `at`: that one, the CLIP_WINDOW after it (a sequence goes
+// round, so the first follow the last), and `shown`, the one drawn last,
+// which a frame shows again where the one it asks for is not decoded yet.
+// The one asked for comes first.
+export function clipWindow(n, at, shown = -1, ahead = CLIP_WINDOW) {
+  const out = [];
+  for (let d = 0; d <= ahead && d < n; d++) out.push((at + d) % n);
+  if (shown >= 0 && shown < n && !out.includes(shown)) out.push(shown);
+  return out;
+}
+
 export function clipsToDrop(held, now, budget = CLIPS_HELD_BYTES, keep = CLIPS_KEEP_FRAMES) {
   const wanted = (c) => Math.max(c.used, c.ahead);
   let total = held.reduce((n, c) => n + c.bytes, 0);

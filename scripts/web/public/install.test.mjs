@@ -16,11 +16,11 @@ test("of a game only its play files come first, a role deciding where a file has
 });
 
 test("of a theme its files under theme/ come first but the pictures, which come when its texts name them", () => {
-  const theme = { kind: "content", files: [f("theme/look.txt"), f("theme/art.txt"), f("theme/scenes/intro.txt"), f("theme/art/hero.png"), f("theme/art/unused.png"), f("theme/art/intro-sky.png"), f("theme/scenes/door.png"), f("preview.png"), f("README.md")] };
+  const theme = { kind: "content", files: [f("theme/look.txt"), f("theme/art.txt"), f("theme/scenes/intro.txt"), f("theme/art/hero.png"), f("theme/art/unused.png"), f("theme/art/intro-sky.png"), f("theme/scenes/door.png"), f("theme/art/packs/hero.walk.pack"), f("preview.png"), f("README.md")] };
   assert.deepEqual(theme.files.filter((x) => playsFirst(theme, x)).map((x) => x.path), ["theme/look.txt", "theme/art.txt", "theme/scenes/intro.txt"]);
   const texts = new Map([
     ["theme/look.txt", "gp-look 1\nart = art.txt\n"],
-    ["theme/art.txt", "gp-art 1\nscale 8\npic sprite-hero art/hero.png 32 32 0 0\n#+ scene intro scenes/intro.txt\n"],
+    ["theme/art.txt", "gp-art 1\nscale 8\npic sprite-hero art/hero.png 32 32 0 0\n#+ scene intro scenes/intro.txt\n#+ pack hero walk art/packs/hero.walk.pack\n"],
     ["theme/scenes/intro.txt", "gp-scene 1\nlayer art/intro-sky.png\nlayer door.png\n"],
   ]);
   assert.deepEqual(namedPictures(theme, texts).map((x) => x.path), ["theme/art/hero.png", "theme/art/intro-sky.png", "theme/scenes/door.png"]);
@@ -43,6 +43,8 @@ test("a game's own themes' pictures aren't got with it; their texts are", () => 
   assert.equal(themePicture("play/themes/dusk/art/sky.png"), true);
   assert.equal(themePicture("play/assets/hero.png"), false);
   assert.equal(themePicture("play/themes/dusk/look.txt"), false);
+  // A sequence's pack comes as its pictures do, when the frame asks.
+  assert.equal(themePicture("play/themes/dusk/art/packs/hero.walk.pack"), true);
 });
 
 test("the frame fetches a theme's pictures as it draws them, each once, and never a theme it doesn't draw", async () => {

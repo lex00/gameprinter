@@ -1412,8 +1412,12 @@ impl ArtRules {
     #[must_use]
     pub fn files(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
+        // Looked up by a set: a look of 24,000 sequence pictures spent two
+        // seconds of a page's load finding each among those before it
+        // (GitHub issue 448).
+        let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut add = |f: &str| {
-            if !out.iter().any(|x| x == f) {
+            if seen.insert(f.to_owned()) {
                 out.push(f.to_owned());
             }
         };
@@ -1732,7 +1736,9 @@ impl Art {
                 .position(|x| x.file == name)
                 .map(|i| i as u32)
         };
-        let file = |name: &str| files.iter().position(|f| f == name).unwrap_or(0) as u32;
+        let numbered: std::collections::BTreeMap<&str, u32> =
+            (files.iter().enumerate().rev().map(|(i, f)| (f.as_str(), i as u32))).collect();
+        let file = |name: &str| numbered.get(name).copied().unwrap_or(0);
         let placed = |s: &Sized| Placed {
             file: file(&s.art),
             size: s.size,

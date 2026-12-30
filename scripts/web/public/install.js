@@ -134,20 +134,25 @@ export function keptFiles(rec) {
 }
 
 const PICTURE = /\.(png|jpe?g|webp|gif|avif)$/i;
+// A sequence's pictures in one file (`gp theme build --pack`, GitHub issue
+// 448), which the page asks for when the sequence is shown.
+const PACK = /\.pack$/i;
 
-// A picture of one of a game's own themes, under play/themes/THEME/.
+// A picture of one of a game's own themes, under play/themes/THEME/, or a
+// pack of them: got when the frame asks for it.
 export function themePicture(path) {
-  return /^play\/themes\/[^/]+\/./.test(path) && PICTURE.test(path);
+  return /^play\/themes\/[^/]+\/./.test(path) && (PICTURE.test(path) || PACK.test(path));
 }
 
 // Whether a file of a package plays, before a theme's pictures are known:
 // a game's play files but its own themes' pictures, and a theme's files
-// under theme/ but its pictures.
+// under theme/ but its pictures. A theme's packs are never got: the
+// pictures its texts name are, and they are what a pack holds.
 export function playsFirst(rec, f) {
   if (rec.kind === "game" && themePicture(f.path)) return false;
   if (typeof f.role === "string") return f.role === "play";
   if (rec.kind === "game") return f.path.startsWith("play/");
-  return f.path.startsWith("theme/") && !PICTURE.test(f.path);
+  return f.path.startsWith("theme/") && !PICTURE.test(f.path) && !PACK.test(f.path);
 }
 
 // The pictures under theme/ a theme draws: those its text files name, as a

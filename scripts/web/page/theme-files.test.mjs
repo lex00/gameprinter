@@ -3,7 +3,7 @@
 // The files of a large-art look the page reads (theme-files.js).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PIECE_TRIES, PIECE_WAIT_MS, READS_AT_ONCE, ROOM_AGAIN_MAX_MS, ROOM_AGAIN_MS, artFiles, clipPlan, clipsToDrop, readArt, readPieces, roomAgainAfter, unpack } from "./theme-files.js";
+import { PIECE_TRIES, PIECE_WAIT_MS, READS_AT_ONCE, ROOM_AGAIN_MAX_MS, ROOM_AGAIN_MS, artFiles, clipPlan, clipWindow, clipsToDrop, packIndex, readArt, readPieces, roomAgainAfter, unpack } from "./theme-files.js";
 
 test("the picture files are taken from rule lines only, not from comments (issue 236)", () => {
   const text = [
@@ -186,6 +186,10 @@ test("a pack gives a sequence's pictures by name, as gp theme build --pack write
   assert.deepEqual([...got].map(([n, b]) => [n, said(b)]), [["art/far.png", "fars"], ["art/a.png", "png"]]);
   assert.throws(() => unpack(pack.subarray(0, pack.length - 1)), /cut short/);
   assert.throws(() => unpack(bytes("PNG and so on, no pack")), /not a pack/);
+  // Its list alone says where each picture is; a start that stops inside
+  // the list asks for more.
+  assert.deepEqual([...packIndex(pack.subarray(0, 46)).places], [["art/far.png", [46, 50]], ["art/a.png", [50, 53]]]);
+  assert.equal(packIndex(pack.subarray(0, 45)), null);
 });
 
 test("the sequences played longest ago are let go, never one drawn or coming now (issue 448)", () => {
@@ -200,4 +204,15 @@ test("the sequences played longest ago are let go, never one drawn or coming now
   assert.deepEqual(drop(200), ["older"]);
   // The turn's own and the next one's stay, though they alone are over.
   assert.deepEqual(drop(100), ["older", "old"]);
+});
+
+test("of a held sequence only the picture drawn, the few after it and the one shown last are decoded (issue 448)", () => {
+  // The one asked for first, then those after it; a sequence goes round.
+  assert.deepEqual(clipWindow(118, 10, 9, 3), [10, 11, 12, 13, 9]);
+  assert.deepEqual(clipWindow(118, 116, 115, 3), [116, 117, 0, 1, 115]);
+  // The one shown last is kept however far behind: a frame shows it again
+  // where the one it asks for is not decoded yet.
+  assert.deepEqual(clipWindow(118, 40, 2, 2), [40, 41, 42, 2]);
+  // A short sequence is held whole, each picture once; none shown yet.
+  assert.deepEqual(clipWindow(3, 2, -1, 8), [2, 0, 1]);
 });
