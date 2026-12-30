@@ -1329,7 +1329,7 @@ gp theme pose clip GAME THEME --actor hero --pose wave --words "The hero waves o
 
 `--dry-run` writes nothing. `--preview FILE` keeps the clip as an animated PNG, or with `--words` the frame a call would start from.
 
-How far the character drifts from the still over a video is not known: gp has made no paid video call yet. The command reports the figure's least and most height and how far its mean colour moves, and the owner judges the rest.
+How far a character drifts from its still depends on the model. On one made-up character a model that took the still as its first frame alone changed him after that frame and then held, 93.8 to 115.0 game pixels tall, and one that took it as the last frame too stayed on it, 93.2 to 96.5. The command reports the figure's least and most height and how far its mean colour moves, and the owner judges the rest.
 
 #### The paid call
 
