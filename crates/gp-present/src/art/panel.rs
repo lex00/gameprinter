@@ -16,6 +16,13 @@
 //!   left from the screen's corner and its size, in game pixels, no smaller
 //!   than its corners. With `when`, only on the frames every test of the
 //!   model's counters holds, as a `#+ when` line tests them.
+//! - `#+ bar COUNTER LEAST MOST X Y W H right|left|up|down FULL [EMPTY]
+//!   [when COUNTER CMP VALUE...]`: a bar that fills from a counter (GitHub
+//!   issue 461): a box at a place of its own as a `panel_at`'s, of which
+//!   the part the counter has come from LEAST toward MOST is FULL, from
+//!   the left edge on (`right`), the right, the bottom (`up`) or the top,
+//!   over EMPTY on the whole box. FULL and EMPTY are each a panel's name
+//!   or a colour `RRGGBB`; with no EMPTY the rest is not drawn.
 //!
 //! [`cuts`] is the one rule a box is laid out by. An arcade room's `#+
 //! room_run` is it with a left and a right edge and a middle repeated, each
@@ -289,12 +296,127 @@ impl PanelAt {
     }
 }
 
-/// A theme's panels, what each is drawn under and where one stands alone.
+/// What a part of a bar is drawn with: a panel, by its name, or a colour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BarPart {
+    Panel(String),
+    Color([u8; 3]),
+}
+
+/// The way a bar fills: toward the right from its left edge, and so on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Toward {
+    Right,
+    Left,
+    Up,
+    Down,
+}
+
+/// `#+ bar`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bar {
+    pub counter: String,
+    /// The counter's number at which the bar is empty, and full.
+    pub least: i64,
+    pub most: i64,
+    /// `[x, y, w, h]` from the screen's corner, in game pixels.
+    pub bounds: [i64; 4],
+    pub toward: Toward,
+    pub full: BarPart,
+    /// None: the part not full is not drawn.
+    pub empty: Option<BarPart>,
+    /// The tests that all hold on a frame it is drawn on; none, every frame.
+    pub when: Vec<Test>,
+}
+
+/// The most a bar's LEAST and MOST are from 0.
+const MOST_COUNT: i64 = 1 << 31;
+
+impl Bar {
+    /// Reads the line's words after `bar`. `panel` says whether a name is
+    /// a panel's.
+    fn read(w: &[&str], panel: impl Fn(&str) -> bool) -> Option<Bar> {
+        let [counter, least, most, x, y, bw, bh, toward, full, rest @ ..] = w else {
+            return None;
+        };
+        let n =
+            |s: &str, least: i64, most: i64| s.parse().ok().filter(|n| (least..=most).contains(n));
+        let part = |s: &str| {
+            if panel(s) {
+                Some(BarPart::Panel(s.to_owned()))
+            } else {
+                super::typeface::color(s).ok().map(BarPart::Color)
+            }
+        };
+        let (empty, rest) = match rest {
+            [e, rest @ ..] if *e != "when" => (Some(part(e)?), rest),
+            rest => (None, rest),
+        };
+        let bar = Bar {
+            counter: (*counter).to_owned(),
+            least: n(least, -MOST_COUNT, MOST_COUNT)?,
+            most: n(most, -MOST_COUNT, MOST_COUNT)?,
+            bounds: [
+                n(x, -MOST, MOST)?,
+                n(y, -MOST, MOST)?,
+                n(bw, 1, MOST)?,
+                n(bh, 1, MOST)?,
+            ],
+            toward: match *toward {
+                "right" => Toward::Right,
+                "left" => Toward::Left,
+                "up" => Toward::Up,
+                "down" => Toward::Down,
+                _ => return None,
+            },
+            full: part(full)?,
+            empty,
+            when: match rest {
+                [] => Vec::new(),
+                ["when", t @ ..] => tests_of(t).ok()?,
+                _ => return None,
+            },
+        };
+        // The counter's name is read as a test's is.
+        tests_of(&[counter, "==", "0"]).ok()?;
+        (bar.least < bar.most).then_some(bar)
+    }
+
+    /// How much of `len` is full at the counter's number `v`: none at
+    /// `least` or under, all of it at `most` or over, to the nearest.
+    #[must_use]
+    pub fn filled(&self, v: i64, len: i64) -> i64 {
+        let span = i128::from(self.most - self.least);
+        let over = i128::from(v.clamp(self.least, self.most) - self.least);
+        ((over * i128::from(len) * 2 + span) / (span * 2)) as i64
+    }
+
+    /// The box of the full part in the box `b`, `[x, y, w, h]`, at `v`.
+    #[must_use]
+    pub fn full_box(&self, [x, y, w, h]: [i64; 4], v: i64) -> [i64; 4] {
+        match self.toward {
+            Toward::Right => [x, y, self.filled(v, w), h],
+            Toward::Left => {
+                let n = self.filled(v, w);
+                [x + w - n, y, n, h]
+            }
+            Toward::Down => [x, y, w, self.filled(v, h)],
+            Toward::Up => {
+                let n = self.filled(v, h);
+                [x, y + h - n, w, n]
+            }
+        }
+    }
+}
+
+/// A theme's panels, what each is drawn under and where one stands alone,
+/// and its bars.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PanelRules {
     pub panels: Vec<Panel>,
     pub on: Vec<PanelOn>,
     pub at: Vec<PanelAt>,
+    pub bars: Vec<Bar>,
 }
 
 impl PanelRules {
@@ -336,6 +458,18 @@ impl PanelRules {
                     return Err(());
                 }
                 self.at.push(at);
+            }
+            ["bar", rest @ ..] => {
+                let bar = Bar::read(rest, |n| self.panel(n).is_some()).ok_or(())?;
+                // The whole box has room for the corners of what is under.
+                if let Some(BarPart::Panel(e)) = &bar.empty {
+                    let ([_, _, w, h], [l, r, t, b]) =
+                        (bar.bounds, self.panels[self.panel(e).ok_or(())?].edges);
+                    if w < l + r || h < t + b {
+                        return Err(());
+                    }
+                }
+                self.bars.push(bar);
             }
             ["panel", ..] => return Err(()),
             _ => return Ok(false),
@@ -423,7 +557,7 @@ impl Art {
     }
 
     /// Draws the panels at places of their own, in the order of their
-    /// lines. `corner` is the screen's in the window, in game pixels.
+    /// lines, then the bars in theirs. `corner` is the screen's in the window, in game pixels.
     pub(super) fn panels_at(&self, corner: [i64; 2], holds: Holds, out: &mut ArtFrame) {
         let k = self.canvas_scale();
         let window = out.size.map(|v| i64::from(v) * ART_SUB);
@@ -439,6 +573,39 @@ impl Art {
             let draws = self.rules.panels.panels[n].draws(b, k, ONE, self.panel_files[n]);
             out.draws
                 .extend(draws.into_iter().filter(|d| within(d, window)));
+        }
+        for bar in &self.rules.panels.bars {
+            if !bar.when.iter().all(|(c, cmp, v)| holds(c, cmp, *v)) {
+                continue;
+            }
+            let [x, y, w, h] = bar.bounds;
+            let b = [x + corner[0], y + corner[1], w, h].map(|v| v * k);
+            // A counter the model hasn't got leaves it empty.
+            let v = super::depth::counter(&bar.counter, holds).unwrap_or(bar.least);
+            let parts = [
+                (bar.empty.as_ref(), b),
+                (Some(&bar.full), bar.full_box(b, v)),
+            ];
+            for (part, b) in parts {
+                if b[2] <= 0 || b[3] <= 0 {
+                    continue;
+                }
+                let draws = match part {
+                    None => continue,
+                    Some(BarPart::Color(c)) => {
+                        let [x, y, w, h] = b.map(|v| sixteenths(v, k));
+                        vec![ArtDraw::new(Src::Fill(*c), x, y, w, h)]
+                    }
+                    Some(BarPart::Panel(name)) => {
+                        let Some(n) = self.rules.panels.panel(name) else {
+                            continue;
+                        };
+                        self.rules.panels.panels[n].draws(b, k, ONE, self.panel_files[n])
+                    }
+                };
+                out.draws
+                    .extend(draws.into_iter().filter(|d| within(d, window)));
+            }
         }
     }
 }

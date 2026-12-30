@@ -154,3 +154,35 @@ fn a_panel_with_no_words_is_at_its_place_while_its_test_holds() {
     let always = [184, 12, 56, 24];
     assert_eq!(seen, [vec![always], vec![always, [200, 40, 24, 32]]]);
 }
+
+/// The theme's bar fills with the score (GitHub issue 461): empty before a
+/// hit, three quarters at 300 points and whole at 400, over its empty part.
+#[test]
+fn a_bar_fills_with_the_score() {
+    let mut p = game();
+    let kept = ModelBaseline::load(&dir().join("baselines/main.toml")).unwrap();
+    // Each box of a colour, in game pixels.
+    let fills = |p: &Preview| -> Vec<(Value, [i64; 4])> {
+        let f: Value = serde_json::from_str(&p.art_frame().unwrap()).unwrap();
+        let draws = f["draws"].as_array().unwrap().iter();
+        draws
+            .filter(|d| d[0][0] == "fill")
+            .map(|d| {
+                let b = [1, 2, 3, 4].map(|i| d[i].as_i64().unwrap() / 16);
+                (d[0][1].clone(), b)
+            })
+            .collect()
+    };
+    let mut seen = Vec::new();
+    for (n, f) in kept.input().unwrap().frames.iter().enumerate() {
+        p.step(f.pads[0], false).unwrap();
+        if [10, 100, 199].contains(&n) {
+            seen.push(fills(&p));
+        }
+    }
+    let empty = (serde_json::json!([0x2a, 0x24, 0x40]), [104, 16, 72, 6]);
+    let full = |w: i64| (serde_json::json!([0xff, 0xd2, 0x3c]), [104, 16, w, 6]);
+    assert_eq!(seen[0], std::slice::from_ref(&empty));
+    assert_eq!(seen[1], [empty.clone(), full(54)]);
+    assert_eq!(seen[2], [empty, full(72)]);
+}

@@ -434,3 +434,87 @@ fn a_panel_at_line_reads_and_refuses_what_it_cant() {
         assert!(r.skipped.len() == 1 && r.panels.at.is_empty(), "{bad}");
     }
 }
+
+/// A bar fills from its counter (GitHub issue 461): a colour or a panel
+/// over as much of its box as the counter has come from its least toward
+/// its most, from the edge its line names, over the empty part's.
+#[test]
+fn a_bar_fills_from_its_counter() {
+    let f = framed("", On::Screen, Align::Left, [0, 0]);
+    // Each fill's colour and box, in canvas pixels at 4 to a game pixel.
+    let fills = |line: &str, power: i64| -> Vec<([u8; 3], [i64; 4])> {
+        let a = art(&format!("{PLATE}#+ bar {line}\n"));
+        let holds =
+            |c: &str, cmp: &str, v: i64| c == "power" && crate::art::cmp_holds(cmp, power, v);
+        let draws = Painter::new().frame_when(&a, &present(), &f, 256, &holds);
+        let boxed = |d: &ArtDraw| [d.x, d.y, d.w, d.h].map(|v| (v * 4).div_euclid(ART_SUB));
+        let fill = |d: &ArtDraw| match d.src {
+            Src::Fill(c) => Some((c, boxed(d))),
+            _ => None,
+        };
+        draws.draws.iter().filter_map(fill).collect()
+    };
+    let (full, empty) = ([0xff, 0xd2, 0x3c], [0x20, 0x20, 0x30]);
+    let whole = [40, 80, 320, 32];
+    // A quarter of the way from 10 to 50, under the least and over the most.
+    let right = "power 10 50 10 20 80 8 right ffd23c 202030";
+    assert_eq!(fills(right, 20), [(empty, whole), (full, [40, 80, 80, 32])]);
+    assert_eq!(fills(right, 3), [(empty, whole)]);
+    assert_eq!(fills(right, 90), [(empty, whole), (full, whole)]);
+    // From each other edge, and with no empty part.
+    let at = |toward: &str| fills(&format!("power 10 50 10 20 80 8 {toward} ffd23c"), 20);
+    assert_eq!(at("left"), [(full, [280, 80, 80, 32])]);
+    assert_eq!(at("down"), [(full, [40, 80, 320, 8])]);
+    assert_eq!(at("up"), [(full, [40, 104, 320, 8])]);
+    // Only while its tests hold.
+    assert_eq!(fills(&format!("{right} when power >= 30"), 20), []);
+    // A panel for each part: the empty one over the whole box, the full one
+    // over the full part, its corners kept.
+    let a = art(&format!(
+        "{PLATE}#+ bar power 0 4 10 20 80 20 right plate plate\n"
+    ));
+    let holds = |_: &str, cmp: &str, v: i64| crate::art::cmp_holds(cmp, 2, v);
+    let draws = Painter::new()
+        .frame_when(&a, &present(), &f, 256, &holds)
+        .draws;
+    let got: Vec<Drawn> = draws
+        .iter()
+        .filter_map(|d| match d.src {
+            Src::Part { part, .. } => Some((part, [d.x, d.y, d.w, d.h].map(|v| v * 4 / ART_SUB))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(got.len(), 18);
+    tiled(&got[..9], [40, 80, 320, 80]);
+    tiled(&got[9..], [40, 80, 160, 80]);
+
+    let read = |l: &str| ArtRules::read(&format!("{HEAD}{PLATE}#+ bar {l}\n")).unwrap();
+    let r = read("power -5 5 -3 4 30 9 up plate 202030 when combo >= 2");
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    let bar = &r.panels.bars[0];
+    assert_eq!((bar.least, bar.most, bar.bounds), (-5, 5, [-3, 4, 30, 9]));
+    assert_eq!(bar.full, BarPart::Panel("plate".into()));
+    assert_eq!(bar.empty, Some(BarPart::Color([0x20, 0x20, 0x30])));
+    assert_eq!(
+        [bar.filled(-5, 9), bar.filled(0, 9), bar.filled(5, 9)],
+        [0, 5, 9]
+    );
+    for bad in [
+        // A most that isn't over the least, no size, no such way, neither a
+        // panel nor a colour, a box under the empty panel's corners, a name
+        // that is no counter's, and tests that aren't.
+        "power 5 5 0 0 40 8 right ffd23c",
+        "power 0 5 0 0 0 8 right ffd23c",
+        "power 0 5 0 0 40 8 across ffd23c",
+        "power 0 5 0 0 40 8 right none",
+        "power 0 5 0 0 40 8 right ffd23c fff",
+        "power 0 5 0 0 40 6 right ffd23c plate",
+        "po.wer 0 5 0 0 40 8 right ffd23c",
+        "power 0 5 0 0 40 8 right",
+        "power 0 5 0 0 40 8 right ffd23c 202030 when",
+        "power 0 5 0 0 40 8 right ffd23c 202030 combo >= 2",
+    ] {
+        let r = read(bad);
+        assert!(r.skipped.len() == 1 && r.panels.bars.is_empty(), "{bad}");
+    }
+}

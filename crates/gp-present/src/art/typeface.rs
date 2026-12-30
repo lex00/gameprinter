@@ -105,7 +105,7 @@ pub(super) fn word(n: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn color(w: &str) -> Result<[u8; 3], ()> {
+pub(super) fn color(w: &str) -> Result<[u8; 3], ()> {
     if w.len() != 6 || !w.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(());
     }
