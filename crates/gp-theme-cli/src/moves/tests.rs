@@ -277,6 +277,7 @@ fn a_trimmed_move_keeps_its_parent_and_span() {
             looped: None,
             to_pose: None,
             reach: ends::REACH,
+            fill: None,
             new: "part".to_owned(),
         },
     )
@@ -333,6 +334,7 @@ fn a_loop_is_one_turn_of_what_comes_round() {
             looped: Some(1),
             to_pose: None,
             reach: ends::REACH,
+            fill: None,
             new: "turn".to_owned(),
         },
     )
@@ -417,6 +419,7 @@ fn the_ends_that_are_alike_are_a_group_and_say_what_can_follow() {
                 looped: None,
                 to_pose: None,
                 reach: ends::REACH,
+                fill: None,
                 new: new.to_owned(),
             },
         )
@@ -519,6 +522,7 @@ fn plain(home: &Path) {
                 looped: None,
                 to_pose: None,
                 reach: ends::REACH,
+                fill: None,
                 new: new.to_owned(),
             },
         )
@@ -548,6 +552,7 @@ fn a_move_is_cut_to_a_kept_groups_pose() {
                 looped: None,
                 to_pose: to_pose.map(str::to_owned),
                 reach,
+                fill: None,
                 new: new.to_owned(),
             },
         )
@@ -715,4 +720,17 @@ fn a_phrases_first_beat_is_found_in_a_span() {
     assert_eq!(measure::beat_in(4.933, 24.0, 118, 118), Some(118));
     assert_eq!(measure::beat_in(4.933, 24.0, 0, 100), Some(0));
     assert_eq!(measure::beat_in(4.933, 24.0, 10, 100), None);
+}
+
+/// A fill slows a span by the two lengths' ratio, and one shorter than
+/// the span is refused.
+#[test]
+fn a_fill_slows_a_span_and_a_shorter_one_is_refused() {
+    let k = fill::factor(0.5, 4.0).unwrap();
+    assert_eq!(
+        fill::filter(k, 30.0),
+        "tpad=stop_mode=clone:stop=3,setpts=8*PTS,minterpolate=fps=30:mi_mode=mci:mc_mode=aobmc:vsbmc=1"
+    );
+    let e = fill::factor(2.0, 1.5).unwrap_err().to_string();
+    assert!(e.contains("shorter than the span"), "{e}");
 }
