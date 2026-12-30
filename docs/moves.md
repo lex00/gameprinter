@@ -50,6 +50,8 @@ gp move drop spin-2 --yes
 | `gp move tap SONG --out DIR` | Writes `tap.html` and a copy of the song in a folder: a page that plays the song and saves the person's taps ("Against a song") |
 | `gp move beats SONG` | Finds the song's beats and writes them as `SONG.beats.toml`, or `--out FILE`. `--taps FILE` anchors the grid on the person's taps, `--bpm N` says the tempo and `--late SECONDS` how late a tap is taken to be, 0.05 by default |
 | `gp move bars SONG --beats SONG.beats.toml [--out FILE.toml]` | Says which beat of every four the kick falls on and the stretches of whole bars where the bass is out or thin; with `--out` writes them as a file a game keeps ("Against a song") |
+| `gp move onsets SONG --beats SONG.beats.toml [--bars FILE.toml] [--out FILE.toml]` | Measures how sharply the low, the middle and the high of the song come in at each quarter of a beat, and how loud each bar is, and writes them as a file a game keeps (default `SONG.onsets.toml`; "Against a song") |
+| `gp move chart SONG --beats SONG.beats.toml --level easy\|medium\|hard --out FILE.toml [--bars FILE.toml] [--onsets FILE.toml] [--routine FILE.toml] [--seed N]` | Makes a chart of taps from the song's beats and onsets by the level's rules, the same file for the same inputs, and says its taps a second over each turn ("A chart made from the song") |
 | `gp move routine FILE [--out FILE.mp4] [--table FILE [--game DIR [--theme DIR] [--write]]]` | Checks a routine, which actor does which move when over a song, and says its turns; with `--out` draws it on the moves' plain figures ("A routine"); with `--table` writes it as the tables a game plays it from, with `--write` puts them in the game's authored.toml, and with `--theme` holds a theme's clips to them ("A routine in a game") |
 | `gp move watch NAME... --song SONG --out FILE.mp4` | Shows the moves side by side over the song, each named and going round, with a mark on each beat. `--from` and `--seconds` say the stretch, `--beats FILE` or `--bpm N` the beats and `--lead SECONDS` how far the figures lead the song |
 | `gp move measure NAME` | Measures it again and writes the record, the performer's box and the loops with it. `--min SECONDS` is the shortest loop it looks for, 1 by default. A move with a rig has its rig measured too, and says so |
@@ -186,10 +188,11 @@ A move made for a song is judged against the song's beats. Three commands keep t
 - **Late taps.** A person taps a little after the beat. `--late` is how much is taken off each tap, 0.05 seconds by default.
 - **Watching.** `gp move watch NAME... --song song.m4a --beats song.beats.toml --out FILE.mp4` lays the moves in a grid, each under its name and going round, over 20 seconds of the song (`--seconds`) from `--from`, with a red mark at each beat. The sheet starts on the beat nearest `--from`. `--bpm N` marks beats at that tempo from the sheet's start when there is no beats file.
 - **The bars.** A song's section changes where the bass drops out or comes back (GitHub issue 442). `gp move bars song.m4a --beats song.beats.toml` measures the sound between 40 and 150 Hz from each beat to the next. The kick is on the beat of every four that is loudest there on average, and a bar is four beats from such a beat. The usual level is the median of the beats with the kick. A beat is quiet when it is more than 8 dB under the usual. A bar's bass is out when all its beats are quiet, so the quiet beats between kicks count for nothing, and thin when only its first beat is not. The command lists each run of such bars: its first and last beats counted from 0, its start and end in seconds, its length in beats and the beat the bass comes back on. `--out FILE.toml` writes the same with every beat's level (`gp-bars 1`). Lay a routine's turns on these times.
+- **The onsets.** Where a tap can go is where the sound comes in (GitHub issue 455). `gp move onsets song.m4a --beats song.beats.toml` reads the song at 16 kHz and, every 10 ms, takes the rise of each frequency's level since the last 10 ms (the log of its size over 32 ms), summed over a band and divided by the band's count: under 150 Hz, from there to 2 kHz, and over it. A beat has four slots: the beat, its half and its two quarters. A slot's strength in a band is the most of that band within 35 ms of the slot, in times the median of the slots of the eight bars round it, so 1 is the usual slot there, 3 a clear onset, and a quiet stretch is measured against itself. A bar's loudness is the mean power of its four beats, in dB under full scale; the bars start on the first beat, or with `--bars song.bars.toml` on that file's beat with the kick. The file (`gp-onsets 1`, by default `song.onsets.toml` beside the song) holds `slots = 4`, `first`, the three bands `low`, `mid` and `high` with a number for each slot (slot `4 * b + q` is quarter `q` of beat `b`), `loudness` for each bar, and the song's sha256. The command says what part of the slots are at 2 or more, by band and place in the beat.
 - **In time.** A move keeps time as it goes round when it is whole beats long at the song's tempo, as a phrase's is. One take added whole is as long as it was danced and soon runs off the beat.
 - **The lead.** `--lead SECONDS` starts the figures that much ahead of the song. A figure that hits its pose exactly on the beat can look a touch behind it; 0.06 was right for one song.
 
-Code: `crates/gp-theme-cli/src/moves/song.rs` and `tap.html` beside it, and `bars.rs` for the bars.
+Code: `crates/gp-theme-cli/src/moves/song.rs` and `tap.html` beside it, and `bars.rs` for the bars and `onsets.rs` for the onsets.
 
 ## A routine
 
@@ -234,6 +237,7 @@ speed = 2
 | `burst` | `true`: a burst of light on every actor as a turn starts. It goes to white and back in a few frames, a halo of its own shape round it. With `slide = 0` it is how an actor goes from one place and move to the next |
 | `burst_time` | A burst's seconds, `[up, going]`: how long it comes up before the turn's start and how long it takes to go after it. Default `[0.06, 0.25]` |
 | `end` | Where the routine ends, in seconds. Default: the song's last beat |
+| `chart` | The charts of the presses it wants, a list of files from the file's folder, one for each difficulty ("A chart of presses"). The game plays one, by its number in the list from 0 |
 | `[enter]` | How the actors come in, in the first turn: each plays `move` once over `beats` before its turn's move, `gap` beats after the actor before it, in the places' order or `order` (the places' numbers from 1). The move is named as the library has it, with no prefix. An actor yet to start holds the move's first frame |
 | `[[place]]` | Where one actor stands, in the order the actors go round: its `row`, its feet (`at`, parts of the picture's width and height) and a figure's height there (`size`, a part of the picture's) |
 | `[[turn]]` | A stretch of the song: `at` in seconds (the nearest beat is its start), the move of each row (`moves`), a `name` shown with it, `speed` (how many times as fast the moves go round) and `once = true` (each move played once over the whole turn) |
@@ -319,9 +323,46 @@ hold = 1.0
 | `seed`, `made_by` | For a chart a command made: its seed and what made it. Optional |
 | `[[tap]]` | One press: `lane` (0 up to `lanes`), `at` (beats from the song's first beat, parts of a beat as decimals: 17.5 is half way from beat 17 to beat 18) and `hold` (beats it is held; default 0, a tap) |
 
+A routine names its charts (`chart = ["song.easy.chart.toml", "song.hard.chart.toml"]`), and `gp move routine` reads each with it. A chart whose `sha256` or `beats_sha256` is another file's than the routine's song or beats is refused.
+
 The times are beats, so beats tapped again move a chart with them. A chart is refused when a tap's lane is `lanes` or more, when a tap or the end of its hold is off the song (before its first beat or past its last), and when a lane has two taps at once, a held tap counting to its end.
 
-Code: `crates/gp-theme-cli/src/moves/chart.rs`.
+`gp move routine FILE --table OUT` writes the charts as a third table, the asset `routine_taps`, after the places and the turns, and `--game DIR --write` puts it in the game's authored.toml with them. A row is a tap, each chart's in time order:
+
+| Column | What |
+|---|---|
+| `tap_at` | The song's frame the tap is wanted on: its beat's, as a turn's start is its beat's |
+| `tap_lane` | Its lane, from 0 |
+| `tap_hold` | The frames it is held, to the frame of its end; 0 for a tap |
+| `tap_chart` | Which chart it is of: its number in the routine's `chart` list. The comment over the asset says each number's `level` |
+
+A routine with no chart writes no such table. A game's judge has four lanes at most (`gp_sim::routine::LANES`), so a table with a lane past 3 is refused, and `--game` notes charts that no entity of the game reads. What a game does with the table is "A routine that answers presses", below.
+
+Code: `crates/gp-theme-cli/src/moves/chart.rs`, and `Laid::table` in `routine.rs` beside it.
+
+## A chart made from the song
+
+`gp move chart song.m4a --beats song.beats.toml --level medium --seed 7 --out song.medium.chart.toml` makes a chart (GitHub issue 454). It reads the song's onsets from `--onsets song.onsets.toml`, or measures them itself as `gp move onsets` does; `--bars song.bars.toml` says where a bar starts and where the bass is out; `--routine routine.toml` gives the turns. The same song, files, level and seed make the same file on every machine: no clock is read, and past the onsets file the arithmetic is sums, products and comparisons. Pass `--onsets` to hold a chart to one measuring of the song. The file says what made it (`made_by = "gp move chart 1"`, a number that goes up when the same inputs would make another chart), its level and its seed. It is a plain chart: a person changes it after, and making it again writes over the changes.
+
+A slot is a quarter of a beat, and its strength is the strongest of its three bands. A bar's first beat always has a tap. The rest by level:
+
+| Level | Slots kept | Lanes | Cap |
+|---|---|---|---|
+| `easy` | A bar's third beat at strength 1 or more | The two inner lanes, one for a whole bar | 1.5 a second |
+| `medium` | Every beat at 1 or more, a half beat at 2.5 or more | All four; a step of one lane at most between taps under a beat apart | 3 a second |
+| `hard` | Every beat at 1 or more, a half beat at 1.5 or more, a quarter at 3 or more | All four; a step of two at most; a tap is held and a first beat pressed on two lanes, as below | 6 a second |
+
+- **Thin bars.** A bar whose bass is out or thin (`--bars`), or that is 6 dB or more under the usual bar's loudness, is made one level down: a hard chart's as medium, a medium's as easy, an easy's with its first beat alone. A bar 30 dB under has no tap.
+- **Bars again.** From medium up a bar's slots and lanes are used again for the next bar, or the next three, as its numbers choose, while the bars are as full and no turn starts. A lane the rules below refuse there is chosen afresh.
+- **The cap.** No two seconds hold more taps than twice the cap. Where they would, the weakest tap goes, a bar's first beat last and a turn's never.
+- **Turns.** With `--routine` the beat each turn starts on has a tap, the taps start with the first turn and stop at the routine's end, and an easy chart has no tap in the two beats before a turn.
+- **Lanes.** A tap whose strongest band is the low one goes to an outer lane, the middle one to an inner lane, the high one to the other hand than the tap before. Of the lanes left, the hand with fewer taps so far gets it, and the bar's numbers choose between equals. No lane is used twice a quarter of a beat apart, and taps under a beat apart change lane where they can.
+- **Held and doubled, on hard.** A tap whose strongest band is the middle or the high one, with a beat and a half or more to the next tap, is held until half a beat before it, four beats at most. A bar's first beat whose low band is at 3 or more is pressed on its lane and the lane across from it, where the cap has room; never three lanes.
+- **The numbers.** Each bar has its own, from the seed and the bar's count, so another seed makes another chart and a change to one bar's rule leaves the other bars' choices as they were.
+
+The command says the chart's taps a second, whole and over each turn of the routine, with the most taps in any two seconds. With no routine it counts over each stretch between the places the bass goes out or comes back.
+
+Code: `crates/gp-theme-cli/src/moves/chart_make.rs`.
 
 ## The rig
 

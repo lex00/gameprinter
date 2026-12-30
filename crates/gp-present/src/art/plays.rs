@@ -14,6 +14,14 @@
 //! A `transform` (also an option of `#+ timed` and `also`) is about the
 //! foot of its picture, the middle of its bottom edge, so a squash keeps a
 //! body on the ground; it is turned round with a body that faces left.
+//!
+//! `#+ made_at PERCENT ENTITY [NAME...]` says the pictures of those
+//! sequences of ENTITY (all of them with no NAME) are made at PERCENT of
+//! their box times the look's scale, since the body is never drawn larger:
+//! an actor of a back row a camera draws at half size needs pictures of
+//! half the size, a quarter of the pixels to load and to hold (GitHub issue
+//! 448). It changes nothing drawn: a picture fills its box whatever size
+//! it is made at. `gp theme build` holds the files to it.
 
 use std::borrow::Cow;
 
@@ -33,6 +41,16 @@ pub struct PlayRule {
     pub over: bool,
     /// A repeat of this many frames from the start, 0 for none.
     pub every: u64,
+}
+
+/// One `#+ made_at` line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MadeAt {
+    /// Of the box times the scale, 1 to 100.
+    pub percent: u32,
+    pub entity: String,
+    /// The sequences; every one of the entity's when empty.
+    pub names: Vec<String>,
 }
 
 /// A line resolved, by its sequence's number in [`Present::plays`].
@@ -86,6 +104,44 @@ impl ArtRules {
             every,
         });
         Ok(())
+    }
+
+    /// A `made_at` line's words after `made_at`.
+    pub(super) fn made_at_line(&mut self, w: &[&str]) -> Result<(), ()> {
+        let [percent, entity, names @ ..] = w else {
+            return Err(());
+        };
+        let percent = percent.parse::<u32>().map_err(|_| ())?;
+        if !(1..=100).contains(&percent) {
+            return Err(());
+        }
+        self.made_at.push(MadeAt {
+            percent,
+            entity: (*entity).to_owned(),
+            names: names.iter().map(|n| (*n).to_owned()).collect(),
+        });
+        Ok(())
+    }
+
+    /// The percent of its box times the scale each `#+ play` picture is
+    /// made at, where a `#+ made_at` line says less than the whole: the
+    /// first line that names its sequence. A picture of two sequences
+    /// with two answers is made at the larger.
+    #[must_use]
+    pub fn made_at(&self) -> Vec<(String, u32)> {
+        let mut out: Vec<(String, u32)> = Vec::new();
+        for r in &self.plays {
+            let line = self.made_at.iter().find(|m| {
+                m.entity == r.entity && (m.names.is_empty() || m.names.contains(&r.name))
+            });
+            let percent = line.map_or(100, |m| m.percent);
+            match out.iter_mut().find(|(f, _)| *f == r.art.art) {
+                Some(o) => o.1 = o.1.max(percent),
+                None => out.push((r.art.art.clone(), percent)),
+            }
+        }
+        out.retain(|(_, p)| *p < 100);
+        out
     }
 
     /// The sequences the `#+ play` lines name that `p`'s game hasn't got,

@@ -51,6 +51,7 @@ use serde_json::json;
 use crate::Outcome;
 
 mod convert;
+mod made_at;
 
 #[derive(Args)]
 pub struct BuildArgs {
@@ -640,6 +641,10 @@ struct OffSize {
     /// The sizes it is drawn at, in the look's pixels: one, or one for
     /// each box where the rules draw it in several.
     drawn: Vec<[u32; 2]>,
+    /// The percent of its box times the scale it is made at (`#+
+    /// made_at`, [`made_at`]): 100 but for a sequence's picture a line
+    /// says is made smaller.
+    made: u32,
 }
 
 impl OffSize {
@@ -658,10 +663,15 @@ impl OffSize {
             .map(|d| format!("{} by {}", d[0], d[1]))
             .collect();
         format!(
-            "  {} is {} by {}, drawn {}{}",
+            "  {} is {} by {}, {} {}{}",
             self.file,
             self.is[0],
             self.is[1],
+            if self.made < 100 {
+                format!("made at {}% of its box times the scale,", self.made)
+            } else {
+                "drawn".to_owned()
+            },
             sizes.join(" and "),
             match self.want() {
                 Some(_) => "",
@@ -670,11 +680,25 @@ impl OffSize {
         )
     }
 
+    /// Whether making it `to` makes it smaller with nothing made larger:
+    /// then it is the mean of the pixels it covers ([`made_at::shrunk`]).
+    fn shrinks(&self, to: [u32; 2]) -> bool {
+        self.made < 100 && to[0] <= self.is[0] && to[1] <= self.is[1]
+    }
+
     /// The picture made its size by the nearest pixel, as
-    /// `gp_look::paint` samples a draw with no transform.
-    fn resized(&self, dir: &Path, to: [u32; 2]) -> Result<()> {
+    /// `gp_look::paint` samples a draw with no transform. One a `#+
+    /// made_at` line makes smaller is the mean of the pixels it covers,
+    /// kept in its own format (a WebP at `quality`).
+    fn resized(&self, dir: &Path, to: [u32; 2], quality: u8) -> Result<()> {
         let at = dir.join(&self.file);
         let p = gp_theme::pix::Rgba::load(&at).map_err(anyhow::Error::msg)?;
+        if self.shrinks(to) {
+            let before = fs::read(&at).with_context(|| at.display().to_string())?;
+            let bytes = made_at::kept_as(&before, &made_at::shrunk(&p, to), quality)
+                .map_err(anyhow::Error::msg)?;
+            return fs::write(&at, bytes).with_context(|| format!("writing {}", at.display()));
+        }
         let mut out = gp_theme::pix::Rgba::new(to[0], to[1]);
         let from = |v: u32, of: u32, to: u32| (u64::from(v) * u64::from(of) / u64::from(to)) as u32;
         for y in 0..to[1] {
@@ -695,12 +719,15 @@ fn off_size(dir: &Path, art: &str) -> Vec<OffSize> {
         return Vec::new();
     };
     let k = i64::from(rules.scale.max(1));
+    let smaller = rules.made_at();
     let mut out: Vec<OffSize> = Vec::new();
     for (file, size) in rules.boxes() {
         let drawn = [size[0] * k, size[1] * k].map(|v| u32::try_from(v).unwrap_or(0));
         if drawn.contains(&0) {
             continue;
         }
+        let made = (smaller.iter().find(|(f, _)| *f == file)).map_or(100, |(_, p)| *p);
+        let drawn = drawn.map(|v| made_at::part(v, made));
         if let Some(o) = out.iter_mut().find(|o| o.file == file) {
             o.drawn.push(drawn);
             continue;
@@ -710,6 +737,7 @@ fn off_size(dir: &Path, art: &str) -> Vec<OffSize> {
                 file,
                 is: [w, h],
                 drawn: vec![drawn],
+                made,
             });
         }
     }
@@ -831,17 +859,24 @@ pub fn run(a: &BuildArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> {
     let wrote = a.write && !a.check;
     let mut off = off_size(&f.dir, &art);
     let mut resized = Vec::new();
+    // What a picture made smaller is written at when it is a WebP.
+    let quality = gp_mcp::layers::theme_of(&gp_mcp::pose::source_run(&f.src)).picture_quality();
     if a.resize {
         for (o, to) in off.iter().filter_map(|o| Some((o, o.want()?))) {
             if wrote {
-                o.resized(&f.dir, to)?;
+                o.resized(&f.dir, to, quality)?;
             }
             resized.push(format!(
-                "{} {} {} by {} by the nearest pixel (it {} {} by {}{})",
+                "{} {} {} by {} by {} (it {} {} by {}{})",
                 if wrote { "made" } else { "would make" },
                 o.file,
                 to[0],
                 to[1],
+                if o.shrinks(to) {
+                    "the mean of the pixels it covers"
+                } else {
+                    "the nearest pixel"
+                },
                 if wrote { "was" } else { "is" },
                 o.is[0],
                 o.is[1],
@@ -1165,6 +1200,23 @@ mod tests {
         assert_eq!(made.get(63, 127), [0, 0, 0, 0]);
         assert_eq!(made.get(64, 0), [200, 0, 0, 255]);
         assert_eq!(run(&args(true, false, false), &paths).unwrap().exit, 0);
+        // A sequence's picture a `#+ made_at` line says is made at half
+        // its box times the scale (GitHub issue 448) is held to that size,
+        // and made so as the mean of the pixels each new one covers.
+        let rules = "gp-art 1\nscale 4\n#+ play frog hop 0 4 art/far.png 32 32 0 0\n#+ made_at 50 frog hop\n";
+        let mut far = gp_theme::pix::Rgba::new(128, 128);
+        far.set(0, 0, [200, 0, 0, 255]);
+        far.set(1, 0, [100, 0, 0, 255]);
+        fs::write(f.dir.join("art/far.png"), far.png()).unwrap();
+        let off = off_size(&f.dir, rules);
+        assert_eq!(off.len(), 1);
+        assert_eq!((off[0].want(), off[0].made), (Some([64, 64]), 50));
+        assert!(off[0].said().contains("made at 50%"), "{}", off[0].said());
+        off[0].resized(&f.dir, [64, 64], 80).unwrap();
+        let half = gp_theme::pix::Rgba::load(&f.dir.join("art/far.png")).unwrap();
+        assert_eq!((half.width, half.height), (64, 64));
+        assert_eq!(half.get(0, 0), [150, 0, 0, 128]);
+        assert!(off_size(&f.dir, rules).is_empty());
     }
 
     /// GitHub issue 378: the look's sounds, its roles' files and their

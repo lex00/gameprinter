@@ -407,14 +407,17 @@ pub struct ArtRules {
     pub depth: depth::DepthRules,
     /// `#+ play ENTITY NAME ...`: pictures of a sequence a hook starts.
     pub plays: Vec<plays::PlayRule>,
+    /// `#+ made_at PERCENT ENTITY [NAME...]`: the size those sequences'
+    /// pictures are made at ([`plays`]).
+    pub made_at: Vec<plays::MadeAt>,
     /// `#+ emitter NAME ...`: what the bursts of that name look like.
     pub emitters: Vec<crate::particles::Emitter>,
-    /// `#+ font` and `#+ type`: the theme's fonts ([`typeface`]).
-    pub typeface: typeface::TypeRules,
-    /// `#+ panel`, `#+ panel_on` and `#+ panel_at`: the theme's panels
     /// `#+ lit WHITE HALO COVER`: how a body in a burst of light is drawn
     /// ([`lit`]). None: [`lit::PLAIN`].
     pub lit: Option<[i64; 3]>,
+    /// `#+ font` and `#+ type`: the theme's fonts ([`typeface`]).
+    pub typeface: typeface::TypeRules,
+    /// `#+ panel`, `#+ panel_on` and `#+ panel_at`: the theme's panels
     /// ([`panel`]).
     pub panels: panel::PanelRules,
 }
@@ -457,12 +460,13 @@ impl Default for ArtRules {
             skipped: Vec::new(),
             depth: depth::DepthRules::default(),
             plays: Vec::new(),
+            made_at: Vec::new(),
             emitters: Vec::new(),
+            lit: None,
             typeface: typeface::TypeRules::default(),
             panels: panel::PanelRules::default(),
         }
     }
-            lit: None,
 }
 
 /// `#+ show_through LOWER... under UPPER...`: where a board game's sprite
@@ -929,13 +933,14 @@ impl ArtRules {
                 self.timed.push(one.timed.pop().ok_or(())?);
             }
             ["play", rest @ ..] => self.play_line(rest)?,
+            ["made_at", rest @ ..] => self.made_at_line(rest)?,
             ["emitter", rest @ ..] => self.emitter_line(rest)?,
+            ["lit", rest @ ..] => self.lit_line(rest)?,
             ["on", rest @ ..] => {
                 let k = rest
                     .iter()
                     .position(|x| matches!(*x, "pic" | "timed" | "also" | "under"))
                     .filter(|k| *k > 0)
-            ["lit", rest @ ..] => self.lit_line(rest)?,
                     .ok_or(())?;
                 let (screens, rule) = rest.split_at(k);
                 let mut xs = None;

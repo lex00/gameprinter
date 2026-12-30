@@ -71,6 +71,11 @@ pub(crate) struct Routine {
     /// How the actors come in, in the first turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enter: Option<Enter>,
+    /// The charts of the presses it wants (`gp-chart 1`), one for each
+    /// difficulty, from the file's folder: the game plays one, by its
+    /// number here from 0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chart: Vec<PathBuf>,
     /// The places, in the order the actors go round them.
     pub place: Vec<Place>,
     pub turn: Vec<Turn>,
@@ -161,6 +166,8 @@ pub(crate) struct Laid {
     /// Each move's name in the library.
     names: BTreeMap<String, String>,
     pub notes: Vec<String>,
+    /// Its charts, in the routine's order, each checked on the song.
+    pub charts: Vec<super::chart::Chart>,
 }
 
 /// Where an actor is at a time: its feet and height as parts of the
@@ -294,6 +301,7 @@ impl Routine {
             moves,
             names,
             notes,
+            charts: Vec::new(),
         })
     }
 }
@@ -445,12 +453,37 @@ pub(crate) fn read(file: &Path, root: &Path) -> Result<Laid> {
             song.display()
         );
     }
-    r.laid(song, beats, |name| {
+    // Its charts: each of this song and these beats, where it says which,
+    // and with no fault on them.
+    let mut charts = Vec::new();
+    for c in &r.chart {
+        let at = dir.join(c);
+        let chart = super::chart::Chart::read(&at)?;
+        for (kept, of, what) in [
+            (&chart.sha256, &song, "song"),
+            (&chart.beats_sha256, &dir.join(&r.beats), "beats"),
+        ] {
+            if !kept.is_empty() && *kept != super::sha_of(of)? {
+                bail!(
+                    "{}: its {what} is not {}: the sha256 it keeps is another file's",
+                    at.display(),
+                    of.display()
+                );
+            }
+        }
+        if let Some(f) = chart.fault(beats.len()) {
+            bail!("{}: {f}", at.display());
+        }
+        charts.push(chart);
+    }
+    let mut l = r.laid(song, beats, |name| {
         let d = folder(root, name)?;
         let video = d.join(Move::read(&d)?.file);
         let seconds = measure::probe(&video)?.seconds;
         Ok((video, seconds))
-    })
+    })?;
+    l.charts = charts;
+    Ok(l)
 }
 
 /// An actor's clip of a move, drawn in the figure's place.
@@ -851,6 +884,11 @@ pub(crate) struct Table {
     /// A row a place of a turn, then the end's: at, slide, step, move,
     /// round, burst, burst_up.
     pub turns: Vec<[i64; 7]>,
+    /// A row a tap of a chart, each chart's in time order: tap_at,
+    /// tap_lane, tap_hold, tap_chart. Empty for a routine with no chart.
+    pub taps: Vec<[i64; 4]>,
+    /// A word for each chart, by its number: its level, or its file.
+    pub charts: Vec<String>,
     /// The frames a second and the picture's pixels it was made for.
     pub fps: f64,
     pub size: [u32; 2],
@@ -985,6 +1023,19 @@ impl Stage {
                 }
             }
         }
+        // Charts no entity of the game reads are judged by nothing.
+        if !t.taps.is_empty()
+            && !self
+                .model
+                .entities
+                .values()
+                .any(|e| (gp_sim::routine::TAPS.iter()).all(|c| e.core.ext_tables.contains_key(*c)))
+        {
+            out.push(format!(
+                "the routine has charts and no entity's ext_tables name {}: the game judges no press",
+                gp_sim::routine::TAPS.join(", ")
+            ));
+        }
         // Each move's clip of the model's, held to the frames the routine
         // plays it over.
         let n = t.places.len();
@@ -1075,8 +1126,8 @@ impl Stage {
     }
 }
 
-/// The names of a table's two assets in a game's authored.toml.
-const ASSETS: [&str; 2] = ["routine_places", "routine_turns"];
+/// The names of a table's assets in a game's authored.toml.
+const ASSETS: [&str; 3] = ["routine_places", "routine_turns", "routine_taps"];
 
 /// A game's authored.toml `text` with the table's two assets in the place
 /// of the first of those it has by their names, or at its end: an asset is
@@ -1253,8 +1304,27 @@ impl Laid {
             }
         }
         turns.push([frame(self.starts[r.turn.len()] as f64), 0, 0, 0, 0, 0, 0]);
+        // The charts' taps: a beat's frame as a turn's, a hold to the
+        // frame of its end.
+        let mut taps = Vec::new();
+        for (n, c) in self.charts.iter().enumerate() {
+            for t in c.sorted() {
+                let at = frame(t.at);
+                taps.push([at, t.lane as i64, frame(t.at + t.hold) - at, n as i64]);
+            }
+        }
+        let charts = (self.charts.iter().zip(&r.chart))
+            .map(|(c, file)| {
+                if c.level.is_empty() {
+                    file.display().to_string()
+                } else {
+                    c.level.clone()
+                }
+            })
+            .collect();
         let most = (places.iter().flatten())
             .chain(turns.iter().flatten())
+            .chain(taps.iter().flatten())
             .copied()
             .max();
         if most.is_some_and(|m| m > 0xFFFF) {
@@ -1270,6 +1340,8 @@ impl Laid {
             names,
             places,
             turns,
+            taps,
+            charts,
             fps,
             size,
             lead: (r.lead * fps).round() as i64,
@@ -1309,6 +1381,13 @@ impl Laid {
         if let Some(f) = chart.fault(t.names.len()) {
             bail!("the routine makes no table a game can play: {f}");
         }
+        let cols: [Vec<i64>; 4] = std::array::from_fn(|k| t.taps.iter().map(|r| r[k]).collect());
+        let names = gp_sim::routine::TAPS;
+        let held =
+            gp_sim::routine::Taps::of(|n| &cols[names.iter().position(|x| *x == n).unwrap_or(0)]);
+        if let Some(f) = held.fault() {
+            bail!("the routine's charts make no table a game can play: {f}");
+        }
         t.notes = stage.map_or_else(Vec::new, |s| s.notes(&t));
         Ok(t)
     }
@@ -1344,7 +1423,7 @@ impl Table {
              rows = [\n{}]\n\n\
              [[asset]]\nname = \"routine_turns\"\nformat = \"table\"\n\
              columns = [\"at\", \"slide\", \"step\", \"move\", \"round\", \"burst\", \"burst_up\"]\n\
-             rows = [\n{}]\n",
+             rows = [\n{}]\n{}",
             self.size[0],
             self.size[1],
             self.fps,
@@ -1352,6 +1431,23 @@ impl Table {
             self.lead,
             rows(&mut self.places.iter().map(|r| &r[..])),
             rows(&mut self.turns.iter().map(|r| &r[..])),
+            if self.charts.is_empty() {
+                String::new()
+            } else {
+                let charts: Vec<String> = (self.charts.iter().enumerate())
+                    .map(|(n, c)| format!("{n} {c}"))
+                    .collect();
+                format!(
+                    "\n# The taps of the routine's charts (docs/moves.md, \"A chart of presses\"): the\n\
+                     # song's frame, the lane, the frames held and the chart. The charts by\n\
+                     # number, which the model's counter `chart` chooses: {}\n\
+                     [[asset]]\nname = \"routine_taps\"\nformat = \"table\"\n\
+                     columns = [\"tap_at\", \"tap_lane\", \"tap_hold\", \"tap_chart\"]\n\
+                     rows = [\n{}]\n",
+                    charts.join(", "),
+                    rows(&mut self.taps.iter().map(|r| &r[..])),
+                )
+            },
         )
     }
 }
@@ -1370,6 +1466,8 @@ mod tests {
             names: vec!["hop".into()],
             places: vec![[1, 2, 3, 0, 0, 0]],
             turns: vec![[0, 0, 0, 0, 60, 0, 0], [120, 0, 0, 0, 0, 0, 0]],
+            taps: Vec::new(),
+            charts: Vec::new(),
             fps: 60.0,
             size: [256, 240],
             lead: 0,
@@ -1544,8 +1642,42 @@ speed = 2
         .unwrap();
         assert_eq!(still.stands(1, 3.99).at, [0.8, 0.4]);
         assert_eq!(still.stands(1, 4.0).at, [0.5, 0.9]);
+        // A chart's taps go in the table by their beats' frames, each
+        // chart's in time order, a hold to the frame of its end.
+        let mut charted = (l.routine.clone())
+            .laid(
+                "s.m4a".into(),
+                (0..=16).map(|i| f64::from(i) * 0.5).collect(),
+                |n| Ok((n.into(), if n == "hop" { 2.0 } else { 3.0 })),
+            )
+            .unwrap();
+        let chart = |level: &str, taps: &[(f64, usize, f64)]| super::super::chart::Chart {
+            format: "gp-chart 1".into(),
+            song: "s.m4a".into(),
+            sha256: String::new(),
+            beats: "s.beats.toml".into(),
+            beats_sha256: String::new(),
+            lanes: 4,
+            level: level.into(),
+            seed: None,
+            made_by: String::new(),
+            tap: (taps.iter())
+                .map(|&(at, lane, hold)| super::super::chart::Tap { at, lane, hold })
+                .collect(),
+        };
+        charted.charts = vec![
+            chart("easy", &[(8.0, 1, 0.0), (2.5, 0, 1.0)]),
+            chart("hard", &[(8.0, 3, 0.0)]),
+        ];
+        charted.routine.chart = vec!["easy.toml".into(), "hard.toml".into()];
+        let t = charted.table(None).unwrap();
+        assert_eq!(t.taps, [[75, 0, 30, 0], [240, 1, 0, 0], [240, 3, 0, 1]]);
+        assert!(
+            t.text().contains("name = \"routine_taps\"") && t.text().contains("0 easy, 1 hard")
+        );
         for l in [&l, &once, &still] {
             let t = l.table(None).unwrap();
+            assert!(t.taps.is_empty() && !t.text().contains("routine_taps"));
             assert_eq!(t.names, ["hop", "rise", "spin"]);
             let c = t.columns();
             let names = gp_sim::routine::COLUMNS
