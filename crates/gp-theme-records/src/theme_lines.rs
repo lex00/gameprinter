@@ -63,6 +63,28 @@ pub struct Limit {
     pub note: Note,
 }
 
+/// `[build.lit]`: how a body in a routine's burst of light is drawn
+/// (`#+ lit WHITE HALO COVER`; GitHub issue 447), each in hundredths.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lit {
+    pub white: u8,
+    pub halo: u8,
+    pub cover: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Note,
+}
+
+/// `[build.stands]`: a routine's actor is drawn at its place's size, `tall`
+/// pixels of its picture that tall (`#+ stands TALL`; GitHub issue 465).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stands {
+    pub tall: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Note,
+}
+
 /// `[[build.scene]]`: a scene of the theme's own, its file in the theme
 /// and the settings screen's line that plays it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,6 +284,20 @@ pub fn head_lines(
 pub fn limit_lines(l: &Limit) -> Vec<String> {
     let mut out = note_lines(&l.note);
     out.push(format!("limit {}", if l.on { "on" } else { "off" }));
+    out
+}
+
+/// The `#+ lit` and `#+ stands` lines, which follow the `limit` line.
+pub fn routine_lines(lit: Option<&Lit>, stands: Option<&Stands>) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(l) = lit {
+        out.extend(note_lines(&l.note));
+        out.push(format!("#+ lit {} {} {}", l.white, l.halo, l.cover));
+    }
+    if let Some(s) = stands {
+        out.extend(note_lines(&s.note));
+        out.push(format!("#+ stands {}", s.tall));
+    }
     out
 }
 

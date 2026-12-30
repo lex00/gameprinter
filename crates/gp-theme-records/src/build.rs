@@ -116,6 +116,13 @@ pub struct Plan {
     pub head: Option<crate::theme_lines::Head>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<crate::theme_lines::Limit>,
+    /// How a routine's actors are drawn: in a burst of light (GitHub issue
+    /// 447) and at their places' sizes (GitHub issue 465). Placed by the
+    /// entry `limit`, after its line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lit: Option<crate::theme_lines::Lit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stands: Option<crate::theme_lines::Stands>,
     #[serde(default, rename = "scene", skip_serializing_if = "Vec::is_empty")]
     pub scenes: Vec<crate::theme_lines::Scene>,
     /// The bursts of particles the theme draws (GitHub issue 337), placed
@@ -395,7 +402,12 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
                     Some(l)
                 }
                 theme_lines::LIMIT if s == Stream::Art => {
-                    p.limit.as_ref().map(theme_lines::limit_lines)
+                    let mut l = p.limit.as_ref().map(theme_lines::limit_lines);
+                    let more = theme_lines::routine_lines(p.lit.as_ref(), p.stands.as_ref());
+                    if !more.is_empty() {
+                        l.get_or_insert_with(Vec::new).extend(more);
+                    }
+                    l
                 }
                 theme_lines::SCENES if s == Stream::Art && !p.scenes.is_empty() => {
                     let (l, bad) = theme_lines::scene_lines(&p.scenes);
@@ -540,6 +552,19 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
             theme_lines::LIMIT,
             s == Stream::Art && r.plan.limit.is_some(),
             "[build.limit]",
+        ),
+        (
+            theme_lines::LIMIT,
+            s == Stream::Art && r.plan.limit.is_none() && r.plan.lit.is_some(),
+            "[build.lit]",
+        ),
+        (
+            theme_lines::LIMIT,
+            s == Stream::Art
+                && r.plan.limit.is_none()
+                && r.plan.lit.is_none()
+                && r.plan.stands.is_some(),
+            "[build.stands]",
         ),
         (
             theme_lines::SCENES,
@@ -1604,6 +1629,14 @@ draw_scale = 4
 [build.limit]
 on = false
 
+[build.lit]
+white = 80
+halo = 20
+cover = 40
+
+[build.stands]
+tall = 360
+
 [[build.scene]]
 name = "credits"
 file = "scenes/credits.txt"
@@ -1650,6 +1683,7 @@ made_with = ["Runway"]
         assert_eq!(
             made(Stream::Art, &plan).unwrap().unwrap(),
             "gp-art 1\n# Moss Hop in clay.\nscale 8\n#+ draw_scale 4\nlimit off\n\
+             #+ lit 80 20 40\n#+ stands 360\n\
              #+ scene credits scenes/credits.txt\n#+ scene_when credits pond == 3\n\
              #+ emitter puff 8 10 20 0 0 0 360 0 0 0 1 1 color=ffcc00\n\
              #+ sky - 0 0 512 160\n\
