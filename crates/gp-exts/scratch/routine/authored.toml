@@ -60,13 +60,16 @@ rows = [
 # is, the move done in the row's place, the frames it takes to come round,
 # and the turn's burst of light: the frames it takes to go from the turn's
 # start, and those it comes up over before it. The song is 120 beats a
-# minute, 30 frames a beat: three turns of eight beats, the back row swaying
+# minute, 30 frames a beat: five turns of eight beats, the back row swaying
 # (move 0, four beats round) and the front hopping (move 1, two beats
-# round), then the other way about, then as at first. The actors slide into
+# round), then the other way about, turn by turn. The actors slide into
 # the second turn; the third has no slide before it and starts with a
 # burst, which is all that takes each actor to its next place. The last row
-# is the routine's end. These are the tables gp move routine --table writes
-# (docs/moves.md, "A routine in a game"), a burst on one turn only.
+# is the routine's end. The fourth and fifth turns each start with a burst
+# too, on a frame the charts below have a tap on: it is that tap's hit that
+# sets the burst off, and missed, the turn starts with none. These are the
+# tables gp move routine --table writes (docs/moves.md, "A routine in a
+# game"), with no burst on the second turn.
 [[asset]]
 name = "routine_turns"
 format = "table"
@@ -78,10 +81,51 @@ rows = [
   [240, 0, 1, 1, 60, 0, 0],
   [240, 0, 1, 1, 60, 0, 0],
   [240, 0, 1, 0, 120, 0, 0],
-  [480, 0, 0, 0, 120, 15, 4],
-  [480, 0, 0, 0, 120, 15, 4],
-  [480, 0, 0, 1, 60, 15, 4],
-  [720, 0, 0, 0, 0, 0, 0],
+  [480, 0, 1, 0, 120, 15, 4],
+  [480, 0, 1, 0, 120, 15, 4],
+  [480, 0, 1, 1, 60, 15, 4],
+  [720, 0, 1, 1, 60, 15, 4],
+  [720, 0, 1, 1, 60, 15, 4],
+  [720, 0, 1, 0, 120, 15, 4],
+  [960, 0, 0, 0, 120, 15, 4],
+  [960, 0, 0, 0, 120, 15, 4],
+  [960, 0, 0, 1, 60, 15, 4],
+  [1200, 0, 0, 0, 0, 0, 0],
+]
+
+# The taps of the routine's charts (docs/moves.md, "A chart of presses"):
+# the song's frame, the lane, the frames held and the chart. Chart 0 is the
+# easy one, which the game plays (the model's counter `chart`): a tap on
+# each of the fourth and fifth turns' starts, a held one, and taps on
+# beats between. Chart 1 has more, and is here to show a table holds a
+# chart for each difficulty.
+[[asset]]
+name = "routine_taps"
+format = "table"
+columns = ["tap_at", "tap_lane", "tap_hold", "tap_chart"]
+rows = [
+  [720, 0, 0, 0],
+  [780, 1, 0, 0],
+  [840, 2, 60, 0],
+  [960, 3, 0, 0],
+  [1020, 0, 0, 0],
+  [1050, 1, 0, 0],
+  [1080, 2, 0, 0],
+  [1140, 3, 0, 0],
+  [720, 0, 0, 1],
+  [750, 3, 0, 1],
+  [780, 1, 0, 1],
+  [810, 0, 0, 1],
+  [840, 2, 60, 1],
+  [870, 3, 0, 1],
+  [960, 3, 0, 1],
+  [960, 0, 0, 1],
+  [990, 1, 0, 1],
+  [1020, 0, 0, 1],
+  [1050, 1, 0, 1],
+  [1080, 2, 0, 1],
+  [1110, 1, 0, 1],
+  [1140, 3, 0, 1],
 ]
 
 # The stage: one screen. The actors are stood where the routine's places

@@ -289,7 +289,7 @@ What a game can't do yet:
 - Hear the song go on through a pause: a song that follows its counter is silent while the counter stands, and one that does not goes its own way.
 - Draw an actor at a `size` that its place's depth does not give. The view draws by depth; the height the hook keeps in the body's word 0 is read by nothing, since a theme's `#+ place` reads a body's `x`, `y` and plain fields but none of its words (`gp_interp::state::body_field`, `gp_present::art::depth::From::read`). So places whose sizes are not one camera's are drawn at the camera's.
 
-`crates/gp-exts/scratch/routine` is the game gp's tests hold this to: three plain actors of two entities, the tables in its authored.toml and its song a sound role. The actors slide into the second turn; the third has no slide before it and starts with a burst, which its baseline holds frame by frame and `crates/gp-web/tests/camera.rs` holds as draws, the page's the same.
+`crates/gp-exts/scratch/routine` is the game gp's tests hold this to: three plain actors of two entities, the tables in its authored.toml and its song a sound role. The actors slide into the second turn; the third has no slide before it and starts with a burst, which its baseline holds frame by frame and `crates/gp-web/tests/camera.rs` holds as draws, the page's the same. Its last two turns answer presses ("A routine that answers presses").
 
 ## A chart of presses
 
@@ -363,6 +363,55 @@ A slot is a quarter of a beat, and its strength is the strongest of its three ba
 The command says the chart's taps a second, whole and over each turn of the routine, with the most taps in any two seconds. With no routine it counts over each stretch between the places the bass goes out or comes back.
 
 Code: `crates/gp-theme-cli/src/moves/chart_make.rs`.
+
+## A routine that answers presses
+
+A game plays a routine by itself, whatever the player does. With a chart it answers the player's presses, and nothing fails (GitHub issues 450 and 460): a press is judged against the tap it belongs to, a tap on a turn's start sets that turn's burst off, and the actors fall out of the routine while taps are missed and come back in when they are hit again. It is two hooks of gp's and the model's counters; a game's hook crate names them and writes no rule:
+
+```rust
+out.insert("routine_actor".into(), Box::new(gp_sim::routine::Actor) as Box<dyn Ext>);
+out.insert("routine_judge".into(), Box::new(gp_sim::routine::Judge::default()) as Box<dyn Ext>);
+```
+
+**The judge** (`gp_sim::routine::Judge`) is the hook of one body, the player's or any other. Its entity's `ext_tables` name the four columns of `routine_taps`, and the turns' `at` so it knows which taps sit on a turn's start. Its lanes are input actions of the model, a lane each in order: `Judge::default()` reads `lane_0` to `lane_3`, and `Judge::new(&["left", "down", "up", "right"])` reads the ones it is given, four at most. Every frame it reads the song's frame as an actor does (the counter `song` and its `ext_params.lead`) and judges each lane:
+
+- A press, on the frame the game reads it, belongs to its lane's next tap not yet judged. Within `perfect` frames of the tap's frame, early or late, it is perfect; within `good`, good; further off it is no tap's and counts for nothing.
+- A tap `good` frames gone with no press is a miss.
+- A held tap is judged at both ends: its press as a tap's, and its end as perfect when the button is still down on its last frame, good or perfect by how early it was let go within `good` frames of that, and a miss when let go sooner.
+
+| `ext_params` | What | With none |
+|---|---|---|
+| `perfect`, `good` | The windows, in frames either side of a tap's | 3 and 6: 50 and 100 ms at 60 frames a second |
+| `rise`, `fall` | What the meter rises by on a perfect (half of it on a good) and falls by on a miss | 10 and 20 |
+| `lead` | Frames added to the song's frame, as an actor's | 0 |
+
+What it keeps is the model's counters, each only if the model has it, so the game's rules, HUD and words read them:
+
+| Counter | What |
+|---|---|
+| `chart` | Which chart is played, its number in the table. The game's to set, before the song starts; with none it is chart 0 |
+| `tap_hits`, `tap_misses` | The taps hit, perfect or good, and missed. A held tap counts at each end |
+| `tap_run` | The hits in a row |
+| `tap_meter` | The meter, 0 to 100. Give it `start = 100` for actors that begin in the routine |
+| `tap_lane`, `tap_off` | The last judgement's lane, and how many frames late it was: below 0 for early |
+| `tap_burst` | The song's frame, and one, of the last hit of a tap that sits on a turn's start: 0 for none yet |
+
+For each judgement it fires the model's event of the grade for its own body, when `model.events` names it: `tap.perfect`, `tap.good` or `tap.miss`. An effect, a sound cue or a counter's `change` on those needs no code. The lane and how late are the counters `tap_lane` and `tap_off` as the event fires.
+
+**The actors** read what the judge keeps, by two things their entity may say:
+
+- An entity whose `ext_tables` name the taps' columns starts a turn with a burst by itself only where the chart played has no tap on the turn's start. Where it has one, the burst goes from the frame that tap was hit (`tap_burst`), a few frames early or late as the press was, over the turn's `burst` frames; missed, the turn starts with none. The actors change place and move on the song's frame either way.
+- An entity with `ext_params.falls` has its actors out of the routine while `tap_meter` is under it, and back in once the meter is `ext_params.back` or more (`falls` again with none said), so an actor does not flicker at one number. `ext_params.each` is added to both for each actor before this one in the routine, so the actors go one by one. An actor that is out keeps its place and plays `ext_params.calm` (a move's number among the `plays` names, and one) coming round in `ext_params.calm_round` frames; with no `calm` it stands, held at its move's first picture. The body's word 2 is 1 while it is out, so the `plays` word is none of 0, 1 and 2.
+
+The scratch game `crates/gp-exts/scratch/routine` shows each. Its fourth and fifth turns start on taps of chart 0, its player's body is the judge with the lanes `lane_0` to `lane_3` on left, down, up and right, the two plain actors fall out under 30 and 50 and stand, and the third under 20 and sways until the meter is 60. `baselines/taps.toml` presses the first tap on its frame (the burst goes off), the next five frames late (good), holds the held one to its end, misses three (the fifth turn starts with no burst and the actors fall out one by one) and hits two (they come back).
+
+What it can't do yet:
+
+- Judge a press nearer than a frame: a hook reads a button as down or newly down on a frame, not the time within it.
+- Have more than four lanes: the judge keeps a lane in each of its body's four words.
+- Change the chart part of the way through a song: a lane counts the taps it has judged from the chart's first.
+
+Code: `crates/gp-sim/src/routine/judge.rs`, and `Actor` in `crates/gp-sim/src/routine.rs`.
 
 ## The rig
 

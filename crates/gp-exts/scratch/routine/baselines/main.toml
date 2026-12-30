@@ -11,7 +11,7 @@ description = "Three actors through a routine: a slide into its second turn, a b
 recorded = "hand"
 frames = 500
 holds = []
-digest = "43b0116572a766c00cc450bb0fecc6b0903ceed98a31c5e40cd170be8ae08577"
+digest = "dae99715ae95b3812a001588652ad8e4c75fb0b50669671788a4796e526f0cb1"
 
 [[expect]]
 frame = 120
@@ -95,5 +95,45 @@ equals = "playing"
 
 [[expect]]
 frame = 500
+path = "counters.chart"
+equals = "0"
+
+[[expect]]
+frame = 500
 path = "counters.song"
 equals = "499"
+
+[[expect]]
+frame = 500
+path = "counters.tap_burst"
+equals = "0"
+
+[[expect]]
+frame = 500
+path = "counters.tap_hits"
+equals = "0"
+
+[[expect]]
+frame = 500
+path = "counters.tap_lane"
+equals = "0"
+
+[[expect]]
+frame = 500
+path = "counters.tap_meter"
+equals = "100"
+
+[[expect]]
+frame = 500
+path = "counters.tap_misses"
+equals = "0"
+
+[[expect]]
+frame = 500
+path = "counters.tap_off"
+equals = "0"
+
+[[expect]]
+frame = 500
+path = "counters.tap_run"
+equals = "0"

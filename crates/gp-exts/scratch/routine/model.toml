@@ -2,12 +2,13 @@
 schema = "0.4.0"
 name = "routine"
 title = "Routine"
-description = "The scratch game gp's tests hold a routine to: three actors of two entities stand in three places, each doing its place's move for a turn of a song and sliding a place on at the turn's end, stood there by gp's own hook from two tables"
+description = "The scratch game gp's tests hold a routine to: three actors of two entities stand in three places, each doing its place's move for a turn of a song and going a place on at the turn's end, stood there by gp's own hook from the routine's tables; its last two turns answer the player's presses in four lanes"
 source = "routine"
 view = "side"
 frame_rate = "60"
 systems = ["rules", "entity_states", "counters", "spawn", "platformer.player", "platformer.enemies", "platformer.contact", "exits", "camera"]
 start_level = "main"
+events = ["tap.perfect", "tap.good", "tap.miss"]
 
 [model.extensions]
 platformer = "0.4.0"
@@ -16,6 +17,10 @@ platformer = "0.4.0"
 device = "nes-pad"
 
 [input.actions]
+lane_0 = "left"
+lane_1 = "down"
+lane_2 = "up"
+lane_3 = "right"
 
 [assets.level]
 kind = "level-grid"
@@ -63,6 +68,15 @@ description = "The routine's turns, a row for each place of each turn and a last
 source = "routine"
 asset = "routine_turns"
 
+[assets.routine_taps]
+kind = "table"
+role = "behavior"
+description = "The taps of the routine's charts, a row each: the song's frame, the lane, the frames held and the chart"
+
+[assets.routine_taps.from]
+source = "routine"
+asset = "routine_taps"
+
 [assets.tiles]
 kind = "tiles"
 role = "graphics"
@@ -73,12 +87,14 @@ source = "routine"
 asset = "tiles"
 
 [entities.actor]
-description = "An actor of the routine: a plain square that stands where the routine's chart says for the song's frame and shows its place's move"
+description = "An actor of the routine: a plain square that stands where the routine's chart says for the song's frame and shows its place's move. It stands still, out of the routine, while the meter is under 30, and the second of them under 50"
 ext = "routine_actor"
 role = "npc"
 size = [16, 16]
 
 [entities.actor.ext_params]
+each = 20
+falls = 30
 lead = -1
 
 [entities.actor.ext_tables]
@@ -93,6 +109,10 @@ round = "routine_turns.round"
 size = "routine_places.size"
 slide = "routine_turns.slide"
 step = "routine_turns.step"
+tap_at = "routine_taps.tap_at"
+tap_chart = "routine_taps.tap_chart"
+tap_hold = "routine_taps.tap_hold"
+tap_lane = "routine_taps.tap_lane"
 x = "routine_places.x"
 y = "routine_places.y"
 
@@ -153,9 +173,24 @@ tiles = [1, 1, 1, 1]
 tiles = [2, 3, 18, 19]
 
 [entities.player]
-description = "The one who watches: a plain square that stands at the side"
+description = "The one who watches, and presses: a plain square that stands at the side. gp's hook holds each lane's press to the chart's taps on the song's frame and keeps the count in the counters"
+ext = "routine_judge"
 role = "player"
 size = [16, 16]
+
+[entities.player.ext_params]
+fall = 30
+good = 6
+lead = -1
+perfect = 3
+rise = 30
+
+[entities.player.ext_tables]
+at = "routine_turns.at"
+tap_at = "routine_taps.tap_at"
+tap_chart = "routine_taps.tap_chart"
+tap_hold = "routine_taps.tap_hold"
+tap_lane = "routine_taps.tap_lane"
 
 [entities.player.hitbox]
 h = 16
@@ -170,12 +205,16 @@ tiles = [2, 3, 18, 19]
 width = 2
 
 [entities.soloist]
-description = "The routine's third actor, an entity of its own with its own colours: it reads the same tables, and its first body is actor 2"
+description = "The routine's third actor, an entity of its own with its own colours: it reads the same tables, and its first body is actor 2. Once the meter is under 20 it sways, out of the routine, till the meter is 60 again"
 ext = "routine_actor"
 role = "npc"
 size = [16, 16]
 
 [entities.soloist.ext_params]
+back = 60
+calm = 1
+calm_round = 120
+falls = 20
 first = 2
 lead = -1
 
@@ -191,6 +230,10 @@ round = "routine_turns.round"
 size = "routine_places.size"
 slide = "routine_turns.slide"
 step = "routine_turns.step"
+tap_at = "routine_taps.tap_at"
+tap_chart = "routine_taps.tap_chart"
+tap_hold = "routine_taps.tap_hold"
+tap_lane = "routine_taps.tap_lane"
 x = "routine_places.x"
 y = "routine_places.y"
 
@@ -318,6 +361,33 @@ description = "The song's frame: the frames the game has been playing, which the
 
 [counters.song.time_of]
 machine = "game"
+
+[counters.chart]
+description = "Which of the routine's charts is played, from 0: the easy one"
+
+[counters.tap_hits]
+description = "The taps hit, perfect or good: the judge's"
+
+[counters.tap_misses]
+description = "The taps missed: the judge's"
+
+[counters.tap_run]
+description = "The hits in a row: the judge's"
+
+[counters.tap_meter]
+description = "The meter, 0 to 100: it rises on a hit and falls on a miss, and the actors fall out of the routine while it is low"
+start = 100
+min = 0
+max = 100
+
+[counters.tap_lane]
+description = "The lane of the last judgement"
+
+[counters.tap_off]
+description = "How many frames late the last judged press was: below 0 for early"
+
+[counters.tap_burst]
+description = "The song's frame and one of the last hit of a tap on a turn's start, which sets that turn's burst off: 0 for none yet"
 
 [[present.sound.roles]]
 name = "song"

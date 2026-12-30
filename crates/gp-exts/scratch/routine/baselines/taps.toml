@@ -1,0 +1,255 @@
+# The routine's last two turns answer the player's presses (GitHub issues
+# 450 and 460), in four lanes. The tap on the fourth turn's start is hit
+# on its frame, and its hit sets the turn's burst off; the next is five
+# frames late, which is good; the held one is held to its end. Then nothing
+# is pressed: the fifth turn starts with no burst, the meter falls with
+# each miss and the actors fall out one by one, the two plain ones standing
+# and the third swaying. Two taps hit at the end bring them back in.
+format = "0.2.0"
+model = "routine"
+level = "main"
+description = "Presses judged against the chart: a burst set off, actors out and back in"
+recorded = "hand"
+frames = 1200
+holds = ["left@721-723", "down@786-788", "up@841-905", "up@1081-1083", "right@1141-1143"]
+digest = "f44781a135ef6920514af8baab67230255b65696b8171f107214c2cc0ba361ac"
+
+[[expect]]
+frame = 722
+path = "counters.tap_hits"
+equals = "1"
+
+[[expect]]
+frame = 722
+path = "counters.tap_off"
+equals = "0"
+
+[[expect]]
+frame = 722
+path = "counters.tap_lane"
+equals = "0"
+
+[[expect]]
+frame = 722
+path = "counters.tap_burst"
+equals = "721"
+
+[[expect]]
+frame = 722
+path = "rules.game.state"
+equals = "playing"
+
+[[expect]]
+frame = 723
+path = "entities.actor[0].ext[1]"
+equals = "238"
+
+[[expect]]
+frame = 723
+path = "entities.actor[0].x"
+equals = "40"
+
+[[expect]]
+frame = 730
+path = "entities.actor[0].ext[1]"
+equals = "119"
+
+[[expect]]
+frame = 788
+path = "counters.tap_hits"
+equals = "2"
+
+[[expect]]
+frame = 788
+path = "counters.tap_off"
+equals = "5"
+
+[[expect]]
+frame = 788
+path = "counters.tap_lane"
+equals = "1"
+
+[[expect]]
+frame = 788
+path = "counters.tap_run"
+equals = "2"
+
+[[expect]]
+frame = 843
+path = "counters.tap_hits"
+equals = "3"
+
+[[expect]]
+frame = 843
+path = "entities.player[0].ext[2]"
+equals = "1"
+
+[[expect]]
+frame = 903
+path = "counters.tap_hits"
+equals = "4"
+
+[[expect]]
+frame = 903
+path = "counters.tap_off"
+equals = "0"
+
+[[expect]]
+frame = 903
+path = "entities.player[0].ext[2]"
+equals = "2"
+
+[[expect]]
+frame = 965
+path = "entities.actor[0].ext[1]"
+equals = "0"
+
+[[expect]]
+frame = 970
+path = "counters.tap_misses"
+equals = "1"
+
+[[expect]]
+frame = 970
+path = "counters.tap_run"
+equals = "0"
+
+[[expect]]
+frame = 970
+path = "counters.tap_meter"
+equals = "70"
+
+[[expect]]
+frame = 970
+path = "counters.tap_off"
+equals = "7"
+
+[[expect]]
+frame = 970
+path = "entities.actor[1].ext[2]"
+equals = "0"
+
+[[expect]]
+frame = 1030
+path = "counters.tap_meter"
+equals = "40"
+
+[[expect]]
+frame = 1030
+path = "entities.actor[0].ext[2]"
+equals = "0"
+
+[[expect]]
+frame = 1030
+path = "entities.actor[1].ext[2]"
+equals = "1"
+
+[[expect]]
+frame = 1030
+path = "entities.soloist[0].ext[2]"
+equals = "0"
+
+[[expect]]
+frame = 1060
+path = "counters.tap_meter"
+equals = "10"
+
+[[expect]]
+frame = 1060
+path = "entities.actor[0].ext[2]"
+equals = "1"
+
+[[expect]]
+frame = 1060
+path = "entities.soloist[0].ext[2]"
+equals = "1"
+
+[[expect]]
+frame = 1085
+path = "counters.tap_meter"
+equals = "40"
+
+[[expect]]
+frame = 1085
+path = "entities.actor[0].ext[2]"
+equals = "0"
+
+[[expect]]
+frame = 1085
+path = "entities.actor[1].ext[2]"
+equals = "1"
+
+[[expect]]
+frame = 1085
+path = "entities.soloist[0].ext[2]"
+equals = "1"
+
+[[expect]]
+frame = 1145
+path = "counters.tap_meter"
+equals = "70"
+
+[[expect]]
+frame = 1145
+path = "entities.actor[1].ext[2]"
+equals = "0"
+
+[[expect]]
+frame = 1145
+path = "entities.soloist[0].ext[2]"
+equals = "0"
+
+[[expect]]
+frame = 1200
+path = "level"
+equals = "main"
+
+[[expect]]
+frame = 1200
+path = "rules.game.state"
+equals = "playing"
+
+[[expect]]
+frame = 1200
+path = "counters.chart"
+equals = "0"
+
+[[expect]]
+frame = 1200
+path = "counters.song"
+equals = "1199"
+
+[[expect]]
+frame = 1200
+path = "counters.tap_burst"
+equals = "721"
+
+[[expect]]
+frame = 1200
+path = "counters.tap_hits"
+equals = "6"
+
+[[expect]]
+frame = 1200
+path = "counters.tap_lane"
+equals = "3"
+
+[[expect]]
+frame = 1200
+path = "counters.tap_meter"
+equals = "70"
+
+[[expect]]
+frame = 1200
+path = "counters.tap_misses"
+equals = "3"
+
+[[expect]]
+frame = 1200
+path = "counters.tap_off"
+equals = "0"
+
+[[expect]]
+frame = 1200
+path = "counters.tap_run"
+equals = "2"

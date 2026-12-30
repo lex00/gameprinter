@@ -88,7 +88,8 @@ impl Chart {
         Ok(c)
     }
 
-    /// The chart as its file's text.
+    /// The chart as its file's text, for what makes one.
+    #[allow(dead_code)]
     pub fn text(&self) -> Result<String> {
         toml::to_string(self).context("writing a chart")
     }
@@ -121,10 +122,10 @@ impl Chart {
                     self.lanes - 1
                 ));
             }
-            if !(t.hold >= 0.0) {
+            if t.hold.is_nan() || t.hold < 0.0 {
                 return Some(format!("the tap at beat {} is held below 0 beats", t.at));
             }
-            if !(t.at >= 0.0 && t.at + t.hold <= last) {
+            if t.at.is_nan() || t.at < 0.0 || t.at + t.hold > last {
                 return Some(format!(
                     "the tap at beat {} is off the song, whose beats are 0 to {last}",
                     t.at

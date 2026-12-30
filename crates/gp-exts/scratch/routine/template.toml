@@ -13,17 +13,18 @@ contract = "fidelity.toml"
 id = "routine"
 platform = "nes"
 how = "authored"
-accepts = ["c2520a5e45bc133004e9b78de81eccaf762f1bd6a418411f7d0689e3babb1e69"]
+accepts = ["ed8c9a9d82afbbcce8f5e181f19731d12c8768fead44c81669fa3ef934df181d"]
 
 [recipe]
 asset_map = "asset-map.toml"
-asset_map_sha256 = "9fc276a36b71c98478affd56fce5eb9270267a947523d359e28c0d62b6a95286"
-lifted_sha256 = "757daa95ca7db0f9ae18d349d5f03948ce6acc2b26ecdb86f5f1db2c4c64093b"
+asset_map_sha256 = "ae1fdbb9cd374f09daf008d599c696c4a09f85d7571496beb9fc6900b562a483"
+lifted_sha256 = "e53e865ba60681d253be72e232165bd3ad01d66b366f6093d5fbbedb0f34e0a7"
 
 [slots]
 level = "layout"
 metatiles = "tileset"
 palettes = "palettes"
 routine_places = "behavior"
+routine_taps = "behavior"
 routine_turns = "behavior"
 tiles = "graphics"
