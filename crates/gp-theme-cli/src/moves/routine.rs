@@ -807,11 +807,11 @@ pub(crate) struct Table {
 }
 
 /// The game a table is made for: its frames a second, its picture, the
-/// entity of its actors and that entity's `plays` names.
+/// entities of its actors and their `plays` names.
 pub(crate) struct Stage {
     pub fps: f64,
     pub size: [u32; 2],
-    pub entity: String,
+    pub entities: Vec<String>,
     pub names: Vec<String>,
     model: gp_model::Model,
 }
@@ -820,8 +820,8 @@ pub(crate) struct Stage {
 const PLAIN: (f64, [u32; 2]) = (60.0, [256, 240]);
 
 impl Stage {
-    /// The game in `dir`: the entity whose `ext_tables` name a routine's
-    /// columns is its actors'.
+    /// The game in `dir`: each entity whose `ext_tables` name a routine's
+    /// columns is one of its actors'.
     pub fn read(dir: &Path) -> Result<Self> {
         let file = dir.join("model.toml");
         let text =
@@ -833,26 +833,37 @@ impl Stage {
                 .iter()
                 .all(|c| e.core.ext_tables.contains_key(*c))
         };
-        let mut actors = model.entities.iter().filter(|(_, e)| reads(e));
-        let (Some((entity, e)), None) = (actors.next(), actors.next()) else {
+        let actors: Vec<(&String, &gp_model::model::Entity)> =
+            model.entities.iter().filter(|(_, e)| reads(e)).collect();
+        let Some((entity, e)) = actors.first() else {
             bail!(
-                "{}: one entity reads a routine's tables: its ext_tables name {}",
+                "{}: no entity reads a routine's tables: its ext_tables name {}",
                 file.display(),
                 gp_sim::routine::COLUMNS.join(", ")
             );
         };
-        let Some(plays) = e
-            .core
-            .plays
-            .as_ref()
-            .filter(|p| usize::from(p.word) != gp_sim::routine::SIZE)
-        else {
+        let plays = |e: &gp_model::model::Entity| {
+            (e.core.plays.clone()).filter(|p| usize::from(p.word) != gp_sim::routine::SIZE)
+        };
+        let Some(names) = plays(e).map(|p| p.names) else {
             bail!(
                 "{}: entities.{entity} has `plays`, the routine's moves by name, in a word other than {}",
                 file.display(),
                 gp_sim::routine::SIZE
             );
         };
+        // The tables number the moves once, for every entity that reads
+        // them.
+        if let Some((other, _)) =
+            (actors.iter()).find(|(_, e)| plays(e).map(|p| p.names).as_ref() != Some(&names))
+        {
+            bail!(
+                "{}: entities.{other} and entities.{entity} read one routine's tables, so their `plays` have the same names in the same order, in a word other than {}",
+                file.display(),
+                gp_sim::routine::SIZE
+            );
+        }
+        let entities = actors.iter().map(|(n, _)| (*n).clone()).collect();
         if !model.counters.contains_key(gp_sim::routine::SONG) {
             bail!(
                 "{}: the model has no counter `{}`, the song's frame",
@@ -864,8 +875,8 @@ impl Stage {
         Ok(Self {
             fps: rate.num as f64 / rate.den.max(1) as f64,
             size: model.cameras.values().next().map_or(PLAIN.1, |c| c.size),
-            entity: entity.clone(),
-            names: plays.names.clone(),
+            entities,
+            names,
             model,
         })
     }
@@ -880,45 +891,47 @@ impl Stage {
             l.core
                 .spawn
                 .iter()
-                .filter(|s| s.entity == self.entity)
+                .filter(|s| self.entities.contains(&s.entity))
                 .count()
         });
         if there != t.places.len() {
             out.push(format!(
-                "the routine has {} places and the game's first level {there} of entities.{}: there are as many actors as places",
+                "the routine has {} places and the game's first level {there} of {}: there are as many actors as places",
                 t.places.len(),
-                self.entity
+                self.entities.join(", ")
             ));
         }
         // Each move's clip of the model's, held to the frames the routine
         // plays it over.
-        let clips = (self.model.entities[&self.entity].core.sprite.as_ref())
-            .map_or(&[][..], |s| &s.clips[..]);
         let n = t.places.len();
-        let mut seen = Vec::new();
-        let rows = t.turns[..t.turns.len() - 1].iter().map(|r| (r[3], r[4]));
-        let enters = (t.places.iter().filter(|p| p[3] > 0)).map(|p| (p[3] - 1, p[4]));
-        for (i, (m, round)) in rows.chain(enters).enumerate() {
-            if seen.contains(&(m, round)) {
-                continue;
-            }
-            seen.push((m, round));
-            let name = &t.names[m as usize];
-            let turn = if i < t.turns.len() - 1 {
-                format!("turn {}", i / n + 1)
-            } else {
-                "coming in".to_owned()
-            };
-            match clips.iter().find(|c| c.play.as_ref() == Some(name)) {
-                None => out.push(format!(
-                    "{turn}: the model has no clip that plays {name} over {round} frames: a theme draws it, or nothing shows it"
-                )),
-                Some(c) => {
-                    let long = i64::from(c.every.unwrap_or(1)) * c.frames.len() as i64;
-                    if long != round {
-                        out.push(format!(
-                            "{turn}: {name} is played over {round} frames and the model's clip of it is {long}"
-                        ));
+        for entity in &self.entities {
+            let clips = (self.model.entities[entity].core.sprite.as_ref())
+                .map_or(&[][..], |s| &s.clips[..]);
+            let mut seen = Vec::new();
+            let rows = t.turns[..t.turns.len() - 1].iter().map(|r| (r[3], r[4]));
+            let enters = (t.places.iter().filter(|p| p[3] > 0)).map(|p| (p[3] - 1, p[4]));
+            for (i, (m, round)) in rows.chain(enters).enumerate() {
+                if seen.contains(&(m, round)) {
+                    continue;
+                }
+                seen.push((m, round));
+                let name = &t.names[m as usize];
+                let turn = if i < t.turns.len() - 1 {
+                    format!("turn {}", i / n + 1)
+                } else {
+                    "coming in".to_owned()
+                };
+                match clips.iter().find(|c| c.play.as_ref() == Some(name)) {
+                    None => out.push(format!(
+                        "{turn}: entities.{entity} has no clip of the model's that plays {name} over {round} frames: a theme draws it, or nothing shows it"
+                    )),
+                    Some(c) => {
+                        let long = i64::from(c.every.unwrap_or(1)) * c.frames.len() as i64;
+                        if long != round {
+                            out.push(format!(
+                                "{turn}: {name} is played over {round} frames and entities.{entity}'s clip of it in the model is {long}"
+                            ));
+                        }
                     }
                 }
             }
@@ -936,7 +949,9 @@ impl Laid {
     }
 
     /// The routine as a game's tables, for `stage` or with none a plain
-    /// picture, its moves then numbered in their names' order. Every time
+    /// picture, its moves then numbered in their names' order. A move is
+    /// the entity's `plays` name for it over its beats a round (`hop_2`),
+    /// for a clip made that long, or else its own name. Every time
     /// is the nearest frame of the song from its start, and a move's round
     /// is its share of its turn's frames, so a turn starts on its beat
     /// however the song's tempo wanders within it.
@@ -945,18 +960,20 @@ impl Laid {
         let (fps, size) = stage.map_or(PLAIN, |s| (s.fps, s.size));
         let names: Vec<String> =
             stage.map_or_else(|| self.moves.keys().cloned().collect(), |s| s.names.clone());
-        let lacks: Vec<&str> = (self.moves.keys())
-            .filter(|m| !names.contains(m))
-            .map(String::as_str)
-            .collect();
-        if !lacks.is_empty() {
-            bail!(
-                "the game's entity has no `plays` name for the routine's {}: it has {}",
-                lacks.join(", "),
-                names.join(", ")
-            );
-        }
-        let number = |m: &str| names.iter().position(|n| n == m).unwrap_or(0) as i64;
+        // A move's number: the name for it over these beats a round
+        // (`hop_2`) when the entity has one, else the move's own.
+        let number = |m: &str, beats: f64| -> Result<i64> {
+            let over = format!("{m}_{}", beats.round());
+            (names.iter().position(|n| *n == over))
+                .or_else(|| names.iter().position(|n| n == m))
+                .map(|n| n as i64)
+                .ok_or_else(|| {
+                    anyhow!(
+                        "the game's entity has no `plays` name {m} or {over} for the routine's move: it has {}",
+                        names.join(", ")
+                    )
+                })
+        };
         let frame = |b: f64| (self.time(b) * fps).round() as i64;
         let (w, h) = (f64::from(size[0]), f64::from(size[1]));
         let n = r.place.len();
@@ -973,7 +990,7 @@ impl Laid {
             ];
             if let Some(e) = &r.enter {
                 let k = (e.order.iter().position(|o| *o == p + 1)).unwrap_or(p) as f64;
-                row[3] = number(&e.name) + 1;
+                row[3] = number(&e.name, e.beats)? + 1;
                 row[4] = (frame(first + e.gap * k + e.beats) - frame(first + e.gap * k)).max(1);
                 row[5] = frame(first + e.gap * k) - frame(first);
             }
@@ -990,17 +1007,17 @@ impl Laid {
             };
             for place in &r.place {
                 let name = &t.moves[&place.row];
-                let round = if t.once {
-                    end - at
+                let beats = if t.once {
+                    to - from
                 } else {
-                    let beats = self.moves[name].1 / t.speed;
-                    ((end - at) as f64 * beats / (to - from)).round() as i64
+                    self.moves[name].1 / t.speed
                 };
+                let round = ((end - at) as f64 * beats / (to - from)).round() as i64;
                 turns.push([
                     at,
                     slide,
                     r.step.rem_euclid(n as i64),
-                    number(name),
+                    number(name, beats)?,
                     round.max(1),
                 ]);
             }

@@ -8,20 +8,20 @@ description = "Three actors through a routine of two turns"
 recorded = "hand"
 frames = 500
 holds = []
-digest = "16da7cc423a2de511ff5aeab7a5b77df0116d15487fccd7ca7277d1444a3d05a"
+digest = "edf8320607ba393370e143e018681bd333d8b832d38288283901cdefcdbc1669"
 
 [[expect]]
-frame = 226
+frame = 228
 path = "entities.actor[0].x"
 equals = "120"
 
 [[expect]]
-frame = 226
+frame = 228
 path = "entities.actor[1].y"
 equals = "144"
 
 [[expect]]
-frame = 226
+frame = 228
 path = "entities.actor[1].ext[0]"
 equals = "72"
 
@@ -29,6 +29,11 @@ equals = "72"
 frame = 300
 path = "entities.actor[1].x"
 equals = "120"
+
+[[expect]]
+frame = 300
+path = "entities.soloist[0].x"
+equals = "40"
 
 [[expect]]
 frame = 500

@@ -2,7 +2,7 @@
 schema = "0.4.0"
 name = "routine"
 title = "Routine"
-description = "The scratch game gp's tests hold a routine to: three actors stand in three places, each doing its place's move for a turn of a song and sliding a place on at the turn's end, stood there by gp's own hook from two tables"
+description = "The scratch game gp's tests hold a routine to: three actors of two entities stand in three places, each doing its place's move for a turn of a song and sliding a place on at the turn's end, stood there by gp's own hook from two tables"
 source = "routine"
 view = "side"
 frame_rate = "60"
@@ -79,7 +79,7 @@ role = "npc"
 size = [16, 16]
 
 [entities.actor.ext_params]
-lead = 0
+lead = -2
 
 [entities.actor.ext_tables]
 at = "routine_turns.at"
@@ -167,6 +167,85 @@ slot = "tiles"
 tiles = [2, 3, 18, 19]
 width = 2
 
+[entities.soloist]
+description = "The routine's third actor, an entity of its own with its own colours: it reads the same tables, and its first body is actor 2"
+ext = "routine_actor"
+role = "npc"
+size = [16, 16]
+
+[entities.soloist.ext_params]
+first = 2
+lead = -2
+
+[entities.soloist.ext_tables]
+at = "routine_turns.at"
+enter = "routine_places.enter"
+enter_frames = "routine_places.enter_frames"
+enter_wait = "routine_places.enter_wait"
+move = "routine_turns.move"
+round = "routine_turns.round"
+size = "routine_places.size"
+slide = "routine_turns.slide"
+step = "routine_turns.step"
+x = "routine_places.x"
+y = "routine_places.y"
+
+[entities.soloist.hitbox]
+h = 16
+w = 16
+x = 0
+y = 0
+
+[entities.soloist.plays]
+names = ["sway", "hop", "rise"]
+word = 3
+
+[entities.soloist.sprite]
+palette = 6
+slot = "tiles"
+tiles = [2, 3, 18, 19]
+width = 2
+
+[[entities.soloist.sprite.clips]]
+every = 30
+play = "sway"
+
+[[entities.soloist.sprite.clips.frames]]
+tiles = [2, 3, 18, 19]
+
+[[entities.soloist.sprite.clips.frames]]
+tiles = [4, 5, 20, 21]
+
+[[entities.soloist.sprite.clips.frames]]
+tiles = [2, 3, 18, 19]
+
+[[entities.soloist.sprite.clips.frames]]
+tiles = [6, 6, 6, 6]
+
+[[entities.soloist.sprite.clips]]
+every = 30
+play = "hop"
+
+[[entities.soloist.sprite.clips.frames]]
+tiles = [1, 1, 1, 1]
+
+[[entities.soloist.sprite.clips.frames]]
+tiles = [2, 3, 18, 19]
+
+[[entities.soloist.sprite.clips]]
+every = 10
+once = true
+play = "rise"
+
+[[entities.soloist.sprite.clips.frames]]
+tiles = [6, 6, 6, 6]
+
+[[entities.soloist.sprite.clips.frames]]
+tiles = [1, 1, 1, 1]
+
+[[entities.soloist.sprite.clips.frames]]
+tiles = [2, 3, 18, 19]
+
 [levels.main]
 description = "One screen of open floor: two places at the back and one in front"
 grid = "level"
@@ -195,7 +274,7 @@ x = 200
 y = 96
 
 [[levels.main.spawn]]
-entity = "actor"
+entity = "soloist"
 x = 120
 y = 192
 

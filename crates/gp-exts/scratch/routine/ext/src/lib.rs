@@ -2,7 +2,8 @@
 //! (GitHub issue 440). It has no rule of its own: `routine_actor` is gp's
 //! hook of a routine's actor ([`gp_sim::routine::Actor`]), which stands
 //! each actor where the model's tables say for the song's frame and starts
-//! its place's move.
+//! its place's move. Two entities name it: `actor`, the first two actors,
+//! and `soloist`, the third.
 
 use gp_sim::{Ext, Exts};
 

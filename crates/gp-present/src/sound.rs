@@ -633,6 +633,40 @@ mod tests {
         assert_eq!(e.stops, vec!["stage".to_string()]);
     }
 
+    /// A song of three minutes as a held music role cued by a counter of
+    /// the frames played, as a routine's game has it (GitHub issue 440):
+    /// the counter is 0 on the first frame, so the song's first samples
+    /// sound on the third, and from there a frame of the song a frame of
+    /// the game to its end.
+    #[test]
+    fn a_long_song_cued_by_a_frame_counter_keeps_to_the_frames() {
+        let c = Cues {
+            roles: vec![RoleCue {
+                name: "song".into(),
+                music: true,
+                counter: 0,
+                mask: -1,
+                equals: None,
+                held: true,
+                loops: false,
+            }],
+            ..Cues::default()
+        };
+        let frames = 3 * 60 * 60;
+        let mut p = RolePlayer::new(&c);
+        // Each sample is the number of the song's frame it is in.
+        let song = (0..frames * ROLE_FRAME).map(|i| (i / ROLE_FRAME) as i16);
+        assert!(p.set(&c, "song", song.collect()));
+        let mut w = World::default();
+        for frame in 1..=frames as i64 + 4 {
+            w.counters = vec![frame - 1];
+            let out = p.frame(&c, &w, ROLE_FRAME);
+            let heard = (3..frames as i64 + 3).contains(&frame).then_some(frame - 3);
+            let all = |v: i16| out.iter().all(|s| *s == v);
+            assert!(all(heard.unwrap_or(0) as i16), "frame {frame}: {}", out[0]);
+        }
+    }
+
     #[test]
     fn a_role_player_plays_each_role_on_its_cue_and_mixes_them() {
         let c = Cues {

@@ -1920,10 +1920,7 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
                     t.size[0],
                     t.size[1],
                     t.fps,
-                    stage.as_ref().map_or(String::new(), |s| format!(
-                        ", the moves entities.{}'s plays",
-                        s.entity
-                    )),
+                    stage.as_ref().map_or(String::new(), |s| format!(", the moves the plays of {}", s.entities.join(", "))),
                 ));
                 for n in &t.notes {
                     said.push_str(&format!("note: {n}\n"));

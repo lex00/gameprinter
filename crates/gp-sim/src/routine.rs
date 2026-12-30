@@ -53,8 +53,9 @@ pub const COLUMNS: [&str; 11] = [
 pub const SONG: &str = "song";
 
 /// The word of an actor's body that holds a figure's height where it
-/// stands, in whole pixels, for a theme to read. Its entity's `plays` has
-/// another.
+/// stands, in whole pixels. Nothing draws by it yet: a theme's place reads
+/// no word of a body (docs/moves.md, "A routine in a game"). Its entity's
+/// `plays` has another.
 pub const SIZE: usize = 0;
 
 /// A routine as its tables hold it.
@@ -260,7 +261,9 @@ impl<'a> Chart<'a> {
 /// of its box's bottom, a figure's height there in its word [`SIZE`], and
 /// the move started as far back as it is into its round, so the picture
 /// is the round's. The actor a body is, is its number among its kind's
-/// bodies.
+/// bodies, counted from its `ext_params.first` if it has one: a game whose
+/// actors are of several entities, each with its own pictures, gives each
+/// entity the tables and the number of its first actor.
 pub struct Actor;
 
 impl Ext for Actor {
@@ -285,9 +288,15 @@ impl Ext for Actor {
         } else {
             0
         };
-        let who = (cx.world.bodies[..cx.id].iter())
-            .filter(|b| b.kind == cx.me.kind && b.active())
-            .count();
+        let first = if cx.has_param("first") {
+            cx.param("first").floor().max(0) as usize
+        } else {
+            0
+        };
+        let who = first
+            + (cx.world.bodies[..cx.id].iter())
+                .filter(|b| b.kind == cx.me.kind && b.active())
+                .count();
         let s = chart.stands(who, (song + lead).max(0) as u64);
         let plays = crate::plays::of(cx.spec, cx.me).unwrap_or_else(|| {
             panic!(
@@ -324,7 +333,10 @@ impl Ext for Actor {
             }
             out
         };
-        const PARAMS: [Param; 1] = [Param::new("lead", "frames", "frames").optional()];
+        const PARAMS: [Param; 2] = [
+            Param::new("lead", "frames", "frames").optional(),
+            Param::new("first", "count", "").optional(),
+        ];
         vec![Record {
             name: "routine.actor",
             version: crate::SIM_API,
