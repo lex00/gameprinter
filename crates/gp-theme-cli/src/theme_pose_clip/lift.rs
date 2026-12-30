@@ -59,6 +59,14 @@ const FADE: f64 = 0.04;
 /// that. Higher is the wall, where a raised arm's shadow is not kept.
 const FLOOR: f64 = 0.25;
 const FLOOR_FADE: f64 = 0.08;
+/// A strand is a light line no wider than twice this share of the
+/// figure's height, and is followed this share of it out from the figure.
+const THIN: f64 = 0.004;
+const STRAND: f64 = 0.09;
+/// How much lighter than what is on both sides of it a strand is at
+/// least, and how much more makes it solid, in levels of grey.
+const LIGHT: f64 = 8.0;
+const LIGHT_FULL: f64 = 40.0;
 
 /// The Mac's subject lifting: one mask a frame, white the subject.
 const VISION: &str = r#"import Foundation
@@ -179,6 +187,8 @@ pub(super) struct Ask {
     pub home: PathBuf,
     /// Whether the floor's shadow stays in the pictures.
     pub shadow: bool,
+    /// Whether fine light strands past the mask's edge are kept.
+    pub strands: bool,
 }
 
 fn ran(mut c: Command, what: &str, hint: &str) -> Result<()> {
@@ -410,12 +420,15 @@ pub(super) struct Lifted {
 /// Lifts `frame` by its `mask` (white the subject). `ground` is the
 /// frame's plain ground: with one the ground's colour is taken out of the
 /// edge and the shadow is kept, and with none the mask alone cuts. With
-/// `shadow` false no shadow is kept either way.
+/// `shadow` false no shadow is kept either way. With `strands` and a
+/// ground, the fine light lines that reach out of the figure are kept
+/// too ([`thin`]).
 pub(super) fn apply(
     frame: &Rgba,
     mask: &Rgba,
     ground: Option<&Ground>,
     shadow: bool,
+    strands: bool,
 ) -> Result<Lifted> {
     if [mask.width, mask.height] != [frame.width, frame.height] {
         bail!(
@@ -474,10 +487,103 @@ pub(super) fn apply(
             }
         }
     }
+    if let (true, Some(g)) = (strands, ground)
+        && let (Some(top), Some(foot)) = (rows.first(), rows.last())
+    {
+        for (k, a) in thin(frame, mask, f64::from(foot - top + 1)) {
+            let (x, y) = (k as u32 % w, k as u32 / w);
+            let a8 = (a * 255.0).round() as u8;
+            if a8 <= img.get(x, y)[3] {
+                continue;
+            }
+            // Part strand and part ground, as the edge is: the ground's
+            // share comes out of its colour.
+            let (c, at) = (frame.get(x, y), g.at(x, y));
+            let own = |e: usize| {
+                (at[e] + (f64::from(c[e]) - at[e]) / a.max(0.45)).clamp(0.0, 255.0) as u8
+            };
+            img.set(x, y, [own(0), own(1), own(2), a8]);
+        }
+    }
     Ok(Lifted {
         img,
         figure: (b[2] > b[0]).then_some(b),
     })
+}
+
+/// `v` with what is light and narrower than `2 * r + 1` taken out: each
+/// pixel the least of the square round it, then the most of those.
+fn opened(v: &[f64], w: usize, h: usize, r: usize) -> Vec<f64> {
+    let pass = |v: &[f64], most: bool, down: bool| -> Vec<f64> {
+        let (n, m) = if down { (h, w) } else { (w, h) };
+        let at = |i: usize, j: usize| if down { v[i * w + j] } else { v[j * w + i] };
+        let mut out = vec![0.0; w * h];
+        for j in 0..m {
+            for i in 0..n {
+                let run = (i.saturating_sub(r)..(i + r + 1).min(n)).map(|i| at(i, j));
+                let x = if most {
+                    run.fold(f64::MIN, f64::max)
+                } else {
+                    run.fold(f64::MAX, f64::min)
+                };
+                out[if down { i * w + j } else { j * w + i }] = x;
+            }
+        }
+        out
+    };
+    let least = pass(&pass(v, false, false), false, true);
+    pass(&pass(&least, true, false), true, true)
+}
+
+/// The fine light strands of `frame` that reach out of the figure of
+/// `mask`, `tall` pixels high: each pixel's place and how much of it is
+/// strand, to 1. A whisker or a wisp of hair is a pixel or two wide, and
+/// a mask ends at the figure's solid edge: it keeps one in some frames
+/// and drops it in the next. A strand is told by its shape, not by being
+/// light: a thin line lighter than what is on both sides of it, that
+/// runs out from the figure. A model's soft light round a figure and the
+/// blur of a light edge are lighter than the ground too, but wide, and
+/// are not kept; nor is the ground seen through a slit between two parts
+/// of the figure, which is no lighter than the ground beside it.
+fn thin(frame: &Rgba, mask: &Rgba, tall: f64) -> Vec<(usize, f64)> {
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    let r = ((THIN * tall).round() as usize).max(2);
+    let figure: Vec<bool> = (mask.pixels.iter())
+        .map(|m| f64::from(m[0]) > EDGE)
+        .collect();
+    let v: Vec<f64> = frame.pixels.iter().map(|c| grey(*c)).collect();
+    // The figure as light as can be: a slit in it is then no line.
+    let lit: Vec<f64> = (0..w * h)
+        .map(|k| if figure[k] { 255.0 } else { v[k] })
+        .collect();
+    let (open, open_lit) = (opened(&v, w, h, r), opened(&lit, w, h, r));
+    let much = |k: usize| (v[k] - open[k]).min(lit[k] - open_lit[k]);
+    // Out from the figure along what is thin and light, a step at a time.
+    let reach = (STRAND * tall).max(2.0) as usize;
+    let mut seen = figure.clone();
+    let mut edge: Vec<usize> = (0..w * h).filter(|k| figure[*k]).collect();
+    let mut out = Vec::new();
+    for _ in 0..reach {
+        let mut next = Vec::new();
+        for k in edge {
+            let (x, y) = (k % w, k / w);
+            for ny in y.saturating_sub(1)..(y + 2).min(h) {
+                for nx in x.saturating_sub(1)..(x + 2).min(w) {
+                    let n = ny * w + nx;
+                    if !seen[n] && much(n) > LIGHT {
+                        seen[n] = true;
+                        next.push(n);
+                        out.push((n, ((much(n) - LIGHT) / (LIGHT_FULL - LIGHT)).min(1.0)));
+                    }
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        edge = next;
+    }
+    out
 }
 
 /// A still lifted (`gp theme actor new --lift`): the figure of `raw`, the
@@ -496,9 +602,10 @@ pub(crate) fn still(
         by,
         home: home.to_owned(),
         shadow: true,
+        strands: false,
     };
     let mask = masks(&ask, &[file.to_owned()], &[0], 1)?;
-    let l = apply(raw, &mask[0], ground(raw, &mask[0]).as_ref(), true)?;
+    let l = apply(raw, &mask[0], ground(raw, &mask[0]).as_ref(), true, false)?;
     let Some([x0, y0, x1, y1]) = l.figure else {
         bail!("no figure was found in {} to lift", file.display());
     };
@@ -597,7 +704,7 @@ mod tests {
         }
         let plain = ground(&frame, &mask).expect("a flat ground is plain");
         assert_eq!(plain.at(3, 30), [128.0; 3]);
-        let l = apply(&frame, &mask, Some(&plain), true).unwrap();
+        let l = apply(&frame, &mask, Some(&plain), true, false).unwrap();
         assert_eq!(l.figure, Some([10, 8, 21, 24]));
         assert_eq!(l.img.get(13, 13), [128, 128, 128, 255], "grey fur stays");
         assert_eq!(l.img.get(2, 2)[3], 0, "the ground is clear");
@@ -622,15 +729,40 @@ mod tests {
         }
         let plain = ground(&frame, &mask).expect("the ground is still plain");
         assert_eq!(plain.at(3, 4), [128.0; 3]);
-        let l = apply(&frame, &mask, Some(&plain), true).unwrap();
+        let l = apply(&frame, &mask, Some(&plain), true, false).unwrap();
         assert_eq!(l.img.get(30, 4)[3], 0, "no shadow beside the arm");
         // No flat ground: the mask alone cuts, and no shadow is kept.
-        let l = apply(&frame, &mask, None, true).unwrap();
+        let l = apply(&frame, &mask, None, true, false).unwrap();
         assert_eq!(l.img.get(18, 29)[3], 0);
         assert_eq!(l.img.get(20, 12), [174, 124, 84, 128]);
         // Asked to leave the shadow out: the floor is clear, the edge the same.
-        let l = apply(&frame, &mask, Some(&plain), false).unwrap();
+        let l = apply(&frame, &mask, Some(&plain), false, false).unwrap();
         assert_eq!(l.img.get(18, 29)[3], 0);
         assert_eq!(l.img.get(20, 12)[3], 128);
+        // A whisker past the mask's edge, a line one pixel wide: kept only
+        // when strands are.
+        frame.set(21, 16, [230, 230, 230, 255]);
+        frame.set(22, 16, [230, 230, 230, 255]);
+        // A soft light beside the figure, lighter than the ground and wide.
+        for y in 19..24 {
+            for x in 21..29 {
+                frame.set(x, y, [150, 150, 150, 255]);
+            }
+        }
+        // Two dark parts of the figure, and the ground in a slit between.
+        for y in [1, 2, 4, 5] {
+            for x in 24..30 {
+                frame.set(x, y, [30, 30, 30, 255]);
+                mask.set(x, y, [255, 255, 255, 255]);
+            }
+        }
+        let l = apply(&frame, &mask, Some(&plain), false, false).unwrap();
+        assert_eq!(l.img.get(22, 16)[3], 0);
+        let l = apply(&frame, &mask, Some(&plain), false, true).unwrap();
+        assert_eq!(l.img.get(22, 16), [230, 230, 230, 255], "the whisker");
+        assert_eq!(l.img.get(22, 21)[3], 0, "a wide light is no strand");
+        assert_eq!(l.img.get(21, 19)[3], 0, "nor is its corner");
+        assert_eq!(l.img.get(26, 3)[3], 0, "nor the ground in a slit");
+        assert_eq!(l.img.get(26, 12)[3], 0, "nor a shadow");
     }
 }

@@ -391,6 +391,7 @@ A move marked `unknown` or `asked` is for trials only. A released game's clips a
 | `--backdrop-picture FILE` | A picture of what is behind the character, in place of words |
 | `--whole-frame` | On a backdrop: keep each frame whole, in place of the box that holds the figure ("The figure's size") |
 | `--lift BY` | Lift the figure from its ground by its shape, for a clip made on a plain studio that is laid over a room: `auto`, `vision`, `birefnet` or `none` ("Lifting the figure") |
+| `--strands` | With a lift: keep the fine light strands that reach past the figure's solid edge, as whiskers do. A mask keeps one in some frames and drops it in the next. A strand is told by its shape: a line a few pixels wide, lighter than what is on both sides of it, that runs out from the figure, as far as 9% of the figure's height. A soft light round the figure is wide, and is not kept. A later cut of the same video keeps them too |
 | `--no-shadow` | With a lift: leave the floor's shadow out of the pictures, for a game that draws its own under each character |
 | `--lift-masks DIR` | Lift it by masks made elsewhere: one PNG a frame of the video |
 | `--rate N`, `--count N` | How many pictures a second of the video the clip keeps, or how many pictures. Default: every frame |

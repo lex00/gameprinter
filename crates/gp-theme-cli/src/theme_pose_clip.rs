@@ -177,6 +177,14 @@ pub struct ClipArgs {
     /// same video leaves it out too.
     #[arg(long)]
     pub no_shadow: bool,
+    /// With a lift: keep the fine light strands that reach past the
+    /// figure's solid edge, as whiskers do. A mask keeps one in some
+    /// frames and drops it in the next; this keeps each thin line that
+    /// is lighter than what is on both sides of it and runs out from
+    /// the figure, in every frame alike. A later cut of the same video
+    /// keeps them too.
+    #[arg(long)]
+    pub strands: bool,
     /// Lift the figure by masks made elsewhere: one PNG for each frame
     /// of the video, in the order of their names, white the figure, as
     /// RGB or RGBA.
@@ -1668,6 +1676,8 @@ struct Made {
     lift: Option<String>,
     /// Whether the lift left the floor's shadow out.
     no_shadow: bool,
+    /// Whether the lift kept fine light strands past the mask's edge.
+    strands: bool,
 }
 
 impl Made {
@@ -1834,8 +1844,8 @@ fn cut(
         };
         let mut figures = Vec::new();
         for (k, ((i, m), f)) in picked.frames.iter().zip(&masks).zip(&frames).enumerate() {
-            let l =
-                lift::apply(f, m, ground(k), ask.shadow).with_context(|| format!("frame {i}"))?;
+            let l = lift::apply(f, m, ground(k), ask.shadow, ask.strands)
+                .with_context(|| format!("frame {i}"))?;
             figures.push(
                 l.figure
                     .ok_or_else(|| anyhow!("frame {i}: no subject was found in it"))?,
@@ -2029,6 +2039,7 @@ fn cut(
         skipped,
         lift: lift.map(|l| l.by.kept()),
         no_shadow: lift.is_some_and(|l| !l.shadow),
+        strands: lift.is_some_and(|l| l.strands),
     };
     said.push(format!(
         "length: {}{}",
@@ -2329,6 +2340,9 @@ fn review(
     }
     if m.no_shadow {
         settings.insert("shadow".to_owned(), "none".to_owned());
+    }
+    if m.strands {
+        settings.insert("strands".to_owned(), "kept".to_owned());
     }
     if (m.speed - 1.0).abs() > 1e-9 {
         settings.insert("speed".to_owned(), m.speed.to_string());
@@ -2642,10 +2656,17 @@ pub(crate) fn run_as(a: &ClipArgs, paths: &Paths, person: Person) -> Result<Outc
                 .find(|c| c.task == k.task)
                 .is_some_and(|c| c.settings.get("shadow").is_some_and(|s| s == "none"))
         });
+    let strands = a.strands
+        || paid.as_ref().is_some_and(|k| {
+            (pose::candidates(&p.run, &p.cell).iter().rev())
+                .find(|c| c.task == k.task)
+                .is_some_and(|c| c.settings.contains_key("strands"))
+        });
     let ask = by.map(|by| lift::Ask {
         by,
         home: paths.home.clone(),
         shadow: !bare,
+        strands,
     });
     let m = cut(
         a,
