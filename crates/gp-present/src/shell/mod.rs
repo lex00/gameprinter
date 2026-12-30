@@ -33,7 +33,7 @@ use gp_sim::save::{NOT_A_SAVE, OTHER_BUILD, OTHER_GAME, Record};
 use gp_sim::{Spec, World};
 
 pub use kept::Kept;
-pub use slots::{Settings, SlotLine, SlotSave};
+pub use slots::{SOUND_OFFSET_MS, SOUND_OFFSET_STEP, Settings, SlotLine, SlotSave};
 pub use storage::{Picked, Storage};
 
 /// Frames between two states of the rewind ring.
@@ -615,11 +615,13 @@ fn shell_settings(store: &mut dyn Storage) -> Result<(), String> {
             console_only: true,
             quick_buttons: true,
             keep_scores: true,
+            sound_offset: Some(120),
         },
         Settings {
             console_only: false,
             quick_buttons: true,
             keep_scores: false,
+            sound_offset: None,
         },
         Settings::default(),
     ] {

@@ -12,6 +12,7 @@ thread_local! {
     static CONTROLS: RefCell<Controls> = RefCell::new(Controls::default());
     /// The triggers of the pad handed in next ([`gp_controls_triggers`]).
     static TRIGGERS: RefCell<[f32; 2]> = const { RefCell::new([0.0; 2]) };
+    static CALIBRATION: RefCell<Option<crate::Calibration>> = const { RefCell::new(None) };
 }
 
 /// Starts the controls over in a layout: 1 an arcade cabinet's, 2 the
@@ -35,12 +36,57 @@ pub extern "C" fn gp_controls_layout(arcade: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn gp_controls_options(lead_ms: f64, assist_ms: f64, stick_travel: f64) {
     CONTROLS.with(|c| {
-        c.borrow_mut().set_options(Options {
+        let mut c = c.borrow_mut();
+        let offset_ms = c.options().offset_ms;
+        c.set_options(Options {
             lead_ms,
             assist_ms,
             stick_travel,
+            offset_ms,
         });
     });
+}
+
+/// The sound offset in ms, kept inside its range
+/// ([`crate::SOUND_OFFSET_MS`]): how long after a frame is played the
+/// person hears it. `gp_controls_option(3)` reads it back.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_controls_offset(ms: f64) {
+    CONTROLS.with(|c| {
+        let mut c = c.borrow_mut();
+        let opts = Options {
+            offset_ms: ms,
+            ..c.options()
+        };
+        c.set_options(opts);
+    });
+}
+
+/// Starts finding the sound offset by ear ([`crate::Calibration`]): the
+/// page plays a click every `period` ms from `first`, by the clock the
+/// presses are timed on.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_controls_calibrate(first: f64, period: f64) {
+    CALIBRATION.with(|c| *c.borrow_mut() = Some(crate::Calibration::new(first, period)));
+}
+
+/// A press at `t` while a calibration runs: how many it has counted, 0
+/// with none running.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_controls_calibrate_press(t: f64) -> u32 {
+    CALIBRATION.with(|c| c.borrow_mut().as_mut().map_or(0, |c| c.press(t) as u32))
+}
+
+/// The offset the calibration proposes, in ms: NaN before its last press
+/// and with none running.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_controls_calibrated() -> f64 {
+    CALIBRATION
+        .with(|c| {
+            let c = c.borrow();
+            c.as_ref().and_then(crate::Calibration::offset)
+        })
+        .unwrap_or(f64::NAN)
 }
 
 /// A connected gamepad as it reads now: the browser's index, its pressed
@@ -151,7 +197,8 @@ pub extern "C" fn gp_controls_take(t: f64, now: f64) -> u32 {
 }
 
 /// One of the settings as kept, inside its range: 0 the lead, 1 the
-/// assist (ms), 2 the lever's travel (a percent); NaN for another.
+/// assist (ms), 2 the lever's travel (a percent), 3 the sound offset (ms);
+/// NaN for another.
 #[unsafe(no_mangle)]
 pub extern "C" fn gp_controls_option(which: u32) -> f64 {
     CONTROLS.with(|c| {
@@ -160,6 +207,7 @@ pub extern "C" fn gp_controls_option(which: u32) -> f64 {
             0 => o.lead_ms,
             1 => o.assist_ms,
             2 => o.stick_travel,
+            3 => o.offset_ms,
             _ => f64::NAN,
         }
     })

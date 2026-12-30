@@ -492,6 +492,10 @@ class Preview {
   settingsLines() {
     return this.has("gp_settings_lines") && this.run("gp_settings_lines") === 0 ? this.out().split("\n") : null;
   }
+  // Puts the open screen's Sound offset line at `ms`.
+  settingsSoundOffset(ms) {
+    if (this.has("gp_settings_sound_offset")) this.check(this.run("gp_settings_sound_offset", ms));
+  }
   settingsSay(text) {
     const b = enc.encode(text);
     this.check(this.run("gp_settings_say", b));
@@ -926,7 +930,7 @@ addEventListener("keydown", (e) => {
   // Esc leaves full screen by the browser's own rule. Where the browser
   // also hands the page that Esc, it isn't the settings key too.
   const left = e.code === "Escape" && fullScreen?.escaped();
-  if (!e.repeat && !left) pressed.push({ code: e.code, shift: e.shiftKey });
+  if (!e.repeat && !left) pressed.push({ code: e.code, shift: e.shiftKey, t: e.timeStamp });
   e.preventDefault();
 });
 addEventListener("keyup", (e) => {
@@ -2882,7 +2886,72 @@ async function main() {
   let frame = 0;
   // The page's side of the shell: another mode for a save's load, and the
   // screen closed after one.
+  // Finding the sound offset by ear (docs/controls.md, "The sound
+  // offset"): fourteen clicks 600 ms apart on the sound's own clock, and
+  // the controls count the presses against them on the page's. The clicks
+  // are this screen's own, not the game's sound.
+  let cal = null;
+  const calibrate = () => {
+    const a = sound();
+    if (!a || a.state !== "running" || !controls) return "No sound yet: press a key, then choose this again";
+    const [lead, period, clicks] = [1000, 600, 14];
+    const at = a.currentTime + lead / 1000;
+    const nodes = [];
+    for (let i = 0; i < clicks; i++) {
+      const o = a.createOscillator();
+      const g = a.createGain();
+      o.frequency.value = 1000;
+      g.gain.value = 0.25;
+      o.connect(g).connect(speakers(a));
+      o.start(at + (i * period) / 1000);
+      o.stop(at + (i * period) / 1000 + 0.03);
+      nodes.push(o);
+    }
+    controls.calibrate(performance.now() + lead, period);
+    cal = { nodes, until: performance.now() + lead + clicks * period };
+    return null;
+  };
+  // One frame of it, the screen's keys its presses: Esc ends it.
+  const calibrating = (pads) => {
+    const keys = pressed.splice(0);
+    const stop = (m) => {
+      for (const o of cal.nodes) {
+        try {
+          o.stop();
+        } catch {
+          // Ended already.
+        }
+      }
+      cal = null;
+      p.settingsSay(m);
+    };
+    if (openAsked || [...keys.map((e) => SETTINGS_KEY[e.code]), ...pads].some((c) => c >= 5)) {
+      openAsked = false;
+      return stop("Sound offset not changed");
+    }
+    let n = 0;
+    for (const e of keys) n = controls.calibratePress(e.t);
+    for (let i = 0; i < pads.length; i++) n = controls.calibratePress(performance.now());
+    const ms = controls.calibrated();
+    if (ms !== null) {
+      p.settingsSoundOffset(ms);
+      stop(`Sound offset ${ms} ms, from your eight presses. Left and right change it`);
+    } else if (performance.now() > cal.until) stop("Sound offset not changed: the clicks ended before eight presses");
+    else if (n) p.settingsSay(`Press any key on each click you hear: ${n} of 8`);
+  };
+  t.calibrating = () => !!cal;
+  // What the browser says its sound output takes, in ms: null where it
+  // says nothing (docs/controls.md).
+  const latencyMs = () => {
+    const a = sound();
+    if (!a || (typeof a.outputLatency !== "number" && typeof a.baseLatency !== "number")) return null;
+    return Math.round(((a.outputLatency || 0) + (a.baseLatency || 0)) * 1000);
+  };
+  let offsetDue = hasSound;
   const shellHost = {
+    hasSound,
+    soundOffset: (ms) => controls?.soundOffset(ms),
+    calibrate,
     restartIn: (name) => restartIn(name, true),
     screenOpen: () => !!st?.open,
     closeLoaded: () => {
@@ -2953,6 +3022,10 @@ async function main() {
       openAsked = false;
       st.show(profile);
       sh?.say("Settings: arrows move, Enter toggles, Esc closes");
+      return true;
+    }
+    if (cal) {
+      calibrating(pads);
       return true;
     }
     const codes = pressed.splice(0).map((e) => SETTINGS_KEY[e.code]).filter((c) => c !== undefined);
@@ -3132,6 +3205,8 @@ async function main() {
       } else {
         // The frame's own time: the present less what is still owed.
         const [b, axes, spot] = controls.takeInput(now - acc, performance.now());
+        // The sound offset's first value, two seconds into the sound.
+        if (offsetDue && sound()?.state === "running" && performance.now() - audioAsked > 2000) offsetDue = !sh?.firstOffset(latencyMs());
         // What made the newest press, for the names the game gives its
         // buttons and the page its legend: never a part of the frame.
         if (controls.kindCode() !== kindNow) {
@@ -3188,7 +3263,10 @@ async function main() {
 // The shell's settings file (gp_present::shell::Settings::parse): a line
 // not there is the default, so Keep high scores is on unless turned off.
 function parseShellSettings(s) {
+  // The sound offset in ms, -50 to 400: null until it is first set.
+  const ms = /^sound_offset\s*=\s*(-?\d+)\s*$/m.exec(s);
   return {
+    sound_offset: ms ? Math.min(400, Math.max(-50, Number(ms[1]))) : null,
     console_only: /^console_only\s*=\s*true\s*$/m.test(s),
     quick_buttons: /^quick_buttons\s*=\s*true\s*$/m.test(s),
     keep_scores: !/^keep_scores\s*=\s*false\s*$/m.test(s),
@@ -3359,8 +3437,14 @@ function shell(p, cfg, canvas, profileNow, host) {
   // holds them: Console only, the quick save buttons, and Keep high scores
   // (on unless the file turns it off).
   const parseShell = parseShellSettings;
-  const shellText = (s) => `console_only = ${s.console_only}\nquick_buttons = ${s.quick_buttons}\nkeep_scores = ${s.keep_scores}\n`;
+  const shellText = (s) =>
+    `console_only = ${s.console_only}\nquick_buttons = ${s.quick_buttons}\nkeep_scores = ${s.keep_scores}\n` + (s.sound_offset === null ? "" : `sound_offset = ${s.sound_offset}\n`);
   let settings = parseShell("");
+  // The sound offset (docs/controls.md, "The sound offset"): this
+  // device's, handed to the controls, which count a press as made that
+  // long before its time. `offsetKept` once the file has one.
+  let offsetKept = false;
+  const applyOffset = () => host.soundOffset?.(settings.sound_offset ?? 0);
   // Each binding's need of those settings, from the table.
   const needs = new Map(BINDINGS.map((b) => [b.action, b.needs]));
   const allowed = (act) => {
@@ -3430,6 +3514,8 @@ function shell(p, cfg, canvas, profileNow, host) {
       }
       const shellFile = await s.read(SHELL_SETTINGS);
       if (shellFile) settings = parseShell(text.decode(shellFile));
+      offsetKept = settings.sound_offset !== null;
+      applyOffset();
       // The high scores this browser keeps, read with Keep high scores on
       // only (off, nothing is read or written).
       if (keptName && settings.keep_scores) {
@@ -3742,6 +3828,13 @@ function shell(p, cfg, canvas, profileNow, host) {
     return { out, rewind };
   };
   t.shellSettings = () => ({ ...settings });
+  // What the page's checks set the offset to, as the screen's close does.
+  t.soundOffset = (ms) => {
+    settings = parseShell(shellText({ ...settings, sound_offset: ms }));
+    offsetKept = true;
+    applyOffset();
+    return settings.sound_offset;
+  };
   t.lastSlot = () => lastSlot;
   return {
     say,
@@ -3758,8 +3851,22 @@ function shell(p, cfg, canvas, profileNow, host) {
       show();
     },
     // The settings screen's shell lines and Saves line, as it opens.
+    // The sound offset's first value, once the sound runs: what the
+    // browser says its output takes (`ms`, null where it doesn't say),
+    // unless one is kept already.
+    firstOffset(ms) {
+      if (!ready) return false;
+      if (offsetKept) return true;
+      offsetKept = true;
+      settings = parseShell(shellText({ ...settings, sound_offset: ms ?? 0 }));
+      void keep(SHELL_SETTINGS, enc.encode(shellText(settings))).catch(() => {});
+      applyOffset();
+      return true;
+    },
     fillScreen() {
       if (!p.hasSaves()) return;
+      // A game with sound lists the offset, at 0 until it is first set.
+      if (host.hasSound && settings.sound_offset === null) settings = { ...settings, sound_offset: 0 };
       p.settingsShell(shellText(settings));
       if (!canSave) return;
       const slots = [];
@@ -3773,7 +3880,11 @@ function shell(p, cfg, canvas, profileNow, host) {
       const was = settings;
       settings = parseShell(chosen);
       void keep(SHELL_SETTINGS, enc.encode(chosen)).catch(() => {});
-      if (settings.console_only !== was.console_only) say(settings.console_only ? "Console only: saves, loads and rewind are off" : "Saves, loads and rewind are on again");
+      if (settings.sound_offset !== was.sound_offset) {
+        offsetKept = true;
+        applyOffset();
+        say(`Sound offset ${settings.sound_offset} ms`);
+      } else if (settings.console_only !== was.console_only) say(settings.console_only ? "Console only: saves, loads and rewind are off" : "Saves, loads and rewind are on again");
       else if (settings.keep_scores !== was.keep_scores) say(settings.keep_scores ? "High scores are kept in this browser" : "High scores aren't kept: nothing is written");
       else say(settings.quick_buttons ? "Quick save buttons on: RB saves, LB loads" : "Quick save buttons off");
       show();
@@ -3788,7 +3899,12 @@ function shell(p, cfg, canvas, profileNow, host) {
         if (host.screenOpen()) this.fillScreen();
       };
       try {
-        if (what === "scores") {
+        if (what === "calibrate") {
+          // Find the sound offset by ear: the page plays the clicks and
+          // counts the presses (`calibrate` in main).
+          const refused = host.calibrate?.() ?? "This page plays no sound";
+          tell(refused ?? "Press any key on each click you hear: 0 of 8");
+        } else if (what === "scores") {
           // Clear high scores: out of the storage, and the game's back at
           // their starts.
           if (!keptName) return tell("This game keeps no high scores");

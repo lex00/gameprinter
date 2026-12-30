@@ -243,7 +243,18 @@ pub struct Settings {
     /// to the next ([`super::kept`]). On by default; off, nothing is read
     /// or written.
     pub keep_scores: bool,
+    /// "Sound offset": how long after a frame is played the person hears
+    /// it, in ms inside [`SOUND_OFFSET_MS`] (docs/controls.md, "The sound
+    /// offset"). None until the host first sets it, from what its sound
+    /// output says of itself. It is this device's, kept here and nowhere
+    /// in a game's state.
+    pub sound_offset: Option<i32>,
 }
+
+/// The least and the most a sound offset is, in ms, and the step the
+/// settings screen moves it by (`gp_controls::SOUND_OFFSET_MS`).
+pub const SOUND_OFFSET_MS: (i32, i32) = (-50, 400);
+pub const SOUND_OFFSET_STEP: i32 = 10;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -251,16 +262,20 @@ impl Default for Settings {
             console_only: false,
             quick_buttons: false,
             keep_scores: true,
+            sound_offset: None,
         }
     }
 }
 
 impl Settings {
     /// The settings as their file holds them: a `name = true|false` line
-    /// each.
+    /// each, and `sound_offset = MS` once it is set.
     pub fn to_text(self) -> String {
+        let offset = self
+            .sound_offset
+            .map_or(String::new(), |ms| format!("sound_offset = {ms}\n"));
         format!(
-            "console_only = {}\nquick_buttons = {}\nkeep_scores = {}\n",
+            "console_only = {}\nquick_buttons = {}\nkeep_scores = {}\n{offset}",
             self.console_only, self.quick_buttons, self.keep_scores
         )
     }
@@ -279,6 +294,10 @@ impl Settings {
                 "console_only" => s.console_only = on,
                 "quick_buttons" => s.quick_buttons = on,
                 "keep_scores" => s.keep_scores = on,
+                "sound_offset" => {
+                    s.sound_offset = (v.trim().parse::<i32>().ok())
+                        .map(|ms| ms.clamp(SOUND_OFFSET_MS.0, SOUND_OFFSET_MS.1));
+                }
                 _ => {}
             }
         }

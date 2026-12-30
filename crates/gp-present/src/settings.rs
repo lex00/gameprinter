@@ -216,6 +216,9 @@ pub enum SlotAction {
     /// deletes them from its storage and puts the game's back at their
     /// starts.
     ClearScores,
+    /// Find the sound offset by ear: the host plays a click, takes eight
+    /// presses and sets the offset ([`Screen::set_sound_offset`]).
+    Calibrate,
 }
 
 /// What a key did.
@@ -261,6 +264,11 @@ pub enum Row {
     KeepScores,
     /// Clears the high scores kept, for a game that keeps some.
     ClearScores,
+    /// The shell's "Sound offset" in ms, for a host with sound that gave
+    /// one (`shell::Settings::sound_offset`).
+    SoundOffset,
+    /// Under it: finds the offset by ear.
+    Calibrate,
     /// The Saves heading, which the cursor passes over.
     Saves,
     /// Under the heading while "Console only" is on.
@@ -430,6 +438,17 @@ impl Screen {
         }
     }
 
+    /// Puts the Sound offset line at `ms`, kept inside its range: what a
+    /// calibration found. Nothing on a screen with no such line.
+    pub fn set_sound_offset(&mut self, ms: i32) {
+        if let Some(s) = &mut self.shell
+            && s.sound_offset.is_some()
+        {
+            let (least, most) = shell::SOUND_OFFSET_MS;
+            s.sound_offset = Some(ms.clamp(least, most));
+        }
+    }
+
     /// Shows a sentence under the list, in place of the cursor's line
     /// explained, until the cursor moves: what the host did.
     pub fn say(&mut self, text: impl Into<String>) {
@@ -568,6 +587,10 @@ impl Screen {
                 out.push(Row::KeepScores);
                 out.push(Row::ClearScores);
             }
+            if self.shell.is_some_and(|s| s.sound_offset.is_some()) {
+                out.push(Row::SoundOffset);
+                out.push(Row::Calibrate);
+            }
         }
         if let Some(saves) = &self.saves {
             out.push(Row::Saves);
@@ -630,6 +653,11 @@ impl Screen {
                 mark(self.shell.is_some_and(|s| s.keep_scores))
             ),
             Row::ClearScores => "  Clear high scores".to_owned(),
+            Row::SoundOffset => format!(
+                "Sound offset  < {} ms >",
+                self.shell.and_then(|s| s.sound_offset).unwrap_or(0)
+            ),
+            Row::Calibrate => "  Find it by ear".to_owned(),
             Row::Saves => "Saves".to_owned(),
             Row::SavesOff => "  Off: console only is on".to_owned(),
             Row::Slot(n) => self.slot_text(n),
@@ -692,6 +720,8 @@ impl Screen {
             Row::QuickButtons => "Quick save buttons: on a controller, the right bumper saves and the left bumper loads, to the last slot used (slot 1 at first). Off at first, so a stray press can't replace a save".to_owned(),
             Row::KeepScores => "Keep high scores: the high scores stay in this browser from one play to the next. Off, nothing is kept or read".to_owned(),
             Row::ClearScores => "Clear high scores: takes the kept high scores out of this browser, and out of the game now".to_owned(),
+            Row::SoundOffset => "Sound offset: how long after the game plays a sound you hear it, -50 to 400 ms. Speakers are near 0; wireless headphones 100 to 300. The game doesn't start again".to_owned(),
+            Row::Calibrate => "Find it by ear: plays a click, and you press any key on each one you hear, eight times. The offset is set from when you pressed".to_owned(),
             Row::Saves | Row::SavesOff => "Saves are off while Console only is on".to_owned(),
             Row::Slot(n) => self.slot_detail(n),
             Row::LoadFile => "Loads a save from a file you downloaded from this game before".to_owned(),
@@ -965,6 +995,20 @@ impl Screen {
                         if let Some(s) = &mut self.shell {
                             s.keep_scores = !s.keep_scores;
                         }
+                    }
+                    Row::SoundOffset => {
+                        if let Some(s) = &mut self.shell
+                            && let Some(ms) = s.sound_offset
+                            && k != Key::Choose
+                        {
+                            let (least, most) = shell::SOUND_OFFSET_MS;
+                            let to = ms + d as i32 * shell::SOUND_OFFSET_STEP;
+                            s.sound_offset = Some(to.clamp(least, most));
+                        }
+                    }
+                    Row::Calibrate if k == Key::Choose => {
+                        self.said = None;
+                        return Outcome::Slot(SlotAction::Calibrate);
                     }
                     Row::ClearScores if k == Key::Choose => {
                         self.said = None;
@@ -1862,7 +1906,8 @@ mod tests {
             Some(crate::shell::Settings {
                 console_only: true,
                 quick_buttons: true,
-                keep_scores: true
+                keep_scores: true,
+                sound_offset: None,
             })
         );
         assert!(s.changed());
@@ -1918,5 +1963,38 @@ mod tests {
             Outcome::Closed { restart: false, .. }
         ));
         assert!(!s.shell.unwrap().keep_scores);
+    }
+
+    /// A host with sound gives the shell's settings a sound offset: the
+    /// screen lists it, left and right step it 10 ms and stop at its ends,
+    /// and the line under it hands the finding by ear to the host, whose
+    /// answer the line then shows. A host with none lists neither.
+    #[test]
+    fn a_sound_offset_is_stepped_and_found_by_ear() {
+        let quiet = Screen::open(catalog(), RETRO).with_shell(crate::shell::Settings::default());
+        assert!(!quiet.rows().contains(&Row::SoundOffset));
+        let shell = crate::shell::Settings {
+            sound_offset: Some(390),
+            ..Default::default()
+        };
+        let mut s = Screen::open(catalog(), RETRO).with_shell(shell);
+        assert_eq!(&s.rows()[3..5], &[Row::SoundOffset, Row::Calibrate]);
+        s.cursor = 3;
+        assert_eq!(s.text(Row::SoundOffset), "Sound offset  < 390 ms >");
+        s.key(Key::Right);
+        s.key(Key::Right);
+        assert_eq!(s.text(Row::SoundOffset), "Sound offset  < 400 ms >");
+        s.key(Key::Left);
+        assert_eq!(s.shell.unwrap().sound_offset, Some(390));
+        s.key(Key::Down);
+        assert_eq!(s.key(Key::Choose), Outcome::Slot(SlotAction::Calibrate));
+        s.set_sound_offset(123);
+        assert_eq!(s.text(Row::SoundOffset), "Sound offset  < 123 ms >");
+        // Closing keeps it and starts nothing again.
+        assert!(matches!(
+            s.key(Key::Back),
+            Outcome::Closed { restart: false, .. }
+        ));
+        assert_eq!(s.shell.unwrap().sound_offset, Some(123));
     }
 }

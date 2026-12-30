@@ -43,6 +43,70 @@ pub struct Options {
     /// How far a lever must move, as a percent of its reach, to count as
     /// a pull beginning or ending.
     pub stick_travel: f64,
+    /// The sound offset ([`SOUND_OFFSET_MS`]): how long after a frame is
+    /// played the person hears it. A press counts as made that much
+    /// before its own time when a frame takes it.
+    pub offset_ms: f64,
+}
+
+/// The least and the most a sound offset is, in ms (docs/controls.md,
+/// "The sound offset"): a little early, to nearly half a second for
+/// wireless headphones.
+pub const SOUND_OFFSET_MS: (f64, f64) = (-50.0, 400.0);
+
+/// The presses a calibration takes before it proposes an offset.
+pub const CALIBRATION_PRESSES: usize = 8;
+
+/// Finding the sound offset by ear: the page plays a click every `period`
+/// ms from `first`, by the clock the presses are timed on, and the person
+/// presses on each one they hear. A press is late by its time past the
+/// click nearest it, which is the sound's way out to the ear; the offset
+/// proposed is the median of [`CALIBRATION_PRESSES`] of them, so one
+/// stray press doesn't move it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Calibration {
+    first: f64,
+    period: f64,
+    late: Vec<f64>,
+}
+
+impl Calibration {
+    #[must_use]
+    pub fn new(first: f64, period: f64) -> Self {
+        Self {
+            first,
+            period: period.max(1.0),
+            late: Vec::new(),
+        }
+    }
+
+    /// A press at `t`: how many are counted now. A press before the first
+    /// click is heard isn't one.
+    pub fn press(&mut self, t: f64) -> usize {
+        if t >= self.first - self.period / 2.0 && t.is_finite() {
+            let n = ((t - self.first) / self.period).round().max(0.0);
+            self.late.push(t - (self.first + n * self.period));
+        }
+        self.late.len()
+    }
+
+    /// The offset proposed, in whole ms inside [`SOUND_OFFSET_MS`]: none
+    /// before the last press.
+    #[must_use]
+    pub fn offset(&self) -> Option<f64> {
+        if self.late.len() < CALIBRATION_PRESSES {
+            return None;
+        }
+        let mut late = self.late.clone();
+        late.sort_by(f64::total_cmp);
+        let mid = late.len() / 2;
+        let median = if late.len().is_multiple_of(2) {
+            (late[mid - 1] + late[mid]) / 2.0
+        } else {
+            late[mid]
+        };
+        Some(median.round().clamp(SOUND_OFFSET_MS.0, SOUND_OFFSET_MS.1))
+    }
 }
 
 impl Default for Options {
@@ -51,6 +115,7 @@ impl Default for Options {
             lead_ms: 8.0,
             assist_ms: 0.0,
             stick_travel: 6.0,
+            offset_ms: 0.0,
         }
     }
 }
@@ -67,6 +132,12 @@ impl Options {
             lead_ms: num(self.lead_ms, d.lead_ms, 0.0, 50.0),
             assist_ms: num(self.assist_ms, d.assist_ms, 0.0, 100.0),
             stick_travel: num(self.stick_travel, d.stick_travel, 1.0, 50.0),
+            offset_ms: num(
+                self.offset_ms,
+                d.offset_ms,
+                SOUND_OFFSET_MS.0,
+                SOUND_OFFSET_MS.1,
+            ),
         }
     }
 }
@@ -402,9 +473,14 @@ impl Timeline {
 
     /// The buttons the game frame at time `t` reads, at `now`. Frames are
     /// taken in order. A press that began and ended since the last frame
-    /// taken is read once, so a quick tap isn't lost.
+    /// taken is read once, so a quick tap isn't lost. A press counts as
+    /// made the sound offset before its own time, so the frame reads up
+    /// to that much past its own: never past `now`, since a frame already
+    /// played isn't played again, so an offset above 0 moves no press and
+    /// one below 0 holds each back.
     pub fn take(&mut self, t: f64, now: f64) -> u32 {
-        let read = self.taken.max(now.min(t + self.opts.lead_ms));
+        let past = self.opts.lead_ms + self.opts.offset_ms;
+        let read = self.taken.max(now.min(t + past));
         let mut bits = self.at(read);
         // Buttons that went down after the last frame's reading and are up
         // again by this one: read once, unless the last frame had them
@@ -729,6 +805,39 @@ mod tests {
         t.set(0, 10.0);
         assert_eq!(t.at(25.0), 1, "let go 15 ms before");
         assert_eq!(t.at(31.0), 0);
+        // A sound offset below 0: a press counts as made that much later,
+        // so the frame at its time doesn't read it and a later one does.
+        let mut t = Timeline::new(Options {
+            lead_ms: 0.0,
+            offset_ms: -40.0,
+            ..Options::default()
+        });
+        t.set(1, 100.0);
+        assert_eq!(t.take(116.0, 120.0), 0);
+        assert_eq!(t.take(133.0, 140.0), 0);
+        assert_eq!(t.take(150.0, 150.0), 1);
+    }
+
+    /// Eight presses to a click every 600 ms, each late by the sound's way
+    /// out: the offset proposed is their median, whatever one stray press
+    /// was.
+    #[test]
+    fn a_calibration_proposes_the_median_of_eight_presses() {
+        let mut c = Calibration::new(1000.0, 600.0);
+        assert_eq!(c.press(500.0), 0, "before the first click");
+        let late = [118.0, 131.0, 122.0, 125.0, -280.0, 127.0, 120.0];
+        for (i, l) in late.iter().enumerate() {
+            assert_eq!(c.press(1000.0 + 600.0 * i as f64 + l), i + 1);
+            assert_eq!(c.offset(), None);
+        }
+        assert_eq!(c.press(1000.0 + 600.0 * 7.0 + 124.0), CALIBRATION_PRESSES);
+        assert_eq!(c.offset(), Some(123.0));
+        // Past the most an offset is: the most.
+        let mut c = Calibration::new(0.0, 2000.0);
+        for i in 0..CALIBRATION_PRESSES {
+            c.press(2000.0 * i as f64 + 900.0);
+        }
+        assert_eq!(c.offset(), Some(SOUND_OFFSET_MS.1));
     }
 
     /// The newest press: the ms it was held and the frames that read it,
@@ -805,13 +914,15 @@ mod tests {
             lead_ms: 500.0,
             assist_ms: f64::NAN,
             stick_travel: 0.0,
+            offset_ms: 900.0,
         });
         assert_eq!(
             c.options(),
             Options {
                 lead_ms: 50.0,
                 assist_ms: 0.0,
-                stick_travel: 1.0
+                stick_travel: 1.0,
+                offset_ms: 400.0,
             }
         );
     }

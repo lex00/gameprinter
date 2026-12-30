@@ -139,6 +139,15 @@ test("the layouts' keys", { skip }, () => {
   c.clearKeys(9);
   c.x.gp_controls_take(1e5, 1e5);
   assert.equal(c.kind(), "pad", "the newest press was the gamepad's");
+  // The sound offset is kept inside its range, and eight presses to a
+  // click propose their median.
+  assert.equal(c.soundOffset(900), 400);
+  assert.equal(c.soundOffset(0), 0);
+  c.calibrate(1000, 600);
+  [118, 131, 122, 125, -280, 127, 120].forEach((l, i) => assert.equal(c.calibratePress(1000 + 600 * i + l), i + 1));
+  assert.equal(c.calibrated(), null);
+  c.calibratePress(1000 + 600 * 7 + 124);
+  assert.equal(c.calibrated(), 123);
   c.touchDown(row[0].bit, 1, 10);
   c.touchDown(row[1].bit, 2, 12);
   assert.equal(c.kind(), "touch");

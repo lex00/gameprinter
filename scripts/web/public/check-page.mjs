@@ -1224,6 +1224,10 @@ async function touchRow(S) {
   await p.waitForTimeout(200);
   kinds.push(await S.gp(() => window.__gp.inputKind()));
   check(kinds.join(" ") === "keys touch", `the newest press is the keys' before any and a finger's after (${kinds.join(", ")})`);
+  // The sound offset (GitHub issue 459) is this device's, kept inside its
+  // range by the controls and in no frame.
+  const offsets = await S.gp(() => [window.__gp.soundOffset(900), window.__gp.soundOffset(0)]);
+  check(offsets.join(" ") === "400 0", `a sound offset is kept inside -50 to 400 ms (900 is ${offsets[0]}, 0 is ${offsets[1]})`);
   const both = await S.gp(() => window.__gp.touchRow().held);
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [finger(0)] });
   await p.waitForTimeout(200);

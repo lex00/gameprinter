@@ -343,9 +343,14 @@ fn the_shell_settings_are_kept_and_turn_keys_off() {
         console_only: true,
         quick_buttons: true,
         keep_scores: false,
+        sound_offset: Some(120),
     };
     s.write(&mut m).unwrap();
     assert_eq!(Settings::read(&mut m), s);
+    // A sound offset is kept inside its range, and none is none.
+    let offset = |t: &str| Settings::parse(t).sound_offset;
+    assert_eq!(offset("sound_offset = 900\n"), Some(400));
+    assert_eq!(offset("sound_offset = soon\n"), None);
     assert!(Settings::parse("quick_buttons = true\nlater = 1\n").quick_buttons);
     let by = |a: &str| keys::BINDINGS.iter().find(|b| b.action == a).unwrap();
     for a in ["save-1", "load-4", "rewind", "quick-save"] {

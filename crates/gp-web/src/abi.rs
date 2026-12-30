@@ -949,6 +949,19 @@ pub extern "C" fn gp_settings_shell(ptr: *mut u8, len: usize) -> i32 {
     })())
 }
 
+/// Puts the open screen's Sound offset line at `ms`: what the page's
+/// calibration found (`Screen::set_sound_offset`).
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_settings_sound_offset(ms: i32) -> i32 {
+    result(SETTINGS.with(|s| {
+        s.borrow_mut()
+            .as_mut()
+            .ok_or("no settings screen is open")?
+            .set_sound_offset(ms);
+        Ok(String::new())
+    }))
+}
+
 /// The shell's settings the last screen closed with, as their file holds
 /// them, in the output buffer; 1 when no screen offered them.
 #[unsafe(no_mangle)]
@@ -1080,6 +1093,7 @@ fn closed(out: Option<gp_present::settings::Outcome>) -> i32 {
                 SlotAction::Download(n) => format!("download {n}"),
                 SlotAction::LoadFile => "file".to_owned(),
                 SlotAction::ClearScores => "scores".to_owned(),
+                SlotAction::Calibrate => "calibrate".to_owned(),
             };
             set_out(text.as_bytes());
             4

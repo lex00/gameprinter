@@ -294,6 +294,24 @@ export class Controls {
     if (this.x.gp_controls_touch) this.bits = this.x.gp_controls_touch(this.touchBits(), stamp(t)) >>> 0;
   }
 
+  /** The sound offset in ms (docs/controls.md, "The sound offset"): how
+   * long after a frame is played the person hears it. The module keeps it
+   * inside -50 to 400 and gives back what it kept. */
+  soundOffset(ms) {
+    this.x.gp_controls_offset?.(Number(ms) || 0);
+    return this.x.gp_controls_option?.(3) ?? 0;
+  }
+  /** Finding the offset by ear: a click every `period` ms from `first`,
+   * on the clock the presses are timed on. `calibratePress(t)` counts a
+   * press and says how many there are; `calibrated()` is the offset
+   * proposed after the eighth, in ms, and null before. */
+  calibrate(first, period) { this.x.gp_controls_calibrate?.(first, period); }
+  calibratePress(t) { return this.x.gp_controls_calibrate_press?.(t) ?? 0; }
+  calibrated() {
+    const ms = this.x.gp_controls_calibrated?.() ?? NaN;
+    return Number.isFinite(ms) ? ms : null;
+  }
+
   /** What made the newest press, as the module's number (KINDS): 0 the
    * keys, and before any press. */
   kindCode() { return this.x.gp_controls_kind?.() ?? 0; }

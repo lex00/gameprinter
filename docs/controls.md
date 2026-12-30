@@ -71,6 +71,22 @@ The public page's legend follows it too: the frame says `{gp: "kind", kind}`, an
 
 A model's sprites and HUD pictures don't pick by it yet: a key cap or a pad glyph is words in the theme's font, not a picture.
 
+## The sound offset
+
+What a person hears is later than the frame that played it, by the way the sound takes out of the device: tens of ms on speakers, 100 to 300 on wireless headphones. A game that judges a press against a song to 50 ms either way can't be played through that, so the shell keeps a sound offset in ms, -50 to 400, for the device (GitHub issue 459).
+
+| Part | What |
+|---|---|
+| The setting | `sound_offset = MS` in the shell's settings file (`gp_present::shell::Settings::sound_offset`, [the shell](shell.md)), which the browser's storage keeps, so it is this device's. No model, state, save or recording holds it |
+| Its first value | Two seconds into the sound, with none kept: `AudioContext.outputLatency + baseLatency` in ms where the browser gives them, 0 where it gives neither. A browser can't see past its own output, so wireless headphones read low: the calibration is for them |
+| The settings screen | `Sound offset  < 120 ms >` for a game with sound, stepped 10 ms, and Find it by ear under it ([the settings screen](settings.md)) |
+| Finding it by ear | The page plays fourteen clicks 600 ms apart on the sound's clock, and each press of a key or a gamepad's button is counted against the click nearest it on the page's (`gp_controls::Calibration`). After eight the offset proposed is the median of how late they were, so one stray press doesn't move it. The clicks are the screen's own and go where the game's sound goes |
+| Where it is applied | The controls (`Options::offset_ms`, `gp_controls_offset`): a press counts as made the offset before its own time when a frame takes it (`Timeline::take`) |
+
+What that does today, plainly. A frame already played is never played again, so a press can't be put on an earlier frame: an offset above 0 moves no press, and an offset below 0 holds each press back that long. The frames a recording holds are the frames the game read, as before. To make an offset above 0 count, the song must be heard earlier instead: a sound role that follows its counter (`follows`, [moves](moves.md)) played that many frames ahead of the counter, which is a number of the sound's own and changes no state. That part is not built: it belongs to the sound player.
+
+`scripts/web/page/controls.test.mjs` and gp-controls' `a_calibration_proposes_the_median_of_eight_presses` hold the median and the range; gp-present's `a_sound_offset_is_stepped_and_found_by_ear` the screen's lines; the page check's touch section sets an offset through the page.
+
 ## Sticks and triggers
 
 A game whose code reads a stick or a trigger names it in its model (`[input.axes.NAME]`, [the model](model.md)); its hook reads it with `ExtCx::axis(NAME)`. The six are `left_x`, `left_y`, `right_x`, `right_y`, `left_trigger` and `right_trigger`, of controller 1. A stick's axis is a whole number from -127 to 127, right and down positive; a trigger's is 0 to 127; at rest each is 0.

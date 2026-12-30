@@ -41,6 +41,8 @@ The screen is drawn at the game's own resolution (256 by 224 on Donkey Kong), in
 | `[ ] Quick save buttons` | The shell's switch for quick save and load on a controller's bumpers |
 | `[X] Keep high scores` | For a game whose model keeps counters (`kept`): the shell's switch, on at first, that keeps its high scores in the browser from one play to the next ([high scores](shell.md#high-scores)) |
 | Clear high scores | Under it: deletes the high scores kept, and puts the game's back at their starts |
+| `Sound offset  < 120 ms >` | For a game with sound: how long after the game plays a sound the person hears it, -50 to 400 ms ([controls](controls.md#the-sound-offset)). Left and right step it 10 ms and stop at its ends. It is the shell's, so the game doesn't start again |
+| Find it by ear | Under it: the page plays a click every 600 ms, the person presses any key on each one they hear, and after eight presses the line above stands at their median. Esc ends it with nothing changed |
 | Saves | A heading, then Resume (once the autosave is kept), Slot 1 to Slot 4 and Load from a file |
 | A heading for each group | The group's `title`, in the file's order. The cursor passes over it |
 | `[X]` or `[ ]` and a switch's name | Each switch of the group, on or off |
