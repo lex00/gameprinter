@@ -853,7 +853,8 @@ const blobs = new Map();
 // A picture's file as it is kept, not decoded.
 async function pictureBlob(src) {
   const blob = blobs.get(src);
-  if (blob || src.startsWith("blob:")) return blob ?? null;
+  if (blob) return blob;
+  if (src.startsWith("blob:")) return null;
   // By its name alone where the files are stored; fetched as asked.
   const b = await (await stored).get(HERE ? src : src.split("?")[0]);
   if (!b) throw new Error(`${src}: not stored`);
@@ -1838,7 +1839,7 @@ async function main() {
     if (c.state !== "out") return c.reading ?? Promise.resolve();
     c.state = "reading";
     const gen = artGen;
-    const pieces = () => readPieces(c.pics, (i) => pictureBlob(artLazy[i]), sleepMs);
+    const pieces = () => readPieces(c.pics, async (i) => (await pictureBlob(artLazy[i])) ?? (await fetch(artLazy[i])).blob(), sleepMs);
     // From its pack where the look has one: one request for them all. A
     // pack that can't be read, or lacks a picture, is said once and the
     // pictures are read one by one.
