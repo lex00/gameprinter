@@ -210,6 +210,7 @@ impl LocalHost {
                         fetch_tools: *fetch_tools,
                         from_source: false,
                         tuning: false,
+                        theme: None,
                         share: false,
                         namespace: None,
                         registry: None,

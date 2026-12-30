@@ -2442,7 +2442,9 @@ async function main() {
   // build's own look whatever look was kept from an earlier visit: a kept
   // Paper over a ROM's game looks like the paper version, as if the ROM
   // never loaded (2026-11-07). The settings screen still changes it.
-  const wantLook = q.get("theme") ?? (q.has("test") || q.has("run") || q.has("own-look") ? null : lookStore.get());
+  // The address's theme first, then the one the player kept, then the one
+  // the game names for its page to open in (preview.json's `opens`).
+  const wantLook = q.get("theme") ?? (q.has("test") || q.has("run") || q.has("own-look") ? null : (lookStore.get() ?? cfg.opens));
   if (wantLook && looks.choices().some(([id]) => id === wantLook)) {
     try {
       await applyLook(wantLook);

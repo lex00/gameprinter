@@ -234,6 +234,66 @@ pub fn board_present(out: &Path) -> Result<Option<gp_present::Present>, String> 
     })
 }
 
+/// The theme a game says its page opens in: `theme` in the `[package]` of
+/// the game folder's package.toml, a folder's name under its `themes/`
+/// (GitHub issue 468). None for a game that says none.
+#[must_use]
+pub fn default_theme(game_dir: &Path) -> Option<String> {
+    let t: toml::Table = std::fs::read_to_string(game_dir.join("package.toml"))
+        .ok()?
+        .parse()
+        .ok()?;
+    let name = t.get("package")?.get("theme")?.as_str()?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// Marks the build in `out` to open in the look `id`: `opens` in its
+/// preview.json, which the page takes when its address names no theme and
+/// the player has chosen none. Refused, with the looks the build has, for
+/// one it does not offer.
+pub fn open_in(out: &Path, id: &str) -> Result<(), String> {
+    let cfg_file = out.join("preview.json");
+    let mut cfg: serde_json::Value =
+        serde_json::from_str(&read(&cfg_file)?).map_err(|e| format!("preview.json: {e}"))?;
+    let index = out
+        .join(gp_present::looks::THEMES_DIR)
+        .join(gp_present::looks::INDEX_FILE);
+    let mut has: Vec<String> = (cfg["look"][0].as_str().map(str::to_owned))
+        .into_iter()
+        .collect();
+    has.extend(
+        std::fs::read_to_string(&index)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v["themes"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|t| t["id"].as_str().map(str::to_owned)),
+    );
+    if !has.iter().any(|h| h == id) {
+        return Err(format!(
+            "the page can't open in the theme {id}: the build has no such theme (it has {})",
+            has.join(", ")
+        ));
+    }
+    cfg["opens"] = serde_json::Value::String(id.to_owned());
+    write(&cfg_file, cfg.to_string().as_bytes())
+}
+
+/// The build opens in the theme its game names ([`default_theme`]; the
+/// game's folder is the one holding `themes_dir`). A theme the build left
+/// out and named in `skipped` is not said twice.
+fn open_in_default(themes_dir: &Path, out: &Path, skipped: &[Skipped]) -> Result<(), String> {
+    let Some(id) = themes_dir.parent().and_then(default_theme) else {
+        return Ok(());
+    };
+    match open_in(out, &id) {
+        Err(_) if skipped.iter().any(|s| s.id == id) => Ok(()),
+        Err(e) => Err(format!("package.toml's theme: {e}")),
+        Ok(()) => Ok(()),
+    }
+}
+
 /// Copies each finished look in `themes_dir` ([`look_dir`]: a large-art
 /// look, `gp_present::art`, whose art isn't drawn by gp) into
 /// `out/themes/<id>/` as it is, lists it in `themes/index.json` beside the
@@ -251,7 +311,7 @@ pub fn add_ready_looks(
     partial: &mut Vec<Skipped>,
 ) -> Result<(), String> {
     let Ok(rd) = std::fs::read_dir(themes_dir) else {
-        return Ok(());
+        return open_in_default(themes_dir, out, skipped);
     };
     let mut dirs: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
     dirs.sort();
@@ -313,7 +373,7 @@ pub fn add_ready_looks(
         added.push((id, look.title));
     }
     if added.is_empty() {
-        return Ok(());
+        return open_in_default(themes_dir, out, skipped);
     }
     let index_file = out
         .join(gp_present::looks::THEMES_DIR)
@@ -344,7 +404,8 @@ pub fn add_ready_looks(
     let mut cfg: serde_json::Value =
         serde_json::from_str(&read(&cfg_file)?).map_err(|e| format!("preview.json: {e}"))?;
     cfg["looks"] = serde_json::Value::Bool(true);
-    write(&cfg_file, cfg.to_string().as_bytes())
+    write(&cfg_file, cfg.to_string().as_bytes())?;
+    open_in_default(themes_dir, out, skipped)
 }
 
 /// The game's level kit, beside its model (docs/level-kit.md).
@@ -2341,6 +2402,54 @@ refs = [{ at = "notes.txt:4" }]
     /// A finished look for an arcade game names the board's pictures: it
     /// is offered against the board's names, and one naming only the
     /// build's NES-style pictures is left out with why.
+    /// A game names the theme its page opens in, a build may name another,
+    /// and one the build has not got is refused by name (GitHub issue
+    /// 468).
+    #[test]
+    fn a_build_opens_in_the_theme_its_game_names() {
+        let d = tempfile::tempdir().unwrap();
+        let (game, out) = (d.path().join("game"), d.path().join("out"));
+        std::fs::create_dir_all(game.join("themes")).unwrap();
+        std::fs::create_dir_all(out.join("themes")).unwrap();
+        std::fs::write(
+            game.join("package.toml"),
+            "[package]\nname = \"local/game\"\ntheme = \"dusk\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            out.join("preview.json"),
+            r#"{"look": ["game", "Game"], "looks": true}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            out.join("themes/index.json"),
+            gp_present::looks::write_index(&[
+                ("dawn".to_owned(), "Dawn".to_owned()),
+                ("dusk".to_owned(), "Dusk".to_owned()),
+            ]),
+        )
+        .unwrap();
+        let opens = || {
+            let cfg: serde_json::Value =
+                serde_json::from_str(&read(&out.join("preview.json")).unwrap()).unwrap();
+            cfg["opens"].clone()
+        };
+        let (mut skipped, mut partial) = (Vec::new(), Vec::new());
+        add_ready_looks(
+            &game.join("themes"),
+            &out,
+            (false, true),
+            &mut skipped,
+            &mut partial,
+        )
+        .unwrap();
+        assert_eq!(opens(), "dusk");
+        open_in(&out, "dawn").unwrap();
+        assert_eq!(opens(), "dawn");
+        let e = open_in(&out, "noon").unwrap_err();
+        assert!(e.contains("noon") && e.contains("game, dawn, dusk"), "{e}");
+    }
+
     #[test]
     fn a_look_over_a_board_is_read_against_the_boards_names() {
         let d = tempfile::tempdir().unwrap();

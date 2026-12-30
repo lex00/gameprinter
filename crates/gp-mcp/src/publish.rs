@@ -94,6 +94,13 @@ pub struct PublishArgs {
     /// a build to host. Not with `share`.
     #[serde(default)]
     pub tuning: bool,
+    /// The theme the page opens in, by its folder's name under the copy's
+    /// `themes/`, in place of the one the game names (`theme` in the
+    /// `[package]` of its package.toml). The address's `?theme=` and the
+    /// player's own choice in Settings still come first. Not with `share`,
+    /// whose link names its look.
+    #[serde(default)]
+    pub theme: Option<String>,
     /// Make a page others can open instead of the preview: the copy
     /// published into a registry folder (gp game share) and put beside
     /// the page in `out` (gp page build --registry), checked (gp page
@@ -685,6 +692,9 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
             out.display()
         ));
     }
+    if a.share && a.theme.is_some() {
+        return Err("theme is for the preview; a shared page's link names its look".to_owned());
+    }
     if a.share && a.tuning {
         return Err("tuning is for playing here; a page others open is built whole".to_owned());
     }
@@ -756,6 +766,13 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
         manifest["module"] = json!({"make": m["make"], "seconds": m["seconds"]});
     }
 
+    // The theme the page opens in: the one asked for, else the game's own
+    // (a published gp-web-prep older than the line leaves it out).
+    let opens = a.theme.clone().or_else(|| gp_web_lift::default_theme(&dir));
+    if let Some(t) = &opens {
+        gp_web_lift::open_in(&made, t)?;
+    }
+
     let mut names = Vec::new();
     walk(&made, &made, &mut names)?;
     let mut files = BTreeMap::new();
@@ -778,6 +795,8 @@ pub fn publish(config: &Config, a: PublishArgs) -> Result<Reply, String> {
         "written": true,
         "out": out,
         "index": out.join("index.html"),
+        // The theme the page opens in, when the game or the call names one.
+        "opens": opens,
         "manifest": manifest,
         // A plain file server (python's http.server, say) sends none of the
         // public page's headers, and the page then refuses to run the game
