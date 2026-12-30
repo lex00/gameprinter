@@ -284,6 +284,42 @@ What a game can't do yet:
 
 `crates/gp-exts/scratch/routine` is the game gp's tests hold this to: three plain actors of two entities, two turns, the tables in its authored.toml, and its song a sound role with no sound of its own.
 
+## A chart of presses
+
+A chart is the presses a routine wants of the player over its song (GitHub issue 453): a file beside the routine, one for each difficulty. A press is a tap: a lane, a time in beats and, for one that is held, how long.
+
+```toml
+format = "gp-chart 1"
+song = "song.m4a"
+sha256 = "..."
+beats = "song.beats.toml"
+beats_sha256 = "..."
+lanes = 4
+level = "medium"
+
+[[tap]]
+at = 16.0
+lane = 1
+
+[[tap]]
+at = 17.5
+lane = 2
+hold = 1.0
+```
+
+| Key | What |
+|---|---|
+| `song`, `sha256` | The song's file and its sha256, as the beats file keeps them. With no `sha256` the chart was written by hand and is held to no file |
+| `beats`, `beats_sha256` | The beats file (`gp move beats`) the taps' times count, and its sha256, optional likewise |
+| `lanes` | How many lanes there are, one a button: 4 for four buttons |
+| `level` | A word for how hard it is, for a person and a game's menu. Optional |
+| `seed`, `made_by` | For a chart a command made: its seed and what made it. Optional |
+| `[[tap]]` | One press: `lane` (0 up to `lanes`), `at` (beats from the song's first beat, parts of a beat as decimals: 17.5 is half way from beat 17 to beat 18) and `hold` (beats it is held; default 0, a tap) |
+
+The times are beats, so beats tapped again move a chart with them. A chart is refused when a tap's lane is `lanes` or more, when a tap or the end of its hold is off the song (before its first beat or past its last), and when a lane has two taps at once, a held tap counting to its end.
+
+Code: `crates/gp-theme-cli/src/moves/chart.rs`.
+
 ## The rig
 
 Found footage has a busy background, a small performer and clothes. Measured, it gives a rough box and rough loops. Sent as a driver, it gives a small character. A rig is the same move done by a plain figure over white: one neutral render a move, which serves every character.

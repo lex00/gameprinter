@@ -29,6 +29,7 @@ use crate::Outcome;
 
 mod bars;
 pub(crate) mod capture;
+pub(crate) mod chart;
 pub(crate) mod driver;
 mod ends;
 mod fill;
