@@ -85,7 +85,7 @@ What a person hears is later than the frame that played it, by the way the sound
 
 Nothing of the game reads the offset: no press is moved, the frames a recording holds are the frames the game read, and a replay judges as the play did whatever the offset was. Only a song that follows its counter is moved; a sound started by a cue (a hit's effect) is heard the offset late, as before. The page also queues a frame's sound a little ahead of the sound's clock, which the calibration's clicks don't pass through, so a person who finds the offset by ear and still hears the song late steps it up by hand.
 
-`scripts/web/page/controls.test.mjs` and gp-controls' `a_calibration_proposes_the_median_of_eight_presses` hold the median and the range; gp-present's `a_sound_offset_is_stepped_and_found_by_ear` the screen's lines and `a_long_song_is_where_its_frame_counter_says` the song ahead; the page check's touch section sets an offset through the page.
+`scripts/web/page/controls.test.mjs` and gp-controls' `a_calibration_proposes_the_median_of_eight_presses` hold the median and the range; gp-present's `a_sound_offset_is_stepped_and_found_by_ear` the screen's lines and `a_long_song_is_where_its_frame_counter_says` the song ahead; the page check's touch section sets an offset through the page and finds one by ear with eight taps on the scratch game routine's row.
 
 ## Sticks and triggers
 

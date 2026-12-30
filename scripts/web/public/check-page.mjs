@@ -1168,8 +1168,9 @@ async function touchSection(S, r) {
   check(errors.length === 0, `no page errors (${errors.join("; ")})`);
 }
 
-// A game's own buttons (GitHub issue 457): the scratch game words
-// (scripts/web/words.sh writes it: --words DIR, default DIST.words), whose
+// A game's own buttons (GitHub issue 457): a scratch game with four lanes
+// (scripts/web/words.sh writes it, words or with a second argument
+// routine, which has a song too: --words DIR, default DIST.words), whose
 // model lays out a row of four (`[input.touch]`), played in the player on
 // the phone with its own module in the place of the page's. The row is
 // along the bottom, each button at least 64 by 72 CSS pixels and on the
@@ -1191,7 +1192,7 @@ async function touchRow(S) {
     },
   );
   await p.goto(`${S.origin}/game/index.html?files=here`);
-  check(await S.waitFrames(10), "the scratch game words plays in the player on the phone");
+  check(await S.waitFrames(10), "the scratch game plays in the player on the phone");
   const row = await S.gp(() => {
     const el = document.querySelector(".touch-row");
     const box = (e) => (({ left, top, right, bottom, width, height }) => ({ left, top, right, bottom, width, height }))(e.getBoundingClientRect());
@@ -1239,6 +1240,37 @@ async function touchRow(S) {
   check(both === 0xc0 && one === 0x80 && none === 0, `two fingers down at once hold two buttons, and one lifted leaves the other (held 0x${both.toString(16)}, then 0x${one.toString(16)}, then 0x${none.toString(16)})`);
   check(read.includes("c0") && read.indexOf("c0") < read.lastIndexOf("80") && read.at(-1) === "00" && read.every((b) => ["00", "c0", "80"].includes(b)), `the game's frames read both, then the one, then none (${[...new Set(read)].join(", ")} over ${read.length} frames)`);
   await S.shot("touch-own-row.png");
+  // The settings screen lists the sound offset for a game with sound, and
+  // finds it by ear: eight taps on the row to the clicks set the line
+  // (GitHub issue 459). The scratch game words has no sound; routine has.
+  if ((await S.gp(() => window.__gp.audioState())) === "none") return void S.lines.push("skip  touch: the scratch game has no sound, so the settings screen's Sound offset isn't found by ear (scripts/web/words.sh DIR routine builds one that has)");
+  const lines = async () => (await S.gp(() => window.__gp.settingsLines())) ?? [];
+  const offsetLine = async () => (await lines()).find((l) => l.includes("Sound offset")) ?? "";
+  await p.keyboard.press("Escape");
+  await p.waitForTimeout(300);
+  const before = await offsetLine();
+  if (!before) console.log("DEBUG", JSON.stringify(await S.gp(() => [window.__gp.shellSettings(), window.__gp.audioState()])));
+  if (!before) return check(false, `the settings screen lists a Sound offset line (${(await lines()).join(" | ")})`);
+  for (let i = 0; i < 12 && !(await lines()).some((l) => /^>.*Find it by ear/.test(l)); i++) {
+    await p.keyboard.press("ArrowDown");
+    await p.waitForTimeout(80);
+  }
+  await p.keyboard.press("Enter");
+  await p.waitForTimeout(1100);
+  const began = await S.gp(() => window.__gp.calibrating());
+  for (let i = 0; i < 8; i++) {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [finger(1)] });
+    await p.waitForTimeout(60);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [finger(1)] });
+    await p.waitForTimeout(530);
+  }
+  const after = await offsetLine();
+  const ms = Number(/(-?\d+) ms/.exec(after)?.[1]);
+  check(began && !(await S.gp(() => window.__gp.calibrating())) && Number.isFinite(ms), `eight taps on the row to the settings screen's clicks set the Sound offset line ("${before.trim()}" then "${after.trim()}")`);
+  await p.keyboard.press("Escape");
+  await p.waitForTimeout(300);
+  const kept = await S.gp(() => window.__gp.shellSettings().sound_offset);
+  check(kept === ms, `and the shell's settings keep it once the screen closes (${kept})`);
 }
 
 // Full screen on the phone (GitHub issue 276, from 189): Full screen is

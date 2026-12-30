@@ -14,6 +14,7 @@
 #   theme-sound-takes                   scripts/web/mosshop-takes.sh's
 #   touch                               the touch pad, and the row of
 #       buttons the scratch game scripts/web/words.sh builds lays out
+#       (routine, which has sound for the settings screen's Sound offset)
 #   pointer                             the scratch game scripts/web/aim.sh
 #       builds, played with a stick and a pointer
 # The same sections run again on the page gp page build makes from it
@@ -69,7 +70,7 @@ built "publish-game.sh" "$w/publish.log" env GP="$gp" bash "$real/scripts/web/pu
 built "mosshop-hud.sh" "$w/mosshop-hud.log" env GP="$gp" bash "$real/scripts/web/mosshop-hud.sh" "$w/page.mosshop"
 built "mosshop-takes.sh" "$w/mosshop-takes.log" env GP="$gp" bash "$real/scripts/web/mosshop-takes.sh" "$w/page.mosshop-takes"
 built "aim.sh" "$w/aim.log" env GP="$gp" bash "$real/scripts/web/aim.sh" "$w/page.aim"
-built "words.sh" "$w/words.log" env GP="$gp" bash "$real/scripts/web/words.sh" "$w/page.words"
+built "words.sh" "$w/words.log" env GP="$gp" bash "$real/scripts/web/words.sh" "$w/page.words" routine
 
 built "gp page build" "$w/built.log" "$gp" page build "$w/built" --from "$w/page" --registry "$w/registry" --game test/own-hop
 say "Own Hop's page in $w/page, its registry in $w/registry; gp page build's page with the registry beside it in $w/built"
