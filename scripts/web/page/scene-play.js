@@ -101,6 +101,7 @@ export const PAGE_WORDS = {
   keys: "the keys read by the page around (the public page)",
   from: "run= from this frame",
   to: "run= to this frame",
+  touch: "the game's own row of buttons: shown (on), hidden (off), else by the device",
 };
 
 /** The way the page runs, from its address's `q` (URLSearchParams). */
