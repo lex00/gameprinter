@@ -1,0 +1,427 @@
+//! A routine a game plays (docs/moves.md, "A routine in a game"; GitHub
+//! issue 440): actors standing in places, each doing one move for a turn
+//! of a song and sliding to its next place over the turn's last frames. A
+//! [`Chart`] is the routine in whole frames and pixels, as two of the
+//! model's tables hold it, and [`Chart::stands`] says where an actor is on
+//! a frame of the song and what it does there. [`Actor`] is the hook that
+//! puts a body there: a game's hook crate gives it a name, and each body
+//! of the entity that names it is one actor, in body order.
+//!
+//! The tables, each column an `ext_tables` entry of the actor's entity
+//! under the column's name ([`COLUMNS`]):
+//!
+//! - The places, a row each, in the order the actors go round them: `x`
+//!   and `y`, the feet in the level's pixels; `size`, a figure's height
+//!   there in pixels; and how the place's actor comes in: `enter`, the
+//!   move it plays once first (its number and one; 0 for none),
+//!   `enter_frames`, how long that takes, and `enter_wait`, the frames
+//!   it holds the move's first picture before it starts.
+//! - The turns, a row for each place of each turn, the first turn's rows
+//!   first and each turn's in the places' order, then one last row: `at`,
+//!   the song's frame the turn starts on; `slide`, the frames at its end
+//!   over which every actor goes to its next place; `step`, how many
+//!   places on that is; `move`, what an actor in the row's place does, a
+//!   number among its entity's `plays` names; and `round`, the frames the
+//!   move takes to come round in this turn. The last row's `at` is the
+//!   frame the routine ends on, and the rest of it is 0.
+//!
+//! A move played once over a turn has the turn's length as its `round`,
+//! and one played faster a shorter `round`. A step back is the places
+//! less it: the places go round.
+
+use crate::ext::{Ext, ExtCx};
+use crate::fx::Fx;
+use crate::mechanic::{Carrier, Param, Record, Table, TableKind};
+
+/// The columns, by their `ext_tables` names: the places' six, then the
+/// turns' five.
+pub const COLUMNS: [&str; 11] = [
+    "x",
+    "y",
+    "size",
+    "enter",
+    "enter_frames",
+    "enter_wait",
+    "at",
+    "slide",
+    "step",
+    "move",
+    "round",
+];
+
+/// The counter of the model that holds the song's frame.
+pub const SONG: &str = "song";
+
+/// The word of an actor's body that holds a figure's height where it
+/// stands, in whole pixels, for a theme to read. Its entity's `plays` has
+/// another.
+pub const SIZE: usize = 0;
+
+/// A routine as its tables hold it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chart<'a> {
+    pub x: &'a [i64],
+    pub y: &'a [i64],
+    pub size: &'a [i64],
+    pub enter: &'a [i64],
+    pub enter_frames: &'a [i64],
+    pub enter_wait: &'a [i64],
+    pub at: &'a [i64],
+    pub slide: &'a [i64],
+    pub step: &'a [i64],
+    pub mv: &'a [i64],
+    pub round: &'a [i64],
+}
+
+/// Where an actor is on a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stands {
+    /// Its feet, in the level's pixels.
+    pub x: Fx,
+    pub y: Fx,
+    /// A figure's height there, in pixels.
+    pub size: Fx,
+    /// Its move, a number among the entity's `plays` names.
+    pub mv: usize,
+    /// The frames into the move's round: it started that long ago.
+    pub into: u64,
+}
+
+impl<'a> Chart<'a> {
+    /// The chart whose columns `column` gives by name ([`COLUMNS`]).
+    pub fn of(mut column: impl FnMut(&str) -> &'a [i64]) -> Self {
+        let [
+            x,
+            y,
+            size,
+            enter,
+            enter_frames,
+            enter_wait,
+            at,
+            slide,
+            step,
+            mv,
+            round,
+        ] = COLUMNS.map(&mut column);
+        Self {
+            x,
+            y,
+            size,
+            enter,
+            enter_frames,
+            enter_wait,
+            at,
+            slide,
+            step,
+            mv,
+            round,
+        }
+    }
+
+    /// How many places it has, and so actors.
+    #[must_use]
+    pub fn places(&self) -> usize {
+        self.x.len()
+    }
+
+    /// How many turns it has.
+    #[must_use]
+    pub fn turns(&self) -> usize {
+        self.at.len().saturating_sub(1) / self.places().max(1)
+    }
+
+    /// The frame turn `i` starts on; for one past the last, the routine's
+    /// end.
+    fn starts(&self, i: usize) -> u64 {
+        self.at[i * self.places()] as u64
+    }
+
+    /// The first thing wrong with it, for a game whose actors' entity has
+    /// `plays` names: None for a chart [`Chart::stands`] can read.
+    #[must_use]
+    pub fn fault(&self, plays: usize) -> Option<String> {
+        let (n, turns) = (self.places(), self.turns());
+        let places = [
+            self.y,
+            self.size,
+            self.enter,
+            self.enter_frames,
+            self.enter_wait,
+        ];
+        let rows = [self.slide, self.step, self.mv, self.round];
+        if n == 0 || places.iter().any(|c| c.len() != n) {
+            return Some("the places' columns have one length, a place at least".into());
+        }
+        if turns == 0
+            || self.at.len() != turns * n + 1
+            || rows.iter().any(|c| c.len() != self.at.len())
+        {
+            return Some(format!(
+                "the turns' columns have a row for each of the {n} places of each turn and one last row for the end"
+            ));
+        }
+        let all = [self.x]
+            .into_iter()
+            .chain(places)
+            .chain([self.at])
+            .chain(rows);
+        if let Some((name, _)) = (COLUMNS.iter().zip(all)).find(|(_, c)| c.iter().any(|v| *v < 0)) {
+            return Some(format!("the column `{name}` has a number below 0"));
+        }
+        for i in 0..turns {
+            let row = i * n..(i + 1) * n;
+            let same = |c: &[i64]| c[row.clone()].iter().all(|v| *v == c[i * n]);
+            if !same(self.at) || !same(self.slide) || !same(self.step) {
+                return Some(format!(
+                    "turn {}: its rows have one `at`, `slide` and `step`",
+                    i + 1
+                ));
+            }
+            if self.starts(i + 1) <= self.starts(i) {
+                return Some(format!("turn {} ends no later than it starts", i + 1));
+            }
+            if let Some(m) = self.mv[row.clone()].iter().find(|m| **m as usize >= plays) {
+                return Some(format!(
+                    "turn {}: the move {m} is past the entity's {plays} `plays` names",
+                    i + 1
+                ));
+            }
+            if self.round[row].contains(&0) {
+                return Some(format!(
+                    "turn {}: a move's `round` is a frame at least",
+                    i + 1
+                ));
+            }
+        }
+        if let Some(e) = self.enter.iter().find(|e| **e as usize > plays) {
+            return Some(format!(
+                "the entering move {} is past the entity's {plays} `plays` names",
+                e - 1
+            ));
+        }
+        None
+    }
+
+    /// Where the actor `who` (counted from 0, as many as the places) is on
+    /// `frame` of the song. Before the first turn it holds that turn's
+    /// first frame, and from the routine's end its last.
+    ///
+    /// # Panics
+    /// On a chart with a [`Chart::fault`].
+    #[must_use]
+    pub fn stands(&self, who: usize, frame: u64) -> Stands {
+        let (n, turns) = (self.places(), self.turns());
+        let frame = frame.min(self.starts(turns).saturating_sub(1));
+        let i = (1..turns).take_while(|i| self.starts(*i) <= frame).count();
+        // The place it has in a turn: the steps of the turns before on.
+        let place = |turn: usize| {
+            let gone: i64 = (0..turn).map(|j| self.step[j * n]).sum();
+            (who as i64 + gone).rem_euclid(n as i64) as usize
+        };
+        let (here, next) = (place(i), place(i + 1));
+        let (from, to) = (self.starts(i), self.starts(i + 1));
+        let since = frame.saturating_sub(from);
+        let row = i * n + here;
+        let mut mv = self.mv[row] as usize;
+        let mut into = since % (self.round[row].max(1) as u64);
+        // Coming in: its entering move once, after its wait, held at its
+        // first frame till then.
+        if i == 0 && self.enter[here] > 0 {
+            let done = since.saturating_sub(self.enter_wait[here] as u64);
+            if done < self.enter_frames[here] as u64 {
+                (mv, into) = (self.enter[here] as usize - 1, done);
+            }
+        }
+        // The slide: over the turn's last frames, eased, to the next place.
+        let (slide, left) = (self.slide[i * n] as u64, to - frame);
+        let s = if i + 1 < turns && left < slide {
+            let x = Fx::from_int((slide - left) as i64).div(Fx::from_int(slide as i64));
+            x.mul(x).mul(Fx::from_int(3).sub(x.add(x)))
+        } else {
+            Fx::ZERO
+        };
+        let mix = |c: &[i64]| {
+            let (a, b) = (Fx::from_int(c[here]), Fx::from_int(c[next]));
+            a.add(b.sub(a).mul(s))
+        };
+        Stands {
+            x: mix(self.x),
+            y: mix(self.y),
+            size: mix(self.size),
+            mv,
+            into,
+        }
+    }
+}
+
+/// The hook of a routine's actor. Each frame it stands its body where
+/// the chart says for the song's frame, the model's counter [`SONG`] and
+/// the frames its `ext_params.lead` gives, if any: its feet at the middle
+/// of its box's bottom, a figure's height there in its word [`SIZE`], and
+/// the move started as far back as it is into its round, so the picture
+/// is the round's. The actor a body is, is its number among its kind's
+/// bodies.
+pub struct Actor;
+
+impl Ext for Actor {
+    fn step(&self, cx: &mut ExtCx<'_>) {
+        let kind = cx.spec.kind(cx.me);
+        let chart = Chart::of(|name| {
+            kind.ext_tables
+                .get(name)
+                .map(Vec::as_slice)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "the model gives entity `{}`'s ext hook no `ext_tables.{name}`",
+                        kind.name
+                    )
+                })
+        });
+        let song = cx.counter(SONG).unwrap_or_else(|| {
+            panic!("the model has no counter `{SONG}`: a routine's actor reads the song's frame from it")
+        });
+        let lead = if cx.has_param("lead") {
+            cx.param("lead").floor()
+        } else {
+            0
+        };
+        let who = (cx.world.bodies[..cx.id].iter())
+            .filter(|b| b.kind == cx.me.kind && b.active())
+            .count();
+        let s = chart.stands(who, (song + lead).max(0) as u64);
+        let plays = crate::plays::of(cx.spec, cx.me).unwrap_or_else(|| {
+            panic!(
+                "the model gives entity `{}` no `plays`: a routine's moves are its names",
+                kind.name
+            )
+        });
+        assert!(
+            s.mv < plays.names.len() && plays.word != SIZE,
+            "entity `{}`: the routine's move {} is one of its `plays` names, whose word is not {SIZE}",
+            kind.name,
+            s.mv
+        );
+        let me = &mut *cx.me;
+        me.x = s.x.sub(Fx(kind.size[0].0 / 2));
+        me.y = s.y.sub(kind.size[1]);
+        (me.vx, me.vy) = (Fx::ZERO, Fx::ZERO);
+        me.ext[SIZE] = s.size.floor();
+        // In the game's first frames a round may have started before them:
+        // it is then shown from the game's first frame.
+        me.ext[plays.word] = crate::plays::word(s.mv, cx.frame.saturating_sub(s.into));
+    }
+
+    fn describe(&self) -> Vec<Record> {
+        const TABLES: [Table; 11] = {
+            let mut out = [Table {
+                name: "",
+                kind: TableKind::Content,
+            }; 11];
+            let mut i = 0;
+            while i < 11 {
+                out[i].name = COLUMNS[i];
+                i += 1;
+            }
+            out
+        };
+        const PARAMS: [Param; 1] = [Param::new("lead", "frames", "frames").optional()];
+        vec![Record {
+            name: "routine.actor",
+            version: crate::SIM_API,
+            carrier: Carrier::Entity,
+            system: "platformer.enemies",
+            class: "mover",
+            implementation: "gp_sim::routine::Actor",
+            about: "Stands a body where a routine's chart says for the song's frame, doing the place's move",
+            like: "routine",
+            params: &PARAMS,
+            tables: &TABLES,
+            state: &["ext[0]", "ext[plays.word]"],
+            reads: &["counters.song"],
+            writes: &["self.x", "self.y", "self.vx", "self.vy"],
+            ..Record::EMPTY
+        }]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Three places and three turns of 240 frames, a slide of 30 and a step
+    /// of one place; the second turn steps back. The moves: 0 comes round
+    /// in 120 frames, 1 in 180 (90 in the second turn), 2 is the entering
+    /// move of 30 frames, each actor 15 after the one before, the third
+    /// place's first.
+    fn chart() -> [Vec<i64>; 11] {
+        let turn = |at: i64, slide: i64, step: i64, moves: [(i64, i64); 3]| {
+            moves.map(|(m, round)| [at, slide, step, m, round])
+        };
+        let rows: Vec<[i64; 5]> = [
+            turn(0, 30, 1, [(0, 120), (0, 120), (1, 180)]).as_slice(),
+            turn(240, 30, 2, [(1, 90), (1, 90), (0, 60)]).as_slice(),
+            turn(480, 30, 0, [(0, 120), (0, 120), (1, 180)]).as_slice(),
+            &[[720, 0, 0, 0, 0]],
+        ]
+        .concat();
+        let col = |k: usize| rows.iter().map(|r| r[k]).collect::<Vec<i64>>();
+        [
+            vec![50, 200, 128],
+            vec![100, 100, 200],
+            vec![60, 60, 100],
+            vec![3, 3, 3],
+            vec![30, 30, 30],
+            vec![15, 30, 0],
+            col(0),
+            col(1),
+            col(2),
+            col(3),
+            col(4),
+        ]
+    }
+
+    fn stands(who: usize, frame: u64) -> (i64, i64, i64, usize, u64) {
+        let c = chart();
+        let chart = Chart::of(|n| &c[COLUMNS.iter().position(|x| *x == n).unwrap()]);
+        assert_eq!(chart.fault(3), None);
+        let s = chart.stands(who, frame);
+        (s.x.floor(), s.y.floor(), s.size.floor(), s.mv, s.into)
+    }
+
+    #[test]
+    fn an_actor_does_its_places_move_round_by_round() {
+        assert_eq!(stands(0, 60), (50, 100, 60, 0, 60));
+        assert_eq!(stands(0, 130), (50, 100, 60, 0, 10), "its second round");
+        assert_eq!(stands(2, 100), (128, 200, 100, 1, 100));
+    }
+
+    #[test]
+    fn an_actor_slides_to_its_next_place_and_takes_its_move() {
+        // Half way through the slide it is half way there, eased.
+        assert_eq!(stands(1, 225), (164, 150, 80, 0, 105));
+        assert_eq!(stands(1, 240), (128, 200, 100, 0, 0));
+        // The last turn has no slide, and the end holds its last frame.
+        assert_eq!(stands(1, 719), (200, 100, 60, 0, 119));
+        assert_eq!(stands(1, 9000), stands(1, 719));
+    }
+
+    #[test]
+    fn a_step_says_which_way_the_actors_go_round() {
+        // One place on in the first turn: the first actor to the second
+        // place, and the third round to the first.
+        assert_eq!(stands(0, 300), (200, 100, 60, 1, 60));
+        assert_eq!(stands(2, 300), (50, 100, 60, 1, 60));
+        // The second turn's step of two is one back: in the third turn
+        // each is where it began.
+        assert_eq!(stands(0, 600), (50, 100, 60, 0, 0));
+    }
+
+    #[test]
+    fn an_actor_comes_in_after_its_wait() {
+        assert_eq!(stands(2, 10), (128, 200, 100, 2, 10), "the first in");
+        assert_eq!(stands(1, 10), (200, 100, 60, 2, 0), "still waiting");
+        assert_eq!(stands(1, 45), (200, 100, 60, 2, 15));
+        // Once in, its move is as far round as the turn is.
+        assert_eq!(stands(1, 70), (200, 100, 60, 0, 70));
+    }
+}

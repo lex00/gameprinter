@@ -23,6 +23,7 @@
 //! - [`scenes`]: the scene player, which plays a model's scripted scenes.
 //! - [`objects`]: an object table worked in slot order.
 //! - [`reads`]: what a run reads of its spec, noted for the scorer.
+//! - [`routine`]: a routine's chart and the hook of its actors.
 //!
 //! Determinism: a fixed timestep (one call to [`step`] per frame), the
 //! random number generator's state in the world, no clock, no floats, no
@@ -37,8 +38,8 @@
 /// [`ExtCx::axis`], [`ExtCx::pointer`] and [`ExtCx::pointer_pressed`]; 1.4
 /// added the game's own block ([`block`]): [`Ext::block_version`],
 /// [`ExtCx::block`], [`ExtCx::block_mut`], [`ExtCx::set_block`] and
-/// [`ExtCx::resize_block`].
-pub const SIM_API: &str = "1.4";
+/// [`ExtCx::resize_block`]; 1.5 added [`routine`].
+pub const SIM_API: &str = "1.5";
 
 pub mod block;
 pub mod board;
@@ -53,6 +54,7 @@ pub mod objects;
 pub mod plays;
 pub mod reads;
 pub mod rng;
+pub mod routine;
 pub mod save;
 pub mod scenes;
 pub mod spec;
