@@ -120,8 +120,14 @@ tiles = [2, 3, 18, 19]
 [[entities.actor.sprite.clips.frames]]
 tiles = [4, 5, 20, 21]
 
+[[entities.actor.sprite.clips.frames]]
+tiles = [2, 3, 18, 19]
+
+[[entities.actor.sprite.clips.frames]]
+tiles = [6, 6, 6, 6]
+
 [[entities.actor.sprite.clips]]
-every = 15
+every = 30
 play = "hop"
 
 [[entities.actor.sprite.clips.frames]]

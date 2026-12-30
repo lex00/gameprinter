@@ -281,7 +281,8 @@ pub enum MoveCmd {
     },
     /// A routine: which actor does which move when, over a song. Checks
     /// the file against the library and says its turns. With --out it
-    /// draws the routine over the song on the moves' plain figures.
+    /// draws the routine over the song on the moves' plain figures. With
+    /// --table it writes the routine as the tables a game plays it from.
     Routine {
         /// The routine file.
         file: PathBuf,
@@ -296,6 +297,16 @@ pub enum MoveCmd {
         /// The video to write, outside any git work tree.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Write the routine as the two tables a game plays it from, in
+        /// whole frames and pixels, as assets for the game's
+        /// authored.toml.
+        #[arg(long, value_name = "FILE")]
+        table: Option<PathBuf>,
+        /// The game the tables are for: they are made for its picture and
+        /// frame rate, its actors' entity's `plays` name the moves, and
+        /// what of it they don't fit is said.
+        #[arg(long, value_name = "DIR", requires = "table")]
+        game: Option<PathBuf>,
     },
     /// List the moves, the best driver first, each with why it loses
     /// points.
@@ -1883,6 +1894,8 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             from,
             seconds,
             out,
+            table,
+            game,
         } => {
             if let Some(o) = out {
                 outside_git(o, "a routine's video")?;
@@ -1891,6 +1904,31 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             let mut said = l.said();
             let mut data = json!({ "turns": l.routine.turn.len(), "places": l.routine.place.len(),
                 "span": l.span(), "notes": l.notes });
+            if let Some(to) = table {
+                let stage = game.as_deref().map(routine::Stage::read).transpose()?;
+                let t = l.table(stage.as_ref())?;
+                fs::write(to, t.text()).with_context(|| format!("writing {}", to.display()))?;
+                data["table"] = json!({ "file": to, "frames": t.turns[t.turns.len() - 1][0],
+                    "fps": t.fps, "size": t.size, "moves": t.names, "lead": t.lead,
+                    "notes": t.notes });
+                said.push_str(&format!(
+                    "Wrote {}: {} places and {} turns to frame {}, for {} by {} at {} frames a second{}.\n",
+                    to.display(),
+                    t.places.len(),
+                    l.routine.turn.len(),
+                    t.turns[t.turns.len() - 1][0],
+                    t.size[0],
+                    t.size[1],
+                    t.fps,
+                    stage.as_ref().map_or(String::new(), |s| format!(
+                        ", the moves entities.{}'s plays",
+                        s.entity
+                    )),
+                ));
+                for n in &t.notes {
+                    said.push_str(&format!("note: {n}\n"));
+                }
+            }
             if let Some(o) = out {
                 let [a, b] = routine::watch(&l, *from, *seconds, o, None)?;
                 data["video"] = json!(o);

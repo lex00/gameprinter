@@ -13,12 +13,12 @@ contract = "fidelity.toml"
 id = "routine"
 platform = "nes"
 how = "authored"
-accepts = ["a2a163f085f1b1d34473ace0fbab900b47e4ee8bcf916ff9672d3cc48576c52f"]
+accepts = ["2fcd1d08cde9bf9d3d1857f4fb098949de5ca18733283ebee5e8a67cb335ed16"]
 
 [recipe]
 asset_map = "asset-map.toml"
-asset_map_sha256 = "483c907cd51fe503f12bc58e0463b58c31f205034c6e3d10d543bd6b55493272"
-lifted_sha256 = "7a4cd18c9170a3cc17844844a65ef180fba580c07f4ea5a298c82314db18ea4b"
+asset_map_sha256 = "b65c698df586b03155b9c7bdb6ab69ca2bd74c89c41bed030c08495eaa4824af"
+lifted_sha256 = "5d5906bf73bdad9bab79d07485abd21f021f92c05bb73a423f8e13485ee9b6b3"
 
 [slots]
 level = "layout"

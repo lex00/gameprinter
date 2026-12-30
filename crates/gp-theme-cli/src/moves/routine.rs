@@ -788,6 +788,318 @@ pub(crate) fn watch(
     Ok([from, to])
 }
 
+/// A routine as the two tables a game plays it from (docs/moves.md, "A
+/// routine in a game"; `gp_sim::routine`): whole frames and pixels.
+pub(crate) struct Table {
+    /// The moves by number: the actors' entity's `plays` names.
+    pub names: Vec<String>,
+    /// A row a place: x, y, size, enter, enter_frames, enter_wait.
+    pub places: Vec<[i64; 6]>,
+    /// A row a place of a turn, then the end's: at, slide, step, move,
+    /// round.
+    pub turns: Vec<[i64; 5]>,
+    /// The frames a second and the picture's pixels it was made for.
+    pub fps: f64,
+    pub size: [u32; 2],
+    /// The routine's lead in frames: the entity's `ext_params.lead`.
+    pub lead: i64,
+    pub notes: Vec<String>,
+}
+
+/// The game a table is made for: its frames a second, its picture, the
+/// entity of its actors and that entity's `plays` names.
+pub(crate) struct Stage {
+    pub fps: f64,
+    pub size: [u32; 2],
+    pub entity: String,
+    pub names: Vec<String>,
+    model: gp_model::Model,
+}
+
+/// With no game: a picture of 256 by 240 at 60 frames a second.
+const PLAIN: (f64, [u32; 2]) = (60.0, [256, 240]);
+
+impl Stage {
+    /// The game in `dir`: the entity whose `ext_tables` name a routine's
+    /// columns is its actors'.
+    pub fn read(dir: &Path) -> Result<Self> {
+        let file = dir.join("model.toml");
+        let text =
+            fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+        let model =
+            gp_model::Model::parse(&text).map_err(|e| anyhow!("{}: {e}", file.display()))?;
+        let reads = |e: &gp_model::model::Entity| {
+            gp_sim::routine::COLUMNS
+                .iter()
+                .all(|c| e.core.ext_tables.contains_key(*c))
+        };
+        let mut actors = model.entities.iter().filter(|(_, e)| reads(e));
+        let (Some((entity, e)), None) = (actors.next(), actors.next()) else {
+            bail!(
+                "{}: one entity reads a routine's tables: its ext_tables name {}",
+                file.display(),
+                gp_sim::routine::COLUMNS.join(", ")
+            );
+        };
+        let Some(plays) = e
+            .core
+            .plays
+            .as_ref()
+            .filter(|p| usize::from(p.word) != gp_sim::routine::SIZE)
+        else {
+            bail!(
+                "{}: entities.{entity} has `plays`, the routine's moves by name, in a word other than {}",
+                file.display(),
+                gp_sim::routine::SIZE
+            );
+        };
+        if !model.counters.contains_key(gp_sim::routine::SONG) {
+            bail!(
+                "{}: the model has no counter `{}`, the song's frame",
+                file.display(),
+                gp_sim::routine::SONG
+            );
+        }
+        let rate = model.model.frame_rate;
+        Ok(Self {
+            fps: rate.num as f64 / rate.den.max(1) as f64,
+            size: model.cameras.values().next().map_or(PLAIN.1, |c| c.size),
+            entity: entity.clone(),
+            names: plays.names.clone(),
+            model,
+        })
+    }
+
+    /// What of the game a table doesn't fit, a line each.
+    fn notes(&self, t: &Table) -> Vec<String> {
+        let mut out = Vec::new();
+        let level = (self.model.model.start_level.as_ref())
+            .and_then(|l| self.model.levels.get(l))
+            .or(self.model.levels.values().next());
+        let there = level.map_or(0, |l| {
+            l.core
+                .spawn
+                .iter()
+                .filter(|s| s.entity == self.entity)
+                .count()
+        });
+        if there != t.places.len() {
+            out.push(format!(
+                "the routine has {} places and the game's first level {there} of entities.{}: there are as many actors as places",
+                t.places.len(),
+                self.entity
+            ));
+        }
+        // Each move's clip of the model's, held to the frames the routine
+        // plays it over.
+        let clips = (self.model.entities[&self.entity].core.sprite.as_ref())
+            .map_or(&[][..], |s| &s.clips[..]);
+        let n = t.places.len();
+        let mut seen = Vec::new();
+        let rows = t.turns[..t.turns.len() - 1].iter().map(|r| (r[3], r[4]));
+        let enters = (t.places.iter().filter(|p| p[3] > 0)).map(|p| (p[3] - 1, p[4]));
+        for (i, (m, round)) in rows.chain(enters).enumerate() {
+            if seen.contains(&(m, round)) {
+                continue;
+            }
+            seen.push((m, round));
+            let name = &t.names[m as usize];
+            let turn = if i < t.turns.len() - 1 {
+                format!("turn {}", i / n + 1)
+            } else {
+                "coming in".to_owned()
+            };
+            match clips.iter().find(|c| c.play.as_ref() == Some(name)) {
+                None => out.push(format!(
+                    "{turn}: the model has no clip that plays {name} over {round} frames: a theme draws it, or nothing shows it"
+                )),
+                Some(c) => {
+                    let long = i64::from(c.every.unwrap_or(1)) * c.frames.len() as i64;
+                    if long != round {
+                        out.push(format!(
+                            "{turn}: {name} is played over {round} frames and the model's clip of it is {long}"
+                        ));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Laid {
+    /// The seconds the song is at on beat `b`, parts of a beat too:
+    /// [`Laid::beat`] the other way.
+    fn time(&self, b: f64) -> f64 {
+        let k = (b.max(0.0) as usize).min(self.beats.len() - 2);
+        self.beats[k] + (b - k as f64) * (self.beats[k + 1] - self.beats[k])
+    }
+
+    /// The routine as a game's tables, for `stage` or with none a plain
+    /// picture, its moves then numbered in their names' order. Every time
+    /// is the nearest frame of the song from its start, and a move's round
+    /// is its share of its turn's frames, so a turn starts on its beat
+    /// however the song's tempo wanders within it.
+    pub fn table(&self, stage: Option<&Stage>) -> Result<Table> {
+        let r = &self.routine;
+        let (fps, size) = stage.map_or(PLAIN, |s| (s.fps, s.size));
+        let names: Vec<String> =
+            stage.map_or_else(|| self.moves.keys().cloned().collect(), |s| s.names.clone());
+        let lacks: Vec<&str> = (self.moves.keys())
+            .filter(|m| !names.contains(m))
+            .map(String::as_str)
+            .collect();
+        if !lacks.is_empty() {
+            bail!(
+                "the game's entity has no `plays` name for the routine's {}: it has {}",
+                lacks.join(", "),
+                names.join(", ")
+            );
+        }
+        let number = |m: &str| names.iter().position(|n| n == m).unwrap_or(0) as i64;
+        let frame = |b: f64| (self.time(b) * fps).round() as i64;
+        let (w, h) = (f64::from(size[0]), f64::from(size[1]));
+        let n = r.place.len();
+        let first = self.starts[0] as f64;
+        let mut places = Vec::new();
+        for (p, place) in r.place.iter().enumerate() {
+            let mut row = [
+                (place.at[0] * w).round() as i64,
+                (place.at[1] * h).round() as i64,
+                (place.size * h).round() as i64,
+                0,
+                0,
+                0,
+            ];
+            if let Some(e) = &r.enter {
+                let k = (e.order.iter().position(|o| *o == p + 1)).unwrap_or(p) as f64;
+                row[3] = number(&e.name) + 1;
+                row[4] = (frame(first + e.gap * k + e.beats) - frame(first + e.gap * k)).max(1);
+                row[5] = frame(first + e.gap * k) - frame(first);
+            }
+            places.push(row);
+        }
+        let mut turns = Vec::new();
+        for (i, t) in r.turn.iter().enumerate() {
+            let (from, to) = (self.starts[i] as f64, self.starts[i + 1] as f64);
+            let (at, end) = (frame(from), frame(to));
+            let slide = if i + 1 < r.turn.len() {
+                end - frame((to - r.slide.max(0.0)).max(from))
+            } else {
+                0
+            };
+            for place in &r.place {
+                let name = &t.moves[&place.row];
+                let round = if t.once {
+                    end - at
+                } else {
+                    let beats = self.moves[name].1 / t.speed;
+                    ((end - at) as f64 * beats / (to - from)).round() as i64
+                };
+                turns.push([
+                    at,
+                    slide,
+                    r.step.rem_euclid(n as i64),
+                    number(name),
+                    round.max(1),
+                ]);
+            }
+        }
+        turns.push([frame(self.starts[r.turn.len()] as f64), 0, 0, 0, 0]);
+        let most = (places.iter().flatten())
+            .chain(turns.iter().flatten())
+            .copied()
+            .max();
+        if most.is_some_and(|m| m > 0xFFFF) {
+            bail!(
+                "the routine runs past frame 65535, the most a table's number holds: at {fps} frames a second that is {:.0} seconds of the song",
+                65535.0 / fps
+            );
+        }
+        let mut t = Table {
+            names,
+            places,
+            turns,
+            fps,
+            size,
+            lead: (r.lead * fps).round() as i64,
+            notes: Vec::new(),
+        };
+        let [
+            x,
+            y,
+            size,
+            enter,
+            enter_frames,
+            enter_wait,
+            at,
+            slide,
+            step,
+            mv,
+            round,
+        ] = t.columns();
+        let chart = gp_sim::routine::Chart {
+            x: &x,
+            y: &y,
+            size: &size,
+            enter: &enter,
+            enter_frames: &enter_frames,
+            enter_wait: &enter_wait,
+            at: &at,
+            slide: &slide,
+            step: &step,
+            mv: &mv,
+            round: &round,
+        };
+        if let Some(f) = chart.fault(t.names.len()) {
+            bail!("the routine makes no table a game can play: {f}");
+        }
+        t.notes = stage.map_or_else(Vec::new, |s| s.notes(&t));
+        Ok(t)
+    }
+}
+
+impl Table {
+    /// Its columns, in `gp_sim::routine::COLUMNS`' order.
+    pub fn columns(&self) -> [Vec<i64>; 11] {
+        std::array::from_fn(|c| {
+            if c < 6 {
+                self.places.iter().map(|r| r[c]).collect()
+            } else {
+                self.turns.iter().map(|r| r[c - 6]).collect()
+            }
+        })
+    }
+
+    /// The tables as two assets of a game's authored.toml
+    /// (docs/originals.md), with what else the game's model says.
+    pub fn text(&self) -> String {
+        let rows = |rows: &mut dyn Iterator<Item = &[i64]>| {
+            rows.map(|r| format!("  {r:?},\n")).collect::<String>()
+        };
+        let names: Vec<String> = self.names.iter().map(|n| format!("{n:?}")).collect();
+        format!(
+            "# A routine's tables (docs/moves.md, \"A routine in a game\"), written by\n\
+             # gp move routine --table for a picture of {} by {} at {} frames a second.\n\
+             # The moves by number are the actors' entity's plays: names = [{}]\n\
+             # The routine's lead is its ext_params: lead = {}\n\
+             [[asset]]\nname = \"routine_places\"\nformat = \"table\"\n\
+             columns = [\"x\", \"y\", \"size\", \"enter\", \"enter_frames\", \"enter_wait\"]\n\
+             rows = [\n{}]\n\n\
+             [[asset]]\nname = \"routine_turns\"\nformat = \"table\"\n\
+             columns = [\"at\", \"slide\", \"step\", \"move\", \"round\"]\n\
+             rows = [\n{}]\n",
+            self.size[0],
+            self.size[1],
+            self.fps,
+            names.join(", "),
+            self.lead,
+            rows(&mut self.places.iter().map(|r| &r[..])),
+            rows(&mut self.turns.iter().map(|r| &r[..])),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -853,5 +1165,42 @@ speed = 2
         let s = l.stands(1, 5.0);
         assert_eq!((s.name.as_str(), s.at, s.round), ("hop", [0.5, 0.9], 0.0));
         assert_eq!(l.notes.len(), 2, "{:?}", l.notes);
+        // The same as a game's table, at 60 frames a second in 256 by 240:
+        // a chart of it stands every actor on every frame where the routine
+        // does, to a pixel and a frame; so too with a turn played once.
+        let mut once = l.routine.clone();
+        once.turn[0].once = true;
+        let beats: Vec<f64> = (0..=16).map(|i| f64::from(i) * 0.5).collect();
+        let once = (once.laid("s.m4a".into(), beats, |n| {
+            Ok((n.into(), if n == "hop" { 2.0 } else { 3.0 }))
+        }))
+        .unwrap();
+        for l in [&l, &once] {
+            let t = l.table(None).unwrap();
+            assert_eq!(t.names, ["hop", "rise", "spin"]);
+            let c = t.columns();
+            let chart = gp_sim::routine::Chart::of(|n| {
+                &c[(gp_sim::routine::COLUMNS.iter())
+                    .position(|x| *x == n)
+                    .unwrap()]
+            });
+            for (who, f) in (0..3).flat_map(|w| (0..480u64).map(move |f| (w, f))) {
+                let (a, b) = (l.stands(who, f as f64 / 60.0), chart.stands(who, f));
+                let round = t.turns[f as usize / 240 * 3..][..3]
+                    .iter()
+                    .chain(&[[0, 0, 0, 1, 30]])
+                    .find(|r| r[3] == b.mv as i64)
+                    .unwrap()[4] as f64;
+                let near = |x: f64, y: gp_sim::Fx, by: f64| (x - y.0 as f64 / 65536.0).abs() <= by;
+                assert!(
+                    t.names[b.mv] == a.name
+                        && near(a.at[0] * 256.0, b.x, 1.0)
+                        && near(a.at[1] * 240.0, b.y, 1.0)
+                        && near(a.size * 240.0, b.size, 1.0)
+                        && (a.round * round - b.into as f64).abs() <= 1.0,
+                    "actor {who} on frame {f}: {a:?} {b:?}"
+                );
+            }
+        }
     }
 }
