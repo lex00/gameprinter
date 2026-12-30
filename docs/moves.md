@@ -262,12 +262,22 @@ A move may have a `plays` name for each length it is played at: `hop_2` is hop c
 
 The song is a held music sound role cued by the counter `song`, which counts the frames the game has played (`time_of` a game machine). A theme's sound for the role is played a frame of the song to a frame of the game, 735 samples each, so the two can't drift apart, and a song of three minutes is held whole. The counter is 0 on the game's first frame and the role starts the frame after its cue is read: the song's frame N is heard on the game's frame N + 3, where the hook reads N + 2. A `lead` of -2 puts the actors on the sound, and a number above that leads it.
 
+A theme draws an actor at its place's size by its depth, with a view of [format v1](formats/format-v1.md#a-camera-that-moves-and-turns) and no word of the body. A camera that stands in front of the stage and looks up the screen places each actor by its own `x` and `y` and scales it by how far up the screen it is:
+
+```
+#+ view camera 128 16 96 65536 128 288 192 32768 0 0
+#+ place frame-0-0.png across:x y 0
+```
+
+The camera is at 128 across and 288 along (below the picture), 192 high, turned half a turn to look toward the smaller `y`, and draws a thing 96 steps off at its picture's own size. The scratch game's front place has its body's `y` at 192 and its back places at 96: 96 and 192 steps off, so the front is drawn at its own size and the back at half, which is what the places' `size` of 96 and 48 say. A routine's places fit one such camera when each `size` is in the same proportion to one over its distance; the camera's place and `focal` are worked out from two rows. `crates/gp-exts/scratch/routine/stage.txt` is that look, and `crates/gp-web/tests/camera.rs` holds the scales of its draws.
+
 What a game can't do yet:
 
 - Start the song part of the way in, or put it right after a state is put back or a rewind. A sound role always starts at its first sample (`gp_present::sound::RolePlayer::frame`), and `gp_web::Preview::load_state` leaves the role's player as it was, so the actors go to the loaded frame and the song does not.
 - Stop the song's frames while the game is paused or frozen with the sound going on, or the other way about: the counter and the samples each go their own way then.
 - Hold a theme's clips to the routine. `gp theme pose clip --play ENTITY.NAME` shows a character's clip for a move, and `gp theme actor moves routine` says which of the routine's moves he has clips for, by the library's names. Nothing yet holds a theme's `#+ play` lines to the table: that each `plays` name it uses has one, of the frames its round is. `--game` reads the model's clips alone.
-- Draw an actor as tall as its place's `size`. The hook keeps the height in the body's word 0, and nothing draws by it: the game's own pictures have one size, and a theme's `#+ place` reads a body's `x`, `y` and plain fields but none of its words (`gp_interp::state::body_field` gives none for a field of words, and `gp_present::art::depth::From::read` takes no `ext[0]`). A theme's view scales by a place's distance, so the actors' depth is the theme's to say from `y` until a word can be read.
+- Draw an actor at a `size` that its place's depth does not give. A theme's view draws by depth (below); the height the hook keeps in the body's word 0 is read by nothing, since a theme's `#+ place` reads a body's `x`, `y` and plain fields but none of its words (`gp_interp::state::body_field`, `gp_present::art::depth::From::read`). So places whose sizes are not one camera's are drawn at the camera's.
+- Draw the stage the way the game's rows run with the back row smaller. A camera that looks up the screen draws the game's left on the right; a perspective view keeps left and right, and counts `across:x` from its vanishing point, which is then at the picture's left edge.
 
 `crates/gp-exts/scratch/routine` is the game gp's tests hold this to: three plain actors of two entities, two turns, the tables in its authored.toml, and its song a sound role with no sound of its own.
 

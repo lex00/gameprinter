@@ -17,11 +17,14 @@ use gp_sim::{Spec, World};
 use gp_web::Preview;
 use serde_json::json;
 
-fn dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../gp-exts/scratch/glide")
+fn dir_of(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../gp-exts/scratch")
+        .join(name)
 }
 
 struct Game {
+    name: &'static str,
     bundle: Vec<u8>,
     present: Present,
     rules: String,
@@ -30,7 +33,12 @@ struct Game {
 }
 
 fn game() -> Game {
-    let dir = dir();
+    game_of("glide", "flight.txt")
+}
+
+/// The scratch game `name` with its look `look`.
+fn game_of(name: &'static str, look: &str) -> Game {
+    let dir = dir_of(name);
     let built = gp_assets::authored::Authored::load(&dir)
         .unwrap()
         .build()
@@ -49,9 +57,10 @@ fn game() -> Game {
     let run: ModelBaseline = toml::from_str(&read("baselines/main.toml")).unwrap();
     let input = run.input().unwrap();
     Game {
+        name,
         bundle,
         present: art.present,
-        rules: read("flight.txt"),
+        rules: read(look),
         input: input.frames.iter().map(InputFrame::from).collect(),
         run,
     }
@@ -59,7 +68,7 @@ fn game() -> Game {
 
 fn native(g: &Game) -> Interp {
     let interp = Interp::from_bundle(&Bundle::from_bytes(&g.bundle).unwrap()).unwrap();
-    interp.with_exts(std::sync::Arc::new(gp_exts::registry("glide").0))
+    interp.with_exts(std::sync::Arc::new(gp_exts::registry(g.name).0))
 }
 
 /// What the page is given for a draw.
@@ -695,4 +704,28 @@ fn the_flight_replays_to_one_digest() {
         game.step(std::slice::from_ref(i)).unwrap();
         assert!(page.state() == game.world().canonical(), "frame {n}");
     }
+}
+
+/// A routine's actors drawn by their depth (GitHub issue 440), on the
+/// scratch game `routine`: its look's camera stands in front of the stage,
+/// so an actor in the front place is drawn at its picture's own size and one
+/// at the back at half of it, as the routine's places say, and one sliding
+/// between is between.
+#[test]
+fn a_routine_s_back_row_is_drawn_smaller_than_its_front() {
+    let g = game_of("routine", "stage.txt");
+    both(&g, &mut |n, _, _, _, frame| {
+        // Each actor's scale in 1024ths, the farthest first; the one who
+        // watches is drawn after them.
+        let scales: Vec<i64> = (frame.draws[..3].iter())
+            .map(|d| d.transform.map_or(1024, |t| t[0]))
+            .collect();
+        match n {
+            120 => assert_eq!(scales, [512, 512, 1024]),
+            // Half way through the slide one stays at the back, one goes
+            // back and one comes forward: both half way.
+            227 => assert_eq!(scales, [512, 683, 683]),
+            _ => {}
+        }
+    });
 }

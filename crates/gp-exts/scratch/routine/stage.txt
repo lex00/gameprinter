@@ -1,0 +1,28 @@
+gp-art 1
+# Routine as a stage (docs/moves.md, "A routine in a game"): a camera in front
+# of it looks up the screen, 96 steps from the front place and 192 from the
+# back ones, so an actor in front is drawn at its picture's own size and one
+# at the back at half of it, as the places' sizes say. It looks the other
+# way to the game's rows, so the game's left is drawn on the right. The one
+# who watches has no place.
+scale 1
+limit off
+#+ view camera 128 16 96 65536 128 288 192 32768 0 0
+#+ place frame-0-0.png across:x y 0
+#+ place frame-1-0.png across:x y 0
+#+ place frame-2-0.png across:x y 0
+#+ place frame-3-0.png across:x y 0
+#+ place frame-5-0.png across:x y 0
+#+ place frame-6-0.png across:x y 0
+#+ place frame-7-0.png across:x y 0
+#+ place frame-8-0.png across:x y 0
+#+ drawn_over frame-4-0.png
+pic frame-0-0.png art/actor-0.png 16 16 0 0
+pic frame-1-0.png art/actor-1.png 16 16 0 0
+pic frame-2-0.png art/actor-2.png 16 16 0 0
+pic frame-3-0.png art/actor-3.png 16 16 0 0
+pic frame-4-0.png art/watcher-4.png 16 16 0 0
+pic frame-5-0.png art/soloist-5.png 16 16 0 0
+pic frame-6-0.png art/soloist-6.png 16 16 0 0
+pic frame-7-0.png art/soloist-7.png 16 16 0 0
+pic frame-8-0.png art/soloist-8.png 16 16 0 0

@@ -11,6 +11,16 @@ holds = []
 digest = "edf8320607ba393370e143e018681bd333d8b832d38288283901cdefcdbc1669"
 
 [[expect]]
+frame = 120
+path = "entities.actor[0].ext[0]"
+equals = "48"
+
+[[expect]]
+frame = 120
+path = "entities.soloist[0].ext[0]"
+equals = "96"
+
+[[expect]]
 frame = 228
 path = "entities.actor[0].x"
 equals = "120"
