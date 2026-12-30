@@ -1078,6 +1078,7 @@ mod tests {
             cut: Vec::new(),
             clip: None,
             transform: None,
+            white: 0,
             lines: Vec::new(),
             slants: Vec::new(),
             of: Of::Other,
@@ -1113,7 +1114,6 @@ mod tests {
                 .is_some_and(|e| e.contains("already a lossy WebP")),
             "{e:?}"
         );
-            white: 0,
     }
 
     #[test]

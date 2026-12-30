@@ -2012,6 +2012,24 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             }
             let l = routine::read(file, &root)?;
             let mut said = l.said();
+            // Its charts, each with its taps and how many of them are held.
+            let charts: Vec<serde_json::Value> = (l.charts.iter().zip(&l.routine.chart))
+                .map(|(c, f)| {
+                    let held = c.tap.iter().filter(|t| t.hold > 0.0).count();
+                    json!({ "chart": f, "level": c.level, "lanes": c.lanes,
+                        "taps": c.tap.len(), "held": held })
+                })
+                .collect();
+            for (n, c) in charts.iter().enumerate() {
+                said.push_str(&format!(
+                    "chart {n} {} {}: {} taps in {} lanes, {} of them held\n",
+                    c["chart"].as_str().unwrap_or_default(),
+                    c["level"].as_str().unwrap_or_default(),
+                    c["taps"],
+                    c["lanes"],
+                    c["held"]
+                ));
+            }
             let mut data = json!({ "turns": l.routine.turn.len(), "places": l.routine.place.len(),
                 "span": l.span(), "notes": l.notes, "charts": charts });
             if let Some(to) = table {
@@ -2067,24 +2085,6 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
                         "{}'s clips of the routine's moves: {} of {} are there.\n{}",
                         theme.display(),
                         rows.len() - wrong,
-            // Its charts, each with its taps and how many of them are held.
-            let charts: Vec<serde_json::Value> = (l.charts.iter().zip(&l.routine.chart))
-                .map(|(c, f)| {
-                    let held = c.tap.iter().filter(|t| t.hold > 0.0).count();
-                    json!({ "chart": f, "level": c.level, "lanes": c.lanes,
-                        "taps": c.tap.len(), "held": held })
-                })
-                .collect();
-            for (n, c) in charts.iter().enumerate() {
-                said.push_str(&format!(
-                    "chart {n} {} {}: {} taps in {} lanes, {} of them held\n",
-                    c["chart"].as_str().unwrap_or_default(),
-                    c["level"].as_str().unwrap_or_default(),
-                    c["taps"],
-                    c["lanes"],
-                    c["held"]
-                ));
-            }
                         rows.len(),
                         routine::held_said(&rows)
                     ));

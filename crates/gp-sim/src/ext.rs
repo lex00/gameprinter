@@ -126,7 +126,12 @@ pub trait Ext: Send + Sync {
 /// its number among the kind's `plays` names: the one every active body
 /// plays on `world`'s frame, then those every hooked instance says it
 /// starts within `frames` frames ([`Ext::plays_ahead`]), in body order.
-pub fn hook_plays_ahead(spec: &Spec, world: &World, exts: &Exts, frames: u64) -> Vec<(usize, usize)> {
+pub fn hook_plays_ahead(
+    spec: &Spec,
+    world: &World,
+    exts: &Exts,
+    frames: u64,
+) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::new();
     let mut add = |kind: usize, n: usize| {
         if !out.contains(&(kind, n)) {

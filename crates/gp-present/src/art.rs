@@ -2678,14 +2678,14 @@ pub struct ArtDraw {
     /// ([`crate::place::IDENTITY`] says its units). None: the identity,
     /// and the draw is painted as it always was.
     pub transform: Option<[i64; 6]>,
+    /// How far toward white the picture is drawn, 0 (as it is) to 255
+    /// (all white, its own shape): a body in a burst of light ([`lit`]).
+    pub white: u8,
     /// A per-line layer's lines, each `[row, src, scale, shift]`
     /// ([`crate::place::lines`]; the row in game pixels from the window's
     /// top): the picture is drawn line by line, not into the box. Empty
     /// for every other draw.
     pub lines: Vec<[i64; 4]>,
-    /// How far toward white the picture is drawn, 0 (as it is) to 255
-    /// (all white, its own shape): a body in a burst of light ([`lit`]).
-    pub white: u8,
     /// The lines of a layer that is turned ([`crate::place::Slant`]; GitHub
     /// issue 341), each painted across the draw's box, the picture repeated
     /// both ways. Empty for every other draw.
@@ -2729,12 +2729,12 @@ impl ArtDraw {
             cut: Vec::new(),
             clip: None,
             transform: None,
+            white: 0,
             lines: Vec::new(),
             slants: Vec::new(),
             of: Of::Other,
             by: None,
         }
-            white: 0,
     }
 
     /// The box it covers, its transform done and no clip, `[x0, y0, x1, y1]`
@@ -3546,8 +3546,6 @@ impl Painter {
 
     /// By body: where the view of the look puts it in the frame `f`
     /// ([`depth::Depth::puts`]), read as [`Painter::frame_by`] reads it.
-        // A burst of light on the bodies that are lit.
-        lit::light(&mut out, fields, art.rules.lit.unwrap_or(lit::PLAIN));
     #[must_use]
     pub fn puts(
         &self,
