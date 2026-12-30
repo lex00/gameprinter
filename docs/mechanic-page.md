@@ -706,10 +706,12 @@ painted every room as the theme loaded. Now (GitHub issue 228):
   asks the game's module which sequences are shown now or within 300
   frames (`gp_art_ahead`: what each body plays, and what its hook says it
   starts, `gp_sim::Ext::plays_ahead`) and reads those, one sequence after
-  another, 32 pictures at a time. One a frame draws before it was read is
-  read at once, and the body shows nothing of it until then. The
-  sequences shown first are read before the theme is drawn, for 4 s at
-  most. Once the page holds more than 256 MB of them it lets go of the
+  another, 32 pictures at a time, or the sequence's pack with one request
+  where the theme names one (`#+ pack`, `gp theme build --pack`; a pack
+  that can't be read is said in the console and its pictures are read
+  one by one). One a frame draws before it was read is read at once, and
+  the body shows nothing of it until then. The sequences on as the theme
+  loads are read before it is drawn, for 4 s at most. Once the page holds more than 256 MB of them it lets go of the
   ones wanted longest ago, never one drawn or said to be coming in the
   last 120 frames. A picture another line draws too, or two sequences
   share, is read with the theme. A smaller theme is read whole, as before.

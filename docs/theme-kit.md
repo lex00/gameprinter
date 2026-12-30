@@ -462,6 +462,41 @@ gp theme build rooftop chalk --convert webp --quality 75 --write
 
 The code is `crates/gp-theme-cli/src/theme_build/convert.rs` and `gp_mcp::layers::Theme`; the test is `theme_build::tests::a_theme_converted_to_webp_checks_and_paints_and_is_not_converted_twice`.
 
+### A theme of thousands of pictures
+
+An actor that dances a routine has a clip for every move ([moves](moves.md), "A routine in a game"), and a routine has up to nine actors. A page holds a picture decoded, 4 bytes a pixel whatever its file's size, so what such a theme costs a page is memory first, then requests (GitHub issue 448). Measured on a built page in Chrome on a laptop, served from the same machine: a theme of one actor with 23 clips of 118 pictures each, 2,714 pictures of about 640 by 840 (24 a second), and the same for nine actors, 24,426 pictures. Memory is what the browser's processes hold over an empty browser.
+
+| One actor | Requests | MB loaded | First play | Memory |
+|---|---|---|---|---|
+| PNG, read whole as the theme loads (before) | 2,753 | 992 | 1.8 s | 6.4 GB |
+| WebP at quality 80, read whole (before) | 2,753 | 105 | 1.2 s | 5.8 GB |
+| 12 pictures a second | 1,396 | 57 | 0.8 s | 3.0 GB |
+| and made at half size | 1,396 | 30 | 0.6 s | 1.0 GB |
+| read apart, nothing else changed | 157 to first play, 118 a turn | 12.9, then 4 a turn | 0.4 s | 1.1 GB |
+| 12 a second, half size, read apart | 98 to first play, 59 a turn | 9.6, then 1 a turn | 0.4 s | 0.6 GB |
+
+| Nine actors, WebP | Requests | MB loaded | First play | Memory | Played |
+|---|---|---|---|---|---|
+| Read apart, nothing else changed | 2,179, then 1,062 a turn | 85, then 38 a turn | 4.4 s | 7.2 to 8.7 GB | 60 a second, one frame of 50 ms |
+| 12 a second, read apart | 1,117, then 531 a turn | 47, then 19 a turn | 1.5 s | 3.6 to 4.7 GB | 60 a second |
+| 12 a second, a front row of three at half size and a back row of six at a quarter, read whole | 12,268 | 130 | 3.9 s | 3.9 GB | 60 a second |
+| The same, read apart | 1,116, then 531 a turn | 20, then 5 a turn | 1.3 s | 0.8 GB rising to 2.2 GB | 60 a second, no frame over 17 ms, no sequence late |
+| The same, read apart from packs | 64, then 9 a turn | 14, then 5 a turn | 1.2 s | 0.8 GB rising to 2.1 GB | 60 a second, no frame over 17 ms, no sequence late |
+
+A turn here is 4.9 s. Over a link 40 ms and 20 Mbit a second away with six connections (Chrome's throttle), the nine actors read apart picture by picture had 73 sequences come later than the frame that drew them in 45 s. Read from packs over the same link none came late; the first play was at 8.9 s, 3.4 s of it the page's own 8.4 MB.
+
+What a theme or a game turns on, in the order of what it saves:
+
+| What | Where | What it does |
+|---|---|---|
+| WebP | `picture_format` ("A picture's format", above); `gp theme build GAME THEME --convert webp --write` | A tenth of the bytes here. The memory is the same |
+| Fewer pictures a second | A clip's `rate` or `count` (`gp theme pose clip --rate 12`, a set's `rate`, `gp theme actor moves recut --rate 12`; "A pose's clip from a video") | Half the pictures is half the requests, bytes and memory. A clip that is not looked at closely (a back row) takes fewer |
+| Pictures no larger than they are drawn | `#+ made_at PERCENT ENTITY [NAME...]` in art.txt, then `gp theme build GAME THEME --resize --write` ([theme-build.md](formats/theme-build.md)) | A sequence a camera only ever draws at half size, made at 50, is a quarter of the pixels to hold and about half the bytes. Make them smaller before `--convert webp` |
+| Sequences read when shown | Nothing to set: a look whose `#+ play` pictures would hold more than 256 MB decoded is read a sequence at a time ([mechanic-page.md](mechanic-page.md), "A theme whose sequences' pictures"). The game's hook says what is coming (`Ext::plays_ahead`, [modules.md](modules.md), "Sequences ahead"); `gp_sim::routine::Actor` is where a routine's turns are known | The page holds the turn that is on and the next, never the theme. Without the hook's word a sequence is read on the frame that first draws it, and the body shows nothing of it until it has come |
+| A sequence in one file | `gp theme build GAME THEME --pack --write` ([theme-build.md](formats/theme-build.md)) | One request a sequence in place of one a picture: what a host that is not this machine needs. Write the packs last, after the pictures are as they stay |
+
+A nine-actor routine at 12 pictures a second, its pictures made no larger than drawn, read apart from packs, loads 14 MB before it plays, then about 1 MB a second, holds under 0.5 GB of pictures and plays at the game's 60 frames a second. Two limits are left. The browser gives back the memory of pictures let go slowly: with pictures of many sizes under a megabyte each it held about 2 GB where 0.5 GB was in use, and in a run of the same reads alone it levelled between 2.3 and 2.5 GB; pictures of 2 MB and more were given back at once. And 5 MB a turn is a video's bit rate: a link under 8 Mbit a second falls behind. Several pictures in one sheet, read and let go as one, would answer the first; neither is done.
+
 ### An item held in a figure
 
 A board often draws an item and the figure holding it as one sprite, and the same item in several (a mug in a hand and at a mouth, a lever in each pose of a pull). `gp theme look item THEME --game GAME --sprite NAME[:DX,DY]...` draws the theme's one approved picture of the item into each of them, where a theme would otherwise need a script of its own. The code is `crates/gp-theme-cli/src/theme_look_item.rs`.
