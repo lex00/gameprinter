@@ -18,12 +18,14 @@
 //!   back to front. A body is moved so that its foot, the middle of the
 //!   bottom of the game's own picture, stands on the view's point for its
 //!   place, and every draw of it moves with it.
-//! - `#+ view perspective VX VY FOCAL HEIGHT EYE more|less`: a camera
-//!   that does not move (GitHub issue 311; [`crate::place::Perspective`]):
-//!   the vanishing point in game pixels of the window, how far off a thing
-//!   is drawn at its own size, how high the camera is, where it is along
-//!   the lanes, and which end of them is nearer. Each body, and each piece
-//!   on a lane, is scaled about its foot by its distance.
+//! - `#+ view perspective VX VY FOCAL HEIGHT EYE more|less [CENTRE]`: a
+//!   camera that does not move (GitHub issue 311;
+//!   [`crate::place::Perspective`]): the vanishing point in game pixels of
+//!   the window, how far off a thing is drawn at its own size, how high the
+//!   camera is, where it is along the lanes, which end of them is nearer,
+//!   and the number across that is straight ahead for a place that says its
+//!   own (GitHub issue 440; 0 when left out). Each body, and each piece on
+//!   a lane, is scaled about its foot by its distance.
 //! - `#+ view camera VX VY FOCAL CIRCLE ACROSS ALONG HEIGHT HEADING PITCH
 //!   ROLL`: a camera that moves and turns (GitHub issue 326;
 //!   [`crate::place::Camera`]): the point of the window straight ahead, how
@@ -575,7 +577,17 @@ impl DepthRules {
                 }));
                 self.view = true;
             }
-            ["view", "perspective", vx, vy, focal, height, eye, nearer] => {
+            [
+                "view",
+                "perspective",
+                vx,
+                vy,
+                focal,
+                height,
+                eye,
+                nearer,
+                centre @ ..,
+            ] if centre.len() <= 1 => {
                 let focal = num(focal)?;
                 if focal <= 0 {
                     return Err(());
@@ -587,6 +599,7 @@ impl DepthRules {
                     eye: num(eye)?,
                     less: nearer_less(nearer)?,
                     tracks: Vec::new(),
+                    centre: centre.first().map_or(Ok(0), |c| num(c))?,
                 }));
                 self.view = true;
             }

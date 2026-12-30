@@ -285,6 +285,10 @@ pub struct View {
     /// `perspective`: where the camera is along the lanes. Left out: 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eye: Option<i64>,
+    /// `perspective`: the number across that is straight ahead of the
+    /// camera, for a place that says its own across. Left out: 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub centre: Option<i64>,
     /// `camera`: where it is and how it is turned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<Camera>,
@@ -532,6 +536,7 @@ impl View {
             ("focal", self.focal.is_some()),
             ("height", self.height.is_some()),
             ("eye", self.eye.is_some()),
+            ("centre", self.centre.is_some()),
             ("[camera]", self.camera.is_some()),
             ("[[track]]", !self.tracks.is_empty()),
             ("start", self.start.is_some()),
@@ -545,7 +550,15 @@ impl View {
                 &["origin", "along", "lanes"],
             ),
             PERSPECTIVE => (
-                &["nearer", "vanish", "focal", "height", "eye", "[[track]]"],
+                &[
+                    "nearer",
+                    "vanish",
+                    "focal",
+                    "height",
+                    "eye",
+                    "centre",
+                    "[[track]]",
+                ],
                 &["vanish", "focal", "height", "[[track]]"],
             ),
             CAMERA => (
@@ -601,7 +614,11 @@ impl View {
             .flatten()
             .flatten()
             .chain(self.vanish.iter().flatten())
-            .chain([&self.focal, &self.height, &self.eye].into_iter().flatten())
+            .chain(
+                [&self.focal, &self.height, &self.eye, &self.centre]
+                    .into_iter()
+                    .flatten(),
+            )
             .chain([&self.start, &self.circle].into_iter().flatten())
             .chain(self.rays.iter().map(|r| &r.angle))
             .chain(self.tracks.iter().map(|t| &t.across))
@@ -638,6 +655,7 @@ impl View {
                 eye: self.eye.unwrap_or_default(),
                 less: self.nearer == Nearer::Less,
                 tracks: self.tracks.iter().map(|t| [t.lane, t.across]).collect(),
+                centre: self.centre.unwrap_or_default(),
             })),
             CAMERA => Some(Placing::Camera(p::Camera {
                 vanish: self.vanish.unwrap_or_default(),
@@ -815,6 +833,15 @@ mod tests {
             gp_present::art::ArtRules::read(&format!("gp-art 1\n{}\n", lines.join("\n"))).unwrap();
         assert!(rules.skipped.is_empty(), "{:?}", rules.skipped);
         assert_eq!(rules.depth.placing, v.placing());
+        // A centre is one more word on the view's line (GitHub issue 440).
+        let centred = text.replace("eye = -100\n", "eye = -100\ncentre = 120\n");
+        let c = from_text(&centred).unwrap();
+        assert_eq!(to_text(&c).unwrap(), centred);
+        let lines = crate::data::view_lines(&c);
+        assert_eq!(lines[0], "#+ view perspective 128 80 200 60 -100 less 120");
+        let rules =
+            gp_present::art::ArtRules::read(&format!("gp-art 1\n{}\n", lines.join("\n"))).unwrap();
+        assert_eq!(rules.depth.placing, c.placing());
         for (from, to, want) in [
             ("focal = 200\n", "", "needs `focal`"),
             ("focal = 200", "focal = 0", "not over 0"),

@@ -258,6 +258,11 @@ pub struct Perspective {
     /// The lanes, each its number and how far it is across from the
     /// camera, to the right.
     pub tracks: Vec<[i64; 2]>,
+    /// The number across that is straight ahead of the camera, for a place
+    /// that says its own (`across:`): a body there stands under the
+    /// vanishing point, and one at a larger number to its right. A lane's
+    /// track is from the camera whatever this is. 0 unless said.
+    pub centre: i64,
 }
 
 /// A level plane a camera sees, covered with one picture (GitHub issue
@@ -603,6 +608,7 @@ impl Placing {
                 "{n} across is no lane, and a view with no camera has lanes alone"
             )),
             (Placing::Radial(r), None) => r.angle(lane).map(gp_sim::Fx::raw),
+            (Placing::Perspective(p), Some(n)) => Ok(held(n) - p.centre),
             (_, Some(n)) => Ok(n),
             (Placing::Oblique(o), None) => o.deep(lane),
             (Placing::Perspective(p), None) => p.across(lane),
@@ -1248,7 +1254,32 @@ mod tests {
             eye: -100,
             less: true,
             tracks: vec![[0, -80], [1, 40]],
+            centre: 0,
         }
+    }
+
+    /// A place that says its own across is counted from the view's centre
+    /// (GitHub issue 440): at the centre it is under the vanishing point,
+    /// and at a larger number to its right, by less the farther it is.
+    #[test]
+    fn a_perspective_view_s_centre_is_straight_ahead() {
+        let v = Placing::Perspective(Perspective {
+            centre: 120,
+            ..hall()
+        });
+        let x = |across, distance| {
+            let at = At {
+                across: Some(across),
+                lane: 0,
+                distance,
+                height: 0,
+            };
+            v.point(at).unwrap().unwrap().x
+        };
+        assert_eq!(
+            [x(120, 100), x(200, 100), x(200, 300), x(40, 300)],
+            [128 * SUB, (128 + 80) * SUB, (128 + 40) * SUB, (128 - 40) * SUB]
+        );
     }
 
     /// GitHub issue 311: a camera's lane is a line to the vanishing point,
@@ -1518,6 +1549,7 @@ mod tests {
             eye: MOST,
             less: true,
             tracks: vec![],
+            centre: 0,
         };
         let p = Plane {
             height: -MOST,

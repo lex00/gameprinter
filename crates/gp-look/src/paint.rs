@@ -1722,6 +1722,7 @@ mod tests {
             eye: 0,
             less: true,
             tracks: Vec::new(),
+            centre: 0,
         };
         let plane = gp_present::place::Plane {
             height: 0,

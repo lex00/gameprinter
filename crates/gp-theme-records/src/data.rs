@@ -888,13 +888,20 @@ pub fn view_lines(v: &crate::place::View) -> Vec<String> {
         }
         Some(Placing::Perspective(p)) => {
             out.push(format!(
-                "#+ view perspective {} {} {} {} {} {}",
+                "#+ view perspective {} {} {} {} {} {}{}",
                 p.vanish[0],
                 p.vanish[1],
                 p.focal,
                 p.height,
                 p.eye,
-                if p.less { "less" } else { "more" }
+                if p.less { "less" } else { "more" },
+                // Said only when it is not 0, so a view without it is the
+                // line an older gp reads.
+                if p.centre == 0 {
+                    String::new()
+                } else {
+                    format!(" {}", p.centre)
+                }
             ));
             out.extend(
                 p.tracks

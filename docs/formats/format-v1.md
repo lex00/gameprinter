@@ -137,7 +137,7 @@ lane = 1
 across = 40
 ```
 
-`vanish` is the vanishing point, in game pixels of the window. `focal` is how far off a thing is drawn at its own size. `height` is how high the camera is over the ground, `eye` where it is along the lanes (left out, 0), and each `[[track]]` a lane and how far across it is from the camera. All are in steps of the places' own numbers. `nearer = "less"` puts the camera at the small end, looking toward the larger distances. Left out, it looks the other way.
+`vanish` is the vanishing point, in game pixels of the window. `focal` is how far off a thing is drawn at its own size. `height` is how high the camera is over the ground, `eye` where it is along the lanes (left out, 0), and each `[[track]]` a lane and how far across it is from the camera. `centre` (left out, 0; GitHub issue 440) is the number across that is straight ahead of the camera, for a place that says its own across (`across:x`, as [a camera's](#a-camera-that-moves-and-turns) may): a body there stands under the vanishing point and one at a larger number to its right, so a stage the game lays out in its own pixels is drawn the same way round with its middle in the middle. A lane's track is from the camera whatever `centre` is. All are in steps of the places' own numbers. `nearer = "less"` puts the camera at the small end, looking toward the larger distances. Left out, it looks the other way.
 
 The sums are whole numbers in both painters. `round` is to the nearest, a half up. Points are in sixteenths of a game pixel and scales in 1024ths:
 
@@ -811,7 +811,7 @@ This gp reads both versions. A version 1 record stays version 1 when it is writt
 |---|---|
 | `#+ view flat` | The theme is drawn by place |
 | `#+ view oblique OX OY AX AY CX CY UX UY more\|less\|board LANE...` | An oblique view: the origin, the steps along, across and up, which end is nearer, and the lanes back to front |
-| `#+ view perspective VX VY FOCAL HEIGHT EYE more\|less` | A camera: the vanishing point, how far off a thing has its own size, how high and where it is, and which end is nearer |
+| `#+ view perspective VX VY FOCAL HEIGHT EYE more\|less [CENTRE]` | A camera: the vanishing point, how far off a thing has its own size, how high and where it is, which end is nearer, and the number across that is straight ahead for a place that says its own (`across:`; left out, 0; a gp from before it passes over a line that has it) |
 | `#+ view camera VX VY FOCAL CIRCLE ACROSS ALONG HEIGHT HEADING PITCH ROLL` | A camera that moves and turns: the point straight ahead, how far off a thing has its own size, how much is a whole turn, and where it is and how it is turned. Each of the last six is a number, `counter:NAME` or `field:NAME` |
 | `#+ track LANE ACROSS` | A lane of either camera's |
 | `#+ view radial OX OY START AX AY UX UY CIRCLE` | Lanes round a centre: the centre, how far out distance 0 is, a step out across the window and down it, a step up, and how much is a whole turn |

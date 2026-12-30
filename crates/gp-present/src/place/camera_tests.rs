@@ -72,6 +72,7 @@ fn a_camera_that_does_not_turn_is_the_fixed_one() {
         eye: 500,
         less: true,
         tracks: vec![[0, -80], [1, 40]],
+        centre: 0,
     };
     let c = Camera {
         at: w(0, 500, 48),
@@ -407,6 +408,7 @@ fn a_thing_is_seen_from_the_side_the_camera_is_on() {
         eye: 0,
         less: false,
         tracks: vec![[0, 0]],
+        centre: 0,
     });
     let at = |distance, across| At {
         across: Some(across),
@@ -430,6 +432,7 @@ fn a_place_across_is_found_again() {
             eye: if less { -100 } else { 700 },
             less,
             tracks: vec![],
+            centre: 0,
         })
     };
     for v in [hall(true), hall(false), Placing::Camera(camera(25, -8, 12))] {

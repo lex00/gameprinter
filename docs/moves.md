@@ -266,20 +266,19 @@ With `--theme DIR` too, a theme of the game is held to the table: for each of th
 
 The song is a music sound role that follows the counter `song` (`follows = true`), which counts the frames the game has played (`time_of` a game machine). A theme's sound for the role is played a frame of the song to a frame of the game, 735 samples each, and the frame that sounds is the counter's value less one, so the two can't drift apart and a song of three minutes is held whole. The hook reads the counter a frame before the sound does: a `lead` of -1 puts the actors on the sound, and a number above that leads it. While the counter stands, in a pause or a freeze, the song is silent, and after a state is put back or a rewind the song is where the counter is, as the actors are (`gp_present::sound::RolePlayer`). A role without `follows` starts at its first sample a frame after its cue and plays on whatever the counter does.
 
-A theme draws an actor at its place's size by its depth, with a view of [format v1](formats/format-v1.md#a-camera-that-moves-and-turns) and no word of the body. A camera that stands in front of the stage and looks up the screen places each actor by its own `x` and `y` and scales it by how far up the screen it is:
+A theme draws the stage with a perspective view of [format v1](formats/format-v1.md#a-perspective-view): the game's left is the picture's left, the centre place is in the middle, and each actor is as large as its place is near. Each actor is placed by its own `x` and `y`:
 
 ```
-#+ view camera 128 16 96 65536 128 288 192 32768 0 0
+#+ view perspective 128 16 96 192 288 more 120
 #+ place frame-0-0.png across:x y 0
 ```
 
-The camera is at 128 across and 288 along (below the picture), 192 high, turned half a turn to look toward the smaller `y`, and draws a thing 96 steps off at its picture's own size. The scratch game's front place has its body's `y` at 192 and its back places at 96: 96 and 192 steps off, so the front is drawn at its own size and the back at half, which is what the places' `size` of 96 and 48 say. A routine's places fit one such camera when each `size` is in the same proportion to one over its distance; the camera's place and `focal` are worked out from two rows. `crates/gp-exts/scratch/routine/stage.txt` is that look, and `crates/gp-web/tests/camera.rs` holds the scales of its draws.
+The vanishing point is at 128 across, the picture's middle. The last number is the view's centre: the `x` a body has when its feet are at the stage's middle (120 for a body 16 wide whose feet are at 128), so that body is drawn under the vanishing point and the others as far left and right of it as they stand. The camera is at 288 along, below the picture, looking toward the smaller `y` (`more`), 192 high, and draws a thing 96 steps off at its picture's own size. The scratch game's front place has its body's `y` at 192 and its back places at 96: 96 and 192 steps off, so the front is drawn at its own size and the back at half, which is what the places' `size` of 96 and 48 say, and an actor sliding between rows grows or shrinks on the way. A routine's places fit one such camera when each `size` is in proportion to one over its distance; `eye`, `focal` and `height` are worked out from two rows. `crates/gp-exts/scratch/routine/stage.txt` is that look, and `crates/gp-web/tests/camera.rs` holds where its draws are and their scales.
 
 What a game can't do yet:
 
 - Hear the song go on through a pause: a song that follows its counter is silent while the counter stands, and one that does not goes its own way.
-- Draw an actor at a `size` that its place's depth does not give. A theme's view draws by depth (below); the height the hook keeps in the body's word 0 is read by nothing, since a theme's `#+ place` reads a body's `x`, `y` and plain fields but none of its words (`gp_interp::state::body_field`, `gp_present::art::depth::From::read`). So places whose sizes are not one camera's are drawn at the camera's.
-- Draw the stage the way the game's rows run with the back row smaller. A camera that looks up the screen draws the game's left on the right; a perspective view keeps left and right, and counts `across:x` from its vanishing point, which is then at the picture's left edge.
+- Draw an actor at a `size` that its place's depth does not give. The view draws by depth; the height the hook keeps in the body's word 0 is read by nothing, since a theme's `#+ place` reads a body's `x`, `y` and plain fields but none of its words (`gp_interp::state::body_field`, `gp_present::art::depth::From::read`). So places whose sizes are not one camera's are drawn at the camera's.
 
 `crates/gp-exts/scratch/routine` is the game gp's tests hold this to: three plain actors of two entities, two turns, the tables in its authored.toml, and its song a sound role with no sound of its own.
 

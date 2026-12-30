@@ -707,24 +707,35 @@ fn the_flight_replays_to_one_digest() {
 }
 
 /// A routine's actors drawn by their depth (GitHub issue 440), on the
-/// scratch game `routine`: its look's camera stands in front of the stage,
-/// so an actor in the front place is drawn at its picture's own size and one
-/// at the back at half of it, as the routine's places say, and one sliding
-/// between is between.
+/// scratch game `routine`: its look's camera stands in front of the stage
+/// with the centre place straight ahead. An actor in the front place is
+/// drawn at its picture's own size under the vanishing point's column, and
+/// those at the back at half of it, the game's left one on the left, as far
+/// from the middle as each other; one sliding between rows is between.
 #[test]
 fn a_routine_s_back_row_is_drawn_smaller_than_its_front() {
     let g = game_of("routine", "stage.txt");
-    both(&g, &mut |n, _, _, _, frame| {
-        // Each actor's scale in 1024ths, the farthest first; the one who
-        // watches is drawn after them.
-        let scales: Vec<i64> = (frame.draws[..3].iter())
-            .map(|d| d.transform.map_or(1024, |t| t[0]))
+    both(&g, &mut |n, _, world, _, frame| {
+        // Each actor's middle across the window in game pixels and its
+        // scale in 1024ths, the farthest first; the one who watches is
+        // drawn after them.
+        let seen: Vec<(i64, i64)> = (frame.draws[..3].iter())
+            .map(|d| (d.x / 16 + 8, d.transform.map_or(1024, |t| t[0])))
             .collect();
         match n {
-            120 => assert_eq!(scales, [512, 512, 1024]),
+            120 => {
+                assert!(
+                    world.bodies[1].x < world.bodies[2].x,
+                    "the first is on the left"
+                );
+                assert_eq!(seen, [(88, 512), (168, 512), (128, 1024)]);
+            }
             // Half way through the slide one stays at the back, one goes
             // back and one comes forward: both half way.
-            226 => assert_eq!(scales, [512, 683, 683]),
+            226 => assert_eq!(
+                seen.iter().map(|s| s.1).collect::<Vec<_>>(),
+                [512, 683, 683]
+            ),
             _ => {}
         }
     });
