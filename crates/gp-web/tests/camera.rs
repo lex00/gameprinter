@@ -88,6 +88,14 @@ fn json_of(d: &ArtDraw) -> serde_json::Value {
     if !d.slants.is_empty() {
         a.push(json!(d.slants));
     }
+    // A body in a burst of light: how far toward white, the fourteenth.
+    if d.white > 0 {
+        let empty: [i64; 0] = [];
+        for at in a.len()..13 {
+            a.push(if at == 10 { json!(null) } else { json!(empty) });
+        }
+        a.push(json!(d.white));
+    }
     v
 }
 
@@ -660,6 +668,7 @@ fn grid(libm: Libm) -> (Vec<serde_json::Value>, usize) {
             cut: Vec::new(),
             clip: None,
             transform: seen.transform,
+            white: 0,
             lines: Vec::new(),
             slants: seen.lines,
             of: gp_present::art::Of::Other,
@@ -712,6 +721,11 @@ fn the_flight_replays_to_one_digest() {
 /// drawn at its picture's own size under the vanishing point's column, and
 /// those at the back at half of it, the game's left one on the left, as far
 /// from the middle as each other; one sliding between rows is between.
+///
+/// Its third turn starts with a burst of light (GitHub issue 447): on that
+/// frame each actor is drawn 92 hundredths of the way to white, and before
+/// it its halo, all white, 14 hundredths larger about its middle and half
+/// as strong. The page is given the same draws.
 #[test]
 fn a_routine_s_back_row_is_drawn_smaller_than_its_front() {
     let g = game_of("routine", "stage.txt");
@@ -736,6 +750,21 @@ fn a_routine_s_back_row_is_drawn_smaller_than_its_front() {
                 seen.iter().map(|s| s.1).collect::<Vec<_>>(),
                 [512, 683, 683]
             ),
+            // The burst at its full: a halo, then the actor.
+            _ if world.bodies[1].ext[gp_sim::routine::LIT] == 255 => {
+                let (halo, actor) = (&frame.draws[0], &frame.draws[1]);
+                assert_eq!(
+                    (halo.white, halo.alpha, actor.white, actor.alpha),
+                    (255, 127, 234, 255)
+                );
+                assert_eq!(
+                    [halo.w, halo.x - actor.x, halo.y - actor.y],
+                    [actor.w * 114 / 100, -actor.w * 7 / 100, -actor.h * 7 / 100]
+                );
+                assert_eq!((halo.src, halo.transform), (actor.src, actor.transform));
+                let lit = frame.draws.iter().filter(|d| d.white > 0).count();
+                assert_eq!(lit, 6, "three actors and their halos, not the watcher");
+            }
             _ => {}
         }
     });

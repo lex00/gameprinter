@@ -530,8 +530,14 @@ pub fn draws(
             }
             _ => {}
         }
-        let mut copies = match d.src {
-            Src::Art(n) if !d.slants.is_empty() || !d.lines.is_empty() || d.transform.is_some() => {
+        // The file whose smaller copies are kept: none for a picture drawn
+        // toward white, whose copies are its own.
+        let kept = match d.src {
+            Src::Art(n) if d.white == 0 => Some(n),
+            _ => None,
+        };
+        let mut copies = match kept {
+            Some(n) if !d.slants.is_empty() || !d.lines.is_empty() || d.transform.is_some() => {
                 pics.copies.remove(&n).unwrap_or_default()
             }
             _ => Copies::default(),
@@ -549,6 +555,15 @@ pub fn draws(
         let Some(p) = pic else {
             continue;
         };
+        // A body in a burst of light (GitHub issue 447): its picture toward
+        // white, its shape as it is, as the page has it (`whitened`).
+        let lit;
+        let p = if d.white > 0 {
+            lit = whitened(p, d.white);
+            &lit
+        } else {
+            p
+        };
         // A ground seen by a camera that leans (GitHub issue 326) is painted
         // level on a sheet of its own, and the sheet is turned as a picture
         // is.
@@ -556,7 +571,7 @@ pub fn draws(
         let (p, slants) = if d.transform.is_some() && !d.slants.is_empty() {
             sheet = level_sheet(p, d, scale, &mut copies);
             // The picture's copies are kept, and the sheet has its own.
-            if let Src::Art(n) = d.src {
+            if let Some(n) = kept {
                 pics.copies.insert(n, std::mem::take(&mut copies));
             }
             (&sheet, &[][..])
@@ -596,7 +611,7 @@ pub fn draws(
                     }
                 }
             }
-            if let Src::Art(n) = d.src {
+            if let Some(n) = kept {
                 pics.copies.insert(n, copies);
             }
             continue;
@@ -621,7 +636,7 @@ pub fn draws(
                     &mut copies,
                 );
             }
-            if let Src::Art(n) = d.src {
+            if let Some(n) = kept {
                 pics.copies.insert(n, copies);
             }
             continue;
@@ -683,7 +698,7 @@ pub fn draws(
                     }
                 }
             }
-            if let (Src::Art(n), true) = (d.src, d.slants.is_empty()) {
+            if let (Some(n), true) = (kept, d.slants.is_empty()) {
                 pics.copies.insert(n, copies);
             }
             continue;
@@ -712,6 +727,19 @@ pub fn draws(
             }
         }
     }
+}
+
+/// The picture `p` with every colour `white` of 255 of the way to white,
+/// each pixel as covered as it was.
+fn whitened(p: &Rgba, white: u8) -> Rgba {
+    let mut out = p.clone();
+    let w = u32::from(white);
+    for px in &mut out.pixels {
+        for c in &mut px[..3] {
+            *c = ((u32::from(*c) * (255 - w) + 255 * w + 127) / 255) as u8;
+        }
+    }
+    out
 }
 
 /// A turned layer's lines painted level on a clear sheet as large as the
@@ -1061,6 +1089,7 @@ pub fn room(
         cut: Vec::new(),
         clip: None,
         transform: None,
+        white: 0,
         lines: Vec::new(),
         slants: Vec::new(),
         of: Of::Level,
@@ -1403,6 +1432,7 @@ mod tests {
             cut: Vec::new(),
             clip: None,
             transform: None,
+            white: 0,
             lines: Vec::new(),
             slants: Vec::new(),
             of: Of::Other,

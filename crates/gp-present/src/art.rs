@@ -167,6 +167,8 @@
 //! - `#+ timed ...`, and `transform=a,b,c,d,e,f` on it and on `#+ also`:
 //!   the `timed` rule on a line an older reader passes over, and a
 //!   transform on its picture, about its foot ([`plays`]).
+//! - `#+ lit WHITE HALO COVER`: how a body in a burst of light is drawn
+//!   ([`lit`]; GitHub issue 447).
 //! - `#+ emitter NAME COUNT LIFE LIFE SPEED SPEED ANGLE ANGLE PULL FADE
 //!   SEED W H color=RRGGBB|art=FILE`: the particles of a burst the game's
 //!   model starts by this name ([`crate::particles::Emitter`],
@@ -192,6 +194,7 @@ pub mod depth;
 pub mod far;
 pub mod faults;
 pub mod ground;
+pub mod lit;
 pub mod panel;
 pub mod plays;
 pub mod room;
@@ -409,6 +412,9 @@ pub struct ArtRules {
     /// `#+ font` and `#+ type`: the theme's fonts ([`typeface`]).
     pub typeface: typeface::TypeRules,
     /// `#+ panel`, `#+ panel_on` and `#+ panel_at`: the theme's panels
+    /// `#+ lit WHITE HALO COVER`: how a body in a burst of light is drawn
+    /// ([`lit`]). None: [`lit::PLAIN`].
+    pub lit: Option<[i64; 3]>,
     /// ([`panel`]).
     pub panels: panel::PanelRules,
 }
@@ -456,6 +462,7 @@ impl Default for ArtRules {
             panels: panel::PanelRules::default(),
         }
     }
+            lit: None,
 }
 
 /// `#+ show_through LOWER... under UPPER...`: where a board game's sprite
@@ -928,6 +935,7 @@ impl ArtRules {
                     .iter()
                     .position(|x| matches!(*x, "pic" | "timed" | "also" | "under"))
                     .filter(|k| *k > 0)
+            ["lit", rest @ ..] => self.lit_line(rest)?,
                     .ok_or(())?;
                 let (screens, rule) = rest.split_at(k);
                 let mut xs = None;
@@ -2645,6 +2653,9 @@ pub struct ArtDraw {
     /// top): the picture is drawn line by line, not into the box. Empty
     /// for every other draw.
     pub lines: Vec<[i64; 4]>,
+    /// How far toward white the picture is drawn, 0 (as it is) to 255
+    /// (all white, its own shape): a body in a burst of light ([`lit`]).
+    pub white: u8,
     /// The lines of a layer that is turned ([`crate::place::Slant`]; GitHub
     /// issue 341), each painted across the draw's box, the picture repeated
     /// both ways. Empty for every other draw.
@@ -2693,6 +2704,7 @@ impl ArtDraw {
             of: Of::Other,
             by: None,
         }
+            white: 0,
     }
 
     /// The box it covers, its transform done and no clip, `[x0, y0, x1, y1]`
@@ -3498,6 +3510,8 @@ impl Painter {
 
     /// By body: where the view of the look puts it in the frame `f`
     /// ([`depth::Depth::puts`]), read as [`Painter::frame_by`] reads it.
+        // A burst of light on the bodies that are lit.
+        lit::light(&mut out, fields, art.rules.lit.unwrap_or(lit::PLAIN));
     #[must_use]
     pub fn puts(
         &self,

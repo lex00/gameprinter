@@ -1061,6 +1061,7 @@ mod tests {
                 .is_some_and(|e| e.contains("already a lossy WebP")),
             "{e:?}"
         );
+            white: 0,
     }
 
     #[test]

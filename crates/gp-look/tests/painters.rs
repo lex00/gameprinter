@@ -118,6 +118,7 @@ fn one(t: [i64; 6]) -> ArtDraw {
         cut: Vec::new(),
         clip: None,
         transform: Some(t),
+        white: 0,
         lines: Vec::new(),
         slants: Vec::new(),
         of: Of::Other,

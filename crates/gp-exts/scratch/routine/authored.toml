@@ -57,24 +57,31 @@ rows = [
 
 # Its turns, a row for each place of each turn: the song's frame the turn
 # starts on, the frames of the slide at its end, how many places on that
-# is, the move done in the row's place and the frames it takes to come
-# round. The song is 120 beats a minute, 30 frames a beat: two turns of
-# eight beats, the back row swaying (move 0, four beats round) and the
-# front hopping (move 1, two beats round), then the other way about. The
-# last row is the routine's end. It is what gp move routine --table writes
-# of such a routine for this game (docs/moves.md, "A routine in a game").
+# is, the move done in the row's place, the frames it takes to come round,
+# and the turn's burst of light: the frames it takes to go from the turn's
+# start, and those it comes up over before it. The song is 120 beats a
+# minute, 30 frames a beat: three turns of eight beats, the back row swaying
+# (move 0, four beats round) and the front hopping (move 1, two beats
+# round), then the other way about, then as at first. The actors slide into
+# the second turn; the third has no slide before it and starts with a
+# burst, which is all that takes each actor to its next place. The last row
+# is the routine's end. These are the tables gp move routine --table writes
+# (docs/moves.md, "A routine in a game"), a burst on one turn only.
 [[asset]]
 name = "routine_turns"
 format = "table"
-columns = ["at", "slide", "step", "move", "round"]
+columns = ["at", "slide", "step", "move", "round", "burst", "burst_up"]
 rows = [
-  [0, 30, 1, 0, 120],
-  [0, 30, 1, 0, 120],
-  [0, 30, 1, 1, 60],
-  [240, 0, 1, 1, 60],
-  [240, 0, 1, 1, 60],
-  [240, 0, 1, 0, 120],
-  [480, 0, 0, 0, 0],
+  [0, 30, 1, 0, 120, 0, 0],
+  [0, 30, 1, 0, 120, 0, 0],
+  [0, 30, 1, 1, 60, 0, 0],
+  [240, 0, 1, 1, 60, 0, 0],
+  [240, 0, 1, 1, 60, 0, 0],
+  [240, 0, 1, 0, 120, 0, 0],
+  [480, 0, 0, 0, 120, 15, 4],
+  [480, 0, 0, 0, 120, 15, 4],
+  [480, 0, 0, 1, 60, 15, 4],
+  [720, 0, 0, 0, 0, 0, 0],
 ]
 
 # The stage: one screen. The actors are stood where the routine's places

@@ -1,14 +1,17 @@
 # The routine from its first frame to past its end: three actors come in
 # one after another, do their places' moves, slide a place on over the first
 # turn's last beat, and hold the last frame from the end (GitHub issue 440).
+# The third turn has no slide before it and starts with a burst of light
+# (GitHub issue 447): each actor is lit up to the turn's start, is at its
+# next place on it, and is itself again 15 frames on.
 format = "0.2.0"
 model = "routine"
 level = "main"
-description = "Three actors through a routine of two turns"
+description = "Three actors through a routine: a slide into its second turn, a burst into its third"
 recorded = "hand"
 frames = 500
 holds = []
-digest = "b29d811fd936bc275fd438eb1011186e4867b63f6d6f0542e23a9adef27fe857"
+digest = "43b0116572a766c00cc450bb0fecc6b0903ceed98a31c5e40cd170be8ae08577"
 
 [[expect]]
 frame = 120
@@ -44,6 +47,41 @@ equals = "120"
 frame = 300
 path = "entities.soloist[0].x"
 equals = "40"
+
+[[expect]]
+frame = 478
+path = "entities.actor[0].x"
+equals = "200"
+
+[[expect]]
+frame = 478
+path = "entities.actor[0].ext[1]"
+equals = "0"
+
+[[expect]]
+frame = 480
+path = "entities.actor[0].ext[1]"
+equals = "128"
+
+[[expect]]
+frame = 482
+path = "entities.actor[0].ext[1]"
+equals = "255"
+
+[[expect]]
+frame = 482
+path = "entities.actor[0].x"
+equals = "120"
+
+[[expect]]
+frame = 490
+path = "entities.soloist[0].ext[1]"
+equals = "119"
+
+[[expect]]
+frame = 499
+path = "entities.actor[0].ext[1]"
+equals = "0"
 
 [[expect]]
 frame = 500

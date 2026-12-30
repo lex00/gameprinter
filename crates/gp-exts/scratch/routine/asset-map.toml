@@ -5,7 +5,7 @@
 schema = 1
 source = "routine"
 title = "Routine"
-sha256 = "2fcd1d08cde9bf9d3d1857f4fb098949de5ca18733283ebee5e8a67cb335ed16"
+sha256 = "c2520a5e45bc133004e9b78de81eccaf762f1bd6a418411f7d0689e3babb1e69"
 
 [[asset]]
 name = "tiles"
@@ -49,20 +49,22 @@ column = [
 [[asset]]
 name = "routine_turns"
 format = "table"
-count = 7
+count = 10
 column = [
-  { name = "at", region = "prg", offset = 0x0058, hi_offset = 0x005f },
-  { name = "slide", region = "prg", offset = 0x0066, hi_offset = 0x006d },
-  { name = "step", region = "prg", offset = 0x0074, hi_offset = 0x007b },
-  { name = "move", region = "prg", offset = 0x0082, hi_offset = 0x0089 },
-  { name = "round", region = "prg", offset = 0x0090, hi_offset = 0x0097 },
+  { name = "at", region = "prg", offset = 0x0058, hi_offset = 0x0062 },
+  { name = "slide", region = "prg", offset = 0x006c, hi_offset = 0x0076 },
+  { name = "step", region = "prg", offset = 0x0080, hi_offset = 0x008a },
+  { name = "move", region = "prg", offset = 0x0094, hi_offset = 0x009e },
+  { name = "round", region = "prg", offset = 0x00a8, hi_offset = 0x00b2 },
+  { name = "burst", region = "prg", offset = 0x00bc, hi_offset = 0x00c6 },
+  { name = "burst_up", region = "prg", offset = 0x00d0, hi_offset = 0x00da },
 ]
 
 [[asset]]
 name = "level"
 format = "level-grid"
 region = "prg"
-offset = 0x009e
+offset = 0x00e4
 width = 16
 height = 15
 legend = ".#G="

@@ -28,6 +28,14 @@
 //! A move played once over a turn has the turn's length as its `round`,
 //! and one played faster a shorter `round`. A step back is the places
 //! less it: the places go round.
+//!
+//! A burst of light (GitHub issue 447) is two more columns of the turns,
+//! which a game may leave out ([`BURST`]): `burst`, the frames from a
+//! turn's start over which every actor goes from white back to itself (0
+//! for a turn that starts with none), and `burst_up`, the frames before
+//! the turn's start over which it comes up to white. [`Chart::lit`] says
+//! how lit the actors are on a frame, the hook keeps that in the body's
+//! word [`LIT`], and [`lit`] gives it to what draws the body.
 
 use crate::ext::{Ext, ExtCx};
 use crate::fx::Fx;
@@ -49,6 +57,9 @@ pub const COLUMNS: [&str; 11] = [
     "round",
 ];
 
+/// The turns' columns of a burst, which a game may leave out.
+pub const BURST: [&str; 2] = ["burst", "burst_up"];
+
 /// The counter of the model that holds the song's frame.
 pub const SONG: &str = "song";
 
@@ -57,6 +68,20 @@ pub const SONG: &str = "song";
 /// no word of a body (docs/moves.md, "A routine in a game"). Its entity's
 /// `plays` has another.
 pub const SIZE: usize = 0;
+
+/// The word of an actor's body that holds how lit it is, 0 for not at all
+/// to 255 for a burst at its full, in a game whose actors' entity names the
+/// column `burst`. Its entity's `plays` has another.
+pub const LIT: usize = 1;
+
+/// How lit the body `body` of `world` is, 0 to 255, for what draws it:
+/// None for a body whose entity names no column `burst`.
+#[must_use]
+pub fn lit(spec: &crate::spec::Spec, world: &crate::world::World, body: usize) -> Option<i64> {
+    let b = world.bodies.get(body)?;
+    let kind = spec.kinds.get(b.kind)?;
+    (kind.ext_tables.contains_key(BURST[0])).then(|| b.ext[LIT].clamp(0, 255))
+}
 
 /// A routine as its tables hold it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +97,9 @@ pub struct Chart<'a> {
     pub step: &'a [i64],
     pub mv: &'a [i64],
     pub round: &'a [i64],
+    /// The burst's columns, empty for a routine with none.
+    pub burst: &'a [i64],
+    pub burst_up: &'a [i64],
 }
 
 /// Where an actor is on a frame.
@@ -89,7 +117,8 @@ pub struct Stands {
 }
 
 impl<'a> Chart<'a> {
-    /// The chart whose columns `column` gives by name ([`COLUMNS`]).
+    /// The chart whose columns `column` gives by name ([`COLUMNS`], and
+    /// [`BURST`], empty for a routine with none).
     pub fn of(mut column: impl FnMut(&str) -> &'a [i64]) -> Self {
         let [
             x,
@@ -104,6 +133,7 @@ impl<'a> Chart<'a> {
             mv,
             round,
         ] = COLUMNS.map(&mut column);
+        let [burst, burst_up] = BURST.map(&mut column);
         Self {
             x,
             y,
@@ -116,6 +146,8 @@ impl<'a> Chart<'a> {
             step,
             mv,
             round,
+            burst,
+            burst_up,
         }
     }
 
@@ -194,6 +226,17 @@ impl<'a> Chart<'a> {
                 ));
             }
         }
+        let lights = [self.burst, self.burst_up];
+        if lights.iter().any(|c| !c.is_empty())
+            && lights
+                .iter()
+                .any(|c| c.len() != self.at.len() || c.iter().any(|v| *v < 0))
+        {
+            return Some(
+                "the columns `burst` and `burst_up` have a row for each of the turns' rows, none below 0"
+                    .into(),
+            );
+        }
         if let Some(e) = self.enter.iter().find(|e| **e as usize > plays) {
             return Some(format!(
                 "the entering move {} is past the entity's {plays} `plays` names",
@@ -201,6 +244,46 @@ impl<'a> Chart<'a> {
             ));
         }
         None
+    }
+
+    /// The turn `frame` of the song is in: the first before it starts and
+    /// the last from the routine's end.
+    #[must_use]
+    pub fn turn_at(&self, frame: u64) -> usize {
+        (1..self.turns())
+            .take_while(|i| self.starts(*i) <= frame)
+            .count()
+    }
+
+    /// How lit the actors are on `frame` of the song, 0 to 255: up to the
+    /// full over the `burst_up` frames before a turn starts, full on the
+    /// frame it starts, and back to nothing over its `burst` frames.
+    #[must_use]
+    pub fn lit(&self, frame: u64) -> i64 {
+        if self.burst.is_empty() {
+            return 0;
+        }
+        let (n, i) = (self.places(), self.turn_at(frame));
+        // What is left of a burst `gone` frames from its full, of `of`.
+        let left = |gone: u64, of: i64| {
+            if (gone as i64) < of {
+                255 - 255 * gone as i64 / of
+            } else {
+                0
+            }
+        };
+        let going = left(frame.saturating_sub(self.starts(i)), self.burst[i * n]);
+        let coming = if i + 1 < self.turns() {
+            let next = self.starts(i + 1);
+            left(next.saturating_sub(frame), self.burst_up[(i + 1) * n])
+        } else {
+            0
+        };
+        if frame < self.starts(i) {
+            coming
+        } else {
+            going.max(coming)
+        }
     }
 
     /// Where the actor `who` (counted from 0, as many as the places) is on
@@ -213,7 +296,7 @@ impl<'a> Chart<'a> {
     pub fn stands(&self, who: usize, frame: u64) -> Stands {
         let (n, turns) = (self.places(), self.turns());
         let frame = frame.min(self.starts(turns).saturating_sub(1));
-        let i = (1..turns).take_while(|i| self.starts(*i) <= frame).count();
+        let i = self.turn_at(frame);
         // The place it has in a turn: the steps of the turns before on.
         let place = |turn: usize| {
             let gone: i64 = (0..turn).map(|j| self.step[j * n]).sum();
@@ -269,16 +352,13 @@ pub struct Actor;
 impl Ext for Actor {
     fn step(&self, cx: &mut ExtCx<'_>) {
         let kind = cx.spec.kind(cx.me);
-        let chart = Chart::of(|name| {
-            kind.ext_tables
-                .get(name)
-                .map(Vec::as_slice)
-                .unwrap_or_else(|| {
-                    panic!(
-                        "the model gives entity `{}`'s ext hook no `ext_tables.{name}`",
-                        kind.name
-                    )
-                })
+        let chart = Chart::of(|name| match kind.ext_tables.get(name) {
+            Some(c) => c,
+            None if BURST.contains(&name) => &[],
+            None => panic!(
+                "the model gives entity `{}`'s ext hook no `ext_tables.{name}`",
+                kind.name
+            ),
         });
         let song = cx.counter(SONG).unwrap_or_else(|| {
             panic!("the model has no counter `{SONG}`: a routine's actor reads the song's frame from it")
@@ -297,7 +377,8 @@ impl Ext for Actor {
             + (cx.world.bodies[..cx.id].iter())
                 .filter(|b| b.kind == cx.me.kind && b.active())
                 .count();
-        let s = chart.stands(who, (song + lead).max(0) as u64);
+        let now = (song + lead).max(0) as u64;
+        let s = chart.stands(who, now);
         let plays = crate::plays::of(cx.spec, cx.me).unwrap_or_else(|| {
             panic!(
                 "the model gives entity `{}` no `plays`: a routine's moves are its names",
@@ -315,22 +396,32 @@ impl Ext for Actor {
         me.y = s.y.sub(kind.size[1]);
         (me.vx, me.vy) = (Fx::ZERO, Fx::ZERO);
         me.ext[SIZE] = s.size.floor();
+        if !chart.burst.is_empty() {
+            assert!(
+                plays.word != LIT,
+                "entity `{}`: its `plays` word is not {LIT}, which holds how lit a burst has it",
+                kind.name
+            );
+            me.ext[LIT] = chart.lit(now);
+        }
         // In the game's first frames a round may have started before them:
         // it is then shown from the game's first frame.
         me.ext[plays.word] = crate::plays::word(s.mv, cx.frame.saturating_sub(s.into));
     }
 
     fn describe(&self) -> Vec<Record> {
-        const TABLES: [Table; 11] = {
+        const TABLES: [Table; 13] = {
             let mut out = [Table {
                 name: "",
                 kind: TableKind::Content,
-            }; 11];
+            }; 13];
             let mut i = 0;
             while i < 11 {
                 out[i].name = COLUMNS[i];
                 i += 1;
             }
+            out[11].name = BURST[0];
+            out[12].name = BURST[1];
             out
         };
         const PARAMS: [Param; 2] = [
@@ -348,7 +439,7 @@ impl Ext for Actor {
             like: "routine",
             params: &PARAMS,
             tables: &TABLES,
-            state: &["ext[0]", "ext[plays.word]"],
+            state: &["ext[0]", "ext[1]", "ext[plays.word]"],
             reads: &["counters.song"],
             writes: &["self.x", "self.y", "self.vx", "self.vy"],
             ..Record::EMPTY
@@ -365,7 +456,8 @@ mod tests {
     /// in 120 frames, 1 in 180 (90 in the second turn), 2 is the entering
     /// move of 30 frames, each actor 15 after the one before, the third
     /// place's first.
-    fn chart() -> [Vec<i64>; 11] {
+    /// The third turn starts with a burst: 4 frames up and 15 going.
+    fn chart() -> [Vec<i64>; 13] {
         let turn = |at: i64, slide: i64, step: i64, moves: [(i64, i64); 3]| {
             moves.map(|(m, round)| [at, slide, step, m, round])
         };
@@ -389,12 +481,24 @@ mod tests {
             col(2),
             col(3),
             col(4),
+            rows.iter()
+                .map(|r| if r[0] == 480 { 15 } else { 0 })
+                .collect(),
+            rows.iter()
+                .map(|r| if r[0] == 480 { 4 } else { 0 })
+                .collect(),
         ]
+    }
+
+    fn column(n: &str) -> usize {
+        (COLUMNS.iter().chain(&BURST))
+            .position(|x| *x == n)
+            .unwrap()
     }
 
     fn stands(who: usize, frame: u64) -> (i64, i64, i64, usize, u64) {
         let c = chart();
-        let chart = Chart::of(|n| &c[COLUMNS.iter().position(|x| *x == n).unwrap()]);
+        let chart = Chart::of(|n| &c[column(n)]);
         assert_eq!(chart.fault(3), None);
         let s = chart.stands(who, frame);
         (s.x.floor(), s.y.floor(), s.size.floor(), s.mv, s.into)
@@ -435,5 +539,23 @@ mod tests {
         assert_eq!(stands(1, 45), (200, 100, 60, 2, 15));
         // Once in, its move is as far round as the turn is.
         assert_eq!(stands(1, 70), (200, 100, 60, 0, 70));
+    }
+
+    #[test]
+    fn a_burst_comes_up_to_a_turn_s_start_and_goes() {
+        let c = chart();
+        let chart = Chart::of(|n| &c[column(n)]);
+        assert_eq!(chart.fault(3), None);
+        let lit = [240, 475, 477, 480, 485, 494, 495].map(|f| chart.lit(f));
+        assert_eq!(lit, [0, 0, 64, 255, 170, 17, 0]);
+        // A routine with no such columns has no burst.
+        let plain = Chart::of(|n| {
+            if BURST.contains(&n) {
+                &[]
+            } else {
+                &c[column(n)]
+            }
+        });
+        assert_eq!((plain.fault(3), plain.lit(480)), (None, 0));
     }
 }

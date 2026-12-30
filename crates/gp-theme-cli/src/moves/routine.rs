@@ -52,6 +52,10 @@ pub(crate) struct Routine {
     /// it is how an actor goes from one place and move to the next.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub burst: bool,
+    /// A burst's seconds: coming up before the turn's start, and going
+    /// after it. Default 0.06 and 0.25.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burst_time: Option<[f64; 2]>,
     /// How many places on an actor goes between turns. Default 1; a
     /// number below 0 goes the other way, and 0 keeps every actor where
     /// it is.
@@ -760,9 +764,8 @@ pub(crate) fn watch(
             } else {
                 l.beats[l.starts[i + 1]] - now
             };
-            (1.0 - since / BURST[1])
-                .max(1.0 - until / BURST[0])
-                .clamp(0.0, 1.0)
+            let [up, going] = l.routine.burst_time.unwrap_or(BURST);
+            (1.0 - since / going).max(1.0 - until / up).clamp(0.0, 1.0)
         };
         // The actors further up the picture first: they stand behind.
         let mut stands: Vec<(usize, Stands)> = (0..actors)
@@ -846,8 +849,8 @@ pub(crate) struct Table {
     /// A row a place: x, y, size, enter, enter_frames, enter_wait.
     pub places: Vec<[i64; 6]>,
     /// A row a place of a turn, then the end's: at, slide, step, move,
-    /// round.
-    pub turns: Vec<[i64; 5]>,
+    /// round, burst, burst_up.
+    pub turns: Vec<[i64; 7]>,
     /// The frames a second and the picture's pixels it was made for.
     pub fps: f64,
     pub size: [u32; 2],
@@ -969,6 +972,18 @@ impl Stage {
                 t.places.len(),
                 self.entities.join(", ")
             ));
+        }
+        // A burst the actors' entities don't read is not shown.
+        if t.turns.iter().any(|r| r[5] > 0) {
+            for entity in &self.entities {
+                let tables = &self.model.entities[entity].core.ext_tables;
+                if let Some(c) = (gp_sim::routine::BURST.iter()).find(|c| !tables.contains_key(**c))
+                {
+                    out.push(format!(
+                        "the routine has a burst and entities.{entity}'s ext_tables name no `{c}`: the game shows none"
+                    ));
+                }
+            }
         }
         // Each move's clip of the model's, held to the frames the routine
         // plays it over.
@@ -1206,6 +1221,14 @@ impl Laid {
             } else {
                 0
             };
+            // A burst as the turn starts, but the first: its frames going,
+            // and coming up before it.
+            let [up, going] = if r.burst && i > 0 {
+                let [up, going] = r.burst_time.unwrap_or(BURST);
+                [up, going].map(|s| ((s * fps).round() as i64).max(1))
+            } else {
+                [0, 0]
+            };
             for place in &r.place {
                 let name = &t.moves[&place.row];
                 let beats = if t.once {
@@ -1224,10 +1247,12 @@ impl Laid {
                     r.step.rem_euclid(n as i64),
                     number(name, beats)?,
                     round.max(1),
+                    going,
+                    up,
                 ]);
             }
         }
-        turns.push([frame(self.starts[r.turn.len()] as f64), 0, 0, 0, 0]);
+        turns.push([frame(self.starts[r.turn.len()] as f64), 0, 0, 0, 0, 0, 0]);
         let most = (places.iter().flatten())
             .chain(turns.iter().flatten())
             .copied()
@@ -1263,6 +1288,8 @@ impl Laid {
             step,
             mv,
             round,
+            burst,
+            burst_up,
         ] = t.columns();
         let chart = gp_sim::routine::Chart {
             x: &x,
@@ -1276,6 +1303,8 @@ impl Laid {
             step: &step,
             mv: &mv,
             round: &round,
+            burst: &burst,
+            burst_up: &burst_up,
         };
         if let Some(f) = chart.fault(t.names.len()) {
             bail!("the routine makes no table a game can play: {f}");
@@ -1286,8 +1315,9 @@ impl Laid {
 }
 
 impl Table {
-    /// Its columns, in `gp_sim::routine::COLUMNS`' order.
-    pub fn columns(&self) -> [Vec<i64>; 11] {
+    /// Its columns, in `gp_sim::routine::COLUMNS`' order, then its
+    /// `BURST`'s.
+    pub fn columns(&self) -> [Vec<i64>; 13] {
         std::array::from_fn(|c| {
             if c < 6 {
                 self.places.iter().map(|r| r[c]).collect()
@@ -1313,7 +1343,7 @@ impl Table {
              columns = [\"x\", \"y\", \"size\", \"enter\", \"enter_frames\", \"enter_wait\"]\n\
              rows = [\n{}]\n\n\
              [[asset]]\nname = \"routine_turns\"\nformat = \"table\"\n\
-             columns = [\"at\", \"slide\", \"step\", \"move\", \"round\"]\n\
+             columns = [\"at\", \"slide\", \"step\", \"move\", \"round\", \"burst\", \"burst_up\"]\n\
              rows = [\n{}]\n",
             self.size[0],
             self.size[1],
@@ -1339,7 +1369,7 @@ mod tests {
         let t = Table {
             names: vec!["hop".into()],
             places: vec![[1, 2, 3, 0, 0, 0]],
-            turns: vec![[0, 0, 0, 0, 60], [120, 0, 0, 0, 0]],
+            turns: vec![[0, 0, 0, 0, 60, 0, 0], [120, 0, 0, 0, 0, 0, 0]],
             fps: 60.0,
             size: [256, 240],
             lead: 0,
@@ -1518,16 +1548,27 @@ speed = 2
             let t = l.table(None).unwrap();
             assert_eq!(t.names, ["hop", "rise", "spin"]);
             let c = t.columns();
-            let chart = gp_sim::routine::Chart::of(|n| {
-                &c[(gp_sim::routine::COLUMNS.iter())
-                    .position(|x| *x == n)
-                    .unwrap()]
-            });
+            let names = gp_sim::routine::COLUMNS
+                .iter()
+                .chain(&gp_sim::routine::BURST);
+            let chart =
+                gp_sim::routine::Chart::of(|n| &c[names.clone().position(|x| *x == n).unwrap()]);
+            // The burst is the routine's: on the second turn's start, at
+            // its full, and gone a quarter second on.
+            let lit = [239, 240, 255].map(|f| chart.lit(f));
+            assert_eq!(
+                lit,
+                if l.routine.burst {
+                    [192, 255, 0]
+                } else {
+                    [0; 3]
+                }
+            );
             for (who, f) in (0..3).flat_map(|w| (0..480u64).map(move |f| (w, f))) {
                 let (a, b) = (l.stands(who, f as f64 / 60.0), chart.stands(who, f));
                 let round = t.turns[f as usize / 240 * 3..][..3]
                     .iter()
-                    .chain(&[[0, 0, 0, 1, 30]])
+                    .chain(&[[0, 0, 0, 1, 30, 0, 0]])
                     .find(|r| r[3] == b.mv as i64)
                     .unwrap()[4] as f64;
                 let near = |x: f64, y: gp_sim::Fx, by: f64| (x - y.0 as f64 / 65536.0).abs() <= by;

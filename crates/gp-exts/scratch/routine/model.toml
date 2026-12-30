@@ -83,6 +83,8 @@ lead = -1
 
 [entities.actor.ext_tables]
 at = "routine_turns.at"
+burst = "routine_turns.burst"
+burst_up = "routine_turns.burst_up"
 enter = "routine_places.enter"
 enter_frames = "routine_places.enter_frames"
 enter_wait = "routine_places.enter_wait"
@@ -179,6 +181,8 @@ lead = -1
 
 [entities.soloist.ext_tables]
 at = "routine_turns.at"
+burst = "routine_turns.burst"
+burst_up = "routine_turns.burst_up"
 enter = "routine_places.enter"
 enter_frames = "routine_places.enter_frames"
 enter_wait = "routine_places.enter_wait"

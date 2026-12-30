@@ -196,8 +196,13 @@ pub fn leaves(spec: &Spec, w: &World) -> Vec<(Vec<Step>, Value)> {
 /// (`x`, `y`, `hp`): a fixed-point value in whole pixels (rounded down), a
 /// flag as 0 or 1. None for a body or a field that is not there, and for
 /// a field of words. A theme's place reads its lane, distance and height
-/// through this (GitHub issue 296).
+/// through this (GitHub issue 296). `lit` is how lit a routine's burst has
+/// the body, 0 to 255 (`gp_sim::routine::lit`; GitHub issue 447): a look
+/// draws it toward white by that.
 pub fn body_field(spec: &Spec, w: &World, body: usize, field: &str) -> Option<i64> {
+    if field == "lit" {
+        return gp_sim::routine::lit(spec, w, body);
+    }
     let b = w.bodies.get(body)?;
     let kind = spec.kinds.get(b.kind)?;
     let origin = spec.levels.get(w.level)?.origin;

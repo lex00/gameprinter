@@ -554,6 +554,20 @@ function sheetOf(n, w, h) {
   return sheet;
 }
 
+// The picture `img` with every colour `white` of 255 of the way to white,
+// each pixel as covered as it was: a body in a burst of light (GitHub issue
+// 447; the fourteenth of a draw). The tools' painter makes the same
+// (`whitened`, gp_look::paint).
+export function whitened(img, white) {
+  const on = new OffscreenCanvas(img.width, img.height).getContext("2d");
+  on.drawImage(img, 0, 0);
+  on.globalCompositeOperation = "source-atop";
+  on.globalAlpha = white / 255;
+  on.fillStyle = "#fff";
+  on.fillRect(0, 0, img.width, img.height);
+  return on.canvas;
+}
+
 export function paintPicture(ctx, img, d, k, sized = (i) => i) {
   const [, x, y, w, h, fx, fy, , cut, clip, tf, lines, slants] = d;
   const u = k / 16;
@@ -685,11 +699,14 @@ export function paintFrame(ctx, a, k, from) {
     } else {
       const img = kind === "art" ? from.art(src[1]) : kind === "tint" ? from.tint(src[1], src[2]) : from.own(src[1]);
       if (!img) continue;
+      // A body in a burst of light (GitHub issue 447): the picture it is
+      // drawn from, at the size it is drawn, toward white.
+      const lit = d[13] ? (i) => whitened(i, d[13]) : (i) => i;
       // The build's own pictures stay sharp; art is smoothed.
       ctx.imageSmoothingEnabled = kind === "art";
       // The picture in its box, cut, flipped, and for a theme on the new
       // format turned by its transform or drawn line by line.
-      paintPicture(ctx, img, d, k, kind === "art" ? boxed : (i) => i);
+      paintPicture(ctx, img, d, k, kind === "art" ? (i) => lit(boxed(i)) : lit);
     }
   }
   ctx.globalAlpha = 1;

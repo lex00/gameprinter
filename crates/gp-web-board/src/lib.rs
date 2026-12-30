@@ -425,6 +425,7 @@ mod tests {
             cut: Vec::new(),
             clip: Some([0, 0, 8, 8]),
             transform: None,
+            white: 0,
             lines: Vec::new(),
             slants: Vec::new(),
             of: gp_present::art::Of::Level,

@@ -893,6 +893,21 @@ impl Preview {
                         a.push(serde_json::json!(d.slants));
                     }
                 }
+                // How far toward white, the fourteenth, only on a draw of
+                // a body in a burst of light (GitHub issue 447).
+                if d.white > 0
+                    && let Some(a) = v.as_array_mut()
+                {
+                    let empty: [i64; 0] = [];
+                    for at in a.len()..13 {
+                        a.push(if at == 10 {
+                            serde_json::Value::Null
+                        } else {
+                            serde_json::json!(empty)
+                        });
+                    }
+                    a.push(serde_json::json!(d.white));
+                }
                 v
             })
             .collect();
