@@ -126,11 +126,18 @@ fn a_sequence_plays_once_and_a_load_shows_the_same_picture() {
     let g = game();
     let mut p = page(&g, "");
     let (mut seen, mut saves) = (Vec::new(), Vec::new());
+    // What the page reads the pictures of ahead (GitHub issue 448): the
+    // sequence a body plays, by the words of a look's `#+ play` lines,
+    // from the frame it starts on. No hook here says what is to come.
+    let mut ahead = Vec::new();
     for n in 0..80 {
         p.step(cheered(n), false).unwrap();
         seen.push(own(&g, &p));
         saves.push((p.save_record(""), p.state()));
+        ahead.push(p.art_ahead(300));
     }
+    assert_eq!(ahead[START - 1], "[]");
+    assert_eq!(ahead[START], r#"["player cheer"]"#);
     let [a, b, c] = g.cheer.clone();
     assert_eq!(
         runs(&seen),

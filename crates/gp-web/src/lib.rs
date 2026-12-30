@@ -923,6 +923,25 @@ impl Preview {
         Ok(out.to_string())
     }
 
+    /// The pose sequences the game shows now or starts within `frames`
+    /// frames, as far as its hooks say ([`gp_sim::ext::hook_plays_ahead`]),
+    /// as JSON: each once as `"ENTITY NAME"`, the words of a look's `#+
+    /// play` lines. The page reads those sequences' pictures ahead of the
+    /// frame that shows them and lets go of the rest, so a look of
+    /// thousands of pictures is never held whole (GitHub issue 448).
+    pub fn art_ahead(&self, frames: u64) -> String {
+        let (spec, world) = (self.interp.spec(), self.interp.world());
+        let names: Vec<String> =
+            gp_sim::ext::hook_plays_ahead(spec, world, self.interp.exts(), frames)
+                .into_iter()
+                .filter_map(|(kind, n)| {
+                    let has = spec.plays.iter().find(|p| p.kind == kind)?;
+                    Some(format!("{} {}", spec.kinds[kind].name, has.names.get(n)?))
+                })
+                .collect();
+        serde_json::json!(names).to_string()
+    }
+
     /// Runs one frame with controller 1's bits (A, B, Select, Start, Up,
     /// Down, Left, Right from bit 0). A reset starts the game over.
     pub fn step(&mut self, buttons: u8, reset: bool) -> Result<(), String> {

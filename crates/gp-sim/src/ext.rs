@@ -107,6 +107,50 @@ pub trait Ext: Send + Sync {
     fn sound_requests(&self, _spec: &Spec, _world: &World, _id: usize) -> Vec<(u8, u8)> {
         Vec::new()
     }
+
+    /// The pose sequences this instance will start within `frames` frames
+    /// of `world`, each by its number among its entity's `plays` names, as
+    /// far as the hook can say: one that starts them from a table (a
+    /// routine's turns) reads the rows to come. It's for presentation: a
+    /// page reads a sequence's pictures before the frame that first shows
+    /// them and lets go of those no longer played, so it never holds a
+    /// whole theme ([`hook_plays_ahead`]; GitHub issue 448). It never
+    /// changes the world, and a sequence it leaves out is only read late.
+    /// The default says none.
+    fn plays_ahead(&self, _spec: &Spec, _world: &World, _id: usize, _frames: u64) -> Vec<usize> {
+        Vec::new()
+    }
+}
+
+/// The pose sequences shown now or soon, each once as its body's kind and
+/// its number among the kind's `plays` names: the one every active body
+/// plays on `world`'s frame, then those every hooked instance says it
+/// starts within `frames` frames ([`Ext::plays_ahead`]), in body order.
+pub fn hook_plays_ahead(spec: &Spec, world: &World, exts: &Exts, frames: u64) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut add = |kind: usize, n: usize| {
+        if !out.contains(&(kind, n)) {
+            out.push((kind, n));
+        }
+    };
+    for (i, b) in world.bodies.iter().enumerate() {
+        if !b.active() {
+            continue;
+        }
+        let Some(has) = crate::plays::of(spec, b) else {
+            continue;
+        };
+        let now = (b.ext.get(has.word)).and_then(|w| crate::plays::read(*w, world.frame));
+        if let Some((n, _)) = now {
+            add(b.kind, n);
+        }
+        if let Some(h) = spec.kind(b).ext.as_ref().and_then(|n| exts.get(n)) {
+            for n in h.plays_ahead(spec, world, i, frames) {
+                add(b.kind, n);
+            }
+        }
+    }
+    out
 }
 
 /// The sound requests made on the frame that led to `world`: the model's

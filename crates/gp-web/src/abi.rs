@@ -669,6 +669,15 @@ pub extern "C" fn gp_art_frame() -> i32 {
     result(with_preview(|p| p.art_frame()))
 }
 
+/// The pose sequences shown now or within `frames` frames, as JSON
+/// (`Preview::art_ahead`): what the page reads the pictures of ahead. A
+/// module with no such export (one built before it) says none, and the
+/// page reads a sequence's pictures when a frame first draws one.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_art_ahead(frames: u32) -> i32 {
+    result(with_preview(|p| Ok(p.art_ahead(u64::from(frames)))))
+}
+
 /// Sets the picture and sound options (`Preview::set_view`, UTF-8 bytes).
 #[unsafe(no_mangle)]
 pub extern "C" fn gp_view(ptr: *mut u8, len: usize) -> i32 {
