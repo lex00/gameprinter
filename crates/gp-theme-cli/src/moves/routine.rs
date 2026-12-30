@@ -1126,6 +1126,16 @@ impl Stage {
     }
 }
 
+/// A move's name as a model's `plays` names it (GitHub issue 462): the
+/// library's name with `_` in the place of every character a model's name
+/// can't have, so `side-step` is `side_step`. The table's numbers, its
+/// notes and a theme's check all go by this.
+pub(crate) fn plays_name(m: &str) -> String {
+    m.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
 /// The names of a table's assets in a game's authored.toml.
 const ASSETS: [&str; 3] = ["routine_places", "routine_turns", "routine_taps"];
 
@@ -1225,11 +1235,20 @@ impl Laid {
     pub fn table(&self, stage: Option<&Stage>) -> Result<Table> {
         let r = &self.routine;
         let (fps, size) = stage.map_or(PLAIN, |s| (s.fps, s.size));
-        let names: Vec<String> =
-            stage.map_or_else(|| self.moves.keys().cloned().collect(), |s| s.names.clone());
+        let names: Vec<String> = stage.map_or_else(
+            || {
+                let mut all: Vec<String> = self.moves.keys().map(|m| plays_name(m)).collect();
+                all.sort();
+                all.dedup();
+                all
+            },
+            |s| s.names.clone(),
+        );
         // A move's number: the name for it over these beats a round
-        // (`hop_2`) when the entity has one, else the move's own.
+        // (`hop_2`) when the entity has one, else the move's own, each as
+        // a model names it ([`plays_name`]).
         let number = |m: &str, beats: f64| -> Result<i64> {
+            let m = &plays_name(m);
             let over = format!("{m}_{}", beats.round());
             (names.iter().position(|n| *n == over))
                 .or_else(|| names.iter().position(|n| n == m))
@@ -1388,7 +1407,17 @@ impl Laid {
         if let Some(f) = held.fault() {
             bail!("the routine's charts make no table a game can play: {f}");
         }
-        t.notes = stage.map_or_else(Vec::new, |s| s.notes(&t));
+        // A move the model names another way than the library does.
+        t.notes = (self.moves.keys())
+            .filter(|m| plays_name(m) != **m)
+            .map(|m| {
+                format!(
+                    "the move {m} is `{}` among the `plays` names: a model's name has letters, digits and `_`",
+                    plays_name(m)
+                )
+            })
+            .collect();
+        t.notes.extend(stage.map_or_else(Vec::new, |s| s.notes(&t)));
         Ok(t)
     }
 }
@@ -1674,6 +1703,21 @@ speed = 2
         assert_eq!(t.taps, [[75, 0, 30, 0], [240, 1, 0, 0], [240, 3, 0, 1]]);
         assert!(
             t.text().contains("name = \"routine_taps\"") && t.text().contains("0 easy, 1 hard")
+        );
+        // A move the library names with a hyphen is the model's with `_`.
+        let hyphen: Routine = toml::from_str(&text.replace("spin", "side-step")).unwrap();
+        let beats: Vec<f64> = (0..=16).map(|i| f64::from(i) * 0.5).collect();
+        let t = (hyphen.laid("s.m4a".into(), beats, |n| {
+            Ok((n.into(), if n == "hop" { 2.0 } else { 3.0 }))
+        }))
+        .unwrap()
+        .table(None)
+        .unwrap();
+        assert_eq!(t.names, ["hop", "rise", "side_step"]);
+        assert!(
+            t.notes[0].contains("side-step is `side_step`"),
+            "{:?}",
+            t.notes
         );
         for l in [&l, &once, &still] {
             let t = l.table(None).unwrap();
