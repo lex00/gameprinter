@@ -298,6 +298,10 @@ const romIdOf = (sha) => GAMES.flatMap((g) => g.roms).find((r) => r.sha256 === s
 // With `check_hold=MS` in a frame's URL, or `__checkHoldNow(MS)` called in
 // it, its contexts are held suspended for MS ms whatever the page asks, as
 // a browser holds one until its output starts or until a gesture it takes.
+// Once a check makes `__check.trace` a list, each buffer started is put on
+// it as [the game's frame it was made on, its swing in 16-bit steps, the
+// context's time it is heard at, the context's time now], and
+// `__checkClock()` is the game's frame and the newest context's time now.
 function audioProbe() {
   const a = (window.__check = { buffers: 0, loud: 0, lead: null, held: 0 });
   const AC = window.AudioContext;
@@ -365,13 +369,16 @@ function audioProbe() {
     }
     a.buffers++;
     if (hi - lo > 0.01) a.loud++;
+    this.__swing = Math.round(Math.max(hi, -lo, 0) * 32768);
     return copy.call(this, f, ...rest);
   };
   const start = AudioBufferSourceNode.prototype.start;
   AudioBufferSourceNode.prototype.start = function (when = 0, ...rest) {
     a.lead = when - this.context.currentTime;
+    if (a.trace) a.trace.push([window.__gp?.state?.().frame ?? -1, this.buffer?.__swing ?? 0, when, this.context.currentTime]);
     return start.call(this, when, ...rest);
   };
+  window.__checkClock = () => [window.__gp?.state?.().frame ?? -1, made.at(-1)?.currentTime ?? null];
 }
 
 // A section's own server, browser context, page and the helpers its checks
@@ -2988,6 +2995,18 @@ async function themeInRegion(S) {
 // 400 frames in the theme: the page reads all three, each start of the role
 // plays the next take (1, 2, 3, 1, ...), and the same run played again
 // starts the same takes at the same frames.
+//
+// Then a song that follows its counter (GitHub issue 449), in the script's
+// second theme `song`: the role `song` is where the counter `songat` is, a
+// count of the game's frames, and frame N of its three minutes swings
+// between N and -N, so each buffer the page queues says which frame of the
+// song it holds. Held on every buffer queued: its swing is the frame the
+// game was on when it was made (nothing after the song's end), and it is
+// heard 0.04 to 0.15 s after: a game with such a role is queued at most
+// 0.12 s ahead (preview.js `ahead`). The song's start and its end are played from a
+// run of buttons (the end from frame 10,500 on, since the whole of it takes
+// three minutes: --song-whole plays it all); a pause, a held rewind and a
+// load are played live, with the shell's keys.
 const takesDir = resolve(opt("mosshop-takes") ?? `${dist}.mosshop-takes`);
 const takesHere = existsSync(join(takesDir, "bundle.json")) && existsSync(join(takesDir, "themes", "takes", "look.txt"));
 async function themeSoundTakes(S) {
@@ -3030,7 +3049,130 @@ async function themeSoundTakes(S) {
   const two = await played(2);
   const same = JSON.stringify(two.log) === JSON.stringify(one.log);
   check(same, `played again, the same run starts the same takes at the same frames (${(two.log ?? []).map(([f, , k]) => `${f}:${k}`).slice(0, 6).join(" ")} ...)`);
+  await followingSong(S);
   check(S.errors.length === 0, `no page errors (${S.errors.join("; ")})`);
+}
+
+// The song's frames, as scripts/web/mosshop-takes.sh makes it.
+const SONG = 10800;
+const songWhole = process.argv.includes("--song-whole");
+async function followingSong(S) {
+  const { p, check, gp, key } = S;
+  S.runs.set("song", framesOf([], SONG + 120));
+  // The page in the theme, its sound started and each buffer kept; the
+  // buffers so far are taken with `taken`.
+  const open = async (query) => {
+    await p.goto(`${S.origin}/game/index.html?files=here&theme=song${query}`);
+    const ready = await S.until(() => typeof window.__gp?.unlockAudio === "function" && typeof window.__gp?.state === "function");
+    await gp(() => {
+      window.__check.trace = [];
+      window.__gp.unlockAudio();
+    }).catch(() => {});
+    return ready && (await S.until(() => window.__check.trace.some((b) => b[1] > 0), null, 30000));
+  };
+  const taken = () => gp(() => window.__check.trace.splice(0));
+  const frameNow = () => gp(() => window.__gp.state().frame);
+  const reach = (n, ms = 30000) => S.until((n) => window.__gp.state().frame >= n, n, ms);
+  // The song heard against the counter, a reading every 100 ms for `ms`:
+  // the game's frame less the frame of the song the context is playing
+  // then, in frames. `bufs` are the buffers the readings fall in.
+  const lags = async (ms, bufs) => {
+    const clocks = [];
+    for (let t = 0; t < ms; t += 100) {
+      clocks.push(await gp(() => window.__checkClock()));
+      await p.waitForTimeout(100);
+    }
+    bufs.push(...(await taken()));
+    return clocks.flatMap(([frame, now]) => {
+      const b = bufs.findLast((b) => b[2] <= now && now < b[2] + 735 / 44100);
+      return b && b[1] > 0 ? [frame - b[1]] : [];
+    });
+  };
+  const span = (v) => (v.length ? `${Math.min(...v)} to ${Math.max(...v)}` : "none");
+  const ms = (frames) => Math.round((frames * 1000) / 60);
+  // What every stretch is held to: each buffer is the song's frame of the
+  // game's frame it was made on, silent past the song's end, and heard
+  // within 0.15 s.
+  const all = [];
+  const held = (bufs) => {
+    all.push(...bufs);
+    return bufs.length > 0 && bufs.every(([f, swing]) => swing === (f >= 1 && f <= SONG ? f : 0));
+  };
+
+  // Its start, from a run with no button held.
+  check(await open(`&run=song${songWhole ? "" : "&to=600"}`), "in the theme song, the page plays the song's role (its three minutes read and its sound started)");
+  const start = [];
+  const startLags = await lags(2000, start);
+  check(await reach(songWhole ? SONG + 120 : 600, songWhole ? 240000 : 30000), `the run plays ${songWhole ? "the whole song and two seconds more" : "its first ten seconds"}`);
+  await p.waitForTimeout(400);
+  start.push(...(await taken()));
+  const first = start[0]?.[0] ?? -1;
+  check(held(start) && first >= 1 && first <= 300, `from the frame the sound starts (${first}), every buffer queued is the song's frame of the game's frame (${start.length} buffers to frame ${start.at(-1)?.[0]})`);
+  check(startLags.length >= 5 && startLags.every((l) => l >= 0 && l <= 9), `and the frame of the song heard is the counter's less ${span(startLags)} frames (${span(startLags.map(ms))} ms, ${startLags.length} readings)`);
+
+  // Its end: the last five seconds and two more.
+  let end = start;
+  if (!songWhole) {
+    check(await open("&run=song&from=10500"), "started at frame 10,500 of the run, the song plays from there");
+    end = [];
+  }
+  const endLags = songWhole ? [] : await lags(2000, end);
+  check(await reach(SONG + 120, 30000), "the run plays past the song's end");
+  await p.waitForTimeout(400);
+  end.push(...(await taken()));
+  const last = Math.max(0, ...end.filter((b) => b[1] > 0).map((b) => b[0]));
+  const after = end.filter((b) => b[0] > SONG);
+  check((songWhole || held(end)) && last >= SONG - 15 && after.length >= 60, `the song plays to its end (the last frame of it queued is ${last} of ${SONG}) and nothing after (${after.length} silent buffers)`);
+  if (!songWhole) check(endLags.length >= 5 && endLags.every((l) => l >= 0 && l <= 9), `heard there the counter's frame less ${span(endLags)} frames (${span(endLags.map(ms))} ms)`);
+  else {
+    // Over the whole song: how many of its frames were queued, and how
+    // far the lead moved from its start to its end.
+    const queued = new Set(start.filter((b) => b[1] > 0).map((b) => b[1])).size;
+    const lead = (bufs) => bufs.map((b) => b[2] - b[3]).sort((a, b) => a - b)[bufs.length >> 1];
+    const sung = start.filter((b) => b[1] > 0);
+    const [l0, l1] = [lead(sung.slice(0, 600)), lead(sung.slice(-600))];
+    check(queued >= (SONG - first) * 0.98, `over the whole song ${queued} of its ${SONG - first + 1} frames from ${first} were queued`);
+    check(l0 <= 0.15 && l1 <= 0.15, `and it is heard ${Math.round(l0 * 1000)} ms after the counter in its first ten seconds and ${Math.round(l1 * 1000)} ms in its last`);
+  }
+
+  // Live, with the shell's keys: a pause, a held rewind, a load.
+  check(await open(""), "played live, the song plays");
+  await reach(150);
+  const live = [];
+  await key("F2");
+  await p.waitForTimeout(500);
+  live.push(...(await taken()));
+  const paused = await frameNow();
+  await p.keyboard.down("Shift");
+  await key("1");
+  await p.keyboard.up("Shift");
+  await p.waitForTimeout(600);
+  const quiet = await taken();
+  check((await frameNow()) === paused && quiet.length === 0, `paused at frame ${paused} (F2), the counter stands and no sound is queued (${quiet.length} buffers in 0.6 s)`);
+  await key("F2");
+  await reach(paused + 30);
+  const resumed = await lags(1000, live);
+  const next = live.find((b) => b[0] > paused);
+  check(next?.[0] === paused + 1 && next[1] === paused + 1 && resumed.every((l) => l >= 0 && l <= 9) && resumed.length >= 3, `played on, the song starts again at frame ${next?.[0]} of it, heard the counter's frame less ${span(resumed)} frames`);
+  await reach(paused + 240);
+  live.push(...(await taken()));
+  const before = await frameNow();
+  await key("Backspace", 600);
+  await p.waitForTimeout(100);
+  const rewound = await lags(1000, live);
+  const back = live.find((b, i) => i > 0 && b[0] < live[i - 1][0]);
+  check(back && back[0] < before && back[1] === back[0] && rewound.every((l) => l >= 0 && l <= 9) && rewound.length >= 3, `after a held rewind from frame ${before}, the song plays from frame ${back?.[0]}, where the game is, heard the counter's frame less ${span(rewound)} frames`);
+  await reach((await frameNow()) + 60);
+  live.push(...(await taken()));
+  const mark = live.length;
+  await key("1");
+  await p.waitForTimeout(100);
+  const loaded = await lags(1000, live);
+  const got = live.slice(mark).find((b, i, v) => i > 0 && b[0] < v[i - 1][0]) ?? live[mark];
+  check(got?.[0] === paused + 1 && got[1] === paused + 1 && loaded.every((l) => l >= 0 && l <= 9) && loaded.length >= 3, `after the save of frame ${paused} is loaded (1), the song plays from frame ${got?.[0]}, heard the counter's frame less ${span(loaded)} frames`);
+  check(held(live), `and every buffer queued live is the song's frame of the game's frame (${live.length} buffers)`);
+  const leads = all.map((b) => b[2] - b[3]).sort((a, b) => a - b);
+  check(leads.length > 0 && leads[0] >= 0.04 && leads.at(-1) <= 0.15, `each of the ${leads.length} buffers is heard ${Math.round(leads[0] * 1000)} to ${Math.round((leads.at(-1) ?? 0) * 1000)} ms after it is made (middle ${Math.round((leads[leads.length >> 1] ?? 0) * 1000)} ms)`);
 }
 
 // ---- A stick and a pointer (GitHub issues 322, 330 and 331) ----
@@ -3976,7 +4118,7 @@ if (mosshopHere) add("theme-hud-over", 10, themeHudOver);
 else skips.push(`skip  theme-hud-over: no Moss Hop build with the made-up themes at ${mosshopDir} (scripts/web/mosshop-hud.sh DIR makes one; give it with --mosshop DIR)`);
 if (mosshopRegionHere) add("theme-in-region", 10, themeInRegion);
 else skips.push(`skip  theme-in-region: no Moss Hop build with the made-up theme instart at ${mosshopDir} (scripts/web/mosshop-hud.sh DIR makes one; give it with --mosshop DIR)`);
-if (takesHere) add("theme-sound-takes", 10, themeSoundTakes);
+if (takesHere) add("theme-sound-takes", 60, themeSoundTakes);
 else skips.push(`skip  theme-sound-takes: no Moss Hop build with the made-up sound role at ${takesDir} (scripts/web/mosshop-takes.sh DIR makes one; give it with --mosshop-takes DIR)`);
 if (aimHere) add("pointer", 15, pointerSection);
 else skips.push(`skip  pointer: no build of the scratch game aim at ${aimDir} (scripts/web/aim.sh DIR makes one; give it with --aim DIR)`);

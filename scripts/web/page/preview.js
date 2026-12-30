@@ -1477,6 +1477,17 @@ async function main() {
     audioAt += n / rate;
     return src;
   };
+  // How far ahead of the context's clock a frame is queued at most. A
+  // sound is heard that long after the game's frame it was made on, so a
+  // song that follows its counter (a sound role with `follows`) lags the
+  // picture it is danced to by as much. At 0.25 s the lead of a song of
+  // three minutes crept from 0.07 s in its first ten seconds to 0.23 s in
+  // its last, the context's clock running 0.09% slow of the game's, and
+  // stayed there (check-page.mjs, 2026-12-30, GitHub issue 449). A game
+  // with such a role queues at most 0.12 s ahead: the 0.05 s a frame
+  // starts at and the four frames a late browser frame catches up.
+  const follows = !!soundText && /^role .* follows$/m.test(JSON.parse(soundText).cues ?? "");
+  const ahead = follows ? 0.12 : 0.25;
   const play = () => {
     const f = p.audio();
     const audio = sound();
@@ -1491,9 +1502,9 @@ async function main() {
     if (audio.state !== "running") return;
     const now = audio.currentTime;
     audioAt = Math.max(audioAt, now + 0.05);
-    // At most 0.25 s ahead: a frame further on is dropped, so the lead
+    // At most `ahead` s ahead: a frame further on is dropped, so the lead
     // can't grow after a slow stretch either.
-    if (audioAt > now + 0.25) return;
+    if (audioAt > now + ahead) return;
     const b = audio.createBuffer(1, f.length, 44100);
     b.copyToChannel(f, 0);
     const src = audio.createBufferSource();

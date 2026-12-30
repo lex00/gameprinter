@@ -14,6 +14,13 @@
 # the page's own player files, so the frame is played by the page's
 # gp_web.wasm and preview.js.
 #
+# For the same section's song (GitHub issue 449) the copy also has a counter
+# `songat` that counts every frame from 0 and a music role `song` that
+# follows it, and a second theme, `song`, gives that role a sound of three
+# minutes, 10,800 frames, made here: a square tone whose swing in frame N of
+# the song is N, so a sample heard says which frame of the song it is.
+# `tick` has no file in that theme, and `song` none in `takes`.
+#
 # Moss Hop's art comes from its own ROM, which `just mosshop` assembles
 # into target/mosshop/mosshop.nes: lifted into $GP_HOME/work/assets/mosshop
 # (as `just check` does) when that folder has no lift yet. GP names the gp
@@ -50,11 +57,13 @@ old = "[counters.lives]\n"
 if s.count(old) != 1:
     sys.exit("mosshop-takes: Moss Hop's counters aren't the ones this script knows")
 beat = "[counters.beat]\nmax = 39\nwrap = true\n\n[[counters.beat.change]]\nevery = 1\n\n"
+beat += "[counters.songat]\nmax = 100000\n\n[[counters.songat.change]]\nevery = 1\n\n"
 role = '\n[[present.sound.roles]]\nname = "tick"\nkind = "sfx"\ncounter = "beat"\nequals = 0\ndescription = "A made-up tick every 40 frames, for the page check"\n'
+role += '\n[[present.sound.roles]]\nname = "song"\nkind = "music"\ncounter = "songat"\nheld = true\nfollows = true\ndescription = "A made-up song of three minutes that is where its counter is, for the page check"\n'
 # Every fact carries its evidence: these are this script's own.
 why = "".join(
     f'\n[evidence."{k}"]\nsource = "stated"\nconfidence = 100\n\n[[evidence."{k}".refs]]\nat = "scripts/web/mosshop-takes.sh:3"\nquote = "a made-up sound role"\n'
-    for k in ["counters.beat", "present.sound"]
+    for k in ["counters.beat", "counters.songat", "present.sound"]
 )
 open(p, "w").write(s.replace(old, beat + old) + role + why)
 PY
@@ -76,8 +85,18 @@ for f, period in zip(files, [50, 40, 30]):
     wav(f"{d}/{f}", period)
 open(f"{d}/look.txt", "w").write("gp-look 1\nid takes\ntitle Takes\nart art.txt\n" + "".join(f"file {f}\n" for f in files))
 open(f"{d}/art.txt", "w").write("gp-art 1\nscale 1\n")
+# The song: frame N's samples swing between N and -N, 49 samples each way.
+FRAMES, FRAME = 10800, 735
+data = b"".join((struct.pack("<98h", *([n] * 49 + [-n] * 49)) * 8)[: 2 * FRAME] for n in range(1, FRAMES + 1))
+d = f"{out}/themes/song"
+os.makedirs(f"{d}/sound/roles", exist_ok=True)
+head = b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 44100, 88200, 2, 16) + b"data" + struct.pack("<I", len(data))
+open(f"{d}/sound/roles/song.wav", "wb").write(head + data)
+open(f"{d}/look.txt", "w").write("gp-look 1\nid song\ntitle Song\nart art.txt\nfile sound/roles/song.wav\n")
+open(f"{d}/art.txt", "w").write("gp-art 1\nscale 1\n")
 index = json.load(open(f"{out}/themes/index.json"))
 index["themes"].append({"id": "takes", "title": "Takes"})
+index["themes"].append({"id": "song", "title": "Song"})
 json.dump(index, open(f"{out}/themes/index.json", "w"))
 PY
 echo "$out"
