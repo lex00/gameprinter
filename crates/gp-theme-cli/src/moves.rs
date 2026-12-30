@@ -284,7 +284,8 @@ pub enum MoveCmd {
     /// draws the routine over the song on the moves' plain figures. With
     /// --table it writes the routine as the tables a game plays it from,
     /// and with --theme says which of a theme's clips are as long as the
-    /// moves' rounds.
+    /// moves' rounds. With --game it says what of the game's authored.toml
+    /// the tables would change, and with --write changes it.
     Routine {
         /// The routine file.
         file: PathBuf,
@@ -314,6 +315,12 @@ pub enum MoveCmd {
         /// whether it is as long as the move's round.
         #[arg(long, value_name = "DIR", requires = "game")]
         theme: Option<PathBuf>,
+        /// Put the tables in the game's authored.toml, in the place of its
+        /// own `routine_places` and `routine_turns` or at its end. Without
+        /// it the lines that would change are said and nothing of the game
+        /// is written.
+        #[arg(long, requires = "game")]
+        write: bool,
     },
     /// List the moves, the best driver first, each with why it loses
     /// points.
@@ -1904,6 +1911,7 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             table,
             game,
             theme,
+            write,
         } => {
             if let Some(o) = out {
                 outside_git(o, "a routine's video")?;
@@ -1932,6 +1940,31 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
                 ));
                 for n in &t.notes {
                     said.push_str(&format!("note: {n}\n"));
+                }
+                if let Some(dir) = game {
+                    let file = dir.join("authored.toml");
+                    let was = fs::read_to_string(&file)
+                        .with_context(|| format!("reading {}", file.display()))?;
+                    let now = routine::placed(&was, &t);
+                    let changes = routine::changes(&was, &now);
+                    data["authored"] = json!({ "file": file, "changed": now != was,
+                        "written": *write && now != was, "changes": changes });
+                    if now == was {
+                        said.push_str(&format!("{} has these tables already.\n", file.display()));
+                    } else if *write {
+                        fs::write(&file, &now)
+                            .with_context(|| format!("writing {}", file.display()))?;
+                        said.push_str(&format!(
+                            "Wrote the tables into {}:\n{changes}Its pins are stale now: gp template build {} --write.\n",
+                            file.display(),
+                            dir.display()
+                        ));
+                    } else {
+                        said.push_str(&format!(
+                            "--write would put the tables into {}:\n{changes}",
+                            file.display()
+                        ));
+                    }
                 }
                 if let (Some(stage), Some(theme)) = (&stage, theme) {
                     let rows = stage.held(&l, &t, theme)?;

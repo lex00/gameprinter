@@ -1010,6 +1010,66 @@ impl Stage {
     }
 }
 
+/// The names of a table's two assets in a game's authored.toml.
+const ASSETS: [&str; 2] = ["routine_places", "routine_turns"];
+
+/// A game's authored.toml `text` with the table's two assets in the place
+/// of the first of those it has by their names, or at its end: an asset is
+/// its `[[asset]]` line, the comment lines right over it, and what follows
+/// to the next asset's.
+pub(crate) fn placed(text: &str, t: &Table) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut starts: Vec<usize> = (0..lines.len())
+        .filter(|i| lines[*i].trim() == "[[asset]]")
+        .map(|mut i| {
+            while i > 0 && lines[i - 1].starts_with('#') {
+                i -= 1;
+            }
+            i
+        })
+        .collect();
+    let first = starts.first().copied().unwrap_or(lines.len());
+    starts.push(lines.len());
+    let mut out: Vec<String> = lines[..first].iter().map(|l| (*l).to_owned()).collect();
+    let mut made = false;
+    let put = |out: &mut Vec<String>| {
+        out.extend(t.text().lines().map(str::to_owned));
+        out.push(String::new());
+    };
+    for w in starts.windows(2) {
+        let block = &lines[w[0]..w[1]];
+        let own = block.iter().any(|l| {
+            (l.strip_prefix("name = "))
+                .is_some_and(|n| ASSETS.contains(&n.trim().trim_matches('"')))
+        });
+        if !own {
+            out.extend(block.iter().map(|l| (*l).to_owned()));
+        } else if !std::mem::replace(&mut made, true) {
+            put(&mut out);
+        }
+    }
+    if !made {
+        if out.last().is_some_and(|l| !l.is_empty()) {
+            out.push(String::new());
+        }
+        put(&mut out);
+    }
+    while out.last().is_some_and(String::is_empty) {
+        out.pop();
+    }
+    out.join("\n") + "\n"
+}
+
+/// The lines `new` has and `old` has not, and the other way, as a change
+/// is shown: `-` before a line that goes and `+` before one that comes.
+pub(crate) fn changes(old: &str, new: &str) -> String {
+    let gone = old.lines().filter(|l| !new.lines().any(|n| n == *l));
+    let come = new.lines().filter(|l| !old.lines().any(|o| o == *l));
+    (gone.map(|l| format!("- {l}\n")))
+        .chain(come.map(|l| format!("+ {l}\n")))
+        .collect()
+}
+
 /// The report's rows, a line each.
 pub(crate) fn held_said(rows: &[Held]) -> String {
     let mut out = String::new();
@@ -1219,6 +1279,40 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A game's authored.toml takes a routine's tables in the place of its
+    /// own of their names, keeps the assets round them with their
+    /// comments, takes the same again with no change, and one with none
+    /// takes them at its end.
+    #[test]
+    fn a_table_goes_in_the_place_of_the_game_s_own() {
+        let t = Table {
+            names: vec!["hop".into()],
+            places: vec![[1, 2, 3, 0, 0, 0]],
+            turns: vec![[0, 0, 0, 0, 60], [120, 0, 0, 0, 0]],
+            fps: 60.0,
+            size: [256, 240],
+            lead: 0,
+            notes: Vec::new(),
+            uses: Vec::new(),
+        };
+        let was = "format = \"0.1.0\"\n\n# Tiles.\n[[asset]]\nname = \"tiles\"\n\n\
+            # Old places.\n[[asset]]\nname = \"routine_places\"\nrows = [[9]]\n\n\
+            [[asset]]\nname = \"routine_turns\"\nrows = [[9]]\n\n\
+            # The stage.\n[[asset]]\nname = \"level\"\n";
+        let now = placed(was, &t);
+        let want = format!(
+            "format = \"0.1.0\"\n\n# Tiles.\n[[asset]]\nname = \"tiles\"\n\n{}\n\
+             # The stage.\n[[asset]]\nname = \"level\"\n",
+            t.text()
+        );
+        assert_eq!(now, want);
+        assert_eq!(placed(&now, &t), now);
+        assert!(changes(was, &now).contains("- rows = [[9]]\n"));
+        assert_eq!(changes(&now, &now), "");
+        let none = "format = \"0.1.0\"\n\n[[asset]]\nname = \"tiles\"\n";
+        assert_eq!(placed(none, &t), format!("{none}\n{}", t.text()));
+    }
 
     /// The scratch game's two entities and a theme with a clip of the
     /// right length for one move, one too short for another, and none for
