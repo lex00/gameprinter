@@ -376,7 +376,11 @@ fn cut_stream(
     named: &std::collections::BTreeMap<String, String>,
 ) -> Result<build::Cut, String> {
     let cut = |t: &str| build::cut(s, t, &l.resolved, &l.behaviours, rooms.clone(), named);
-    let lines: Vec<&str> = text.strip_suffix('\n').unwrap_or(text).split('\n').collect();
+    let lines: Vec<&str> = text
+        .strip_suffix('\n')
+        .unwrap_or(text)
+        .split('\n')
+        .collect();
     // Each actor's lines, where they stand in the file.
     let mut blocks: Vec<(usize, usize, &str)> = Vec::new();
     for a in l.actors.iter().filter(|a| a.has_pose_lines()) {
@@ -385,8 +389,13 @@ fn cut_stream(
             continue;
         }
         let at = (0..(lines.len() + 1).saturating_sub(made.len())).find(|&i| {
-            lines[i..i + made.len()].iter().zip(&made).all(|(h, m)| h == m)
-                && !blocks.iter().any(|&(b, n, _)| i < b + n && b < i + made.len())
+            lines[i..i + made.len()]
+                .iter()
+                .zip(&made)
+                .all(|(h, m)| h == m)
+                && !blocks
+                    .iter()
+                    .any(|&(b, n, _)| i < b + n && b < i + made.len())
         });
         match at {
             Some(i) => blocks.push((i, made.len(), &a.name)),
@@ -469,8 +478,8 @@ pub(crate) fn take(f: &Folders, write: bool) -> Result<Taken> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => bail!("{e}"),
         };
-        let c = cut_stream(&l, s, &text, &have, &named)
-            .map_err(|e| anyhow!("{}: {e}", s.file()))?;
+        let c =
+            cut_stream(&l, s, &text, &have, &named).map_err(|e| anyhow!("{}: {e}", s.file()))?;
         cuts.push((s, c));
         texts.push((s, text));
     }

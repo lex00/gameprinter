@@ -208,9 +208,7 @@ pub(crate) fn cut_cmd(a: &CutArgs, paths: &Paths) -> Result<Outcome> {
         .as_deref()
         .and_then(|t| fs::canonicalize(t).ok())
         .and_then(|t| crate::theme_build::folders_of(&t))
-        .filter(|f| {
-            gp_theme_records::theme::read(&f.src).is_ok_and(|s| !s.build.is_empty())
-        });
+        .filter(|f| gp_theme_records::theme::read(&f.src).is_ok_and(|s| !s.build.is_empty()));
     let mut msg = format!(
         "{} {} to {}x{}: {}",
         if a.dry_run {
@@ -622,7 +620,10 @@ fn placed_on_poses(
             rest.push(name.clone());
             continue;
         };
-        let who = format!("pose {} of actor {}", actors[i].poses[j].name, actors[i].name);
+        let who = format!(
+            "pose {} of actor {}",
+            actors[i].poses[j].name, actors[i].name
+        );
         let p = &mut actors[i].poses[j];
         if p.picture.is_some() || p.placed {
             said.push(format!(
@@ -882,16 +883,25 @@ mod tests {
             o.text
         };
         let said = into("art/hopper.png", "20x12");
-        assert!(said.contains("pose stand of actor hopper marked `placed`"), "{said}");
+        assert!(
+            said.contains("pose stand of actor hopper marked `placed`"),
+            "{said}"
+        );
         checks();
         let facts = || crate::theme_build::side_text(&built, MADE_FROM).unwrap();
         assert_eq!(facts(), "gp-made-from 1\nplaced frame-1-0.png\n");
         // Cut again, the pose says it already; another picture is the
         // theme's own fact, after the poses'.
         let said = into("art/hopper.png", "20x12");
-        assert!(said.contains("already says where its picture came from"), "{said}");
+        assert!(
+            said.contains("already says where its picture came from"),
+            "{said}"
+        );
         let said = into("art/sprite-mug-4d.png", "20x12");
-        assert!(said.contains("`placed sprite-mug-4d` on the theme's records"), "{said}");
+        assert!(
+            said.contains("`placed sprite-mug-4d` on the theme's records"),
+            "{said}"
+        );
         checks();
         assert_eq!(
             facts(),

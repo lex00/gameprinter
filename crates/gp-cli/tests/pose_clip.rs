@@ -1263,7 +1263,10 @@ fn a_move_drives_a_clip_and_its_recipe_is_kept() {
     let v = json(&o);
     assert_eq!(v["counts"]["sent_back"], 1, "{v}");
     let poses = v["groups"][0]["poses"].as_array().unwrap();
-    let turn = poses.iter().find(|p| p["cell"] == "clip-hero-turn").unwrap();
+    let turn = poses
+        .iter()
+        .find(|p| p["cell"] == "clip-hero-turn")
+        .unwrap();
     assert_eq!(turn["items"][0]["sent_back"]["words"], "loop jumps", "{v}");
 }
 

@@ -5697,10 +5697,15 @@ mod tests {
             roms: home.path().join("roms"),
         };
         let o = report(&own, &game, Ok(built()), Some((None, &paths))).unwrap();
-        assert!(!o.text.contains("ships a theme in themes/paper"), "{}", o.text);
+        assert!(
+            !o.text.contains("ships a theme in themes/paper"),
+            "{}",
+            o.text
+        );
         assert!(levels(&o, "warning").is_empty(), "{}", o.text);
         assert!(
-            o.text.contains("not checked: Made Up is played from no ROM"),
+            o.text
+                .contains("not checked: Made Up is played from no ROM"),
             "{}",
             o.text
         );
