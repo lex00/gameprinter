@@ -2015,6 +2015,7 @@ fn texts(model: &Model, spec: &Spec) -> Result<Vec<gp_present::words::Text>, Str
         let value = |n: &Name| match n {
             Name::Counter(c) => counter(c).map(Value::Counter),
             Name::Word(k) => Ok(Value::Word(*k)),
+            Name::InputKind => Ok(Value::InputKind),
         };
         let line = |l: &String| {
             text::parts(l)?

@@ -121,6 +121,11 @@ export function inputLine({ control, does, keys, note }) {
   return `${control}${or}: ${does}${note ? ` (${note})` : ""}`;
 }
 
+/** What made the newest press, by the module's number (gp_controls_kind;
+ * gp_sim::input::Kind): the keyboard, a gamepad or a finger. A game names
+ * its buttons by it, and so does a page's legend. */
+export const KINDS = Object.freeze(["keys", "pad", "touch"]);
+
 /** The buttons a page draws on a touch screen for a game that lays them
  * out (preview.json's `touch`, the model's `[input.touch]`): for each, the
  * layout's bit it presses, what is written on it and its words. One whose
@@ -288,6 +293,14 @@ export class Controls {
   touched(t) {
     if (this.x.gp_controls_touch) this.bits = this.x.gp_controls_touch(this.touchBits(), stamp(t)) >>> 0;
   }
+
+  /** What made the newest press, as the module's number (KINDS): 0 the
+   * keys, and before any press. */
+  kindCode() { return this.x.gp_controls_kind?.() ?? 0; }
+  kind() { return KINDS[this.kindCode()] ?? "keys"; }
+  /** A finger pressed something of the page that is no button of the
+   * layout (the picture): the newest press is a touch. */
+  fingerPressed() { this.x.gp_controls_touched?.(); }
 
   /** Polls the gamepads from now on. */
   start() {

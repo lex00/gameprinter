@@ -270,6 +270,22 @@ pub extern "C" fn gp_step_input(
     result(with_preview(|p| p.step_input(&input)).map(|()| String::new()))
 }
 
+/// What made the newest press of the person playing, from now on: 0 the
+/// keys, 1 a gamepad, 2 a finger (`gp_sim::input::Kind`; another number is
+/// the keys). A hook's `input_kind` and a text's `input.kind` read it, to
+/// name a button as the device in hand has it. It is no part of a frame's
+/// input, of the state or of its hash.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_input_kind(kind: u32) -> i32 {
+    result(
+        with_preview(|p| {
+            p.set_input_kind(gp_sim::input::Kind::of(kind));
+            Ok(())
+        })
+        .map(|()| String::new()),
+    )
+}
+
 /// The game's place under a spot of the picture shown (`Preview::place`),
 /// `x,y` in the output buffer, empty for a model that reads no pointer and
 /// for a spot that is no place of the game.

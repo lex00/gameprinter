@@ -81,6 +81,20 @@ pub extern "C" fn gp_controls_touch(bits: u32, t: f64) -> u32 {
     CONTROLS.with(|c| c.borrow_mut().touch(bits, t))
 }
 
+/// What made the newest press ([`crate::Kind`]): 0 the keys (and before
+/// any), 1 a gamepad, 2 a finger.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_controls_kind() -> u32 {
+    CONTROLS.with(|c| c.borrow().kind().code())
+}
+
+/// A finger pressed something of the page that is no button of the
+/// layout: the newest press is a touch ([`Controls::touched`]).
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_controls_touched() {
+    CONTROLS.with(|c| c.borrow_mut().touched());
+}
+
 /// The pointer at time `t`: `state` 0 gone, 1 over the picture, 2 pressed,
 /// at `x`, `y` from the corner of the picture, which is `w` by `h`, all in
 /// the page's own pixels ([`analog::spot`]).

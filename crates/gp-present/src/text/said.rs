@@ -18,6 +18,7 @@ fn value(w: &mut W, v: Value) {
             w.tok("w");
             w.tok(k);
         }
+        Value::InputKind => w.tok("k"),
     }
 }
 
@@ -75,6 +76,7 @@ fn value_of(r: &mut R, kind: &str) -> Result<Value, String> {
     match kind {
         "c" => Ok(Value::Counter(r.n()?)),
         "w" => Ok(Value::Word(r.n()?)),
+        "k" => Ok(Value::InputKind),
         t => Err(format!("present text: `{t}` isn't a value")),
     }
 }

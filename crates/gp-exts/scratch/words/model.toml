@@ -219,6 +219,13 @@ counter = "combo"
 cmp = ">="
 value = 2
 
+[[present.text]]
+name = "lanes"
+words = ["D  F  J  K", "LEFT  UP  TOP  RIGHT", ""]
+pick = "input.kind"
+at = [128, 228]
+align = "center"
+
 [evidence.assets]
 source = "stated"
 confidence = 100

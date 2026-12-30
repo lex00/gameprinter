@@ -36,6 +36,9 @@ pub enum Value {
     Counter(usize),
     /// One of the body's words, 0 to 3, which its hook writes.
     Word(u8),
+    /// What made the newest press: 0 the keys, 1 a gamepad, 2 a finger
+    /// ([`gp_sim::input::Kind`]). Not the game's state.
+    InputKind,
 }
 
 impl Value {
@@ -45,6 +48,7 @@ impl Value {
             Value::Word(k) => body
                 .and_then(|b| w.bodies.get(b)?.ext.get(usize::from(k)).copied())
                 .unwrap_or(0),
+            Value::InputKind => w.input_kind.code(),
         }
     }
 }

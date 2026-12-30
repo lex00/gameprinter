@@ -12,6 +12,7 @@ limit off
 #+ type text:score plate 12 ffffff
 #+ type text:shout plate 14 ffd23c
 #+ type text:banner plate 20 ff5a3c
+#+ type text:lanes plate 12 ffffff
 #+ panel plate art/plate.png 24 24 8 8 8 8
 #+ panel_on text plate pad=8,8,4,2
 #+ panel_at plate 184 12 56 24

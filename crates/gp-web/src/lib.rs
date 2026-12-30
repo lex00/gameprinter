@@ -942,6 +942,12 @@ impl Preview {
         serde_json::json!(names).to_string()
     }
 
+    /// What made the newest press, from now on (`Interp::set_input_kind`):
+    /// shown, never played by.
+    pub fn set_input_kind(&mut self, kind: gp_sim::input::Kind) {
+        self.interp.set_input_kind(kind);
+    }
+
     /// Runs one frame with controller 1's bits (A, B, Select, Start, Up,
     /// Down, Left, Right from bit 0). A reset starts the game over.
     pub fn step(&mut self, buttons: u8, reset: bool) -> Result<(), String> {

@@ -253,6 +253,10 @@ pub struct World {
     /// The frame's analog axes and pointer ([`crate::input`]), at rest in
     /// a game of buttons.
     pub analog: crate::input::Held,
+    /// What made the newest press ([`crate::input::Kind`]), for what is
+    /// shown only: not in the canonical state or its hash, and keys in a
+    /// world read back from one.
+    pub input_kind: crate::input::Kind,
     /// The game's own block, which gp does not read ([`crate::block`]).
     /// While a hook runs it is the hook's ([`crate::ExtCx::block`]), and
     /// the world the hook sees has none.

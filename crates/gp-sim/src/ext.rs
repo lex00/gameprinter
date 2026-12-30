@@ -539,6 +539,15 @@ impl ExtCx<'_> {
         self.world.analog.pressed()
     }
 
+    /// What made the newest press: the keyboard, a gamepad or a finger
+    /// ([`crate::input::Kind`]), keys with no device. For what the hook
+    /// has shown only, a button's name say: it is not in the state or its
+    /// hash and no recording holds it, so a game changed by it doesn't
+    /// replay.
+    pub fn input_kind(&self) -> crate::input::Kind {
+        self.world.input_kind
+    }
+
     /// Holds an input action, by name, for the rest of this frame, or lets
     /// it go: the systems after this hook see the pad so, and the next
     /// frame counts it as held on this one. A game that plays itself, as

@@ -374,6 +374,20 @@ fn a_text_says_its_numbers_and_the_line_picked() {
     t.lines = vec![vec![Part::Value(Value::Counter(0), 6)]];
     t.pick = None;
     assert_eq!(t.says(&w, None).as_deref(), Some("001234"));
+    // A line picked by what made the newest press, which is no state:
+    // the same hash with a pad in hand.
+    let keys = w.hash();
+    t.lines = ["D", "LEFT", ""]
+        .map(|l| vec![Part::Words(l.into())])
+        .into();
+    t.pick = Some(Value::InputKind);
+    assert_eq!(t.says(&w, None).as_deref(), Some("D"));
+    w.input_kind = gp_sim::input::Kind::Pad;
+    assert_eq!(t.says(&w, None).as_deref(), Some("LEFT"));
+    assert_eq!(w.hash(), keys);
+    w.input_kind = gp_sim::input::Kind::Keys;
+    t.lines = vec![vec![Part::Value(Value::Counter(0), 6)]];
+    t.pick = None;
     t.when = vec![Guard {
         counter: 1,
         cmp: Cmp::Eq,
@@ -395,6 +409,7 @@ fn a_presentations_words_are_text_and_back() {
         lines: vec![vec![
             Part::Words("A b".into()),
             Part::Value(Value::Word(2), 3),
+            Part::Value(Value::InputKind, 0),
         ]],
         pick: Some(Value::Counter(1)),
         ..text("shout")

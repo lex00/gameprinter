@@ -107,8 +107,9 @@ fn one_picture_is_a_panel_at_three_sizes_and_grows_with_its_words() {
             .map(|x| x.1.as_str())
             .collect::<Vec<_>>()
     };
-    assert_eq!(words(0), ["PERFECT+300", "SCORE000300"]);
-    assert_eq!(words(1), ["GOOD+100", "SCORE000400", "2INAROW"]);
+    // The lanes' buttons are named for the keys, with no device in hand.
+    assert_eq!(words(0), ["PERFECT+300", "SCORE000300", "DFJK"]);
+    assert_eq!(words(1), ["GOOD+100", "SCORE000400", "2INAROW", "DFJK"]);
     for (parts, words) in seen.iter().flatten() {
         assert_eq!(parts.len(), 9, "{words}");
         for x in [0, 16] {
@@ -125,6 +126,16 @@ fn one_picture_is_a_panel_at_three_sizes_and_grows_with_its_words() {
     let perfect = size(&worded(&seen[0])[0].0);
     assert!(perfect[0] > good[0] + 60, "{perfect:?} {good:?}");
     assert_eq!(perfect[1], good[1]);
+    // With a gamepad in hand they are named for its buttons, and with a
+    // finger not at all (GitHub issue 458): the game's state is the same.
+    let hash = p.hash();
+    let lanes = |p: &Preview| worded(&panels(p)).last().unwrap().1.clone();
+    p.set_input_kind(gp_sim::input::Kind::Pad);
+    assert_eq!(lanes(&p), "LEFTUPTOPRIGHT");
+    // Bare: the last panel with words is the score's.
+    p.set_input_kind(gp_sim::input::Kind::Touch);
+    assert_eq!(lanes(&p), "SCORE000400");
+    assert_eq!(p.hash(), hash);
 }
 
 /// The theme's panels with no words are where their lines say: one on every

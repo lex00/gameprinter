@@ -18,6 +18,10 @@ pub enum Name {
     Counter(String),
     /// `word.N`: a body's mechanic word, 0 to 3.
     Word(u8),
+    /// `input.kind`: what made the newest press, 0 the keys, 1 a gamepad,
+    /// 2 a finger (`gp_sim::input::Kind`). No counter has a dot in its
+    /// name.
+    InputKind,
 }
 
 /// The most digits a number is padded to.
@@ -32,6 +36,7 @@ pub fn name(n: &str) -> Result<Name, String> {
             .filter(|k| *k < 4)
             .map(Name::Word)
             .ok_or_else(|| format!("`{n}`: a body's words are word.0 to word.3")),
+        None if n == "input.kind" => Ok(Name::InputKind),
         None if n.is_empty() => Err("`{}` names no counter".into()),
         None => Ok(Name::Counter(n.to_owned())),
     }
@@ -158,6 +163,7 @@ mod tests {
                 Part::Value(Name::Counter("combo".into()), 2),
             ])
         );
+        assert_eq!(name("input.kind"), Ok(Name::InputKind));
         assert_eq!(parts(""), Ok(vec![]));
         for bad in ["{", "}", "{}", "{word.4}", "{a:0}", "{a:x}"] {
             assert!(parts(bad).is_err(), "{bad}");

@@ -137,6 +137,31 @@ pub enum Layout {
     Lanes,
 }
 
+/// What made the newest press: the keyboard, a gamepad, or a finger on a
+/// touch screen. A game shows its buttons' names by it (docs/controls.md,
+/// "The device last used"); nothing a game frame reads is changed by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    /// The keyboard, and before any press.
+    #[default]
+    Keys,
+    Pad,
+    Touch,
+}
+
+impl Kind {
+    /// Its number for a page and a game: 0 keys, 1 pad, 2 touch
+    /// (`gp_sim::input::Kind`).
+    #[must_use]
+    pub fn code(self) -> u32 {
+        match self {
+            Kind::Keys => 0,
+            Kind::Pad => 1,
+            Kind::Touch => 2,
+        }
+    }
+}
+
 /// One gamepad as the browser's standard layout reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RawPad {
@@ -436,6 +461,11 @@ pub struct Controls {
     /// The buttons fingers hold on the page's own buttons
     /// ([`Controls::touch`]).
     touch: u32,
+    /// The buttons the keys held, and the ones the pads held, at the last
+    /// [`Controls::set`]: a button newly down says which made the press.
+    keys_was: u32,
+    pads_was: u32,
+    kind: Kind,
 }
 
 impl Controls {
@@ -477,7 +507,16 @@ impl Controls {
     pub fn set_with(&mut self, keys: u32, stand: u32, t: f64) -> u32 {
         let pads = std::mem::take(&mut self.polled);
         let travel = self.timeline.opts.stick_travel;
-        self.held = keys | self.pads.bits(self.layout, &pads, travel);
+        let pad_bits = self.pads.bits(self.layout, &pads, travel);
+        // A key's press is handed in as it happens; a pad's is seen at
+        // the next poll.
+        if keys & !self.keys_was != 0 {
+            self.kind = Kind::Keys;
+        } else if pad_bits & !self.pads_was != 0 {
+            self.kind = Kind::Pad;
+        }
+        (self.keys_was, self.pads_was) = (keys, pad_bits);
+        self.held = keys | pad_bits;
         let bits = self.held | self.touch;
         self.timeline.set(bits, t);
         let axes = self.axes.read(self.layout, &pads, keys, stand);
@@ -489,10 +528,26 @@ impl Controls {
     /// `t` on, in the layout's bits: each finger's press at its own time,
     /// joined with what the keys and the pads hold. The buttons they give.
     pub fn touch(&mut self, bits: u32, t: f64) -> u32 {
+        if bits & !self.touch != 0 {
+            self.kind = Kind::Touch;
+        }
         self.touch = bits;
         let bits = self.held | bits;
         self.timeline.set(bits, t);
         bits
+    }
+
+    /// What made the newest press: keys before any.
+    #[must_use]
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// A finger pressed something of the page that is no button of the
+    /// layout (the picture, for a game that reads a pointer): the newest
+    /// press is a touch.
+    pub fn touched(&mut self) {
+        self.kind = Kind::Touch;
     }
 
     /// The pointer from time `t` on ([`analog::spot`]).
@@ -712,8 +767,13 @@ mod tests {
         // The lever is seen at rest first: an axis never at rest is none.
         c.pad(pad(0, [0.0; 4]));
         assert_eq!(c.set(0, -1.0), 0);
+        assert_eq!(c.kind(), Kind::Keys, "before any press");
+        c.pad(pad(0, [0.0, 0.0, 0.0, 0.9]));
+        assert_eq!(c.set(0, -0.5), 64);
+        assert_eq!(c.kind(), Kind::Pad, "the lever's pull is a pad's press");
         c.pad(pad(0, [0.0, 0.0, 0.0, 0.9]));
         assert_eq!(c.set(4, 0.0), 4 | 64, "the key's right and the lever");
+        assert_eq!(c.kind(), Kind::Keys, "the newest press is the key's");
         assert_eq!(c.take(0.0, 1.0), 4 | 64);
         // No pad handed in: the keys alone.
         assert_eq!(c.set(0, 20.0), 0);
@@ -731,10 +791,13 @@ mod tests {
         // Two fingers on two of the page's buttons, each at its own time,
         // stay through a poll of the keys; one lifted leaves the other.
         assert_eq!(c.touch(16, 101.0), 16);
+        assert_eq!(c.kind(), Kind::Touch);
         assert_eq!(c.touch(16 | 32, 103.0), 16 | 32);
         assert_eq!(c.set(1, 104.0), 1 | 16 | 32);
         assert_eq!(c.take(132.0, 133.0), 1 | 16 | 32);
+        assert_eq!(c.kind(), Kind::Keys, "a key pressed after the fingers");
         assert_eq!(c.touch(32, 140.0), 1 | 32);
+        assert_eq!(c.kind(), Kind::Keys, "a finger lifted is no press");
         assert_eq!(c.take(165.0, 166.0), 1 | 32);
         c.touch(0, 170.0);
         // Settings out of range are brought inside it.

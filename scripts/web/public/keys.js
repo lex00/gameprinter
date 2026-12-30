@@ -46,7 +46,8 @@ export function capsOf(keys) {
 // the game takes from the shell when it has such, as a cabinet's 5 and 1,
 // else the first two; for the arrows, left, up, down, right), `press` (the
 // key a click on the row presses; null for the arrows, which no click
-// presses) and `say` (the row in words).
+// presses), `pad` (a controller's button for it, in words, for a legend
+// shown to someone playing with one) and `say` (the row in words).
 const ROWS = [
   ["coin", "Coin", "yellow"],
   ["start", "Start", "green"],
@@ -75,14 +76,14 @@ export function legendOf(layout, hints = null) {
     const label = said(id, plain);
     if (id === "move") {
       const keys = ["left", "up", "down", "right"].map((d) => keysOf(d)[0]).filter(Boolean);
-      if (keys.length) rows.push({ id, label, color, keys, press: null, say: `${label}, ${keys.map((k) => capOf(k).say).join(", ")}` });
+      if (keys.length) rows.push({ id, label, color, keys, press: null, pad: "d-pad or left stick", say: `${label}, ${keys.map((k) => capOf(k).say).join(", ")}` });
       continue;
     }
     const all = keysOf(id);
     if (!all.length) continue;
     const own = all.filter((k) => layout.taken?.has(k));
     const keys = (own.length ? own : all).slice(0, 2);
-    rows.push({ id, label, color, keys, press: keys[0], say: `${label}, key ${keys.map((k) => capOf(k).say).join(" or ")}` });
+    rows.push({ id, label, color, keys, press: keys[0], pad: layout.pad?.[names.indexOf(id)] ?? "", say: `${label}, key ${keys.map((k) => capOf(k).say).join(" or ")}` });
   }
   return rows;
 }

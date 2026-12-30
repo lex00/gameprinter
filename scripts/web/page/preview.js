@@ -178,6 +178,12 @@ class Preview {
     if (!this.has("gp_profile_held")) return null;
     return this.check(this.run("gp_profile_held", enc.encode(profiles), enc.encode(name)));
   }
+  // What made the newest press, from now on (controls.js KINDS' number):
+  // what the game names its buttons by. Nothing from a gp_web.wasm built
+  // before it.
+  inputKind(code) {
+    if (this.has("gp_input_kind")) this.check(this.run("gp_input_kind", code));
+  }
   // One frame: the buttons, and `analog` (frames.js) for a game that reads
   // an axis or the pointer.
   step(buttons, reset, analog = null) {
@@ -953,6 +959,7 @@ function readPointer(el) {
   el.addEventListener("pointerdown", (e) => {
     if (held !== null || e.button > 0) return;
     held = e.pointerId;
+    if (e.pointerType === "touch") controls?.fingerPressed();
     try { el.setPointerCapture(held); } catch { /* the pointer is gone already */ }
     window.focus();
     e.preventDefault();
@@ -3019,6 +3026,9 @@ async function main() {
   // The frames as played are kept for a game that reads a stick, a
   // pointer or its own buttons on a touch screen.
   const keeps = cfg.input || cfg.touch;
+  // What made the newest press, as the game was last told: the keys.
+  let kindNow = 0;
+  t.inputKind = () => controls?.kind() ?? "keys";
   if (keeps) t.playedText = () => framesText(inputs);
   let held = false;
   let soundNoteAt = 0;
@@ -3091,6 +3101,13 @@ async function main() {
       } else {
         // The frame's own time: the present less what is still owed.
         const [b, axes, spot] = controls.takeInput(now - acc, performance.now());
+        // What made the newest press, for the names the game gives its
+        // buttons and the page its legend: never a part of the frame.
+        if (controls.kindCode() !== kindNow) {
+          kindNow = controls.kindCode();
+          p.inputKind(kindNow);
+          if (parent !== window) parent.postMessage({ gp: "kind", kind: controls.kind() }, location.origin);
+        }
         // Half a second after the sound was last asked for, so a context
         // still starting isn't taken for one held.
         if (!prompted && hasSound && padBits() && sound()?.state !== "running" && performance.now() - audioAsked > 500) {

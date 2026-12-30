@@ -138,9 +138,12 @@ test("the layouts' keys", { skip }, () => {
   assert.equal(nearestButton([], 5), -1);
   c.clearKeys(9);
   c.x.gp_controls_take(1e5, 1e5);
+  assert.equal(c.kind(), "pad", "the newest press was the gamepad's");
   c.touchDown(row[0].bit, 1, 10);
   c.touchDown(row[1].bit, 2, 12);
+  assert.equal(c.kind(), "touch");
   c.keyDown("KeyX", 13);
+  assert.equal(c.kind(), "keys");
   assert.equal(c.bits, 64 | 128 | 1);
   assert.equal(c.x.gp_controls_take(1e6, 1e6), 64 | 128 | 1, "one frame reads both fingers and the key");
   c.touchUp(1, 20);

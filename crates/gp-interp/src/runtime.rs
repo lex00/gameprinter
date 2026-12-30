@@ -56,6 +56,8 @@ pub struct Interp {
     sound_events: bool,
     /// Counters a reset leaves as they are ([`Interp::keeping_on_reset`]).
     kept: Vec<usize>,
+    /// What made the newest press ([`Interp::set_input_kind`]).
+    input_kind: gp_sim::input::Kind,
 }
 
 /// The event kind of a sound request a hook makes
@@ -130,6 +132,7 @@ impl Interp {
             apu_events: false,
             sound_events: false,
             kept: Vec::new(),
+            input_kind: gp_sim::input::Kind::default(),
         }
     }
 
@@ -193,6 +196,15 @@ impl Interp {
     }
 
     /// [`Self::with_draws`] in place, or no script with `None`.
+    /// What made the newest press of the person playing, from now on
+    /// ([`gp_sim::input::Kind`]): what a hook's `input_kind` and a text's
+    /// `input.kind` read. Kept apart from the world, so a state loaded or
+    /// a reset doesn't drop it. It is no part of the state or its hash.
+    pub fn set_input_kind(&mut self, kind: gp_sim::input::Kind) {
+        self.input_kind = kind;
+        self.world.input_kind = kind;
+    }
+
     pub fn set_draws(&mut self, draws: Option<gp_sim::DrawScript>) {
         self.draws = draws;
     }
@@ -285,6 +297,7 @@ impl Interp {
                 self.world.counters[i] = v;
             }
         }
+        self.world.input_kind = self.input_kind;
         let [p1, p2, ..] = input.buttons.to_le_bytes();
         Ok(gp_sim::step_input(
             &self.spec,

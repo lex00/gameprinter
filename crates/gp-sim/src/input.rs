@@ -17,6 +17,46 @@ pub const AXES: [&str; 6] = [
     "right_trigger",
 ];
 
+/// What made the newest press of the person playing: the keyboard, a
+/// gamepad or a finger on a touch screen (docs/controls.md, "The device
+/// last used"). A page's controls say it; a hook reads it by
+/// [`crate::ExtCx::input_kind`] and a text of the model picks a line by
+/// it (`input.kind`), to name a button as the device in hand has it. It is
+/// for what is shown only: it is no part of a frame's input, of the
+/// canonical state or of its hash, no recording holds it, and a run with
+/// no device reads [`Kind::Keys`]. A hook that changes the game by it
+/// makes a game that doesn't replay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    /// The keyboard, and with no device.
+    #[default]
+    Keys,
+    Pad,
+    Touch,
+}
+
+impl Kind {
+    /// Its number, which a text's `pick` reads: 0 keys, 1 pad, 2 touch.
+    #[must_use]
+    pub fn code(self) -> i64 {
+        match self {
+            Kind::Keys => 0,
+            Kind::Pad => 1,
+            Kind::Touch => 2,
+        }
+    }
+
+    /// The kind a number names; keys for one that names none.
+    #[must_use]
+    pub fn of(code: u32) -> Kind {
+        match code {
+            1 => Kind::Pad,
+            2 => Kind::Touch,
+            _ => Kind::Keys,
+        }
+    }
+}
+
 /// An axis at its end. A stick's axis is `-AXIS_MAX` to `AXIS_MAX` and a
 /// trigger's 0 to `AXIS_MAX`.
 pub const AXIS_MAX: i64 = 127;

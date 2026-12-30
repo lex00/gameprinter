@@ -571,6 +571,12 @@ function pressable(el, code) {
     release();
   });
 }
+// What made the newest press in the game's frame (`{gp: "kind", kind}`:
+// keys, pad or touch): the rows show key caps for the keys, a controller's
+// buttons in words for a gamepad, and nothing for a finger, which presses
+// the rows themselves.
+let legendKind = "keys";
+let legendDrawn = [];
 function legendRow(r) {
   const el = document.createElement(r.press ? "button" : "div");
   el.className = `tube ${r.color}`;
@@ -581,10 +587,13 @@ function legendRow(r) {
     pressable(el, r.press);
   } else el.setAttribute("role", "group");
   const keys = Object.assign(document.createElement("span"), { className: "keys" });
-  r.keys.forEach((k, i) => {
-    if (i && r.press) keys.append(orEl());
-    keys.append(capEl(capOf(k)));
-  });
+  if (legendKind === "pad") keys.append(Object.assign(document.createElement("span"), { className: "or", textContent: r.pad }));
+  else if (legendKind !== "touch") {
+    r.keys.forEach((k, i) => {
+      if (i && r.press) keys.append(orEl());
+      keys.append(capEl(capOf(k)));
+    });
+  }
   el.append(Object.assign(document.createElement("span"), { textContent: r.label }), keys);
   return el;
 }
@@ -599,7 +608,7 @@ async function showLegend(name, hints = null, own = []) {
   legendHints = said;
   const all = await layoutsOf().catch(() => null);
   if (!all || legendLayout !== name || legendHints !== said) return;
-  const rows = legendOf(all[name], hints);
+  const rows = (legendDrawn = legendOf(all[name], hints));
   $("legend-rows").replaceChildren(...rows.map(legendRow));
   $("legend").hidden = !rows.length;
   drawTouch(all[name], hints, own);
@@ -701,6 +710,14 @@ function showInput(lines) {
     $("howto").append(p);
   }
 }
+addEventListener("message", (e) => {
+  const m = e.data;
+  if (e.origin !== location.origin || e.source !== frame.contentWindow || !m || m.gp !== "kind") return;
+  if (!["keys", "pad", "touch"].includes(m.kind) || m.kind === legendKind) return;
+  legendKind = m.kind;
+  document.body.dataset.kind = legendKind;
+  $("legend-rows").replaceChildren(...legendDrawn.map(legendRow));
+});
 addEventListener("message", (e) => {
   const m = e.data;
   if (e.origin !== location.origin || e.source !== frame.contentWindow || !m || m.gp !== "keys") return;

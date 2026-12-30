@@ -1217,8 +1217,13 @@ async function touchRow(S) {
   const finger = (i) => ({ id: i + 1, x: Math.round((row.buttons[i].left + row.buttons[i].right) / 2), y: Math.round((row.buttons[i].top + row.buttons[i].bottom) / 2) });
   const frames = () => S.gp(() => window.__gp.playedText().trim().split("\n").slice(1));
   const from = (await frames()).length;
+  // What made the newest press (GitHub issue 458): the keys before any,
+  // then a finger, by which the game names its buttons.
+  const kinds = [await S.gp(() => window.__gp.inputKind())];
   await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [finger(0), finger(3)] });
   await p.waitForTimeout(200);
+  kinds.push(await S.gp(() => window.__gp.inputKind()));
+  check(kinds.join(" ") === "keys touch", `the newest press is the keys' before any and a finger's after (${kinds.join(", ")})`);
   const both = await S.gp(() => window.__gp.touchRow().held);
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [finger(0)] });
   await p.waitForTimeout(200);

@@ -56,6 +56,21 @@ A game lays out its own buttons for a touch screen in its model (`[input.touch]`
 
 The public page's own pad and buttons under the game (docs/web.md, "Phones") stay for what the row doesn't have, Start say: the frame tells the page the buttons it draws (`{gp: "keys", touch}`), the page leaves those out, and a layout with no directions has no pad. `crates/gp-exts/scratch/words` has a row of its four lanes; the page check's `touch` section presses two of them at once.
 
+## The device last used
+
+The module keeps what made the newest press: the keys, a gamepad or a finger (`gp_controls::Kind`, `gp_controls_kind`: 0, 1, 2). A key newly down is the keys, a button newly down on a pad is the pad, and a finger newly on one of the page's own buttons, or on the picture of a game that reads a pointer, is touch. Letting go changes nothing, and before any press it is the keys.
+
+The player tells the game when it changes (`gp_input_kind`), and the game names its buttons by it:
+
+- A text of the model picks its line by it: `pick = "input.kind"` ([the model](model.md), `present.text`), the first line for the keys, the second for a gamepad, the third for a finger. `words = ["D  F  J  K", "LEFT  UP  TOP  RIGHT", ""]` is a key's name, a pad's button, and a bare button.
+- A hook reads it: `cx.input_kind()` gives `gp_sim::input::Kind::Keys`, `Pad` or `Touch`.
+
+It is for what is shown only. It is no part of a frame's input, so no input log, frames file, `.presses` file or baseline holds it; it is not in the canonical state or its hash; a save doesn't keep it. A run with no device (`gp interp`, a baseline, a page's `run=`) reads the keys. A hook that changes the game by it, a counter or a body's word, makes a game that doesn't replay: nothing checks that.
+
+The public page's legend follows it too: the frame says `{gp: "kind", kind}`, and the rows show key caps for the keys, a controller's buttons in words for a gamepad, and neither for a finger, which presses the rows themselves. `crates/gp-exts/scratch/words` names its four lanes this way (`crates/gp-web/tests/panels.rs`).
+
+A model's sprites and HUD pictures don't pick by it yet: a key cap or a pad glyph is words in the theme's font, not a picture.
+
 ## Sticks and triggers
 
 A game whose code reads a stick or a trigger names it in its model (`[input.axes.NAME]`, [the model](model.md)); its hook reads it with `ExtCx::axis(NAME)`. The six are `left_x`, `left_y`, `right_x`, `right_y`, `left_trigger` and `right_trigger`, of controller 1. A stick's axis is a whole number from -127 to 127, right and down positive; a trigger's is 0 to 127; at rest each is 0.
@@ -155,7 +170,7 @@ The screen page (`mechanic/screen.js`) reads buttons alone: it plays the origina
 
 The public player (`preview.js`) and the screen page (`mechanic/screen.js`, the original beside the model) both read their controls this way, since 2026-11-25. The screen page's server serves `controls.js` and `shell-keys.js` from `scripts/web/page` and `gp_controls.wasm` from beside the player (`scripts/web/build-play.sh` builds both, or `$GP_CONTROLS_WASM`). On the NES layout a gamepad on the screen page is now the shell's table, as on the public page (A the bottom button, B the left and the right); the screen page had A on the bottom and the right, B on the left and the top. The screen page's GAME SPEED stays the page's own.
 
-`scripts/web/page/controls.test.mjs`, run by the page's release check on the module as built for the page, plays fixed cases through it: presses read at each frame's own time, a tap between two frames read once, the lead and the assist, a lever let go on the first of its way home, two NES pads as two controllers, the four lanes' keys and buttons, two fingers on a row of the page's own buttons, the settings kept inside their ranges and the newest press's ms and frames.
+`scripts/web/page/controls.test.mjs`, run by the page's release check on the module as built for the page, plays fixed cases through it: presses read at each frame's own time, a tap between two frames read once, the lead and the assist, a lever let go on the first of its way home, two NES pads as two controllers, the four lanes' keys and buttons, two fingers on a row of the page's own buttons, which of the keys, a pad and a finger pressed last, the settings kept inside their ranges and the newest press's ms and frames.
 
 The older mechanic page read the game's buttons this way too from 2026-11-25 until it was removed on 2026-11-27; the screen page is the one page now. As there, an NES gamepad's right button is B (it was A), and on an arcade layout the right stick taps too.
 
