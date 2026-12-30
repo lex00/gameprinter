@@ -93,13 +93,13 @@ fn game() -> Game {
     let role = &sound.cues.roles[0];
     assert!(role.name == "song" && role.music && role.follows);
     let tune = gp_theme::tune::Tune::parse(&read("song.tune")).unwrap();
-    assert_eq!(tune.frames(), 480, "sixteen beats of 30 frames");
+    assert_eq!(tune.frames(), 720, "twenty-four beats of 30 frames");
     let song = gp_theme::tune::resample(
         &gp_theme::tune::render(&tune),
         gp_theme::tune::RATE,
         ROLE_RATE,
     );
-    assert_eq!(song.len(), 480 * ROLE_FRAME);
+    assert_eq!(song.len(), 720 * ROLE_FRAME);
     let mut page = Preview::load(&bundle).unwrap();
     page.load_sound(&gp_look::sound::web_bundle(&sound))
         .unwrap();
@@ -121,25 +121,26 @@ fn game() -> Game {
     }
 }
 
-/// Over the game's baseline every frame's sound is the song's frame the
-/// counter says, from its first to its last, and nothing after its end.
+/// Over the game's baseline, and on to two seconds past the song's end,
+/// every frame's sound is the song's frame the counter says, from its
+/// first to its last, and nothing after.
 #[test]
 fn the_baseline_plays_the_song_where_its_counter_is() {
     let mut g = game();
     let (mut sounded, mut after) = (0, 0);
-    for n in 0..g.input.len() {
+    for n in 0..g.input.len().max(720 + 120) {
         let (c, heard) = g.step(n);
         assert!(heard == g.at(c), "frame {n}, the counter at {c}");
         if heard.iter().any(|s| *s != 0) {
             sounded += 1;
-        } else if c > 480 {
+        } else if c > 720 {
             after += 1;
         }
     }
-    assert!(sounded > 470, "{sounded} frames of the song sounded");
-    assert!(after > 0, "the baseline runs past the song's end");
+    assert!(sounded > 700, "{sounded} frames of the song sounded");
+    assert!(after >= 100, "{after} silent frames past the song's end");
     // Its first and last frames were among them.
-    assert!(g.at(1).iter().any(|s| *s != 0) && g.at(480).iter().any(|s| *s != 0));
+    assert!(g.at(1).iter().any(|s| *s != 0) && g.at(720).iter().any(|s| *s != 0));
 }
 
 /// A state put back (`Preview::load_state`, which a load and each step of a
