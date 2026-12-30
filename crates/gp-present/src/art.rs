@@ -169,6 +169,8 @@
 //!   transform on its picture, about its foot ([`plays`]).
 //! - `#+ lit WHITE HALO COVER`: how a body in a burst of light is drawn
 //!   ([`lit`]; GitHub issue 447).
+//! - `#+ stands TALL`: a routine's actor is drawn at its place's size
+//!   ([`stands`]; GitHub issue 465).
 //! - `#+ emitter NAME COUNT LIFE LIFE SPEED SPEED ANGLE ANGLE PULL FADE
 //!   SEED W H color=RRGGBB|art=FILE`: the particles of a burst the game's
 //!   model starts by this name ([`crate::particles::Emitter`],
@@ -201,6 +203,7 @@ pub mod room;
 mod spans;
 pub mod sprite;
 pub mod stage;
+pub mod stands;
 pub mod typeface;
 use room::RoomRules;
 use stage::{Stage, StageRules, StageSrc};
@@ -415,6 +418,9 @@ pub struct ArtRules {
     /// `#+ lit WHITE HALO COVER`: how a body in a burst of light is drawn
     /// ([`lit`]). None: [`lit::PLAIN`].
     pub lit: Option<[i64; 3]>,
+    /// `#+ stands TALL`: a routine's actor is drawn at its place's size,
+    /// TALL pixels of its picture that tall ([`stands`]). None: as it is.
+    pub stands: Option<i64>,
     /// `#+ font` and `#+ type`: the theme's fonts ([`typeface`]).
     pub typeface: typeface::TypeRules,
     /// `#+ panel`, `#+ panel_on` and `#+ panel_at`: the theme's panels
@@ -463,6 +469,7 @@ impl Default for ArtRules {
             made_at: Vec::new(),
             emitters: Vec::new(),
             lit: None,
+            stands: None,
             typeface: typeface::TypeRules::default(),
             panels: panel::PanelRules::default(),
         }
@@ -936,6 +943,7 @@ impl ArtRules {
             ["made_at", rest @ ..] => self.made_at_line(rest)?,
             ["emitter", rest @ ..] => self.emitter_line(rest)?,
             ["lit", rest @ ..] => self.lit_line(rest)?,
+            ["stands", rest @ ..] => self.stands_line(rest)?,
             ["on", rest @ ..] => {
                 let k = rest
                     .iter()
@@ -3510,6 +3518,12 @@ impl Painter {
         self.props(art, s, ox, oy, &mut out);
         hud(&mut out, hud_bg, s.hud.len());
         art.write(p, f, &seen, true, &mut out);
+        // A routine's actors at their places' sizes.
+        if let Some(tall) = art.rules.stands {
+            stands::size(&mut out, fields, tall);
+        }
+        // A burst of light on the bodies that are lit.
+        lit::light(&mut out, fields, art.rules.lit.unwrap_or(lit::PLAIN));
         out
     }
 

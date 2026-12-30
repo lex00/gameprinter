@@ -75,6 +75,7 @@ fn native(g: &Game) -> Interp {
 fn json_of(d: &ArtDraw) -> serde_json::Value {
     let src = match d.src {
         Src::Art(i) => json!(["art", i]),
+        Src::Own(i) => json!(["own", i]),
         _ => panic!("{:?} is in no test here", d.src),
     };
     let mut v = json!([
@@ -713,6 +714,31 @@ fn the_flight_replays_to_one_digest() {
         game.step(std::slice::from_ref(i)).unwrap();
         assert!(page.state() == game.world().canonical(), "frame {n}");
     }
+}
+
+/// A routine's actors drawn at their places' sizes (GitHub issue 465), on
+/// the scratch game `routine` with its look that has no camera: each
+/// actor's picture is as tall as its place's `size` in the table, its
+/// foot on the place's feet, and half way through a slide between rows it
+/// is between. The page is given the same draws.
+#[test]
+fn a_routine_s_actor_is_drawn_at_its_place_s_size() {
+    let g = game_of("routine", "flat.txt");
+    both(&g, &mut |n, _, _, _, frame| {
+        // An actor's foot on the window and its height, in game pixels.
+        let seen = |body: usize| {
+            let d = frame.draws.iter().find(|d| d.by == Some(body)).unwrap();
+            [(d.x + d.w / 2) / 16, (d.y + d.h) / 16, d.h / 16]
+        };
+        match n {
+            120 => assert_eq!(
+                [seen(1), seen(2), seen(3)],
+                [[48, 112, 48], [208, 112, 48], [128, 208, 96]]
+            ),
+            226 => assert_eq!(seen(2)[2], 72, "half way from the back row to the front"),
+            _ => {}
+        }
+    });
 }
 
 /// A routine's actors drawn by their depth (GitHub issue 440), on the

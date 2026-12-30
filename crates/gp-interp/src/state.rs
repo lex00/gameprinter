@@ -203,6 +203,10 @@ pub fn body_field(spec: &Spec, w: &World, body: usize, field: &str) -> Option<i6
     if field == "lit" {
         return gp_sim::routine::lit(spec, w, body);
     }
+    // A figure's height at a routine's actor's place (GitHub issue 465).
+    if field == "tall" {
+        return gp_sim::routine::size(spec, w.bodies.get(body)?);
+    }
     let b = w.bodies.get(body)?;
     let kind = spec.kinds.get(b.kind)?;
     let origin = spec.levels.get(w.level)?.origin;

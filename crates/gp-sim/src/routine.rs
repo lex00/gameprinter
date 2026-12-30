@@ -80,9 +80,8 @@ pub const BURST: [&str; 2] = ["burst", "burst_up"];
 pub const SONG: &str = "song";
 
 /// The word of an actor's body that holds a figure's height where it
-/// stands, in whole pixels. Nothing draws by it yet: a theme's place reads
-/// no word of a body (docs/moves.md, "A routine in a game"). Its entity's
-/// `plays` has another.
+/// stands, in whole pixels: a look with `#+ stands` draws the actor that
+/// tall ([`size`]). Its entity's `plays` has another.
 pub const SIZE: usize = 0;
 
 /// The word of an actor's body that holds how lit it is, 0 for not at all
@@ -95,6 +94,17 @@ pub const LIT: usize = 1;
 /// out of the routine (`ext_params.falls`). Its entity's `plays` has
 /// another.
 pub const OUT: usize = 2;
+
+/// A figure's height where the routine's actor `body` stands, in pixels,
+/// for what draws it (GitHub issue 465): its place's `size`, part of the
+/// way to the next's while it slides there. None for a body that is no
+/// routine's actor.
+#[must_use]
+pub fn size(spec: &crate::spec::Spec, body: &crate::world::Body) -> Option<i64> {
+    let kind = spec.kinds.get(body.kind)?;
+    (kind.ext_tables.contains_key("size") && kind.ext_tables.contains_key("round"))
+        .then_some(body.ext[SIZE])
+}
 
 /// The frames the move `body` plays takes to come round, for what draws
 /// it (GitHub issue 466): a clip of the move is shown over that many
