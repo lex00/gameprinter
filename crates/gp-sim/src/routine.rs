@@ -36,6 +36,20 @@
 //! the turn's start over which it comes up to white. [`Chart::lit`] says
 //! how lit the actors are on a frame, the hook keeps that in the body's
 //! word [`LIT`], and [`lit`] gives it to what draws the body.
+//!
+//! A routine may answer the player's presses (GitHub issues 450 and 460):
+//! [`Judge`] judges them against a chart's taps and keeps a meter, and an
+//! actor reads it. An actor whose entity says `ext_params.falls` falls out
+//! of the routine while the meter is under that, and one whose entity
+//! names the chart's columns ([`TAPS`]) starts a turn with a burst only
+//! when the tap on the turn's start was hit ([`Actor`]).
+
+mod judge;
+
+pub use judge::{
+    BURST as HIT, CHART, EVENTS, Grade, HITS, Judge, Judged, LANE, LANES, Lane, METER, MISSES, OFF,
+    RUN, TAPS, Taps, Windows,
+};
 
 use crate::ext::{Ext, ExtCx};
 use crate::fx::Fx;
@@ -73,6 +87,11 @@ pub const SIZE: usize = 0;
 /// to 255 for a burst at its full, in a game whose actors' entity names the
 /// column `burst`. Its entity's `plays` has another.
 pub const LIT: usize = 1;
+
+/// The word of an actor's body that is 1 while it is out of the routine,
+/// in a game whose actors' entity says `ext_params.falls`. Its entity's
+/// `plays` has another.
+pub const OUT: usize = 2;
 
 /// How lit the body `body` of `world` is, 0 to 255, for what draws it:
 /// None for a body whose entity names no column `burst`.
@@ -260,6 +279,13 @@ impl<'a> Chart<'a> {
     /// frame it starts, and back to nothing over its `burst` frames.
     #[must_use]
     pub fn lit(&self, frame: u64) -> i64 {
+        self.lit_but(frame, &|_| false)
+    }
+
+    /// [`Chart::lit`] with no burst on the starts of the turns `held`
+    /// names: those a press sets off ([`Chart::lit_from`]).
+    #[must_use]
+    pub fn lit_but(&self, frame: u64, held: &dyn Fn(usize) -> bool) -> i64 {
         if self.burst.is_empty() {
             return 0;
         }
@@ -272,8 +298,12 @@ impl<'a> Chart<'a> {
                 0
             }
         };
-        let going = left(frame.saturating_sub(self.starts(i)), self.burst[i * n]);
-        let coming = if i + 1 < self.turns() {
+        let going = if held(i) {
+            0
+        } else {
+            left(frame.saturating_sub(self.starts(i)), self.burst[i * n])
+        };
+        let coming = if i + 1 < self.turns() && !held(i + 1) {
             let next = self.starts(i + 1);
             left(next.saturating_sub(frame), self.burst_up[(i + 1) * n])
         } else {
@@ -284,6 +314,30 @@ impl<'a> Chart<'a> {
         } else {
             going.max(coming)
         }
+    }
+
+    /// How lit the actors are on `frame` by a burst a press set off on
+    /// the frame `hit`: full on that frame, and back to nothing over the
+    /// `burst` frames of the turn whose start is nearest it.
+    #[must_use]
+    pub fn lit_from(&self, hit: u64, frame: u64) -> i64 {
+        if self.burst.is_empty() || frame < hit {
+            return 0;
+        }
+        let i = self.turn_at(hit);
+        let next = (i + 1).min(self.turns() - 1);
+        let far = |t: usize| self.starts(t).abs_diff(hit);
+        let of = self.burst[if far(next) < far(i) { next } else { i } * self.places()];
+        let gone = (frame - hit) as i64;
+        if gone < of { 255 - 255 * gone / of } else { 0 }
+    }
+
+    /// Whether turn `i` starts on a frame the chart `chart` of `taps` has
+    /// a tap on: its burst is that tap's to set off.
+    #[must_use]
+    pub fn tapped(&self, taps: &Taps<'_>, chart: i64, i: usize) -> bool {
+        let at = self.starts(i) as i64;
+        (taps.at.iter().zip(taps.chart)).any(|(a, c)| *a == at && *c == chart)
     }
 
     /// Where the actor `who` (counted from 0, as many as the places) is on
@@ -347,6 +401,21 @@ impl<'a> Chart<'a> {
 /// bodies, counted from its `ext_params.first` if it has one: a game whose
 /// actors are of several entities, each with its own pictures, gives each
 /// entity the tables and the number of its first actor.
+///
+/// In a game with a [`Judge`], each optional:
+///
+/// - An entity that names the chart's columns ([`TAPS`]) has no burst by
+///   itself on a turn whose start the chart played has a tap on: the
+///   judge's counter `tap_burst` says the frame that tap was hit, and the
+///   burst goes from there. A tap missed, the turn starts with none.
+/// - An entity with `ext_params.falls` has its actors fall out of the
+///   routine while the counter `tap_meter` is under it, and come back in
+///   once the meter is `ext_params.back` or more (`falls` with none said).
+///   `ext_params.each` is added to both for each actor before this one, so
+///   the actors go one by one. An actor that is out keeps its place and
+///   plays `ext_params.calm`, a move's number among the `plays` names and
+///   one, coming round in `ext_params.calm_round` frames; with none it
+///   stands, held at its move's first picture. Its word [`OUT`] is 1.
 pub struct Actor;
 
 impl Ext for Actor {
@@ -378,7 +447,39 @@ impl Ext for Actor {
                 .filter(|b| b.kind == cx.me.kind && b.active())
                 .count();
         let now = (song + lead).max(0) as u64;
-        let s = chart.stands(who, now);
+        let mut s = chart.stands(who, now);
+        // The burst: a turn's own, or the one a tap on its start set off.
+        let lit = if kind.ext_tables.contains_key(TAPS[0]) {
+            let taps = Taps::of(|name| cx.table(name));
+            let played = cx.counter(CHART).unwrap_or(0);
+            let own = chart.lit_but(now, &|i| chart.tapped(&taps, played, i));
+            let hit = cx.counter(HIT).unwrap_or(0);
+            own.max(if hit > 0 {
+                chart.lit_from(hit as u64 - 1, now)
+            } else {
+                0
+            })
+        } else {
+            chart.lit(now)
+        };
+        // Out of the routine while the meter is low: a calmer move, or
+        // standing.
+        let whole = |name: &str| cx.has_param(name).then(|| cx.param(name).floor());
+        let out = whole("falls").map(|falls| {
+            let each = whole("each").unwrap_or(0) * who as i64;
+            let back = whole("back").unwrap_or(falls).max(falls);
+            let under = if cx.me.ext[OUT] == 0 { falls } else { back };
+            cx.counter(METER).unwrap_or(100) < under + each
+        });
+        if out == Some(true) {
+            (s.mv, s.into) = match whole("calm").filter(|c| *c > 0) {
+                Some(c) => (
+                    c as usize - 1,
+                    now % whole("calm_round").unwrap_or(1).max(1) as u64,
+                ),
+                None => (s.mv, 0),
+            };
+        }
         let plays = crate::plays::of(cx.spec, cx.me).unwrap_or_else(|| {
             panic!(
                 "the model gives entity `{}` no `plays`: a routine's moves are its names",
@@ -402,7 +503,15 @@ impl Ext for Actor {
                 "entity `{}`: its `plays` word is not {LIT}, which holds how lit a burst has it",
                 kind.name
             );
-            me.ext[LIT] = chart.lit(now);
+            me.ext[LIT] = lit;
+        }
+        if let Some(out) = out {
+            assert!(
+                plays.word != OUT,
+                "entity `{}`: its `plays` word is not {OUT}, which says an actor is out of the routine",
+                kind.name
+            );
+            me.ext[OUT] = i64::from(out);
         }
         // In the game's first frames a round may have started before them:
         // it is then shown from the game's first frame.
@@ -410,11 +519,11 @@ impl Ext for Actor {
     }
 
     fn describe(&self) -> Vec<Record> {
-        const TABLES: [Table; 13] = {
+        const TABLES: [Table; 17] = {
             let mut out = [Table {
                 name: "",
                 kind: TableKind::Content,
-            }; 13];
+            }; 17];
             let mut i = 0;
             while i < 11 {
                 out[i].name = COLUMNS[i];
@@ -422,11 +531,21 @@ impl Ext for Actor {
             }
             out[11].name = BURST[0];
             out[12].name = BURST[1];
+            i = 0;
+            while i < 4 {
+                out[13 + i].name = TAPS[i];
+                i += 1;
+            }
             out
         };
-        const PARAMS: [Param; 2] = [
+        const PARAMS: [Param; 7] = [
             Param::new("lead", "frames", "frames").optional(),
             Param::new("first", "count", "").optional(),
+            Param::new("falls", "count", "").optional(),
+            Param::new("back", "count", "").optional(),
+            Param::new("each", "count", "").optional(),
+            Param::new("calm", "count", "").optional(),
+            Param::new("calm_round", "frames", "frames").optional(),
         ];
         vec![Record {
             name: "routine.actor",
@@ -439,8 +558,13 @@ impl Ext for Actor {
             like: "routine",
             params: &PARAMS,
             tables: &TABLES,
-            state: &["ext[0]", "ext[1]", "ext[plays.word]"],
-            reads: &["counters.song"],
+            state: &["ext[0]", "ext[1]", "ext[2]", "ext[plays.word]"],
+            reads: &[
+                "counters.song",
+                "counters.chart",
+                "counters.tap_meter",
+                "counters.tap_burst",
+            ],
             writes: &["self.x", "self.y", "self.vx", "self.vy"],
             ..Record::EMPTY
         }]
@@ -557,5 +681,19 @@ mod tests {
             }
         });
         assert_eq!((plain.fault(3), plain.lit(480)), (None, 0));
+        // A turn whose start has a tap has no burst by itself: the tap's
+        // hit sets it off, early or late, on the frame of the hit.
+        let cols = [vec![480], vec![0], vec![0], vec![0]];
+        let taps = Taps::of(|n| &cols[TAPS.iter().position(|x| *x == n).unwrap()]);
+        let held = |i: usize| chart.tapped(&taps, 0, i);
+        assert_eq!(
+            [held(1), held(2), chart.tapped(&taps, 1, 2)],
+            [false, true, false]
+        );
+        assert_eq!([477, 480].map(|f| chart.lit_but(f, &held)), [0, 0]);
+        assert_eq!(
+            [476, 477, 485, 492].map(|f| chart.lit_from(477, f)),
+            [0, 255, 119, 0]
+        );
     }
 }
