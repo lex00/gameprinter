@@ -133,6 +133,10 @@ pub struct Plan {
     /// The theme's panels (GitHub issue 339), placed by the entry `panels`.
     #[serde(default, rename = "panel", skip_serializing_if = "Vec::is_empty")]
     pub panels: Vec<crate::panel_lines::Panel>,
+    /// The theme's bars that fill from a counter (GitHub issue 461), placed
+    /// by `panels` too, after the panels' lines.
+    #[serde(default, rename = "bar", skip_serializing_if = "Vec::is_empty")]
+    pub bars: Vec<crate::panel_lines::Bar>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made: Option<crate::theme_lines::Made>,
 }
@@ -413,9 +417,12 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
                     l.extend(far);
                     Some(l)
                 }
-                PANELS if s == Stream::Art && !p.panels.is_empty() => {
-                    let (l, bad) = crate::panel_lines::panel_lines(&p.panels);
+                PANELS if s == Stream::Art && !(p.panels.is_empty() && p.bars.is_empty()) => {
+                    let (mut l, bad) = crate::panel_lines::panel_lines(&p.panels);
                     problems.extend(bad);
+                    let (bars, bad) = crate::panel_lines::bar_lines(&p.bars, &p.panels);
+                    problems.extend(bad);
+                    l.extend(bars);
                     Some(l)
                 }
                 _ => None,
@@ -558,6 +565,11 @@ pub fn assemble(s: Stream, r: &Records) -> Result<Option<String>, Vec<String>> {
             PANELS,
             s == Stream::Art && !r.plan.panels.is_empty(),
             "[[build.panel]]",
+        ),
+        (
+            PANELS,
+            s == Stream::Art && r.plan.panels.is_empty() && !r.plan.bars.is_empty(),
+            "[[build.bar]]",
         ),
     ];
     for (entry, set, what) in own {

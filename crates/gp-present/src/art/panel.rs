@@ -335,7 +335,7 @@ const MOST_COUNT: i64 = 1 << 31;
 impl Bar {
     /// Reads the line's words after `bar`. `panel` says whether a name is
     /// a panel's.
-    fn read(w: &[&str], panel: impl Fn(&str) -> bool) -> Option<Bar> {
+    pub fn read(w: &[&str], panel: impl Fn(&str) -> bool) -> Option<Bar> {
         let [counter, least, most, x, y, bw, bh, toward, full, rest @ ..] = w else {
             return None;
         };
@@ -380,6 +380,16 @@ impl Bar {
         // The counter's name is read as a test's is.
         tests_of(&[counter, "==", "0"]).ok()?;
         (bar.least < bar.most).then_some(bar)
+    }
+
+    /// The panels its parts are drawn with, by name.
+    pub fn panels(&self) -> impl Iterator<Item = &str> {
+        [Some(&self.full), self.empty.as_ref()]
+            .into_iter()
+            .filter_map(|p| match p? {
+                BarPart::Panel(n) => Some(n.as_str()),
+                BarPart::Color(_) => None,
+            })
     }
 
     /// How much of `len` is full at the counter's number `v`: none at

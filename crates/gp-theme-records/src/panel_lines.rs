@@ -2,10 +2,12 @@
 //! `[[build.panel]]` makes a `#+ panel` line, a box of any size from one
 //! small picture, each `[[build.panel.on]]` of it a `#+ panel_on` line, the
 //! words it is drawn under, and each `[[build.panel.at]]` a `#+ panel_at`
-//! line, a place it has with no words ([`gp_present::art::panel`]). The
+//! line, a place it has with no words ([`gp_present::art::panel`]). A
+//! `[[build.bar]]` makes a `#+ bar` line, a bar that fills from a counter
+//! (GitHub issue 461), after the panels' lines, whose names it may use. The
 //! plan's entry `panels` places them in art.txt.
 
-use gp_present::art::panel::{Panel as Rule, PanelAt, PanelOn};
+use gp_present::art::panel::{Bar as BarRule, Panel as Rule, PanelAt, PanelOn};
 use serde::{Deserialize, Serialize};
 
 use crate::shown::{Note, note_lines};
@@ -79,6 +81,76 @@ pub struct At {
     pub when: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Note,
+}
+
+/// `[[build.bar]]`: a bar that fills from a counter of the model's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bar {
+    pub counter: String,
+    /// The counter's number at which the bar is empty, and full.
+    pub least: i64,
+    pub most: i64,
+    /// Its left, top, width and height from the screen's corner, in game
+    /// pixels.
+    #[serde(rename = "box")]
+    pub bounds: [i64; 4],
+    /// The way it fills: `right`, `left`, `up` or `down`.
+    pub toward: String,
+    /// What the full part is drawn with: a panel's name or a colour
+    /// `RRGGBB`.
+    pub full: String,
+    /// The same for the whole box under it. Left out: not drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty: Option<String>,
+    /// As a `[[build.panel.at]]`'s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Note,
+}
+
+/// Each bar's `#+ bar` line, and what is wrong with them. `panels` are the
+/// plan's, whose names a bar's parts may be.
+pub fn bar_lines(bars: &[Bar], panels: &[Panel]) -> (Vec<String>, Vec<String>) {
+    let (mut out, mut problems) = (Vec::new(), Vec::new());
+    for x in bars {
+        let [a, b, c, d] = x.bounds;
+        let mut l = format!(
+            "{} {} {} {a} {b} {c} {d} {} {}",
+            x.counter, x.least, x.most, x.toward, x.full
+        );
+        if let Some(e) = &x.empty {
+            l += &format!(" {e}");
+        }
+        if let Some(t) = &x.when {
+            l += &format!(" when {t}");
+        }
+        let what = format!("[[build.bar]] {} at {:?}", x.counter, x.bounds);
+        let panel = |n: &str| panels.iter().find(|p| p.name == n);
+        let words: Vec<&str> = l.split_whitespace().collect();
+        let words_of = [&x.counter, &x.toward, &x.full];
+        let whole = words_of.iter().all(|w| w.split_whitespace().count() == 1)
+            && x.empty
+                .as_ref()
+                .is_none_or(|e| e != "when" && e.split_whitespace().count() == 1);
+        match BarRule::read(&words, |n| panel(n).is_some()).filter(|_| whole) {
+            None => problems.push(format!(
+                "{what}: `counter` is a counter's name, `least` is under `most`, `box` is X Y (-1024 to 1024) and W H (1 to 1024), `toward` is right, left, up or down, `full` and `empty` are each a [[build.panel]]'s name or a colour RRGGBB, and `when` tests of the model's counters, COUNTER CMP VALUE, CMP one of < <= == != >= >"
+            )),
+            Some(_) => {
+                let e = x.empty.as_deref().and_then(panel);
+                if e.is_some_and(|p| c < p.edges[0] + p.edges[1] || d < p.edges[2] + p.edges[3]) {
+                    problems.push(format!(
+                        "{what}: {c} by {d} is smaller than the corners of its `empty` panel"
+                    ));
+                }
+            }
+        }
+        out.extend(note_lines(&x.note));
+        out.push(format!("#+ bar {l}"));
+    }
+    (out, problems)
 }
 
 /// Each panel's `#+ panel` line and its `#+ panel_on` and `#+ panel_at`
@@ -196,6 +268,46 @@ mod tests {
     }
 
     #[test]
+    fn a_bar_is_made_from_its_record() {
+        let bar = |more: &str| -> Bar {
+            toml::from_str(&format!(
+                "counter = \"power\"\nleast = 0\nmost = 100\nbox = [8, 8, 64, 12]\n\
+                 toward = \"right\"\nfull = \"ffd23c\"\n{more}"
+            ))
+            .unwrap()
+        };
+        let pictured = bar("empty = \"plate\"\nwhen = \"lives >= 1\"\nnote = \"The charge.\"\n");
+        let (l, bad) = bar_lines(&[bar(""), pictured.clone()], &[plate()]);
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(
+            l,
+            [
+                "#+ bar power 0 100 8 8 64 12 right ffd23c",
+                "# The charge.",
+                "#+ bar power 0 100 8 8 64 12 right ffd23c plate when lives >= 1",
+            ]
+        );
+        let says = |b: Bar, w: &str| {
+            let bad = bar_lines(&[b], &[plate()]).1;
+            assert!(bad.len() == 1 && bad[0].contains(w), "{w}: {bad:?}");
+        };
+        says(bar("empty = \"sign\"\n"), "a [[build.panel]]'s name");
+        says(Bar { most: 0, ..bar("") }, "`least` is under `most`");
+        says(
+            Bar {
+                toward: "across".into(),
+                ..bar("")
+            },
+            "right, left, up or down",
+        );
+        let small = Bar {
+            bounds: [8, 8, 64, 11],
+            ..pictured
+        };
+        says(small, "smaller than the corners");
+    }
+
+    #[test]
     fn what_is_wrong_with_a_panel_is_named() {
         let says = |p: &[Panel], w: &str| {
             let bad = panel_lines(p).1;
@@ -234,6 +346,14 @@ mod tests {
         let mut plan = crate::build::Plan {
             art_order: "head\npanels\n".into(),
             panels: vec![plate()],
+            bars: vec![Bar {
+                counter: "combo".into(),
+                most: 8,
+                bounds: [0, 0, 40, 12],
+                toward: "up".into(),
+                full: "plate".into(),
+                ..Bar::default()
+            }],
             ..Default::default()
         };
         let made = |plan: &crate::build::Plan| {
@@ -253,6 +373,11 @@ mod tests {
         let text = made(&plan).unwrap().unwrap();
         assert!(
             text.starts_with("gp-art 1\n# A sign.\n#+ panel plate "),
+            "{text}"
+        );
+        // The bars' lines come after the panels', whose names they use.
+        assert!(
+            text.ends_with("#+ bar combo 0 8 0 0 40 12 up plate\n"),
             "{text}"
         );
         plan.art_order = "head\n".into();

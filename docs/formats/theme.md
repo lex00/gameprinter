@@ -583,7 +583,7 @@ A longer line makes the panel wider and leaves its corners and its height. It is
 
 A panel with no words stays on the screen where its line puts it, whatever the camera or the view does. It is drawn over the level, the bodies and the words in the level, and under the HUD's sprites and the words from the screen's corner. HUD text the game draws in its background is under the bodies, so under the panel too, unless `#+ hud_over` brings it over them. An arcade game's page draws these panels, and none under words, which it has none of.
 
-`gp_present::art::panel` lays it out, and each part is a draw of the frame's list on whole canvas pixels: nine for one that stretches. `gp theme build` makes the lines from a `[[build.panel]]` record ([theme-build.md](theme-build.md)). `gp theme look check` names a panel no line draws, words the game hasn't got or no font writes, a counter the model hasn't got, and a picture that isn't a whole number of times its `W H`.
+`gp_present::art::panel` lays it out, and each part is a draw of the frame's list on whole canvas pixels: nine for one that stretches. `gp theme build` makes the lines from a `[[build.panel]]` record ([theme-build.md](theme-build.md)). `gp theme build` makes a bar's line from a `[[build.bar]]` record. `gp theme look check` names a panel no line draws (a bar's `FULL` or `EMPTY` draws one), words the game hasn't got or no font writes, a counter the model hasn't got (a bar's own and its tests' too), and a picture that isn't a whole number of times its `W H`.
 
 ### Sprites
 

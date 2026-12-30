@@ -1,5 +1,6 @@
 //! What `gp theme look check` says of a theme's panels (`#+ panel`, `#+
-//! panel_on`, `#+ panel_at`; docs/formats/theme.md, "Panels").
+//! panel_on`, `#+ panel_at`) and its bars (`#+ bar`; docs/formats/theme.md,
+//! "Panels").
 
 use std::collections::BTreeMap;
 
@@ -45,6 +46,11 @@ pub(super) fn found(
         }
         if !rules.panels.on.iter().any(|o| o.panel == x.name)
             && !rules.panels.at.iter().any(|a| a.panel == x.name)
+            && !rules
+                .panels
+                .bars
+                .iter()
+                .any(|b| b.panels().any(|n| n == x.name))
         {
             say(
                 false,
@@ -65,6 +71,31 @@ pub(super) fn found(
                     &format!("panel_at {} {x} {y} {w} {h}", a.panel),
                     format!(
                         "it tests the counter `{c}`, which the game's model hasn't got, so the panel is never drawn"
+                    ),
+                );
+            }
+        }
+    }
+    for b in &rules.panels.bars {
+        let [x, y, w, h] = b.bounds;
+        let line = format!("bar {} {} {} {x} {y} {w} {h}", b.counter, b.least, b.most);
+        if counters.is_some_and(|all| !all.contains(&b.counter)) {
+            say(
+                true,
+                &line,
+                format!(
+                    "it fills from the counter `{}`, which the game's model hasn't got, so the bar is always empty",
+                    b.counter
+                ),
+            );
+        }
+        for (c, ..) in &b.when {
+            if counters.is_some_and(|all| !all.contains(c)) {
+                say(
+                    true,
+                    &line,
+                    format!(
+                        "it tests the counter `{c}`, which the game's model hasn't got, so the bar is never drawn"
                     ),
                 );
             }
@@ -133,6 +164,9 @@ mod tests {
         assert_eq!(said("#+ panel_on text plate\n", 48), []);
         let at = "#+ panel_at plate 0 0 30 20 when combo > 1\n";
         assert_eq!(said(at, 48), []);
+        // A bar draws a panel too, and its counters are the model's.
+        let bar = "#+ bar combo 0 8 0 0 30 20 right plate 202030 when combo > 1\n";
+        assert_eq!(said(bar, 48), []);
         for (lines, side, problem, words) in [
             ("#+ panel_on text plate\n", 40, false, "fall between two"),
             ("", 48, false, "nothing is drawn on the panel plate"),
@@ -148,6 +182,18 @@ mod tests {
                 48,
                 true,
                 "the counter `comb`",
+            ),
+            (
+                "#+ bar comb 0 8 0 0 30 20 right plate\n",
+                48,
+                true,
+                "fills from the counter `comb`",
+            ),
+            (
+                "#+ bar combo 0 8 0 0 30 20 right plate when comb > 1\n",
+                48,
+                true,
+                "tests the counter `comb`",
             ),
             (
                 "#+ panel_on screen plate\n",
