@@ -168,6 +168,11 @@ pub enum SetCmd {
         /// draws one shadow for all its characters. Empty keeps it.
         #[arg(long, value_name = "none")]
         shadow: Option<String>,
+        /// Fine light strands past each lifted figure's edge, whiskers
+        /// and wisps of hair: kept keeps them in every clip (gp theme
+        /// pose clip --strands). Empty leaves them as the mask has them.
+        #[arg(long, value_name = "kept")]
+        strands: Option<String>,
     },
     /// Cut the set's made clips again from the videos the run keeps, at
     /// the set's rate or --rate, and at each clip's speed, or --speed or
@@ -331,6 +336,10 @@ pub struct RoutineMakeArgs {
     /// it for all its clips (defaults --shadow none).
     #[arg(long)]
     pub no_shadow: bool,
+    /// Keep the fine light strands past each lifted figure's edge. The
+    /// set keeps it for all its clips (defaults --strands kept).
+    #[arg(long)]
+    pub strands: bool,
     /// Stop before a call would take this run past this many credits.
     #[arg(long, value_name = "CREDITS")]
     pub budget: Option<u32>,
@@ -413,6 +422,10 @@ struct Set {
     /// (`--no-shadow`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     no_shadow: bool,
+    /// Fine light strands past the figure's edge are kept in each
+    /// lifted clip (`--strands`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    strands: bool,
     #[serde(default, rename = "clip", skip_serializing_if = "Vec::is_empty")]
     clips: Vec<Clip>,
 }
@@ -648,6 +661,9 @@ impl<'a> Ctx<'a> {
             v.extend(["--lift".to_owned(), by.clone()]);
             if self.set.no_shadow {
                 v.push("--no-shadow".to_owned());
+            }
+            if self.set.strands {
+                v.push("--strands".to_owned());
             }
         }
         if redo {
@@ -1420,7 +1436,7 @@ fn beside(of: &Of, clip: &str, out: &Path, rounds: u32, paths: &Paths) -> Result
     Ok(Outcome::ok(json, text))
 }
 
-fn defaults(of: &Of, said: [(&str, &Option<String>); 11], paths: &Paths) -> Result<Outcome> {
+fn defaults(of: &Of, said: [(&str, &Option<String>); 12], paths: &Paths) -> Result<Outcome> {
     let mut x = Ctx::open(of, paths, true)?;
     for (k, v) in said {
         let Some(v) = v.as_deref().map(str::trim) else {
@@ -1441,6 +1457,15 @@ fn defaults(of: &Of, said: [(&str, &Option<String>); 11], paths: &Paths) -> Resu
                     None => false,
                     Some("none") => true,
                     Some(o) => bail!("--shadow {o}: none, or empty to keep it"),
+                }
+            }
+            "strands" => {
+                x.set.strands = match v.as_deref() {
+                    None => false,
+                    Some("kept") => true,
+                    Some(o) => {
+                        bail!("--strands {o}: kept, or empty to leave them as the mask has them")
+                    }
                 }
             }
             // A rate takes the count's place, and a count the rate's.
@@ -1488,7 +1513,7 @@ fn defaults(of: &Of, said: [(&str, &Option<String>); 11], paths: &Paths) -> Resu
     Ok(Outcome::ok(
         json!({"file": x.file, "model": s.model, "draft_model": s.draft_model,
             "ratio": s.ratio, "backdrop": s.backdrop, "backdrop_picture": s.backdrop_picture,
-            "rate": s.rate, "count": s.count, "speed": s.speed, "bpm": s.bpm, "lift": s.lift, "no_shadow": s.no_shadow}),
+            "rate": s.rate, "count": s.count, "speed": s.speed, "bpm": s.bpm, "lift": s.lift, "no_shadow": s.no_shadow, "strands": s.strands}),
         format!(
             "{}'s set ({}): final on {}, drafts on {}, size {}, backdrop {}, {}, speed {}, {}, {}\n",
             of.actor,
@@ -1737,6 +1762,7 @@ fn routine_make(a: &RoutineMakeArgs, paths: &Paths, person: Person) -> Result<Ou
         x.set.lift = Some(by.clone()).filter(|v| v != "none");
     }
     x.set.no_shadow |= a.no_shadow;
+    x.set.strands |= a.strands;
     let l = super::in_routine::lacks(paths, &x.f.dir, &x.runs(), &x.names(), &a.file)?;
     // His build: the one said, else the one his clips' moves are drawn in.
     let build = match &a.build {
@@ -2192,6 +2218,7 @@ pub fn run(cmd: &SetCmd, paths: &Paths) -> Result<Outcome> {
             bpm,
             lift,
             shadow,
+            strands,
         } => defaults(
             of,
             [
@@ -2206,6 +2233,7 @@ pub fn run(cmd: &SetCmd, paths: &Paths) -> Result<Outcome> {
                 ("bpm", bpm),
                 ("lift", lift),
                 ("shadow", shadow),
+                ("strands", strands),
             ],
             paths,
         ),
