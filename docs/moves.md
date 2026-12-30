@@ -336,7 +336,7 @@ The times are beats, so beats tapped again move a chart with them. A chart is re
 | `tap_hold` | The frames it is held, to the frame of its end; 0 for a tap |
 | `tap_chart` | Which chart it is of: its number in the routine's `chart` list. The comment over the asset says each number's `level` |
 
-A routine with no chart writes no such table. A game's judge has four lanes at most (`gp_sim::routine::LANES`), so a table with a lane past 3 is refused, and `--game` notes charts that no entity of the game reads. What a game does with the table is "A routine that answers presses", below.
+A routine with no chart writes no such table. `gp move routine` says each chart with its taps, and its `--json` has them as `charts` (`chart`, `level`, `lanes`, `taps`, `held`) and the table's count as `table.taps`. A game's judge has four lanes at most (`gp_sim::routine::LANES`), so a table with a lane past 3 is refused, and `--game` notes charts that no entity of the game reads. What a game does with the table is "A routine that answers presses", below.
 
 Code: `crates/gp-theme-cli/src/moves/chart.rs`, and `Laid::table` in `routine.rs` beside it.
 
