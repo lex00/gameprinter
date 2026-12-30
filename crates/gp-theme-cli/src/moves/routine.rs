@@ -52,6 +52,10 @@ pub(crate) struct Routine {
     /// it is.
     #[serde(default = "one_place")]
     pub step: i64,
+    /// How far the actors lead the song, in seconds: a figure drawn on
+    /// the beat is seen a little after it. Default 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lead: f64,
     /// Put before a move's name to find it in the library.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prefix: String,
@@ -62,6 +66,11 @@ pub(crate) struct Routine {
 
 fn one() -> f64 {
     1.0
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(x: &f64) -> bool {
+    *x == 0.0
 }
 
 fn one_place() -> i64 {
@@ -535,7 +544,9 @@ pub(crate) fn watch(
             };
         }
         // The actors further up the picture first: they stand behind.
-        let mut stands: Vec<Stands> = (0..actors).map(|a| l.stands(a, t)).collect();
+        let mut stands: Vec<Stands> = (0..actors)
+            .map(|a| l.stands(a, (t + l.routine.lead).min(to)))
+            .collect();
         stands.sort_by(|a, b| a.at[1].total_cmp(&b.at[1]));
         for s in &stands {
             figures[&s.name].draw(

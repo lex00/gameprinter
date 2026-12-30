@@ -211,6 +211,7 @@ speed = 2
 |---|---|
 | `song`, `beats` | The song and its beats (`gp move beats`), from the file's folder |
 | `prefix` | Put before a move's name to find it in the library |
+| `lead` | How far the actors lead the song, in seconds, as `gp move watch --lead`. Default 0 |
 | `step` | How many places on an actor goes between turns. Default 1. Below 0 goes the other way, and 0 keeps every actor where it is |
 | `slide` | The beats at a turn's end over which every actor slides to its next place. Default 1 |
 | `end` | Where the routine ends, in seconds. Default: the song's last beat |
