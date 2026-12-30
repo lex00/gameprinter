@@ -40,7 +40,14 @@ pub struct GenerateArgs {
     pub game: PathBuf,
     /// The style card (themes/styles/NAME.toml or
     /// $GP_HOME/themes/styles/NAME.toml), passed to `gp theme sheet`.
-    #[arg(long)]
+    /// --picture sends no card and needs none: its run folder is then
+    /// $GP_HOME/work/theme-runs/GAME/pictures.
+    #[arg(
+        long,
+        required = false,
+        required_unless_present = "picture",
+        default_value_if("picture", clap::builder::ArgPredicate::IsPresent, "")
+    )]
     pub style: String,
     /// Only these calls: a reference's id (style, hero), a sheet's file,
     /// a slot id, or a cell (a single-cell call on gen4_image_turbo).
@@ -4446,7 +4453,12 @@ pub fn run(a: &GenerateArgs, paths: &Paths) -> Result<Outcome> {
             .join("work")
             .join("theme-runs")
             .join(&game)
-            .join(safe(&a.style))
+            // A picture made with no card has no style to name its folder.
+            .join(if a.style.is_empty() {
+                "pictures".to_owned()
+            } else {
+                safe(&a.style)
+            })
     });
     fs::create_dir_all(&run)?;
     let free = a
@@ -7174,6 +7186,28 @@ mod tests {
             (Some("gpt_image_2"), Some("1920:1088"), Some("low"))
         );
         assert_eq!(c["references"], json!([]));
+
+        // No card is sent, so none is asked for: with no --style and no
+        // --run the picture goes under the game's `pictures` run folder.
+        // Anything but a picture still needs its card.
+        let bare = |extra: &[&str]| {
+            let mut v = vec!["gp", game.path().to_str().unwrap(), "--dry-run"];
+            v.extend(extra);
+            <Cli as clap::Parser>::try_parse_from(v).map(|c| c.a)
+        };
+        let a = bare(&["--picture", "splash", "--prompt", words.to_str().unwrap()]).unwrap();
+        assert_eq!(a.style, "");
+        let o = run(&a, &paths).unwrap();
+        assert_eq!(o.exit, 0, "{}", o.text);
+        assert_eq!(
+            o.json["calls"][0]["out"].as_str().unwrap(),
+            home.path()
+                .join("work/theme-runs/rooftop/pictures/free/splash.png")
+                .to_str()
+                .unwrap()
+        );
+        let e = bare(&[]).unwrap_err().to_string();
+        assert!(e.contains("--style"), "{e}");
 
         // A free picture needs its words, and isn't a kit's cell.
         assert!(parse(&["--picture".into(), "splash".into()]).is_err());
