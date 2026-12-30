@@ -23,8 +23,9 @@ pub enum SelfCmd {
     /// Publish this binary as the build of the commit checked out here, as
     /// a change to gp is published once it lands (docs/landing.md, "A commit
     /// lands it"). `just publish` builds and publishes in one. Refuses a
-    /// tree with uncommitted changes, and a commit that doesn't contain the
-    /// published one.
+    /// tree with uncommitted changes, a commit that doesn't contain the
+    /// published one, and a binary built before the commit's sources last
+    /// changed.
     Publish,
     /// Write the command list, CLI.md, from the commands gp has. With
     /// --check, fail if the file differs.
@@ -150,6 +151,75 @@ fn not_this_commits(exe: &Path, bin: &Path, commit: &str) -> Option<String> {
     })
 }
 
+/// Why the gp at `exe` can't be published as the build of `commit`, the
+/// one checked out clean in `tree`: cargo's own list of what it was built
+/// from (the dep-info file cargo writes beside a binary, `gp.d`) doesn't
+/// say it was built from these sources. One of them changed after it was
+/// built, or the list names another checkout's, or there is no list (a
+/// copy of a build). On 2026-12-27 a gp built five hours before
+/// its commit was published under the commit's name, a flag the commit
+/// added missing from it, with nothing to show it (GitHub issue 413). A
+/// build made before the commit from the same files passes: a commit
+/// doesn't touch them. None for the published build of `commit` itself,
+/// checked when it was placed, and for a tree that isn't gp's source.
+fn built_before(exe: &Path, bin: &Path, tree: &Path, commit: &str) -> Option<String> {
+    let main = fs::canonicalize(tree.join("crates/gp-cli/src/main.rs")).ok()?;
+    let real = fs::canonicalize(exe).unwrap_or_else(|_| exe.to_owned());
+    let bin = fs::canonicalize(bin).unwrap_or_else(|_| bin.to_owned());
+    if real.parent() == Some(bin.as_path()) && commit_of(&real).is_some() {
+        return None;
+    }
+    let short = &commit[..commit.len().min(12)];
+    let refused = |why: String| {
+        Some(format!(
+            "refused: {why}, so this gp ({}) can't be named a build of {short}. Build the commit and publish that: just publish (cargo build --profile fastdev -p gp-cli, then target/fastdev/gp self publish).",
+            real.display()
+        ))
+    };
+    let list = real.with_extension("d");
+    let Ok(text) = fs::read_to_string(&list) else {
+        return refused(format!(
+            "cargo's list of the files it was built from ({}) isn't beside it",
+            list.display()
+        ));
+    };
+    let Ok(built) = fs::metadata(&real).and_then(|m| m.modified()) else {
+        return refused("when it was built can't be read".to_owned());
+    };
+    // `TARGET: FILE FILE ...`, a space in a path written `\ `.
+    let files: Vec<PathBuf> = text
+        .lines()
+        .filter_map(|l| l.split_once(": "))
+        .flat_map(|(_, files)| {
+            files
+                .replace("\\ ", "\0")
+                .split(' ')
+                .filter(|f| !f.is_empty())
+                .map(|f| PathBuf::from(f.replace('\0', " ")))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    if !files
+        .iter()
+        .any(|f| fs::canonicalize(f).is_ok_and(|f| f == main))
+    {
+        return refused(format!(
+            "it wasn't built from {} (a build of another checkout)",
+            tree.display()
+        ));
+    }
+    // A listed file that is gone isn't held against it: the list also
+    // holds what a build script asked cargo to watch, there or not, and a
+    // source deleted takes its `mod` line with it, a change to a file
+    // that is there.
+    let newer = files.iter().find(|f| {
+        fs::metadata(f)
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at > built)
+    })?;
+    refused(format!("{} changed after it was built", newer.display()))
+}
+
 fn self_publish(paths: &Paths) -> Result<Outcome> {
     let cwd = std::env::current_dir()?;
     let top = PathBuf::from(git(&cwd, &["rev-parse", "--show-toplevel"])?);
@@ -167,6 +237,14 @@ fn self_publish(paths: &Paths) -> Result<Outcome> {
     let onto = (branch != "HEAD").then_some(branch.as_str());
     if let Some(why) = not_this_commits(&std::env::current_exe()?, &paths.home.join("bin"), &commit)
     {
+        bail!(why);
+    }
+    if let Some(why) = built_before(
+        &std::env::current_exe()?,
+        &paths.home.join("bin"),
+        &top,
+        &commit,
+    ) {
         bail!(why);
     }
     // The players the page plays with, built from this commit's sources
@@ -883,6 +961,68 @@ mod tests {
         assert_eq!(not_this_commits(&exe, &bin, &older), None);
         let why = not_this_commits(&bin.join("gp"), &bin, &older).unwrap();
         assert!(why.contains("just publish"), "{why}");
+        // Issue 413: in gp's own tree a build is published only when
+        // cargo's list of its sources (gp.d beside it) says it was built
+        // from the tree's files as they are.
+        let src = repo.join("crates/gp-cli/src");
+        fs::create_dir_all(&src).unwrap();
+        let (main, lib) = (src.join("main.rs"), src.join("with space.rs"));
+        fs::write(&main, "").unwrap();
+        fs::write(&lib, "").unwrap();
+        let built = dir.path().join("target/debug/gp");
+        fs::create_dir_all(built.parent().unwrap()).unwrap();
+        fs::write(&built, b"binary").unwrap();
+        let list = built.with_extension("d");
+        let listed = |files: &[&Path]| {
+            let files: Vec<String> = files
+                .iter()
+                .map(|f| f.display().to_string().replace(' ', "\\ "))
+                .collect();
+            fs::write(&list, format!("{}: {}\n", built.display(), files.join(" "))).unwrap();
+        };
+        let at = |f: &Path, secs: u64| {
+            let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + secs);
+            fs::File::options()
+                .write(true)
+                .open(f)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        };
+        let why = || built_before(&built, &bin, &repo, &newer);
+        // Built after its sources last changed (a commit made since
+        // touches no file): published.
+        listed(&[&main, &lib]);
+        at(&main, 0);
+        at(&lib, 0);
+        at(&built, 10);
+        assert_eq!(why(), None);
+        // A source changed after it was built: refused, naming the file.
+        at(&lib, 20);
+        let e = why().unwrap();
+        assert!(e.contains("with space.rs changed after"), "{e}");
+        assert!(
+            e.contains(&newer[..12]) && e.contains("just publish"),
+            "{e}"
+        );
+        at(&lib, 0);
+        // A listed file that is gone (one a build script watches for)
+        // isn't held against it.
+        listed(&[&main, &lib, &src.join("gone.rs")]);
+        assert_eq!(why(), None);
+        // A build of another checkout's sources.
+        let other = dir.path().join("other.rs");
+        fs::write(&other, "").unwrap();
+        at(&other, 0);
+        listed(&[&other]);
+        assert!(why().unwrap().contains("another checkout"), "{:?}", why());
+        // A copy of a build, with no list beside it.
+        fs::remove_file(&list).unwrap();
+        assert!(why().unwrap().contains("isn't beside it"), "{:?}", why());
+        // The published build of the commit publishes it again, and a
+        // tree that isn't gp's source is not looked at.
+        assert_eq!(built_before(&bin.join("gp"), &bin, &repo, &newer), None);
+        assert_eq!(built_before(&built, &bin, dir.path(), &newer), None);
         assert!(
             crate::repo::pages_beside(&published).is_none(),
             "a tree with no page publishes none"
