@@ -44,6 +44,18 @@ A game with four lanes names the device `lanes-4` in its model ([the model](mode
 
 Two fingers of each hand on the home row, or two buttons under each thumb. A is the bottom face button and B the left one; no stick is a lane. D, F, J and K are the game's while it plays, so F is not full screen in such a game. The lanes are four bits of the one byte a frame holds for a controller, so an input log, a frames file, a `.presses` file and the canonical state are as they were; spans name them `lane1@70-74`, and a file written from frames says `left`, `down`, `up` and `right` for lanes 1 to 4. `crates/gp-exts/scratch/words` is played with them: its note is in the next lane each crossing.
 
+## Buttons on a touch screen
+
+A game lays out its own buttons for a touch screen in its model (`[input.touch]`, [the model](model.md#input)): a row along the bottom edge, each button one of its actions. The player draws them (`preview.js` `touchButtons`, `preview.css` `.touch-row`), so every page that plays the game has them: the public page, whose frame is the player, and the player on its own (`play/`). They show on a screen whose first pointer is a finger, from the first touch on any other screen, and with `touch=on` in the player's address; `touch=off` keeps them away.
+
+- Each button is at least 64 by 72 CSS pixels, 8 apart, inside the screen's safe area (`env(safe-area-inset-*)`; the player's page says `viewport-fit=cover` and takes the screen's own width), and the picture is sized to end above the row: with the row showing and no scale asked for or kept, the picture fits the screen.
+- The row and its buttons have `touch-action: none`, so a finger scrolls and zooms nothing, and no long press or selection starts there.
+- Each finger is a press of its own, taken on `pointerdown` and let go on `pointerup`, `pointercancel` or the capture lost. Two fingers on two buttons hold both; two on one hold it until both are off.
+- A finger is on the button nearest it across the row (`nearestButton`), so there is no dead gap between two.
+- The press goes to the module with the event's own time (`controls.touchDown(bit, pointerId, e.timeStamp)`, `gp_controls_touch`), where it joins what the keys and the pads hold. A game frame reads it at the frame's own time as it does a key, and a tap that came and went between two frames is read once. Nothing holds it a fixed time.
+
+The public page's own pad and buttons under the game (docs/web.md, "Phones") stay for what the row doesn't have, Start say: the frame tells the page the buttons it draws (`{gp: "keys", touch}`), the page leaves those out, and a layout with no directions has no pad. `crates/gp-exts/scratch/words` has a row of its four lanes; the page check's `touch` section presses two of them at once.
+
 ## Sticks and triggers
 
 A game whose code reads a stick or a trigger names it in its model (`[input.axes.NAME]`, [the model](model.md)); its hook reads it with `ExtCx::axis(NAME)`. The six are `left_x`, `left_y`, `right_x`, `right_y`, `left_trigger` and `right_trigger`, of controller 1. A stick's axis is a whole number from -127 to 127, right and down positive; a trigger's is 0 to 127; at rest each is 0.
@@ -128,6 +140,9 @@ controls.point(x, y, width, height, state, e.timeStamp);  // 0 gone, 1 over, 2 p
 const [b, axes, spot] = controls.takeInput(frameTime, performance.now());
 controls.setOptions({ leadMs: 4 });   // a person's setting; controls.opts as kept
 controls.lastPress();                  // {ms, frames} of the newest press, or null
+// a button the page draws on a touch screen (preview.json's `touch`):
+el.addEventListener("pointerdown", (e) => controls.touchDown(bit, e.pointerId, e.timeStamp));
+el.addEventListener("pointerup", (e) => controls.touchUp(e.pointerId, e.timeStamp));
 ```
 
 A button drawn on a page presses the game the same way. The public page's legend rows (docs/web.md, "The page's look") send the game's frame `{gp: "press", code, down}` with a key of the layout, and the player calls `keyDown` or `keyUp` with that code, so a click is read by the same rules as the key it stands for.
@@ -140,7 +155,7 @@ The screen page (`mechanic/screen.js`) reads buttons alone: it plays the origina
 
 The public player (`preview.js`) and the screen page (`mechanic/screen.js`, the original beside the model) both read their controls this way, since 2026-11-25. The screen page's server serves `controls.js` and `shell-keys.js` from `scripts/web/page` and `gp_controls.wasm` from beside the player (`scripts/web/build-play.sh` builds both, or `$GP_CONTROLS_WASM`). On the NES layout a gamepad on the screen page is now the shell's table, as on the public page (A the bottom button, B the left and the right); the screen page had A on the bottom and the right, B on the left and the top. The screen page's GAME SPEED stays the page's own.
 
-`scripts/web/page/controls.test.mjs`, run by the page's release check on the module as built for the page, plays fixed cases through it: presses read at each frame's own time, a tap between two frames read once, the lead and the assist, a lever let go on the first of its way home, two NES pads as two controllers, the four lanes' keys and buttons, the settings kept inside their ranges and the newest press's ms and frames.
+`scripts/web/page/controls.test.mjs`, run by the page's release check on the module as built for the page, plays fixed cases through it: presses read at each frame's own time, a tap between two frames read once, the lead and the assist, a lever let go on the first of its way home, two NES pads as two controllers, the four lanes' keys and buttons, two fingers on a row of the page's own buttons, the settings kept inside their ranges and the newest press's ms and frames.
 
 The older mechanic page read the game's buttons this way too from 2026-11-25 until it was removed on 2026-11-27; the screen page is the one page now. As there, an NES gamepad's right button is B (it was A), and on an arcade layout the right stick taps too.
 

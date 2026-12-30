@@ -1163,7 +1163,73 @@ async function touchSection(S, r) {
   check(pressed.length >= 2 && pressed[0][1] === true && pressed.at(-1)[1] === false, `a tap on ${await buttons.first().innerText()} presses its key and lets it go (${JSON.stringify(pressed)})`);
   await S.shot("touch-playing.png");
   await touchFullScreen(S, buttons);
+  if (wordsHere) await touchRow(S);
+  else S.lines.push(`skip  touch: no build of the scratch game words at ${wordsDir} (scripts/web/words.sh DIR makes one; give it with --words DIR), so a game's own row of buttons isn't pressed`);
   check(errors.length === 0, `no page errors (${errors.join("; ")})`);
+}
+
+// A game's own buttons (GitHub issue 457): the scratch game words
+// (scripts/web/words.sh writes it: --words DIR, default DIST.words), whose
+// model lays out a row of four (`[input.touch]`), played in the player on
+// the phone with its own module in the place of the page's. The row is
+// along the bottom, each button at least 64 by 72 CSS pixels and on the
+// screen, the picture clear of it; two fingers down at once are two
+// buttons held, read by one game frame, and one lifted leaves the other.
+const wordsDir = resolve(opt("words") ?? `${dist}.words`);
+const wordsHere = existsSync(join(wordsDir, "bundle.json")) && existsSync(join(wordsDir, "gp_web.wasm"));
+async function touchRow(S) {
+  const { p, check } = S;
+  await S.context.route(
+    (u) => u.origin === S.origin && u.pathname.startsWith("/game/") && existsSync(join(wordsDir, decodeURIComponent(u.pathname.slice("/game/".length)))),
+    (route) => {
+      const path = new URL(route.request().url()).pathname;
+      const f = join(wordsDir, decodeURIComponent(path.slice("/game/".length)));
+      if (!f.startsWith(wordsDir) || statSync(f).isDirectory()) return route.fulfill({ status: 404, body: "" });
+      const headers = Object.fromEntries(headersFor(path));
+      headers["content-type"] = types[extname(f)] ?? "application/octet-stream";
+      return route.fulfill({ status: 200, headers, body: readFileSync(f) });
+    },
+  );
+  await p.goto(`${S.origin}/game/index.html?files=here`);
+  check(await S.waitFrames(10), "the scratch game words plays in the player on the phone");
+  const row = await S.gp(() => {
+    const el = document.querySelector(".touch-row");
+    const box = (e) => (({ left, top, right, bottom, width, height }) => ({ left, top, right, bottom, width, height }))(e.getBoundingClientRect());
+    return el && {
+      shown: !el.hidden,
+      action: [el, ...el.querySelectorAll("button")].map((e) => getComputedStyle(e).touchAction),
+      row: box(el),
+      buttons: [...el.querySelectorAll("button")].map(box),
+      picture: box(document.getElementById("game")),
+      screen: [innerWidth, innerHeight],
+      has: window.__gp.touchRow().buttons,
+    };
+  });
+  check(row?.shown && row.has.join(" ") === "lane1 lane2 lane3 lane4", `the player draws the game's own row of four buttons (${JSON.stringify(row?.has ?? null)})`);
+  if (!row) return;
+  const small = row.buttons.filter((b) => b.width < 64 || b.height < 72 || b.left < 0 || b.right > row.screen[0] || b.bottom > row.screen[1]);
+  check(row.buttons.length === 4 && !small.length, `each is at least 64 by 72 CSS pixels and on the screen (${row.buttons.map((b) => `${Math.round(b.width)}x${Math.round(b.height)}`).join(", ")} of ${row.screen.join(" by ")})`);
+  check(row.action.every((a) => a === "none"), `and takes no scroll or zoom from a finger (touch-action ${[...new Set(row.action)].join(", ")})`);
+  check(Math.abs(row.row.bottom - row.screen[1]) < 1 && row.picture.bottom <= row.row.top + 1, `the row is along the bottom edge and the picture is clear of it (the picture ends at ${Math.round(row.picture.bottom)}, the row is ${Math.round(row.row.top)} to ${Math.round(row.row.bottom)} of ${row.screen[1]})`);
+  // Two fingers: the first and the last button together, then the first
+  // lifted. The lanes are the bits of a pad's left (0x40) and right (0x80).
+  const cdp = await S.context.newCDPSession(p);
+  const finger = (i) => ({ id: i + 1, x: Math.round((row.buttons[i].left + row.buttons[i].right) / 2), y: Math.round((row.buttons[i].top + row.buttons[i].bottom) / 2) });
+  const frames = () => S.gp(() => window.__gp.playedText().trim().split("\n").slice(1));
+  const from = (await frames()).length;
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [finger(0), finger(3)] });
+  await p.waitForTimeout(200);
+  const both = await S.gp(() => window.__gp.touchRow().held);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [finger(0)] });
+  await p.waitForTimeout(200);
+  const one = await S.gp(() => window.__gp.touchRow().held);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [finger(3)] });
+  await p.waitForTimeout(200);
+  const none = await S.gp(() => window.__gp.touchRow().held);
+  const read = (await frames()).slice(from).map((l) => l.split(" ")[0]);
+  check(both === 0xc0 && one === 0x80 && none === 0, `two fingers down at once hold two buttons, and one lifted leaves the other (held 0x${both.toString(16)}, then 0x${one.toString(16)}, then 0x${none.toString(16)})`);
+  check(read.includes("c0") && read.indexOf("c0") < read.lastIndexOf("80") && read.at(-1) === "00" && read.every((b) => ["00", "c0", "80"].includes(b)), `the game's frames read both, then the one, then none (${[...new Set(read)].join(", ")} over ${read.length} frames)`);
+  await S.shot("touch-own-row.png");
 }
 
 // Full screen on the phone (GitHub issue 276, from 189): Full screen is

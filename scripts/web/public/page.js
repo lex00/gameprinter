@@ -589,8 +589,11 @@ function legendRow(r) {
   return el;
 }
 let legendHints = "";
-async function showLegend(name, hints = null) {
-  const said = JSON.stringify(hints ?? null);
+// `own`: the buttons the game's frame draws itself on a touch screen (its
+// model's `[input.touch]`, the frame's `{gp: "keys", touch}`), which the
+// page's touch buttons then leave out.
+async function showLegend(name, hints = null, own = []) {
+  const said = JSON.stringify([hints ?? null, own]);
   if (name === legendLayout && said === legendHints) return;
   legendLayout = name;
   legendHints = said;
@@ -599,7 +602,7 @@ async function showLegend(name, hints = null) {
   const rows = legendOf(all[name], hints);
   $("legend-rows").replaceChildren(...rows.map(legendRow));
   $("legend").hidden = !rows.length;
-  drawTouch(all[name], hints);
+  drawTouch(all[name], hints, own);
 }
 // The rows that press the game work while one plays, and on a touch
 // screen the pad shows while one plays.
@@ -634,12 +637,14 @@ addEventListener("fullscreenchange", () => {
   document.body.dataset.full = document.fullscreenElement === document.documentElement ? "on" : "off";
 });
 let padKeys = {};
-function drawTouch(layout, hints = null) {
+function drawTouch(layout, hints = null, own = []) {
   if (!TOUCH) return;
   const t = touchPadOf(layout, hints);
   padKeys = t.dirs;
+  // A layout with no directions has no pad to slide on.
+  $("pad").hidden = !Object.keys(t.dirs).length;
   $("touch-buttons").replaceChildren(
-    ...t.buttons.map((b) => {
+    ...t.buttons.filter((b) => !own.includes(b.id)).map((b) => {
       const el = document.createElement("button");
       el.type = "button";
       el.className = `tube ${b.color}`;
@@ -701,7 +706,8 @@ addEventListener("message", (e) => {
   if (e.origin !== location.origin || e.source !== frame.contentWindow || !m || m.gp !== "keys") return;
   showInput(m.input);
   const hints = m.hints && typeof m.hints === "object" ? m.hints : null;
-  void showLegend(["arcade", "lanes"].includes(m.layout) ? m.layout : "nes", hints).then(() => legendPlays(!frame.hidden));
+  const own = Array.isArray(m.touch) ? m.touch.filter((b) => typeof b === "string") : [];
+  void showLegend(["arcade", "lanes"].includes(m.layout) ? m.layout : "nes", hints, own).then(() => legendPlays(!frame.hidden));
 });
 
 // ALL KEYS: every key the game and its shell take, in a dialog. The list

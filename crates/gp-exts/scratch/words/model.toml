@@ -28,6 +28,10 @@ one = "hits a note in the first lane"
 three = "hits a note in the third lane"
 two = "hits a note in the second lane"
 
+[input.touch]
+layout = "row"
+buttons = ["one", "two", "three", "four"]
+
 [assets.level]
 kind = "level-grid"
 role = "layout"

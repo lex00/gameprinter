@@ -183,6 +183,14 @@ four = "lane4"
 one = "hits a note in the first lane"
 ```
 
+Feature `input.touch` (`[input.touch]`) lays out the buttons a page draws for the game on a touch screen ([controls](controls.md#buttons-on-a-touch-screen)). `layout` is `row`, one row along the bottom edge; `buttons` is the action each presses, left to right, one to five of them; `labels`, when given, is what is written on each (eight letters at most), and without it they are bare. Each is at least 64 by 72 CSS pixels, and each finger is a press of its own, so several are held at once.
+
+```toml
+[input.touch]
+layout = "row"
+buttons = ["one", "two", "three", "four"]
+```
+
 Feature `input.hints` (`[input.hints]`, action to words) says what an action does. The page's legend names the button's row by it, and the key hint and How to play say it after the controller's button and the keys: "d-pad left or D, left arrow: hits a note in the first lane". It is for any device.
 
 Feature `input.keep_direction` (`keep_direction = true` under `[input]`) latches the pad's directions as a game filters them: when a direction the game saw the frame before is still held, it sees only those, and a direction newly held waits until they are let go; with none of them held it sees every direction held. Buttons pass as they are, and a press is new against the latched pad. Donkey Kong's pad routine ($F549) does this into $15, so Up added while walking left at a ladder walks on and climbs the frame after Left is let go.

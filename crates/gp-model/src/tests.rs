@@ -166,6 +166,26 @@ fn the_small_model_is_valid() {
         Fixed::parse("0.25").unwrap()
     );
     assert_eq!(hero.core.sprite.as_ref().unwrap().tiles, [16, 17, 18, 19]);
+    // What its buttons do, and a row of them for a touch screen: each an
+    // action of the model, none twice (features `input.hints`,
+    // `input.touch`).
+    let row = |buttons: &str| {
+        edit(
+            "[assets.tiles]",
+            &format!(
+                "[input.hints]\njump = \"jumps\"\n\n[input.touch]\nlayout = \"row\"\nbuttons = {buttons}\n\n[assets.tiles]"
+            ),
+        )
+    };
+    let with = row("[\"left\", \"right\", \"jump\"]");
+    assert_eq!(problems(&with), Vec::<String>::new());
+    let m = Model::parse(&with).unwrap();
+    assert_eq!(Model::parse(&m.to_toml()).unwrap(), m);
+    let p = problems(&row("[\"left\", \"fire\", \"left\"]"));
+    assert!(
+        has(&p, "`fire` is no action") && has(&p, "`left` has a button already"),
+        "{p:?}"
+    );
 }
 
 #[test]

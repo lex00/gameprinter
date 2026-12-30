@@ -9,7 +9,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { AXES, Controls, LAYOUTS, PLACE_ONE, inputLine, inputRows } from "./controls.js";
+import { AXES, Controls, LAYOUTS, PLACE_ONE, inputLine, inputRows, nearestButton, touchRow } from "./controls.js";
 
 const wasm = process.env.GP_CONTROLS_WASM;
 const skip = wasm ? false : "GP_CONTROLS_WASM isn't set";
@@ -128,6 +128,28 @@ test("the layouts' keys", { skip }, () => {
   pads = [{ buttons: [14, 12, 3, 1], axes: [0.9, 0.9, 0, 0] }];
   assert.equal(c.now(), 64 | 32 | 16 | 128);
   pads = [];
+  // The page's own buttons on a touch screen: the model's row by the
+  // layout's bits, a finger on the nearest, each finger its own press at
+  // its own time, with a key held beside them.
+  const row = touchRow({ layout: "row", buttons: [{ action: "one", button: "lane1", say: "the left lane" }, { action: "x", button: "up" }, { action: "four", button: "lane4", label: "4" }] }, LAYOUTS.lanes);
+  assert.deepEqual(row, [{ bit: 6, button: "lane1", label: "", say: "the left lane" }, { bit: 7, button: "lane4", label: "4", say: "four" }]);
+  const boxes = [{ left: 0, right: 64 }, { left: 72, right: 136 }];
+  assert.deepEqual([-20, 67, 69, 500].map((x) => nearestButton(boxes, x)), [0, 0, 1, 1]);
+  assert.equal(nearestButton([], 5), -1);
+  c.clearKeys(9);
+  c.x.gp_controls_take(1e5, 1e5);
+  c.touchDown(row[0].bit, 1, 10);
+  c.touchDown(row[1].bit, 2, 12);
+  c.keyDown("KeyX", 13);
+  assert.equal(c.bits, 64 | 128 | 1);
+  assert.equal(c.x.gp_controls_take(1e6, 1e6), 64 | 128 | 1, "one frame reads both fingers and the key");
+  c.touchUp(1, 20);
+  c.touchUp(1, 21);
+  assert.equal(c.bits, 128 | 1);
+  assert.equal(c.padBits(), 0, "a finger's button is no gamepad's");
+  c.clearTouch(22);
+  c.clearKeys(23);
+  assert.equal(c.bits, 0);
 });
 
 test("the settings are kept inside their ranges", { skip }, () => {

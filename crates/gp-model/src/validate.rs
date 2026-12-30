@@ -3210,7 +3210,7 @@ fn value_from(c: &mut Checker, model: &Model, at: &str, v: &crate::model::ValueF
 }
 
 /// Features `input.axes`, `input.pointer` and `input.hints`: words the
-/// page can show.
+/// page can show; and `input.touch`'s buttons.
 fn input_hints(c: &mut Checker, i: &crate::model::Input) {
     let mut say = |at: String, words: &str| {
         if words.trim().is_empty() || words.contains(['\n', '\r']) {
@@ -3231,6 +3231,39 @@ fn input_hints(c: &mut Checker, i: &crate::model::Input) {
     }
     for a in i.hints.keys().filter(|a| !i.actions.contains_key(*a)) {
         c.add(format!("input.hints.{a}"), "is no action of input.actions");
+    }
+    // Feature `input.touch`: one to five buttons, each an action, none twice.
+    if let Some(t) = &i.touch {
+        if !(1..=5).contains(&t.buttons.len()) {
+            c.add(
+                "input.touch.buttons",
+                "is one to five actions: a row of more doesn't fit a phone",
+            );
+        }
+        if !t.labels.is_empty() && t.labels.len() != t.buttons.len() {
+            c.add("input.touch.labels", "is one label for each button");
+        }
+        for (k, l) in t.labels.iter().enumerate() {
+            if l.chars().count() > 8 || l.contains(['\n', '\r']) {
+                c.add(
+                    format!("input.touch.labels[{k}]"),
+                    "is eight letters at most, on one line",
+                );
+            }
+        }
+        for (k, a) in t.buttons.iter().enumerate() {
+            if !i.actions.contains_key(a) {
+                c.add(
+                    format!("input.touch.buttons[{k}]"),
+                    format!("`{a}` is no action of input.actions"),
+                );
+            } else if t.buttons[..k].contains(a) {
+                c.add(
+                    format!("input.touch.buttons[{k}]"),
+                    format!("`{a}` has a button already"),
+                );
+            }
+        }
     }
 }
 

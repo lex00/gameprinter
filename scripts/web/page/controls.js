@@ -121,6 +121,28 @@ export function inputLine({ control, does, keys, note }) {
   return `${control}${or}: ${does}${note ? ` (${note})` : ""}`;
 }
 
+/** The buttons a page draws on a touch screen for a game that lays them
+ * out (preview.json's `touch`, the model's `[input.touch]`): for each, the
+ * layout's bit it presses, what is written on it and its words. One whose
+ * button the layout hasn't is left out. */
+export function touchRow(touch, layout = LAYOUTS.nes) {
+  const names = layout.names ?? NES;
+  return (touch?.layout === "row" ? touch.buttons ?? [] : [])
+    .map((b) => ({ bit: names.indexOf(b.button), button: b.button, label: b.label ?? "", say: b.say ?? b.action ?? b.button }))
+    .filter((b) => b.bit >= 0);
+}
+/** Which button of a row a finger at `x` is on: the nearest by its middle,
+ * so a finger between two is on one of them. `boxes` each button's
+ * `{left, right}`. -1 for an empty row. */
+export function nearestButton(boxes, x) {
+  let best = -1;
+  boxes.forEach((b, i) => {
+    const d = Math.abs(x - (b.left + b.right) / 2);
+    if (best < 0 || d < Math.abs(x - (boxes[best].left + boxes[best].right) / 2)) best = i;
+  });
+  return best;
+}
+
 /** The timing's settings a person may change, with the module's defaults
  * (crates/gp-controls, Options) and how often the gamepad is polled. */
 export const DEFAULTS = Object.freeze({ leadMs: 8, assistMs: 0, pollMs: 4, stickTravel: 6 });
@@ -156,6 +178,9 @@ export class Controls {
     this.opts = { ...DEFAULTS };
     this.bits = 0;
     this.input = null;
+    // Each finger on one of the page's own buttons: its pointer to the
+    // button's bit.
+    this.fingers = new Map();
     this.setLayout(layout);
     this.setOptions(options);
   }
@@ -163,6 +188,7 @@ export class Controls {
   /** Starts over in a layout: "nes", "arcade" or "lanes". */
   setLayout(name) {
     this.layout = LAYOUTS[name] ?? LAYOUTS.nes;
+    this.fingers?.clear();
     this.x.gp_controls_layout(this.layout.code);
     this.poll();
   }
@@ -246,6 +272,23 @@ export class Controls {
   /** Every key is up: the page lost the keyboard. */
   clearKeys(t = performance.now()) { this.down.clear(); this.poll(t); }
 
+  /** A finger went down on one of the page's own buttons, the layout's
+   * bit `bit`, or came off it, at the event's own time: `id` the
+   * pointer's. Each finger is a press of its own, so two buttons are held
+   * at once, and one held by two fingers stays down until both are off. */
+  touchDown(bit, id, t) { this.fingers.set(id, bit); this.touched(t); }
+  touchUp(id, t) { if (this.fingers.delete(id)) this.touched(t); }
+  /** No finger is on a button: the page lost them. */
+  clearTouch(t) { if (this.fingers.size) { this.fingers.clear(); this.touched(t); } }
+  touchBits() {
+    let bits = 0;
+    for (const bit of this.fingers.values()) bits |= 1 << bit;
+    return bits >>> 0;
+  }
+  touched(t) {
+    if (this.x.gp_controls_touch) this.bits = this.x.gp_controls_touch(this.touchBits(), stamp(t)) >>> 0;
+  }
+
   /** Polls the gamepads from now on. */
   start() {
     clearInterval(this.timer);
@@ -280,6 +323,7 @@ export class Controls {
   /** The buttons as they are now, read by no frame. */
   now() { return this.poll(); }
 
-  /** The buttons a gamepad alone holds now: those no key holds. */
-  padBits() { return (this.poll() & ~this.keyBits()) >>> 0; }
+  /** The buttons a gamepad alone holds now: those no key and no finger
+   * holds. */
+  padBits() { return (this.poll() & ~this.keyBits() & ~this.touchBits()) >>> 0; }
 }

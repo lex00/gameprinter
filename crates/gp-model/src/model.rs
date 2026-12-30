@@ -310,6 +310,37 @@ pub struct Input {
     /// ("the left lane").
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hints: BTreeMap<String, String>,
+    /// Feature `input.touch`: the buttons a page draws on a touch screen
+    /// for the game, each pressing one of its actions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub touch: Option<TouchUse>,
+}
+
+/// Feature `input.touch`: the on-screen buttons of a game, as a page that
+/// plays it lays them out on a touch screen. Each is at least 64 by 72 CSS
+/// pixels, inside the screen's safe area, and each finger is a press of
+/// its own, so several are held at once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TouchUse {
+    /// Where the buttons are.
+    pub layout: TouchLayout,
+    /// The action each button presses, in the layout's order: one to
+    /// five of `input.actions`, none twice.
+    pub buttons: Vec<String>,
+    /// What is written on each button, in the same order: a few letters
+    /// each (eight at most). Without it the buttons are bare.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+}
+
+/// Feature `input.touch`: where a game's on-screen buttons are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TouchLayout {
+    /// One row along the bottom edge, left to right, as wide as the
+    /// screen.
+    Row,
 }
 
 /// Feature `input.axes`: an analog axis of controller 1. A stick's axis is

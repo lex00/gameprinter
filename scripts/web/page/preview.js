@@ -101,7 +101,7 @@
 
 import { startPlace, withLevel } from "./level.js";
 import { AUTOSAVE_SLOT, BINDINGS, NES, SCREEN, QUICK_SLOTS, SHELL_SETTINGS, exportName, slotName, whenName } from "./shell-keys.js";
-import { LAYOUTS, inputLine, inputRows, layoutOf, openControls } from "./controls.js";
+import { LAYOUTS, inputLine, inputRows, layoutOf, nearestButton, openControls, touchRow } from "./controls.js";
 import { framesText, parseFrames } from "./frames.js";
 import { openStorage } from "./storage.js";
 import { ModuleHost } from "./module-host.js";
@@ -974,6 +974,70 @@ function readPointer(el) {
     held = null;
     controls?.point(0, 0, 1, 1, 0);
   });
+}
+// The game's own buttons on a touch screen, for a model that lays them out
+// (`[input.touch]`, preview.json's `touch`; GitHub issue 457): a row along
+// the bottom edge (preview.css .touch-row), drawn by this page, so every
+// page that plays the game has them. Each finger is a press of its own,
+// taken on `pointerdown` with the event's own time and handed to the
+// controls (controls.js touchDown), so two are held at once and a tap is
+// read at the moment it was made. A finger is on the button nearest it,
+// so there is no dead gap between two. The row shows on a screen whose
+// first pointer is a finger, from the first touch on any other, and with
+// `touch=on`; never with `touch=off`. Null for a game with none.
+function touchButtons(touch, onShow) {
+  const buttons = touchRow(touch, LAYOUT);
+  if (!buttons.length || !controls) return null;
+  const row = document.createElement("div");
+  row.className = "touch-row";
+  row.setAttribute("role", "group");
+  row.setAttribute("aria-label", "The game's buttons");
+  row.hidden = true;
+  const els = buttons.map((b) => {
+    const el = document.createElement("button");
+    el.type = "button";
+    el.tabIndex = -1;
+    el.textContent = b.label;
+    el.setAttribute("aria-label", b.say);
+    el.dataset.button = b.button;
+    row.append(el);
+    return el;
+  });
+  const held = new Map(); // a finger's pointer to its button
+  const light = () => els.forEach((el, i) => el.classList.toggle("on", [...held.values()].includes(i)));
+  row.addEventListener("pointerdown", (e) => {
+    if (e.button > 0) return;
+    e.preventDefault();
+    const i = nearestButton(els.map((el) => el.getBoundingClientRect()), e.clientX);
+    if (i < 0) return;
+    try { row.setPointerCapture(e.pointerId); } catch { /* the pointer is gone already */ }
+    held.set(e.pointerId, i);
+    controls.touchDown(buttons[i].bit, e.pointerId, e.timeStamp);
+    light();
+  });
+  const up = (e) => {
+    if (!held.delete(e.pointerId)) return;
+    controls.touchUp(e.pointerId, e.timeStamp);
+    light();
+  };
+  for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) row.addEventListener(ev, up);
+  row.addEventListener("contextmenu", (e) => e.preventDefault());
+  addEventListener("blur", () => {
+    held.clear();
+    controls.clearTouch();
+    light();
+  });
+  document.body.append(row);
+  const show = () => {
+    if (!row.hidden) return;
+    row.hidden = false;
+    document.documentElement.classList.add("own-buttons");
+    onShow();
+  };
+  const asked = new URLSearchParams(location.search).get("touch");
+  if (asked === "on" || (asked !== "off" && matchMedia("(pointer: coarse)").matches)) show();
+  else if (asked !== "off") addEventListener("pointerdown", (e) => { if (e.pointerType === "touch") show(); }, { capture: true });
+  return { row, buttons, get height() { return row.hidden ? 0 : row.offsetHeight; } };
 }
 // The page lost the keyboard: no key is held, since a key let go while
 // another window has it never says so here.
@@ -2388,6 +2452,11 @@ async function main() {
 
   const canvas = document.getElementById("game");
   if (controls && cfg.input?.pointer) readPointer(canvas);
+  // The game's own buttons on a touch screen; the picture is sized again
+  // when they show, to keep clear of them.
+  const ownButtons = touchButtons(cfg.touch, () => canvas.dispatchEvent(new Event("gp-resize")));
+  // The buttons the row has and the ones held now, for the checks.
+  t.touchRow = () => (ownButtons ? { shown: !ownButtons.row.hidden, buttons: ownButtons.buttons.map((b) => b.button), held: controls.touchBits() } : null);
   const [vl, vt, vw, vh] = cfg.visible;
   canvas.width = vw;
   canvas.height = vh;
@@ -2947,7 +3016,10 @@ async function main() {
     }
   }
   const inputs = [];
-  if (cfg.input) t.playedText = () => framesText(inputs);
+  // The frames as played are kept for a game that reads a stick, a
+  // pointer or its own buttons on a touch screen.
+  const keeps = cfg.input || cfg.touch;
+  if (keeps) t.playedText = () => framesText(inputs);
   let held = false;
   let soundNoteAt = 0;
   // A gamepad player whose sound the browser still holds (no click or key
@@ -3039,7 +3111,7 @@ async function main() {
         p.step(b & ~mask, resetPressed, analog);
         // The frames as they were played, for the checks: a frames file
         // `run=` plays again.
-        if (cfg.input) inputs.push([b & ~mask, resetPressed, analog]);
+        if (keeps) inputs.push([b & ~mask, resetPressed, analog]);
         resetPressed = false;
       }
       frame += 1;
@@ -3409,7 +3481,8 @@ function shell(p, cfg, canvas, profileNow, host) {
       { name: "Time", rows: [row("Pause", "F2"), row("One frame", "F3"), row("Slow motion", "F4")] },
     ];
   };
-  if (pageKeys) parent.postMessage({ gp: "keys", layout: LAYOUT.id, ...(cfg.hints ? { hints: cfg.hints } : {}), ...(analogLines.length ? { input: analogLines } : {}) }, location.origin);
+  const rowButtons = touchRow(cfg.touch, LAYOUT).map((b) => b.button);
+  if (pageKeys) parent.postMessage({ gp: "keys", layout: LAYOUT.id, ...(cfg.hints ? { hints: cfg.hints } : {}), ...(rowButtons.length ? { touch: rowButtons } : {}), ...(analogLines.length ? { input: analogLines } : {}) }, location.origin);
   // Picture and sound options, kept per game.
   const wides = ["off", "16:10", "16:9"];
   const channels = ["pulse1", "pulse2", "triangle", "noise", "dmc"];
@@ -3472,15 +3545,19 @@ function shell(p, cfg, canvas, profileNow, host) {
   // A kept scale wins; else the page's `scale=` (the public page asks for
   // fit), else 1x.
   const asked = get("scale") ?? new URLSearchParams(location.search).get("scale");
-  let scale = scales.includes(asked) ? asked : Number(asked) || 1;
+  // With the game's own buttons on a touch screen, fit: a phone is
+  // narrower than the picture at 1x.
+  let scale = scales.includes(asked) ? asked : Number(asked) || (document.querySelector(".touch-row:not([hidden])") ? "fit" : 1);
   const applyScale = () => {
     // The window's width follows the canvas's, wider with widescreen.
     const [w, h] = [Math.round((cfg.window[0] * canvas.width) / (canvas.gpScale ?? 1) / cfg.visible[2]), cfg.window[1]];
     let k = scale;
-    if (scale === "fit") k = Math.min((innerWidth - 16) / w, (innerHeight - 40) / h);
+    // The game's own buttons on a touch screen keep their row.
+    const row = document.querySelector(".touch-row:not([hidden])")?.offsetHeight ?? 0;
+    if (scale === "fit") k = Math.min((innerWidth - 16) / w, (innerHeight - 40 - row) / h);
     // Full screen: as large as the screen takes, whatever F8 is at, with no
     // room kept for the line under the picture.
-    if (isFull()) k = Math.min(innerWidth / w, innerHeight / h);
+    if (isFull()) k = Math.min(innerWidth / w, (innerHeight - row) / h);
     canvas.style.width = `${Math.floor(w * k)}px`;
     canvas.style.height = `${Math.floor(h * k)}px`;
   };

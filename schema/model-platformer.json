@@ -5247,6 +5247,17 @@
           ],
           "description": "Feature `input.pointer`: the game's code reads a mouse or a finger\n(`ExtCx::pointer`)."
         },
+        "touch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TouchUse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Feature `input.touch`: the buttons a page draws on a touch screen\nfor the game, each pressing one of its actions."
+        },
         "turn": {
           "anyOf": [
             {
@@ -10354,6 +10365,45 @@
           "type": "string"
         }
       ]
+    },
+    "TouchLayout": {
+      "description": "Feature `input.touch`: where a game's on-screen buttons are.",
+      "oneOf": [
+        {
+          "const": "row",
+          "description": "One row along the bottom edge, left to right, as wide as the\nscreen.",
+          "type": "string"
+        }
+      ]
+    },
+    "TouchUse": {
+      "additionalProperties": false,
+      "description": "Feature `input.touch`: the on-screen buttons of a game, as a page that\nplays it lays them out on a touch screen. Each is at least 64 by 72 CSS\npixels, inside the screen's safe area, and each finger is a press of\nits own, so several are held at once.",
+      "properties": {
+        "buttons": {
+          "description": "The action each button presses, in the layout's order: one to\nfive of `input.actions`, none twice.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "labels": {
+          "description": "What is written on each button, in the same order: a few letters\neach (eight at most). Without it the buttons are bare.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "layout": {
+          "$ref": "#/$defs/TouchLayout",
+          "description": "Where the buttons are."
+        }
+      },
+      "required": [
+        "layout",
+        "buttons"
+      ],
+      "type": "object"
     },
     "Transition": {
       "additionalProperties": false,

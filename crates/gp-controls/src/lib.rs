@@ -430,6 +430,12 @@ pub struct Controls {
     polled: Vec<RawPad>,
     axes: Axes,
     readings: Readings,
+    /// The buttons the keys and the pads held at the last
+    /// [`Controls::set`].
+    held: u32,
+    /// The buttons fingers hold on the page's own buttons
+    /// ([`Controls::touch`]).
+    touch: u32,
 }
 
 impl Controls {
@@ -471,10 +477,21 @@ impl Controls {
     pub fn set_with(&mut self, keys: u32, stand: u32, t: f64) -> u32 {
         let pads = std::mem::take(&mut self.polled);
         let travel = self.timeline.opts.stick_travel;
-        let bits = keys | self.pads.bits(self.layout, &pads, travel);
+        self.held = keys | self.pads.bits(self.layout, &pads, travel);
+        let bits = self.held | self.touch;
         self.timeline.set(bits, t);
         let axes = self.axes.read(self.layout, &pads, keys, stand);
         self.readings.axes(axes, t);
+        bits
+    }
+
+    /// The buttons drawn on a touch screen that fingers hold from time
+    /// `t` on, in the layout's bits: each finger's press at its own time,
+    /// joined with what the keys and the pads hold. The buttons they give.
+    pub fn touch(&mut self, bits: u32, t: f64) -> u32 {
+        self.touch = bits;
+        let bits = self.held | bits;
+        self.timeline.set(bits, t);
         bits
     }
 
@@ -711,6 +728,15 @@ mod tests {
         c.set(0, 80.0);
         c.take(99.0, 100.0);
         assert_eq!(c.reading(), Reading::default());
+        // Two fingers on two of the page's buttons, each at its own time,
+        // stay through a poll of the keys; one lifted leaves the other.
+        assert_eq!(c.touch(16, 101.0), 16);
+        assert_eq!(c.touch(16 | 32, 103.0), 16 | 32);
+        assert_eq!(c.set(1, 104.0), 1 | 16 | 32);
+        assert_eq!(c.take(132.0, 133.0), 1 | 16 | 32);
+        assert_eq!(c.touch(32, 140.0), 1 | 32);
+        assert_eq!(c.take(165.0, 166.0), 1 | 32);
+        c.touch(0, 170.0);
         // Settings out of range are brought inside it.
         c.set_options(Options {
             lead_ms: 500.0,

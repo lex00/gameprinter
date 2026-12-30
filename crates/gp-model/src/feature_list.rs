@@ -2336,6 +2336,13 @@ pub const FEATURES: &[Feature] = &[
         "What an input action does, in the words the page's legend and How to play show beside its keys",
         &["input.hints"],
     ),
+    // Issue #457's on-screen buttons.
+    core(
+        "input.touch",
+        "",
+        "The buttons a page draws for the game on a touch screen, a row along the bottom, each pressing one of its actions and each finger a press of its own",
+        &["input.touch"],
+    ),
     plat(
         "lanes",
         "",

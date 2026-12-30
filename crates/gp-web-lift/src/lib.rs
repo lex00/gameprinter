@@ -700,6 +700,10 @@ pub fn prep_model(
         // `input.hints`), by the device's name of the button, for the
         // legend and How to play; null when it says nothing.
         "hints": button_hints(&model),
+        // The buttons the page draws on a touch screen (feature
+        // `input.touch`): the layout and, for each, the device's name of
+        // its button and its words; null when the model lays none out.
+        "touch": touch_buttons(&model),
         // The lifted files of the model's board art, under board/.
         "board": board,
         // Screen pixels to one of an arcade model's units when its
@@ -988,6 +992,35 @@ fn analog_hints(model: &Model) -> serde_json::Value {
     })
 }
 
+/// A device's name of the button an action is on.
+fn button_name(i: &gp_model::model::Input, action: &str) -> Option<String> {
+    let v = serde_json::to_value(i.actions.get(action)?).ok()?;
+    v.as_str().map(str::to_owned)
+}
+
+/// The model's on-screen buttons (`input.touch`): its layout, and each
+/// button's action, the device's name of its button, what is written on
+/// it and what it does in the model's words (`input.hints`; the action's
+/// name without).
+fn touch_buttons(model: &Model) -> serde_json::Value {
+    let Some((i, t)) = model
+        .input
+        .as_ref()
+        .and_then(|i| Some((i, i.touch.as_ref()?)))
+    else {
+        return serde_json::Value::Null;
+    };
+    serde_json::json!({
+        "layout": t.layout,
+        "buttons": t.buttons.iter().enumerate().filter_map(|(k, a)| Some(serde_json::json!({
+            "action": a,
+            "button": button_name(i, a)?,
+            "label": t.labels.get(k).map_or("", String::as_str),
+            "say": i.hints.get(a).unwrap_or(a),
+        }))).collect::<Vec<_>>(),
+    })
+}
+
 /// The model's words for its buttons (`input.hints`, by action) by the
 /// device's name of each action's button; two actions on one button give
 /// both, joined.
@@ -997,12 +1030,7 @@ fn button_hints(model: &Model) -> serde_json::Value {
     };
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     for (action, words) in &i.hints {
-        let Some(name) = i
-            .actions
-            .get(action)
-            .and_then(|b| serde_json::to_value(b).ok())
-            .and_then(|v| v.as_str().map(str::to_owned))
-        else {
+        let Some(name) = button_name(i, action) else {
             continue;
         };
         out.entry(name)

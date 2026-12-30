@@ -73,6 +73,14 @@ pub extern "C" fn gp_controls_set_with(keys: u32, stand: u32, t: f64) -> u32 {
     CONTROLS.with(|c| c.borrow_mut().set_with(keys, stand, t))
 }
 
+/// The buttons fingers hold on the page's own buttons from time `t` (ms)
+/// on, in the layout's bits ([`Controls::touch`]). The buttons the
+/// controls give.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_controls_touch(bits: u32, t: f64) -> u32 {
+    CONTROLS.with(|c| c.borrow_mut().touch(bits, t))
+}
+
 /// The pointer at time `t`: `state` 0 gone, 1 over the picture, 2 pressed,
 /// at `x`, `y` from the corner of the picture, which is `w` by `h`, all in
 /// the page's own pixels ([`analog::spot`]).
