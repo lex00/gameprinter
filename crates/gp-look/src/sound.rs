@@ -351,6 +351,7 @@ pub fn silent_cues(
             equals: t.equals,
             held: false,
             loops: false,
+            follows: false,
         });
     }
     out
@@ -380,6 +381,7 @@ pub fn role_cues(
             equals: r.equals,
             held: r.held,
             loops: r.loops,
+            follows: r.follows,
         });
     }
     out

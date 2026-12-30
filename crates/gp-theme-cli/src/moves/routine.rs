@@ -845,11 +845,8 @@ impl Stage {
     /// The game in `dir`: each entity whose `ext_tables` name a routine's
     /// columns is one of its actors'.
     pub fn read(dir: &Path) -> Result<Self> {
-        let file = dir.join("model.toml");
-        let text =
-            fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-        let model =
-            gp_model::Model::parse(&text).map_err(|e| anyhow!("{}: {e}", file.display()))?;
+        let file = gp_model::parts::main_file(dir);
+        let model = gp_model::parts::read(dir).map_err(|e| anyhow!("{}: {e}", file.display()))?;
         let reads = |e: &gp_model::model::Entity| {
             gp_sim::routine::COLUMNS
                 .iter()

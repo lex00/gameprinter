@@ -27,6 +27,9 @@ pub struct RoleCue {
     pub equals: Option<i64>,
     pub held: bool,
     pub loops: bool,
+    /// The sound is where the counter says (model `follows`): see
+    /// [`RolePlayer`].
+    pub follows: bool,
 }
 
 impl RoleCue {
@@ -88,14 +91,15 @@ impl Cues {
         }
         for r in &self.roles {
             s.push_str(&format!(
-                "role {} {} {} {} {} {} {}\n",
+                "role {} {} {} {} {} {} {}{}\n",
                 r.name,
                 if r.music { "music" } else { "sfx" },
                 r.counter,
                 r.mask,
                 r.equals.map_or("-".to_owned(), |e| e.to_string()),
                 u8::from(r.held),
-                u8::from(r.loops)
+                u8::from(r.loops),
+                if r.follows { " follows" } else { "" }
             ));
         }
         for t in &self.silent {
@@ -144,9 +148,10 @@ impl Cues {
                         },
                         held: false,
                         loops: false,
+                        follows: false,
                     })
                 }
-                ["role", name, kind, counter, mask, equals, held, loops] => {
+                ["role", name, kind, counter, mask, equals, held, loops, ..] if f.len() <= 9 => {
                     let int = |s: &str| {
                         s.parse::<i64>()
                             .map_err(|_| format!("line {}: `{s}` isn't a number", i + 2))
@@ -163,6 +168,7 @@ impl Cues {
                         },
                         held: *held == "1",
                         loops: *loops == "1",
+                        follows: f.get(8) == Some(&"follows"),
                     })
                 }
                 _ => return Err(format!("line {}: `{line}`", i + 2)),
@@ -294,6 +300,12 @@ pub const LOG_MAX: usize = 100_000;
 /// beginning when it starts while it plays; a looping role (`loops`)
 /// repeats while it plays. Samples are added and clipped to 16 bits.
 ///
+/// A music role that follows its counter (`follows`) takes no cue: on
+/// each frame its test holds, the frame of its sound that plays is the
+/// counter's value less one, of its first take. So it is silent while the
+/// counter stands (a pause, a freeze), and after a state is put back or a
+/// rewind it is where the counter is, with nothing kept beside the world.
+///
 /// A role may have several takes (a large-art look's
 /// `sound/roles/<role>.wav` and `sound/takes/<role>.<n>.wav`, issue #30):
 /// each start plays the next one, in the order of their numbers, and after
@@ -311,6 +323,9 @@ pub struct RolePlayer {
     director: Director,
     /// The cues the last frame read, which start and stop on this one.
     pending: (Vec<String>, Vec<String>),
+    /// The counter of each role that follows it, as the last frame read
+    /// it; None before the first.
+    seen: Vec<Option<i64>>,
     music: Option<Voice>,
     sfx: Vec<Voice>,
     /// Every role started so far: (frame, role name, take number), for a
@@ -393,6 +408,14 @@ impl RolePlayer {
         self.sfx.clear();
         self.director = Director::new();
         self.pending = (Vec::new(), Vec::new());
+        self.seen.clear();
+    }
+
+    /// The world was put somewhere else (a state loaded): a role that
+    /// follows its counter plays from the next frame wherever the counter
+    /// is, also when it is where the last frame left it.
+    pub fn jumped(&mut self) {
+        self.seen.clear();
     }
 
     /// Whether any role has a sound: then the model's own sound is silent.
@@ -425,7 +448,11 @@ impl RolePlayer {
         // game's driver takes the requests the last frame left (one
         // game's at its NMI, $FA48): the driver's first note of a request
         // comes one frame after the request.
-        let now = self.director.roles(cues, world);
+        let mut now = self.director.roles(cues, world);
+        // A role that follows its counter takes no cue: below.
+        let follows = |name: &String| (cues.roles.iter()).any(|r| r.follows && r.name == *name);
+        now.0.retain(|n| !follows(n));
+        now.1.retain(|n| !follows(n));
         let (starts, stops) = std::mem::replace(&mut self.pending, now);
         // The game makes no sound now (an attract demo): nothing starts,
         // and what played stops.
@@ -472,6 +499,26 @@ impl RolePlayer {
             } else {
                 self.sfx.retain(|x| x.role != i);
                 self.sfx.push(v);
+            }
+        }
+        // A role that follows its counter: while its test holds and the
+        // counter moved since the last frame, its first take's frame the
+        // counter's value less one; else silent.
+        self.seen.resize(cues.roles.len(), None);
+        for (i, r) in cues.roles.iter().enumerate().filter(|(_, r)| r.follows) {
+            let c = world.counters.get(r.counter).copied().unwrap_or(0);
+            let moved = self.seen[i].replace(c) != Some(c);
+            let len = self.sounds[i].first().map_or(0, |t| t.1.len());
+            let at = (c - 1).max(0) as usize * n;
+            let at = if r.loops && len > 0 { at % len } else { at };
+            if r.holds(world) && moved && at < len {
+                self.music = Some(Voice {
+                    role: i,
+                    take: 0,
+                    at,
+                });
+            } else if self.music.as_ref().is_some_and(|v| v.role == i) {
+                self.music = None;
             }
         }
         let mut mix = vec![0i32; n];
@@ -600,6 +647,7 @@ mod tests {
                     equals: None,
                     held: false,
                     loops: false,
+                    follows: false,
                 },
                 RoleCue {
                     name: "stage".into(),
@@ -609,6 +657,7 @@ mod tests {
                     equals: Some(2),
                     held: true,
                     loops: true,
+                    follows: false,
                 },
             ],
             ..Cues::default()
@@ -633,13 +682,13 @@ mod tests {
         assert_eq!(e.stops, vec!["stage".to_string()]);
     }
 
-    /// A song of three minutes as a held music role cued by a counter of
+    /// A song of three minutes as a music role that follows a counter of
     /// the frames played, as a routine's game has it (GitHub issue 440):
-    /// the counter is 0 on the first frame, so the song's first samples
-    /// sound on the third, and from there a frame of the song a frame of
-    /// the game to its end.
+    /// the counter's value less one is the frame of the song that sounds,
+    /// to its end; when the counter jumps the song is there, and while it
+    /// stands the song is silent.
     #[test]
-    fn a_long_song_cued_by_a_frame_counter_keeps_to_the_frames() {
+    fn a_long_song_is_where_its_frame_counter_says() {
         let c = Cues {
             roles: vec![RoleCue {
                 name: "song".into(),
@@ -649,22 +698,30 @@ mod tests {
                 equals: None,
                 held: true,
                 loops: false,
+                follows: true,
             }],
             ..Cues::default()
         };
+        assert_eq!(Cues::read(&c.write()).unwrap(), c);
         let frames = 3 * 60 * 60;
         let mut p = RolePlayer::new(&c);
-        // Each sample is the number of the song's frame it is in.
-        let song = (0..frames * ROLE_FRAME).map(|i| (i / ROLE_FRAME) as i16);
+        // Each sample is the number of the song's frame it is in, and one.
+        let song = (0..frames * ROLE_FRAME).map(|i| (i / ROLE_FRAME + 1) as i16);
         assert!(p.set(&c, "song", song.collect()));
         let mut w = World::default();
-        for frame in 1..=frames as i64 + 4 {
-            w.counters = vec![frame - 1];
+        let mut heard = |counter: i64| {
+            w.counters = vec![counter];
             let out = p.frame(&c, &w, ROLE_FRAME);
-            let heard = (3..frames as i64 + 3).contains(&frame).then_some(frame - 3);
-            let all = |v: i16| out.iter().all(|s| *s == v);
-            assert!(all(heard.unwrap_or(0) as i16), "frame {frame}: {}", out[0]);
+            assert!(out.iter().all(|s| *s == out[0]), "one frame of the song");
+            i64::from(out[0])
+        };
+        for counter in 0..=frames as i64 + 1 {
+            let frame = if counter > frames as i64 { 0 } else { counter };
+            assert_eq!(heard(counter), frame, "the counter at {counter}");
         }
+        // A state put back, the game standing there, then on; and a rewind.
+        assert_eq!([heard(5000), heard(5000), heard(5001)], [5000, 0, 5001]);
+        assert_eq!(heard(10), 10);
     }
 
     #[test]
@@ -679,6 +736,7 @@ mod tests {
                     equals: None,
                     held: false,
                     loops: false,
+                    follows: false,
                 },
                 RoleCue {
                     name: "stage".into(),
@@ -688,6 +746,7 @@ mod tests {
                     equals: Some(2),
                     held: true,
                     loops: true,
+                    follows: false,
                 },
             ],
             ..Cues::default()
@@ -730,6 +789,7 @@ mod tests {
             equals: Some(9),
             held: false,
             loops: false,
+            follows: false,
         });
         assert_eq!(Cues::read(&quiet.write()).unwrap(), quiet);
         w.counters = vec![9, 2];
@@ -769,6 +829,7 @@ mod tests {
                 equals: Some(1),
                 held: false,
                 loops: false,
+                follows: false,
             }],
             ..Cues::default()
         };

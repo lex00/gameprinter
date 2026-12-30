@@ -2657,6 +2657,12 @@ pub fn validate(model: &Model) -> Vec<Problem> {
             if r.description.trim().is_empty() {
                 c.add(format!("{at}.description"), "say when it plays");
             }
+            if r.follows && r.kind != crate::model::SoundRoleKind::Music {
+                c.add(
+                    format!("{at}.follows"),
+                    "only a music role follows its counter",
+                );
+            }
         }
         for (i, t) in snd.silent_while.iter().enumerate() {
             if !model.counters.contains_key(&t.counter) {

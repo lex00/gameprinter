@@ -6105,6 +6105,10 @@
           ],
           "format": "int64"
         },
+        "follows": {
+          "description": "The sound is where the counter says: while the cue holds, the frame\nof the sound that plays is the counter's value less one, so it\nstands silent while the counter stands and jumps when the counter\ndoes (a state put back, a rewind). For a held music role cued by a\ncounter of frames, such as a song a routine is danced to.",
+          "type": "boolean"
+        },
         "frames": {
           "description": "Its usual length in frames, as a theme maker's guide.",
           "type": [

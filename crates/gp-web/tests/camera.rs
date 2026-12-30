@@ -724,7 +724,7 @@ fn a_routine_s_back_row_is_drawn_smaller_than_its_front() {
             120 => assert_eq!(scales, [512, 512, 1024]),
             // Half way through the slide one stays at the back, one goes
             // back and one comes forward: both half way.
-            227 => assert_eq!(scales, [512, 683, 683]),
+            226 => assert_eq!(scales, [512, 683, 683]),
             _ => {}
         }
     });

@@ -1085,6 +1085,10 @@ impl Preview {
         use gp_runtime::Runtime as _;
         // As the tools' runtime loads it: a draws script starts there.
         self.interp.load_state(state)?;
+        // A sound that follows a counter is where the loaded one is.
+        if let Some(s) = self.sound.as_mut() {
+            s.roles.jumped();
+        }
         self.anim = gp_present::Animator::new();
         self.viewer.reset();
         self.step_view(&[]);

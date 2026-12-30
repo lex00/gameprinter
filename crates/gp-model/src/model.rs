@@ -3116,6 +3116,13 @@ pub struct SoundRole {
     /// stops.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub loops: bool,
+    /// The sound is where the counter says: while the cue holds, the frame
+    /// of the sound that plays is the counter's value less one, so it
+    /// stands silent while the counter stands and jumps when the counter
+    /// does (a state put back, a rewind). For a held music role cued by a
+    /// counter of frames, such as a song a routine is danced to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows: bool,
     /// Its usual length in frames, as a theme maker's guide.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frames: Option<u32>,

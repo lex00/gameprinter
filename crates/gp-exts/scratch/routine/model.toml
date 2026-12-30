@@ -79,7 +79,7 @@ role = "npc"
 size = [16, 16]
 
 [entities.actor.ext_params]
-lead = -2
+lead = -1
 
 [entities.actor.ext_tables]
 at = "routine_turns.at"
@@ -175,7 +175,7 @@ size = [16, 16]
 
 [entities.soloist.ext_params]
 first = 2
-lead = -2
+lead = -1
 
 [entities.soloist.ext_tables]
 at = "routine_turns.at"
@@ -320,6 +320,7 @@ name = "song"
 kind = "music"
 counter = "song"
 held = true
+follows = true
 description = "The song the routine is danced to, from its start, while the game plays"
 
 [evidence.assets]
