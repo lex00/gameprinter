@@ -367,6 +367,124 @@ fn a_blob_from_a_video_is_a_loop_of_the_poses_cut_as_one() {
     m.clean();
 }
 
+/// An actor is brought into another theme with what he has, every
+/// picture fitted to the new theme's pixels by his still's foot and
+/// height, as a cut fits a clip (GitHub issue 463).
+#[test]
+fn an_actor_is_copied_to_another_theme_with_his_clips_fitted() {
+    let m = made();
+    let (frames, g) = (m.frames.to_str().unwrap(), m.games.to_str().unwrap());
+    let cut = ["--pose", "wave", "--frames-dir", frames, "--loop"];
+    let v = json(&m.clip(&[&cut[..], &["--count", "4"]].concat()));
+    let game = m.games.join("cheer");
+    std::fs::create_dir_all(game.join("themes/blobs-src/moves")).unwrap();
+    std::fs::write(
+        game.join("themes/blobs-src/moves/hero.toml"),
+        "format = \"gp-moves 1\"\nactor = \"hero\"\n\n[[clip]]\nname = \"hero-wave\"\nmove = \"wave\"\npose = \"wave\"\nloop = true\n",
+    )
+    .unwrap();
+    // A theme at twice the pixels, with no actor yet.
+    let write = |f: &str, t: &str| {
+        let to = game.join(f);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, t).unwrap();
+    };
+    write(
+        "themes/big-src/theme.toml",
+        "format = \"gp-theme 1\"\n\n[build]\nart_order = \"theme\"\nmade_from_order = \"theme\"\ndata = \"cheer\"\n\n[[build.art]]\nlines = \"\"\"\ngp-art 1\nscale 4\nlimit off\"\"\"\n\n[[build.made_from]]\nlines = \"gp-made-from 1\"\n",
+    );
+    write(
+        "themes/big/package.toml",
+        "[package]\nname = \"local/big-look\"\nversion = \"0.1.0\"\nkind = \"content\"\ntitle = \"Big\"\nlicense = \"CC-BY-4.0\"\n",
+    );
+    write(
+        "themes/big/theme/look.txt",
+        "gp-look 1\nid big-look\ntitle Big\nart art.txt\n",
+    );
+    let o = gp(
+        &m.home,
+        &["theme", "build", "cheer", "big", "--games", g, "--write"],
+    );
+    assert!(o.status.success(), "{}", said(&o));
+    let big = game.join("themes/big/theme");
+    let copy = |more: &[&str]| {
+        let mut args = vec!["--json", "theme", "actor", "copy", "cheer", "blobs", "hero"];
+        args.extend(["cheer", "big", "--as", "champ", "--games", g]);
+        args.extend(more);
+        gp(&m.home, &args)
+    };
+
+    // The dry run says what it would write, and writes nothing.
+    let record = game.join("themes/big-src/actors/champ.toml");
+    let d = json(&copy(&["--dry-run"]));
+    assert_eq!(
+        (&d["dry_run"], &d["body"]),
+        (&true.into(), &"player".into())
+    );
+    assert_eq!(d["clips"][0]["name"], "champ-wave");
+    assert!(!record.exists() && !big.join("art/clips").exists());
+
+    let w = json(&copy(&["--write"]));
+    assert_eq!(w["clips"], d["clips"]);
+    let text = std::fs::read_to_string(&record).unwrap();
+    assert!(
+        text.contains("name = \"champ\"") && text.contains("body = \"player\""),
+        "{text}"
+    );
+    // The still and each picture of the clip: the same game pixels, the
+    // figure twice the pixels with its foot where it was.
+    let twice = |from: &Path, to: &Path| {
+        let (a, b) = (Rgba::load(from).unwrap(), Rgba::load(to).unwrap());
+        assert_eq!([b.width, b.height], [a.width * 2, a.height * 2], "{to:?}");
+        let (a, b) = (solid(&a), solid(&b));
+        for e in 0..4 {
+            assert!((b[e] - 2 * a[e]).abs() <= 1, "{to:?}: {a:?}, {b:?}");
+        }
+    };
+    twice(
+        &m.theme.join("theme/art/hero.png"),
+        &big.join("art/actors/champ/hero.png"),
+    );
+    let files = v["files"].as_array().unwrap();
+    assert_eq!(files.len(), 4);
+    for f in files {
+        let f = f.as_str().unwrap();
+        twice(
+            &m.theme.join("theme").join(f),
+            &big.join(f.replace("hero-wave", "champ-wave")),
+        );
+    }
+    let art = std::fs::read_to_string(big.join("art.txt")).unwrap();
+    assert_eq!(art.matches("clips/champ-wave/").count(), 4, "{art}");
+    assert!(art.contains("every=60"), "{art}");
+    // His set, and the clip's record with its candidate and its picture.
+    let set = std::fs::read_to_string(game.join("themes/big-src/moves/champ.toml")).unwrap();
+    assert!(
+        set.contains("actor = \"champ\"") && set.contains("name = \"champ-wave\""),
+        "{set}"
+    );
+    let run = gp_mcp::pose::run_dir(&m.home, "cheer", "big");
+    let c = gp_mcp::pose::candidates(&run, "clip-champ-wave");
+    assert_eq!(c.len(), 1);
+    assert!(gp_mcp::pose::picture(&run, "clip-champ-wave", &c[0].sha256).is_file());
+    for args in [
+        vec!["theme", "actor", "check", "cheer", "big", "--games", g],
+        vec!["theme", "build", "cheer", "big", "--games", g, "--check"],
+    ] {
+        let o = gp(&m.home, &args);
+        assert!(o.status.success(), "{args:?}: {}", said(&o));
+    }
+
+    // He is there now: only --replace writes over him.
+    let o = copy(&["--write"]);
+    assert!(
+        !o.status.success() && said(&o).contains("--replace"),
+        "{}",
+        said(&o)
+    );
+    json(&copy(&["--write", "--replace"]));
+}
+
 #[test]
 fn a_clip_is_a_sequence_the_game_starts_by_name() {
     let m = made();

@@ -504,6 +504,9 @@ pub const TABLE: &[Row] = &[
     r("theme actor check", J, Read),
     r("theme actor import", J, Write),
     r("theme actor skin", J, Write),
+    // No call: copies an actor's records and pictures into another theme,
+    // fitted there, with --write; --dry-run says what it would write.
+    r("theme actor copy", J, Write),
     // One paid call for a new character's first still, through an item's
     // paid path, key and ledger: the rule theme element generate has.
     // --dry-run prints what it would write, the prompt and the credits.

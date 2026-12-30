@@ -489,6 +489,7 @@ pub(crate) const REACH: &[Reach] = &[
     ),
     r("theme actor new", Mcp, "crates/gp-mcp/src/picture_tools.rs"),
     r("theme actor check", Doc, "docs/formats/actor.md"),
+    r("theme actor copy", Mcp, "crates/gp-mcp/src/orient.rs"),
     r(
         "theme actor moves status",
         Mcp,

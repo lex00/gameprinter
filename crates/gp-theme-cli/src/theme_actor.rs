@@ -74,6 +74,19 @@ pub enum ActorCmd {
     /// Example: gp theme actor new mygame paper --actor fox --describe
     /// "He is a small red fox in a blue coat." --dry-run
     New(Box<crate::theme_actor_new::NewArgs>),
+    /// Bring an actor of one theme into another, of the same game or
+    /// another, with no paid call: his record, the pictures it draws (his
+    /// still among them), his set of moves, every clip of his with its
+    /// pictures, and each picture's record in the run (its candidates,
+    /// their recipes and pictures, its approval and verdicts). Every
+    /// picture is fitted to the new theme as a cut fits a clip: one foot
+    /// and one height, those of the still the actor of that name has
+    /// there, else his own from the body's top left, at the new theme's
+    /// pixels to a game pixel. --dry-run says what it would write; an
+    /// actor, set or clip there is left unless --replace is given.
+    ///
+    /// Example: gp theme actor copy trial stage fox mygame paper --dry-run
+    Copy(Box<crate::theme_actor_copy::CopyArgs>),
     /// A character's set of moves: the clips he has, each driven by a
     /// move of the library (gp move), said once in
     /// THEME-src/moves/ACTOR.toml and made from there.
@@ -305,6 +318,7 @@ pub(crate) fn import(src: &Path, art: &str) -> Result<Vec<Actor>> {
 pub fn run(cmd: &ActorCmd, paths: &gp_evidence::Paths) -> Result<Outcome> {
     match cmd {
         ActorCmd::New(a) => crate::theme_actor_new::run(a, paths),
+        ActorCmd::Copy(a) => crate::theme_actor_copy::run(a, paths),
         ActorCmd::Moves { cmd } => crate::theme_pose_clip::set::run(cmd, paths),
         ActorCmd::Import(w) => {
             let p = places(w)?;

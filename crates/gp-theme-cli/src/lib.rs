@@ -11,6 +11,7 @@ pub mod ladder;
 pub mod moves;
 pub mod theme;
 pub mod theme_actor;
+pub mod theme_actor_copy;
 pub mod theme_actor_new;
 pub mod theme_apng;
 pub mod theme_approve;
