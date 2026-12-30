@@ -708,6 +708,8 @@ pub enum ThemeCmd {
         /// Also play the stack's sound per role on its cues, as the Bevy
         /// build and the web preview play it (gp_present::sound::RolePlayer),
         /// into this 16-bit WAV file at 44,100 Hz, and list each cue's frame.
+        /// A large-art theme's own sound of a role (sound/roles/ROLE.wav)
+        /// is played too, a role that follows its counter among them.
         #[arg(long, value_name = "FILE")]
         wav: Option<PathBuf>,
     },
@@ -2028,11 +2030,16 @@ pub(crate) fn frame_hash(rt: &crate::theme_run::Run) -> FrameHash {
 
 /// The model's sound roles' cues and a player holding the stack's sound
 /// for each (`gp_look::sound::role_files`, as the generator writes
-/// them), keeping a log of each cue.
+/// them), keeping a log of each cue. A large-art look's own sound
+/// (`look`, its folder) goes over the stack's, as the page hands it to
+/// the module: `sound/roles/ROLE.wav`, and a role's further takes
+/// `sound/takes/ROLE.N.wav`. A look that keeps the game's own sound
+/// (`own_sound`) gives none.
 fn role_player(
     m: &Model,
     spec: &gp_sim::Spec,
     theme: &Resolved,
+    look: Option<&Path>,
 ) -> Result<(gp_present::sound::Cues, gp_present::sound::RolePlayer)> {
     let mut notes = Vec::new();
     let snd = m.present.as_ref().and_then(|p| p.sound.as_ref());
@@ -2050,6 +2057,38 @@ fn role_player(
     for (role, wav) in gp_look::sound::role_files(&cues, theme, &mut notes) {
         let s = gp_present::sound::read_wav(&wav).map_err(anyhow::Error::msg)?;
         player.set(&cues, &role, s);
+    }
+    let own_sound = |d: &Path| {
+        fs::read_to_string(d.join(gp_present::looks::LOOK_FILE))
+            .ok()
+            .and_then(|t| gp_present::looks::Look::read(&t).ok())
+            .is_some_and(|l| l.own_sound)
+    };
+    if let Some(d) = look.filter(|d| !own_sound(d)) {
+        let read = |f: &Path| -> Result<Vec<i16>> {
+            let b = fs::read(f).with_context(|| format!("reading {}", f.display()))?;
+            gp_present::sound::read_wav(&b).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))
+        };
+        for r in &cues.roles {
+            let f = d.join(gp_look::sound::role_path(&r.name));
+            if f.is_file() {
+                player.set(&cues, &r.name, read(&f)?);
+            }
+        }
+        for e in fs::read_dir(d.join("sound/takes"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let take = name.strip_suffix(".wav").and_then(|n| n.rsplit_once('.'));
+            if let Some((role, k)) = take
+                && let Some(k) = k.parse::<u32>().ok().filter(|k| *k >= 2)
+                && cues.roles.iter().any(|r| r.name == role)
+            {
+                player.set_take(&cues, role, k, read(&e.path())?);
+            }
+        }
     }
     for n in notes {
         eprintln!("warning: sound: {n}");
@@ -2178,7 +2217,12 @@ fn video(
     // The stack's sound per role, played on its cues as every runtime
     // plays it.
     let mut sound = match wav {
-        Some(_) => Some(role_player(&m, rt.spec(), &theme)?),
+        Some(_) => Some(role_player(
+            &m,
+            rt.spec(),
+            &theme,
+            looks.first().map(PathBuf::as_path),
+        )?),
         None => None,
     };
     let mut samples: Vec<i16> = Vec::new();
@@ -2222,10 +2266,15 @@ fn video(
         )
         .with_context(|| format!("writing {}", w.display()))?;
         rec.output("wav", w.display().to_string(), None);
+        let held: Vec<&str> = sound.iter().flat_map(|(c, p)| p.roles(c)).collect();
         cue_lines = format!(
-            "wrote {:.1} s of sound per role to {}; cues by frame:\n",
+            "wrote {:.1} s of sound per role to {} ({}); cues by frame:\n",
             samples.len() as f64 / f64::from(gp_present::sound::ROLE_RATE),
-            w.display()
+            w.display(),
+            match held.len() {
+                0 => "no role has a sound, so it is silent".to_owned(),
+                _ => format!("the sound of {}", held.join(", ")),
+            }
         );
         for (frame, role, _) in &player.log {
             cue_lines.push_str(&format!("  {frame} {role}\n"));
@@ -2316,13 +2365,39 @@ mod tests {
     /// too, `--scale` pixels to a game pixel (GitHub issue 369).
     #[test]
     fn a_video_is_drawn_in_a_large_art_theme() {
-        let game = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gp-exts/scratch/glide");
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gp-exts/scratch/glide");
         let d = tempfile::tempdir().unwrap();
         let paths = crate::test_paths(&d.path().join("home"));
+        // The game with a song that follows a counter of its frames.
+        let game = d.path().join("glide");
+        fs::create_dir_all(&game).unwrap();
+        for e in fs::read_dir(&from).unwrap().flatten() {
+            if e.path().is_file() {
+                fs::copy(e.path(), game.join(e.file_name())).unwrap();
+            }
+        }
+        let model = fs::read_to_string(game.join("model.toml")).unwrap();
+        fs::write(
+            game.join("model.toml"),
+            format!(
+                "{model}\n[counters.song]\ndescription = \"The frames the game has played\"\n\n[counters.song.time_of]\nmachine = \"game\"\n\n[[present.sound.roles]]\nname = \"song\"\nkind = \"music\"\ncounter = \"song\"\nheld = true\nfollows = true\ndescription = \"A song that follows the counter\"\n"
+            ),
+        )
+        .unwrap();
         let (assets, look) = (d.path().join("assets"), d.path().join("flight/theme"));
         fs::create_dir_all(&assets).unwrap();
         fs::create_dir_all(look.join("art")).unwrap();
+        fs::create_dir_all(look.join("sound/roles")).unwrap();
         authored(&game, &assets);
+        // The look's own sound of that role: a steady loud tone.
+        let tone: Vec<i16> = (0..gp_present::sound::ROLE_RATE)
+            .map(|k| if k % 40 < 20 { 12_000 } else { -12_000 })
+            .collect();
+        fs::write(
+            look.join("sound/roles/song.wav"),
+            gp_theme::tune::wav(&tone, gp_present::sound::ROLE_RATE),
+        )
+        .unwrap();
         fs::write(
             look.join("look.txt"),
             "gp-look 1\nid flight\ntitle Flight\nart art.txt\n",
@@ -2345,8 +2420,8 @@ mod tests {
             theme_dirs: vec![d.path().join("flight")],
             ..ThemeArgs::default()
         };
-        let out = d.path().join("run.png");
-        video(
+        let (out, wav) = (d.path().join("run.png"), d.path().join("run.wav"));
+        let said = video(
             &game,
             &input,
             &theme,
@@ -2355,7 +2430,7 @@ mod tests {
             &out,
             2,
             false,
-            None,
+            Some(&wav),
             &paths,
             &mut RunRecorder,
         )
@@ -2363,6 +2438,17 @@ mod tests {
         let p = Rgba::from_png(&fs::read(&out).unwrap()).unwrap();
         assert_eq!((p.width, p.height), (512, 480));
         assert_eq!(p.get(4, 475), FIELD);
+        // The wav is the look's sound of the role, following its counter
+        // (GitHub issue 467).
+        let heard = gp_present::sound::read_wav(&fs::read(&wav).unwrap()).unwrap();
+        let loud = heard.iter().filter(|v| v.unsigned_abs() > 6_000).count();
+        assert!(
+            loud * 2 > heard.len(),
+            "{loud} of {}: {}",
+            heard.len(),
+            said.text
+        );
+        assert!(said.text.contains("the sound of song"), "{}", said.text);
     }
 
     /// A made-up 4 by 3 frame whose visible part is its middle 2 by 2: cut
