@@ -1736,8 +1736,9 @@ impl Art {
                 .position(|x| x.file == name)
                 .map(|i| i as u32)
         };
+        let numbers = files.iter().enumerate();
         let numbered: std::collections::BTreeMap<&str, u32> =
-            (files.iter().enumerate().rev().map(|(i, f)| (f.as_str(), i as u32))).collect();
+            numbers.map(|(i, f)| (f.as_str(), i as u32)).collect();
         let file = |name: &str| numbered.get(name).copied().unwrap_or(0);
         let placed = |s: &Sized| Placed {
             file: file(&s.art),
