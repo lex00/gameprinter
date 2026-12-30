@@ -127,6 +127,13 @@ fn game() -> Game {
 #[test]
 fn the_baseline_plays_the_song_where_its_counter_is() {
     let mut g = game();
+    // The routine's hook says the moves to come (GitHub issue 448): over
+    // the whole song, every move of each entity, with the soloist's calm.
+    let ahead = g.page.art_ahead(1200);
+    for play in ["actor sway", "actor hop", "actor rise", "soloist hop"] {
+        assert!(ahead.contains(play), "{play} is not in {ahead}");
+    }
+    assert!(!g.page.art_ahead(0).contains("actor hop"), "hop is a turn on");
     let (mut sounded, mut after) = (0, 0);
     for n in 0..g.input.len().max(1200 + 120) {
         let (c, heard) = g.step(n);

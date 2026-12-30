@@ -412,6 +412,29 @@ impl<'a> Chart<'a> {
         (taps.at.iter().zip(taps.chart)).any(|(a, c)| *a == at && *c == chart)
     }
 
+    /// The moves the actor `who` shows on `frame` of the song or starts
+    /// within `frames` frames of it, each once by its number among the
+    /// entity's `plays` names (GitHub issue 448): its place's move in the
+    /// turn that is on and in every turn that starts by then, and its
+    /// entering move while that plays.
+    #[must_use]
+    pub fn moves_ahead(&self, who: usize, frame: u64, frames: u64) -> Vec<usize> {
+        let (n, turns) = (self.places(), self.turns());
+        let frame = frame.min(self.starts(turns).saturating_sub(1));
+        let mut out = vec![self.stands(who, frame).mv];
+        let mut place = who % n.max(1);
+        for i in 0..turns {
+            if self.starts(i) <= frame + frames && self.starts(i + 1) > frame {
+                let mv = self.mv[i * n + place] as usize;
+                if !out.contains(&mv) {
+                    out.push(mv);
+                }
+            }
+            place = (place as i64 + self.step[i * n]).rem_euclid(n as i64) as usize;
+        }
+        out
+    }
+
     /// Where the actor `who` (counted from 0, as many as the places) is on
     /// `frame` of the song. Before the first turn it holds that turn's
     /// first frame, and from the routine's end its last.
@@ -498,6 +521,43 @@ impl<'a> Chart<'a> {
 pub struct Actor;
 
 impl Ext for Actor {
+    /// The moves the actor's place has now and in the turns that start
+    /// within `frames` frames, and the calm move of an actor that may
+    /// fall out, so a page has their pictures before they show.
+    fn plays_ahead(
+        &self,
+        spec: &crate::spec::Spec,
+        world: &crate::world::World,
+        id: usize,
+        frames: u64,
+    ) -> Vec<usize> {
+        let me = &world.bodies[id];
+        let kind = spec.kind(me);
+        let column = |name: &str| kind.ext_tables.get(name).map_or(&[][..], |c| &c[..]);
+        let chart = Chart::of(column);
+        let Some(song) = spec.counters.index_of(SONG).map(|c| world.counters[c]) else {
+            return Vec::new();
+        };
+        if COLUMNS.iter().any(|c| column(c).is_empty()) || chart.turns() == 0 {
+            return Vec::new();
+        }
+        let whole = |name: &str| kind.ext_params.get(name).map(|p| p.floor());
+        let k = (world.bodies[..id].iter())
+            .filter(|b| b.kind == me.kind && b.active())
+            .count();
+        let first = whole("first").unwrap_or(0).max(0) as usize;
+        let Some(who) = chart.actor(whole(CAST), first, k) else {
+            return Vec::new();
+        };
+        let now = (song + whole("lead").unwrap_or(0)).max(0) as u64;
+        let mut out = chart.moves_ahead(who, now, frames);
+        let calm = whole("falls").and(whole("calm")).filter(|c| *c > 0);
+        if let Some(c) = calm.map(|c| c as usize - 1).filter(|c| !out.contains(c)) {
+            out.push(c);
+        }
+        out
+    }
+
     fn step(&self, cx: &mut ExtCx<'_>) {
         let kind = cx.spec.kind(cx.me);
         let chart = Chart::of(|name| match kind.ext_tables.get(name) {
@@ -730,6 +790,47 @@ mod tests {
         // The last turn has no slide, and the end holds its last frame.
         assert_eq!(stands(1, 719), (200, 100, 60, 0, 119));
         assert_eq!(stands(1, 9000), stands(1, 719));
+    }
+
+    #[test]
+    fn the_moves_to_come_are_those_of_the_turns_that_start_soon() {
+        let c = chart();
+        let chart = Chart::of(|n| &c[column(n)]);
+        let ahead = |who, frame, frames| {
+            let mut m = chart.moves_ahead(who, frame, frames);
+            m.sort_unstable();
+            m
+        };
+        let all = |who| ahead(who, 0, 10_000);
+        for who in 0..3 {
+            // What it shows now is among them, and with no frames ahead
+            // the turn that is on is all there is.
+            for frame in [0, 10, 100, 300, 500] {
+                let now = chart.stands(who, frame).mv;
+                assert!(
+                    ahead(who, frame, 0).contains(&now),
+                    "actor {who} on {frame}"
+                );
+                assert!(ahead(who, frame, 0).len() <= 2);
+            }
+            // A turn about to start adds its move, and no more than every
+            // turn's.
+            let (near, far) = (ahead(who, 230, 5), ahead(who, 230, 10));
+            assert!(near.iter().all(|m| far.contains(m)));
+            assert!(far.iter().all(|m| all(who).contains(m)));
+            assert!(
+                far.contains(&chart.stands(who, 240).mv),
+                "the turn 10 frames on"
+            );
+        }
+        // Coming in, the entering move and the first turn's own.
+        let first = chart.stands(2, 100).mv;
+        assert_eq!(ahead(2, 5, 0), {
+            let mut m = vec![chart.stands(2, 5).mv, first];
+            m.sort_unstable();
+            m.dedup();
+            m
+        });
     }
 
     #[test]
