@@ -916,6 +916,9 @@ const down = new Set();
 let resetPressed = false;
 // Keys pressed since the shell last looked, for the slot and scale keys.
 const pressed = [];
+// The times of the newest taps on the page's own row of buttons, for the
+// settings screen's calibration, which counts them as it does keys.
+const tapped = [];
 // Full screen, set by the shell once the game plays from the keyboard:
 // `toggle` enters or leaves it, `escaped` says whether an Esc is the one
 // that left it. Null in control mode and before the game is up.
@@ -1024,6 +1027,8 @@ function touchButtons(touch, onShow) {
     try { row.setPointerCapture(e.pointerId); } catch { /* the pointer is gone already */ }
     held.set(e.pointerId, i);
     controls.touchDown(buttons[i].bit, e.pointerId, e.timeStamp);
+    tapped.push(e.timeStamp);
+    if (tapped.length > 16) tapped.shift();
     light();
   });
   const up = (e) => {
@@ -2907,6 +2912,7 @@ async function main() {
       o.stop(at + (i * period) / 1000 + 0.03);
       nodes.push(o);
     }
+    tapped.length = 0;
     controls.calibrate(performance.now() + lead, period);
     cal = { nodes, until: performance.now() + lead + clicks * period };
     return null;
@@ -2931,13 +2937,14 @@ async function main() {
     }
     let n = 0;
     for (const e of keys) n = controls.calibratePress(e.t);
+    for (const at of tapped.splice(0)) n = controls.calibratePress(at);
     for (let i = 0; i < pads.length; i++) n = controls.calibratePress(performance.now());
     const ms = controls.calibrated();
     if (ms !== null) {
       p.settingsSoundOffset(ms);
       stop(`Sound offset ${ms} ms, from your eight presses. Left and right change it`);
     } else if (performance.now() > cal.until) stop("Sound offset not changed: the clicks ended before eight presses");
-    else if (n) p.settingsSay(`Press any key on each click you hear: ${n} of 8`);
+    else if (n) p.settingsSay(`Press any key or button on each click you hear: ${n} of 8`);
   };
   t.calibrating = () => !!cal;
   // What the browser says its sound output takes, in ms: null where it
@@ -3909,7 +3916,7 @@ function shell(p, cfg, canvas, profileNow, host) {
           // Find the sound offset by ear: the page plays the clicks and
           // counts the presses (`calibrate` in main).
           const refused = host.calibrate?.() ?? "This page plays no sound";
-          tell(refused ?? "Press any key on each click you hear: 0 of 8");
+          tell(refused ?? "Press any key or button on each click you hear: 0 of 8");
         } else if (what === "scores") {
           // Clear high scores: out of the storage, and the game's back at
           // their starts.
