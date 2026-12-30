@@ -804,6 +804,28 @@ pub(crate) struct Table {
     /// The routine's lead in frames: the entity's `ext_params.lead`.
     pub lead: i64,
     pub notes: Vec<String>,
+    /// Each move as the table has it, once: the routine's name for it,
+    /// its number and the frames of its round.
+    pub uses: Vec<(String, usize, i64)>,
+}
+
+/// One move of a routine as one of a game's actors' entities shows it in
+/// a theme: the report's row.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct Held {
+    pub entity: String,
+    /// The routine's move and its name in the library.
+    #[serde(rename = "move")]
+    pub name: String,
+    pub library: String,
+    /// The entity's `plays` name for it and the frames of its round.
+    pub play: String,
+    pub round: i64,
+    /// The theme's clip of it, by its pictures' folder, and its frames.
+    pub clip: Option<String>,
+    pub frames: Option<u64>,
+    /// What is wrong, or nothing.
+    pub wrong: Option<String>,
 }
 
 /// The game a table is made for: its frames a second, its picture, the
@@ -940,6 +962,78 @@ impl Stage {
     }
 }
 
+impl Stage {
+    /// Each move of the table `t` of the routine `l` as each of the
+    /// actors' entities shows it in the theme at `theme`: its `#+ play`
+    /// lines of the move's `plays` name, held to the frames of its round.
+    /// A clip is as long as its `every`, or with none as its last line's
+    /// end.
+    pub fn held(&self, l: &Laid, t: &Table, theme: &Path) -> Result<Vec<Held>> {
+        let file = theme.join("art.txt");
+        let text =
+            fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+        let rules = gp_present::art::ArtRules::read(&text)
+            .map_err(|e| anyhow!("{}: {e}", file.display()))?;
+        let mut out = Vec::new();
+        for entity in &self.entities {
+            for (name, number, round) in &t.uses {
+                let play = &t.names[*number];
+                let lines: Vec<_> = (rules.plays.iter())
+                    .filter(|p| p.entity == *entity && p.name == *play)
+                    .collect();
+                let frames = (lines.iter().map(|p| p.every).find(|e| *e > 0))
+                    .or_else(|| lines.iter().map(|p| p.to).max());
+                // A clip's pictures are a folder of their own.
+                let clip = lines.first().map(|p| {
+                    let art = Path::new(&p.art.art);
+                    let of = art.parent().filter(|d| d.file_name().is_some());
+                    (of.unwrap_or(art).file_name())
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+                });
+                let wrong = match frames {
+                    None => Some(format!("the theme has no `#+ play {entity} {play}`")),
+                    Some(f) if f as i64 != *round => {
+                        Some(format!("the clip is {f} frames and the round is {round}"))
+                    }
+                    Some(_) => None,
+                };
+                out.push(Held {
+                    entity: entity.clone(),
+                    name: name.clone(),
+                    library: l.names.get(name).unwrap_or(name).clone(),
+                    play: play.clone(),
+                    round: *round,
+                    clip,
+                    frames,
+                    wrong,
+                });
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The report's rows, a line each.
+pub(crate) fn held_said(rows: &[Held]) -> String {
+    let mut out = String::new();
+    for h in rows {
+        out.push_str(&format!(
+            "  {}  {} ({})  plays {} over {} frames  {}  {}\n",
+            h.entity,
+            h.name,
+            h.library,
+            h.play,
+            h.round,
+            match (&h.clip, h.frames) {
+                (Some(c), Some(f)) => format!("clip {c}, {f} frames"),
+                _ => "no clip".to_owned(),
+            },
+            h.wrong.as_deref().unwrap_or("ok"),
+        ));
+    }
+    out
+}
+
 impl Laid {
     /// The seconds the song is at on beat `b`, parts of a beat too:
     /// [`Laid::beat`] the other way.
@@ -996,7 +1090,7 @@ impl Laid {
             }
             places.push(row);
         }
-        let mut turns = Vec::new();
+        let (mut turns, mut uses) = (Vec::new(), Vec::new());
         for (i, t) in r.turn.iter().enumerate() {
             let (from, to) = (self.starts[i] as f64, self.starts[i + 1] as f64);
             let (at, end) = (frame(from), frame(to));
@@ -1012,7 +1106,11 @@ impl Laid {
                 } else {
                     self.moves[name].1 / t.speed
                 };
-                let round = ((end - at) as f64 * beats / (to - from)).round() as i64;
+                let round = (((end - at) as f64 * beats / (to - from)).round() as i64).max(1);
+                let used = (name.clone(), number(name, beats)? as usize, round);
+                if !uses.contains(&used) {
+                    uses.push(used);
+                }
                 turns.push([
                     at,
                     slide,
@@ -1033,6 +1131,9 @@ impl Laid {
                 65535.0 / fps
             );
         }
+        if let (Some(e), Some(row)) = (&r.enter, places.first()) {
+            uses.push((e.name.clone(), row[3] as usize - 1, row[4]));
+        }
         let mut t = Table {
             names,
             places,
@@ -1041,6 +1142,7 @@ impl Laid {
             size,
             lead: (r.lead * fps).round() as i64,
             notes: Vec::new(),
+            uses,
         };
         let [
             x,
@@ -1120,6 +1222,74 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The scratch game's two entities and a theme with a clip of the
+    /// right length for one move, one too short for another, and none for
+    /// the third or for the other entity: a row for each says which.
+    #[test]
+    fn a_theme_s_clips_are_held_to_the_routine_s_rounds() {
+        let text = r#"
+format = "gp-routine 1"
+song = "s.m4a"
+beats = "s.beats.toml"
+prefix = "show-"
+[[place]]
+row = "back"
+at = [0.2, 0.4]
+size = 0.2
+[enter]
+move = "rise"
+beats = 1
+[[turn]]
+at = 0.0
+moves = { back = "sway" }
+[[turn]]
+at = 4.0
+moves = { back = "hop" }
+"#;
+        let r: Routine = toml::from_str(text).unwrap();
+        let beats: Vec<f64> = (0..=16).map(|i| f64::from(i) * 0.5).collect();
+        let seconds = |n: &str| match n {
+            "show-sway" => 2.0,
+            "show-hop" => 1.0,
+            _ => 0.5,
+        };
+        let l = (r.laid("s.m4a".into(), beats, |n| Ok((n.into(), seconds(n))))).unwrap();
+        let game = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gp-exts/scratch/routine");
+        let stage = Stage::read(&game).unwrap();
+        let t = l.table(Some(&stage)).unwrap();
+        let theme = tempfile::tempdir().unwrap();
+        let art = "gp-art 1\n\
+            #+ play actor sway 0 60 art/clips/sway-a/1.png 16 16 0 0 every=120\n\
+            #+ play actor sway 60 120 art/clips/sway-a/2.png 16 16 0 0 every=120\n\
+            #+ play actor hop 0 30 art/clips/hop-a/1.png 16 16 0 0\n";
+        fs::write(theme.path().join("art.txt"), art).unwrap();
+        let rows = stage.held(&l, &t, theme.path()).unwrap();
+        let said: Vec<String> = (rows.iter())
+            .map(|h| {
+                format!(
+                    "{} {} {} {} {:?} {}",
+                    h.entity,
+                    h.library,
+                    h.play,
+                    h.round,
+                    h.clip,
+                    h.wrong.as_deref().unwrap_or("ok")
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "actor show-sway sway 120 Some(\"sway-a\") ok",
+                "actor show-hop hop 60 Some(\"hop-a\") the clip is 30 frames and the round is 60",
+                "actor rise rise 30 None the theme has no `#+ play actor rise`",
+                "soloist show-sway sway 120 None the theme has no `#+ play soloist sway`",
+                "soloist show-hop hop 60 None the theme has no `#+ play soloist hop`",
+                "soloist rise rise 30 None the theme has no `#+ play soloist rise`",
+            ]
+        );
+    }
 
     /// Three places in two rows and two turns of eight beats: each actor
     /// does its place's row's move, goes round it by the beat, and over

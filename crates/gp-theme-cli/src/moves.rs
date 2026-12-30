@@ -282,7 +282,9 @@ pub enum MoveCmd {
     /// A routine: which actor does which move when, over a song. Checks
     /// the file against the library and says its turns. With --out it
     /// draws the routine over the song on the moves' plain figures. With
-    /// --table it writes the routine as the tables a game plays it from.
+    /// --table it writes the routine as the tables a game plays it from,
+    /// and with --theme says which of a theme's clips are as long as the
+    /// moves' rounds.
     Routine {
         /// The routine file.
         file: PathBuf,
@@ -307,6 +309,11 @@ pub enum MoveCmd {
         /// what of it they don't fit is said.
         #[arg(long, value_name = "DIR", requires = "table")]
         game: Option<PathBuf>,
+        /// A theme of the game: says, for each of the actors' entities and
+        /// each move, the theme's clip of it (its `#+ play` lines) and
+        /// whether it is as long as the move's round.
+        #[arg(long, value_name = "DIR", requires = "game")]
+        theme: Option<PathBuf>,
     },
     /// List the moves, the best driver first, each with why it loses
     /// points.
@@ -1896,6 +1903,7 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
             out,
             table,
             game,
+            theme,
         } => {
             if let Some(o) = out {
                 outside_git(o, "a routine's video")?;
@@ -1924,6 +1932,18 @@ pub fn run(a: &MoveArgs, paths: &Paths) -> Result<Outcome> {
                 ));
                 for n in &t.notes {
                     said.push_str(&format!("note: {n}\n"));
+                }
+                if let (Some(stage), Some(theme)) = (&stage, theme) {
+                    let rows = stage.held(&l, &t, theme)?;
+                    let wrong = rows.iter().filter(|h| h.wrong.is_some()).count();
+                    said.push_str(&format!(
+                        "{}'s clips of the routine's moves: {} of {} as long as their rounds.\n{}",
+                        theme.display(),
+                        rows.len() - wrong,
+                        rows.len(),
+                        routine::held_said(&rows)
+                    ));
+                    data["held"] = json!(rows);
                 }
             }
             if let Some(o) = out {
