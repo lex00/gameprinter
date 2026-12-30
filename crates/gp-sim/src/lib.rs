@@ -38,8 +38,9 @@
 /// [`ExtCx::axis`], [`ExtCx::pointer`] and [`ExtCx::pointer_pressed`]; 1.4
 /// added the game's own block ([`block`]): [`Ext::block_version`],
 /// [`ExtCx::block`], [`ExtCx::block_mut`], [`ExtCx::set_block`] and
-/// [`ExtCx::resize_block`]; 1.5 added [`routine`].
-pub const SIM_API: &str = "1.5";
+/// [`ExtCx::resize_block`]; 1.5 added [`routine`]; 1.6 added
+/// [`Ext::plays_ahead`].
+pub const SIM_API: &str = "1.6";
 
 pub mod block;
 pub mod board;

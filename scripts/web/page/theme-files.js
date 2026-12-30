@@ -109,7 +109,7 @@ export function roomAgainAfter(fails) {
 // CLIPS_AHEAD_FRAMES) or when a frame first draws one, and lets go of the
 // ones played longest ago once it holds more than that. A smaller look is
 // read whole, as before.
-export const CLIPS_HELD_BYTES = 512e6;
+export const CLIPS_HELD_BYTES = 256e6;
 export const CLIPS_AHEAD_FRAMES = 300;
 export const CLIPS_ASK_EVERY = 20;
 // A sequence drawn or said to be coming within this many frames is never

@@ -697,6 +697,26 @@ painted every room as the theme loaded. Now (GitHub issue 228):
   and its log gives each paint's `missing` count. gp serve's restage
   changes the copy in place, each file renamed over the old one (below,
   after a landing), so a tab no longer finds a file missing then.
+- A theme whose sequences' pictures (`#+ play` lines) would hold more than
+  256 MB decoded reads them apart, a sequence at a time (GitHub issue 448;
+  `clipPlan` in `scripts/web/page/theme-files.js`): a routine's actor has
+  a clip of some 118 pictures for each of 23 moves, and read whole as the
+  theme loaded one actor was 2,753 requests and 5.8 GB held, since the
+  page holds a picture decoded, 4 bytes a pixel. Every 20 frames the page
+  asks the game's module which sequences are shown now or within 300
+  frames (`gp_art_ahead`: what each body plays, and what its hook says it
+  starts, `gp_sim::Ext::plays_ahead`) and reads those, one sequence after
+  another, 32 pictures at a time. One a frame draws before it was read is
+  read at once, and the body shows nothing of it until then. The
+  sequences shown first are read before the theme is drawn, for 4 s at
+  most. Once the page holds more than 256 MB of them it lets go of the
+  ones wanted longest ago, never one drawn or said to be coming in the
+  last 120 frames. A picture another line draws too, or two sequences
+  share, is read with the theme. A smaller theme is read whole, as before.
+  `__gp.clips()` says how many sequences the theme has, the ones held and
+  their bytes, the most held, how many were read and let go, and `late`,
+  how many a frame drew before they were read. The numbers are in
+  docs/theme-kit.md, "A theme of thousands of pictures".
 
 Measured on 2026-12-07 in headless Chrome on the owner's Mac, Tapper's
 attract mode, one run each, the working page served by a scratch static

@@ -10,7 +10,9 @@
 //!   the tools take its nearest pixel (GitHub issue 404): the build names
 //!   each that is not, with its size and the size it must be, and
 //!   `--resize` makes it that size by the nearest pixel, as the tools
-//!   already paint it (`--write` writes it).
+//!   already paint it (`--write` writes it). A sequence's picture a `#+
+//!   made_at` line says is made smaller is held to that part of it
+//!   ([`made_at`]; GitHub issue 448).
 //! - `--check` makes them and compares them with the theme's, and exits 1
 //!   when one differs, a drawn file is missing or not at its size, or a
 //!   side file
@@ -72,7 +74,9 @@ pub struct BuildArgs {
     /// Make each picture art.txt draws with no transform its box times the
     /// scale, by the nearest pixel, as the tools paint it now (the page
     /// smoothed it). Without --write it says which and to what size. A
-    /// picture drawn at two sizes is left: it needs a picture for each.
+    /// picture drawn at two sizes is left: it needs a picture for each. A
+    /// sequence's picture a `#+ made_at` line says is made smaller is made
+    /// that part of it, the mean of the pixels it covers.
     #[arg(long, conflicts_with_all = ["take", "check"])]
     pub resize: bool,
     /// Cut the theme's art.txt, made-from.txt and frame-checks.txt onto
