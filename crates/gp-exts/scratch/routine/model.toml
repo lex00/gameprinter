@@ -14,13 +14,23 @@ events = ["tap.perfect", "tap.good", "tap.miss"]
 platformer = "0.4.0"
 
 [input]
-device = "nes-pad"
+device = "lanes-4"
 
 [input.actions]
-lane_0 = "left"
-lane_1 = "down"
-lane_2 = "up"
-lane_3 = "right"
+lane_0 = "lane1"
+lane_1 = "lane2"
+lane_2 = "lane3"
+lane_3 = "lane4"
+
+[input.hints]
+lane_0 = "Tap the first lane"
+lane_1 = "Tap the second lane"
+lane_2 = "Tap the third lane"
+lane_3 = "Tap the fourth lane"
+
+[input.touch]
+layout = "row"
+buttons = ["lane_0", "lane_1", "lane_2", "lane_3"]
 
 [assets.level]
 kind = "level-grid"
@@ -59,15 +69,6 @@ description = "The routine's places, a row each: the feet, a figure's height the
 source = "routine"
 asset = "routine_places"
 
-[assets.routine_turns]
-kind = "table"
-role = "behavior"
-description = "The routine's turns, a row for each place of each turn and a last row for its end, in frames of the song"
-
-[assets.routine_turns.from]
-source = "routine"
-asset = "routine_turns"
-
 [assets.routine_taps]
 kind = "table"
 role = "behavior"
@@ -76,6 +77,15 @@ description = "The taps of the routine's charts, a row each: the song's frame, t
 [assets.routine_taps.from]
 source = "routine"
 asset = "routine_taps"
+
+[assets.routine_turns]
+kind = "table"
+role = "behavior"
+description = "The routine's turns, a row for each place of each turn and a last row for its end, in frames of the song"
+
+[assets.routine_turns.from]
+source = "routine"
+asset = "routine_turns"
 
 [assets.tiles]
 kind = "tiles"
@@ -359,23 +369,23 @@ on = "player.died"
 description = "The goal is reached: the game is won"
 freeze = true
 
+[counters.chart]
+description = "Which of the routine's charts is played, from 0: the easy one"
+
 [counters.song]
 description = "The song's frame: the frames the game has been playing, which the actors' hook reads"
 
 [counters.song.time_of]
 machine = "game"
 
-[counters.chart]
-description = "Which of the routine's charts is played, from 0: the easy one"
+[counters.tap_burst]
+description = "The song's frame and one of the last hit of a tap on a turn's start, which sets that turn's burst off: 0 for none yet"
 
 [counters.tap_hits]
 description = "The taps hit, perfect or good: the judge's"
 
-[counters.tap_misses]
-description = "The taps missed: the judge's"
-
-[counters.tap_run]
-description = "The hits in a row: the judge's"
+[counters.tap_lane]
+description = "The lane of the last judgement"
 
 [counters.tap_meter]
 description = "The meter, 0 to 100: it rises on a hit and falls on a miss, and the actors fall out of the routine while it is low"
@@ -383,14 +393,14 @@ start = 100
 min = 0
 max = 100
 
-[counters.tap_lane]
-description = "The lane of the last judgement"
+[counters.tap_misses]
+description = "The taps missed: the judge's"
 
 [counters.tap_off]
 description = "How many frames late the last judged press was: below 0 for early"
 
-[counters.tap_burst]
-description = "The song's frame and one of the last hit of a tap on a turn's start, which sets that turn's burst off: 0 for none yet"
+[counters.tap_run]
+description = "The hits in a row: the judge's"
 
 [[present.sound.roles]]
 name = "song"
@@ -399,6 +409,13 @@ counter = "song"
 held = true
 follows = true
 description = "The song the routine is danced to, from its start, while the game plays"
+
+[[present.text]]
+name = "lanes"
+words = ["D  F  J  K", "LEFT  UP  TOP  RIGHT", ""]
+pick = "input.kind"
+at = [128, 228]
+align = "center"
 
 [evidence.assets]
 source = "stated"
