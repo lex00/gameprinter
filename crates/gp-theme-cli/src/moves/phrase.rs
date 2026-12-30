@@ -39,6 +39,11 @@ pub(crate) struct Phrase {
     /// How long one take eases into the next, in seconds.
     #[serde(default = "ease")]
     pub ease: f64,
+    /// The ease ends on the next take's first beat, so the figure is in
+    /// that take's own first pose on it. With none it starts half a beat
+    /// before that beat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lands: bool,
     /// How much every piece that says none lingers at its peaks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<f64>,
@@ -304,7 +309,7 @@ pub(crate) fn draw(program: &str, phrase: &Phrase, into: &Path) -> Result<(PathB
         .collect();
     fs::write(
         &spec,
-        serde_json::json!({"bpm": phrase.bpm, "ease": phrase.ease, "fps": FPS, "build": phrase.build, "pieces": pieces})
+        serde_json::json!({"bpm": phrase.bpm, "ease": phrase.ease, "lands": phrase.lands, "fps": FPS, "build": phrase.build, "pieces": pieces})
             .to_string(),
     )?;
     let size = SIZE.to_string();

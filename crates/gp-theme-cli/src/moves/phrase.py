@@ -202,7 +202,7 @@ def pose_of(pc, t):
     return {n: Vector(((v - pc["c"]).dot(pc["right"]), (v - pc["c"]).dot(pc["fr"]), v.z - pc["floor"])) * pc["k"] for n, v in g.items()}
 
 def pose_at(t):
-    sh = beat / 2
+    sh = ease if spec.get("lands") else beat / 2
     u = (t + sh) % total
     i = next(k for k, pc in enumerate(pieces) if u < pc["t1"] or k == len(pieces) - 1)
     A = pose_of(pieces[i], t - total if u < sh and t > total / 2 else t)

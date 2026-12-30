@@ -47,6 +47,11 @@ pub(crate) struct Routine {
     /// next place. Default 1.
     #[serde(default = "one")]
     pub slide: f64,
+    /// A burst of light on every actor as a turn starts: it goes to
+    /// white and back in a few frames, a halo round it. With no slide
+    /// it is how an actor goes from one place and move to the next.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub burst: bool,
     /// How many places on an actor goes between turns. Default 1; a
     /// number below 0 goes the other way, and 0 keeps every actor where
     /// it is.
@@ -66,6 +71,13 @@ pub(crate) struct Routine {
     pub place: Vec<Place>,
     pub turn: Vec<Turn>,
 }
+
+/// A burst's seconds: coming up before the bar line, and going after it.
+const BURST: [f64; 2] = [0.06, 0.25];
+
+/// How tall a plain figure stands in its video, as a part of its side,
+/// in the middle of the moves: an actor's own clips are drawn against it.
+const STANDS: f64 = 0.7;
 
 fn one() -> f64 {
     1.0
@@ -581,7 +593,8 @@ impl Figure {
 
     /// Draws the frame `round` of the way round on `to`, its feet at
     /// `at`, each of its pixels `scale` of the video's.
-    fn draw(&self, to: &mut [u8], round: f64, at: [f64; 2], scale: f64) {
+    /// `lit` of the way to white, and `cover` of its own cover.
+    fn draw(&self, to: &mut [u8], round: f64, at: [f64; 2], scale: f64, lit: f64, cover: f64) {
         let f = ((round * self.frames as f64) as usize).min(self.frames - 1);
         let [w, h] = self.size;
         let src = &self.px[f * w * h * 4..(f + 1) * w * h * 4];
@@ -616,6 +629,10 @@ impl Figure {
                 if c[3] <= 0.0 {
                     continue;
                 }
+                for k in 0..3 {
+                    c[k] = (c[k] + (255.0 * c[3] - c[k]) * lit) * cover;
+                }
+                c[3] *= cover;
                 let d = &mut to[(y * SIZE[0] + x) * 3..][..3];
                 for k in 0..3 {
                     d[k] = (c[k] + f64::from(d[k]) * (1.0 - c[3]))
@@ -724,6 +741,29 @@ pub(crate) fn watch(
                 [74, 78, 104]
             };
         }
+        // A burst of light on the bar line a turn starts on: every actor
+        // goes to white and back in a few frames, a halo round it. It
+        // marks the beat, and with no slide it is how an actor goes from
+        // one place and move to the next.
+        let lit = if !l.routine.burst {
+            0.0
+        } else {
+            let now = (t + l.routine.lead).min(to);
+            let (i, turns) = (l.turn_at(now), l.routine.turn.len());
+            let since = if i == 0 {
+                f64::MAX
+            } else {
+                now - l.beats[l.starts[i]]
+            };
+            let until = if i + 1 >= turns {
+                f64::MAX
+            } else {
+                l.beats[l.starts[i + 1]] - now
+            };
+            (1.0 - since / BURST[1])
+                .max(1.0 - until / BURST[0])
+                .clamp(0.0, 1.0)
+        };
         // The actors further up the picture first: they stand behind.
         let mut stands: Vec<(usize, Stands)> = (0..actors)
             .map(|a| (a, l.stands(a, (t + l.routine.lead).min(to))))
@@ -732,20 +772,30 @@ pub(crate) fn watch(
         for (who, s) in &stands {
             let plain = &figures[&s.name];
             let scale = s.size * SIZE[1] as f64 / SIDE as f64;
-            // The actor's own clip of the move, as tall as the figure
-            // stands times its own height.
+            // The actor's own clip of the move, one height in every move:
+            // a plain figure's video is framed to its take, so its figure
+            // is not one size from move to move, and the actor's is.
             let (shown, scale) = actor
                 .filter(|a| a.who == *who)
                 .and_then(|a| Some((a, figures.get(&format!("clip of {}", s.name))?)))
                 .map_or((plain, scale), |(a, c)| {
-                    (c, scale * plain.tall / c.tall * a.tall)
+                    (c, scale * STANDS * SIDE as f64 / c.tall * a.tall)
                 });
-            shown.draw(
-                &mut frame,
-                s.round,
-                [s.at[0] * SIZE[0] as f64, s.at[1] * SIZE[1] as f64],
-                scale,
-            );
+            let at = [s.at[0] * SIZE[0] as f64, s.at[1] * SIZE[1] as f64];
+            if lit > 0.0 {
+                // The halo: its own shape, a little larger, about its middle.
+                let wide = 1.0 + 0.14 * lit;
+                let up = shown.tall * scale * (wide - 1.0) / 2.0;
+                shown.draw(
+                    &mut frame,
+                    s.round,
+                    [at[0], at[1] + up],
+                    scale * wide,
+                    1.0,
+                    0.5 * lit,
+                );
+            }
+            shown.draw(&mut frame, s.round, at, scale, 0.92 * lit, 1.0);
         }
         let turn = &l.routine.turn[i];
         let head = format!(
@@ -1453,7 +1503,18 @@ speed = 2
             Ok((n.into(), if n == "hop" { 2.0 } else { 3.0 }))
         }))
         .unwrap();
-        for l in [&l, &once] {
+        // With no slide an actor is at its place to the turn's last
+        // moment, then at the next: a burst of light is all that joins them.
+        let mut still = l.routine.clone();
+        (still.slide, still.burst) = (0.0, true);
+        let beats: Vec<f64> = (0..=16).map(|i| f64::from(i) * 0.5).collect();
+        let still = (still.laid("s.m4a".into(), beats, |n| {
+            Ok((n.into(), if n == "hop" { 2.0 } else { 3.0 }))
+        }))
+        .unwrap();
+        assert_eq!(still.stands(1, 3.99).at, [0.8, 0.4]);
+        assert_eq!(still.stands(1, 4.0).at, [0.5, 0.9]);
+        for l in [&l, &once, &still] {
             let t = l.table(None).unwrap();
             assert_eq!(t.names, ["hop", "rise", "spin"]);
             let c = t.columns();

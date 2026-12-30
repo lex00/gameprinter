@@ -116,6 +116,7 @@ peak = "low"
 |---|---|
 | `bpm` | The tempo, in beats a minute. A piece's `beats` and `every` are counted at it |
 | `ease` | How long one take eases into the next, in seconds. Default 0.15 |
+| `lands` | `true`: the ease ends on the next take's first beat, so the figure is in that take's own first pose on it. Default: the ease starts half a beat before that beat |
 | `file` | The motion-capture file of every piece that names none, from the phrase file's folder |
 | `hold`, `piece.hold` | How much a take lingers at its peaks, for the phrase or for one piece: from 0, one steady speed, to 1, where it stops at each. Under 0 it glides through them. Default 0 |
 | `piece.file`, `piece.take` | The piece's file and the take of it |
@@ -230,6 +231,7 @@ speed = 2
 | `lead` | How far the actors lead the song, in seconds, as `gp move watch --lead`. Default 0 |
 | `step` | How many places on an actor goes between turns. Default 1. Below 0 goes the other way, and 0 keeps every actor where it is |
 | `slide` | The beats at a turn's end over which every actor slides to its next place. Default 1 |
+| `burst` | `true`: a burst of light on every actor as a turn starts. It goes to white and back in a few frames, a halo of its own shape round it. With `slide = 0` it is how an actor goes from one place and move to the next |
 | `end` | Where the routine ends, in seconds. Default: the song's last beat |
 | `[enter]` | How the actors come in, in the first turn: each plays `move` once over `beats` before its turn's move, `gap` beats after the actor before it, in the places' order or `order` (the places' numbers from 1). The move is named as the library has it, with no prefix. An actor yet to start holds the move's first frame |
 | `[[place]]` | Where one actor stands, in the order the actors go round: its `row`, its feet (`at`, parts of the picture's width and height) and a figure's height there (`size`, a part of the picture's) |
