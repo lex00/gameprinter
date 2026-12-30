@@ -3,7 +3,7 @@
 // The files of a large-art look the page reads (theme-files.js).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PIECE_TRIES, PIECE_WAIT_MS, READS_AT_ONCE, ROOM_AGAIN_MAX_MS, ROOM_AGAIN_MS, artFiles, clipPlan, clipsToDrop, readArt, readPieces, roomAgainAfter } from "./theme-files.js";
+import { PIECE_TRIES, PIECE_WAIT_MS, READS_AT_ONCE, ROOM_AGAIN_MAX_MS, ROOM_AGAIN_MS, artFiles, clipPlan, clipsToDrop, readArt, readPieces, roomAgainAfter, unpack } from "./theme-files.js";
 
 test("the picture files are taken from rule lines only, not from comments (issue 236)", () => {
   const text = [
@@ -163,6 +163,7 @@ test("a look whose sequences' pictures are more than the page holds reads them a
     "#+ play fox bow 8 9 art/both.png 10 20 0 0",
     "#+ play owl hop 0 4 art/owl/1.png 10 20 0 0",
     "#+ made_at 50 owl",
+    "#+ pack fox hop art/packs/fox.hop.pack",
     "# #+ play fox nod 0 4 art/nod/1.png 10 20 0 0",
   ].join("\n");
   // Three whole pictures of 40 by 80, and one made at half: 4 bytes a pixel.
@@ -172,7 +173,19 @@ test("a look whose sequences' pictures are more than the page holds reads them a
   const apart = clipPlan(text, bytes - 1);
   assert.equal(apart.apart, true);
   assert.deepEqual([...apart.clips], [["fox hop", ["art/hop/1.png", "art/hop/2.png"]], ["fox bow", ["art/bow/1.png"]], ["owl hop", ["art/owl/1.png"]]]);
+  assert.deepEqual([[...whole.packs], [...apart.packs]], [[], [["fox hop", "art/packs/fox.hop.pack"]]]);
   assert.equal(clipPlan(null).apart, false);
+});
+
+test("a pack gives a sequence's pictures by name, as gp theme build --pack writes it (issue 448)", () => {
+  // The bytes theme_build's test holds a pack of two files to.
+  const bytes = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+  const pack = bytes("gp-pack 1\n\x02\0\0\0\x0b\0art/far.png\x04\0\0\0\x09\0art/a.png\x03\0\0\0farspng");
+  const got = unpack(pack);
+  const said = (b) => String.fromCharCode(...b);
+  assert.deepEqual([...got].map(([n, b]) => [n, said(b)]), [["art/far.png", "fars"], ["art/a.png", "png"]]);
+  assert.throws(() => unpack(pack.subarray(0, pack.length - 1)), /cut short/);
+  assert.throws(() => unpack(bytes("PNG and so on, no pack")), /not a pack/);
 });
 
 test("the sequences played longest ago are let go, never one drawn or coming now (issue 448)", () => {

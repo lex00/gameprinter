@@ -865,6 +865,7 @@ mod tests {
                     write: false,
                     resize: false,
                     convert: None,
+                    pack: false,
                     quality: None,
                 },
                 &paths,

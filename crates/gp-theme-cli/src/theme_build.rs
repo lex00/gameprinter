@@ -54,6 +54,7 @@ use crate::Outcome;
 
 mod convert;
 mod made_at;
+mod pack;
 
 #[derive(Args)]
 pub struct BuildArgs {
@@ -92,6 +93,13 @@ pub struct BuildArgs {
     /// lossy WebP is refused. A picture whose hash a record keeps is left.
     #[arg(long, value_name = "FORMAT", value_parser = ["webp", "png"], conflicts_with_all = ["take", "check", "resize"])]
     pub convert: Option<String>,
+    /// Write each pose sequence's pictures (its `#+ play` lines') as one
+    /// file, `art/packs/ENTITY.NAME.pack`, which a page reads with one
+    /// request in place of one a picture, and name it in art.txt (`#+ pack
+    /// ENTITY NAME FILE`). The pictures stay. Without --write it lists
+    /// each pack's pictures and size.
+    #[arg(long, conflicts_with_all = ["take", "check", "resize", "convert"])]
+    pub pack: bool,
     /// With --convert webp: the quality, 0 to 100 (default: the theme's
     /// `picture_quality`, else 80).
     #[arg(long, requires = "convert", value_parser = clap::value_parser!(u8).range(0..=100))]
@@ -823,6 +831,9 @@ pub fn run(a: &BuildArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> {
     if let Some(format) = &a.convert {
         return convert::run(a, &f, format);
     }
+    if a.pack {
+        return pack::run(a, &f);
+    }
     let l = load(&f.src)?;
     plane_sizes(&l.layers, &f.dir)?;
     let Some(art) = l.built(Stream::Art)? else {
@@ -860,6 +871,7 @@ pub fn run(a: &BuildArgs, _paths: &gp_evidence::Paths) -> Result<Outcome> {
     for m in missing_files(&f.dir, &art) {
         problems.push(format!("art.txt draws {m}, which the theme does not have"));
     }
+    problems.extend(pack::problems(&f.dir, &art, a));
     let wrote = a.write && !a.check;
     let mut off = off_size(&f.dir, &art);
     let mut resized = Vec::new();
@@ -1029,6 +1041,7 @@ mod tests {
             write: !check,
             resize: false,
             convert: convert.then(|| "webp".to_owned()),
+            pack: false,
             quality: None,
         };
         let paths = gp_evidence::Paths::resolve(Some(d.path().join("home")), None, None).unwrap();
@@ -1148,6 +1161,7 @@ mod tests {
             write,
             resize: false,
             convert: None,
+            pack: false,
             quality: None,
         };
         let paths = gp_evidence::Paths::resolve(Some(d.path().join("home")), None, None).unwrap();
@@ -1192,6 +1206,7 @@ mod tests {
         let resize = |write: bool| BuildArgs {
             resize: true,
             convert: None,
+            pack: false,
             quality: None,
             ..args(false, false, write)
         };
@@ -1221,6 +1236,45 @@ mod tests {
         assert_eq!((half.width, half.height), (64, 64));
         assert_eq!(half.get(0, 0), [150, 0, 0, 128]);
         assert!(off_size(&f.dir, rules).is_empty());
+        // A sequence's pictures as one pack, which a page reads with one
+        // request: the files as they are behind a list of their names,
+        // named in art.txt, and held to its pictures after.
+        let two = "gp-art 1\nscale 4\n#+ play frog hop 0 4 art/far.png 32 32 0 0\n#+ play frog hop 4 8 art/a.png 32 32 0 0\n";
+        fs::write(f.dir.join("art.txt"), two).unwrap();
+        let pack = |write: bool| BuildArgs {
+            pack: true,
+            ..args(false, false, write)
+        };
+        let at = f.dir.join("art/packs/frog.hop.pack");
+        let dry = run(&pack(false), &paths).unwrap();
+        assert!(
+            dry.text.contains("would write 1 pack of 2 pictures"),
+            "{}",
+            dry.text
+        );
+        assert!(!at.exists());
+        run(&pack(true), &paths).unwrap();
+        let named = fs::read_to_string(f.dir.join("art.txt")).unwrap();
+        assert_eq!(
+            named,
+            format!("{two}#+ pack frog hop art/packs/frog.hop.pack\n")
+        );
+        let far = fs::read(f.dir.join("art/far.png")).unwrap();
+        let mut want = b"gp-pack 1\n\x02\0\0\0\x0b\0art/far.png".to_vec();
+        want.extend((far.len() as u32).to_le_bytes());
+        want.extend(b"\x09\0art/a.png\x03\0\0\0");
+        want.extend(&far);
+        want.extend(b"png");
+        assert_eq!(fs::read(&at).unwrap(), want);
+        assert!(pack::problems(&f.dir, &named, &pack(false)).is_empty());
+        fs::write(f.dir.join("art/a.png"), b"other").unwrap();
+        let stale = pack::problems(&f.dir, &named, &pack(false));
+        assert_eq!(stale.len(), 1);
+        assert!(
+            stale[0].contains("is not the pictures of frog hop"),
+            "{}",
+            stale[0]
+        );
     }
 
     /// GitHub issue 378: the look's sounds, its roles' files and their
@@ -1238,6 +1292,7 @@ mod tests {
             write,
             resize: false,
             convert: None,
+            pack: false,
             quality: None,
         };
         let paths = gp_evidence::Paths::resolve(Some(d.path().join("home")), None, None).unwrap();
@@ -1282,6 +1337,7 @@ mod tests {
             write,
             resize: false,
             convert: None,
+            pack: false,
             quality: None,
         };
         let paths = gp_evidence::Paths::resolve(Some(d.path().join("home")), None, None).unwrap();

@@ -124,10 +124,13 @@ export const CLIPS_FIRST_WAIT_MS = 4000;
 // percent). A file another line draws too, or two sequences do, is none
 // of a sequence's: it is read with the look. `apart` is whether they are
 // more than `budget`: when not, `clips` is empty and all is read at once.
+// `packs` is the file that holds a sequence's pictures as one (`#+ pack
+// ENTITY NAME FILE`), where the rules name one.
 export function clipPlan(text, budget = CLIPS_HELD_BYTES) {
   let scale = 1;
   const plays = [];
   const made = [];
+  const packs = new Map();
   const other = new Set();
   for (const line of text?.split("\n") ?? []) {
     const w = line.trim().split(/\s+/);
@@ -137,6 +140,8 @@ export function clipPlan(text, budget = CLIPS_HELD_BYTES) {
       plays.push({ key: `${w[2]} ${w[3]}`, file: w[6], px: Number(w[7]) * Number(w[8]) });
     } else if (w[0] === "#+" && w[1] === "made_at" && w.length >= 4) {
       made.push({ part: Number(w[2]) / 100, entity: w[3], names: w.slice(4) });
+    } else if (w[0] === "#+" && w[1] === "pack" && w.length === 5) {
+      packs.set(`${w[2]} ${w[3]}`, w[4]);
     } else {
       for (const x of w) if (/\.(png|jpe?g|webp)$/i.test(x)) other.add(x);
     }
@@ -156,7 +161,36 @@ export function clipPlan(text, budget = CLIPS_HELD_BYTES) {
     clips.get(p.key).push(p.file);
   }
   const apart = bytes > budget;
-  return { apart, bytes, clips: apart ? clips : new Map() };
+  return { apart, bytes, clips: apart ? clips : new Map(), packs: apart ? packs : new Map() };
+}
+
+// The pictures of a pack (`gp theme build --pack`, gp-theme-cli's
+// theme_build/pack.rs), by the names art.txt has them by: `gp-pack 1` and
+// a line feed; the count, 4 bytes, low byte first; for each picture its
+// name's length (2 bytes), its name and its size (4 bytes); then the
+// pictures' bytes in that order. Throws on bytes that are no pack.
+export function unpack(bytes) {
+  const head = "gp-pack 1\n";
+  const text = new TextDecoder();
+  if (bytes.length < head.length + 4 || text.decode(bytes.subarray(0, head.length)) !== head) throw new Error("not a pack");
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let at = head.length;
+  const count = view.getUint32(at, true);
+  at += 4;
+  const list = [];
+  for (let i = 0; i < count; i++) {
+    const n = view.getUint16(at, true);
+    const name = text.decode(bytes.subarray(at + 2, at + 2 + n));
+    list.push([name, view.getUint32(at + 2 + n, true)]);
+    at += 2 + n + 4;
+  }
+  const out = new Map();
+  for (const [name, size] of list) {
+    if (at + size > bytes.length) throw new Error("a pack cut short");
+    out.set(name, bytes.subarray(at, at + size));
+    at += size;
+  }
+  return out;
 }
 
 // The sequences to let go of, of those held (`{ bytes, used, ahead }`

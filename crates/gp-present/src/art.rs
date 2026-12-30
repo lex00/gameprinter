@@ -416,6 +416,9 @@ pub struct ArtRules {
     /// `#+ made_at PERCENT ENTITY [NAME...]`: the size those sequences'
     /// pictures are made at ([`plays`]).
     pub made_at: Vec<plays::MadeAt>,
+    /// `#+ pack ENTITY NAME FILE`: a sequence's pictures in one file
+    /// ([`plays`]).
+    pub packs: Vec<plays::Pack>,
     /// `#+ emitter NAME ...`: what the bursts of that name look like.
     pub emitters: Vec<crate::particles::Emitter>,
     /// `#+ lit WHITE HALO COVER`: how a body in a burst of light is drawn
@@ -469,10 +472,11 @@ impl Default for ArtRules {
             skipped: Vec::new(),
             depth: depth::DepthRules::default(),
             plays: Vec::new(),
+            play_as: Vec::new(),
             made_at: Vec::new(),
+            packs: Vec::new(),
             emitters: Vec::new(),
             lit: None,
-            play_as: Vec::new(),
             stands: None,
             typeface: typeface::TypeRules::default(),
             panels: panel::PanelRules::default(),
@@ -944,11 +948,12 @@ impl ArtRules {
                 self.timed.push(one.timed.pop().ok_or(())?);
             }
             ["play", rest @ ..] => self.play_line(rest)?,
+            ["play_as", rest @ ..] => self.play_as_line(rest)?,
             ["made_at", rest @ ..] => self.made_at_line(rest)?,
+            ["pack", rest @ ..] => self.pack_line(rest)?,
             ["emitter", rest @ ..] => self.emitter_line(rest)?,
             ["lit", rest @ ..] => self.lit_line(rest)?,
             ["stands", rest @ ..] => self.stands_line(rest)?,
-            ["play_as", rest @ ..] => self.play_as_line(rest)?,
             ["on", rest @ ..] => {
                 let k = rest
                     .iter()

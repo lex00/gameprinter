@@ -1761,7 +1761,33 @@ async function main() {
     if (c.state !== "out") return c.reading ?? Promise.resolve();
     c.state = "reading";
     const gen = artGen;
-    const read = () => (gen === artGen ? readPieces(c.pics.filter((i) => !artPics[i]), (i) => image(artLazy[i]), sleepMs) : null);
+    const pieces = () => readPieces(c.pics.filter((i) => !artPics[i]), (i) => image(artLazy[i]), sleepMs);
+    // From its pack where the look has one: one request for them all. A
+    // pack that can't be read, or lacks a picture, is said once and the
+    // pictures are read one by one.
+    const packed = async () => {
+      const got = new Map();
+      try {
+        const r = await load(c.pack);
+        if (r.ok === false) throw new Error(`status ${r.status}`);
+        const files = themeFiles.unpack(new Uint8Array(await r.arrayBuffer()));
+        await Promise.all(
+          c.pics.map(async (i, k) => {
+            if (artPics[i]) return;
+            const b = files.get(c.files[k]);
+            if (!b) throw new Error(`${c.files[k]} is not in it`);
+            got.set(i, await createImageBitmap(new Blob([b], { type: pictureType(b) })));
+          }),
+        );
+        return { got, missing: new Map() };
+      } catch (e) {
+        for (const b of got.values()) b.close?.();
+        console.warn(`sequence ${c.key}: its pack not read (${e.message}); its pictures are read one by one`);
+        c.pack = null;
+        return pieces();
+      }
+    };
+    const read = () => (gen !== artGen ? null : c.pack && typeof createImageBitmap === "function" ? packed() : pieces());
     const got = now ? read() : (clipLine = clipLine.then(read, read));
     c.reading = Promise.resolve(got).then((r) => {
       c.reading = null;
@@ -1791,9 +1817,9 @@ async function main() {
     return c.reading;
   };
   // The sequences the game says are shown now or soon, read ahead.
-  const clipsAhead = (now = false) => {
+  const clipsAhead = (now = false, frames = themeFiles.CLIPS_AHEAD_FRAMES) => {
     const all = [];
-    for (const key of p.artAhead?.(themeFiles.CLIPS_AHEAD_FRAMES) ?? []) {
+    for (const key of p.artAhead?.(frames) ?? []) {
       const c = clips.get(key);
       if (!c) continue;
       c.ahead = clipTick;
@@ -2323,7 +2349,9 @@ async function main() {
         nextArt = files.map((f) => art.get(f));
         nextLazy = files.map((f) => (art.has(f) ? null : look.src(f)));
         for (const [key, of] of plan.clips) {
-          const c = { key, pics: of.map((f) => files.indexOf(f)).filter((i) => i >= 0), bytes: 0, used: -1e9, ahead: -1e9, state: "out", reading: null };
+          const has = of.filter((f) => files.includes(f));
+          const pack = plan.packs?.get(key);
+          const c = { key, files: has, pics: has.map((f) => files.indexOf(f)), pack: pack ? look.src(pack) : null, bytes: 0, used: -1e9, ahead: -1e9, state: "out", reading: null };
           if (c.pics.length === 0) continue;
           nextClips.set(key, c);
           for (const i of c.pics) nextClipOf[i] = c;
@@ -2414,9 +2442,10 @@ async function main() {
     const inRooms = new Set();
     for (const s of nextStages.values()) for (const d of s.st.draws) if (d[0][0] !== "backdrop") inRooms.add(d[0][1]);
     nextLazy.forEach((src, i) => src && !inRooms.has(i) && !clipOf[i] && needArt(i));
-    // The sequences shown first are read before the look is: a short
-    // wait, and never longer than CLIPS_FIRST_WAIT_MS.
-    if (clips.size) await Promise.race([Promise.all(clipsAhead(true)), sleepMs(themeFiles.CLIPS_FIRST_WAIT_MS)]);
+    // The sequences shown first (those on now, not the ones to come) are
+    // read before the look is: a short wait, and never longer than
+    // CLIPS_FIRST_WAIT_MS.
+    if (clips.size) await Promise.race([Promise.all(clipsAhead(true, 0)), sleepMs(themeFiles.CLIPS_FIRST_WAIT_MS)]);
     pics.splice(0, pics.length, ...next);
     looks.current = look ? look.id : looks.own[0];
     t.theme = looks.current;
