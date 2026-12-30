@@ -14,7 +14,7 @@
 //! | `GET /` (and `/index.html`, the older page's address), `/screen.js`, `/screen.css`, `/ui.css`, `/nesplayer.js` | The page |
 //! | `GET /gp_play.wasm`, `/rom` | The player and the ROM |
 //! | `GET /gp_controls.wasm`, `/controls.js`, `/shell-keys.js`, `/scene-play.js` | The controls the page and the screen page read their keys and gamepads through (docs/controls.md): the module beside the player, or `$GP_CONTROLS_WASM`, and the public page's scripts; and the scenes of a theme (scene-play.js) |
-//! | `GET /api/session` | The open session's state ([`Session::state`]) |
+//! | `GET /api/session` | The open session's state ([`Session::state`]); with no mechanic open (a game with no quest log row), the game, no mechanic and its log |
 //! | `GET /api/working` | The mechanic the agent works on and its newest clip, for the idle screen |
 //! | `GET /api/clips/N.log` | A clip as its full log from power-on |
 //! | `GET /api/clips/N.draws` | The original's random draws over a clip as the page saw them while recording it (`POST /api/clips`'s `draws`, kept as `clips/NNN.draws`); 404 when none were kept |
@@ -1300,7 +1300,25 @@ fn handle(s: &Server, req: &Request) -> Result<Response> {
             gp_arcade::romset::known_roms_toml().into_bytes(),
         )),
         ("GET" | "HEAD", "/api/session") => {
-            let mut st = s.open_session()?.state()?;
+            let mut st = match s.open_session() {
+                Ok(open) => open.state()?,
+                // No row is open: a game with no quest log row yet (one
+                // made here, on its first day) is still a game the page
+                // names, with an empty log (GitHub issue 409).
+                Err(_) => json!({
+                    "busy": null,
+                    "agent_ms": null,
+                    "game": s.game,
+                    "mechanic": null,
+                    "prompt": null,
+                    "rom": null,
+                    "folder": null,
+                    "clips": [],
+                    "talk": [],
+                    "waiting_for": "agent",
+                    "queue": super::scores::scored_queue(&s.paths.home, &s.game),
+                }),
+            };
             // While no agent connected to gp mcp this week, the page says
             // how to connect one (gp_mcp::clients).
             if let Some(o) = st.as_object_mut() {
@@ -7523,6 +7541,19 @@ pub(crate) mod tests {
             json!([{"mechanic": "page-error-1", "status": "next"}]),
             "{v}"
         );
+        // GitHub issue 409: a game with no quest log row has no mechanic
+        // open, and the page still reads its name and an empty log.
+        fs::remove_file(&game).unwrap();
+        *srv.session.lock().unwrap() = None;
+        let (s, body) = get(&srv, "/api/session");
+        assert_eq!(s, 200, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            (&v["game"], &v["mechanic"], &v["queue"], &v["talk"]),
+            (&json!("mosshop"), &Value::Null, &json!([]), &json!([])),
+            "{v}"
+        );
+        assert_eq!(v["trouble"].as_array().map(Vec::len), Some(1), "{v}");
     }
 
     fn log(frames: &[&str]) -> String {
