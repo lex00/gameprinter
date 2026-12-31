@@ -37,12 +37,12 @@ A game with four lanes names the device `lanes-4` in its model ([the model](mode
 
 | Lane | Key | Or | Controller | Bit, as a pad's |
 |---|---|---|---|---|
-| `lane1` | D | left arrow | d-pad left | left (6) |
-| `lane2` | F | down arrow | d-pad up | down (5) |
-| `lane3` | J | up arrow | the top face button | up (4) |
-| `lane4` | K | right arrow | the right face button | right (7) |
+| `lane1` | D | left arrow | d-pad left, or the left face button | left (6) |
+| `lane2` | F | down arrow | d-pad down, or the bottom face button | down (5) |
+| `lane3` | J | up arrow | d-pad up, or the top face button | up (4) |
+| `lane4` | K | right arrow | d-pad right, or the right face button | right (7) |
 
-Two fingers of each hand on the home row, or two buttons under each thumb. A is the bottom face button and B the left one; no stick is a lane. D, F, J and K are the game's while it plays, so F is not full screen in such a game. The lanes are four bits of the one byte a frame holds for a controller, so an input log, a frames file, a `.presses` file and the canonical state are as they were; spans name them `lane1@70-74`, and a file written from frames says `left`, `down`, `up` and `right` for lanes 1 to 4. `crates/gp-exts/scratch/words` is played with them: its note is in the next lane each crossing.
+Two fingers of each hand on the home row. On a controller a lane is a direction, under either thumb: the d-pad's, or the face button on that side of the four, so two lanes at once are one press of each thumb or two of one. A is the left shoulder button and B the right one; no stick is a lane. D, F, J and K are the game's while it plays, so F is not full screen in such a game. The lanes are four bits of the one byte a frame holds for a controller, so an input log, a frames file, a `.presses` file and the canonical state are as they were; spans name them `lane1@70-74`, and a file written from frames says `left`, `down`, `up` and `right` for lanes 1 to 4. `crates/gp-exts/scratch/words` is played with them: its note is in the next lane each crossing.
 
 ## Buttons on a touch screen
 

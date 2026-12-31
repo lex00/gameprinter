@@ -147,7 +147,7 @@ const LAYOUTS = {
   },
   lanes: {
     fps: 60.0988,
-    footer: "D, F, J and K are the four lanes; on a controller, d-pad left, d-pad up, the top button and the right button. Enter is Start. R records. T points at what is wrong. U turns the sound off and on.",
+    footer: "D, F, J and K are the four lanes; on a controller, the d-pad's left, down, up and right, or the face button on that side. Enter is Start. R records. T points at what is wrong. U turns the sound off and on.",
   },
   arcade: {
     fps: 30,

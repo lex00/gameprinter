@@ -27,7 +27,9 @@ const keysOf = (a) => mine(a).filter((b) => !b.shift).flatMap((b) => b.keys);
  * - lanes: A, B, Select, Start and four lanes in the bits of the NES's up,
  *   down, left and right (lane 3, 2, 1, 4). D, F, J and K are the lanes
  *   left to right, two a hand, and the arrows left, down, up and right
- *   too; the four are the game's (F is not full screen's).
+ *   too; the four are the game's (F is not full screen's). On a
+ *   controller a lane is its direction on the d-pad or the face button
+ *   on that side.
  * `id` is the layout's name here, `code` the module's number for it, and
  * `pad` a controller's button for each bit, in words. */
 const PAD_WORDS = ["the bottom button", "the left or the right button", "Select", "Start", "d-pad up", "d-pad down", "d-pad left", "d-pad right"];
@@ -51,7 +53,7 @@ export const LAYOUTS = Object.freeze({
     keys2: [],
     taken: new Set(["KeyD", "KeyF", "KeyJ", "KeyK"]),
     names: ["a", "b", "select", "start", "lane3", "lane2", "lane1", "lane4"],
-    pad: ["the bottom button", "the left button", "Select", "Start", "the top button", "d-pad up", "d-pad left", "the right button"],
+    pad: ["the left shoulder button", "the right shoulder button", "Select", "Start", "d-pad up or the top button", "d-pad down or the bottom button", "d-pad left or the left button", "d-pad right or the right button"],
   }),
 });
 /** The layout a model's input device plays in (preview.json's `device`,

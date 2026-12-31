@@ -41,7 +41,7 @@ test("a pad game's legend: its own buttons, with no coin", () => {
   assert.equal(row(lanes, "lane1").say, "The left lane, key D");
   assert.equal(row(lanes, "lane2").label, "Lane 2");
   // A controller's button for each, for a legend shown to someone with one.
-  assert.deepEqual(lanes.filter((r) => r.id.startsWith("lane")).map((r) => r.pad), ["d-pad left", "d-pad up", "the top button", "the right button"]);
+  assert.deepEqual(lanes.filter((r) => r.id.startsWith("lane")).map((r) => r.pad), ["d-pad left or the left button", "d-pad down or the bottom button", "d-pad up or the top button", "d-pad right or the right button"]);
 });
 
 test("every key a row presses is a key of its layout", () => {

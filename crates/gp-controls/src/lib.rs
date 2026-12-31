@@ -202,10 +202,10 @@ pub enum Layout {
     Arcade,
     /// A, B, Select, Start and four lanes, left to right, in the bits of
     /// the NES's up, down, left and right (lane 3, 2, 1, 4: an input
-    /// log's left, down, up, right are the lanes in order). Two buttons
-    /// for each thumb: the d-pad's left and up, the top and the right
-    /// face buttons. A is the bottom button and B the left; no stick is a
-    /// lane.
+    /// log's left, down, up, right are the lanes in order). Each lane is
+    /// a direction, under either thumb: the d-pad's left, down, up and
+    /// right, and the face button on that side of the four. A and B are
+    /// the left and the right shoulder button; no stick is a lane.
     Lanes,
 }
 
@@ -305,7 +305,16 @@ impl Pads {
             // keys, STANDARD_BUTTONS: A on the bottom button, B on the left
             // and the right), which the public page has always played by.
             Layout::Nes => [b(0), b(2) || b(1), b(8), b(9), up, down, left, right],
-            Layout::Lanes => [b(0), b(2), b(8), b(9), b(3), b(12), b(14), b(1)],
+            Layout::Lanes => [
+                b(4),
+                b(5),
+                b(8),
+                b(9),
+                b(12) || b(3),
+                b(13) || b(0),
+                b(14) || b(2),
+                b(15) || b(1),
+            ],
         };
         bits.iter()
             .enumerate()
@@ -741,17 +750,17 @@ mod tests {
         // The right button is B too, and the top one nothing.
         assert_eq!(p.bits(Layout::Nes, &[pad(1 << 1, [0.0; 4])], 6.0), 2);
         assert_eq!(p.bits(Layout::Nes, &[pad(1 << 3, [0.0; 4])], 6.0), 0);
-        // The lanes: the d-pad's left and up and the top and the right
-        // button, two a thumb, in the bits of left, down, up and right;
-        // the stick is none of them.
+        // The lanes: the d-pad's directions and the face button on that
+        // side, in the bits of left, down, up and right; the shoulders
+        // are A and B, and the stick is none of them.
         let lanes = |p: &mut Pads, buttons: u32| {
             p.bits(Layout::Lanes, &[pad(buttons, [0.9, 0.9, 0.0, 0.0])], 6.0)
         };
-        assert_eq!(lanes(&mut p, 1 << 14), 64);
-        assert_eq!(lanes(&mut p, 1 << 12), 32);
-        assert_eq!(lanes(&mut p, 1 << 3), 16);
-        assert_eq!(lanes(&mut p, 1 << 1), 128);
-        assert_eq!(lanes(&mut p, 1 | 1 << 2 | 1 << 13 | 1 << 15), 1 | 2);
+        for (dpad, face, bit) in [(14, 2, 64), (13, 0, 32), (12, 3, 16), (15, 1, 128)] {
+            assert_eq!(lanes(&mut p, 1 << dpad), bit);
+            assert_eq!(lanes(&mut p, 1 << face), bit);
+        }
+        assert_eq!(lanes(&mut p, 1 << 4 | 1 << 5), 1 | 2);
         // A cabinet reads one pad.
         assert_eq!(p.bits(Layout::Arcade, &[pad(0, [0.0; 4]), two], 6.0), 0);
     }
