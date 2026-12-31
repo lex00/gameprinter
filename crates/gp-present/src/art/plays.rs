@@ -285,10 +285,21 @@ impl Art {
         };
         // A routine's move comes round in its own frames where it is
         // played: the clip's frame is that part of the clip's length, its
-        // `every` or else its last line's end, so both end together.
+        // `every` or else its last line's end, so both end together. A
+        // clip that stays holds its last picture as long as the look
+        // likes (a line of 36,000 frames), which is no part of its
+        // length: its last line counts for no longer than the longest of
+        // those before it. Counted whole, a waking of 291 frames was
+        // over in 3.
         let lines = || self.plays.iter().filter(move |r| r.play == x.play);
         let long = (lines().map(|r| r.every).find(|e| *e > 0))
-            .or_else(|| lines().map(|r| r.to).max())
+            .or_else(|| {
+                let last = lines().filter(|r| !r.over).max_by_key(|r| r.from)?;
+                let held = (lines().filter(|r| !r.over && r.from < last.from))
+                    .map(|r| r.to - r.from)
+                    .max();
+                Some(last.from + held.map_or(last.to - last.from, |h| h.min(last.to - last.from)))
+            })
             .unwrap_or(0);
         let since = if x.round > 0 && long > 0 {
             (x.since % x.round) * long / x.round
