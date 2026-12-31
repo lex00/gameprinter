@@ -421,3 +421,50 @@ fn a_presentations_words_are_text_and_back() {
     assert!(!bare.contains("said"));
     assert_eq!(crate::text::read(&bare).unwrap(), p);
 }
+
+/// `#+ type_edge` draws each letter again under the line in the outline's
+/// color, at every canvas pixel within its width; `#+ type_pop` makes the
+/// words larger by a counter's value in hundredths, outline and all.
+#[test]
+fn words_have_an_outline_and_pop_by_a_counter() {
+    let f = framed(vec![said(Of::Text(1), "H", On::Screen, [100, 40])], vec![]);
+    let a = art(
+        "#+ type text round 16 ff66cc center\n#+ type_edge text c0c0c0 0.5\n\
+                 #+ type_pop text swell\n",
+    );
+    let drawn = |swell: i64| {
+        let holds =
+            move |n: &str, c: &str, v: i64| n == "swell" && crate::art::cmp_holds(c, swell, v);
+        let draws = Painter::new()
+            .frame_when(&a, &present(), &f, 256, &holds)
+            .draws;
+        (draws.iter())
+            .filter_map(|d| match d.src {
+                Src::Letter { size, color, .. } => Some((size, color, d.x)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // Half a game pixel at 4 canvas pixels to one is 2: the 20 pixels
+    // round the letter's own, then the letter over them.
+    let still = drawn(0);
+    assert_eq!(still.len(), 21);
+    assert!(still[..20].iter().all(|l| l.1 == [0xc0; 3]));
+    assert_eq!(still[20].1, [0xff, 0x66, 0xcc]);
+    assert!(
+        still[..20].iter().any(|l| l.2 < still[20].2)
+            && still[..20].iter().any(|l| l.2 > still[20].2)
+    );
+    // At 50 the words are half as large again, and the outline 3 pixels.
+    let popped = drawn(50);
+    assert_eq!(popped[0].0 * 2, still[0].0 * 3);
+    assert!(popped.len() > still.len());
+    // A line it can't read: an outline too wide, a counter that is no word.
+    for bad in ["#+ type_edge text c0c0c0 5", "#+ type_pop text a.b"] {
+        let r = ArtRules::read(&format!("{HEAD}{bad}\n")).unwrap();
+        assert!(
+            r.typeface.edges.is_empty() && r.typeface.pops.is_empty(),
+            "{bad}"
+        );
+    }
+}

@@ -92,11 +92,37 @@ pub struct TypeRule {
     pub own_size: bool,
 }
 
+/// `#+ type_edge`: an outline round the letters of words written in a
+/// font.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EdgeRule {
+    pub what: What,
+    pub color: [u8; 3],
+    /// How far out it reaches, in sixteenths of a game pixel.
+    pub width: i64,
+}
+
+/// `#+ type_pop`: words written in a font are larger by a counter's
+/// value, in hundredths of their size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PopRule {
+    pub what: What,
+    pub counter: String,
+}
+
+/// The most a `#+ type_pop` counter adds, in hundredths of the size.
+pub const POP_MOST: i64 = 400;
+
+/// The widest a `#+ type_edge` is, in sixteenths of a game pixel.
+const EDGE_WIDEST: i64 = 4 * ART_SUB;
+
 /// A theme's fonts and what is written in them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TypeRules {
     pub fonts: Vec<FontRule>,
     pub types: Vec<TypeRule>,
+    pub edges: Vec<EdgeRule>,
+    pub pops: Vec<PopRule>,
 }
 
 pub(super) fn word(n: &str) -> bool {
@@ -164,7 +190,25 @@ impl TypeRules {
                     own_size,
                 });
             }
-            ["font" | "font_licence" | "type", ..] => return Err(()),
+            ["type_edge", what, c, w] => {
+                let width = size(w)?;
+                if width > EDGE_WIDEST {
+                    return Err(());
+                }
+                self.edges.push(EdgeRule {
+                    what: What::read(what).ok_or(())?,
+                    color: color(c)?,
+                    width,
+                });
+            }
+            ["type_pop", what, counter] if word(counter) => self.pops.push(PopRule {
+                what: What::read(what).ok_or(())?,
+                counter: (*counter).to_owned(),
+            }),
+            [
+                "font" | "font_licence" | "type" | "type_edge" | "type_pop",
+                ..,
+            ] => return Err(()),
             _ => return Ok(false),
         }
         Ok(true)
@@ -363,12 +407,24 @@ impl Art {
                 On::Body(i, _) => Some(i),
                 _ => None,
             };
+            let k = self.canvas_scale();
+            // A pop: larger by its counter's value, in hundredths.
+            let t_rules = &self.rules.typeface;
+            let pop = TypeRules::pick(&t_rules.pops, |x| &x.what, p, t.of)
+                .map_or(0, |x| counter_value(seen.counters, &x.counter));
+            let grown = r.size * (100 + pop) / 100;
+            // An outline: as wide in canvas pixels, one at least.
+            let edge = TypeRules::pick(&t_rules.edges, |x| &x.what, p, t.of).map(|e| {
+                let px =
+                    crate::place::round(e.width * k * scale * (100 + pop) / 100, ART_SUB * ONE);
+                (e.color, px.clamp(1, 16))
+            });
             let ink = Ink {
                 font: n,
                 color: r.color,
+                edge,
             };
-            let k = self.canvas_scale();
-            let Some(size) = quarters(crate::place::round(r.size * scale, ONE), k) else {
+            let Some(size) = quarters(crate::place::round(grown * scale, ONE), k) else {
                 continue;
             };
             let line = Line {
@@ -409,20 +465,38 @@ impl Art {
         });
         let sub = |c: i64| sixteenths(c, k);
         let window = out.size.map(|v| i64::from(v) * k);
-        for g in set {
-            let top = y + g.y;
-            if g.x + g.w <= 0 || top + g.h <= 0 || g.x >= window[0] || top >= window[1] {
-                continue;
+        let mut put = |g: &crate::font::Set, color: [u8; 3], [dx, dy]: [i64; 2]| {
+            let (left, top) = (g.x + dx, y + g.y + dy);
+            if left + g.w <= 0 || top + g.h <= 0 || left >= window[0] || top >= window[1] {
+                return;
             }
             let src = Src::Letter {
                 font: ink.font,
                 ch: g.ch,
                 size,
-                color: ink.color,
+                color,
             };
-            let mut d = ArtDraw::new(src, sub(g.x), sub(top), sub(g.w), sub(g.h));
+            let mut d = ArtDraw::new(src, sub(left), sub(top), sub(g.w), sub(g.h));
             d.by = line.by;
             out.draws.push(d);
+        };
+        // The outline first, under every letter of the line: each letter
+        // again in the outline's color, at every whole canvas pixel within
+        // its width of the letter's own place. No new picture is made, so
+        // both painters draw it as they draw any letter.
+        if let Some((color, r)) = ink.edge {
+            for g in &set {
+                for dy in -r..=r {
+                    for dx in -r..=r {
+                        if (dx, dy) != (0, 0) && dx * dx + dy * dy <= r * r + r / 2 {
+                            put(g, color, [dx, dy]);
+                        }
+                    }
+                }
+            }
+        }
+        for g in &set {
+            put(g, ink.color, [0, 0]);
         }
     }
 }
@@ -432,6 +506,23 @@ impl Art {
 struct Ink {
     font: u32,
     color: [u8; 3],
+    /// Its outline's color and its width in canvas pixels.
+    edge: Option<([u8; 3], i64)>,
+}
+
+/// A counter's value from 0 to [`POP_MOST`], found by asking: a look's
+/// rules hear only whether a counter holds to a number ([`super::Holds`]).
+fn counter_value(holds: super::Holds, name: &str) -> i64 {
+    let (mut lo, mut hi) = (0, POP_MOST);
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        if holds(name, ">=", mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
 }
 
 /// `size`, an em in sixteenths of a game pixel, in quarters of a canvas
