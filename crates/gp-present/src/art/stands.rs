@@ -28,7 +28,8 @@ impl ArtRules {
 
 /// The frame's draws with each sized body's pictures at its size.
 pub(super) fn size(out: &mut ArtFrame, fields: Fields, tall: i64) {
-    for d in &mut out.draws {
+    let mut sized = Vec::new();
+    for (i, d) in out.draws.iter_mut().enumerate() {
         let picture = matches!(d.src, Src::Art(_) | Src::Own(_) | Src::Tint(..));
         let Some(to) =
             d.by.filter(|_| picture && d.lines.is_empty() && d.slants.is_empty())
@@ -41,5 +42,45 @@ pub(super) fn size(out: &mut ArtFrame, fields: Fields, tall: i64) {
         let (w, h) = (d.w * to / tall, d.h * to / tall);
         (d.x, d.y) = (d.x + (d.w - w) / 2, d.y + d.h - h);
         (d.w, d.h) = (w, h);
+        sized.push((i, to));
+    }
+    // The nearer over the farther: the sized bodies' draws keep the places
+    // they have among the frame's draws, and in them go by where each
+    // body's foot is, the lowest on the screen last. A body's own draws
+    // stay together and in their order.
+    let mut foot = std::collections::BTreeMap::new();
+    for (i, by) in &sized {
+        let f = foot.entry(*by).or_insert(i64::MIN);
+        *f = (*f).max(out.draws[*i].y + out.draws[*i].h);
+    }
+    let mut order = sized.clone();
+    order.sort_by_key(|(_, by)| foot[by]);
+    let moved: Vec<_> = order.iter().map(|(i, _)| out.draws[*i].clone()).collect();
+    for ((i, _), d) in sized.iter().zip(moved) {
+        out.draws[*i] = d;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::art::ArtDraw;
+
+    /// Two bodies of a routine, the first one nearer: it is sized about
+    /// its foot and painted after the farther one.
+    #[test]
+    fn the_nearer_actor_is_painted_over_the_farther() {
+        let draw = |by, y| {
+            let mut d = ArtDraw::new(Src::Own(0), 0, y, 100, 100);
+            d.by = Some(by);
+            d
+        };
+        let mut out = ArtFrame {
+            draws: vec![draw(0, 300), draw(1, 100)],
+            ..ArtFrame::default()
+        };
+        size(&mut out, &|b, _| Some(if b == 0 { 50 } else { 25 }), 100);
+        let seen: Vec<_> = out.draws.iter().map(|d| (d.by, d.y, d.h)).collect();
+        assert_eq!(seen, [(Some(1), 175, 25), (Some(0), 350, 50)]);
     }
 }
