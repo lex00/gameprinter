@@ -3157,6 +3157,17 @@ async function themeSoundTakes(S) {
   const two = await played(2);
   const same = JSON.stringify(two.log) === JSON.stringify(one.log);
   check(same, `played again, the same run starts the same takes at the same frames (${(two.log ?? []).map(([f, , k]) => `${f}:${k}`).slice(0, 6).join(" ")} ...)`);
+  // Stepped by a page around it (control mode, the screen page's way),
+  // the game is loaded again at every start, which forgets the look's
+  // sound: the page gives it again, so the role still starts (GitHub
+  // issue 486: a theme's song was silent on the screen page).
+  await p.goto(`${S.origin}/game/index.html?files=here&control=1&theme=takes`);
+  await p.waitForFunction(() => typeof window.__gp?.soundRoleLog === "function", null, { timeout: 40000 }).catch(() => undefined);
+  await p.waitForTimeout(1500);
+  await p.evaluate((text) => window.postMessage({ gp: "frames", text, frame: 100 }, location.origin), S.runs.get("takes"));
+  await p.waitForTimeout(1500);
+  const stepped = (await S.gp(() => window.__gp.soundRoleLog?.() ?? null).catch(() => null)) ?? [];
+  check(stepped.length >= 2 && stepped.every(([, r]) => r === "tick"), `stepped by a page around it and started again, the role still starts (${stepped.length} starts in 100 frames)`);
   await followingSong(S);
   check(S.errors.length === 0, `no page errors (${S.errors.join("; ")})`);
 }

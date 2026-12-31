@@ -1707,8 +1707,14 @@ async function main() {
         restart() {
           // A model's own sound is forgotten when its bundle is loaded
           // again: given again, as a restart in free play does.
+          // And the look's sound per role with it, which the bundle's load
+          // forgets too (GitHub issue 486: a theme's song was silent on
+          // the screen page, whose every start loads the bundle again).
           if (boardSound) boardSound.load(boardZip);
-          else if (soundText) p.loadSound(soundText);
+          else if (soundText) {
+            p.loadSound(soundText);
+            giveRoles();
+          }
           audioAt = 0;
         },
         wake() {
@@ -2260,6 +2266,21 @@ async function main() {
   // its own file, each start playing the next; a role the model hasn't
   // got is passed over, so the look's other sounds still play.
   let rolesAsked = 0;
+  // The roles' files as last read, kept to give the module again when it
+  // forgets them (a bundle loaded again: `steppedSound.restart`).
+  let rolesGot = [];
+  const giveRoles = () => {
+    p.clearSoundRoles();
+    for (const [r, b, k] of rolesGot) {
+      if (!b) continue;
+      try {
+        if (k === 1) p.soundRole(r, new Uint8Array(b));
+        else p.soundRoleTake(r, k, new Uint8Array(b));
+      } catch (e) {
+        console.warn(`sound ${r}${k > 1 ? ` take ${k}` : ""} not played: ${e.message}`);
+      }
+    }
+  };
   const applyRoles = async (look) => {
     if (!soundText) return;
     const ask = ++rolesAsked;
@@ -2276,16 +2297,8 @@ async function main() {
     }
     const got = await Promise.all(roles.map(([r, url, k]) => load(url).then((x) => (x.ok ? x.arrayBuffer() : null)).then((b) => [r, b, k])));
     if (ask !== rolesAsked) return;
-    p.clearSoundRoles();
-    for (const [r, b, k] of got) {
-      if (!b) continue;
-      try {
-        if (k === 1) p.soundRole(r, new Uint8Array(b));
-        else p.soundRoleTake(r, k, new Uint8Array(b));
-      } catch (e) {
-        console.warn(`sound ${r}${k > 1 ? ` take ${k}` : ""} not played: ${e.message}`);
-      }
-    }
+    rolesGot = got;
+    giveRoles();
   };
   t.soundRoleLog = () => p.soundRoleLog();
   // Looks reach the module one at a time and the newest pick wins: each apply
