@@ -256,7 +256,7 @@ const OPENED_BY = {
   "mechanic/screen.js": { mode: "control", person: true, how: "the screen page: MODEL ONLY asks for scenes (screenScenes.asks)" },
   "scripts/web/public/page.js": { mode: "play", person: true, how: "the public page's game frame (game/index.html), keys from the page around" },
   "crates/gp-cli/src/serve/journeys.rs": { mode: "play", person: true, how: "a game's own play/ page, linked from the first screen" },
-  "scripts/web/public/check-page.mjs": { mode: ["run", "play", "test"], person: false, how: "the public page's check replays a script with run=, runs the recorded ones with test, and plays with a pointer and a pad of its own (its section pointer)" },
+  "scripts/web/public/check-page.mjs": { mode: ["run", "play", "test", "control"], person: false, how: "the public page's check replays a script with run=, runs the recorded ones with test, plays with a pointer and a pad of its own (its section pointer), and steps it as a page around it does (control=1) to hear a look's sound after a start" },
 };
 
 test("each page a person plays the model on plays its scenes", () => {
