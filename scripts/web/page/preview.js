@@ -4480,7 +4480,9 @@ function control(p, stills, bundle, lookNow, canvas, drawGame, profile, st, regi
   }
   draw();
   mark("first-frame");
-  tell({ gp: "ready" });
+  // `layout`: the game's input device as controls.js names it, so the
+  // page around reads its keys and gamepad the way the game does.
+  tell({ gp: "ready", layout: LAYOUT.id });
 }
 
 main().catch((e) => {

@@ -145,6 +145,10 @@ const LAYOUTS = {
     fps: 60.0988,
     footer: "Arrows move, X is A, Z is B, Enter is Start. R records. T points at what is wrong. V records a video, F is full screen. U turns the sound off and on.",
   },
+  lanes: {
+    fps: 60.0988,
+    footer: "D, F, J and K are the four lanes; on a controller, d-pad left, d-pad up, the top button and the right button. Enter is Start. R records. T points at what is wrong. U turns the sound off and on.",
+  },
   arcade: {
     fps: 30,
     footer: "5 drops a coin and 1 starts. Arrows move, X or Space taps. On a controller: Select is the coin, Start starts, any face button or the right stick taps. R records. T points at what is wrong. V records a video, F is full screen. U turns the sound off and on.",
@@ -652,11 +656,25 @@ function setSound(on) {
   note(on ? "Sound on (U turns it off)." : "Sound off (U turns it on).");
 }
 
+// The layout the game's frame said it plays on, and the controls put on
+// it: the frame can be ready before the controls are open, so both ask.
+let frameLayout = null;
+function ownLayout() {
+  if (frameLayout !== "lanes" || !controls || controls.layout.id === "lanes") return;
+  controls.setLayout("lanes");
+  $("keys").textContent = LAYOUTS.lanes.footer;
+}
+
 window.addEventListener("message", (e) => {
   if (e.origin !== location.origin || e.source !== $("model-frame").contentWindow) return;
   const m = e.data;
   if (m?.gp === "ready") {
     model.ready = true;
+    // The game's own input device, where it is not the machine's pad: a
+    // game of four lanes is played on D, F, J and K here too, and F and
+    // the rest of its keys are no longer the page's.
+    frameLayout = m.layout ?? null;
+    ownLayout();
     // A frame loaded again starts with its sound on: told when it is off.
     if (!soundOn) modelPost({ gp: "sound", on: false });
     model.onReady?.();
@@ -4731,6 +4749,7 @@ async function main() {
   $("model-frame").style.height = `${H}px`;
   $("keys").textContent = LAYOUT.footer;
   controls = await openControls("gp_controls.wasm", info.platform === "arcade" ? "arcade" : "nes", savedInput());
+  ownLayout();
   wireInput();
   $("settings-open")?.addEventListener("click", (ev) => { ev.currentTarget.blur(); openSettings(); });
   session = await api("api/session").catch(() => null);
