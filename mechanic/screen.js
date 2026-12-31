@@ -4319,6 +4319,11 @@ function report() {
     model_steps: model.of,
     model_asked: clip && model.on ? modelStepAt(clip, clip.f) : null,
     model_error: model.error,
+    // The sound as this browser has it: the context's state, the loudest
+    // sample sent to the speakers since the last report, whether the
+    // settings screen's Sound line is on, and the browser. A person who
+    // hears nothing is read here, since no other machine has their browser.
+    sound: { ...audioKeep.heard(), on: soundOn(), pads: [...(navigator.getGamepads?.() ?? [])].filter((g) => g?.connected).length, browser: navigator.userAgent },
   };
   if (frame) v.frame_png = frame;
   void api("api/screen", v).catch(() => undefined);
@@ -4510,6 +4515,7 @@ function frame(now) {
     const sceneFrame = scenes.frameMessage(controls?.now() ?? 0);
     if (sceneFrame) modelPost(sceneFrame);
     askForSound();
+    audioKeep.listen();
     // A controller's button while the screen follows the work.
     if (mode === "clip" && clip?.work && controls?.padBits()) personPressed();
     if (mode === "live" && show.view === "solo" && controls?.now()) lastPlay = now;

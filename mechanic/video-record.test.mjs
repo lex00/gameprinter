@@ -68,6 +68,7 @@ test("the page keeps one sound context, made on a press, and offers its way to t
   let made = 0;
   const k = audioKeeper(() => { made++; return fakeAudio(); });
   assert.equal(k.context(false), null, "no context before a press");
+  assert.deepEqual(k.heard(), { context: "none", peak: 0 }, "and the report says there is none");
   const c = k.context(true);
   assert.equal(k.context(true), c);
   assert.equal(made, 1);

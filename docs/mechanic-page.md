@@ -982,7 +982,13 @@ themselves. It reports the model's own word too: the step it last said it
 stands at (`model_step`), of how many it was given (`model_steps`), the
 step the page asked for on a clip (`model_asked`) and what it last threw
 (`model_error`); the sentence says when the model isn't following the clip
-(more than 4 steps behind, or no answer) or threw. The tool waits up to 4 s
+(more than 4 steps behind, or no answer) or threw. And the sound as that
+browser has it (`sound`, GitHub issue 485): the sound context's state
+(`context`, `none` before the first key or click), the loudest sample that
+went to the speakers since the last report (`peak`, 0 to 1), whether the
+settings screen's Sound line is on (`on`), the controllers connected
+(`pads`) and the browser. A context that runs with a peak over 0 is
+playing sound: silence then is the browser's, the tab's or the machine's. The tool waits up to 4 s
 for an open page to show the ask and returns the report with a sentence. A page opened after an ask no page
 showed yet, within 10 minutes, shows it.
 

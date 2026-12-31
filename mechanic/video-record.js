@@ -79,6 +79,8 @@ export function fitInto(w, h, bx, bw, bh) {
 export function audioKeeper(make) {
   let ctx = null;
   let bus = null;
+  let ear = null;
+  let peak = 0;
   return {
     /** The context, made (and resumed) when `want` is set; null else until it is. */
     context(want = true) {
@@ -88,12 +90,40 @@ export function audioKeeper(make) {
           ctx = make();
           bus = ctx.createGain();
           bus.connect(ctx.destination);
+          // What goes to the speakers is listened to, for `heard`.
+          if (typeof ctx.createAnalyser === "function") {
+            ear = ctx.createAnalyser();
+            ear.fftSize = 2048;
+            bus.connect(ear);
+          }
         }
         if (ctx.state !== "running") Promise.resolve(ctx.resume?.()).catch(() => {});
       } catch (e) {
         // A browser with no audio output: the game plays on in silence.
       }
       return ctx;
+    },
+    /** The sound as the page has it, for its report: the context's state
+     * (`none` before the first key or click), and the loudest sample that
+     * went to the speakers since the last ask, 0 to 1. A page whose
+     * context runs and whose `peak` is over 0 is playing sound: silence
+     * then is the browser's, the tab's or the machine's. */
+    heard() {
+      if (ear) {
+        const b = new Float32Array(ear.fftSize);
+        ear.getFloatTimeDomainData(b);
+        for (const x of b) peak = Math.max(peak, Math.abs(x));
+      }
+      const v = { context: ctx?.state ?? "none", peak: Math.round(peak * 1000) / 1000 };
+      peak = 0;
+      return v;
+    },
+    /** Listens once more; the page calls it each frame it draws. */
+    listen() {
+      if (!ear || ctx.state !== "running") return;
+      const b = new Float32Array(256);
+      ear.getFloatTimeDomainData(b);
+      for (const x of b) peak = Math.max(peak, Math.abs(x));
     },
     /** The way to the speakers for `c`, when `c` is this page's context. */
     out(c) {
