@@ -99,6 +99,7 @@ body.pointing #screens canvas { cursor: crosshair; touch-action: none; }
 #screens:fullscreen canvas { border: 0; width: 100%; height: 100%; object-fit: contain; }
 #toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); margin: 0; max-width: 90ch; padding: 6px 12px; background: var(--panel); border: 2px solid var(--gold); color: var(--gold); font-size: 13px; z-index: 10; }
 #toast[hidden] { display: none; }
+#sound-ask { position: fixed; left: 50%; top: 40%; transform: translate(-50%, -50%); margin: 0; padding: 14px 22px; background: rgba(0, 0, 0, 0.85); border: 2px solid var(--gold); color: #fff; font-size: 22px; font-weight: bold; z-index: 20; pointer-events: none; }
 #below { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px 24px; width: min(1200px, 100%); margin-top: 8px; border-top: 2px solid var(--line); padding-top: 10px; }
 #below h2 { margin: 0 0 4px; font: bold 13px var(--mono); letter-spacing: 0.08em; color: var(--gold); }
 .how { margin: 0 0 8px; color: var(--muted); font-size: 12px; }

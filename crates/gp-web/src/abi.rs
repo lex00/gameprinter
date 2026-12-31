@@ -23,6 +23,8 @@ thread_local! {
     static SETTINGS: RefCell<Option<gp_present::settings::Screen>> = const { RefCell::new(None) };
     static OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static SOUND_OFFSET: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    /// The Sound line as the last settings screen closed, if it had one.
+    static SOUND_CHOSEN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static HASH: RefCell<[u8; 32]> = const { RefCell::new([0; 32]) };
     /// The slots handed over for the Saves line, until gp_settings_saves.
     static SLOTS: RefCell<Vec<Handed>> = const { RefCell::new(Vec::new()) };
@@ -788,6 +790,27 @@ pub extern "C" fn gp_settings_open(
     })())
 }
 
+/// Gives the open screen its Sound line, on (1) or off (0) as the page
+/// plays the sound now. The page gives it where it has sound.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_settings_sound(on: u32) -> i32 {
+    result((|| {
+        SETTINGS.with(|s| {
+            let mut s = s.borrow_mut();
+            let screen = s.take().ok_or("the settings screen is not open")?;
+            *s = Some(screen.with_sound(on != 0));
+            Ok::<String, String>(String::new())
+        })
+    })())
+}
+
+/// The Sound line as the last screen closed: 1 on, 0 off, -1 where the
+/// screen had no such line.
+#[unsafe(no_mangle)]
+pub extern "C" fn gp_settings_sound_chosen() -> i32 {
+    SOUND_CHOSEN.with(|s| s.get().map_or(-1, i32::from))
+}
+
 /// Gives the open screen its Scale line: the scales the look shown can be
 /// drawn at, as whole numbers with spaces between and the one its pictures
 /// were made at first (from `gp_alloc`), and the one drawn. One scale or
@@ -1117,6 +1140,8 @@ fn closed(out: Option<gp_present::settings::Outcome>) -> i32 {
         }) => {
             let shell = SETTINGS.with(|s| s.borrow().as_ref().and_then(|x| x.shell));
             let scale = SETTINGS.with(|s| s.borrow().as_ref().and_then(|x| x.scale_chosen()));
+            let sound = SETTINGS.with(|s| s.borrow().as_ref().and_then(|x| x.sound_chosen()));
+            SOUND_CHOSEN.with(|s| s.set(sound));
             let scene = SETTINGS.with(|s| {
                 s.borrow()
                     .as_ref()

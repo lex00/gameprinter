@@ -252,6 +252,8 @@ pub enum Row {
     /// How many screen pixels the look shown draws to each of the game's,
     /// when the host says it has more than one scale.
     Scale,
+    /// Whether the game's sound is heard, when the host says it has sound.
+    Sound,
     /// A scene the look shown adds (docs/formats/theme.md, "Scenes"), by
     /// its place in the list the host gave: choosing it closes the screen
     /// and the host plays the scene.
@@ -355,6 +357,10 @@ pub struct Screen {
     pub scales: Vec<u32>,
     pub scale: usize,
     pub running_scale: usize,
+    /// Whether the sound is heard, and as the screen opened; None where
+    /// the host gave no Sound line ([`Screen::with_sound`]).
+    pub sound: Option<bool>,
+    pub running_sound: Option<bool>,
     /// The scenes the look shown offers here, by name and the title of
     /// their line, and the one chosen as the screen closed.
     pub scenes: Vec<(String, String)>,
@@ -396,6 +402,8 @@ impl Screen {
             scales: Vec::new(),
             scale: 0,
             running_scale: 0,
+            sound: None,
+            running_sound: None,
             scenes: Vec::new(),
             play: None,
             saves: None,
@@ -489,6 +497,20 @@ impl Screen {
         self
     }
 
+    /// The screen with a Sound line, on or off as the host plays it now.
+    /// It is the host's own switch, never the model's: it changes at once
+    /// with no restart, and [`Screen::sound_chosen`] says it at the close.
+    pub fn with_sound(mut self, on: bool) -> Screen {
+        self.sound = Some(on);
+        self.running_sound = self.sound;
+        self
+    }
+
+    /// Whether the sound is to be heard, where the screen has the line.
+    pub fn sound_chosen(&self) -> Option<bool> {
+        self.sound
+    }
+
     /// The screen with a line for each of these scenes of the look shown,
     /// by name and title, under the Scale line. Choosing one closes the
     /// screen as Done does, and [`Screen::scene_chosen`] names it for the
@@ -534,6 +556,7 @@ impl Screen {
             || self.mode != self.running_mode
             || self.theme != self.running_theme
             || self.scale != self.running_scale
+            || self.sound != self.running_sound
             || self.shell != self.running_shell
     }
 
@@ -576,6 +599,9 @@ impl Screen {
         }
         if self.scale_listed() {
             out.push(Row::Scale);
+        }
+        if self.sound.is_some() {
+            out.push(Row::Sound);
         }
         if self.scenes_listed() {
             out.extend((0..self.scenes.len()).map(Row::Scene));
@@ -642,6 +668,7 @@ impl Screen {
                 "Scale     < {}x >",
                 self.scales.get(self.scale).copied().unwrap_or(1)
             ),
+            Row::Sound => format!("{} Sound", mark(self.sound == Some(true))),
             Row::Scene(i) => self.scenes.get(i).map_or(String::new(), |(_, t)| t.clone()),
             Row::ConsoleOnly => format!("{} Console only", mark(self.console_only())),
             Row::QuickButtons => format!(
@@ -747,6 +774,7 @@ impl Screen {
                     "Screen pixels to each of the game's. The theme's pictures were made at {own}x; under it they are shrunk once. It changes at once, with no restart"
                 )
             }
+            Row::Sound => "Sound: the game's sound, on or off. Kept in this browser. It changes at once, with no restart".to_owned(),
             Row::Scene(i) => format!(
                 "Plays {}, a scene of this theme, with the game held where it is. Any button ends it",
                 self.scenes.get(i).map_or("", |(_, t)| t.as_str())
@@ -868,6 +896,7 @@ impl Screen {
         if !keep {
             self.shell = self.running_shell;
             self.scale = self.running_scale;
+            self.sound = self.running_sound;
             let profile = match &self.running_mode {
                 Some(m) => m.clone(),
                 None => self.running.iter().cloned().collect::<Vec<_>>().join("+"),
@@ -979,6 +1008,7 @@ impl Screen {
                         let n = self.scales.len() as isize;
                         self.scale = (self.scale as isize + d).rem_euclid(n.max(1)) as usize;
                     }
+                    Row::Sound => self.sound = self.sound.map(|on| !on),
                     Row::Switch(g, i) => self.toggle(g, i),
                     Row::Value(g, i) => self.step_value(g, i, k),
                     Row::ConsoleOnly => {
@@ -1667,6 +1697,17 @@ mod tests {
             }
         );
         assert_eq!(s.scale_chosen(), Some(1));
+        // The Sound line, where the host gives one: under the Scale line,
+        // toggled, and put back by Cancel.
+        let mut s = Screen::open(catalog(), RETRO).with_sound(true);
+        assert!(!Screen::open(catalog(), RETRO).rows().contains(&Row::Sound));
+        assert_eq!(s.text(Row::Sound), "[X] Sound");
+        s.cursor_to(Row::Sound);
+        assert_eq!(s.key(Key::Choose), Outcome::Redraw);
+        assert_eq!(s.text(Row::Sound), "[ ] Sound");
+        assert!(s.changed() && s.sound_chosen() == Some(false));
+        s.close(false);
+        assert_eq!(s.sound_chosen(), Some(true));
         // A scale the list hasn't got opens at the first, the look's own.
         let s = Screen::open(catalog(), RETRO).with_scales(vec![2, 1], 4);
         assert_eq!(s.text(Row::Scale), "Scale     < 2x >");

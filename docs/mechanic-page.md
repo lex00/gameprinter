@@ -278,7 +278,7 @@ or gamepad.
 
 | State | Keys |
 |---|---|
-| Live: the person plays the original, the model follows | Game buttons play. R records; R again sends the clip to the row it goes to. T pauses to point and tell. V starts and stops a video of the play ([a video of your play](#a-video-of-your-play)). F puts the screens in full screen and back. F1 opens the settings screen. U turns the model's sound off and on (kept in the browser) |
+| Live: the person plays the original, the model follows | Game buttons play. R records; R again sends the clip to the row it goes to. T pauses to point and tell. V starts and stops a video of the play ([a video of your play](#a-video-of-your-play)). F puts the screens in full screen and back. F1 opens the settings screen. The model's sound is switched on its settings screen's Sound line ([settings](settings.md)). A browser starts no sound for a controller's buttons, so one who has pressed only those is asked over the screens to click or press a key |
 | Recording | Game buttons play. R stops and sends. STOP AND SEAL keeps the run sealed instead ([sealed runs](#sealed-runs)) |
 | A clip on both screens | Space or Enter plays and stands still. Left and right step a frame. Esc goes back to live play |
 | Following the agent's work | As a clip. R takes the screen back and records; any other game button goes back to live play |

@@ -492,6 +492,17 @@ class Preview {
   settingsLines() {
     return this.has("gp_settings_lines") && this.run("gp_settings_lines") === 0 ? this.out().split("\n") : null;
   }
+  // The open screen's Sound line, on or off. Nothing from a module built
+  // before the line.
+  settingsSound(on) {
+    if (this.has("gp_settings_sound")) this.check(this.run("gp_settings_sound", on ? 1 : 0));
+  }
+  // The Sound line as the last screen closed, or null where it had none.
+  settingsSoundChosen() {
+    if (!this.has("gp_settings_sound_chosen")) return null;
+    const r = this.run("gp_settings_sound_chosen");
+    return r < 0 ? null : r === 1;
+  }
   // Puts the open screen's Sound offset line at `ms`.
   settingsSoundOffset(ms) {
     if (this.has("gp_settings_sound_offset")) this.check(this.run("gp_settings_sound_offset", ms));
@@ -1076,8 +1087,56 @@ const SETTINGS_PAD = SCREEN.flatMap((a, n) => webButtons(a).map((b) => [b, n]));
 // The settings screen over the game: opened, keyed and drawn by the
 // module, which holds its state. Presentation only: it never steps or
 // reads the model; a closing with new settings hands back their name.
-function settingsScreen(p, canvas, ctx, profilesText, looks) {
+// The person's Sound switch: the settings screen's Sound line, kept in
+// this browser for every game (`gp-sound`), on at first. All the game's
+// sound goes through a gain of its own on the way out (`through`), which
+// the switch opens and shuts at once.
+const SOUND_KEY = "gp-sound";
+function soundSwitch() {
+  let on = true;
+  try {
+    on = window.localStorage.getItem(SOUND_KEY) !== "off";
+  } catch {
+    // No storage: on.
+  }
+  const gains = new Map();
+  return {
+    get on() {
+      return on;
+    },
+    set(v) {
+      on = !!v;
+      try {
+        window.localStorage.setItem(SOUND_KEY, on ? "on" : "off");
+      } catch {
+        // Not kept.
+      }
+      for (const g of gains.values()) g.gain.value = on ? 1 : 0;
+    },
+    through(audio, out) {
+      if (typeof audio.createGain !== "function") return out;
+      let g = gains.get(out);
+      if (!g) {
+        g = audio.createGain();
+        g.gain.value = on ? 1 : 0;
+        g.connect(out);
+        gains.set(out, g);
+      }
+      return g;
+    },
+  };
+}
+
+// `sound`: the Sound switch of a game that has sound, which gets the
+// screen's Sound line; null for a game with none.
+function settingsScreen(p, canvas, ctx, profilesText, looks, sound = null) {
   let open = false;
+  const closed = (r) => {
+    if (!r?.closed) return;
+    open = false;
+    const on = sound ? p.settingsSoundChosen() : null;
+    if (on !== null && on !== sound.on) sound.set(on);
+  };
   const off = document.createElement("canvas");
   const was = new Set();
   return {
@@ -1092,6 +1151,7 @@ function settingsScreen(p, canvas, ctx, profilesText, looks) {
       // The scales of the look drawn, when it is large art with several.
       const sc = looks?.scales?.();
       if (sc) p.settingsScales(sc.choices, sc.drawn);
+      if (sound) p.settingsSound(sound.on);
       // The scenes of the look drawn that its rules give a line here.
       const scenes = looks?.scenes?.() ?? [];
       if (scenes.length) p.settingsScenes(scenes);
@@ -1101,13 +1161,13 @@ function settingsScreen(p, canvas, ctx, profilesText, looks) {
     },
     key(code) {
       const r = p.settingsKey(code);
-      if (r?.closed) open = false;
+      closed(r);
       return r;
     },
     // Closed after a load from the Saves line.
     closeLoaded() {
       const r = p.settingsCloseLoaded();
-      if (r?.closed) open = false;
+      closed(r);
       return r;
     },
     // The screen's keys pressed on any gamepad since the last look.
@@ -1479,14 +1539,18 @@ async function main() {
   // offers for the context it keeps (the screen page's, which it records
   // a video's sound from: GitHub issue 257). Asked for each piece, since a
   // frame loaded again keeps the page around's context.
+  const heard = soundSwitch();
+  t.soundHeard = () => heard.on;
   const speakers = (audio) => {
+    let out = audio.destination;
     try {
       const o = parent !== window && typeof parent.__gpAudioOut === "function" ? parent.__gpAudioOut(audio) : null;
-      if (o) return o;
+      if (o) out = o;
     } catch {
       // Not the server's page around: the speakers.
     }
-    return audio.destination;
+    // The person's Sound switch is on the way there.
+    return heard.through(audio, out);
   };
   if (soundText) p.loadSound(soundText);
   if (hasSound) {
@@ -2882,7 +2946,7 @@ async function main() {
     return { ...spot, hits, art };
   };
 
-  const st = p.hasSettings() ? settingsScreen(p, canvas, ctx, profilesText, looks) : null;
+  const st = p.hasSettings() ? settingsScreen(p, canvas, ctx, profilesText, looks, hasSound ? heard : null) : null;
   // For the checks: the screen as text, and the state hash now.
   t.settingsLines = () => (st?.open ? p.settingsLines() : null);
   t.hashNow = () => p.hash();

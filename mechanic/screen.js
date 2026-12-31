@@ -143,15 +143,15 @@ function shortText(cls, text) {
 const LAYOUTS = {
   nes: {
     fps: 60.0988,
-    footer: "Arrows move, X is A, Z is B, Enter is Start. R records. T points at what is wrong. V records a video, F is full screen. U turns the sound off and on.",
+    footer: "Arrows move, X is A, Z is B, Enter is Start. R records. T points at what is wrong. V records a video, F is full screen. SETTINGS has the sound's switch.",
   },
   lanes: {
     fps: 60.0988,
-    footer: "D, F, J and K are the four lanes; on a controller, the d-pad's left, down, up and right, or the face button on that side. Enter is Start. R records. T points at what is wrong. U turns the sound off and on.",
+    footer: "D, F, J and K are the four lanes; on a controller, the d-pad's left, down, up and right, or the face button on that side. Enter is Start. R records. T points at what is wrong. SETTINGS has the sound's switch.",
   },
   arcade: {
     fps: 30,
-    footer: "5 drops a coin and 1 starts. Arrows move, X or Space taps. On a controller: Select is the coin, Start starts, any face button or the right stick taps. R records. T points at what is wrong. V records a video, F is full screen. U turns the sound off and on.",
+    footer: "5 drops a coin and 1 starts. Arrows move, X or Space taps. On a controller: Select is the coin, Start starts, any face button or the right stick taps. R records. T points at what is wrong. V records a video, F is full screen. SETTINGS has the sound's switch.",
   },
 };
 let LAYOUT = LAYOUTS.nes;
@@ -642,18 +642,26 @@ window.__gpAudio = (make = true) => audioKeep.context(make);
 window.__gpAudioOut = (c) => audioKeep.out(c);
 for (const e of ["keydown", "pointerdown", "click", "touchend"]) addEventListener(e, () => audioKeep.context(true), true);
 
-// The model's sound: its frame plays it as the page steps it a frame at a
-// time (live play, a clip at the game's speed), and is told here when the
-// person turns it off or on. On unless this browser kept "off".
-const SOUND_KEY = "gp-screen-sound";
-let soundOn = true;
-try { soundOn = localStorage.getItem(SOUND_KEY) !== "off"; } catch (e) { /* no storage: on */ }
+// The model's sound is the frame's own, and so is its switch: the
+// settings screen's Sound line (preview.js's `soundSwitch`), kept in this
+// browser as `gp-sound`. Read here for what a video says of itself.
+function soundOn() {
+  try { return localStorage.getItem("gp-sound") !== "off"; } catch (e) { return true; }
+}
 
-function setSound(on) {
-  soundOn = on;
-  try { localStorage.setItem(SOUND_KEY, on ? "on" : "off"); } catch (e) { /* not kept */ }
-  modelPost({ gp: "sound", on });
-  note(on ? "Sound on (U turns it off)." : "Sound off (U turns it on).");
+// A controller's buttons are no gesture to a browser: one who has only
+// pressed those has no sound, and nothing a page can do starts it. So
+// they are asked, over the screens, for the one click or key that does;
+// the ask goes once the sound runs.
+let soundAsk = null;
+function askForSound() {
+  const running = audioKeep.context(false)?.state === "running";
+  if (soundAsk && running) { soundAsk.remove(); soundAsk = null; }
+  if (soundAsk || running || !controls?.padBits()) return;
+  soundAsk = document.createElement("p");
+  soundAsk.id = "sound-ask";
+  soundAsk.textContent = "Click or press a key to play with sound";
+  (document.fullscreenElement ?? document.body).append(soundAsk);
 }
 
 // The layout the game's frame said it plays on, and the controls put on
@@ -675,8 +683,6 @@ window.addEventListener("message", (e) => {
     // the rest of its keys are no longer the page's.
     frameLayout = m.layout ?? null;
     ownLayout();
-    // A frame loaded again starts with its sound on: told when it is off.
-    if (!soundOn) modelPost({ gp: "sound", on: false });
     model.onReady?.();
   }
   else if (m?.gp === "failed") model.onFailed?.(m.message);
@@ -2036,7 +2042,7 @@ function startVideoRecording() {
     return;
   }
   video.name = name;
-  video.about = { view: show.view, pictures: show.pictures, sound: soundOn ? "on" : "off", model_frame: model.at, started: new Date().toISOString(), size: [video.width, video.height] };
+  video.about = { view: show.view, pictures: show.pictures, sound: soundOn() ? "on" : "off", model_frame: model.at, started: new Date().toISOString(), size: [video.width, video.height] };
   // Beside the original the presses are a clip, as RECORD makes one.
   video.clip = show.view !== "solo" && !recording;
   if (video.clip) startRecording();
@@ -2047,7 +2053,7 @@ function startVideoRecording() {
   const where = show.view === "solo"
     ? "your presses go beside it"
     : `your presses go to ${clipFor ?? "the open row"} as a clip`;
-  note(`Recording a video of your play${soundOn ? ", with its sound" : " (the sound is off: U turns it on)"}: ${where}. RECORD VIDEO again (or V) stops it. F: full screen.`, 8000);
+  note(`Recording a video of your play${soundOn() ? ", with its sound" : " (the sound is off: SETTINGS turns it on)"}: ${where}. RECORD VIDEO again (or V) stops it. F: full screen.`, 8000);
 }
 
 /** Ends the video and keeps it: the file under the home, the presses with it. */
@@ -4503,6 +4509,7 @@ function frame(now) {
     // pressed since the last and the buttons held, which end it.
     const sceneFrame = scenes.frameMessage(controls?.now() ?? 0);
     if (sceneFrame) modelPost(sceneFrame);
+    askForSound();
     // A controller's button while the screen follows the work.
     if (mode === "clip" && clip?.work && controls?.padBits()) personPressed();
     if (mode === "live" && show.view === "solo" && controls?.now()) lastPlay = now;
@@ -4592,12 +4599,6 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if (e.code === "F1") { e.preventDefault(); if (!e.repeat) openSettings(); return; }
-  // U turns the model's sound off and on, kept in this browser.
-  if (e.code === "KeyU") {
-    e.preventDefault();
-    if (!e.repeat) setSound(!soundOn);
-    return;
-  }
   // F: full screen; V: RECORD VIDEO. A game that plays on them keeps them.
   if (e.code === FULL_KEY && !gameKey(e.code)) {
     e.preventDefault();

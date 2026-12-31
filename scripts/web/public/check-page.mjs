@@ -1251,6 +1251,7 @@ async function touchRow(S) {
   const before = await offsetLine();
   if (!before) console.log("DEBUG", JSON.stringify(await S.gp(() => [window.__gp.shellSettings(), window.__gp.audioState()])));
   if (!before) return check(false, `the settings screen lists a Sound offset line (${(await lines()).join(" | ")})`);
+  check((await lines()).some((l) => l.includes("[X] Sound")), `the settings screen lists a Sound line, on at first (${(await lines()).join(" | ")})`);
   for (let i = 0; i < 12 && !(await lines()).some((l) => /^>.*Find it by ear/.test(l)); i++) {
     await p.keyboard.press("ArrowDown");
     await p.waitForTimeout(80);
