@@ -50,6 +50,11 @@ pub const OFF: &str = "tap_off";
 /// The song's frame and one of the last hit of a tap that sits on a turn's
 /// start, 0 for none yet: the turn's burst is set off by it.
 pub const BURST: &str = "tap_burst";
+/// The model's counters that are the windows, perfect and good, in place
+/// of the `ext_params` while the model has them and they are over 0: a
+/// game sets them as a level is picked, so a harder level asks for a
+/// closer press (GitHub issue 488).
+pub const WINDOWS: [&str; 2] = ["tap_perfect", "tap_good"];
 
 /// The model's events a judge fires, each only in a model that names it,
 /// for the grades in [`Grade`]'s order.
@@ -80,6 +85,19 @@ pub struct Judged {
 pub struct Windows {
     pub perfect: u64,
     pub good: u64,
+}
+
+impl Windows {
+    /// The windows, perfect and good: each its counter's ([`WINDOWS`])
+    /// when the model has it over 0, else the entity's param.
+    #[must_use]
+    pub fn of(params: [i64; 2], counters: [Option<i64>; 2]) -> Self {
+        let pick = |k: usize| counters[k].filter(|v| *v > 0).unwrap_or(params[k]).max(0) as u64;
+        Windows {
+            perfect: pick(0),
+            good: pick(1),
+        }
+    }
 }
 
 /// Where a lane is in its chart: how many of its taps are judged, and
@@ -289,10 +307,10 @@ impl Ext for Judge {
             }
         };
         let now = (song + param("lead", 0)).max(0) as u64;
-        let w = Windows {
-            perfect: param("perfect", 3).max(0) as u64,
-            good: param("good", 6).max(0) as u64,
-        };
+        let w = Windows::of(
+            [param("perfect", 3), param("good", 6)],
+            WINDOWS.map(|name| cx.counter(name)),
+        );
         let (rise, fall) = (param("rise", 10), param("fall", 20));
         let chart = cx.counter(CHART).unwrap_or(0);
         let mut made = Vec::new();
@@ -446,5 +464,9 @@ mod tests {
             [(107, 0, Miss, 7, false), (207, 2, Miss, 7, false)]
         );
         assert_eq!(played(|f| f == 200)[2..], [(201, 2, Miss, -59, true)]);
+        // A window is its counter's while the model has it over 0.
+        let w = Windows::of([3, 6], [None, Some(4)]);
+        assert_eq!((w.perfect, w.good), (3, 4));
+        assert_eq!(Windows::of([3, 6], [Some(0), None]).perfect, 3);
     }
 }

@@ -382,7 +382,7 @@ out.insert("routine_judge".into(), Box::new(gp_sim::routine::Judge::default()) a
 
 | `ext_params` | What | With none |
 |---|---|---|
-| `perfect`, `good` | The windows, in frames either side of a tap's | 3 and 6: 50 and 100 ms at 60 frames a second |
+| `perfect`, `good` | The windows, in frames either side of a tap's. A model's counters `tap_perfect` and `tap_good` are the windows instead while they are over 0, so a game that sets them as a level is picked asks a closer press of a harder one (GitHub issue 488) | 3 and 6: 50 and 100 ms at 60 frames a second |
 | `rise`, `fall` | What the meter rises by on a perfect (half of it on a good) and falls by on a miss | 10 and 20 |
 | `lead` | Frames added to the song's frame, as an actor's | 0 |
 
