@@ -105,7 +105,15 @@ fn pngs(dir: &Path) -> Result<Vec<PathBuf>> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")))
         .collect();
-    files.sort();
+    // By the number in a name, then by the name: `99.png` is before
+    // `100.png`, which a sort by name alone puts after `10.png`, so a clip
+    // of over 99 pictures named `01.png` on was cut out of order.
+    files.sort_by_cached_key(|p| {
+        let name = p.file_stem().map(|s| s.to_string_lossy().into_owned());
+        let name = name.unwrap_or_default();
+        let digits: String = name.chars().filter(char::is_ascii_digit).collect();
+        (digits.parse::<u64>().unwrap_or(u64::MAX), name)
+    });
     if files.is_empty() {
         bail!("{} holds no PNG", dir.display());
     }
@@ -526,6 +534,16 @@ pub(crate) mod tests {
 
     #[test]
     fn frames_are_picked_by_count_rate_and_span() {
+        // A folder's frames go by the number in their names (GitHub issue
+        // 480): 99 is before 100, and 11 is not after 109.
+        let d = tempfile::tempdir().unwrap();
+        for n in ["01", "10", "100", "109", "11", "99"] {
+            std::fs::write(d.path().join(format!("{n}.png")), hop()[0].png()).unwrap();
+        }
+        let names: Vec<String> = (pngs(d.path()).unwrap().iter())
+            .map(|p| p.file_stem().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["01", "10", "11", "99", "100", "109"]);
         let (_d, v) = frames(&hop());
         let p = pick(&v, None, None, Many::Count(5), false).unwrap();
         assert_eq!(p.frames, [0, 6, 12, 18, 24]);
