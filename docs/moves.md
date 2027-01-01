@@ -132,7 +132,7 @@ peak = "low"
 - **The hold.** A take sped up to fit a beat loses as much of the moment the dancer hangs at each peak, and reads as rushed. With a `hold` it slows by that share at a peak and is as much faster between two. The peaks stay on the beats and the take's length is the same. 0.7 read better than none.
 - **How even.** Each piece's line says how evenly its peaks are spaced, from 0 to 1, and the record keeps it, with how evenly its legs keep time. A piece timed by its arms whose legs score under 0.7 is said to drift: the eye follows the legs. A take under 0.7 keeps no steady time: at one speed some of its peaks fall off the beat whatever the kind, and it is better left out of a phrase or cut to its steady part.
 - **The handover.** A take hands over to the next half a beat early, between two peaks, and eases into it.
-- **It comes round.** The phrase's end runs on into its start, so it plays again and again.
+- **It comes round.** The phrase's end runs on into its start, so it plays again and again. The last take eases into the first over `ease` as any take does into the next, and a phrase of one take eases into itself (GitHub issue 490): with none the figure jumped in one frame from where the take had got to into its first pose. On a take that ends far from where it starts, an `ease` of 0.5 left no step larger than the take's own.
 - **The figure.** The same plain figure as one take's, at 30 frames a second. Takes of two files with different skeletons are drawn as one figure of one size.
 - **The record.** `phrase` keeps the pieces, each file's sha256 and the speed each played at, so the move can be drawn again.
 

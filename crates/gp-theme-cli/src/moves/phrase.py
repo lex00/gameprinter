@@ -207,9 +207,11 @@ def pose_at(t):
     i = next(k for k, pc in enumerate(pieces) if u < pc["t1"] or k == len(pieces) - 1)
     A = pose_of(pieces[i], t - total if u < sh and t > total / 2 else t)
     since = u - pieces[i]["t0"]
-    if since < ease and len(pieces) > 1:
+    # the take before eases into this one; a phrase of one take eases into itself where it comes round
+    if since < ease:
         w = since / ease; w = w * w * (3 - 2 * w)
-        B = pose_of(pieces[i - 1], t)
+        # past the phrase's end the last take runs on, over the first frames of the next round too
+        B = pose_of(pieces[i - 1], t + total if i == 0 and t < total / 2 else t)
         A = {n: B[n].lerp(A[n], w) for n in A}
     return A
 
