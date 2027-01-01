@@ -323,9 +323,9 @@ test("a pose approved again in the editor after its approval was taken off keeps
     taken_off_before: { at_ms: at - 60_000, by: "chat", words: "the earlier picture", taken_off: true } };
   const parts = judgedParts(j);
   // When it was approved again comes first, then the taking off (issue 244).
-  assert.match(parts.said, /^APPROVED AGAIN (DEC 8 )?18:42 · ITS APPROVAL WAS TAKEN OFF BEFORE, (DEC 8 )?18:41 IN CHAT: "the earlier picture"$/);
+  assert.match(parts.said, /^APPROVED AGAIN (DEC 8 (2026 )?)?18:42 · ITS APPROVAL WAS TAKEN OFF BEFORE, (DEC 8 (2026 )?)?18:41 IN CHAT: "the earlier picture"$/);
   // Approved again in the editor, which keeps a verdict line since.
-  assert.match(judgedParts({ ...j, by: "editor" }).said, /^APPROVED AGAIN (DEC 8 )?18:42 IN THE EDITOR · ITS APPROVAL WAS TAKEN OFF BEFORE/);
+  assert.match(judgedParts({ ...j, by: "editor" }).said, /^APPROVED AGAIN (DEC 8 (2026 )?)?18:42 IN THE EDITOR · ITS APPROVAL WAS TAKEN OFF BEFORE/);
   assert.equal(parts.state, "NOT LANDED YET: YOUR AGENT LANDS IT AND COMMITS");
   assert.equal(parts.takenOff, false);
   assert.equal(judgedHead([j]), "JUDGED: 1 APPROVED · 1 NOT LANDED YET");
