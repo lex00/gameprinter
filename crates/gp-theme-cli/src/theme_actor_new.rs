@@ -20,7 +20,9 @@
 //! 2. It composes the prompt as a clip's is ([`layers::compose_clip`]):
 //!    the theme's `global` and lighting, the character's description,
 //!    the standing pose, then the still's own sentences. No reference is
-//!    sent. A dry run stops here.
+//!    sent, unless `--like FILE` gives pictures of who he is made like:
+//!    those are sent, and a sentence says what is taken from them (his
+//!    face, colours and markings, nothing else). A dry run stops here.
 //! 3. One call through an item's paid path
 //!    ([`crate::theme_generate::item_run`]): the same checks, ledger,
 //!    cap and yes.
@@ -129,6 +131,11 @@ pub struct NewArgs {
     /// scarf"). Kept as his look features.
     #[arg(long, value_name = "WORDS")]
     pub look_features: Option<String>,
+    /// A picture of who he is made like, once or more: his face, colours
+    /// and markings are taken from it and nothing else. Sent with the
+    /// call and kept in the run, so --redo sends it again.
+    #[arg(long, value_name = "FILE", conflicts_with = "from")]
+    pub like: Vec<PathBuf>,
     /// The body of the game's data layer he is drawn for (default: the
     /// body of his name, else the layer's only body).
     #[arg(long, value_name = "NAME")]
@@ -224,6 +231,8 @@ struct Send {
     ratio: String,
     quality: Option<String>,
     seed: Option<u64>,
+    /// The pictures he is made like (`--like`), sent as `@like1`, ….
+    likes: Vec<PathBuf>,
     ground: &'static str,
     layers: Vec<layers::LayerVersion>,
     own: Option<layers::PoseLayers>,
@@ -328,6 +337,11 @@ fn kept_recipe(run: &Path, cell: &str) -> Result<Send> {
             .ok_or_else(|| anyhow!("{cell}: its kept recipe names no ratio"))?,
         quality: c.settings.get("quality").cloned(),
         seed: c.settings.get("seed").and_then(|s| s.parse().ok()),
+        likes: c
+            .settings
+            .get(LIKES)
+            .map(|l| l.lines().map(|f| run.join(f)).collect())
+            .unwrap_or_default(),
         ground,
         layers: c.layers.clone(),
         own: c.own.clone(),
@@ -338,6 +352,25 @@ fn kept_recipe(run: &Path, cell: &str) -> Result<Send> {
 
 /// What a candidate's line says made it.
 const ORIGIN: &str = "actor";
+
+/// The setting of a candidate's line that keeps its `--like` pictures:
+/// their files in the run, a line each.
+const LIKES: &str = "likes";
+
+/// The tag of the `k`th picture he is made like.
+fn like_tag(k: usize) -> String {
+    format!("like{}", k + 1)
+}
+
+/// The sentence that says what is taken from the pictures he is made
+/// like, by their tags.
+fn like_words(n: usize) -> String {
+    let tags: Vec<String> = (0..n).map(|k| format!("@{}", like_tag(k))).collect();
+    format!(
+        "The character is the one in {}: its face, its colours and its markings are taken from there, and nothing else is: not the pose, the setting, the light or the kind of picture.",
+        tags.join(" and ")
+    )
+}
 
 fn plan(a: &NewArgs, paths: &Paths) -> Result<Plan> {
     if !actor::name_ok(&a.actor) {
@@ -670,6 +703,7 @@ fn plan(a: &NewArgs, paths: &Paths) -> Result<Plan> {
     let (send, saves, keep_ground) = if again {
         for (flag, on) in [
             ("--look-features", a.look_features.is_some()),
+            ("--like", !a.like.is_empty()),
             ("--ground", a.ground.is_some()),
             ("--model", a.model.is_some()),
             ("--ratio", a.ratio.is_some()),
@@ -864,9 +898,33 @@ fn words(
         .filter(|_| theirs.is_none() && had.characters.is_empty());
     let keep_picture = Some(picture).filter(|p| p != had.theme.picture());
     let ratio = ratio_of(&model, a.ratio.as_deref(), size)?;
+    // The pictures he is made like: sent with the call, and said.
+    let mut prompt = composed.text;
+    if !a.like.is_empty() {
+        if let Some(f) = a.like.iter().find(|f| !f.is_file()) {
+            bail!("--like {}: no such picture", f.display());
+        }
+        let most = rw::reference_limits(&model).1;
+        if a.like.len() > most {
+            bail!(
+                "{model} takes {most} reference pictures and --like gives {}",
+                a.like.len()
+            );
+        }
+        prompt = format!("{prompt}\n{}", like_words(a.like.len()));
+        notes.push(format!(
+            "made like {}: sent with the call, for the face, colours and markings only",
+            a.like
+                .iter()
+                .map(|f| f.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     Ok((
         Send {
-            prompt: composed.text,
+            prompt,
+            likes: a.like.clone(),
             quality: (model == "gpt_image_2").then(|| a.quality.clone()),
             seed: seed_for(&model, None),
             ratio,
@@ -905,13 +963,19 @@ fn call_of(p: &Plan) -> Result<Call> {
         background: (s.model == "gpt_image_2").then(|| "opaque".into()),
         prompt: s.prompt.clone(),
         seed: s.seed,
-        refs: Vec::new(),
+        refs: s
+            .likes
+            .iter()
+            .enumerate()
+            .map(|(k, f)| (like_tag(k), crate::theme_generate::Source::File(f.clone())))
+            .collect(),
         out: p
             .run
             .join("actors")
             .join(format!("{}-r{round}.png", p.cell)),
         paste: None,
-        credits: rw::credits(&s.model, &s.ratio, s.quality.as_deref(), 1)?,
+        credits: rw::credits(&s.model, &s.ratio, s.quality.as_deref(), 1)?
+            + rw::reference_credits(&s.model, s.likes.len()),
         slots: Vec::new(),
         cells: Vec::new(),
     })
@@ -997,6 +1061,26 @@ fn review(p: &Plan, c: &Call, key: &str, task: &str, shown: &Rgba) -> Result<pos
     if let Ok((w, h)) = Rgba::size_of(&c.out) {
         settings.insert("size".to_owned(), format!("{w}x{h}"));
     }
+    // The pictures he is made like are kept in the run by their bytes, so
+    // the recipe can be sent again wherever they came from.
+    let mut references = Vec::new();
+    let mut likes = Vec::new();
+    for (k, f) in s.likes.iter().enumerate() {
+        use sha2::Digest as _;
+        let bytes = fs::read(f).with_context(|| f.display().to_string())?;
+        let sha = hex::encode(sha2::Sha256::digest(&bytes));
+        let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("png");
+        let rel = format!("kept/{sha}.{ext}");
+        let to = p.run.join(&rel);
+        if !to.is_file() {
+            put(&to, &bytes)?;
+        }
+        references.push(pose::sent_ref(&p.run, &p.cell, &like_tag(k), &to, &sha, None));
+        likes.push(rel);
+    }
+    if !likes.is_empty() {
+        settings.insert(LIKES.to_owned(), likes.join("\n"));
+    }
     let made = pose::Made {
         model: &s.model,
         credits: c.credits,
@@ -1011,6 +1095,7 @@ fn review(p: &Plan, c: &Call, key: &str, task: &str, shown: &Rgba) -> Result<pos
         &made,
         Some(&pose::Sent {
             settings,
+            references,
             layers: s.layers.clone(),
             own: s.own.clone(),
             call: key.to_owned(),
@@ -1194,11 +1279,15 @@ pub fn run(a: &NewArgs, paths: &Paths) -> Result<Outcome> {
             .map(|w| w.deny)
             .unwrap_or_default()
     };
+    // The pictures he is made like are the person's own say: each may be
+    // sent from where it is (a ROM's art is still refused).
+    let mut allowed: Vec<&Path> = vec![&p.src, &p.root];
+    allowed.extend(p.send.likes.iter().map(PathBuf::as_path));
     let ran = item_run(
         ItemRun {
             run: &p.run,
             calls: vec![call.clone()],
-            allowed: vec![&p.src, &p.root],
+            allowed,
             rom_game,
             deny: &deny,
             problems,

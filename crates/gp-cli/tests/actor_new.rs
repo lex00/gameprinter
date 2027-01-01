@@ -151,6 +151,7 @@ fn a_character_from_words_is_an_actor_a_picture_and_a_candidate_with_its_recipe(
         figure([255, 0, 255], [220, 120, 40], 60, 120),
         figure([255, 0, 255], [220, 120, 40], 64, 120),
         figure([0, 255, 0], [40, 200, 60], 60, 120),
+        figure([255, 0, 255], [220, 120, 40], 62, 120),
     ]);
     let new = |more: &[&str]| {
         let mut args = vec!["--json", "theme", "actor", "new", "cheer", "paper"];
@@ -275,6 +276,41 @@ fn a_character_from_words_is_an_actor_a_picture_and_a_candidate_with_its_recipe(
     assert!(
         check.contains("green clashes") && check.contains("safe: magenta"),
         "{check}"
+    );
+
+    // A picture he is made like is sent as a reference, said in the
+    // prompt, and kept in the run with the round's recipe.
+    let photo = d.path().join("photo.png");
+    std::fs::write(&photo, figure([10, 20, 30], [200, 200, 200], 20, 20)).unwrap();
+    let like = [
+        "--describe",
+        "He is a small orange fox in a long coat.",
+        "--ground",
+        "magenta",
+        "--size",
+        "16,24",
+        "--like",
+        photo.to_str().unwrap(),
+        "--yes",
+    ];
+    json(&new(&like));
+    let sent = asked.lock().unwrap()[3].clone();
+    assert_eq!(sent["referenceImages"].as_array().unwrap().len(), 1);
+    assert_eq!(sent["referenceImages"][0]["tag"], "like1");
+    assert!(
+        sent["promptText"]
+            .as_str()
+            .unwrap()
+            .ends_with("The character is the one in @like1: its face, its colours and its markings are taken from there, and nothing else is: not the pose, the setting, the light or the kind of picture."),
+        "{sent}"
+    );
+    let lines = read("pose-run/poses/fox-base.candidates.jsonl");
+    let c: Value = serde_json::from_str(lines.lines().last().unwrap()).unwrap();
+    let kept = c["settings"]["likes"].as_str().unwrap();
+    // A kept reference is the home run's, as every call's is: no commit lands it.
+    assert!(
+        home.join("work/theme-runs/cheer/paper").join(kept).is_file(),
+        "{kept}"
     );
 }
 
