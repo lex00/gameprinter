@@ -309,7 +309,9 @@ fn a_character_from_words_is_an_actor_a_picture_and_a_candidate_with_its_recipe(
     let kept = c["settings"]["likes"].as_str().unwrap();
     // A kept reference is the home run's, as every call's is: no commit lands it.
     assert!(
-        home.join("work/theme-runs/cheer/paper").join(kept).is_file(),
+        home.join("work/theme-runs/cheer/paper")
+            .join(kept)
+            .is_file(),
         "{kept}"
     );
 }

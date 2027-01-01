@@ -1075,7 +1075,14 @@ fn review(p: &Plan, c: &Call, key: &str, task: &str, shown: &Rgba) -> Result<pos
         if !to.is_file() {
             put(&to, &bytes)?;
         }
-        references.push(pose::sent_ref(&p.run, &p.cell, &like_tag(k), &to, &sha, None));
+        references.push(pose::sent_ref(
+            &p.run,
+            &p.cell,
+            &like_tag(k),
+            &to,
+            &sha,
+            None,
+        ));
         likes.push(rel);
     }
     if !likes.is_empty() {
