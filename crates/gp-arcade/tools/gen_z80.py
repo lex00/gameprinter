@@ -436,7 +436,7 @@ CONSTS = {
 TABLES = {"SZ", "SZ_BIT", "SZP", "SZHV_inc", "SZHV_dec", "SZHVC_add", "SZHVC_sub"}
 
 # Callbacks MAME leaves unconnected on every board's Z80 here, and logging.
-# m_busack_cb is kept: it goes to the bus (Donkey Kong's DMA chip takes it).
+# m_busack_cb is kept: it goes to the bus (the TKG-04 board's DMA chip takes it).
 DROPPED_CALLS = {
     "m_refresh_cb", "m_nomreq_cb", "m_branch_cb", "m_irqack_cb", "m_irqfetch_cb", "m_reti_cb",
     "m_halt_cb",

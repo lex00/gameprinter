@@ -9,11 +9,11 @@
 //!       [--mame 0.264] [--all] [--png DIR] [--at N] [--dump N]...
 //!
 //! `--mame VERSION` times the board as that MAME did (0.276 unless said;
-//! Donkey Kong's board also has 0.264 and 0.221): the version the capture
+//! the TKG-04 board also has 0.264 and 0.221): the version the capture
 //! or the recording was made with.
 //!
 //! With `--inp FILE.inp` in place of `--capture` and `--log` it plays a
-//! MAME recording to its end on Donkey Kong's board, printing the game's
+//! MAME recording to its end on the TKG-04 board, printing the game's
 //! mode, lives, level and score as it goes. `--check DIR` compares it
 //! with MAME's playback of the same recording: DIR/keys.bin holds 112
 //! bytes of every frame (6000-603F, 6200-622F) and DIR/full.bin the whole
@@ -156,12 +156,12 @@ fn write_side_by_side(
     Ok(differ)
 }
 
-/// Plays a MAME recording to its end on Donkey Kong's board. Whether it
+/// Plays a MAME recording to its end on the TKG-04 board. Whether it
 /// agreed with MAME's playback, when there is one to check against.
 fn play_recording(rom: &Romset, inp: &std::path::Path, a: &Args) -> Result<bool, String> {
     use gp_arcade::dkong::{Dkong, RAM_RECORD, Timing};
     if !rom.dkong {
-        return Err("--inp plays a recording on Donkey Kong's board only".into());
+        return Err("--inp plays a recording on the TKG-04 board only".into());
     }
     let timing = match a.mame.as_str() {
         "0.276" => Timing::Mame276,

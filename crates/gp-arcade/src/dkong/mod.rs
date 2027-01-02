@@ -1,7 +1,7 @@
 // license:BSD-3-Clause
 // copyright-holders:Couriersud
 //
-// A port of the Donkey Kong (TKG-04, two board set) machine of MAME:
+// A port of MAME's dkong2b machine (the TKG-04 two board set):
 // src/mame/nintendo/dkong.cpp, dkong_v.cpp and dkong_a.cpp (Couriersud,
 // and the authors those files name), with the parts of src/emu it leans
 // on: schedule.cpp and diexec.cpp (Aaron Giles) for the suspend, trigger
@@ -16,7 +16,7 @@
 // the bus as its MAME did: on 0.276 itself each one loses its place
 // within a minute.
 
-//! Nintendo's Donkey Kong board, as MAME runs it.
+//! Nintendo's TKG-04 board, as MAME runs it.
 //!
 //! What decides the game's random numbers is how long the main loop idles
 //! each frame, and that depends on how long the 8257 holds the bus to copy
@@ -952,7 +952,7 @@ pub const SNAPSHOT_MAGIC: &[u8] = b"gp-arcade dkong 2";
 /// The first layout's, which [`Dkong::restore`] still reads.
 pub const SNAPSHOT_MAGIC_1: &[u8] = b"gp-arcade dkong 1";
 
-/// The Donkey Kong machine.
+/// The TKG-04 machine.
 #[derive(Clone)]
 pub struct Dkong {
     pub main: Z80,
@@ -1572,7 +1572,7 @@ impl Dkong {
         let first = magic == SNAPSHOT_MAGIC_1;
         if !first && magic != SNAPSHOT_MAGIC {
             return Err(format!(
-                "not a gp-arcade Donkey Kong snapshot ({} or {})",
+                "not a gp-arcade TKG-04 snapshot ({} or {})",
                 String::from_utf8_lossy(SNAPSHOT_MAGIC),
                 String::from_utf8_lossy(SNAPSHOT_MAGIC_1)
             ));
@@ -1795,7 +1795,7 @@ mod tests {
         assert_eq!(b.state_hash(), a.state_hash());
         assert_eq!(b.ram_record(), a.ram_record());
         let e = b.restore(b"\x03\0\0\0abc").unwrap_err();
-        assert!(e.contains("Donkey Kong snapshot"), "{e}");
+        assert!(e.contains("TKG-04 snapshot"), "{e}");
     }
 
     #[test]

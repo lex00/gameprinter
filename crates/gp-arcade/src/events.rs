@@ -12,7 +12,7 @@
 //! `dot` one 512th of a line. A CPU can run a few cycles past the frame's
 //! end before the scheduler stops it, so the last line is 480.
 //!
-//! Donkey Kong's board ([`crate::dkong`]) logs the same kinds with its own
+//! The TKG-04 board ([`crate::dkong`]) logs the same kinds with its own
 //! meanings: a port read's `addr` is the port's address (0x7C00, 0x7C80,
 //! 0x7D00, 0x7D80); a sound latch's is 0x7C00 (the command) or 0x7D00 to
 //! 0x7D07 (an effect's line), at the moment the write reaches the sound

@@ -223,10 +223,10 @@ pub static MCR_91490: BoardSpec = BoardSpec {
 };
 
 /// Every board gp emulates, the first first.
-/// Nintendo's Donkey Kong board (the two board set, TKG-04).
+/// Nintendo's TKG-04 board (the two board set).
 pub static DKONG_TKG04: BoardSpec = BoardSpec {
     id: "dkong-tkg04",
-    name: "Nintendo Donkey Kong (TKG-04, two board set)",
+    name: "Nintendo TKG-04 (the two board set)",
     mame_source: "nintendo/dkong.cpp",
     cpus: &[
         Cpu {
@@ -400,7 +400,7 @@ pub trait Board: Send + Sync {
     /// The last frame's picture as 0xRRGGBB, rows from the top.
     fn picture(&self) -> Vec<u32>;
     /// The last frame's picture as pens, and the palette they were drawn
-    /// with: 64 colours on the MCR board, 256 on Donkey Kong's.
+    /// with: 64 colours on the MCR board, 256 on the TKG-04 board.
     fn pens(&self) -> (&[u8], &[u32]);
     /// The graphics ROMs decoded as the MCR board's tiles and sprites;
     /// `None` on a board whose graphics aren't of that shape.
@@ -449,7 +449,7 @@ impl Clone for Box<dyn Board> {
 }
 
 /// [`power_on`] with the board timed as a MAME version times it: "0.276"
-/// (what [`power_on`] gives), and on Donkey Kong's board "0.264" and
+/// (what [`power_on`] gives), and on the TKG-04 board "0.264" and
 /// "0.221" as well, the versions whose recordings it plays
 /// ([`crate::dkong::Timing`]).
 pub fn power_on_as(rom: &Romset, mame: &str) -> Result<Box<dyn Board>, String> {
@@ -466,7 +466,7 @@ pub fn power_on_as(rom: &Romset, mame: &str) -> Result<Box<dyn Board>, String> {
     };
     if !rom.dkong {
         return Err(format!(
-            "{} is timed as MAME 0.276 only; {mame} is one of Donkey Kong's board's",
+            "{} is timed as MAME 0.276 only; {mame} is one of the TKG-04 board's",
             spec_of_set(rom).name
         ));
     }

@@ -48,7 +48,7 @@ const HEADER: usize = 64;
 const PORTS: usize = 6;
 const RECORD: usize = 16 + PORTS * 8;
 
-/// A layout of the Donkey Kong board's ports in a format 3 recording:
+/// A layout of the TKG-04 board's ports in a format 3 recording:
 /// where IN0, IN1, IN2 and the DIP switches are among its ports, and the
 /// defaults the others record (which tell one layout from another: MAME
 /// orders a record's ports by tag, and how it sorts them has changed).
@@ -89,7 +89,7 @@ const DKONG_LAYOUTS: [DkongLayout; 2] = [
     },
 ];
 
-/// The controls a frame of the Donkey Kong board's ports holds (active
+/// The controls a frame of the TKG-04 board's ports holds (active
 /// high; [`crate::dkong::ports_of`] the other way).
 fn dkong_controls(in0: u8, in2: u8) -> Controls {
     Controls {
@@ -104,7 +104,7 @@ fn dkong_controls(in0: u8, in2: u8) -> Controls {
     }
 }
 
-/// The frames of a format 3 recording of a Donkey Kong board set.
+/// The frames of a format 3 recording of a TKG-04 board set.
 fn dkong_frames(body: &[u8], made_by: &str) -> Result<(Vec<Controls>, Vec<[u8; 5]>), String> {
     let word = |o: usize| u32::from_le_bytes(body[o..o + 4].try_into().expect("4 bytes"));
     let fits = |l: &DkongLayout| {
@@ -115,7 +115,7 @@ fn dkong_frames(body: &[u8], made_by: &str) -> Result<(Vec<Controls>, Vec<[u8; 5
     };
     let Some(l) = DKONG_LAYOUTS.iter().find(|l| fits(l)) else {
         return Err(format!(
-            "the recording ({made_by}) has its input ports in an order this doesn't know: the Donkey Kong layouts known are those of MAME {}",
+            "the recording ({made_by}) has its input ports in an order this doesn't know: the TKG-04 layouts known are those of MAME {}",
             DKONG_LAYOUTS.map(|l| l.measured).join("; and ")
         ));
     };
@@ -143,7 +143,7 @@ const OLD_RECORD: usize = 30 * 4 + 4;
 
 /// Reads a recording of the old layout (MAME 0.106): no magic, no
 /// compression, every frame the value of each of 30 ports. Only the
-/// Donkey Kong board's sets are known: their ports are IN0, IN1, IN2 and
+/// TKG-04 board's sets are known: their ports are IN0, IN1, IN2 and
 /// the DIP switches, in the order the driver declares them.
 fn parse_old(bytes: &[u8], max_frames: usize) -> Result<Inp, String> {
     let not = || "not a MAME input recording (no MAMEINP header)".to_string();
@@ -164,7 +164,7 @@ fn parse_old(bytes: &[u8], max_frames: usize) -> Result<Inp, String> {
     };
     if !set.is_dkong() {
         return Err(format!(
-            "a recording of {system} in the layout MAME wrote up to 0.106: only the Donkey Kong board's ports are known in that layout"
+            "a recording of {system} in the layout MAME wrote up to 0.106: only the TKG-04 board's ports are known in that layout"
         ));
     }
     let body = &bytes[OLD_HEADER..];
@@ -213,7 +213,7 @@ fn unknown_system(system: &str) -> String {
 }
 
 /// Reads a recording of a known set: format 3 (MAME 0.146 on) of an MCR
-/// or a Donkey Kong board set, or the old layout (0.106) of a Donkey Kong
+/// or a TKG-04 board set, or the old layout (0.106) of a TKG-04
 /// board set. `max_frames` bounds what a crafted file can make it
 /// decompress.
 pub fn parse(bytes: &[u8], max_frames: usize) -> Result<Inp, String> {
@@ -399,7 +399,7 @@ mod tests {
         assert!(parse(&p2, 10_000).unwrap_err().contains("frame 1"));
     }
 
-    /// A record of a Donkey Kong recording: the time and speed, then each
+    /// A record of a TKG-04 recording: the time and speed, then each
     /// port's default and what is pressed.
     fn dk_record(ports: &[(u32, u32)]) -> Vec<u8> {
         let mut r = vec![0u8; 16];
@@ -411,7 +411,7 @@ mod tests {
     }
 
     #[test]
-    fn a_donkey_kong_recording_is_read_by_the_layout_its_defaults_show() {
+    fn a_tkg04_recording_is_read_by_the_layout_its_defaults_show() {
         // 0.200 on: DSW0, IN0, IN1, IN2, SERVICE1, VIDHW, VR2.
         let mut body = dk_record(&[
             (0x80, 0),

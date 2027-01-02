@@ -229,7 +229,7 @@ pub fn read_board(t: &dyn Board, sel: &Selector) -> Result<Vec<Entry>, String> {
 /// [`Board::ram_record`]) alone, as [`ArcadeRuntime::read`] would on the
 /// machine that made it; the record's size tells the board. An MCR
 /// board's answers `ram[...]` (or `bus[...]`) from 0xE000 up,
-/// `sound_ram[...]` and `palette[...]`; Donkey Kong's answers `ram[...]`
+/// `sound_ram[...]` and `palette[...]`; the TKG-04 board's answers `ram[...]`
 /// and `bus[...]` in its work, sprite and video RAM (0x6000 to 0x6BFF and
 /// 0x7000 to 0x77FF). `None` for a selector the record can't answer (the
 /// program, the ports, the CPUs, the latches), which a score tape keeps
@@ -639,7 +639,7 @@ mod tests {
             assert_eq!(record_byte(&record, addr).map(Ok), by_sel, "{addr:#06x}");
         }
         assert_eq!(record_byte(&record[1..], 0xe000), None);
-        // Donkey Kong's record, told by its size.
+        // The TKG-04 board's record, told by its size.
         let record: Vec<u8> = (0..crate::dkong::RAM_RECORD)
             .map(|i| (i * 5) as u8)
             .collect();

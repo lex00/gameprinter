@@ -194,7 +194,7 @@ end
 
 -- What the log asked for, read back from the ports: active low, so a
 -- pressed control reads as a clear bit, unless the system's table says
--- `active_high` (Donkey Kong's board).
+-- `active_high` (the TKG-04 board).
 local function ports_to_buttons(values)
 	local out = {}
 	for i = 1, #COLUMNS do

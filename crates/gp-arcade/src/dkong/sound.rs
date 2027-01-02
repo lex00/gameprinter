@@ -1,7 +1,7 @@
 // license:BSD-3-Clause
 // copyright-holders:Couriersud, K.Wilkins, Derrick Renaud, Frank Palazzolo, Aaron Giles, Juergen Buchmueller, Curt Coder
 //
-// A port of the parts of MAME 0.276 that make Donkey Kong's sound:
+// A port of the parts of MAME 0.276 that make the TKG-04 board's sound:
 //   src/mame/nintendo/dkong_a.cpp   (Couriersud): dkong2b_discrete, the
 //       netlist, and dkong_custom_mixer
 //   src/devices/sound/discrete.cpp, discrete.h, disc_cls.h
@@ -23,7 +23,7 @@
 //       streams' sample positions, the speaker's mix, the compressor and
 //       the 16-bit conversion
 
-//! Donkey Kong's sound circuit: the inputs the board writes, and what
+//! The TKG-04 board's sound circuit: the inputs the board writes, and what
 //! reaches the speaker.
 //!
 //! # How it follows MAME
@@ -1150,7 +1150,7 @@ impl Nodes {
     }
 }
 
-/// Donkey Kong's sound: the discrete circuit, its streams' positions, and
+/// The TKG-04 board's sound: the discrete circuit, its streams' positions, and
 /// the way to the speaker.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sound {

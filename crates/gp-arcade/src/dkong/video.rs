@@ -1,7 +1,7 @@
 // license:BSD-3-Clause
 // copyright-holders:Couriersud, Aaron Giles, Nicola Salmoria
 //
-// A port of the picture of MAME's Donkey Kong (TKG-04) machine:
+// A port of the picture of MAME's dkong2b machine (the TKG-04 board):
 // src/mame/nintendo/dkong_v.cpp (Couriersud: dkong2b_palette,
 // dkong_bg_tile_info, draw_sprites, screen_update_dkong) and the gfx
 // layouts of dkong.cpp, with the parts of src/emu it leans on:
@@ -11,7 +11,7 @@
 // tilemap.cpp (Aaron Giles: the flipped map) and drawgfx.cpp (Nicola
 // Salmoria, Aaron Giles: the layout decode and transpen).
 
-//! Donkey Kong's picture, as MAME draws it.
+//! The TKG-04 board's picture, as MAME draws it.
 //!
 //! MAME's driver asks the screen for a partial update at the start of
 //! every line, so each line is drawn from video RAM, sprite RAM and the

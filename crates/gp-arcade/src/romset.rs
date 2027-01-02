@@ -52,9 +52,9 @@ pub enum Region {
     Gfx1,
     /// Sprites, 0x20000 bytes.
     Gfx2,
-    /// Donkey Kong's sound CPU program, 0x1800 bytes.
+    /// The TKG-04 board's sound CPU program, 0x1800 bytes.
     SoundCpu,
-    /// Donkey Kong's colour PROMs, 0x300 bytes.
+    /// The TKG-04 board's colour PROMs, 0x300 bytes.
     Proms,
 }
 
@@ -123,7 +123,7 @@ pub struct SetInfo {
 }
 
 impl SetInfo {
-    /// Whether the set's chips are the Donkey Kong board's: it has a
+    /// Whether the set's chips are the TKG-04 board's: it has a
     /// `soundcpu` or a `proms` region, which the MCR boards don't.
     #[must_use]
     pub fn is_dkong(&self) -> bool {
@@ -550,11 +550,11 @@ pub struct Romset {
     pub ssiocpu: Vec<u8>,
     pub gfx1: Vec<u8>,
     pub gfx2: Vec<u8>,
-    /// Donkey Kong's sound CPU program; zeros on another board's set.
+    /// The TKG-04 board's sound CPU program; zeros on another board's set.
     pub soundcpu: Vec<u8>,
-    /// Donkey Kong's colour PROMs; zeros on another board's set.
+    /// The TKG-04 board's colour PROMs; zeros on another board's set.
     pub proms: Vec<u8>,
-    /// Whether the set has chips for Donkey Kong's board (a `soundcpu`
+    /// Whether the set has chips for the TKG-04 board (a `soundcpu`
     /// or `proms` region), which says the board it runs on.
     pub dkong: bool,
     /// Files in the zip that aren't chips of the set, with what they are
