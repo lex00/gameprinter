@@ -33,6 +33,12 @@
 //!
 //! `--result FILE` takes a picture a call already made (with `--task` and
 //! `--credits`) through steps 4 and 5 with no call.
+//!
+//! A paid call's results are also kept as the model returned them, beside
+//! the pose's raw pictures, and the output names the files (GitHub issue
+//! 493): a thing the words added that runs past the region's edge is cut
+//! there by step 4, and `--result` with that file, the task and a wider
+//! region takes the whole of it in with no second call.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -595,6 +601,36 @@ fn body_of(e: &Edit, s: &Sending) -> Value {
     })
 }
 
+/// Keeps each result of a paid edit as the model returned it, under its
+/// sha256 beside the pose's raw pictures (an element's beside its own),
+/// and gives the files (GitHub issue 493).
+fn keep_whole(run: &Path, cell: &str, element: bool, outs: &[Vec<u8>]) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for bytes in outs {
+        if element {
+            let dir = crate::theme_snap::element_raw_dir(run, cell);
+            fs::create_dir_all(&dir)?;
+            let to = dir.join(format!("{}.png", sha_of(bytes)));
+            fs::write(&to, bytes)?;
+            files.push(to);
+        } else {
+            let sha = crate::theme_snap::keep_raw(run, cell, bytes).map_err(|e| anyhow!(e))?;
+            files.push(crate::theme_snap::raw_path(run, cell, &sha));
+        }
+    }
+    Ok(files)
+}
+
+/// What the output says of the whole pictures kept, and how one is taken
+/// in again through a wider region.
+fn whole_line(files: &[PathBuf], task: &str) -> String {
+    let names: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+    format!(
+        "  the model's whole picture(s), kept: {}\n  one cut at the region's edge is taken in whole with no call: the same command with a wider region and --result FILE --task {task} --credits 0\n",
+        names.join(", ")
+    )
+}
+
 /// The call: submitted, polled to its end and its outputs downloaded, with
 /// a ledger line for each step. Gives the task and the outputs' bytes.
 fn call(
@@ -1140,6 +1176,7 @@ pub(crate) fn run_as(
             .as_bytes()
         )[..16]
     );
+    let mut whole: Vec<PathBuf> = Vec::new();
     let (task, outs) = match e.result {
         Some(f) => {
             let task = e
@@ -1177,6 +1214,7 @@ pub(crate) fn run_as(
             crate::theme_generate::unlock(&run);
             let (task, _paid, outs) =
                 made.map_err(|x| anyhow!("{}", client.redact(&format!("{x:#}"))))?;
+            whole = keep_whole(&run, e.cell, e.element, &outs)?;
             (task, outs)
         }
     };
@@ -1227,6 +1265,9 @@ pub(crate) fn run_as(
                 .unwrap_or_default(),
         ));
     }
+    if !whole.is_empty() {
+        text.push_str(&whole_line(&whole, &task));
+    }
     if e.element {
         text.push_str(&format!(
             "task {task}. Nothing is approved: the candidate(s) wait in the element's candidates (gp theme element candidates {} {} {}), and the owner picks.\n",
@@ -1241,6 +1282,7 @@ pub(crate) fn run_as(
     let mut out: Value = head;
     out["task"] = json!(task);
     out["kept"] = json!(kept);
+    out["whole"] = json!(whole);
     Ok(Outcome::ok(out, text))
 }
 
@@ -1421,6 +1463,16 @@ mod tests {
         assert_eq!(pic.get(12, 12), [0, 200, 0, 255]);
         assert_eq!(pic.get(20, 12), src.get(20, 12));
         assert_eq!(pic.get(2, 2), src.get(2, 2));
+        // GitHub issue 493: a paid call's result is also kept whole, as the
+        // model returned it, and the output says how it is taken in again.
+        let whole = keep_whole(&run, "R01", false, &[vec![1, 2, 3]]).unwrap();
+        assert_eq!(fs::read(&whole[0]).unwrap(), vec![1, 2, 3]);
+        let said = whole_line(&whole, "t-1");
+        assert!(said.contains(&whole[0].display().to_string()), "{said}");
+        assert!(
+            said.contains("--result FILE --task t-1 --credits 0"),
+            "{said}"
+        );
         // With a palette the region's pixels go to its nearest colour, and
         // nothing outside the region does.
         let snapped = Edit {
