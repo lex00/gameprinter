@@ -732,15 +732,18 @@ fn call(
 
 /// The candidate of an element an edit starts from (`--element`): the one
 /// `--from` names, else its newest with a kept picture. An element with no
-/// candidate (an adopted picture, which gp took in as it was) starts from
-/// `shipped`, the file the theme draws (GitHub issue 498): read as it is
-/// for a dry run, and with `keep` kept first as the element's first
-/// candidate, so the edit's line names a kept picture as any other does.
+/// candidate, and an adopted one (a picture gp took in as it was, whose
+/// candidates are edits of it that the theme does not draw) with
+/// `shipped_first`, starts from `shipped`, the file the theme draws
+/// (GitHub issue 498): read as it is for a dry run, and with `keep` kept
+/// first as a candidate, so the edit's line names a kept picture as any
+/// other does.
 fn element_source(
     src: &Path,
     id: &str,
     from: Option<&str>,
     shipped: Option<&Path>,
+    shipped_first: bool,
     keep: bool,
 ) -> Result<(String, PathBuf)> {
     let have: Vec<element::Candidate> = element::candidates(src, id)
@@ -764,9 +767,10 @@ fn element_source(
             }
         }
         None => match (have.last(), shipped.filter(|f| f.is_file())) {
-            (Some(c), _) => c,
+            (Some(c), None) => c,
+            (Some(c), Some(_)) if !shipped_first => c,
             (None, None) => return Err(none()),
-            (None, Some(file)) => {
+            (_, Some(file)) => {
                 let bytes = fs::read(file)?;
                 if !keep {
                     return Ok((element::sha_of(&bytes), file.to_owned()));
@@ -1003,7 +1007,15 @@ pub(crate) fn run_as(
                     .map(|themes| themes.join(e.theme).join("theme").join(&one.file)),
                 _ => None,
             };
-            let (sha, pic) = element_source(&t.src, e.cell, e.from, shipped.as_deref(), !dry_run)?;
+            let adopted = matches!(t.record.source, element::Source::Adopted(_));
+            let (sha, pic) = element_source(
+                &t.src,
+                e.cell,
+                e.from,
+                shipped.as_deref(),
+                adopted,
+                !dry_run,
+            )?;
             let round = element::candidates(&t.src, e.cell)
                 .iter()
                 .find(|c| c.sha256 == sha)
@@ -1738,15 +1750,15 @@ mod tests {
     fn an_elements_edit_starts_from_its_candidate() {
         let src = tempfile::tempdir().unwrap();
         let src = src.path();
-        assert!(element_source(src, "lamp", None, None, true).is_err());
+        assert!(element_source(src, "lamp", None, None, false, true).is_err());
         // GitHub issue 498: with no candidate the edit starts from the file
         // the theme draws, which a paid edit keeps as the first candidate.
         let shipped = src.join("lamp.png");
         fs::write(&shipped, figure().png()).unwrap();
-        let dry = element_source(src, "lamp", None, Some(&shipped), false).unwrap();
+        let dry = element_source(src, "lamp", None, Some(&shipped), false, false).unwrap();
         assert_eq!(dry.1, shipped);
         assert!(element::candidates(src, "lamp").is_empty());
-        let kept = element_source(src, "lamp", None, Some(&shipped), true).unwrap();
+        let kept = element_source(src, "lamp", None, Some(&shipped), false, true).unwrap();
         assert_eq!((kept.0, kept.1.is_file()), (dry.0, true));
         let a = element::candidates(src, "lamp").remove(0);
         assert_eq!((a.round, a.model.as_str()), (1, "shipped"));
@@ -1755,17 +1767,24 @@ mod tests {
         let b = element::add_candidate(src, "lamp", &other.png(), element::Candidate::default())
             .unwrap();
         assert_eq!(
-            element_source(src, "lamp", None, Some(&shipped), true)
+            element_source(src, "lamp", None, Some(&shipped), false, true)
                 .unwrap()
                 .0,
             b.sha256
         );
+        // An adopted picture's edit starts from the file the theme draws.
         assert_eq!(
-            element_source(src, "lamp", Some(&a.sha256[..8]), None, true)
+            element_source(src, "lamp", None, Some(&shipped), true, true)
+                .unwrap()
+                .0,
+            dry.0
+        );
+        assert_eq!(
+            element_source(src, "lamp", Some(&a.sha256[..8]), None, false, true)
                 .unwrap()
                 .0,
             a.sha256
         );
-        assert!(element_source(src, "lamp", Some("zzzz"), None, true).is_err());
+        assert!(element_source(src, "lamp", Some("zzzz"), None, false, true).is_err());
     }
 }
