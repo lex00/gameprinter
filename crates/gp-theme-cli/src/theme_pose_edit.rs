@@ -1759,7 +1759,7 @@ mod tests {
         assert_eq!(dry.1, shipped);
         assert!(element::candidates(src, "lamp").is_empty());
         let kept = element_source(src, "lamp", None, Some(&shipped), false, true).unwrap();
-        assert_eq!((kept.0, kept.1.is_file()), (dry.0, true));
+        assert_eq!((kept.0, kept.1.is_file()), (dry.0.clone(), true));
         let a = element::candidates(src, "lamp").remove(0);
         assert_eq!((a.round, a.model.as_str()), (1, "shipped"));
         let mut other = figure();
