@@ -12,6 +12,7 @@ Paths: GAME is a game's folder in the games checkout, THEME a theme's name, RUN 
 | `GAME/themes/THEME-src/verdicts.jsonl`: every approval-like fact (issue 209) | `gp theme verdict give`, `gp theme pose approve` and `unapprove`, `gp theme pending say`, the pending page | `gp theme pending`, the theme ladder, the pending page (`mechanic/pending.rs`) |
 | `GAME/themes/THEME-src/elements/ID.toml` and `ID.candidates.jsonl`: a picture that is no pose's | `gp theme element` (new, adopt, keep, generate) | `gp theme element check`, `gp theme catalogue`, `gp theme pending`, `gp theme picture regenerate` |
 | `GAME/themes/THEME-src/elements/proved/ID.jsonl`: a script record's proof | `gp theme element check --run-scripts` | `gp theme catalogue`, `gp progress GAME/THEME` |
+| `GAME/themes/THEME-src/moves/ACTOR.toml`: the moves one character does, and what each clip is shown for (issue 444) | `gp theme actor moves` (add, drop, defaults, routine-make) | `gp theme actor moves` (status, make, recut, joins, beside, routine) |
 | `GAME/themes/THEME-src/actors/NAME.toml`: a theme's actors (issue 169) | `gp theme actor import --write` | `gp theme actor check`, `gp theme build` |
 | `GAME/themes/THEME-src/rooms/NAME.toml`: a theme's rooms | `gp theme build` | `gp theme build` |
 | `GAME/themes/THEME/`: the built package (`theme/look.txt`, `art.txt`, its pictures) | `gp theme build`, `gp theme fit`, `gp theme look stage` | The page's lift, `gp theme look check`, `gp theme look play`, `gp registry publish` |
@@ -21,6 +22,8 @@ Paths: GAME is a game's folder in the games checkout, THEME a theme's name, RUN 
 | Store | Writer | Reader |
 |---|---|---|
 | `$GP_HOME/work/theme-runs/GAME/THEME/`: a pose run's pictures, and the whole run for a theme with no source folder | `gp theme generate`, `gp theme pose`, the pose editor | The same, `gp theme picture` |
+| `$GP_HOME/work/theme-runs/GAME/THEME/poses/CELL/raw/SHA.png`: a picture as the model returned it, before gp's snap, and each whole result of a region edit (issues 181, 493) | `gp theme generate`, `gp theme pose edit` | The pose workspace's raw toggle, `candidate_show`, `gp theme pose edit --result` |
+| `$GP_HOME/moves/NAME/`: the move library, one folder a move, and its ledger (issue 379) | `gp move` (add, trim, rig, measure, set) | `gp move` (list, show, sheet, routine), `gp theme pose clip --move`, `gp theme actor moves` |
 | `$GP_HOME/work/picture-edits/GAME/THEME/ID-SHA/`: a candidate edited by hand | `gp theme picture edit` | `gp theme picture edited`, the pose editor |
 | `$GP_HOME/work/regenerate/GAME/THEME/ID/`: a picture made again, old beside new | `gp theme picture regenerate` | The person, before anything is kept |
 | `$GP_HOME/work/proposals/sounds/ID/`: a sound change the agent proposes | `sound_edit`, `gp theme sound propose` | The page's sound card (`/api/sounds`), `gp theme sound list`, `next` |
