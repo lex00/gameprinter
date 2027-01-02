@@ -1072,6 +1072,8 @@ pub struct Seen<'a> {
     pub room: [i64; 2],
     pub counters: super::Holds<'a>,
     pub fields: Fields<'a>,
+    /// The painter's clock, which a far layer that drifts moves by.
+    pub clock: u64,
 }
 
 impl Depth {
@@ -1524,7 +1526,7 @@ impl Depth {
             groups.push(vec![d]);
         }
         // The far layers at a camera's horizon, over its planes.
-        for (_, draws) in self.far_on_planes(rules, view, s.level, f.room, out.size) {
+        for (_, draws) in self.far_on_planes(rules, view, s.level, f.room, out.size, f.clock) {
             things.push(Thing {
                 piece: true,
                 ..Thing::default()
@@ -1533,7 +1535,7 @@ impl Depth {
         }
         // The far layers on a lane (GitHub issue 338).
         let on_lane = |s: Stand| matches!(s, Stand::Lane { .. });
-        for (stand, draws) in self.far(rules, view, s.level, f.room, out.size, on_lane) {
+        for (stand, draws) in self.far(rules, view, s.level, f.room, out.size, f.clock, on_lane) {
             let Stand::Lane { lane, distance } = stand else {
                 continue;
             };

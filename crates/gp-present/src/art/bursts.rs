@@ -114,6 +114,7 @@ impl Painter {
             room: [0, 0],
             counters,
             fields,
+            clock: self.clock,
         };
         let kept = &mut self.stood;
         if kept.level != s.level {

@@ -31,6 +31,13 @@
 //! level's clear colour is clear, so a layer `behind` the level shows
 //! ([`super::Art::skies`]). What else a cell holds, a bush or a coin, stays.
 //!
+//! With `drift ALONG ACROSS` last it moves by itself too (GitHub issue 499):
+//! that many 1024ths of a game pixel each game frame, left to right and down
+//! (less than 0: the other way), by the painter's own clock. One that repeats
+//! comes round with no end. Its place is then a sixteenth of a game pixel,
+//! so its copies' seam can fall inside a pixel of the canvas: a picture that
+//! drifts and repeats is clear or soft at its sides.
+//!
 //! Its place is a whole game pixel, rounded towards the level's top left,
 //! so both painters put its pixels, and the seams of its copies, on the
 //! same pixels of the canvas. Leaning, a copy that repeats is a game pixel
@@ -82,6 +89,9 @@ pub struct FarRule {
     /// Its rates against the camera's heading and pitch, in 1024ths of the
     /// horizon's. None: it does not read them.
     pub turn: Option<[i64; 2]>,
+    /// How far it moves by itself each game frame, left to right and down,
+    /// in 1024ths of a game pixel. None: it does not.
+    pub drift: Option<[i64; 2]>,
 }
 
 /// `#+ sky`.
@@ -240,6 +250,10 @@ impl FarRule {
             return Err(());
         };
         let int = |w: &str| w.parse::<i64>().map_err(|_| ());
+        let (stand, drift) = match *stand {
+            [ref stand @ .., "drift", along, across] => (stand, Some([int(along)?, int(across)?])),
+            ref stand => (stand, None),
+        };
         let (stand, turn) = match *stand {
             [ref stand @ .., "turn", heading, pitch] => (stand, Some([int(heading)?, int(pitch)?])),
             ref stand => (stand, None),
@@ -263,6 +277,7 @@ impl FarRule {
                 _ => return Err(()),
             },
             turn,
+            drift,
         };
         if r.problems().is_empty() {
             Ok(r)
@@ -287,8 +302,11 @@ impl FarRule {
         let turn = self
             .turn
             .map_or_else(String::new, |[h, p]| format!(" turn {h} {p}"));
+        let drift = self
+            .drift
+            .map_or_else(String::new, |[a, b]| format!(" drift {a} {b}"));
         format!(
-            "{} {} {} {} {} {} {} {} {} {repeat} {stand}{turn}",
+            "{} {} {} {} {} {} {} {} {} {repeat} {stand}{turn}{drift}",
             self.screen.as_deref().unwrap_or("-"),
             self.name,
             self.art,
@@ -332,7 +350,34 @@ impl FarRule {
                 "turn is {h} and {p}; each is 0 (never moves) to {MOST_RATE}, and {ONE} moves with the horizon"
             ));
         }
+        if let Some([a, b]) = self.drift
+            && [a, b].iter().any(|n| n.abs() > MOST_RATE)
+        {
+            out.push(format!(
+                "drift is {a} and {b}; each is {MOST_RATE} or less either way, and {ONE} is a game pixel a frame"
+            ));
+        }
         out
+    }
+
+    /// How far it has moved by itself at `clock`, in [`ART_SUB`]ths of a
+    /// game pixel: within one copy each way it repeats.
+    fn drifted(&self, clock: u64) -> [i64; 2] {
+        let Some(d) = self.drift else {
+            return [0, 0];
+        };
+        [0, 1].map(|k| {
+            let gone = (i128::from(clock) * i128::from(d[k]) * i128::from(ART_SUB))
+                .div_euclid(i128::from(ONE));
+            if self.repeat[k] {
+                gone.rem_euclid(i128::from(self.size[k] * ART_SUB)) as i64
+            } else {
+                gone.clamp(
+                    -i128::from(MOST_AT * ART_SUB),
+                    i128::from(MOST_AT * ART_SUB),
+                ) as i64
+            }
+        })
     }
 
     /// Whether it is drawn over a camera's planes: a sky of clouds is a plane,
@@ -377,8 +422,10 @@ impl FarRule {
         view: Option<&Camera>,
         camera: [i64; 2],
         size: [i64; 2],
+        clock: u64,
     ) -> Vec<ArtDraw> {
         let u = ART_SUB;
+        let gone = self.drifted(clock);
         let view = view.filter(|_| self.turn.is_some());
         let slid = view.map_or([0, 0], |c| self.turned(c, size[0]));
         // What shows: the window, or what it covers turned back.
@@ -386,16 +433,18 @@ impl FarRule {
         let (start, end) = ([left, top], [left + wide, top + high]);
         // Each way: where its copies that show start.
         let [xs, ys] = [0, 1].map(|k| {
-            let from = self.at[k] + slid[k] - (camera[k] * self.rate[k]).div_euclid(ONE);
-            let side = self.size[k];
+            // In parts of a game pixel: a drift alone is not a whole one.
+            let from =
+                (self.at[k] + slid[k] - (camera[k] * self.rate[k]).div_euclid(ONE)) * u + gone[k];
+            let (side, start, end) = (self.size[k] * u, start[k] * u, end[k] * u);
             if self.repeat[k] {
                 // The one across the window's edge, or at it, is the first.
-                let first = (from - start[k]).rem_euclid(side);
-                let first = start[k] + if first == 0 { 0 } else { first - side };
-                (first..end[k])
+                let first = (from - start).rem_euclid(side);
+                let first = start + if first == 0 { 0 } else { first - side };
+                (first..end)
                     .step_by(usize::try_from(side).unwrap_or(1).max(1))
                     .collect()
-            } else if from < end[k] && from + side > start[k] {
+            } else if from < end && from + side > start {
                 vec![from]
             } else {
                 Vec::new()
@@ -405,7 +454,7 @@ impl FarRule {
         ys.iter()
             .flat_map(|&y| xs.iter().map(move |&x| (x, y)))
             .map(|(x, y)| {
-                let mut d = ArtDraw::new(Src::Art(file), x * u, y * u, w * u, h * u);
+                let mut d = ArtDraw::new(Src::Art(file), x, y, w * u, h * u);
                 if let Some(c) = view.filter(|c| c.turn() != 0) {
                     let more = self.repeat.map(|r| if r { u } else { 0 });
                     (d.x, d.w) = (d.x - more[0] / 2, d.w + more[0]);
@@ -430,10 +479,11 @@ impl Depth {
         level: Option<u32>,
         room: [i64; 2],
         size: [u32; 2],
+        clock: u64,
         stands: impl Fn(Stand) -> bool,
     ) -> Vec<(Stand, Vec<ArtDraw>)> {
         let turns = self.turning(view, level);
-        self.far_of(rules, turns, level, room, size, |r| {
+        self.far_of(rules, turns, level, room, size, clock, |r| {
             stands(r.stand) && !(turns.is_some() && r.on_planes())
         })
     }
@@ -446,9 +496,10 @@ impl Depth {
         level: Option<u32>,
         room: [i64; 2],
         size: [u32; 2],
+        clock: u64,
     ) -> Vec<(Stand, Vec<ArtDraw>)> {
         let turns = self.turning(view, level);
-        self.far_of(rules, turns, level, room, size, |r| {
+        self.far_of(rules, turns, level, room, size, clock, |r| {
             turns.is_some() && r.on_planes()
         })
     }
@@ -468,6 +519,7 @@ impl Depth {
         level: Option<u32>,
         room: [i64; 2],
         size: [u32; 2],
+        clock: u64,
         keep: impl Fn(&FarRule) -> bool,
     ) -> Vec<(Stand, Vec<ArtDraw>)> {
         rules
@@ -477,7 +529,10 @@ impl Depth {
             .filter(|(r, (_, on))| on.shows(level) && keep(r))
             .map(|(r, &(file, _))| {
                 let camera = room.map(|v| -v);
-                (r.stand, r.draws(file, turns, camera, size.map(i64::from)))
+                (
+                    r.stand,
+                    r.draws(file, turns, camera, size.map(i64::from), clock),
+                )
             })
             .filter(|(_, d)| !d.is_empty())
             .collect()

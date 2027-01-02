@@ -3149,6 +3149,7 @@ impl Painter {
                 room: [ox, oy],
                 counters,
                 fields,
+                clock: self.clock,
             },
         );
         let on_a_prop = |i: usize| {
@@ -3319,6 +3320,7 @@ impl Painter {
                     s.level,
                     [ox, oy],
                     out_size,
+                    self.clock,
                     |x| x == stand,
                 )
                 .into_iter()
@@ -3403,6 +3405,7 @@ impl Painter {
             room: [ox, oy],
             counters,
             fields,
+            clock: self.clock,
         };
         // The HUD's layer and background text: under the bodies, or (`#+
         // hud_over`) after them, whole or in rows. A layer and its tints
@@ -3568,6 +3571,7 @@ impl Painter {
                 room: [-f.window.x, -f.window.y],
                 counters,
                 fields,
+                clock: self.clock,
             },
         )
     }

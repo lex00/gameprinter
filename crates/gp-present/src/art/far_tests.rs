@@ -93,6 +93,7 @@ fn a_far_layer_s_line_is_read_and_written() {
         "level.png fog a/f.png 32 8 -4 0 0 0 both over",
         "- leaves a/l.png 90 40 10 -5 1536 1280 none front",
         "- mist a/m.png 8 200 0 0 256 1024 across lane -2 40",
+        "- clouds a/c.png 100 48 0 0 0 0 along over drift -512 0",
     ] {
         let r = rules(&format!("#+ far_layer {l}\n"));
         assert_eq!(r.depth.far[0].words(), l);
@@ -108,6 +109,7 @@ fn a_far_layer_s_line_is_read_and_written() {
         "- h a.png 64 48 0 0 512 1024 down behind",
         "- h a.png 64 48 0 0 512 1024 none",
         "- h a.png 64 48 0 0 512 1024 none lane 0",
+        "- h a.png 64 48 0 0 0 0 none behind drift 4097 0",
     ] {
         let r = ArtRules::read(&format!("gp-art 1\n#+ far_layer {l}\n")).unwrap();
         assert_eq!((r.skipped.len(), r.depth.far.len()), (1, 0), "{l}");
@@ -161,6 +163,35 @@ fn a_far_layer_repeats_from_edge_to_edge() {
             [0, 112, 128, 112],
             [128, 112, 128, 112]
         ]
+    );
+    // GitHub issue 499: one that drifts moves by the painter's clock, half
+    // a game pixel a frame to the left here, and comes round.
+    let p = present();
+    let text = "#+ far_layer - c a.png 100 48 0 0 0 0 along behind drift -512 0\n";
+    let art = Art::new(rules(text), &p).unwrap();
+    let f = Framed {
+        scene: Scene {
+            level: Some(0),
+            ..Scene::default()
+        },
+        window: Window {
+            w: 256,
+            h: 224,
+            ..Window::default()
+        },
+        ..Framed::default()
+    };
+    let mut painter = Painter::new();
+    // After this many more frames: 0, 1, 3 and 200 in all.
+    let mut first = |frames: usize| {
+        for _ in 0..frames {
+            painter.step(&art, &f.scene);
+        }
+        painter.frame(&art, &p, &f, 224).draws[0].x
+    };
+    assert_eq!(
+        [first(0), first(1), first(2), first(197)],
+        [0, -ART_SUB / 2, -3 * ART_SUB / 2, 0]
     );
 }
 

@@ -162,10 +162,11 @@ GitHub issue 338. A `#+ far_layer` line is a picture whose place reads the level
 | `over` | Over the level and its changed cells, behind the bodies (but those the game draws behind the level) and the HUD |
 | `front` | Over the bodies, under the words and the HUD's sprites |
 | `lane LANE DISTANCE` | On a lane of the theme's view, sorted with the bodies and pieces that have a place ([format-v1.md](format-v1.md)). With no view it isn't drawn, and the build refuses it |
+| `drift ALONG ACROSS` | Last on the line, and left out for most: it moves by itself too, that many 1024ths of a game pixel each game frame, left to right and down, or the other way below 0 (GitHub issue 499). Clouds that pass on a level whose camera never moves. One that repeats comes round with no end |
 
 Layers of one `STAND` are painted in the order of their lines. With a draw-only wider window the camera is the wider window's, so a layer still slides at its rate of what the level does.
 
-Its place is a whole game pixel: at half rate it moves one pixel for each two of the level. So its copies meet on the canvas's own pixels in both painters, and neither smooths a seam.
+Its place is a whole game pixel: at half rate it moves one pixel for each two of the level. So its copies meet on the canvas's own pixels in both painters, and neither smooths a seam. A layer that drifts is placed to a sixteenth of a game pixel, so its seam can fall inside a pixel of the canvas: its picture is clear or soft at the sides that repeat.
 
 A layer `behind` the level is seen where the level's picture is clear. gp draws a level of metatiles with a solid sky, so the theme says where the level is sky (GitHub issue 359):
 

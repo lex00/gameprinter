@@ -174,6 +174,10 @@ pub struct FarLayer {
     /// not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<[i64; 2]>,
+    /// How far it moves by itself each game frame, left to right and down,
+    /// in 1024ths of a game pixel (GitHub issue 499). Left out: it does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift: Option<[i64; 2]>,
     /// `along`, `across` or `both`: the ways it repeats. Left out: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<String>,
@@ -512,6 +516,7 @@ pub fn far_layer_lines(
                 repeat,
                 stand,
                 turn: x.turn,
+                drift: x.drift,
             };
             if n == 0 {
                 problems.extend(rule.problems().iter().map(|p| format!("{what}: {p}")));
