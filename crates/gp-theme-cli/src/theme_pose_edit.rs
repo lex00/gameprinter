@@ -731,12 +731,28 @@ fn call(
 }
 
 /// The candidate of an element an edit starts from (`--element`): the one
-/// `--from` names, else its newest with a kept picture.
-fn element_source(src: &Path, id: &str, from: Option<&str>) -> Result<(String, PathBuf)> {
+/// `--from` names, else its newest with a kept picture. An element with no
+/// candidate (an adopted picture, which gp took in as it was) starts from
+/// `shipped`, the file the theme draws (GitHub issue 498): read as it is
+/// for a dry run, and with `keep` kept first as the element's first
+/// candidate, so the edit's line names a kept picture as any other does.
+fn element_source(
+    src: &Path,
+    id: &str,
+    from: Option<&str>,
+    shipped: Option<&Path>,
+    keep: bool,
+) -> Result<(String, PathBuf)> {
     let have: Vec<element::Candidate> = element::candidates(src, id)
         .into_iter()
         .filter(|c| element::kept_path(src, &c.sha256).is_file())
         .collect();
+    let none = || {
+        anyhow!(
+            "the element {id} has no candidate with a kept picture in {}",
+            element::kept(src).display()
+        )
+    };
     let c = match from {
         Some(p) => {
             let hits: Vec<&element::Candidate> =
@@ -747,12 +763,31 @@ fn element_source(src: &Path, id: &str, from: Option<&str>) -> Result<(String, P
                 _ => bail!("--from {p}: {} candidates of {id} start so", hits.len()),
             }
         }
-        None => have.last().ok_or_else(|| {
-            anyhow!(
-                "the element {id} has no candidate with a kept picture in {}",
-                element::kept(src).display()
-            )
-        })?,
+        None => match (have.last(), shipped.filter(|f| f.is_file())) {
+            (Some(c), _) => c,
+            (None, None) => return Err(none()),
+            (None, Some(file)) => {
+                let bytes = fs::read(file)?;
+                if !keep {
+                    return Ok((element::sha_of(&bytes), file.to_owned()));
+                }
+                let mut settings = BTreeMap::new();
+                settings.insert("shipped".to_owned(), file.display().to_string());
+                let c = element::add_candidate(
+                    src,
+                    id,
+                    &bytes,
+                    element::Candidate {
+                        model: "shipped".into(),
+                        settings,
+                        gp: pose::GP_VERSION.to_owned(),
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| anyhow!(e))?;
+                return Ok((c.sha256.clone(), element::kept_path(src, &c.sha256)));
+            }
+        },
     };
     Ok((c.sha256.clone(), element::kept_path(src, &c.sha256)))
 }
@@ -960,7 +995,15 @@ pub(crate) fn run_as(
     };
     let (of_sha, of_round, of_box, pic) = match &target {
         Some(t) => {
-            let (sha, pic) = element_source(&t.src, e.cell, e.from)?;
+            // The file the theme draws, for a record with one output.
+            let shipped = match &t.record.outputs[..] {
+                [one] => t
+                    .src
+                    .parent()
+                    .map(|themes| themes.join(e.theme).join("theme").join(&one.file)),
+                _ => None,
+            };
+            let (sha, pic) = element_source(&t.src, e.cell, e.from, shipped.as_deref(), !dry_run)?;
             let round = element::candidates(&t.src, e.cell)
                 .iter()
                 .find(|c| c.sha256 == sha)
@@ -1695,18 +1738,34 @@ mod tests {
     fn an_elements_edit_starts_from_its_candidate() {
         let src = tempfile::tempdir().unwrap();
         let src = src.path();
-        assert!(element_source(src, "lamp", None).is_err());
-        let a = element::add_candidate(src, "lamp", &figure().png(), element::Candidate::default())
-            .unwrap();
+        assert!(element_source(src, "lamp", None, None, true).is_err());
+        // GitHub issue 498: with no candidate the edit starts from the file
+        // the theme draws, which a paid edit keeps as the first candidate.
+        let shipped = src.join("lamp.png");
+        fs::write(&shipped, figure().png()).unwrap();
+        let dry = element_source(src, "lamp", None, Some(&shipped), false).unwrap();
+        assert_eq!(dry.1, shipped);
+        assert!(element::candidates(src, "lamp").is_empty());
+        let kept = element_source(src, "lamp", None, Some(&shipped), true).unwrap();
+        assert_eq!((kept.0, kept.1.is_file()), (dry.0, true));
+        let a = element::candidates(src, "lamp").remove(0);
+        assert_eq!((a.round, a.model.as_str()), (1, "shipped"));
         let mut other = figure();
         other.set(0, 0, [0, 0, 0, 255]);
         let b = element::add_candidate(src, "lamp", &other.png(), element::Candidate::default())
             .unwrap();
-        assert_eq!(element_source(src, "lamp", None).unwrap().0, b.sha256);
         assert_eq!(
-            element_source(src, "lamp", Some(&a.sha256[..8])).unwrap().0,
+            element_source(src, "lamp", None, Some(&shipped), true)
+                .unwrap()
+                .0,
+            b.sha256
+        );
+        assert_eq!(
+            element_source(src, "lamp", Some(&a.sha256[..8]), None, true)
+                .unwrap()
+                .0,
             a.sha256
         );
-        assert!(element_source(src, "lamp", Some("zzzz")).is_err());
+        assert!(element_source(src, "lamp", Some("zzzz"), None, true).is_err());
     }
 }
