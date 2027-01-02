@@ -60,7 +60,8 @@ pub enum PoseCmd {
     /// change, black stays), less the ground the game draws through unless
     /// --no-keep-ground. One paid call sends the candidate named by --from
     /// (else the pose's picked picture, else its newest), the pose's own
-    /// references (@orig, @outline and @look, as the reference rule says),
+    /// references (the original, the outline and the look, as the reference
+    /// rule says, none with a tag),
     /// the mask and --words to a model that draws inside a mask, and asks
     /// for --count results. gp pastes each result back through
     /// the mask, so a pixel outside the region is the source's whatever
@@ -72,8 +73,10 @@ pub enum PoseCmd {
     /// --dry-run prints the region's size and the credits and sends
     /// nothing; --preview FILE writes the picture with the region tinted.
     /// --result FILE takes in a picture a call already made (with --task
-    /// and --credits), with no call. It needs --yes, as gp theme generate
-    /// does.
+    /// and --credits), with no call. A paid edit keeps each result whole,
+    /// as the model returned it, and prints the files: one the region's
+    /// edge cut is taken in again through a wider region with --result,
+    /// for nothing. It needs --yes, as gp theme generate does.
     Edit {
         /// The game, by its folder's name in the games checkout.
         game: String,

@@ -96,7 +96,8 @@ pub struct ClipArgs {
     /// A video file. ffmpeg reads it.
     #[arg(long, value_name = "FILE")]
     pub video: Option<PathBuf>,
-    /// The video's frames as PNGs in a folder, in the order of their names.
+    /// The video's frames as PNGs in a folder, by the number in each name
+    /// and then by the name (9.png is before 10.png).
     #[arg(long, value_name = "DIR")]
     pub frames_dir: Option<PathBuf>,
     /// With --frames-dir: its frames a second.

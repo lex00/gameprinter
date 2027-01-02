@@ -242,6 +242,8 @@ speed = 2
 | `[[place]]` | Where one actor stands, in the order the actors go round: its `row`, its feet (`at`, parts of the picture's width and height) and a figure's height there (`size`, a part of the picture's). `cast` (a number, optional) says whose the place's actor is in a game, which the video does not use |
 | `[[turn]]` | A stretch of the song: `at` in seconds (the nearest beat is its start), the move of each row (`moves`), a `name` shown with it, `speed` (how many times as fast the moves go round) and `once = true` (each move played once over the whole turn) |
 
+A row is the group of places that share a move, wherever they stand: it is only the name a turn's `moves` gives a move to, and nothing about a place's position reads it. Two rows may be two lines on the floor, as above, or alternate along one line, so that neighbours do different moves.
+
 There are as many actors as places. An actor does the move of the row its place is in, from the move's start at the turn's start, and takes its next place's move as it slides there. A note names each move that is part of the way round when its turn ends: the turn is not a whole number of the move's rounds long.
 
 ## A routine in a game

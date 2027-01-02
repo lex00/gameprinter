@@ -1950,7 +1950,7 @@ out; no call is made. MAKE is on only after a check of that very region
 and those very words: the press is the owner's yes to the cost shown,
 one paid call is made, and each result waits on the page as a new round.
 It is `gp theme pose edit` from the page (docs/theme-kit.md, "One region
-of a pose"), so a pixel outside the region stays the picture's own.
+of a picture"), so a pixel outside the region stays the picture's own.
 Nothing is approved by it. For a pose that is approved the press is the
 owner's word to make it again (`"redo": true`); its approved picture
 stays in the theme until another is approved. A pose with nothing
