@@ -3318,9 +3318,11 @@ impl Painter {
                     &art.rules.depth,
                     view.as_deref(),
                     s.level,
-                    [ox, oy],
-                    out_size,
-                    self.clock,
+                    far::Window {
+                        room: [ox, oy],
+                        size: out_size,
+                        clock: self.clock,
+                    },
                     |x| x == stand,
                 )
                 .into_iter()

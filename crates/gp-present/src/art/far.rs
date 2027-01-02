@@ -467,6 +467,15 @@ impl FarRule {
     }
 }
 
+/// The window the far layers are drawn in: its top left is at `-room` of
+/// the level, it is `size` large, and `clock` is the painter's.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Window {
+    pub room: [i64; 2],
+    pub size: [u32; 2],
+    pub clock: u64,
+}
+
 impl Depth {
     /// The far layers on the screen `level` whose place in depth `stands`
     /// takes, in the order of their lines, each with its draws: the
@@ -477,13 +486,11 @@ impl Depth {
         rules: &DepthRules,
         view: Option<&Placing>,
         level: Option<u32>,
-        room: [i64; 2],
-        size: [u32; 2],
-        clock: u64,
+        win: Window,
         stands: impl Fn(Stand) -> bool,
     ) -> Vec<(Stand, Vec<ArtDraw>)> {
         let turns = self.turning(view, level);
-        self.far_of(rules, turns, level, room, size, clock, |r| {
+        self.far_of(rules, turns, level, win, |r| {
             stands(r.stand) && !(turns.is_some() && r.on_planes())
         })
     }
@@ -494,12 +501,10 @@ impl Depth {
         rules: &DepthRules,
         view: Option<&Placing>,
         level: Option<u32>,
-        room: [i64; 2],
-        size: [u32; 2],
-        clock: u64,
+        win: Window,
     ) -> Vec<(Stand, Vec<ArtDraw>)> {
         let turns = self.turning(view, level);
-        self.far_of(rules, turns, level, room, size, clock, |r| {
+        self.far_of(rules, turns, level, win, |r| {
             turns.is_some() && r.on_planes()
         })
     }
@@ -517,9 +522,7 @@ impl Depth {
         rules: &DepthRules,
         turns: Option<&Camera>,
         level: Option<u32>,
-        room: [i64; 2],
-        size: [u32; 2],
-        clock: u64,
+        win: Window,
         keep: impl Fn(&FarRule) -> bool,
     ) -> Vec<(Stand, Vec<ArtDraw>)> {
         rules
@@ -528,11 +531,9 @@ impl Depth {
             .zip(&self.far)
             .filter(|(r, (_, on))| on.shows(level) && keep(r))
             .map(|(r, &(file, _))| {
-                let camera = room.map(|v| -v);
-                (
-                    r.stand,
-                    r.draws(file, turns, camera, size.map(i64::from), clock),
-                )
+                let camera = win.room.map(|v| -v);
+                let size = win.size.map(i64::from);
+                (r.stand, r.draws(file, turns, camera, size, win.clock))
             })
             .filter(|(_, d)| !d.is_empty())
             .collect()

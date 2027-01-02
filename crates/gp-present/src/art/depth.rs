@@ -1525,8 +1525,13 @@ impl Depth {
             });
             groups.push(vec![d]);
         }
+        let far_win = super::far::Window {
+            room: f.room,
+            size: out.size,
+            clock: f.clock,
+        };
         // The far layers at a camera's horizon, over its planes.
-        for (_, draws) in self.far_on_planes(rules, view, s.level, f.room, out.size, f.clock) {
+        for (_, draws) in self.far_on_planes(rules, view, s.level, far_win) {
             things.push(Thing {
                 piece: true,
                 ..Thing::default()
@@ -1535,7 +1540,7 @@ impl Depth {
         }
         // The far layers on a lane (GitHub issue 338).
         let on_lane = |s: Stand| matches!(s, Stand::Lane { .. });
-        for (stand, draws) in self.far(rules, view, s.level, f.room, out.size, f.clock, on_lane) {
+        for (stand, draws) in self.far(rules, view, s.level, far_win, on_lane) {
             let Stand::Lane { lane, distance } = stand else {
                 continue;
             };
