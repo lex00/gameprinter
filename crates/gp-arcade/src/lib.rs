@@ -73,6 +73,7 @@ pub mod checks;
 pub mod cpm;
 pub mod ctc;
 pub mod dasm;
+pub mod dkong;
 pub mod draws;
 pub mod events;
 pub mod harvest;

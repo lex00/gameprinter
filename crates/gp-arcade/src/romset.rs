@@ -52,7 +52,21 @@ pub enum Region {
     Gfx1,
     /// Sprites, 0x20000 bytes.
     Gfx2,
+    /// Donkey Kong's sound CPU program, 0x1800 bytes.
+    SoundCpu,
+    /// Donkey Kong's colour PROMs, 0x300 bytes.
+    Proms,
 }
+
+/// Every region, in the order a loaded set keeps them.
+const REGIONS: [Region; 6] = [
+    Region::MainCpu,
+    Region::SsioCpu,
+    Region::Gfx1,
+    Region::Gfx2,
+    Region::SoundCpu,
+    Region::Proms,
+];
 
 impl Region {
     /// MAME's name for the region.
@@ -62,14 +76,14 @@ impl Region {
             Self::SsioCpu => "ssio:cpu",
             Self::Gfx1 => "gfx1",
             Self::Gfx2 => "gfx2",
+            Self::SoundCpu => "soundcpu",
+            Self::Proms => "proms",
         }
     }
 
     /// The region MAME calls `name` ([`Region::name`]).
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::MainCpu, Self::SsioCpu, Self::Gfx1, Self::Gfx2]
-            .into_iter()
-            .find(|r| r.name() == name)
+        REGIONS.into_iter().find(|r| r.name() == name)
     }
 
     pub fn size(self) -> usize {
@@ -77,6 +91,8 @@ impl Region {
             Self::MainCpu | Self::SsioCpu => 0x10000,
             Self::Gfx1 => 0x8000,
             Self::Gfx2 => 0x20000,
+            Self::SoundCpu => 0x1800,
+            Self::Proms => 0x300,
         }
     }
 }
@@ -107,6 +123,15 @@ pub struct SetInfo {
 }
 
 impl SetInfo {
+    /// Whether the set's chips are the Donkey Kong board's: it has a
+    /// `soundcpu` or a `proms` region, which the MCR boards don't.
+    #[must_use]
+    pub fn is_dkong(&self) -> bool {
+        self.chips
+            .iter()
+            .any(|c| matches!(c.region, Region::SoundCpu | Region::Proms))
+    }
+
     /// The set's identity ([`identity`] of its chips).
     pub fn identity(&self) -> String {
         identity(self.chips.iter().map(|c| c.sha1))
@@ -244,7 +269,7 @@ pub fn sets_from_roms_toml(text: &str) -> Result<Vec<SetInfo>, String> {
         for c in s.chip {
             let region = Region::from_name(&c.region).ok_or_else(|| {
                 format!(
-                    "{name}: chip {}: region {:?} isn't one of maincpu, ssio:cpu, gfx1 or gfx2",
+                    "{name}: chip {}: region {:?} isn't one of maincpu, ssio:cpu, gfx1, gfx2, soundcpu or proms",
                     c.name, c.region
                 )
             })?;
@@ -525,6 +550,13 @@ pub struct Romset {
     pub ssiocpu: Vec<u8>,
     pub gfx1: Vec<u8>,
     pub gfx2: Vec<u8>,
+    /// Donkey Kong's sound CPU program; zeros on another board's set.
+    pub soundcpu: Vec<u8>,
+    /// Donkey Kong's colour PROMs; zeros on another board's set.
+    pub proms: Vec<u8>,
+    /// Whether the set has chips for Donkey Kong's board (a `soundcpu`
+    /// or `proms` region), which says the board it runs on.
+    pub dkong: bool,
     /// Files in the zip that aren't chips of the set, with what they are
     /// when MAME knows them. Reported, then ignored.
     pub extras: Vec<String>,
@@ -643,12 +675,7 @@ impl Romset {
             .map(|(n, d)| (n, hex(&crate::sha1::sha1(&d)), d))
             .collect();
         let mut used = vec![false; hashed.len()];
-        let mut regions = [
-            vec![0u8; Region::MainCpu.size()],
-            vec![0u8; Region::SsioCpu.size()],
-            vec![0u8; Region::Gfx1.size()],
-            vec![0u8; Region::Gfx2.size()],
-        ];
+        let mut regions = REGIONS.map(|r| vec![0u8; r.size()]);
         for c in chips {
             let found = hashed
                 .iter()
@@ -678,12 +705,10 @@ impl Romset {
                 });
             }
             used[i] = true;
-            let r = match c.region {
-                Region::MainCpu => 0,
-                Region::SsioCpu => 1,
-                Region::Gfx1 => 2,
-                Region::Gfx2 => 3,
-            };
+            let r = REGIONS
+                .iter()
+                .position(|r| *r == c.region)
+                .expect("every region is listed");
             regions[r][c.offset..c.offset + c.size].copy_from_slice(bytes);
         }
         let mut ssio_prom = None;
@@ -698,7 +723,10 @@ impl Romset {
                 ));
             }
         }
-        let [maincpu, ssiocpu, gfx1, gfx2] = regions;
+        let [maincpu, ssiocpu, gfx1, gfx2, soundcpu, proms] = regions;
+        let dkong = chips
+            .iter()
+            .any(|c| matches!(c.region, Region::SoundCpu | Region::Proms));
         Ok(Self {
             name,
             identity: identity(chips.iter().map(|c| c.sha1)),
@@ -706,6 +734,9 @@ impl Romset {
             ssiocpu,
             gfx1,
             gfx2,
+            soundcpu,
+            proms,
+            dkong,
             extras,
             ssio_prom,
         })

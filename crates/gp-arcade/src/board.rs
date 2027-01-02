@@ -75,6 +75,8 @@ pub struct BoardSpec {
     pub rom_regions: &'static [RomRegion],
     /// The screen's width and height in pixels, and its frames a second.
     pub screen: (u32, u32, u32),
+    /// The bytes of a frame's RAM record ([`Board::ram_record`]).
+    pub ram_record: usize,
     /// The sound chips, by MAME's device name.
     pub sound: &'static [&'static str],
     /// The input log's columns, one letter a control from bit 0
@@ -213,6 +215,7 @@ pub static MCR_91490: BoardSpec = BoardSpec {
         },
     ],
     screen: (512, 480, 30),
+    ram_record: crate::mcr::RAM_RECORD,
     sound: &["ay8910", "ay8910"],
     inputs: "CSRLDUTX",
     sprite_codes: 512,
@@ -220,23 +223,113 @@ pub static MCR_91490: BoardSpec = BoardSpec {
 };
 
 /// Every board gp emulates, the first first.
+/// Nintendo's Donkey Kong board (the two board set, TKG-04).
+pub static DKONG_TKG04: BoardSpec = BoardSpec {
+    id: "dkong-tkg04",
+    name: "Nintendo Donkey Kong (TKG-04, two board set)",
+    mame_source: "nintendo/dkong.cpp",
+    cpus: &[
+        Cpu {
+            tag: "maincpu",
+            kind: "Z80",
+            clock: crate::dkong::MAIN_CLOCK,
+        },
+        Cpu {
+            tag: "soundcpu",
+            kind: "MB8884",
+            clock: crate::dkong::SOUND_CLOCK,
+        },
+    ],
+    memory: &[
+        MemoryRange {
+            cpu: "maincpu",
+            start: 0x0000,
+            end: 0x3fff,
+            what: "rom",
+        },
+        MemoryRange {
+            cpu: "maincpu",
+            start: 0x6000,
+            end: 0x6bff,
+            what: "work-ram",
+        },
+        MemoryRange {
+            cpu: "maincpu",
+            start: 0x7000,
+            end: 0x73ff,
+            what: "sprite-ram",
+        },
+        MemoryRange {
+            cpu: "maincpu",
+            start: 0x7400,
+            end: 0x77ff,
+            what: "video-ram",
+        },
+        MemoryRange {
+            cpu: "maincpu",
+            start: 0x7800,
+            end: 0x7d87,
+            what: "io",
+        },
+        MemoryRange {
+            cpu: "soundcpu",
+            start: 0x0000,
+            end: 0x0fff,
+            what: "rom",
+        },
+    ],
+    rom_regions: &[
+        RomRegion {
+            name: "maincpu",
+            size: 0x10000,
+        },
+        RomRegion {
+            name: "soundcpu",
+            size: 0x1800,
+        },
+        RomRegion {
+            name: "gfx1",
+            size: 0x1000,
+        },
+        RomRegion {
+            name: "gfx2",
+            size: 0x2000,
+        },
+        RomRegion {
+            name: "proms",
+            size: 0x300,
+        },
+    ],
+    // The picture after the cabinet's quarter turn; 60.606 frames a second.
+    screen: (224, 256, 61),
+    ram_record: crate::dkong::RAM_RECORD,
+    sound: &["discrete", "dac"],
+    inputs: "CSRLDUT",
+    sprite_codes: 128,
+    banks: 1,
+};
+
 #[must_use]
 pub fn boards() -> &'static [&'static BoardSpec] {
-    static ALL: [&BoardSpec; 1] = [&MCR_91490];
+    static ALL: [&BoardSpec; 2] = [&MCR_91490, &DKONG_TKG04];
     &ALL
 }
 
 /// The board a loaded set runs on. Every set [`crate::romset`] loads has
 /// the MCR 91490's regions, so today it is that one.
 #[must_use]
-pub fn spec_of_set(_rom: &Romset) -> &'static BoardSpec {
-    &MCR_91490
+pub fn spec_of_set(rom: &Romset) -> &'static BoardSpec {
+    if rom.dkong { &DKONG_TKG04 } else { &MCR_91490 }
 }
 
 /// The board a set runs on, at power-on (the oracle's frame 0).
 #[must_use]
 pub fn power_on(rom: &Romset) -> Box<dyn Board> {
-    Box::new(crate::Mcr::power_on(rom))
+    if rom.dkong {
+        Box::new(crate::dkong::Dkong::power_on(rom))
+    } else {
+        Box::new(crate::Mcr::power_on(rom))
+    }
 }
 
 /// An arcade board as the tools outside the emulator use it. Every method
@@ -307,10 +400,11 @@ pub trait Board: Send + Sync {
     /// The last frame's picture as 0xRRGGBB, rows from the top.
     fn picture(&self) -> Vec<u32>;
     /// The last frame's picture as pens, and the palette they were drawn
-    /// with.
-    fn pens(&self) -> (&[u8], &[u32; 64]);
-    /// The graphics ROMs, decoded.
-    fn gfx(&self) -> &Gfx;
+    /// with: 64 colours on the MCR board, 256 on Donkey Kong's.
+    fn pens(&self) -> (&[u8], &[u32]);
+    /// The graphics ROMs decoded as the MCR board's tiles and sprites;
+    /// `None` on a board whose graphics aren't of that shape.
+    fn gfx(&self) -> Option<&Gfx>;
     /// Which pixels of the last frame a sprite drew.
     fn sprite_mask(&self) -> Vec<bool>;
     /// The oracle's hash of the last frame's picture.
@@ -352,6 +446,31 @@ impl Clone for Box<dyn Board> {
     fn clone(&self) -> Self {
         self.clone_board()
     }
+}
+
+/// [`power_on`] with the board timed as a MAME version times it: "0.276"
+/// (what [`power_on`] gives), and on Donkey Kong's board "0.264" and
+/// "0.221" as well, the versions whose recordings it plays
+/// ([`crate::dkong::Timing`]).
+pub fn power_on_as(rom: &Romset, mame: &str) -> Result<Box<dyn Board>, String> {
+    use crate::dkong::Timing;
+    let timing = match mame {
+        "0.276" => return Ok(power_on(rom)),
+        "0.264" => Timing::Mame264,
+        "0.221" => Timing::Mame221,
+        _ => {
+            return Err(format!(
+                "no board is timed as MAME {mame}: 0.276, 0.264 or 0.221"
+            ));
+        }
+    };
+    if !rom.dkong {
+        return Err(format!(
+            "{} is timed as MAME 0.276 only; {mame} is one of Donkey Kong's board's",
+            spec_of_set(rom).name
+        ));
+    }
+    Ok(Box::new(crate::dkong::Dkong::power_on_as(rom, timing)))
 }
 
 impl Board for crate::Mcr {
@@ -437,11 +556,12 @@ impl Board for crate::Mcr {
     fn picture(&self) -> Vec<u32> {
         crate::Mcr::picture(self)
     }
-    fn pens(&self) -> (&[u8], &[u32; 64]) {
-        crate::Mcr::pens(self)
+    fn pens(&self) -> (&[u8], &[u32]) {
+        let (pens, palette) = crate::Mcr::pens(self);
+        (pens, &palette[..])
     }
-    fn gfx(&self) -> &Gfx {
-        crate::Mcr::gfx(self)
+    fn gfx(&self) -> Option<&Gfx> {
+        Some(crate::Mcr::gfx(self))
     }
     fn sprite_mask(&self) -> Vec<bool> {
         crate::Mcr::sprite_mask(self)
@@ -487,6 +607,144 @@ impl Board for crate::Mcr {
     }
 }
 
+impl Board for crate::dkong::Dkong {
+    fn spec(&self) -> &'static BoardSpec {
+        &DKONG_TKG04
+    }
+    fn clone_board(&self) -> Box<dyn Board> {
+        Box::new(self.clone())
+    }
+    fn step(&mut self, controls: Controls) {
+        crate::dkong::Dkong::step(self, controls);
+    }
+    fn frame(&self) -> u64 {
+        crate::dkong::Dkong::frame(self)
+    }
+    fn time(&self) -> Attotime {
+        crate::dkong::Dkong::time(self)
+    }
+    fn frame_start(&self) -> Attotime {
+        self.board.frame_start
+    }
+    fn set_trace(&mut self, on: bool) {
+        crate::dkong::Dkong::set_trace(self, on);
+    }
+    fn take_trace(&mut self) -> Vec<Trace> {
+        crate::dkong::Dkong::take_trace(self)
+    }
+    fn set_watch(&mut self, pcs: Option<&[u16]>) {
+        crate::dkong::Dkong::set_watch(self, pcs);
+    }
+    fn set_accesses(&mut self, on: bool) {
+        crate::dkong::Dkong::set_accesses(self, on);
+    }
+    fn take_accesses(&mut self) -> Vec<Access> {
+        crate::dkong::Dkong::take_accesses(self)
+    }
+    fn force_draws(&mut self, forces: &[Force]) {
+        crate::dkong::Dkong::force_draws(self, forces.iter().copied());
+    }
+    fn forces_waiting(&self) -> &[Force] {
+        crate::dkong::Dkong::forces_waiting(self)
+    }
+    fn forced(&self) -> &[Force] {
+        crate::dkong::Dkong::forced(self)
+    }
+    fn watchdog_fired(&self) -> bool {
+        self.board.watchdog_fired
+    }
+    /// The sound CPU isn't a Z80: its PC is 12 bits of an MCS-48's.
+    fn cpu_pc(&self, cpu: usize) -> u16 {
+        if cpu == 0 {
+            self.main.pc
+        } else {
+            self.sound.pc
+        }
+    }
+    fn z80(&self, cpu: usize) -> Option<&crate::z80::Z80> {
+        (cpu == 0).then_some(&self.main)
+    }
+    fn set_events(&mut self, on: bool) {
+        crate::dkong::Dkong::set_events(self, on);
+    }
+    fn take_events(&mut self) -> Vec<BoardEvent> {
+        crate::dkong::Dkong::take_events(self)
+    }
+    fn peek(&self, addr: u16) -> u8 {
+        crate::dkong::Dkong::peek(self, addr)
+    }
+    fn ram_record(&self) -> Vec<u8> {
+        crate::dkong::Dkong::ram_record(self)
+    }
+    fn work_ram(&self) -> &[u8] {
+        &self.board.ram
+    }
+    fn sprite_ram(&self) -> &[u8] {
+        &self.board.sprite_ram
+    }
+    /// The sound CPU's 64 bytes.
+    fn sound_ram(&self) -> &[u8] {
+        &self.sound.ram
+    }
+    /// The colours are in PROMs: the board has no palette RAM.
+    fn palette_ram(&self) -> &[u8] {
+        &[]
+    }
+    fn picture(&self) -> Vec<u32> {
+        crate::dkong::Dkong::picture(self)
+    }
+    fn pens(&self) -> (&[u8], &[u32]) {
+        crate::dkong::Dkong::pens(self)
+    }
+    fn gfx(&self) -> Option<&Gfx> {
+        None
+    }
+    fn sprite_mask(&self) -> Vec<bool> {
+        crate::dkong::Dkong::sprite_mask(self)
+    }
+    fn picture_hash(&self) -> u64 {
+        crate::dkong::Dkong::picture_hash(self)
+    }
+    /// The board has no AY chips: its sound is a circuit of discrete
+    /// parts and a DAC ([`crate::dkong::sound`]).
+    fn ay_writes(&self) -> &[(u8, u8, u8)] {
+        &[]
+    }
+    fn ay_registers_written(&self) -> &[(u8, u8, u8)] {
+        &[]
+    }
+    fn set_audio(&mut self, on: bool) {
+        crate::dkong::Dkong::set_audio(self, on);
+    }
+    fn take_audio(&mut self) -> Vec<[f32; 2]> {
+        crate::dkong::Dkong::take_audio(self)
+    }
+    fn set_latch_log(&mut self, on: bool) {
+        crate::dkong::Dkong::set_latch_log(self, on);
+    }
+    fn take_latch_log(&mut self) -> Vec<(Attotime, u8, u8)> {
+        crate::dkong::Dkong::take_latch_log(self)
+    }
+    fn ports(&self) -> [u8; 5] {
+        crate::dkong::Dkong::ports(self)
+    }
+    fn polled(&self) -> bool {
+        self.board.polled
+    }
+    fn snapshot(&self) -> Vec<u8> {
+        crate::dkong::Dkong::snapshot(self)
+    }
+    fn restore(&mut self, snap: &[u8]) -> Result<(), String> {
+        crate::dkong::Dkong::restore(self, snap)
+    }
+    fn state_hash(&self) -> u64 {
+        crate::dkong::Dkong::state_hash(self)
+    }
+    fn recorded_state(&self) -> Vec<u8> {
+        crate::dkong::Dkong::ram_record(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,7 +768,7 @@ mod tests {
         assert!(b.fits_regions([("maincpu", 0xe000), ("gfx2", 0x20000)]));
         assert!(!b.fits_regions([("maincpu", 0xe000), ("snt:cpu", 0x4000)]));
         assert!(!b.fits_regions([("gfx1", 0x10000)]));
-        assert_eq!(boards().len(), 1);
+        assert_eq!(boards().len(), 2);
         assert_eq!(boards()[0].id, "mcr-91490");
     }
 }

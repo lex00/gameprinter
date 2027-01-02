@@ -70,7 +70,7 @@ pub enum What {
     SoftReset,
 }
 
-impl What {
+impl crate::sched::TimerCode for What {
     fn code(self) -> (u8, u8) {
         match self {
             Self::SoundUpdate => (0, 0),
@@ -1282,7 +1282,7 @@ impl Mcr {
         save_z80(&mut w, &self.main);
         save_z80(&mut w, &self.ssio);
         let b = &self.board;
-        save_sched(&mut w, &b.sched);
+        crate::sched::save(&mut w, &b.sched);
         w.bytes(&b.nvram);
         w.bytes(&b.spriteram);
         w.bytes(&b.videoram);
@@ -1337,7 +1337,7 @@ impl Mcr {
         load_z80(&mut r, &mut next.main)?;
         load_z80(&mut r, &mut next.ssio)?;
         let b = &mut next.board;
-        load_sched(&mut r, &mut b.sched)?;
+        crate::sched::load(&mut r, &mut b.sched)?;
         r.fill(&mut b.nvram)?;
         r.fill(&mut b.spriteram)?;
         r.fill(&mut b.videoram)?;
@@ -1426,7 +1426,7 @@ pub(crate) fn save_z80(w: &mut Writer, z: &Z80) {
     w.u32(z.m_ref);
 }
 
-fn load_z80(r: &mut Reader, z: &mut Z80) -> Result<(), String> {
+pub(crate) fn load_z80(r: &mut Reader, z: &mut Z80) -> Result<(), String> {
     for v in [
         &mut z.prvpc,
         &mut z.pc,
@@ -1477,83 +1477,6 @@ fn load_z80(r: &mut Reader, z: &mut Z80) -> Result<(), String> {
         *v = r.u16()?;
     }
     z.m_ref = r.u32()?;
-    Ok(())
-}
-
-fn save_sched(w: &mut Writer, s: &Scheduler<What>) {
-    w.u32(s.timers.len() as u32);
-    for t in &s.timers {
-        match t {
-            None => w.bool(false),
-            Some(t) => {
-                w.bool(true);
-                let (tag, arg) = t.what.code();
-                w.u8(tag);
-                w.u8(arg);
-                w.i32(t.param);
-                w.bool(t.enabled);
-                w.bool(t.temporary);
-                w.time(t.period);
-                w.time(t.start);
-                w.time(t.expire);
-            }
-        }
-    }
-    w.u32(s.list.len() as u32);
-    for &h in &s.list {
-        w.u32(h as u32);
-    }
-    w.time(s.basetime);
-    w.i64(s.quantum);
-    for e in &s.execs {
-        w.time(e.localtime);
-        w.i32(e.cycles_running);
-        w.i32(e.cycles_stolen);
-        w.u64(e.totalcycles);
-        w.bool(e.suspended);
-    }
-}
-
-fn load_sched(r: &mut Reader, s: &mut Scheduler<What>) -> Result<(), String> {
-    let n = r.u32()? as usize;
-    s.timers.clear();
-    for _ in 0..n {
-        if !r.bool()? {
-            s.timers.push(None);
-            continue;
-        }
-        let tag = r.u8()?;
-        let arg = r.u8()?;
-        s.timers.push(Some(crate::sched::Timer {
-            what: What::from_code(tag, arg)?,
-            param: r.i32()?,
-            enabled: r.bool()?,
-            temporary: r.bool()?,
-            period: r.time()?,
-            start: r.time()?,
-            expire: r.time()?,
-        }));
-    }
-    let n = r.u32()? as usize;
-    s.list.clear();
-    for _ in 0..n {
-        let h = r.u32()? as usize;
-        if !s.timers.get(h).is_some_and(Option::is_some) {
-            return Err(format!("snapshot lists timer {h}, which it doesn't hold"));
-        }
-        s.list.push(h);
-    }
-    s.basetime = r.time()?;
-    s.quantum = r.i64()?;
-    for e in &mut s.execs {
-        e.localtime = r.time()?;
-        e.cycles_running = r.i32()?;
-        e.cycles_stolen = r.i32()?;
-        e.totalcycles = r.u64()?;
-        e.suspended = r.bool()?;
-    }
-    s.executing = None;
-    s.callback = None;
     Ok(())
 }
 

@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::joystick::FourWay;
-use crate::mcr::{Controls, RAM_RECORD};
+use crate::mcr::Controls;
 
 /// The oracle's input log: one entry per frame from frame 1, as bits in
 /// the order of its `columns` line: CSRLDUT for the MCR board, or CSRLDUTX with
@@ -140,6 +140,10 @@ pub struct Capture {
     pub dir: PathBuf,
     pub rows: Vec<FrameRow>,
     pub ram: Vec<u8>,
+    /// The bytes of RAM a frame's record holds: the board's
+    /// ([`crate::Board::ram_record`]), so it tells which board's capture
+    /// this is.
+    pub record: usize,
     /// Each frame's AY writes as `ay.tsv` spells them ([`ay_text`]), when
     /// the capture has the file (captures from before it don't).
     pub ay: Option<Vec<String>>,
@@ -182,12 +186,15 @@ impl Capture {
         }
         let ram = std::fs::read(dir.join("ram.bin"))
             .map_err(|e| format!("{}: {e}", dir.join("ram.bin").display()))?;
-        if ram.len() != rows.len() * RAM_RECORD {
+        let record = ram.len() / rows.len().max(1);
+        let known = [crate::mcr::RAM_RECORD, crate::dkong::RAM_RECORD];
+        if ram.len() != rows.len() * record || !known.contains(&record) {
             return Err(format!(
-                "ram.bin holds {} bytes, {} frames of {RAM_RECORD} need {}",
+                "ram.bin holds {} bytes for {} frames: not whole records of a board's size ({} or {} bytes a frame)",
                 ram.len(),
                 rows.len(),
-                rows.len() * RAM_RECORD
+                known[0],
+                known[1]
             ));
         }
         let ay = match std::fs::read_to_string(dir.join("ay.tsv")) {
@@ -221,16 +228,31 @@ impl Capture {
             dir: dir.to_path_buf(),
             rows,
             ram,
+            record,
             ay,
         })
     }
 
     pub fn ram(&self, frame: usize) -> &[u8] {
-        &self.ram[frame * RAM_RECORD..(frame + 1) * RAM_RECORD]
+        &self.ram[frame * self.record..(frame + 1) * self.record]
     }
 }
 
 /// Where in the RAM record a byte is, as the main or sound CPU addresses it.
+/// Where a byte of a board's RAM record is, the board told by its
+/// record's size.
+pub fn ram_address_of(record: usize, offset: usize) -> String {
+    if record != crate::dkong::RAM_RECORD {
+        return ram_address(offset);
+    }
+    match offset {
+        0..0xc00 => format!("main {:04x} (work RAM)", 0x6000 + offset),
+        0xc00..0x1000 => format!("main {:04x} (sprite RAM)", 0x7000 + offset - 0xc00),
+        _ => format!("main {:04x} (video RAM)", 0x7400 + offset - 0x1000),
+    }
+}
+
+/// The MCR board's ([`ram_address_of`] for either board's).
 pub fn ram_address(offset: usize) -> String {
     match offset {
         0..2048 => format!("main {:04x} (work RAM)", 0xe000 + offset),
@@ -256,6 +278,8 @@ pub fn ay_text(writes: &[(u8, u8, u8)]) -> String {
 pub struct FrameDiff {
     /// (offset in the RAM record, ours, MAME's)
     pub ram: Vec<(usize, u8, u8)>,
+    /// The size of the board's RAM record, which names the offsets.
+    pub record: usize,
     pub ports: Option<([u8; 5], [u8; 5])>,
     pub picture: Option<(u64, u64)>,
     /// (ours, MAME's) AY writes, as [`ay_text`] spells them.
@@ -283,7 +307,7 @@ impl FrameDiff {
             for &(off, a, b) in self.ram.iter().take(max_bytes) {
                 out.push(format!(
                     "  {}: ours {a:02x}, MAME's {b:02x}",
-                    ram_address(off)
+                    ram_address_of(self.record, off)
                 ));
             }
             if self.ram.len() > max_bytes {
@@ -315,6 +339,7 @@ pub fn compare(t: &dyn crate::Board, cap: &Capture, n: usize) -> FrameDiff {
     });
     FrameDiff {
         ram,
+        record: ours.len(),
         ports,
         picture,
         ay,
@@ -379,5 +404,9 @@ mod tests {
         assert_eq!(ram_address(0), "main e000 (work RAM)");
         assert_eq!(ram_address(4608 + 0x7f), "main f87f (palette RAM)");
         assert_eq!(ram_address(4736), "ssio 8000 (sound RAM)");
+        let dk = crate::dkong::RAM_RECORD;
+        assert_eq!(ram_address_of(dk, 0x18), "main 6018 (work RAM)");
+        assert_eq!(ram_address_of(dk, 0xc00), "main 7000 (sprite RAM)");
+        assert_eq!(ram_address_of(dk, 0x13ff), "main 77ff (video RAM)");
     }
 }

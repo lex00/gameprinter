@@ -523,6 +523,7 @@ mod tests {
             dir: std::path::PathBuf::from("/nonexistent/made-up-capture"),
             rows,
             ram,
+            record: crate::mcr::RAM_RECORD,
             ay: Some(ay),
         }
     }

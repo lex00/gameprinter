@@ -1,4 +1,4 @@
-//! Plays a MAME oracle capture's input log on gp-arcade's MCR board with the
+//! Plays a MAME oracle capture's input log on the set's board with the
 //! sound on and compares what reaches the speakers with the capture's
 //! `sound.wav` (recorded with `just mame-record ... 1`, docs/oracle-mame.md).
 //!
@@ -19,9 +19,9 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use gp_arcade::Romset;
 use gp_arcade::oracle::InputLog;
 use gp_arcade::sound::{OUT_RATE, to_i16};
-use gp_arcade::{Mcr, Romset};
 
 fn read_wav(path: &std::path::Path) -> Result<Vec<[i16; 2]>, String> {
     let d = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -158,7 +158,7 @@ fn run() -> Result<(), String> {
         &std::fs::read_to_string(&log).map_err(|e| format!("{}: {e}", log.display()))?,
     )?;
     let theirs = read_wav(&capture.join("sound.wav"))?;
-    let mut t = Mcr::power_on(&rom);
+    let mut t = gp_arcade::board::power_on(&rom);
     t.set_audio(true);
     let mut ours: Vec<[i16; 2]> = Vec::new();
     for n in 1..=log.frames.len() {
@@ -172,8 +172,8 @@ fn run() -> Result<(), String> {
         theirs.len() as f64 / f64::from(OUT_RATE)
     );
     let side = |v: &[[i16; 2]], k: usize| v.iter().map(|s| s[k]).collect::<Vec<_>>();
-    report("left (AY 0)", &side(&ours, 0), &side(&theirs, 0));
-    report("right (AY 1)", &side(&ours, 1), &side(&theirs, 1));
+    report("left", &side(&ours, 0), &side(&theirs, 0));
+    report("right", &side(&ours, 1), &side(&theirs, 1));
     if let Some(w) = wav {
         write_wav(&w, &ours)?;
         println!("wrote {}", w.display());

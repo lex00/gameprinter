@@ -182,8 +182,10 @@ local function apply(buttons)
 	end
 end
 
+-- A frame's record has five port columns; a board with fewer ports leaves
+-- the rest 0.
 local function read_ports()
-	local values = {}
+	local values = { 0, 0, 0, 0, 0 }
 	for i, tag in ipairs(SYSTEM.ports) do
 		values[i] = ports[tag]:read()
 	end
@@ -191,7 +193,8 @@ local function read_ports()
 end
 
 -- What the log asked for, read back from the ports: active low, so a
--- pressed control reads as a clear bit.
+-- pressed control reads as a clear bit, unless the system's table says
+-- `active_high` (Donkey Kong's board).
 local function ports_to_buttons(values)
 	local out = {}
 	for i = 1, #COLUMNS do
@@ -203,7 +206,11 @@ local function ports_to_buttons(values)
 				value = values[j]
 			end
 		end
-		out[i] = (value & control[2]) == 0 and column or "."
+		local held = (value & control[2]) ~= 0
+		if not SYSTEM.active_high then
+			held = not held
+		end
+		out[i] = held and column or "."
 	end
 	return table.concat(out)
 end
@@ -317,16 +324,21 @@ frames_file:write("frame\ttime\tbuttons\tip0\tip1\tip2\tip3\tip4\tpicture\tmain_
 local ay_file = open("ay.tsv", "w")
 ay_file:write("frame\twrites\n")
 
+-- The second CPU whose program counter a frame records: the system's
+-- `sound_cpu`, else the MCR's SSIO board.
 local maincpu = machine.devices[":maincpu"]
-local ssiocpu = machine.devices[":ssio:cpu"]
+local SOUND_CPU = SYSTEM.sound_cpu or ":ssio:cpu"
+local ssiocpu = machine.devices[SOUND_CPU] or fail("no device " .. SOUND_CPU)
 
 -- The sound CPU's writes to its two AY-8910s, in order, a frame at a
 -- time: midway.cpp's ssio_map puts chip 0 at a000 and chip 1 at b000, each
 -- with its address latch at offset 0 and its data latch at offset 2,
 -- mirrored over 0ffc. Each is written as the chip, `a` or `d`, and the
 -- value in hex: `0a07 0d38` selects chip 0's register 7 and writes 38.
+-- A system whose table says `ay = false` has no AY-8910s: every frame's
+-- line is `-`.
 local ay_writes = {}
-AY_TAP = ssiocpu.spaces["program"]:install_write_tap(0xa000, 0xbfff, "gp-ay", function(offset, data, mask)
+AY_TAP = SYSTEM.ay ~= false and ssiocpu.spaces["program"]:install_write_tap(0xa000, 0xbfff, "gp-ay", function(offset, data, mask)
 	local latch = offset & 3
 	if latch == 0 or latch == 2 then
 		ay_writes[#ay_writes + 1] = ("%d%s%02x"):format(offset >= 0xb000 and 1 or 0,

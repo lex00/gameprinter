@@ -18,6 +18,7 @@ impl Z80 {
                     if ((self.busrq_state as i64) != 0) {
                     if !((self.busack_state as i64) != 0) {
                     self.busack_state = (1) as u8;
+                    bus.busack((1) != 0, &mut self.icount);
                     }
                     if ((self.icount as i64) > 0) {
                     self.icount = (0) as i32;
@@ -26,6 +27,7 @@ impl Z80 {
                     } else {
                     if ((self.busack_state as i64) != 0) {
                     self.busack_state = (0) as u8;
+                    bus.busack((0) != 0, &mut self.icount);
                     }
                     }
                     if ((self.nmi_pending as i64) != 0) { st = 1; } else { st = 2; } continue;

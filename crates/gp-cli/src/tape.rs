@@ -82,6 +82,10 @@ pub(crate) struct Tape {
     /// and `pictures` pens after their palette.
     #[serde(default)]
     arcade: bool,
+    /// The size of an arcade original's RAM records, which tells its
+    /// board; 0 (a tape from before the field) is the MCR board's.
+    #[serde(default)]
+    record: usize,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -333,9 +337,24 @@ pub(crate) fn key_parts() -> Vec<u8> {
     k
 }
 
-/// Whether an arcade original's RAM record answers `sel`.
-fn arcade_record(sel: &Selector) -> bool {
-    gp_arcade::protocol::read_record(&[0; gp_arcade::mcr::RAM_RECORD], sel).is_some()
+/// The size of a tape's RAM records: what it says, or the MCR board's.
+fn record_len(t: &Tape) -> usize {
+    if t.record == 0 {
+        gp_arcade::mcr::RAM_RECORD
+    } else {
+        t.record
+    }
+}
+
+/// Whether an arcade original's RAM record of `len` bytes answers `sel`.
+fn arcade_record(len: usize, sel: &Selector) -> bool {
+    thread_local! {
+        static ZEROS: Vec<u8> = vec![0; gp_arcade::mcr::RAM_RECORD.max(gp_arcade::dkong::RAM_RECORD)];
+    }
+    ZEROS.with(|z| {
+        z.get(..len)
+            .is_some_and(|r| gp_arcade::protocol::read_record(r, sel).is_some())
+    })
 }
 
 /// The original as the lockstep sees it: the emulator, writing what it is
@@ -362,6 +381,10 @@ impl Original {
         let tape = Tape {
             start: nes.frame(),
             arcade: nes.platform() == crate::original::Platform::Arcade,
+            record: match &nes {
+                OriginalRuntime::Arcade(a) => a.mcr().spec().ram_record,
+                _ => 0,
+            },
             ..Tape::default()
         };
         Self {
@@ -427,12 +450,18 @@ impl Original {
                 if self.record
                     && let OriginalRuntime::Arcade(a) = live
                 {
-                    let (pens, palette) = a.mcr().pens();
-                    let mut px: Vec<u8> = palette
-                        .iter()
-                        .flat_map(|c| [(c >> 16) as u8, (c >> 8) as u8, *c as u8])
-                        .collect();
-                    px.extend_from_slice(pens);
+                    let px = if a.mcr().gfx().is_some() {
+                        let (pens, palette) = a.mcr().pens();
+                        let mut px: Vec<u8> = palette
+                            .iter()
+                            .flat_map(|c| [(c >> 16) as u8, (c >> 8) as u8, *c as u8])
+                            .collect();
+                        px.extend_from_slice(pens);
+                        px
+                    } else {
+                        // A board whose pens aren't the MCR's: the frame.
+                        crate::screen::arcade_frame_bytes(a.mcr())
+                    };
                     self.tape.borrow_mut().pictures.insert(a.frame(), pack(&px));
                 }
                 return crate::screen::Shows::shown(live);
@@ -461,10 +490,27 @@ impl Original {
         let px = t.pictures.get(&self.frame).and_then(|b| unpack(b));
         if t.arcade {
             use gp_arcade::video::{HEIGHT, WIDTH};
+            // A missing picture is blank at the board's size: Donkey
+            // Kong's when the tape's RAM records are its.
+            let t_size = if t.record == gp_arcade::dkong::RAM_RECORD {
+                (gp_arcade::dkong::HEIGHT, gp_arcade::dkong::WIDTH)
+            } else {
+                (WIDTH, HEIGHT)
+            };
+            // The MCR board's is its palette and pens; another board's
+            // is the frame itself, which says its own size.
+            if let Some(f) = px
+                .as_ref()
+                .filter(|p| p.len() != 64 * 3 + WIDTH * HEIGHT)
+                .and_then(|p| crate::screen::arcade_frame_of_bytes(p))
+            {
+                return f;
+            }
             let Some(px) = px.filter(|p| p.len() == 64 * 3 + WIDTH * HEIGHT) else {
                 drop(t);
                 self.missed.set(true);
-                return crate::screen::blank_frame(WIDTH, HEIGHT);
+                let (w, h) = t_size;
+                return crate::screen::blank_frame(w, h);
             };
             let (palette, pens) = px.split_at(64 * 3);
             return crate::screen::arcade_pens_frame(pens, palette.as_chunks::<3>().0);
@@ -523,7 +569,7 @@ impl Original {
             }
             if let OriginalRuntime::Arcade(a) = nes {
                 // What `arcade_record` says of `ram[addr]`.
-                if addr < 0xe000 {
+                if !gp_arcade::protocol::record_holds(a.mcr().spec().ram_record, addr) {
                     return None;
                 }
                 let r = nes.query(selector);
@@ -541,7 +587,7 @@ impl Original {
         }
         let t = self.tape.borrow();
         if t.arcade {
-            if addr < 0xe000 {
+            if !gp_arcade::protocol::record_holds(record_len(&t), addr) {
                 return None;
             }
             let Some(rec) = self.replay_ram(&t) else {
@@ -697,7 +743,8 @@ impl Runtime for Original {
                 && let OriginalRuntime::Arcade(a) = nes
             {
                 let f = nes.frame();
-                let ram = parsed.as_ref().ok().is_some_and(arcade_record);
+                let len = a.mcr().spec().ram_record;
+                let ram = parsed.as_ref().ok().is_some_and(|s| arcade_record(len, s));
                 let mut t = self.tape.borrow_mut();
                 if ram {
                     t.ram
@@ -749,7 +796,7 @@ impl Runtime for Original {
         let ram = |t: &Tape| self.replay_ram(t);
         if t.arcade
             && let Ok(sel) = &parsed
-            && arcade_record(sel)
+            && arcade_record(record_len(&t), sel)
         {
             let Some(rec) = ram(&t) else {
                 drop(t);

@@ -844,10 +844,11 @@ fn resample(
     out
 }
 
-/// A speaker sample as MAME writes it to a WAV: clamped, times 32767,
-/// truncated.
+/// A speaker sample as MAME writes it to a WAV: clamped, times 32767 as
+/// a double (in single precision a few samples in a million round one
+/// step off), truncated.
 pub fn to_i16(s: f32) -> i16 {
-    (s.clamp(-1.0, 1.0) * 32767.0) as i16
+    (f64::from(s.clamp(-1.0, 1.0)) * 32767.0) as i16
 }
 
 #[cfg(test)]

@@ -39,6 +39,10 @@ pub trait Z80Bus {
     fn irq_ack(&mut self, icount: &mut i32) -> i32;
     /// RETI, passed to the daisy chain.
     fn reti(&mut self, icount: &mut i32);
+    /// The bus acknowledge line changing (MAME's busack_cb): set when the
+    /// CPU gives the bus up to a bus request, clear when it takes it back.
+    #[inline(always)]
+    fn busack(&mut self, _state: bool, _icount: &mut i32) {}
     /// Called before each instruction (MAME's debugger hook), for tracing:
     /// the CPU as it is before the instruction, `pc` at its first byte and
     /// `icount` the cycles left in the timeslice. The bus may change the
@@ -310,6 +314,27 @@ impl Z80 {
         }
         while self.icount > 0 {
             self.do_op(bus);
+        }
+    }
+
+    /// MAME 0.264's execute_run (src/devices/cpu/z80/z80.cpp before the
+    /// core was generated from z80.lst): whole instructions, so a slice
+    /// that ends inside one runs it to its end and the count goes below
+    /// zero. For the boards held to that MAME, whose recordings were made
+    /// on it.
+    pub fn execute_run_whole<B: Z80Bus>(&mut self, bus: &mut B) {
+        loop {
+            if self.wait_state != 0 {
+                self.icount = 0;
+                return;
+            }
+            self.do_op(bus);
+            while self.m_ref != 0xffff00 {
+                self.do_op(bus);
+            }
+            if self.icount <= 0 {
+                return;
+            }
         }
     }
 

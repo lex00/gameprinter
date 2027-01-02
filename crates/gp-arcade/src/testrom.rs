@@ -18,6 +18,9 @@ pub fn romset(main: &[u8], ssio: &[u8]) -> Romset {
         ssiocpu,
         gfx1: vec![0; 0x8000],
         gfx2: vec![0; 0x20000],
+        soundcpu: vec![0; 0x1800],
+        proms: vec![0; 0x300],
+        dkong: false,
         extras: Vec::new(),
         ssio_prom: None,
     }

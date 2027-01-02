@@ -114,7 +114,7 @@ status = "unverified"
 
 [[source.chip]]
 name = "madeup.1a"      # the file name in MAME's list
-region = "maincpu"      # maincpu, ssio:cpu, gfx1 or gfx2 (the MCR board's)
+region = "maincpu"      # maincpu, ssio:cpu, gfx1 or gfx2 (the MCR board's); soundcpu, proms (Donkey Kong's)
 offset = 0x0000         # where it loads in the region
 size = 0x4000
 sha1 = "..."            # lower-case hex, as MAME lists it
@@ -137,6 +137,18 @@ or stops with why not: `madeupc (Made Up (90010)) isn't supported: its maincpu r
 ### Boards
 
 Each board gp emulates is a case of one trait, `gp_arcade::board::Board`: its CPUs (a frame's step, the instruction trace, the access log, forced draws), its memory map, its video (the picture, the pens, the sprite mask), its sound and its inputs, and its state (snapshot, restore, hash). What doesn't change while it runs is its `BoardSpec`: its CPUs and clocks, its memory map, its ROM regions, its screen, its input columns, and how a sprite is named (`sprite-ENTITY-CODE`) and what a colour bank is. The kit and every theme record take sprite names from there, so a second board changes no theme record. The tools outside the emulator power a set on with `gp_arcade::board::power_on` and never name the board's own type. The first board is Midway MCR with the 91490 CPU board (`mcr-91490`).
+
+There are two. `mcr-91490` is Midway's MCR board with its SSIO sound board (Tapper). `dkong-tkg04` is Nintendo's Donkey Kong board (the two board set): a Z80, an i8257 DMA controller that takes the bus from it, an MB8884 sound CPU, and a sound circuit of discrete parts and a DAC (`gp_arcade::dkong`). A set's chips say which board it runs on (`gp_arcade::board::power_on`).
+
+Donkey Kong's board is timed three ways (`gp_arcade::dkong::Timing`), because a MAME recording only plays on the MAME that made it, and MAME's timing of this board changed twice:
+
+| Timing | MAME | What differs |
+|---|---|---|
+| `Mame276` (the default) | 0.276, the oracle's | The Z80 is stepped a cycle at a time and gives the bus up itself |
+| `Mame264` | 0.241 to 0.264 | The Z80 runs whole instructions and is halted for the DMA controller |
+| `Mame221` | 0.217 to 0.221 | As `Mame264`, with the sound CPU core MAME had before 0.241, which spends an instruction's cycles after it runs |
+
+Each is held to MAME frame by frame or by a real recording played to its end (docs/oracle-mame.md, "Holding gp-arcade to it"). Recordings from 0.200 and earlier lose sync on all three: what else MAME changed before 0.217 isn't found yet.
 
 ## Patched sources
 

@@ -304,7 +304,7 @@ fn known_json(reg: &Registry, sha256: &str) -> Value {
 fn romset_json(set: &gp_arcade::Romset, rel: &Path, reg: &Registry, games: Option<&Path>) -> Value {
     let title = gp_arcade::romset::set(set.name).map_or("", |s| s.title);
     let mut notes: Vec<String> = vec![format!("{} ({title})", set.name)];
-    if set.ssio_prom.is_none() {
+    if set.ssio_prom.is_none() && !set.dkong {
         notes.push(
             "no SSIO PROM (82s123.12d) in the zip: the sound's volumes come from it, so the board plays silent".into(),
         );

@@ -435,10 +435,11 @@ CONSTS = {
 
 TABLES = {"SZ", "SZ_BIT", "SZP", "SZHV_inc", "SZHV_dec", "SZHVC_add", "SZHVC_sub"}
 
-# Callbacks MAME leaves unconnected on both of the MCR board's Z80s, and logging.
+# Callbacks MAME leaves unconnected on every board's Z80 here, and logging.
+# m_busack_cb is kept: it goes to the bus (Donkey Kong's DMA chip takes it).
 DROPPED_CALLS = {
     "m_refresh_cb", "m_nomreq_cb", "m_branch_cb", "m_irqack_cb", "m_irqfetch_cb", "m_reti_cb",
-    "m_busack_cb", "m_halt_cb",
+    "m_halt_cb",
     "LOGMASKED", "logerror", "debugger_wait_hook",
 }
 
@@ -617,6 +618,8 @@ def call(e, ctx, value):
         return ("(bus.irq_ack(&mut self.icount) as i64)", "int")
     if name == "daisy_call_reti_device":
         return ("bus.reti(&mut self.icount)", "void")
+    if name == "m_busack_cb":
+        return ("bus.busack((%s) != 0, &mut self.icount)" % av[0], "void")
     if name in VALUE_FNS:
         return ("self.f_%s(%s)" % (name, ", ".join(av)), "int")
     if name in VOID_FNS:

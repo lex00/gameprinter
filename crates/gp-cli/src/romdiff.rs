@@ -472,6 +472,8 @@ fn romsets(opts: &DiffArgs, registry: &Registry) -> Result<Outcome> {
             R::SsioCpu => s.ssiocpu.clone(),
             R::Gfx1 => s.gfx1.clone(),
             R::Gfx2 => s.gfx2.clone(),
+            R::SoundCpu => s.soundcpu.clone(),
+            R::Proms => s.proms.clone(),
         }
     };
     let mut lines = vec![
@@ -480,7 +482,14 @@ fn romsets(opts: &DiffArgs, registry: &Registry) -> Result<Outcome> {
     ];
     let mut regions = Vec::new();
     let (mut same, mut differ) = (0usize, 0usize);
-    for r in [R::MainCpu, R::SsioCpu, R::Gfx1, R::Gfx2] {
+    for r in [
+        R::MainCpu,
+        R::SsioCpu,
+        R::Gfx1,
+        R::Gfx2,
+        R::SoundCpu,
+        R::Proms,
+    ] {
         let (ra, rb) = (region_bytes(&a, r), region_bytes(&b, r));
         let mut rows = Vec::new();
         for c in ca.iter().filter(|c| c.region == r) {

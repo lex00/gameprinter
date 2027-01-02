@@ -21,6 +21,7 @@
 //! - When the slice ends, every timer due by then fires, in list order.
 
 use crate::attotime::{ATTOSECONDS_PER_SECOND, Attotime};
+use crate::state::{Reader, Writer};
 
 /// The per-CPU half of device_execute_interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -337,6 +338,91 @@ impl<T: Copy + Eq> Scheduler<T> {
         e.localtime += delta;
         e.localtime
     }
+}
+
+/// A timer's purpose as two bytes, for a snapshot.
+pub trait TimerCode: Copy + Eq {
+    fn code(self) -> (u8, u8);
+    fn from_code(tag: u8, arg: u8) -> Result<Self, String>;
+}
+
+/// A scheduler's timers, times and CPUs' places, for a board's snapshot.
+pub fn save<T: TimerCode>(w: &mut Writer, s: &Scheduler<T>) {
+    w.u32(s.timers.len() as u32);
+    for t in &s.timers {
+        match t {
+            None => w.bool(false),
+            Some(t) => {
+                w.bool(true);
+                let (tag, arg) = t.what.code();
+                w.u8(tag);
+                w.u8(arg);
+                w.i32(t.param);
+                w.bool(t.enabled);
+                w.bool(t.temporary);
+                w.time(t.period);
+                w.time(t.start);
+                w.time(t.expire);
+            }
+        }
+    }
+    w.u32(s.list.len() as u32);
+    for &h in &s.list {
+        w.u32(h as u32);
+    }
+    w.time(s.basetime);
+    w.i64(s.quantum);
+    for e in &s.execs {
+        w.time(e.localtime);
+        w.i32(e.cycles_running);
+        w.i32(e.cycles_stolen);
+        w.u64(e.totalcycles);
+        w.bool(e.suspended);
+    }
+}
+
+/// Puts back what [`save`] wrote.
+pub fn load<T: TimerCode>(r: &mut Reader, s: &mut Scheduler<T>) -> Result<(), String> {
+    let n = r.u32()? as usize;
+    s.timers.clear();
+    for _ in 0..n {
+        if !r.bool()? {
+            s.timers.push(None);
+            continue;
+        }
+        let tag = r.u8()?;
+        let arg = r.u8()?;
+        s.timers.push(Some(Timer {
+            what: T::from_code(tag, arg)?,
+            param: r.i32()?,
+            enabled: r.bool()?,
+            temporary: r.bool()?,
+            period: r.time()?,
+            start: r.time()?,
+            expire: r.time()?,
+        }));
+    }
+    let n = r.u32()? as usize;
+    s.list.clear();
+    for _ in 0..n {
+        let h = r.u32()? as usize;
+        if !s.timers.get(h).is_some_and(Option::is_some) {
+            return Err(format!("snapshot lists timer {h}, which it doesn't hold"));
+        }
+        s.list.push(h);
+    }
+    s.basetime = r.time()?;
+    s.quantum = r.i64()?;
+    for e in &mut s.execs {
+        e.localtime = r.time()?;
+        e.cycles_running = r.i32()?;
+        e.cycles_stolen = r.i32()?;
+        e.totalcycles = r.u64()?;
+        e.suspended = r.bool()?;
+    }
+    s.executing = None;
+    s.callback = None;
+    Ok(())
 }
 
 #[cfg(test)]

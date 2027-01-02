@@ -225,13 +225,18 @@ pub fn read_board(t: &dyn Board, sel: &Selector) -> Result<Vec<Entry>, String> {
     }
 }
 
-/// Answers `sel` from a RAM record (the oracle's layout, [`Mcr::ram_record`])
-/// alone, as [`ArcadeRuntime::read`] would on the machine that made it:
-/// `ram[...]` (or `bus[...]`) from 0xE000 up, `sound_ram[...]` and `palette[...]`. `None`
-/// for a selector the record can't answer (the program below 0xE000, the
-/// ports, the CPUs), which a score tape keeps by selector instead.
+/// Answers `sel` from a RAM record (the oracle's layout, a board's
+/// [`Board::ram_record`]) alone, as [`ArcadeRuntime::read`] would on the
+/// machine that made it; the record's size tells the board. An MCR
+/// board's answers `ram[...]` (or `bus[...]`) from 0xE000 up,
+/// `sound_ram[...]` and `palette[...]`; Donkey Kong's answers `ram[...]`
+/// and `bus[...]` in its work, sprite and video RAM (0x6000 to 0x6BFF and
+/// 0x7000 to 0x77FF). `None` for a selector the record can't answer (the
+/// program, the ports, the CPUs, the latches), which a score tape keeps
+/// by selector instead.
 pub fn read_record(record: &[u8], sel: &Selector) -> Option<Result<Vec<Entry>, String>> {
-    if record.len() != crate::mcr::RAM_RECORD {
+    let mcr = record.len() == crate::mcr::RAM_RECORD;
+    if !mcr && record.len() != crate::dkong::RAM_RECORD {
         return None;
     }
     let index = match sel.last_index() {
@@ -241,20 +246,20 @@ pub fn read_record(record: &[u8], sel: &Selector) -> Option<Result<Vec<Entry>, S
     };
     let name = sel.name();
     match name.as_str() {
-        "sound_ram" => Some(indexed("sound_ram", index, &record[4736..])),
-        "palette" => Some(indexed("palette", index, &record[4608..4736])),
+        "sound_ram" if mcr => Some(indexed("sound_ram", index, &record[4736..])),
+        "palette" if mcr => Some(indexed("palette", index, &record[4608..4736])),
         "ram" | "bus" => {
             let r = match range(&name, index, 0x1_0000) {
                 Ok(r) => r,
                 Err(e) => return Some(Err(e)),
             };
-            if r.start < 0xe000 {
-                return None;
-            }
+            // The whole range, or the record doesn't answer.
+            let bytes: Option<Vec<u8>> = r.clone().map(|a| record_byte(record, a as u16)).collect();
             Some(Ok(r
-                .map(|a| Entry {
+                .zip(bytes?)
+                .map(|(a, b)| Entry {
                     path: format!("{name}[{}]", hex(a as i64)),
-                    value: Value::Int(record_main_read(record, a).into()),
+                    value: Value::Int(b.into()),
                 })
                 .collect()))
         }
@@ -263,20 +268,36 @@ pub fn read_record(record: &[u8], sel: &Selector) -> Option<Result<Vec<Entry>, S
 }
 
 /// `ram[addr]` read from a RAM record as [`read_record`] reads it, without
-/// a selector: None where `read_record` gives None (a record of the wrong
-/// size, or an address below 0xE000, which the record doesn't hold).
+/// a selector: None where `read_record` gives None (a record of no
+/// board's size, or an address the record doesn't hold).
 pub fn record_byte(record: &[u8], addr: u16) -> Option<u8> {
-    (record.len() == crate::mcr::RAM_RECORD && addr >= 0xe000)
-        .then(|| record_main_read(record, usize::from(addr)))
+    let a = usize::from(addr);
+    if record.len() == crate::mcr::RAM_RECORD {
+        // Board::main_read for 0xE000 up.
+        return (addr >= 0xe000).then(|| match a {
+            0xe000..=0xe7ff => record[a & 0x7ff],
+            0xe800..=0xebff => record[2048 + (a & 0x1ff)],
+            0xf000..=0xf7ff => record[2560 + (a & 0x7ff)],
+            _ => 0xff,
+        });
+    }
+    if record.len() == crate::dkong::RAM_RECORD {
+        return match a {
+            0x6000..=0x6bff => Some(record[a - 0x6000]),
+            0x7000..=0x77ff => Some(record[0xc00 + a - 0x7000]),
+            _ => None,
+        };
+    }
+    None
 }
 
-/// Board::main_read for 0xE000 up, from a RAM record.
-fn record_main_read(record: &[u8], a: usize) -> u8 {
-    match a {
-        0xe000..=0xe7ff => record[a & 0x7ff],
-        0xe800..=0xebff => record[2048 + (a & 0x1ff)],
-        0xf000..=0xf7ff => record[2560 + (a & 0x7ff)],
-        _ => 0xff,
+/// Whether a RAM record of `len` bytes holds `addr`: what [`record_byte`]
+/// answers, before there is a record to ask.
+pub fn record_holds(len: usize, addr: u16) -> bool {
+    if len == crate::dkong::RAM_RECORD {
+        matches!(addr, 0x6000..=0x6bff | 0x7000..=0x77ff)
+    } else {
+        len == crate::mcr::RAM_RECORD && addr >= 0xe000
     }
 }
 
@@ -618,5 +639,26 @@ mod tests {
             assert_eq!(record_byte(&record, addr).map(Ok), by_sel, "{addr:#06x}");
         }
         assert_eq!(record_byte(&record[1..], 0xe000), None);
+        // Donkey Kong's record, told by its size.
+        let record: Vec<u8> = (0..crate::dkong::RAM_RECORD)
+            .map(|i| (i * 5) as u8)
+            .collect();
+        for addr in 0..=u16::MAX {
+            let by_sel = read_record(&record, &Selector::ram(addr))
+                .map(|r| r.map(|e| e[0].value.as_int().unwrap() as u8));
+            assert_eq!(record_byte(&record, addr).map(Ok), by_sel, "{addr:#06x}");
+            assert_eq!(
+                record_byte(&record, addr).is_some(),
+                record_holds(record.len(), addr)
+            );
+        }
+        assert_eq!(record_byte(&record, 0x6000), Some(record[0]));
+        assert_eq!(record_byte(&record, 0x7000), Some(record[0xc00]));
+        assert_eq!(record_byte(&record, 0x77ff), Some(record[0x13ff]));
+        assert_eq!(record_byte(&record, 0x6c00), None);
+        assert_eq!(record_byte(&record, 0xe000), None);
+        assert!(!record_holds(crate::mcr::RAM_RECORD, 0x6018));
+        assert!(record_holds(crate::mcr::RAM_RECORD, 0xe000));
+        assert!(!record_holds(7, 0xe000));
     }
 }

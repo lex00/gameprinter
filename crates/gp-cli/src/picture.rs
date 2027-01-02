@@ -739,7 +739,11 @@ impl Screens<OriginalRuntime, Model> for Watch {
                 shown.backdrop = o.rgb.first().copied().unwrap_or_default();
                 let t = a.mcr();
                 let ram: Vec<u8> = (0..0x200u16).map(|i| t.peek(0xe800 + i)).collect();
-                (arcade_sprites(&ram, t.gfx()), None)
+                // A board whose sprites aren't the MCR's lists none.
+                (
+                    t.gfx().map(|g| arcade_sprites(&ram, g)).unwrap_or_default(),
+                    None,
+                )
             }
         };
         if let Some(apart) = &mut self.apart {
@@ -754,7 +758,7 @@ impl Screens<OriginalRuntime, Model> for Watch {
             // The model's entries of a blank picture are left out as the
             // original's sprites of one are ([`arcade_sprites`]).
             let board = match (original, &shown.board) {
-                (OriginalRuntime::Arcade(a), Some(b)) => Some(drawn_entries(b, a.mcr().gfx())),
+                (OriginalRuntime::Arcade(a), Some(b)) => a.mcr().gfx().map(|g| drawn_entries(b, g)),
                 _ => shown.board.clone(),
             };
             lines.push(sprite_line(

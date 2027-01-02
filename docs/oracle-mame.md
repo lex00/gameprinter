@@ -162,7 +162,7 @@ To make one: `just mame-build` once, then `just mame-record $GP_ROM_DIR/arcade/S
 
 ## Holding gp-arcade to it
 
-`crates/gp-arcade` is our own Tapper. Its compare example plays a capture's input log and checks every frame's RAM, input ports and picture hash against the capture, stopping at the first difference and saying what it is:
+`crates/gp-arcade` is our own Tapper, and our own Donkey Kong. Its compare example plays a capture's input log and checks every frame's RAM, input ports and picture hash against the capture, stopping at the first difference and saying what it is:
 
 ```text
 cargo run --release -p gp-arcade --example compare -- \
@@ -182,7 +182,7 @@ When the capture has an `ay.tsv`, the AY writes are compared too, frame by frame
 | `tapper-m3-five-ay` (set `tapper`) | `tapper-five-levels.input` | 10934 | all match, AY writes too (109,838 writes) |
 | `tapper-m3-eight-ay` (set `tapper`) | `tapper-eight-levels.input` | 18001 | all match, AY writes too (342,346 writes) |
 | `tapper-m3b-cycle` (set `tapper`) | `tapper-cycle.input` | 27819 | all match, AY writes too (489,996 writes) |
-| `tapper-watchdog-b` | `tapper-watchdog.input` | 2023 | all match, AY writes too (5,462 writes), the watchdog's reset at frame 684 included; the speakers too (16 of 6,468,480 samples one step apart) |
+| `tapper-watchdog-b` | `tapper-watchdog.input` | 2023 | all match, AY writes too (5,462 writes), the watchdog's reset at frame 684 included; the speakers too (10 of 6,468,480 samples one step apart) |
 | `tapper-diagonal-a` | `tapper-diagonal.input` | 1167 | all match, AY writes too (5,390 writes); diagonals reach the board as held |
 | `tapper-diagonal-4way-a` | `tapper-diagonal-4way.input` | 1167 | all match, AY writes too (5,338 writes); MAME's 4-way filter changed 160 frames, and `FourWay` changes the same |
 
@@ -199,6 +199,40 @@ cargo run --release -p gp-arcade --example sound -- \
     --log ../games/tapper/inputs/oracle/first.input
 ```
 
-On `tapper-first-sound`, 2,415,360 samples a speaker (50.3 seconds), 12 of the 4,830,720 differ, each by one step of 16 bits; the rest are equal. gp-arcade makes the sound the way MAME 0.276 does: each AY's 250 kHz samples with a write landing at the first sample at or after its time, MAME's 50 Hz stream updates with the gains as they stand at each, its default resampler to 48 kHz, and its 16-bit mix. The one-step differences look like float rounding in the order the mixer adds the channels. One thing was found only by comparing: MAME's speakers get each 48 kHz sample one sample after the resampler makes it, so gp-arcade holds each back one sample too.
+On `tapper-first-sound`, 2,415,360 samples a speaker (50.3 seconds), 5 of the 4,830,720 differ, each by one step of 16 bits; the rest are equal. gp-arcade makes the sound the way MAME 0.276 does: each AY's 250 kHz samples with a write landing at the first sample at or after its time, MAME's 50 Hz stream updates with the gains as they stand at each, its default resampler to 48 kHz, and its 16-bit mix. The one-step differences look like float rounding in the order the mixer adds the channels. One thing was found only by comparing: MAME's speakers get each 48 kHz sample one sample after the resampler makes it, so gp-arcade holds each back one sample too.
 
 `cargo test -p gp-arcade` runs the comparisons, and the sound one on `tapper-first-sound`, when the romset and the captures are present, and skips them otherwise.
+
+### Donkey Kong's board
+
+The same two examples hold Donkey Kong's board (`dkong`) to MAME. `--mame 0.264` or `--mame 0.221` times the board as that MAME did (docs/sources.md, "Boards"); without it the board is timed as the oracle's 0.276.
+
+| Capture | MAME | Input log | Frames | Result |
+|---|---|---|---|---|
+| `dkong-first-a` | 0.276 | `first.input` | 2295 | all match: RAM, input ports, picture hash |
+| `dkong-idle-a` | 0.276 | `idle.input` | 1801 | all match |
+| `dkong-first-264` | 0.264 | `first.input` | 2295 | all match |
+| `dkong-idle-264` | 0.264 | `idle.input` | 1801 | all match |
+| `dkong-first-wav` | 0.276 | `first.input` | 2295 | the speaker's 1,816,320 samples all equal |
+
+The 0.264 captures were made with Ubuntu 24.04's MAME package in a throwaway image; `docker/mame` builds 0.276 only.
+
+The game never flips the screen in an upright cabinet and never sets the second sprite bank, so those were checked another way: a MAME 0.276 run in which a script writes the flip, sprite bank and palette bank latches through all 16 combinations, 50 frames each. The board, poked the same way (`Dkong::poke`), draws the same picture on all 2,400 frames.
+
+A real recording is the longer check. `--inp FILE.inp` plays a MAME recording to its end and prints the game's mode, lives, level and score; `--check DIR` compares it with MAME's own playback of the recording (112 bytes of every frame and the whole RAM each 1000 frames):
+
+```text
+cargo run --release -p gp-arcade --example compare -- \
+    --rom ~/Documents/roms/arcade/dkong.zip --mame 0.264 \
+    --inp RECORDING.inp --check ~/.gameprinter/work/oracle/dkong-wolf260-264
+```
+
+| Recording made with | Timing | Frames | Result |
+|---|---|---|---|
+| WolfMAME 0.260 | 0.264 | 639,839 | plays to its end at its score; against MAME 0.264's playback no frame's bytes differ |
+| WolfMAME 0.241 | 0.264 | 690,600 | plays to its end at its score |
+| WolfMAME 0.221 | 0.221 | 748,992 | plays to its end at its score |
+| WolfMAME 0.217 | 0.221 | 679,988 | plays to its end at its score |
+| WolfMAME 0.200, 0.153 | any | | loses sync: not played yet |
+
+MAME 0.264 itself loses the 0.217 and 0.221 recordings at the frames the board's 0.264 timing does, and 0.276 loses them all: a recording plays only on the timing of the MAME that made it. The sound circuit's reset at a watchdog reset and its output compressor are ported and not yet held to a capture, since no log reaches either. Its samples are equal to MAME's arm64 build on an arm64 Mac; they depend on the machine's math library and fused multiply-add, so another machine's may differ in a last bit.

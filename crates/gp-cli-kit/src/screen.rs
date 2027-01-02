@@ -341,6 +341,17 @@ impl Shows for crate::original::OriginalRuntime {
 /// An arcade original's frame: its picture, from its pens and the
 /// palette they were drawn with.
 pub fn arcade_frame(t: &dyn gp_arcade::Board) -> Frame {
+    if t.gfx().is_none() {
+        // A board whose pens aren't the MCR's: its picture as it shows
+        // it, and its own sprite mask.
+        let (w, h, _) = t.spec().screen;
+        let rgb = t
+            .picture()
+            .iter()
+            .map(|c| [(c >> 16) as u8, (c >> 8) as u8, *c as u8])
+            .collect();
+        return picture_frame(w, h, rgb, t.sprite_mask());
+    }
     let (pens, palette) = t.pens();
     let rgb: Vec<[u8; 3]> = palette
         .iter()
@@ -356,6 +367,50 @@ pub fn arcade_frame(t: &dyn gp_arcade::Board) -> Frame {
 pub fn arcade_pens_frame(pens: &[u8], palette: &[[u8; 3]]) -> Frame {
     use gp_arcade::video::{HEIGHT, SPRITE_BIT, WIDTH};
     Frame::indexed(WIDTH as u32, HEIGHT as u32, pens, palette, SPRITE_BIT)
+}
+
+/// A frame from a picture's colours and which of its pixels a sprite
+/// drew.
+pub fn picture_frame(w: u32, h: u32, rgb: Vec<[u8; 3]>, sprite: Vec<bool>) -> Frame {
+    Frame {
+        w,
+        h,
+        rgb,
+        sprite,
+        visible: [0, 0, w, h],
+        things: Vec::new(),
+    }
+}
+
+/// [`arcade_frame`] as bytes a tape keeps, for a board whose pens aren't
+/// the MCR's: the width and height (two bytes each, low first), then a
+/// pixel's red, green, blue and whether a sprite drew it.
+pub fn arcade_frame_bytes(t: &dyn gp_arcade::Board) -> Vec<u8> {
+    let f = arcade_frame(t);
+    let mut out = Vec::with_capacity(4 + f.rgb.len() * 4);
+    out.extend((f.w as u16).to_le_bytes());
+    out.extend((f.h as u16).to_le_bytes());
+    for (c, s) in f.rgb.iter().zip(&f.sprite) {
+        out.extend([c[0], c[1], c[2], u8::from(*s)]);
+    }
+    out
+}
+
+/// The frame [`arcade_frame_bytes`] kept, or None for other bytes.
+pub fn arcade_frame_of_bytes(bytes: &[u8]) -> Option<Frame> {
+    let (head, px) = bytes.split_at_checked(4)?;
+    let w = u32::from(u16::from_le_bytes([head[0], head[1]]));
+    let h = u32::from(u16::from_le_bytes([head[2], head[3]]));
+    let (px, rest) = px.as_chunks::<4>();
+    if !rest.is_empty() || px.len() != (w * h) as usize || px.is_empty() {
+        return None;
+    }
+    Some(picture_frame(
+        w,
+        h,
+        px.iter().map(|p| [p[0], p[1], p[2]]).collect(),
+        px.iter().map(|p| p[3] != 0).collect(),
+    ))
 }
 
 /// A black frame of this size, for a picture a tape lacks.
